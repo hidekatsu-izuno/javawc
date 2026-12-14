@@ -274,6 +274,11 @@ pub(super) async fn by_deadline<T>(
 pub(in crate::runtime_cli) fn h2_error(error: h2::Error) -> Error {
     if error.is_io() {
         Error::ConnectionTerminated
+    } else if error.is_remote()
+        && (error.is_go_away() || error.reason() == Some(h2::Reason::REFUSED_STREAM))
+    {
+        // h2 delivers a peer's GOAWAY to streams above its last processed ID.
+        Error::HttpResponseIncomplete
     } else {
         Error::HttpProtocolError
     }

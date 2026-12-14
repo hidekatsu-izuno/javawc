@@ -17,6 +17,7 @@ pub(in crate::wasm::bytecode) struct Source {
     sized: bool,
     ranged: bool,
     default: bool,
+    split: bool,
 }
 
 impl Kind {
@@ -67,6 +68,7 @@ impl Source {
             sized: args % 2 == 1,
             ranged: args >= 2,
             default: class == Class::RandomGenerator,
+            split: class == Class::SplittableRandom,
         }
     }
     pub(super) fn emit<R: Read + Seek>(
@@ -165,7 +167,11 @@ impl Source {
             }
         }
         code.extend([
-            W::StructNew(linker.builtin_instance(Builtin::Collections(Class::RandomSupplier))),
+            W::StructNew(linker.builtin_instance(Builtin::Collections(if self.split {
+                Class::SplitRandomSupplier
+            } else {
+                Class::RandomSupplier
+            }))),
             W::LocalSet(supplier),
         ]);
         let size = (!self.default).then_some(if self.sized {
@@ -180,11 +186,18 @@ impl Source {
 
 pub(super) fn supply<R: Read + Seek>(
     class: u32,
+    split: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let modern = linker.classes.target_release() >= 17;
-    let owner = if modern { GENERATOR } else { OWNER };
+    let owner = if split {
+        split::OWNER_SPLIT
+    } else if modern {
+        GENERATOR
+    } else {
+        OWNER
+    };
     for (kind, name, plain, ranged) in [
         (Kind::Int, "nextInt", "()I", "(II)I"),
         (Kind::Long, "nextLong", "()J", "(JJ)J"),
@@ -210,7 +223,7 @@ pub(super) fn supply<R: Read + Seek>(
             }
             let draw = match mode {
                 0 => virtual_call(owner, name, plain, linker)?,
-                1 => linker.stream_helper(streams::Helper::RandomRange(kind)),
+                1 if !split => linker.stream_helper(streams::Helper::RandomRange(kind)),
                 _ => virtual_call(owner, name, ranged, linker)?,
             };
             code.push(W::Call(draw));

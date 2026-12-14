@@ -1,6 +1,7 @@
 //! Local Java serialization descriptors over the linked class archive.
 
 mod field_metadata;
+mod filter;
 pub(in crate::wasm::bytecode) mod hooks;
 mod lambda;
 pub(in crate::wasm::bytecode) mod named;
@@ -83,6 +84,8 @@ impl Target {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    PatternFilter,
+    FilterConfig,
     Filter,
     FilterInfo,
     FilterValues,
@@ -100,7 +103,9 @@ pub(in crate::wasm::bytecode) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
+        Self::PatternFilter,
+        Self::FilterConfig,
         Self::Filter,
         Self::FilterInfo,
         Self::FilterValues,
@@ -119,6 +124,8 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::PatternFilter => "javawc/internal/PatternFilter",
+            Self::FilterConfig => "java/io/ObjectInputFilter$Config",
             Self::Filter => "java/io/ObjectInputFilter",
             Self::FilterInfo => "java/io/ObjectInputFilter$FilterInfo",
             Self::FilterValues => "javawc/internal/FilterValues",
@@ -139,9 +146,9 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Filter | Self::FilterInfo => PUBLIC | INTERFACE | ABSTRACT,
-            Self::FilterValues => FINAL,
+            Self::PatternFilter | Self::FilterValues => FINAL,
             Self::FilterStatus => PUBLIC | FINAL | crate::java::classfile::ENUM,
-            Self::Descriptor | Self::Lambda => PUBLIC | FINAL,
+            Self::FilterConfig | Self::Descriptor | Self::Lambda => PUBLIC | FINAL,
             Self::Field => PUBLIC,
             Self::EnumSetProxy => 0,
             Self::GetField | Self::PutField => PUBLIC | ABSTRACT,
@@ -160,6 +167,7 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::PatternFilter => &[Builtin::Serialization(Self::Filter)],
             Self::FilterValues => &[Builtin::Serialization(Self::FilterInfo)],
             Self::Descriptor | Self::Lambda | Self::EnumSetProxy => &[Builtin::Serializable],
             Self::Field => &[Builtin::Sam(sam::COMPARABLE)],
@@ -169,7 +177,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::Filter | Self::FilterInfo | Self::FilterStatus => &[],
+            Self::FilterConfig | Self::Filter | Self::FilterInfo | Self::FilterStatus => &[],
+            Self::PatternFilter => &[PAYLOAD, filter::EXTERN],
             Self::FilterValues => &[
                 PAYLOAD,
                 ValType::I64,
@@ -209,6 +218,11 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    ParseFilter,
+    CheckFilter,
+    FilterText,
+    GetSerialFilter,
+    SetSerialFilter,
     Check,
     Info(u32, bool),
     StatusValues,
@@ -226,9 +240,24 @@ pub(in crate::wasm::bytecode) enum Method {
     Lambda(lambda::Method),
 }
 
+pub(super) fn get_serial_filter<R: Read + Seek>(caller: u32, linker: &mut Linker<R>) -> Result<u32> {
+    crate::wasm::bytecode::instant::static_call(
+        caller,
+        Builtin::Serialization(Class::FilterConfig),
+        "getSerialFilter",
+        "()Ljava/io/ObjectInputFilter;",
+        linker,
+    )
+}
+
 impl Method {
     runtime_methods! {
         class, name, _descriptor => Self;
+        (Class::FilterConfig, "createFilter", "(Ljava/lang/String;)Ljava/io/ObjectInputFilter;") => Self::ParseFilter,
+        (Class::PatternFilter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::CheckFilter,
+        (Class::PatternFilter, "toString", "()Ljava/lang/String;") => Self::FilterText,
+        (Class::FilterConfig, "getSerialFilter", "()Ljava/io/ObjectInputFilter;") => Self::GetSerialFilter,
+        (Class::FilterConfig, "setSerialFilter", "(Ljava/io/ObjectInputFilter;)V") => Self::SetSerialFilter,
         (Class::Filter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::Check,
         (Class::FilterStatus, "values", "()[Ljava/io/ObjectInputFilter$Status;") => Self::StatusValues,
         (Class::FilterStatus, "valueOf", "(Ljava/lang/String;)Ljava/io/ObjectInputFilter$Status;") => Self::StatusValueOf,
@@ -271,6 +300,7 @@ impl Method {
     pub fn flags(self) -> u16 {
         match self {
             Self::Check | Self::Info(_, true) => PUBLIC | ABSTRACT,
+            Self::ParseFilter | Self::GetSerialFilter | Self::SetSerialFilter => PUBLIC | STATIC,
             Self::StatusValues | Self::StatusValueOf | Self::Lookup(_) => PUBLIC | STATIC,
             Self::Member(method) => method.flags(),
             Self::Named(_, true) => PUBLIC | ABSTRACT,
@@ -289,6 +319,32 @@ impl Method {
         let locals = match self {
             Self::Check | Self::Info(_, true) => {
                 code.push(W::Unreachable);
+                vec![]
+            }
+            Self::ParseFilter => filter::parse(linker, &mut code),
+            Self::CheckFilter => filter::check(class, linker, &mut code)?,
+            Self::FilterText => {
+                field(class, 0, 0, &mut code);
+                vec![]
+            }
+            Self::GetSerialFilter => filter::get(linker, &mut code),
+            Self::SetSerialFilter => {
+                nonnull(0, linker, &mut code);
+                let filter = linker.serial_filter();
+                code.extend([
+                    W::Call(get_serial_filter(class, linker)?),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IllegalStateException),
+                    W::Call(concat::word("Serial filter can only be set once", linker)),
+                    &mut code,
+                );
+                code.push(W::End);
+                linker.publish_shared_object(0, &mut code);
+                code.extend([W::LocalGet(0), W::GlobalSet(filter)]);
                 vec![]
             }
             Self::Info(member, false) => {
@@ -382,6 +438,7 @@ impl Method {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct Lookup {
+    proxy: u32,
     mirror: u32,
     descriptor: u32,
     serializable: u32,
@@ -394,6 +451,7 @@ impl Lookup {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
         let serializable = linker.classes.load_builtin(Builtin::Serializable);
         Ok(Self {
+            proxy: linker.proxy_stream_descriptor(),
             mirror: linker.classes.load_builtin(Builtin::Class),
             descriptor: linker.builtin_instance(DESCRIPTOR),
             serializable: linker.class_mirror(serializable).1,
@@ -421,7 +479,16 @@ impl Lookup {
             params: vec![Value::Ref(self.mirror), Value::Int],
             result: Some(Value::Ref(self.descriptor)),
         };
-        let mut code = vec![
+        let mut code = Vec::new();
+        field(self.mirror, super::class_type::CLASS_KIND, 0, &mut code);
+        code.extend([
+            W::I32Const(crate::wasm::dynamic_class::PROXY_CLASS_KIND),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(self.proxy),
+            W::Return,
+            W::End,
             W::LocalGet(1),
             W::I32Eqz,
             W::If(BlockType::Empty),
@@ -434,7 +501,7 @@ impl Lookup {
             W::Return,
             W::End,
             W::End,
-        ];
+        ]);
         field(self.mirror, CLASS_ID, 0, &mut code);
         code.push(W::LocalSet(2));
         for page in
@@ -482,6 +549,81 @@ impl Lookup {
         code.push(W::End);
         Body::new([], code)
     }
+}
+
+// A runtime proxy may come from a separate image. Its numerical class id
+// cannot key a local factory. Use the mirror itself to preserve identity.
+pub(in crate::wasm::bytecode) fn proxy_descriptor<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.builtin_instance(DESCRIPTOR);
+    let mirror = linker.classes.load_builtin(Builtin::Class);
+    let members = linker.classes.load(FIELD_ARRAY)?;
+    let map_kind = Builtin::Collections(crate::wasm::bytecode::collections::Class::IdentityHashMap);
+    let map = linker.builtin_instance(map_kind);
+    let cache = linker.global(Value::Ref(map));
+    let init = linker
+        .construct(
+            class,
+            &crate::java::classfile::MethodRef {
+                class: map_kind.name().into(),
+                name: "<init>".into(),
+                descriptor: "()V".into(),
+            },
+            map,
+            map,
+        )?
+        .expect("identity map constructor");
+    let code = vec![
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(map),
+        W::GlobalSet(cache),
+        W::GlobalGet(cache),
+        W::Call(init),
+        W::End,
+        W::GlobalGet(cache),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            map_kind,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalTee(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::GlobalGet(cache),
+        W::LocalGet(0),
+        W::LocalGet(0),
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::Class, "getName", STRING, linker)?),
+        W::I64Const(0),
+        W::I32Const(0),
+        W::ArrayNewDefault(members),
+        W::I32Const(0),
+        null(),
+        W::StructNew(class),
+        W::LocalTee(1),
+        W::Call(virtual_call(
+            map_kind,
+            "put",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+        W::Drop,
+        W::End,
+        W::LocalGet(1),
+        W::End,
+    ];
+    Ok((
+        Signature {
+            params: vec![Value::Ref(mirror)],
+            result: Some(Value::Ref(class)),
+        },
+        Body::new([PAYLOAD], code),
+    ))
 }
 
 pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(

@@ -42,6 +42,27 @@ Behavioral tests are listed by topic below.
 
 ## Headless AWT
 
+JavaWC currently provides no support for `java.applet`, `javax.swing` or their
+subpackages, even when an application uses Swing without a display. These
+exclusions apply to all supported Java releases.
+
+The server runtime excludes desktop integration (`java.awt.desktop`),
+clipboard and data transfer (`java.awt.datatransfer`), drag and drop
+(`java.awt.dnd`), UI event handling (`java.awt.event`) and input methods
+(`java.awt.im`, including `java.awt.im.spi`). Windows, controls, GUI layout,
+keyboard and pointer control, screen automation and onscreen buffer
+strategies are outside the target too.
+
+Offscreen drawing, color, geometry, fonts, raster processing, ImageIO,
+JavaBeans and server-side print output remain in scope. The
+[declaration inventory](JAVA_SE_25.md) keeps image and font methods on
+`Toolkit` and excludes its desktop operations. It also excludes full-screen
+control, display mode changes and window translucency. A type used in a signature or
+a package listed in JDK module metadata does not imply runtime support.
+
+Run `bash tests/compare-runtime.sh --headless-awt` to compare headless mode,
+color conversions and buffered images with OpenJDK.
+
 Headless AWT applications can query the graphics environment and its
 headless status. Display-dependent screen and window bounds queries raise
 `HeadlessException` with the selected Java release's message. Headless
@@ -109,6 +130,16 @@ class path roots. A plain `.war` uses the web layout even with `--entry`.
 Archives without an explicit main class or WAR extension still use layout
 detection. Run `bash tests/compare-runtime.sh --archive-layout` to compare
 [resource visibility](../tests/fixtures/ArchiveLayoutProbe.java) with OpenJDK.
+
+JavaWC uses the runtime manifest parser when indexing deployments. Java 8
+and 11 look for the exact spelling `META-INF/MANIFEST.MF` first and fall
+back to the first case-insensitive match. Java 17, 21 and 25 select the
+last matching entry in central-directory order. A final header without
+a line terminator is ignored. A bare carriage return terminates a line
+from Java 11 onward. Malformed headers and sections in the application
+manifest cause compilation to fail.
+Run [the manifest comparison](../tests/compare-manifest-selection.sh)
+to check the entry point, package attributes and `JarFile.getManifest()`.
 
 By default, inspection reads only the supplied archive and its nested
 libraries. Use `--resolve-class-path` to follow local manifest dependencies
@@ -655,6 +686,10 @@ per-user temporary directory as a fallback. If the default directory is
 read-only, JavaWC still looks there for existing artifacts and stores new
 ones in `$TMPDIR/javawc-aot-<uid>` (normally under `/tmp`). An explicit
 `JAVAWC_AOT_CACHE_DIR` restricts cache access to that directory.
+The cache also covers additional Wasm modules generated at runtime for
+class loading, reflection and dynamic proxies. Each distinct Wasm image
+can add a file. JavaWC generates the Wasm again to compute the lookup key
+and links the native module to the current class loader on each load.
 The cache key covers the Wasm bytes and Wasmtime's compilation settings.
 Subsequent processes map the same
 `.cwasm` file and can share its executable pages. The application heap and
@@ -664,6 +699,9 @@ Keep the cache directory private and outside guest mounts.
 Use `run --no-aot-cache` or `serve --no-aot-cache` to disable
 the cache for that launch. Run [`bash tests/compare-aot-cache.sh`](../tests/compare-aot-cache.sh)
 to check reuse across direct JAR and precompiled Wasm launches on Linux.
+Run `bash tests/compare-object-runtime-proxy.sh --check-aot-cache` to
+compare proxy serialization with OpenJDK and check cross-process reuse
+for both interface orders.
 
 Non-array reference types in descriptors retain their nominal identity when
 the corresponding optional class is absent. When a compiled class's verified
@@ -719,6 +757,11 @@ preserves bytes returned with `unread` and supports the lookahead used by
 [Data input comparison](../tests/fixtures/DataInputStreamProbe.java)
 · [Pushback comparison](../tests/fixtures/PushbackInputStreamProbe.java)
 
+Run `bash tests/compare-buffered-transfer.sh` for direct bulk reads, marked
+buffers, subclasses and failed writes. On Java 21 and 25 an unmarked
+`BufferedInputStream` can drain its buffered prefix and delegate the rest
+of `transferTo` to the underlying stream.
+
 `SequenceInputStream` reads a pair or enumeration of streams in order and
 closes exhausted streams. It preserves partial reads and close failures.
 Java 9 and later also support `transferTo`.
@@ -759,6 +802,12 @@ the application to consume the entire payload. The `--kinds` option
 checks records and enums, which use their own serialization rules even
 when they implement `Externalizable`.
 
+Stream subclasses can enable `replaceObject` and `resolveObject` using
+`enableReplaceObject` and `enableResolveObject`. The stream hooks see the
+results of class-specific `writeReplace` and `readResolve` hooks.
+[The substitution comparison](../tests/compare-object-substitution.sh)
+checks both directions against OpenJDK and compares the serialized bytes.
+
 [The class annotation comparison](../tests/compare-object-annotations.sh)
 writes streams with `ObjectOutputStream.annotateClass` in OpenJDK and javawc,
 compares their bytes and reads each stream with the other runtime.
@@ -770,7 +819,19 @@ and preserves references to objects written inside annotations.
 uses a reader JAR without the original class. An override can return a
 linked class in another package when the name after the last dot matches.
 The stream descriptor retains the original name while `forClass()` returns
-the resolved class. Proxy class descriptors remain unsupported.
+the resolved class.
+
+Object streams use `TC_PROXYCLASSDESC` for generated proxy classes and
+preserve the declared interface order. The stream writes the invocation
+handler as `java.lang.reflect.Proxy.h`. The reader allocates the proxy
+before reading the handler so references back to the proxy retain their
+identity. Stream subclasses can override `annotateProxyClass` and
+`resolveProxyClass`. The [proxy stream comparison](../tests/compare-object-proxy-read.sh)
+checks custom annotations, class tokens, repeated references, and rejection
+of invalid proxy classes and incompatible replacement handlers.
+The [runtime proxy comparison](../tests/compare-object-runtime-proxy.sh)
+varies the order of two interfaces at run time and checks which interface
+declares the method received by the handler.
 
 ### ZIP and JAR processing
 
@@ -925,6 +986,19 @@ to check wrapper streams, transfers and declared exceptions.
 From Java 11, `Writer.nullWriter()` discards output while checking write
 ranges and closed state. Run `bash tests/compare-null-writer.sh` to check
 writes, appends, flushing and repeated close calls against OpenJDK.
+
+Run `bash tests/compare-byte-output-dispatch.sh` to compare
+`ByteArrayOutputStream.writeBytes`, `writeTo`, and the deprecated
+`toString(int)` overload. The destination of `writeTo` receives the
+actual backing array with the current byte count. On Java 21, a virtual
+thread supplies a copy to the destination. Subclasses can inspect
+or replace `buf` and `count`. Run `bash tests/compare-byte-output-storage.sh`
+to check array identity, capacity, mutations, resizing and reset.
+
+On Java 17 and later, `InputStreamReader.read(CharBuffer)` uses the
+reader's own decoder. Run `bash tests/compare-input-reader-buffer.sh` to
+compare array offsets, buffer positions, error paths and dispatch through
+subclasses across supported releases.
 
 `InputStreamReader` and `OutputStreamWriter` accept a provider name, a
 `Charset` instance or a caller-configured decoder or encoder. The first two
@@ -1178,6 +1252,15 @@ and unsigned `char` values in both conversion directions.
 [SwitchBootstraps](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/runtime/SwitchBootstraps.html)
 · [Primitive pattern comparison](../tests/fixtures/PrimitiveSwitchProbe.java)
 
+Applications can call all ten public methods of `ConstantBootstraps` directly.
+The class is available from Java 11 and `explicitCast` from Java 15.
+Run `bash tests/compare-runtime.sh --constant-bootstraps` to compare release
+visibility, primitive descriptors, enum and field lookups, class initialization,
+variable-arity invocation, casts and variable handles. The probe initializes
+`ConstantDescs` first where available. On OpenJDK 25.0.2 a cold call to
+`primitiveClass` can trigger an initialization cycle in `PrimitiveClassDescImpl`.
+javawc does not reproduce this initialization failure.
+
 The compiler resolves classfile dynamic constants loaded by `ldc`,
 `ldc_w`, and `ldc2_w`. For `ConstantBootstraps`, it
 supports null, primitive class, enum, static final, explicit casts, and static,
@@ -1236,8 +1319,18 @@ identity. `erase()`, `generic()`, `wrap()`, and `unwrap()` return
 canonical signatures as well. `fromMethodDescriptorString()` resolves types
 through the supplied class loader without initializing them. It reports
 missing types with the original cause. Some malformed descriptors have
-different exception detail messages from OpenJDK. The cache retains the
-signatures for the lifetime of the Wasm instance. Bootstrap arguments can include a
+different exception detail messages from OpenJDK. The runtime shares
+interned signatures across Wasm images in the same store. Class mirrors
+from different defining loaders remain distinct keys. These entries stay
+live for the lifetime of the store. Run
+`bash tests/compare-runtime.sh --method-type-factory` on JDK 25 to check
+constant-pool and factory identity and same-name classes in separate
+loaders. Use `--cross-image-descriptors` to test the cache with a hidden
+class initialized from an archive resource. The CLI test measures compilation
+time after initialization. Reading the descriptors and resolving the method
+type must leave the compilation counter unchanged.
+
+Bootstrap arguments can include a
 `CONSTANT_MethodHandle`. Full runtime lookup and method handle adaptation
 remain in progress.
 [ConstantBootstraps](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/invoke/ConstantBootstraps.html)
@@ -1336,7 +1429,9 @@ the read-only `Collections` wrappers, which share their backing sets and
 preserve ordered traversal and range queries. `SortedSet.spliterator()`
 exposes the source comparator. On Java 21 and later, `NavigableSet.reversed()`
 delegates to `descendingSet()` through the sequenced interfaces as well.
-The default reversal for non-navigable sorted sets remains in progress.
+The default `SortedSet.reversed()` also returns a live view for
+[non-navigable implementations](../tests/fixtures/SortedSetReversedProbe.java),
+including nested ranges.
 [Java SortedSet](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/SortedSet.html)
 · [Sorted collection comparison](../tests/fixtures/SortedSetProbe.java)
 · [Sequenced navigation comparison](../tests/fixtures/NavigableSetSequencedProbe.java)
@@ -1382,7 +1477,10 @@ at both ends, removal by occurrence, forward and descending iteration,
 bulk operations, typed array copies, cloning, and a late-binding
 spliterator. Java 21 and 25 also support a live `Deque.reversed()` view.
 Object streams preserve queue order, subclasses, and shared references.
-Spliterators for reversed views remain in progress.
+The reversed view uses a late-binding, ordered iterator spliterator for
+both sequential and parallel streams. Run
+`bash tests/compare-reversed-deque-spliterator.sh` to compare split batches,
+wrapped storage and changes made before and after binding.
 [ArrayDeque](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ArrayDeque.html)
 · [Deque serialization comparison](../tests/fixtures/SerializedArrayDequeProbe.java)
 
@@ -1591,9 +1689,51 @@ array collection, reduction, and compensated statistics. When a terminal
 preserves an input value, its signed zero or NaN payload survives the
 pipeline. Parallel execution remains in progress.
 
-Run `bash tests/compare-numeric-collectors.sh` to compare counting, integer
-and long sums and averages, including overflow, empty input, partial result
-merging and downstream use with `groupingBy`.
+Run `bash tests/compare-unmodifiable-collectors.sh` on Java 11 or later to
+check list, set and both map collectors, including duplicate keys, nulls,
+grouping and independence from the mutable accumulation container.
+
+Run `bash tests/compare-reducing-collectors.sh` for `minBy`, `maxBy` and all
+three `reducing` overloads. The comparison includes empty input, ties, null
+values, partial result combination and grouped reductions.
+
+All three `Collectors.groupingByConcurrent` overloads synchronize on each
+group's result container when the downstream collector lacks `CONCURRENT`.
+Run `bash tests/compare-concurrent-grouping.sh` to check monitor ownership,
+release on failure, map factories, partial results and finishers. These
+checks do not exercise simultaneous updates from multiple threads.
+
+Use `bash tests/compare-concurrent-map-collector.sh` for all three
+`Collectors.toConcurrentMap` overloads. It checks the default map,
+a custom supplier, duplicate keys, null handling and partial result
+combination. It does not test simultaneous updates from multiple threads.
+
+Both `Collectors.partitioningBy` overloads return a fixed two-key map,
+including results for empty partitions. Run
+`bash tests/compare-partitioning.sh` for accumulation, downstream collectors
+and merging. Run `bash tests/compare-partition-views.sh` for map mutations,
+views, equality and immutable entries. Internal view and iterator class
+names and some exception messages can differ from OpenJDK.
+
+Run `bash tests/compare-flat-mapping.sh` for `Collectors.flatMapping` on
+JDK 11 or later. Each non-null mapped stream is consumed sequentially
+and closed, including when the downstream collector throws. The probe
+checks suppression of a distinct close exception.
+
+Run `bash tests/compare-teeing.sh` on JDK 17, 21 or 25 to compare
+`Collectors.teeing` with nested and grouped collectors. The test checks
+both downstream combiners and their shared characteristics. It does
+not exercise parallel scheduling.
+
+Run `bash tests/compare-summary-collectors.sh` to compare the three
+`summarizing` collectors, including partial results, grouped input and
+updates to the returned statistics.
+
+Run `bash tests/compare-numeric-collectors.sh` to compare counting and sums
+and averages for int, long and double. Cases include overflow, empty input,
+partial result merging and downstream use with `groupingBy`. The double
+collectors use compensated summation and follow the target JDK's mapper
+invocation count and rounding behavior.
 
 `Collectors.groupingBy` supports the default map, a downstream collector, and
 a supplied map factory. It invokes the downstream supplier and accumulator
@@ -2656,9 +2796,32 @@ when they are resolved, and applies the automatic-module rules. For system
 modules, JavaWC uses the selected Java release's module descriptors and
 default boot configuration. A type in an unresolved system module is also
 unavailable to `Class.forName`. A resolved type whose module or package is
-inaccessible produces `IllegalAccessError` at the Java operation. Dynamic
-module layers, runtime changes to module access, and additional system
-services and providers defined at run time remain in progress.
+inaccessible produces `IllegalAccessError` at the Java operation.
+
+The running module graph accepts `Module.addReads`, `addExports`, `addOpens`
+and `addUses`. Grants belong to the current store and preserve the identity
+of unnamed modules from different class loaders. They do not modify the
+original module descriptor. A qualified open also permits reflective access
+and resource lookup by the target module. A module that receives an open
+can delegate it. Run `bash tests/compare-module-updates.sh` to compare the
+same application and library JARs under OpenJDK and Wasmtime.
+
+For public classes in another named module, a bytecode reference that
+needs an additional read or export checks the live graph at first use.
+The result belongs to the referring class and its constant pool entry.
+A failed resolution still fails after a grant. Another class resolving
+the same target for the first time can succeed. Casting a null reference
+does not trigger resolution. Run `bash tests/compare-module-linkage.sh`
+to compare direct calls, construction, fields, arrays, casts, method and
+field handle constants, and initialization order. The test also compares
+method and constructor references, method type descriptors with array
+parameters, and dynamic constants with application-defined bootstraps.
+A method type and a class literal for the same class have independent
+resolution results. Bootstrap arguments that reuse the same constant pool
+entry share its result with bytecode loads.
+Superclass and superinterface checks during class definition still use the
+deployment graph. Dynamic module layers and
+providers defined at run time remain in progress.
 
 ```sh
 javawc-cli compile --module-path modules app.jar -o app.wasm
@@ -2952,6 +3115,27 @@ from the constant owner's context. Each entry caches its handle on first
 use. Loading the handle leaves target initialization until active use.
 Missing members and access failures raise Java linkage errors when the
 instruction executes.
+
+The public mode constants of `MethodHandles.Lookup` are available to
+reflection. Java 8 exposes four modes. Java 11 adds `MODULE` and
+`UNCONDITIONAL` to this set of supported targets. Java 17 and later
+also expose `ORIGINAL`. Run `bash tests/compare-lookup-constants.sh`
+to check visibility, modifiers and values.
+
+`Lookup.revealDirect` checks access to the underlying member and returns a
+`MethodHandleInfo` with the reference kind, declaring class, name, modifiers
+and nominal method type. The nominal type omits the receiver and uses
+`void` for constructors. `MethodHandleInfo.reflectAs` checks the supplied
+lookup again. Run `bash tests/compare-runtime.sh --reveal-direct` for the
+nine reference kinds, formatting, varargs, permission checks and invalid
+handles. The constant-pool comparison also checks the revealed kind and
+descriptor before class initialization.
+
+`MethodHandles.reflectAs` returns a fresh reflection object with ordinary
+access checks for direct method, constructor and field handles. The handle
+retains the access granted at lookup. Run
+`bash tests/compare-runtime.sh --reflect-handles` for lookup and unreflection
+cases and `--handle-constant` for all nine constant-pool reference kinds.
 
 `Lookup.findSpecial` selects a non-virtual implementation for a caller
 in the linked archive. The linker uses known caller classes, reference
@@ -3514,6 +3698,40 @@ sequences, ranges and character arrays, as well as `formatHex` and
 `toHexDigits` writing to an `Appendable`. The probe records calls to a
 custom sink so that differences in call order and partial writes are visible.
 
+`SplittableRandom` supports seeded draws, bounded values, `split()` and
+sized and unsized primitive streams. Java 11 adds `nextBytes`. From Java 17
+the runtime supports `SplittableGenerator`, including `split(source)` and
+lazy generator streams. The runtime delegates `rngs` to `splits`, so
+spliterator characteristics may differ. The no-argument constructor uses
+a clock and a counter. The secure seeding property remains open. Run `bash tests/compare-splittable-random.sh` to compare sequences.
+
+From Java 17, `RandomGeneratorFactory.of` and `RandomGenerator.of` accept
+`Random`, `SplittableRandom`, `SecureRandom`, `L32X64MixRandom`,
+`L64X128MixRandom`, `L64X128StarStarRandom`, `L64X256MixRandom`,
+`L64X1024MixRandom`, `L128X128MixRandom`, `L128X256MixRandom` and
+`L128X1024MixRandom`.
+The splittable and streamable interfaces accept `SplittableRandom`
+and all eight LXM generators. Both `RandomGeneratorFactory.getDefault()` and
+`RandomGenerator.getDefault()` select `L32X64MixRandom`.
+[The factory comparison](../tests/compare-random-generator-factory.sh)
+covers metadata, seeding and lookup errors. The [default generator
+comparison](../tests/compare-l32x64-mix-random.sh) checks long and byte
+array seeds, bounded values, splitting and lazy streams. The
+[L64 and L128 comparison](../tests/compare-l64x128-mix-random.sh)
+also checks zero-state recovery and splitting with a separate source for
+the 128-bit, 256-bit and 1024-bit XBG variants. For `L128X256MixRandom`,
+OpenJDK 17 falls back to unseeded construction when given a byte array.
+JavaWC follows this behavior on target 17. Targets 21 and 25 use the supplied
+bytes.
+Without a seed, the default generator uses a clock and a counter.
+
+`RandomGeneratorFactory.all()` streams the eleven registered factories.
+The [discovery comparison](../tests/compare-random-generator-all.sh) checks
+the generic return type, metadata and seeded output independently of encounter
+order. It omits `Xoroshiro128PlusPlus` and `Xoshiro256PlusPlus` from the
+OpenJDK reference output. These two jumpable generators and the
+`java.util.secureRandomSeed` property remain open.
+
 From Java 17, `Random` implements `RandomGenerator`. An application can
 supply `nextLong()` and inherit `nextBytes`, `nextBoolean`, and the
 unbounded and bounded forms of `nextInt`, `nextLong`, `nextFloat` and
@@ -3602,6 +3820,25 @@ Reflective methods and constructors with the same parameter list share the
 lookup checks for that list. Invocation adapters share argument conversion,
 receiver and arity checks, and the wrapper for exceptions thrown by the target.
 [Reflection invocation comparison](../tests/fixtures/ReflectionInvocationProbe.java)
+
+The linker recognizes literal interface lists at proxy factory calls.
+When a list can change, it retains single-interface candidates from the
+application. Wasmtime creates other platform proxies on demand for the
+requested loader and ordered list of interfaces. Standalone images without
+the runtime factory retain platform candidates at compile time. Run
+`bash tests/measure-object-stream.sh` to measure the Wasm generated for
+an application that selects its proxy interfaces at run time. Run
+`bash tests/compare-proxy-factory-scope.sh` to compare literal calls and
+a mixture of literal and mutable arguments, including proxy class identity,
+interface order and invalid inputs.
+
+`Class.accessFlags()` uses the raw classfile flags for top-level classes
+and the reflected modifiers for nested classes and arrays. Primitive
+types use their public, final and abstract modifiers. Run
+`bash tests/compare-class-access-flags.sh` to compare Java 21 and 25
+with OpenJDK, including generated lambdas, proxies and a Java 8 class
+loaded through `defineClass`. On earlier targets the probe checks that
+the method is absent.
 
 `Field`, `Method`, and `Constructor` expose the `Member` interface, including
 their declaring class, name, modifiers, and synthetic flag. On supported
@@ -3707,6 +3944,16 @@ show up to five levels. Java 8 and 11 preserve the older message behavior.
 Run `bash tests/compare-runtime.sh --null-detail` and
 `bash tests/compare-runtime.sh --null-flow` to compare classes built with
 and without debug information.
+
+`Throwable.getCause()`, `addSuppressed()` and `getSuppressed()` synchronize
+on the throwable. On Java 8 and 11, `ExceptionInInitializerError`,
+`ClassNotFoundException`, `UndeclaredThrowableException` and
+`PrivilegedActionException` declare their own unsynchronized `getCause()`.
+On Java 17, 21 and 25 they inherit the synchronized method.
+Run `bash tests/compare-runtime.sh --initialization-failure` to compare
+reflection, exception chains and lock contention. The [class resource
+comparison](../tests/compare-throwable-declarations.sh) checks these
+declarations in the virtual class files returned by the system loader.
 
 A failed class initializer propagates an `Error` or wraps another throwable
 in `ExceptionInInitializerError`. Later uses throw `NoClassDefFoundError`.
@@ -4080,6 +4327,23 @@ name. Control character checks still apply. Run
 `bash tests/compare-servlet.sh --header-octets` for Jakarta and Tomcat 11
 or `--legacy-header-octets` for the javax alias and Tomcat 9.
 
+Run `bash tests/compare-servlet.sh --fixed-length` or `--legacy-fixed-length`
+to compare declared lengths with the bytes sent on close. A short servlet
+response retains its declared length so clients can detect truncation.
+With a persistent connection JavaWC closes immediately after the short
+body. Tomcat 11 kept the connection open for the full 1.5-second probe.
+
+Run `bash tests/compare-servlet.sh --session-cookie-order` or
+`--legacy-session-cookie-order` to compare the order of generated and
+application cookies. The container replaces matching session cookies in
+place. An existing session can change its ID after commit without sending
+another cookie.
+
+Run `bash tests/compare-servlet.sh --writer-surrogates` or
+`--legacy-writer-surrogates` for byte comparisons against Tomcat. The host
+holds a high surrogate across writes and flushes. Reset clears it and a
+dangling final high surrogate contributes no bytes at response completion.
+
 Run `bash tests/compare-servlet.sh --response-reset` or `--legacy-response-reset`
 to compare session cookies after session creation and ID rotation. A full
 response reset discards a pending cookie and keeps the session alive.
@@ -4321,6 +4585,47 @@ Run `bash tests/compare-servlet.sh --default-missing` to compare
 [missing static resources](../tests/fixtures/ServletDefaultMissingProbe.java)
 with Tomcat.
 
+When a request listener fails, subsequent callbacks in that phase stop.
+The request retains the original throwable in
+`RequestDispatcher.ERROR_EXCEPTION`. Initialization failure skips the
+servlet. Synchronous destruction failure before commit produces a default
+500 response. A committed response and a response at asynchronous completion
+keep their original status, headers and body. Run
+`bash tests/compare-servlet.sh --request-listener-failure` or
+`--legacy-request-listener-failure`. The comparison normalizes differences
+in the formatting of default HTML error pages.
+
+During servlet startup and shutdown, path-based dispatcher lookup on
+`ServletContext` returns null. Named lookup is available during startup.
+An initializer can save a named dispatcher and use it later to include a
+servlet. Empty and relative paths raise `IllegalArgumentException` even
+before routing starts. Recompile existing WARs for the empty-path check.
+
+Programmatically registered context listeners share a restricted
+`ServletContext` across startup and shutdown. Declared listeners receive
+the ordinary context. Both views share attributes. The restricted view
+rejects registration changes and access to registration and session
+configuration. For effective Servlet versions below 6, it also restricts
+effective version, class loader and session timeout queries. javawc uses
+the deployment descriptor version for this decision. An old descriptor
+on a newer container can therefore give different results. Run
+`bash tests/compare-servlet.sh` with `--legacy-listener-context`,
+`--servlet5-listener-context` or `--dynamic-listener-context` to compare
+these callbacks with Tomcat 9, 10.0 or 11 respectively.
+
+Servlet lifecycle and attribute events share the same `java.util.EventObject`
+as JavaBeans and SSL session events. Subclasses can read the inherited
+`protected transient source` field. Run
+`bash tests/compare-servlet.sh --event-source` or `--legacy-event-source`
+to compare listener callbacks, field access, string rendering and null
+source errors with Tomcat.
+
+The default `HttpServletRequest.getHttpServletMapping()` on an application
+request returns a fresh mapping with three empty strings and a null match
+type. Container requests and delegating wrappers retain the actual mapping.
+Run `bash tests/compare-servlet.sh --default-mapping` or
+`--legacy-default-mapping` for the Jakarta and javax comparisons.
+
 Asynchronous dispatch to the default servlet also runs the mapped filters
 when the target is missing. If a configured error page is absent, an error
 filter can supply the response. Otherwise the original status is retained
@@ -4382,10 +4687,29 @@ throws. Replacement and removal events carry the previous attribute value.
 The context exposes its display name, path, class loader, Servlet version, and
 descriptor initialization parameters.
 
+During initial dispatch, if a request attribute listener throws, the runtime
+stores the exception in `RequestDispatcher.ERROR_EXCEPTION` and continues
+notifying the remaining listeners. A later failure replaces the exception.
+Run `bash tests/compare-servlet.sh --request-attribute-failure` or use
+`--legacy-request-attribute-failure` for Tomcat 9. Both comparisons cover
+asynchronous recovery and explicit completion. The legacy comparison omits
+an idle request with an unhandled asynchronous error because Tomcat 9.0.118
+closed the connection in that case.
+
 `ServletContextListener` runs before filter and servlet initialization and
-after their destruction. Context attributes retain guest object references
+after their destruction. If listener construction or initialization fails,
+the container attempts the remaining callbacks in that phase, logs the
+causes and rejects deployment. A failing destruction callback is logged
+and the remaining listeners still run. See the
+[context lifecycle comparison](../tests/fixtures/ServletContextListenerFailureProbe.java).
+Context attributes retain guest object references
 across requests, and `ServletContextAttributeListener` receives changes in
 descriptor order. The context remains available to the shutdown callbacks.
+When a context or session attribute listener throws, the container keeps
+the change, reports the exception and calls the remaining listeners.
+These failures leave the request error attribute alone. Run
+`bash tests/compare-servlet.sh --scope-attribute-failure` or use
+`--legacy-scope-attribute-failure` for Tomcat 9.
 
 `HttpSession` resumes a deployment's session through a cookie or a URL path
 parameter. The embedded host retains the WasmGC session object across requests,
@@ -4407,6 +4731,19 @@ Session attribute objects that implement `HttpSessionBindingListener` receive
 `valueBound` before insertion and `valueUnbound` after replacement or removal,
 including invalidation, timeout, and shutdown. These callbacks require no
 descriptor registration and run on the same Java object stored in the session.
+If a binding callback throws during insertion or replacement, the container
+logs the failure and continues. On explicit removal, a failing unbind leaves
+the attribute removed and propagates the exception without an attribute
+removal event. Invalidation still processes other attributes. On replacement,
+`valueUnbound` receives an event whose value is null. On removal or
+invalidation the event carries the departing value. As in Tomcat 9 and 11,
+attribute listeners reuse the event from `valueBound` for additions and
+replacements and from `valueUnbound` for removals. When a new object
+receives `valueBound`, `attributeReplaced` therefore sees the new value.
+Setting the same object again skips both binding callbacks and sends a
+fresh event to `attributeReplaced`.
+Run `bash tests/compare-servlet.sh --session-binding-failure` or use
+`--legacy-session-binding-failure` for Tomcat 9.
 
 For a WAR with `<distributable/>` in `web.xml` and all included web
 fragments, `HttpSession.setAttribute` checks `java.io.Serializable` before
@@ -4958,8 +5295,15 @@ requests. Each send takes a separate request snapshot. A response retains
 that hop's request and formats it as `(METHOD URI) status`. Repeated calls to
 `request.headers()` reuse the same immutable headers and map. Empty requests
 and `HttpHeaders.of` share the empty headers instance.
+Same-origin redirects retain the sent request's `HttpHeaders` instance.
+A change of authority filters the forwarded fields while keeping the
+original spelling and order of repeated header values. The HTTP version
+`Optional` is shared across both kinds of redirect. The Java 21 target
+follows 21.0.13.1 here. In 21.0.2 a change to the URI user information
+alone can leave the original headers in place.
 Run `bash tests/compare-runtime.sh --http-response-history` to compare
-direct requests, a 307 followed by a 302, and an asynchronous redirect.
+direct requests, a 307 followed by a 302, and asynchronous redirects
+against a loopback server that echoes forwarded headers.
 
 If the connect or request deadline expires during the TLS handshake,
 `HttpClient` reports `HttpConnectTimeoutException` with a
@@ -4998,6 +5342,14 @@ runtime reads the property on the first exchange and shares the setting
 across clients. A partial response header prevents this retry.
 Run `bash tests/compare-http-method-retry.sh` to compare both the Java
 results and the requests received by a loopback server.
+
+On the Java 25 target, an HTTP/2 `REFUSED_STREAM` before final response
+headers allows one retry within the retry budget. If a GOAWAY excludes
+the request stream, the retry uses a new connection. A POST retry
+subscribes to the body publisher again. A reset after final headers
+does not trigger a retry. Run `bash tests/compare-http2-retry.sh` for
+cleartext and TLS comparisons. The Java 21 checks compare request counts
+and exception classes only.
 
 `sendAsync()` starts a Rust transport
 task and returns a `CompletableFuture` before the response arrives. Multiple
@@ -6328,6 +6680,18 @@ supplied by the caller open.
 [Path copy comparison](../tests/fixtures/FilesPathCopyProbe.java)
 · [Stream copy comparison](../tests/fixtures/FilesStreamCopyProbe.java)
 
+Across providers, JavaWC streams the file contents and copies directories
+without their children. A move deletes the source after copying succeeds.
+If setting attributes fails, the runtime attempts to delete the destination
+and records any cleanup exception as suppressed. Run
+`bash tests/compare-foreign-files.sh` to check both transfer directions,
+attribute handling and unsupported atomic moves.
+
+Run `bash tests/compare-file-system-path.sh` to compare the Path overloads
+of `FileSystems.newFileSystem`. The runtime tries installed providers and
+then providers visible to the supplied class loader. The built-in ZipFS
+provider remains unimplemented.
+
 The default filesystem exposes one store per distinct mount visible through
 WASI directory preopens. Without preopens, the iterable is empty.
 Run `bash tests/compare-file-stores.sh` to check repeated traversal and aliases.
@@ -6808,6 +7172,41 @@ be inspected without loading the referenced classes.
 Run `bash tests/compare-runtime.sh --class-elements` with JDK 25 to compare
 these views against OpenJDK. Use `--symbolic-descriptors` to compare
 `ClassDesc` and `MethodTypeDesc` queries on JDK 17, 21 or 25.
+Run `bash tests/compare-runtime.sh --type-descriptor` to compare generic
+`TypeDescriptor.OfField` and `OfMethod` calls on class mirrors, method types
+and their symbolic descriptors. The bridge methods check the runtime type
+of the entire varargs array, even when it is empty.
+Run `bash tests/compare-runtime.sh --constant-descs` to check shared
+`ConstantDescs` fields and reference identity in method descriptors.
+Java 17 exposes the 46 class descriptors and `DEFAULT_NAME`. Java 21 and
+25 also expose `MTD_void`, `INIT_NAME` and `CLASS_INIT_NAME`. Java 25
+reuses primitive descriptors and the parsed `()V` constant. Bootstrap
+method handles and the dynamic null and boolean constants remain unsupported.
+
+Use `--edit-descriptors` to compare package and nested names, method
+descriptor factories and parameter and return type edits without loading
+the named classes. Java 17 retains the varargs array passed to
+`MethodTypeDesc.of`. Java 21 and 25 copy it and also support the list
+overload.
+
+Run `bash tests/compare-runtime.sh --resolve-descriptors` with JDK 17, 21
+or 25 to check class and method type identity, hidden components, lookup
+visibility and lazy initialization. A missing parameter type during method
+resolution raises `TypeNotPresentException` on Java 17 and 21 and
+`ClassNotFoundException` on Java 25.
+
+Use `--constant-values` for boxed int, long, float, double and string identity
+through the erased interfaces, including NaN payloads. Other boxed types
+that require dynamic constant descriptors remain unsupported.
+
+Run `bash tests/compare-boot-descriptors.sh /path/to/spring-boot-loader.jar`
+to repeat descriptor resolution with the application class in the classes
+directory and its nested type and hidden class resource in a library JAR.
+Append `--reveal-direct` to put the interface used by the method handle in
+the nested library and compare `MethodHandleInfo` across that boundary.
+The test runs both Spring Boot launchers and moves each archive out of the
+way before executing its compiled Wasm.
+
 Class generation and modification through `CodeBuilder` remain in progress.
 [Class-File API comparison](../tests/fixtures/ClassFileApiProbe.java)
 
@@ -7358,6 +7757,13 @@ and `FileFilter` callbacks within the directory capabilities of the store.
 Run `bash tests/compare-file-filters.sh` to compare filtered listings,
 object identity, null filters, exceptions and relative paths.
 
+For `print(Object)` and `println(Object)`, `PrintStream` converts the object
+to a string before acquiring the stream monitor. For output streams,
+Java 8 captures the line separator at construction. Later supported
+releases use the startup value. Run `bash tests/compare-print-stream-object.sh`
+to compare monitor ownership and line endings with both default and
+custom startup properties.
+
 `System.setOut` and `System.setErr` accept Java `PrintStream` instances over
 an `OutputStream`. Command output, Java 25 `IO` calls, and exception traces
 follow the replacement streams. Print streams support explicit encodings,
@@ -7640,6 +8046,25 @@ The archive runtime provides character output through `BufferedWriter`,
 across writes, and `PrintWriter` records I/O errors for `checkError()`. Servlet
 response writers use the same `PrintWriter` methods and retain the response's
 charset and buffer handling.
+
+Run `bash tests/compare-array-reader-dispatch.sh` for single-character reads
+from `StringReader` and `CharArrayReader` and for the release-specific
+`CharArrayReader.read(CharBuffer)` override. The single-character paths
+read directly from the backing store.
+
+Run `bash tests/compare-writer-append.sh` to check subsequences and calls
+through `Appendable`, `Writer` and `PrintWriter`, including the bridge methods
+for covariant return types.
+
+Run `bash tests/compare-print-writer-dispatch.sh` to compare overrides of
+`print` and `println`, conversion before locking for `println(Object)`,
+and lock release after exceptions with both default and custom separators.
+
+Run `bash tests/compare-buffered-writer.sh` to compare individual UTF-16
+code units, string slices and line separators with OpenJDK. A custom
+`Writer` can modify the characters it receives without changing the
+source string. Run `bash tests/compare-writer-buffer.sh` to check buffer reuse,
+locking and exceptions in the default `Writer` methods.
 
 `PrintWriter` accepts paths and `File` objects with the default encoding, a
 charset name or a `Charset` instance. The overloads taking a `Charset` are

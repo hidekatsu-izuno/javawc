@@ -30,3 +30,9 @@ reject weak handle registration.
 The weak-collection generation exposed through `StoreContext` lets the
 archive runtime skip re-scanning each reference queue until GC has processed
 weak slots again.
+
+The `ArrayRef::copy_*_range_to_slice` and `copy_*_range_from_slice` methods
+transfer i8, i16, i32, i64, f32 and f64 arrays by element index. They check
+the exact storage type, bounds and write permission before accessing the
+range under a no-GC guard. Numeric values use little-endian encoding,
+including the original NaN payloads. No guest pointer leaves the copy.

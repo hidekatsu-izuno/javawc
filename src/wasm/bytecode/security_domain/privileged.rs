@@ -282,6 +282,7 @@ fn check_permissions<R: Read + Seek>(
 pub(in crate::wasm::bytecode) enum ExceptionMethod {
     Init,
     GetException,
+    LegacyCause,
     ToString,
 }
 
@@ -289,6 +290,7 @@ impl ExceptionMethod {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::PrivilegedException, "<init>", "(Ljava/lang/Exception;)V") => Self::Init,
+        (Class::PrivilegedException, "getCause", "()Ljava/lang/Throwable;") => Self::LegacyCause,
         (Class::PrivilegedException, "getException", "()Ljava/lang/Exception;") => Self::GetException,
         (Class::PrivilegedException, "toString", "()Ljava/lang/String;") => Self::ToString,
     }
@@ -315,7 +317,9 @@ impl ExceptionMethod {
                     },
                 ]);
             }
-            Self::GetException => field(class, exceptions::CAUSE_FIELD, 0, code),
+            Self::GetException | Self::LegacyCause => {
+                field(class, exceptions::CAUSE_FIELD, 0, code)
+            }
             Self::ToString => {
                 const CAUSE: u32 = 1;
                 const NAME: u32 = 2;

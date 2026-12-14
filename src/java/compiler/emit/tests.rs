@@ -2709,7 +2709,17 @@ fn emits_constants_for_static_and_instance_fields_and_keeps_runtime_initializers
             .iter()
             .find(|class| class.internal_name == name)
             .unwrap();
-        ClassFile::read(&class.bytes, release, false).unwrap()
+        // The VM ignores instance ConstantValue attributes. The compiler's
+        // classpath model preserves them for constant-expression checking.
+        let runtime = ClassFile::read(&class.bytes, release, false).unwrap();
+        assert!(
+            runtime
+                .fields
+                .iter()
+                .filter(|f| f.access & STATIC == 0)
+                .all(|f| f.constant.is_none())
+        );
+        ClassFile::read_model(&class.bytes).unwrap().0
     };
     let owner = read("Example");
     let field = |name: &str| {

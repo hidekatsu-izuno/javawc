@@ -20,6 +20,8 @@ public final class ClassTypeProbe {
         System.out.println(Object[].class.isAssignableFrom(int[].class));
         System.out.println(Object[].class.isAssignableFrom(int[][].class));
         System.out.println(Serializable.class.isAssignableFrom(int[].class));
+        System.out.println(Serializable.class.isAssignableFrom(String.class));
+        System.out.println(Serializable[].class.isAssignableFrom(String[].class));
         System.out.println(Cloneable.class.isAssignableFrom(Derived[].class));
         System.out.println(int.class.isAssignableFrom(int.class));
         System.out.println(Object.class.isAssignableFrom(int.class));

@@ -276,6 +276,7 @@ fn send<T>(
             retry_limit: None,
             replay: Replay::Disabled,
             retry_connect: None,
+            retry_unprocessed: false,
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
@@ -348,6 +349,7 @@ fn send_with_policy<T: 'static>(
             features,
             runtime_state.map(|runtime| runtime(caller.data_mut())),
         ),
+        retry_unprocessed: release >= 25 && features & abi::HTTP_RETRY_UNPROCESSED != 0,
         replay: Replay::policy(
             features,
             runtime_state.map(|runtime| runtime(caller.data_mut())),
@@ -605,6 +607,7 @@ fn finish_transfer<T>(
                 | TransferError::MissingLocation
                 | TransferError::RetryLimit
                 | TransferError::RetryLimitAfterConnect
+                | TransferError::Unprocessed { .. }
                 | TransferError::Refused { .. }
                 | TransferError::RetryLimitAfterNoHead
                 | TransferError::NoResponseHead(_) => None,
@@ -645,6 +648,16 @@ fn finish_transfer<T>(
     // know the HttpResponse interface, so classify each concrete hop here.
     let classifier = runtime.zip(super::array_classes::object_classifier(caller));
     let mut previous = None;
+    let mut previous_address = String::new();
+    let mut sent = fields;
+    let mut views = if last > 0 && request_fields > layout::REQUEST_HEADERS_VIEW as usize {
+        reference_field(&mut *caller, &original, layout::REQUEST_HEADERS_VIEW)?
+            .map(|value| value.as_array(&*caller))
+            .transpose()?
+            .flatten()
+    } else {
+        None
+    };
     for (index, hop) in hops.into_iter().enumerate() {
         let request = if index == 0 {
             original
@@ -661,7 +674,23 @@ fn finish_transfer<T>(
                 hop.request.method.as_str().encode_utf16(),
             )?;
             let method = struct_like(caller, &method_text, &[entry(chars)])?;
-            let sent = header_arrays(caller, &fields, &address_chars, &hop.request.headers)?;
+            if !redirect::same_origin(&previous_address, &hop.request.address) {
+                // Hyper normalizes names to lowercase. Keep the original Java
+                // strings and duplicate order, retaining only forwarded fields.
+                let mut forwarded = Vec::new();
+                for (name, value) in pair_arrays(caller, &sent)? {
+                    if hop.request.headers.contains_key(string(caller, &name)?) {
+                        forwarded.extend([entry(name), entry(value)]);
+                    }
+                }
+                sent = array(&mut *caller, &sent, &forwarded)?;
+                if let Some(cache) = views {
+                    let mut slots: Vec<_> = cache.elems(&mut *caller)?.collect();
+                    let header_slot = (layout::REQUEST_HEADERS - layout::REQUEST_PUBLISHER) as usize;
+                    *slots.get_mut(header_slot).context("invalid request views")? = Val::AnyRef(None);
+                    views = Some(array(&mut *caller, &cache, &slots)?);
+                }
+            }
             let publisher = publisher.filter(|_| hop.request.body.is_some());
             let fields = [
                 structure(uri),
@@ -671,10 +700,11 @@ fn finish_transfer<T>(
                 Val::AnyRef(timeout),
                 Val::I32(hop.request.version),
                 Val::I32(hop.request.expect_continue),
-                Val::AnyRef(None),
+                views.map_or(Val::AnyRef(None), entry),
             ];
             struct_like(caller, &original, &fields[..request_fields])?
         };
+        previous_address = hop.request.address;
         let response_body = if index == last {
             let body = body.take().expect("final response body");
             match (mode, body) {
@@ -769,7 +799,8 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
             | abi::HTTP_ENFORCE_INTERIM_LIMIT
             | abi::HTTP_REPLAY_EMPTY_HEAD
             | abi::HTTP_OBSERVE_CHUNK_CONTROL
-            | abi::HTTP_RETRY_CONNECT);
+            | abi::HTTP_RETRY_CONNECT
+            | abi::HTTP_RETRY_UNPROCESSED);
     let policy = encoded & !features;
     ensure!(
         matches!(
@@ -931,6 +962,7 @@ enum TransferError {
     RetryLimit,
     RetryLimitAfterNoHead,
     RetryLimitAfterConnect,
+    Unprocessed { retry_limit: bool },
     Refused { closed_channel: bool },
     NoResponseHead(expect::Closure),
     Protocol(String),
@@ -1106,6 +1138,7 @@ struct TransferOptions {
     retry_limit: Option<usize>,
     replay: Replay,
     retry_connect: Option<bool>,
+    retry_unprocessed: bool,
     observe_chunk_control: bool,
     interim_limit: u32,
     header_limit: usize,
@@ -1135,6 +1168,7 @@ async fn transfer(
         retry_limit,
         replay,
         retry_connect,
+        retry_unprocessed,
         observe_chunk_control,
         interim_limit,
         header_limit,
@@ -1496,6 +1530,8 @@ async fn transfer(
                         .remove::<http_tls::chunk_control::Recording>(),
                     release,
                 )
+            } else if negotiated_version == abi::HTTP_VERSION_2 && retry_unprocessed {
+                body_eof::Framing::Http2
             } else {
                 body_eof::Framing::default()
             };
@@ -1560,6 +1596,18 @@ async fn transfer(
                 // or authentication response establishes a new logical request.
                 replayed = true;
                 exhausted = TransferError::RetryLimitAfterNoHead;
+                connect_started = None;
+                continue;
+            }
+            Err(TransferError::Transport(Error::HttpResponseIncomplete)) if retry_unprocessed => {
+                // The peer rejected this stream before processing the request, so all
+                // methods can retry. The pool keeps a reset stream's connection and
+                // moves to a new one when the peer has sent GOAWAY.
+                if replayed {
+                    return Err(TransferError::Unprocessed { retry_limit: false });
+                }
+                replayed = true;
+                exhausted = TransferError::Unprocessed { retry_limit: true };
                 connect_started = None;
                 continue;
             }
@@ -1659,6 +1707,8 @@ fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
         TransferError::MissingAuthority => abi::HTTP_MISSING_REDIRECT_AUTHORITY,
         TransferError::RetryLimit => abi::HTTP_RETRY_LIMIT,
         TransferError::RetryLimitAfterConnect => abi::HTTP_CONNECT_RETRY_LIMIT,
+        TransferError::Unprocessed { retry_limit: false } => abi::HTTP_UNPROCESSED,
+        TransferError::Unprocessed { retry_limit: true } => abi::HTTP_UNPROCESSED_RETRY_LIMIT,
         TransferError::Refused {
             closed_channel: true,
         } => abi::HTTP_CONNECT_CLOSED,

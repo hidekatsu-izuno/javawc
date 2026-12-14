@@ -173,6 +173,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         }
         super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
         Builtin::LocalDate(class) => class.enum_names(),
+        Builtin::Text(super::text::Class::NumberStyle) if release >= 12 => Some(&["SHORT", "LONG"]),
         Builtin::Collections(super::collections::Class::LocaleCategory) => {
             Some(super::collections::locale::CATEGORIES)
         }

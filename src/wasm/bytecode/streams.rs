@@ -149,20 +149,54 @@ pub(in crate::wasm::bytecode) enum Class {
     JsonObjectFinish,
     JsonGroupFinish,
     NumericSupplier,
+    FloatingSupplier,
+    ReductionSupplier,
+    TeeSupplier,
+    PartitionSupplier,
+    IntStatsSupplier,
+    LongStatsSupplier,
+    DoubleStatsSupplier,
+    ReductionState,
+    TeeState,
     NumericAccumulator,
+    FloatingAccumulator,
+    ReductionAccumulator,
+    TeeAccumulator,
+    PartitionAccumulator,
+    IntStatsAccumulator,
+    LongStatsAccumulator,
+    DoubleStatsAccumulator,
     NumericCombiner,
+    FloatingCombiner,
+    ReductionCombiner,
+    TeeCombiner,
+    PartitionCombiner,
+    IntStatsCombiner,
+    LongStatsCombiner,
+    DoubleStatsCombiner,
     NumericFinisher,
+    FloatingFinisher,
+    ReductionFinisher,
+    TeeFinisher,
+    PartitionFinisher,
+    ListCopyFinisher,
+    SetCopyFinisher,
+    MapCopyFinisher,
     JoinSupplier,
     JoinAccumulator,
     JoinCombiner,
     JoinFinisher,
     GroupMapSupplier,
+    ConcurrentMapSupplier,
     GroupContainerFactory,
     GroupAccumulator,
+    ConcurrentGroupAccumulator,
     GroupCombiner,
     GroupFinisher,
     GroupValueFinisher,
     AdaptedAccumulator,
+    FlatAccumulator,
+    FlatConsumer,
     UniqueMapAccumulator,
     MergingMapAccumulator,
     UniqueMapCombiner,
@@ -267,20 +301,54 @@ impl Class {
         Self::JsonObjectFinish,
         Self::JsonGroupFinish,
         Self::NumericSupplier,
+        Self::FloatingSupplier,
+        Self::ReductionSupplier,
+        Self::TeeSupplier,
+        Self::PartitionSupplier,
+        Self::IntStatsSupplier,
+        Self::LongStatsSupplier,
+        Self::DoubleStatsSupplier,
+        Self::ReductionState,
+        Self::TeeState,
         Self::NumericAccumulator,
+        Self::FloatingAccumulator,
+        Self::ReductionAccumulator,
+        Self::TeeAccumulator,
+        Self::PartitionAccumulator,
+        Self::IntStatsAccumulator,
+        Self::LongStatsAccumulator,
+        Self::DoubleStatsAccumulator,
         Self::NumericCombiner,
+        Self::FloatingCombiner,
+        Self::ReductionCombiner,
+        Self::TeeCombiner,
+        Self::PartitionCombiner,
+        Self::IntStatsCombiner,
+        Self::LongStatsCombiner,
+        Self::DoubleStatsCombiner,
         Self::NumericFinisher,
+        Self::FloatingFinisher,
+        Self::ReductionFinisher,
+        Self::TeeFinisher,
+        Self::PartitionFinisher,
+        Self::ListCopyFinisher,
+        Self::SetCopyFinisher,
+        Self::MapCopyFinisher,
         Self::JoinSupplier,
         Self::JoinAccumulator,
         Self::JoinCombiner,
         Self::JoinFinisher,
         Self::GroupMapSupplier,
+        Self::ConcurrentMapSupplier,
         Self::GroupContainerFactory,
         Self::GroupAccumulator,
+        Self::ConcurrentGroupAccumulator,
         Self::GroupCombiner,
         Self::GroupFinisher,
         Self::GroupValueFinisher,
         Self::AdaptedAccumulator,
+        Self::FlatAccumulator,
+        Self::FlatConsumer,
         Self::UniqueMapAccumulator,
         Self::MergingMapAccumulator,
         Self::UniqueMapCombiner,
@@ -393,19 +461,55 @@ impl Class {
             Self::JsonObjectFinish => "javawc/internal/JsonObjectFinish",
             Self::JsonGroupFinish => "javawc/internal/JsonGroupFinish",
             Self::NumericSupplier => "javawc/internal/CollectorNumericSupplier",
+            Self::FloatingSupplier => "javawc/internal/CollectorFloatingSupplier",
+            Self::ReductionState => "javawc/internal/CollectorReductionState",
+            Self::TeeState => "javawc/internal/CollectorTeeState",
+            Self::ReductionSupplier => "javawc/internal/CollectorReductionSupplier",
+            Self::TeeSupplier => "javawc/internal/CollectorTeeSupplier",
+            Self::PartitionSupplier => "javawc/internal/CollectorPartitionSupplier",
+            Self::IntStatsSupplier => "javawc/internal/CollectorIntStatsSupplier",
+            Self::LongStatsSupplier => "javawc/internal/CollectorLongStatsSupplier",
+            Self::DoubleStatsSupplier => "javawc/internal/CollectorDoubleStatsSupplier",
             Self::JoinSupplier => "javawc/internal/CollectorJoinSupplier",
             Self::NumericAccumulator => "javawc/internal/CollectorNumericAccumulator",
+            Self::FloatingAccumulator => "javawc/internal/CollectorFloatingAccumulator",
+            Self::ReductionAccumulator => "javawc/internal/CollectorReductionAccumulator",
+            Self::TeeAccumulator => "javawc/internal/CollectorTeeAccumulator",
+            Self::PartitionAccumulator => "javawc/internal/CollectorPartitionAccumulator",
+            Self::IntStatsAccumulator => "javawc/internal/CollectorIntStatsAccumulator",
+            Self::LongStatsAccumulator => "javawc/internal/CollectorLongStatsAccumulator",
+            Self::DoubleStatsAccumulator => "javawc/internal/CollectorDoubleStatsAccumulator",
             Self::JoinAccumulator => "javawc/internal/CollectorJoinAccumulator",
             Self::NumericCombiner => "javawc/internal/CollectorNumericCombiner",
+            Self::FloatingCombiner => "javawc/internal/CollectorFloatingCombiner",
+            Self::ReductionCombiner => "javawc/internal/CollectorReductionCombiner",
+            Self::TeeCombiner => "javawc/internal/CollectorTeeCombiner",
+            Self::PartitionCombiner => "javawc/internal/CollectorPartitionCombiner",
+            Self::IntStatsCombiner => "javawc/internal/CollectorIntStatsCombiner",
+            Self::LongStatsCombiner => "javawc/internal/CollectorLongStatsCombiner",
+            Self::DoubleStatsCombiner => "javawc/internal/CollectorDoubleStatsCombiner",
             Self::JoinCombiner => "javawc/internal/CollectorJoinCombiner",
             Self::NumericFinisher => "javawc/internal/CollectorNumericFinisher",
+            Self::FloatingFinisher => "javawc/internal/CollectorFloatingFinisher",
+            Self::ReductionFinisher => "javawc/internal/CollectorReductionFinisher",
+            Self::TeeFinisher => "javawc/internal/CollectorTeeFinisher",
+            Self::PartitionFinisher => "javawc/internal/CollectorPartitionFinisher",
+            Self::ListCopyFinisher => "javawc/internal/CollectorListCopyFinisher",
+            Self::SetCopyFinisher => "javawc/internal/CollectorSetCopyFinisher",
+            Self::MapCopyFinisher => "javawc/internal/CollectorMapCopyFinisher",
             Self::JoinFinisher => "javawc/internal/CollectorJoinFinisher",
+            Self::ConcurrentMapSupplier => "javawc/internal/CollectorConcurrentMapSupplier",
             Self::GroupMapSupplier => "javawc/internal/CollectorGroupMapSupplier",
             Self::GroupContainerFactory => "javawc/internal/CollectorGroupContainerFactory",
+            Self::ConcurrentGroupAccumulator => {
+                "javawc/internal/CollectorConcurrentGroupAccumulator"
+            }
             Self::GroupAccumulator => "javawc/internal/CollectorGroupAccumulator",
             Self::GroupCombiner => "javawc/internal/CollectorGroupCombiner",
             Self::GroupFinisher => "javawc/internal/CollectorGroupFinisher",
             Self::GroupValueFinisher => "javawc/internal/CollectorGroupValueFinisher",
+            Self::FlatAccumulator => "javawc/internal/CollectorFlatAccumulator",
+            Self::FlatConsumer => "javawc/internal/CollectorFlatConsumer",
             Self::AdaptedAccumulator => "javawc/internal/CollectorAdaptedAccumulator",
             Self::UniqueMapAccumulator => "javawc/internal/CollectorUniqueMapAccumulator",
             Self::MergingMapAccumulator => "javawc/internal/CollectorMergingMapAccumulator",
@@ -537,7 +641,7 @@ impl Class {
             Self::DoubleMultiMapper => {
                 Builtin::Sam(super::sam::Sam::by_name("java/util/function/DoubleFunction").unwrap())
             }
-            Self::ReferenceMultiTerminal => Builtin::Sam(super::sam::CONSUMER),
+            Self::ReferenceMultiTerminal | Self::FlatConsumer => Builtin::Sam(super::sam::CONSUMER),
             Self::IntMultiTerminal => Builtin::Sam(super::sam::INT_CONSUMER),
             Self::DoubleMultiTerminal => Builtin::Sam(super::sam::DOUBLE_CONSUMER),
             Self::LongMultiFlatMapper | Self::DateMapper => {
@@ -568,12 +672,27 @@ impl Class {
             Self::CollectorImpl => Builtin::Streams(Self::Collector),
             Self::CollectionSupplier
             | Self::NumericSupplier
+            | Self::FloatingSupplier
+            | Self::ReductionSupplier
+            | Self::TeeSupplier
+            | Self::PartitionSupplier
+            | Self::IntStatsSupplier
+            | Self::LongStatsSupplier
+            | Self::DoubleStatsSupplier
             | Self::JoinSupplier
             | Self::JsonArraySupplier
             | Self::JsonObjectSupplier
+            | Self::ConcurrentMapSupplier
             | Self::GroupMapSupplier => Builtin::Sam(super::sam::Sam::by_name(SUPPLIER).unwrap()),
             Self::CollectionAccumulator
             | Self::NumericAccumulator
+            | Self::FloatingAccumulator
+            | Self::ReductionAccumulator
+            | Self::TeeAccumulator
+            | Self::PartitionAccumulator
+            | Self::IntStatsAccumulator
+            | Self::LongStatsAccumulator
+            | Self::DoubleStatsAccumulator
             | Self::JoinAccumulator
             | Self::JsonArrayAccumulator
             | Self::JsonEntryAccumulator
@@ -581,13 +700,22 @@ impl Class {
             | Self::JsonGroupAccumulator
             | Self::JsonGroupEntry
             | Self::GroupAccumulator
+            | Self::ConcurrentGroupAccumulator
             | Self::AdaptedAccumulator
+            | Self::FlatAccumulator
             | Self::UniqueMapAccumulator
             | Self::MergingMapAccumulator => {
                 Builtin::Sam(super::sam::Sam::by_name(BI_CONSUMER).unwrap())
             }
             Self::CollectionCombiner
             | Self::NumericCombiner
+            | Self::FloatingCombiner
+            | Self::ReductionCombiner
+            | Self::TeeCombiner
+            | Self::PartitionCombiner
+            | Self::IntStatsCombiner
+            | Self::LongStatsCombiner
+            | Self::DoubleStatsCombiner
             | Self::JoinCombiner
             | Self::JsonArrayCombiner
             | Self::JsonObjectCombiner
@@ -600,6 +728,13 @@ impl Class {
             Self::IdentityFinisher
             | Self::ChainedFunction
             | Self::NumericFinisher
+            | Self::FloatingFinisher
+            | Self::ReductionFinisher
+            | Self::TeeFinisher
+            | Self::PartitionFinisher
+            | Self::ListCopyFinisher
+            | Self::SetCopyFinisher
+            | Self::MapCopyFinisher
             | Self::JoinFinisher
             | Self::JsonArrayFinish
             | Self::JsonObjectFinish
@@ -707,14 +842,35 @@ impl Class {
                 &[PAYLOAD; 2]
             }
             Self::JsonGroupFinish => &[PAYLOAD],
-            Self::NumericSupplier | Self::NumericCombiner | Self::NumericFinisher => {
-                &[ValType::I32]
-            }
+            Self::FloatingSupplier
+            | Self::FloatingCombiner
+            | Self::FloatingFinisher
+            | Self::NumericSupplier
+            | Self::NumericCombiner
+            | Self::NumericFinisher => &[ValType::I32],
             Self::NumericAccumulator => &[ValType::I32, PAYLOAD],
+            Self::FloatingAccumulator => &[ValType::I32, PAYLOAD],
+            Self::IntStatsAccumulator
+            | Self::LongStatsAccumulator
+            | Self::DoubleStatsAccumulator => &[PAYLOAD],
+            Self::PartitionSupplier | Self::PartitionCombiner | Self::PartitionFinisher => {
+                &[PAYLOAD]
+            }
+            Self::PartitionAccumulator => &[PAYLOAD; 2],
+            Self::TeeState | Self::TeeSupplier | Self::TeeAccumulator | Self::TeeCombiner => {
+                &[PAYLOAD; 2]
+            }
+            Self::TeeFinisher => &[PAYLOAD; 3],
+            Self::ReductionState | Self::ReductionSupplier => &[ValType::I32, PAYLOAD],
+            Self::ReductionAccumulator => &[PAYLOAD, ValType::I32, PAYLOAD],
+            Self::ReductionCombiner => &[PAYLOAD],
+            Self::ReductionFinisher => &[ValType::I32],
             Self::JoinSupplier => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             Self::JoinAccumulator | Self::JoinCombiner | Self::JoinFinisher => &[ValType::I32],
+            Self::ConcurrentGroupAccumulator => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             Self::GroupAccumulator | Self::MergingMapAccumulator => &[PAYLOAD; 3],
             Self::UniqueMapAccumulator => &[PAYLOAD; 2],
+            Self::FlatAccumulator | Self::FlatConsumer => &[PAYLOAD; 2],
             Self::AdaptedAccumulator => &[ValType::I32, PAYLOAD, PAYLOAD],
             Self::GroupContainerFactory
             | Self::GroupCombiner

@@ -7,28 +7,33 @@ use crate::wasm::bytecode::{
     exceptions::{self, LinkageFailure},
 };
 
-const BASE: i32 = variable::END;
+pub(in crate::wasm::bytecode) const BASE: i32 = variable::END;
 
 pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
     owner: u32,
     index: u16,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    let handle = linker
+    let (handle, class_index) = linker
         .classes
         .file(owner)
         .context("missing method handle caller")?
-        .method_handle(index)?;
+        .method_handle_with_class(index)?;
     let class = linker.builtin_instance(HANDLE);
     let result = Value::Ref(class);
     let signature = Signature {
         params: vec![],
         result: Some(result),
     };
-    let (ty, adapter, varargs) = match constant_dynamic::direct_handle(owner, &handle, linker) {
+    // A CONSTANT_MethodHandle resolves its member's CONSTANT_Class. Direct
+    // bytecode references to that same entry share the resolution result.
+    linker.begin_module_reference(owner, class_index);
+    let resolved = constant_dynamic::direct_handle(owner, &handle, linker);
+    let check = linker.finish_module_operand();
+    let (ty, adapter, varargs) = match resolved {
         Ok(target) => target,
         Err(error) => {
-            let mut code = Vec::new();
+            let mut code = check.into_iter().map(W::Call).collect::<Vec<_>>();
             if handle.kind <= 4 && constant_dynamic::illegal_field_access(&error) {
                 constant_dynamic::throw_field_access(linker, &mut code);
             } else {
@@ -50,6 +55,7 @@ pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
     };
     let slot = linker.global(result);
     let mut code = vec![W::GlobalGet(slot), W::RefIsNull, W::If(BlockType::Empty)];
+    code.extend(check.into_iter().map(W::Call));
     new_handle(ty, adapter, varargs, 0, linker, &mut code);
     code.extend([W::GlobalSet(slot), W::End, W::GlobalGet(slot), W::End]);
     Ok((signature, Body::new(varargs.then_some(PAYLOAD), code)))

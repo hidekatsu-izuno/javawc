@@ -6,38 +6,38 @@ use wasmtime::component::Linker;
 
 use super::http_host::HostState;
 
-const SLASH: u16 = b'/' as u16;
-const STAR: u16 = b'*' as u16;
-const DOT: u16 = b'.' as u16;
 const NOT_FOUND: i32 = -1;
 const INCOMPLETE: i32 = -2;
 
+// Binary WAR dispatch borrows UTF-8 bytes. The component ABI and Java
+// strings retain UTF-16 code units, including isolated surrogates. ASCII
+// routing delimiters cannot occur inside a multibyte UTF-8 sequence.
 #[derive(Default)]
-pub(super) struct Mappings {
+pub(super) struct Mappings<U = u16> {
     root: Option<i32>,
-    exact: HashMap<Box<[u16]>, i32>,
-    prefix: Prefix,
-    extension: HashMap<Box<[u16]>, i32>,
+    exact: HashMap<Box<[U]>, i32>,
+    prefix: Prefix<U>,
+    extension: HashMap<Box<[U]>, i32>,
     default: Option<i32>,
 }
 
-impl Mappings {
-    pub(super) fn insert(&mut self, pattern: &[u16], slot: i32) {
+impl<U: Copy + Default + Eq + std::hash::Hash + From<u8>> Mappings<U> {
+    pub(super) fn insert(&mut self, pattern: &[U], slot: i32) {
         if pattern.is_empty() {
             self.root.get_or_insert(slot);
-        } else if pattern == [SLASH] {
+        } else if pattern == [U::from(b'/')] {
             self.default.get_or_insert(slot);
-        } else if let Some(prefix) = pattern.strip_suffix(&[SLASH, STAR]) {
+        } else if let Some(prefix) = pattern.strip_suffix(&[U::from(b'/'), U::from(b'*')]) {
             self.prefix.insert(prefix, slot);
-        } else if let Some(suffix) = pattern.strip_prefix(&[STAR]) {
+        } else if let Some(suffix) = pattern.strip_prefix(&[U::from(b'*')]) {
             self.extension.entry(suffix.into()).or_insert(slot);
         } else {
             self.exact.entry(pattern.into()).or_insert(slot);
         }
     }
 
-    pub(super) fn select(&self, path: &[u16]) -> Option<i32> {
-        if path == [SLASH]
+    pub(super) fn select(&self, path: &[U]) -> Option<i32> {
+        if path == [U::from(b'/')]
             && let Some(root) = self.root
         {
             return Some(root);
@@ -49,8 +49,8 @@ impl Mappings {
             return Some(prefix);
         }
         if !self.extension.is_empty()
-            && let Some(segment) = path.rsplit(|&unit| unit == SLASH).next()
-            && let Some(dot) = segment.iter().rposition(|&unit| unit == DOT)
+            && let Some(segment) = path.rsplit(|&unit| unit == U::from(b'/')).next()
+            && let Some(dot) = segment.iter().rposition(|&unit| unit == U::from(b'.'))
             && let Some(&slot) = self.extension.get(&segment[dot..])
         {
             return Some(slot);
@@ -60,24 +60,24 @@ impl Mappings {
 }
 
 #[derive(Default)]
-struct Prefix {
-    nodes: Vec<PrefixNode>,
+struct Prefix<U> {
+    nodes: Vec<PrefixNode<U>>,
 }
 
 #[derive(Default)]
-struct PrefixNode {
+struct PrefixNode<U> {
     slot: Option<i32>,
-    children: HashMap<Box<[u16]>, usize>,
+    children: HashMap<Box<[U]>, usize>,
 }
 
-impl Prefix {
-    fn insert(&mut self, pattern: &[u16], slot: i32) {
+impl<U: Copy + Default + Eq + std::hash::Hash + From<u8>> Prefix<U> {
+    fn insert(&mut self, pattern: &[U], slot: i32) {
         if self.nodes.is_empty() {
             self.nodes.push(PrefixNode::default());
         }
         let mut node = 0;
-        if let Some(relative) = pattern.strip_prefix(&[SLASH]) {
-            for segment in relative.split(|&unit| unit == SLASH) {
+        if let Some(relative) = pattern.strip_prefix(&[U::from(b'/')]) {
+            for segment in relative.split(|&unit| unit == U::from(b'/')) {
                 node = if let Some(&child) = self.nodes[node].children.get(segment) {
                     child
                 } else {
@@ -91,14 +91,14 @@ impl Prefix {
         self.nodes[node].slot.get_or_insert(slot);
     }
 
-    fn select(&self, path: &[u16]) -> Option<i32> {
+    fn select(&self, path: &[U]) -> Option<i32> {
         let mut node = self.nodes.first()?;
         if path.is_empty() {
             return node.slot;
         }
-        let relative = path.strip_prefix(&[SLASH])?;
+        let relative = path.strip_prefix(&[U::from(b'/')])?;
         let mut selected = node.slot;
-        for segment in relative.split(|&unit| unit == SLASH) {
+        for segment in relative.split(|&unit| unit == U::from(b'/')) {
             let Some(&child) = node.children.get(segment) else {
                 break;
             };
@@ -190,4 +190,50 @@ pub(super) fn link(linker: &mut Linker<HostState>) -> anyhow::Result<()> {
         Ok((route,))
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Mappings;
+
+    #[test]
+    fn binary_and_component_url_precedence() {
+        let mut bytes = Mappings::<u8>::default();
+        let mut units = Mappings::<u16>::default();
+        for (i, pattern) in [
+            "",
+            "/",
+            "*.文",
+            "/店/*",
+            "/店/📚/*",
+            "/店/📚/本.文",
+            "/店/*",
+        ]
+        .iter()
+        .enumerate()
+        {
+            bytes.insert(pattern.as_bytes(), i as i32);
+            units.insert(&pattern.encode_utf16().collect::<Vec<_>>(), i as i32);
+        }
+        for (path, expected) in [
+            ("/", 0),
+            ("/店舗", 1),
+            ("/本.文", 2),
+            ("/店", 3),
+            ("/店/本.文", 3),
+            ("/店/📚/本", 4),
+            ("/店/📚/本.文", 5),
+            ("/店/📚/本.文/", 4),
+        ] {
+            assert_eq!(bytes.select(path.as_bytes()), Some(expected), "{path}");
+            assert_eq!(
+                units.select(&path.encode_utf16().collect::<Vec<_>>()),
+                Some(expected),
+                "{path}"
+            );
+        }
+        units.insert(&[47, 0xd800], 7);
+        assert_eq!(units.select(&[47, 0xd800]), Some(7));
+        assert_eq!(units.select(&[47, 0xfffd]), Some(1));
+    }
 }

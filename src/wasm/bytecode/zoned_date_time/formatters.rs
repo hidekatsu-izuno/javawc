@@ -337,7 +337,13 @@ pub(super) fn render<R: Read + Seek>(
     // Optional offsets depend on the fields exposed by the source temporal.
     field(class, STYLE, 0, code);
     code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
-    for value in [OffsetDateTime.builtin(), OffsetTime.builtin()] {
+    for value in [
+        OffsetDateTime.builtin(),
+        OffsetTime.builtin(),
+        local_date::Class::Year.builtin(),
+        local_date::Class::YearMonth.builtin(),
+        local_date::Class::MonthDay.builtin(),
+    ] {
         let value = linker.classes.load_builtin(value);
         code.extend([
             W::LocalGet(1),
@@ -511,6 +517,27 @@ fn source<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     ]);
     read_time(time, code);
     code.extend([W::End, W::End, W::End, W::End]);
+    for (kind, mask) in [
+        (local_date::Class::Year, pattern::YEAR_ONLY),
+        (local_date::Class::YearMonth, pattern::YEAR_MONTH),
+        (local_date::Class::MonthDay, pattern::MONTH_DAY),
+    ] {
+        let class = linker.classes.load_builtin(kind.builtin());
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::If(BlockType::Empty),
+        ]);
+        field(class, 0, 1, code);
+        code.extend([
+            W::I64Const(abi::DAY_SECONDS),
+            W::I64Mul,
+            W::LocalSet(SECONDS_LOCAL),
+            W::I32Const(mask),
+            W::LocalSet(AVAILABLE),
+            W::End,
+        ]);
+    }
     code.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(offset_date)),

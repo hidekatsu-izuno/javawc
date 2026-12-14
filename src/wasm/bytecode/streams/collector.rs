@@ -2,12 +2,19 @@
 
 use super::super::sam::FUNCTION_CHAIN;
 use super::*;
+mod flat_mapping;
 mod grouping;
 mod joining;
 mod json;
 mod numeric;
+mod partition;
+mod reducing;
+mod summary;
+mod teeing;
 mod to_map;
+mod unmodifiable;
 
+use partition::DOWNSTREAM as PARTITION_DOWNSTREAM;
 use to_map::{CUSTOM_MAP, MERGING, UNIQUE};
 
 pub(in crate::wasm::bytecode) const CHARACTERISTICS: &[&str] =
@@ -33,10 +40,25 @@ const ACCEPT_TWO: &str = "(Ljava/lang/Object;Ljava/lang/Object;)V";
 pub(super) const IDENTITY_FINISH: &str = "IDENTITY_FINISH";
 
 #[derive(Clone, Copy)]
+pub(in crate::wasm::bytecode) enum Adapter {
+    Map,
+    Filter,
+    FlatMap,
+}
+
+#[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Field(u32),
     Collection(bool),
+    Summary(Class),
+    SummaryCallback(Class),
+    Partition(bool),
+    PartitionCallback(Class),
+    Tee,
+    TeeCallback(Class),
+    Unmodifiable(Class, u32),
+    CopyFinish(Class),
     ToCollection,
     CollectingAndThen,
     ApplyChain,
@@ -49,15 +71,20 @@ pub(in crate::wasm::bytecode) enum Method {
     ValueOf,
     JsonFactory(json::Factory),
     JsonCallback(Class),
+    Reduction(reducing::Factory),
+    ReductionCallback(Class),
     Numeric(numeric::Kind),
     NumericCallback(Class),
     Join(u32),
     JoinCallback(joining::Callback),
-    Group(u8),
+    Group(u8, bool),
     GroupCallback(grouping::Callback),
     ToMap(u32),
+    ToConcurrentMap(u32),
     MapCallback(to_map::Callback),
-    Adapt(bool),
+    Adapt(Adapter),
+    FlatAccumulate,
+    FlatAccept,
     AdaptedAccumulate,
 }
 
@@ -78,6 +105,15 @@ impl Method {
         (Collectors, "toCollection", "(Ljava/util/function/Supplier;)Ljava/util/stream/Collector;") => Self::ToCollection,
         (Collectors, "collectingAndThen", COLLECTING_AND_THEN) => Self::CollectingAndThen,
         (ChainedFunction, "apply", APPLY) => Self::ApplyChain,
+        (Collectors, "toUnmodifiableList", COLLECTOR) => Self::Unmodifiable(ListCopyFinisher,0),
+        (Collectors, "toUnmodifiableSet", COLLECTOR) => Self::Unmodifiable(SetCopyFinisher,0),
+        (Collectors, "toUnmodifiableMap", UNIQUE | MERGING) => Self::Unmodifiable(MapCopyFinisher,if descriptor==UNIQUE{2}else{3}),
+        (ListCopyFinisher | SetCopyFinisher | MapCopyFinisher, "apply", APPLY) => Self::CopyFinish(class),
+        (Collectors, "teeing", "(Ljava/util/stream/Collector;Ljava/util/stream/Collector;Ljava/util/function/BiFunction;)Ljava/util/stream/Collector;") => Self::Tee,
+        (TeeSupplier, "get", OBJECT) => Self::TeeCallback(class),
+        (TeeAccumulator, "accept", ACCEPT_TWO) => Self::TeeCallback(class),
+        (TeeCombiner, "apply", APPLY_TWO) => Self::TeeCallback(class),
+        (TeeFinisher, "apply", APPLY) => Self::TeeCallback(class),
         (Collectors, "toList" | "toSet", COLLECTOR) => Self::Collection(name == "toSet"),
         (CollectionSupplier, "get", OBJECT) => Self::SupplyCollection,
         (CollectionAccumulator, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::Add,
@@ -93,15 +129,41 @@ impl Method {
         (JsonArrayAccumulator | JsonEntryAccumulator | JsonMappedAccumulator | JsonGroupAccumulator | JsonGroupEntry, "accept", ACCEPT_TWO) => Self::JsonCallback(class),
         (JsonArrayCombiner | JsonObjectCombiner | JsonGroupCombiner, "apply", APPLY_TWO) => Self::JsonCallback(class),
         (JsonArrayFinish | JsonObjectFinish | JsonGroupFinish, "apply", APPLY) => Self::JsonCallback(class),
+        (Collectors, "summingDouble", "(Ljava/util/function/ToDoubleFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::SumDouble),
+        (Collectors, "averagingDouble", "(Ljava/util/function/ToDoubleFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::AverageDouble),
+        (Collectors, "minBy" | "maxBy", "(Ljava/util/Comparator;)Ljava/util/stream/Collector;") => Self::Reduction(reducing::Factory::Extreme(name=="maxBy")),
+        (Collectors, "reducing", "(Ljava/util/function/BinaryOperator;)Ljava/util/stream/Collector;") => Self::Reduction(reducing::Factory::Optional),
+        (Collectors, "reducing", "(Ljava/lang/Object;Ljava/util/function/BinaryOperator;)Ljava/util/stream/Collector;") => Self::Reduction(reducing::Factory::Seeded),
+        (Collectors, "reducing", "(Ljava/lang/Object;Ljava/util/function/Function;Ljava/util/function/BinaryOperator;)Ljava/util/stream/Collector;") => Self::Reduction(reducing::Factory::Mapped),
+        (ReductionSupplier, "get", OBJECT) => Self::ReductionCallback(class),
+        (ReductionAccumulator, "accept", ACCEPT_TWO) => Self::ReductionCallback(class),
+        (ReductionCombiner, "apply", APPLY_TWO) => Self::ReductionCallback(class),
+        (ReductionFinisher, "apply", APPLY) => Self::ReductionCallback(class),
+        (Collectors, "summarizingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/Collector;") => Self::Summary(IntSummaryStatistics),
+        (Collectors, "summarizingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/Collector;") => Self::Summary(LongSummaryStatistics),
+        (Collectors, "summarizingDouble", "(Ljava/util/function/ToDoubleFunction;)Ljava/util/stream/Collector;") => Self::Summary(DoubleSummaryStatistics),
+        (IntStatsSupplier | LongStatsSupplier | DoubleStatsSupplier, "get", OBJECT) => Self::SummaryCallback(class),
+        (IntStatsAccumulator | LongStatsAccumulator | DoubleStatsAccumulator, "accept", ACCEPT_TWO) => Self::SummaryCallback(class),
+        (IntStatsCombiner | LongStatsCombiner | DoubleStatsCombiner, "apply", APPLY_TWO) => Self::SummaryCallback(class),
+        (Collectors, "partitioningBy", "(Ljava/util/function/Predicate;)Ljava/util/stream/Collector;") => Self::Partition(false),
+        (Collectors, "partitioningBy", PARTITION_DOWNSTREAM) => Self::Partition(true),
+        (PartitionSupplier, "get", OBJECT) => Self::PartitionCallback(class),
+        (PartitionAccumulator, "accept", ACCEPT_TWO) => Self::PartitionCallback(class),
+        (PartitionCombiner, "apply", APPLY_TWO) => Self::PartitionCallback(class),
+        (PartitionFinisher, "apply", APPLY) => Self::PartitionCallback(class),
         (Collectors, "counting", COLLECTOR) => Self::Numeric(numeric::Kind::Count),
         (Collectors, "summingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::SumInt),
         (Collectors, "summingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::SumLong),
         (Collectors, "averagingInt", "(Ljava/util/function/ToIntFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::AverageInt),
         (Collectors, "averagingLong", "(Ljava/util/function/ToLongFunction;)Ljava/util/stream/Collector;") => Self::Numeric(numeric::Kind::AverageLong),
         (NumericSupplier, "get", OBJECT) => Self::NumericCallback(class),
+        (FloatingSupplier, "get", OBJECT) => Self::NumericCallback(class),
         (NumericAccumulator, "accept", ACCEPT_TWO) => Self::NumericCallback(class),
+        (FloatingAccumulator, "accept", ACCEPT_TWO) => Self::NumericCallback(class),
         (NumericCombiner, "apply", APPLY_TWO) => Self::NumericCallback(class),
+        (FloatingCombiner, "apply", APPLY_TWO) => Self::NumericCallback(class),
         (NumericFinisher, "apply", APPLY) => Self::NumericCallback(class),
+        (FloatingFinisher, "apply", APPLY) => Self::NumericCallback(class),
         (Collectors, "joining", COLLECTOR) => Self::Join(0),
         (Collectors, "joining", "(Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(1),
         (Collectors, "joining", "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/util/stream/Collector;") => Self::Join(3),
@@ -109,23 +171,30 @@ impl Method {
         (JoinAccumulator, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::JoinCallback(joining::Callback::Accumulate),
         (JoinCombiner, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::JoinCallback(joining::Callback::Combine),
         (JoinFinisher, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::JoinCallback(joining::Callback::Finish),
-        (Collectors, "groupingBy", GROUP_DEFAULT) => Self::Group(1),
-        (Collectors, "groupingBy", GROUP_DOWNSTREAM) => Self::Group(2),
-        (Collectors, "groupingBy", GROUP_FACTORY) => Self::Group(3),
+        (Collectors, "groupingBy" | "groupingByConcurrent", GROUP_DEFAULT) => Self::Group(1,name=="groupingByConcurrent"),
+        (Collectors, "groupingBy" | "groupingByConcurrent", GROUP_DOWNSTREAM) => Self::Group(2,name=="groupingByConcurrent"),
+        (Collectors, "groupingBy" | "groupingByConcurrent", GROUP_FACTORY) => Self::Group(3,name=="groupingByConcurrent"),
         (GroupMapSupplier, "get", OBJECT) => Self::GroupCallback(grouping::Callback::Supply),
         (GroupContainerFactory, "apply", APPLY) => Self::GroupCallback(grouping::Callback::Container),
-        (GroupAccumulator, "accept", ACCEPT_TWO) => Self::GroupCallback(grouping::Callback::Accumulate),
+        (GroupAccumulator | ConcurrentGroupAccumulator, "accept", ACCEPT_TWO) => Self::GroupCallback(grouping::Callback::Accumulate(class==ConcurrentGroupAccumulator)),
         (GroupCombiner, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::Combine),
         (GroupFinisher, "apply", APPLY) => Self::GroupCallback(grouping::Callback::Finish),
         (GroupValueFinisher, "apply", APPLY_TWO) => Self::GroupCallback(grouping::Callback::FinishValue),
+        (Collectors, "toConcurrentMap", UNIQUE) => Self::ToConcurrentMap(2),
+        (Collectors, "toConcurrentMap", MERGING) => Self::ToConcurrentMap(3),
+        (Collectors, "toConcurrentMap", CUSTOM_MAP) => Self::ToConcurrentMap(4),
+        (ConcurrentMapSupplier, "get", OBJECT) => Self::MapCallback(to_map::Callback::ConcurrentSupply),
         (Collectors, "toMap", UNIQUE) => Self::ToMap(2),
         (Collectors, "toMap", MERGING) => Self::ToMap(3),
         (Collectors, "toMap", CUSTOM_MAP) => Self::ToMap(4),
         (UniqueMapAccumulator | MergingMapAccumulator, "accept", ACCEPT_TWO) => Self::MapCallback(to_map::Callback::Accumulate { unique: class == UniqueMapAccumulator }),
         (UniqueMapCombiner, "apply", APPLY_TWO) => Self::MapCallback(to_map::Callback::CombineUnique),
         (DuplicateMapValueMerger, "apply", APPLY_TWO) => Self::MapCallback(to_map::Callback::RejectDuplicate),
-        (Collectors, "mapping", GROUP_DOWNSTREAM) => Self::Adapt(false),
-        (Collectors, "filtering", "(Ljava/util/function/Predicate;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;") => Self::Adapt(true),
+        (Collectors, "mapping", GROUP_DOWNSTREAM) => Self::Adapt(Adapter::Map),
+        (Collectors, "filtering", "(Ljava/util/function/Predicate;Ljava/util/stream/Collector;)Ljava/util/stream/Collector;") => Self::Adapt(Adapter::Filter),
+        (Collectors, "flatMapping", GROUP_DOWNSTREAM) => Self::Adapt(Adapter::FlatMap),
+        (FlatAccumulator, "accept", ACCEPT_TWO) => Self::FlatAccumulate,
+        (FlatConsumer, "accept", "(Ljava/lang/Object;)V") => Self::FlatAccept,
         (AdaptedAccumulator, "accept", ACCEPT_TWO) => Self::AdaptedAccumulate,
     }
 
@@ -137,13 +206,19 @@ impl Method {
         match self {
             Self::Abstract => ABSTRACT,
             Self::Collection(_)
+            | Self::Unmodifiable(_, _)
+            | Self::Summary(_)
+            | Self::Partition(_)
+            | Self::Tee
             | Self::ToCollection
             | Self::CollectingAndThen
             | Self::Of(_)
             | Self::JsonFactory(_)
+            | Self::Reduction(_)
             | Self::Numeric(_)
             | Self::Join(_)
-            | Self::Group(_)
+            | Self::Group(_, _)
+            | Self::ToConcurrentMap(_)
             | Self::ToMap(_)
             | Self::Adapt(_)
             | Self::Values
@@ -153,10 +228,13 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
-        if matches!(self, Self::Adapt(true)) {
-            9
-        } else {
-            8
+        match self {
+            Self::Tee | Self::TeeCallback(_) => 12,
+            Self::Adapt(Adapter::Filter | Adapter::FlatMap)
+            | Self::FlatAccumulate
+            | Self::FlatAccept => 9,
+            Self::Unmodifiable(_, _) | Self::CopyFinish(_) => 10,
+            _ => 8,
         }
     }
 
@@ -169,6 +247,20 @@ impl Method {
         match self {
             Self::Abstract => code.push(W::Unreachable),
             Self::Field(slot) => code.extend(field(instance(CollectorImpl, linker), 0, slot)),
+            Self::Unmodifiable(class, params) => {
+                unmodifiable::factory(class, params, linker, &mut code)?
+            }
+            Self::CopyFinish(class) => locals = unmodifiable::finish(class, linker, &mut code)?,
+            Self::Summary(stats) => summary::factory(stats, linker, &mut code)?,
+            Self::SummaryCallback(class) => locals = summary::callback(class, linker, &mut code)?,
+            Self::Partition(downstream) => {
+                locals = partition::factory(downstream, linker, &mut code)?
+            }
+            Self::PartitionCallback(class) => {
+                locals = partition::callback(class, linker, &mut code)?
+            }
+            Self::Tee => locals = teeing::factory(linker, &mut code)?,
+            Self::TeeCallback(class) => locals = teeing::callback(class, linker, &mut code)?,
             Self::Collection(set) => {
                 code.extend([
                     W::I32Const(i32::from(set)),
@@ -221,17 +313,28 @@ impl Method {
             Self::ValueOf => {
                 super::super::enums::value_of(Builtin::Streams(Characteristics), linker, &mut code)
             }
+            Self::Reduction(factory) => factory.emit(linker, &mut code)?,
+            Self::ReductionCallback(class) => {
+                locals = reducing::callback(class, linker, &mut code)?
+            }
             Self::Numeric(kind) => kind.factory(linker, &mut code)?,
             Self::NumericCallback(class) => locals = numeric::callback(class, linker, &mut code)?,
             Self::Join(params) => joining::factory(params, linker, &mut code)?,
             Self::JsonFactory(factory) => locals = factory.emit(linker, &mut code)?,
             Self::JsonCallback(class) => locals = json::callback(class, linker, &mut code)?,
             Self::JoinCallback(callback) => locals = callback.emit(linker, &mut code)?,
-            Self::Group(params) => locals = grouping::factory(params, linker, &mut code)?,
+            Self::Group(params, concurrent) => {
+                locals = grouping::factory(params, concurrent, linker, &mut code)?
+            }
             Self::GroupCallback(callback) => locals = callback.emit(linker, &mut code)?,
+            Self::ToConcurrentMap(params) => {
+                locals = to_map::concurrent_factory(params, linker, &mut code)?
+            }
             Self::ToMap(params) => to_map::factory(params, linker, &mut code)?,
             Self::MapCallback(callback) => locals = callback.emit(linker, &mut code)?,
-            Self::Adapt(filter) => locals = adapt(filter, linker, &mut code)?,
+            Self::Adapt(adapter) => locals = adapt(adapter, linker, &mut code)?,
+            Self::FlatAccumulate => locals = flat_mapping::accumulate(linker, &mut code)?,
+            Self::FlatAccept => locals = flat_mapping::accept(linker, &mut code)?,
             Self::AdaptedAccumulate => adapted_accumulate(linker, &mut code)?,
         }
         code.push(W::End);
@@ -326,20 +429,29 @@ fn collecting_and_then<R: Read + Seek>(
 }
 
 fn adapt<R: Read + Seek>(
-    filter: bool,
+    adapter: Adapter,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    nonnull(1, linker, code);
     code.extend([
         W::LocalGet(1),
         W::Call(call(Collector.name(), "accumulator", ACCUMULATE, linker)?),
         W::LocalSet(2),
         W::LocalGet(1),
         W::Call(call(Collector.name(), "supplier", SUPPLY, linker)?),
-        W::I32Const(i32::from(filter)),
+    ]);
+    let class = match adapter {
+        Adapter::FlatMap => FlatAccumulator,
+        Adapter::Filter | Adapter::Map => {
+            code.push(W::I32Const(i32::from(matches!(adapter, Adapter::Filter))));
+            AdaptedAccumulator
+        }
+    };
+    code.extend([
         W::LocalGet(0),
         W::LocalGet(2),
-        W::StructNew(instance(AdaptedAccumulator, linker)),
+        W::StructNew(instance(class, linker)),
     ]);
     for (method, descriptor) in [
         ("combiner", COMBINE),
@@ -494,6 +606,24 @@ fn emit_of<R: Read + Seek>(
     ]);
     finish_factory(set, linker, code)?;
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+fn identity_finish<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::StructNewDefault(instance(IdentityFinisher, linker)));
+    characteristic(IDENTITY_FINISH, linker, code);
+    code.extend([
+        W::Call(static_method(
+            "java/util/Collections",
+            "singleton",
+            "(Ljava/lang/Object;)Ljava/util/Set;",
+            linker,
+        )?),
+        W::StructNew(instance(CollectorImpl, linker)),
+    ]);
+    Ok(())
 }
 
 fn finish_factory<R: Read + Seek>(

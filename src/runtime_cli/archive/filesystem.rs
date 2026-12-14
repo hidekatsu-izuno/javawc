@@ -28,7 +28,7 @@ pub(in crate::runtime_cli) use channel::{BufferBacking, BufferEndpoint, buffer_o
 pub(super) use delete_on_exit::PendingDeletions;
 pub(in crate::runtime_cli) use temporary::TemporaryDirectory;
 
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use javawc::wasm::archive_runtime::{
     self as abi, Import,
@@ -49,7 +49,7 @@ use wasmtime_wasi::{
 
 use super::{
     Runtime,
-    http::{GuestArray, char_array, units},
+    http::{GuestArray, char_array, char_array_from_slice, units},
     object::PayloadAllocator,
 };
 use crate::runtime_cli::unix_filesystem::{open::resolve_mount, query_at};
@@ -85,10 +85,10 @@ pub(super) fn link<T: 'static>(
         move |mut caller: Caller<'_, T>, path: GuestArray, parent: Option<GuestArray>, op: i32| {
             let child = units(&mut caller, &path)?;
             let value = match op {
-                text::NORMALIZE => Some(normalize(&child)),
+                text::NORMALIZE => Some(Cow::Owned(normalize(&child))),
                 text::RESOLVE_CHILD => {
                     let child = normalize(&child);
-                    Some(if let Some(parent) = parent {
+                    Some(Cow::Owned(if let Some(parent) = parent {
                         let parent = normalize(&units(&mut caller, &parent)?);
                         join(
                             if parent.is_empty() {
@@ -100,24 +100,21 @@ pub(super) fn link<T: 'static>(
                         )
                     } else {
                         child
-                    })
+                    }))
                 }
-                text::NAME => Some(
-                    child
-                        .rsplit(|&unit| unit == SEPARATOR)
-                        .next()
-                        .unwrap()
-                        .to_vec(),
-                ),
-                text::PARENT => parent_units(&child).map(<[u16]>::to_vec),
+                text::NAME => child
+                    .rsplit(|&unit| unit == SEPARATOR)
+                    .next()
+                    .map(Cow::Borrowed),
+                text::PARENT => parent_units(&child).map(Cow::Borrowed),
                 text::ABSOLUTE => Some(absolute(&child, cwd(runtime(caller.data_mut())))),
                 text::URI_PATH | text::URI_DIRECTORY_PATH => {
-                    Some(uri_path(child, op == text::URI_DIRECTORY_PATH))
+                    Some(Cow::Owned(uri_path(child, op == text::URI_DIRECTORY_PATH)))
                 }
                 _ => wasmtime::bail!("unknown file path operation {op}"),
             };
             value
-                .map(|value| char_array(&mut caller, &path, value))
+                .map(|value| char_array_from_slice(&mut caller, &path, &value))
                 .transpose()
         },
     )?;
@@ -285,12 +282,48 @@ fn parent_units(path: &[u16]) -> Option<&[u16]> {
     (path.len() > 1).then_some(&path[..index.max(1)])
 }
 
-fn absolute(path: &[u16], cwd: &str) -> Vec<u16> {
+fn absolute<'a>(path: &'a [u16], cwd: &str) -> Cow<'a, [u16]> {
     if path.starts_with(&[SEPARATOR]) {
-        path.to_vec()
+        return Cow::Borrowed(path);
+    }
+    // Only the working directory is normalized. Preserve the child verbatim.
+    let mut full = Vec::with_capacity(cwd.len() + 1 + path.len());
+    for unit in cwd.encode_utf16() {
+        if unit != SEPARATOR || full.last() != Some(&SEPARATOR) {
+            full.push(unit);
+        }
+    }
+    if path.is_empty() {
+        if full.len() > 1 && full.last() == Some(&SEPARATOR) {
+            full.pop();
+        }
     } else {
-        let cwd: Vec<_> = cwd.encode_utf16().collect();
-        join(&normalize(&cwd), path)
+        if full.last() != Some(&SEPARATOR) {
+            full.push(SEPARATOR);
+        }
+        full.extend_from_slice(path);
+    }
+    Cow::Owned(full)
+}
+
+#[test]
+fn absolute_paths_preserve_utf16_and_join_semantics() {
+    for cwd in ["", "/", "///", "/tmp//dir/", "日本語/🦀", "abc//"] {
+        let parent = normalize(&cwd.encode_utf16().collect::<Vec<_>>());
+        for name in ["", "a", ".", "../b", "a//b/", "/a", "//a", "🦀"] {
+            let path = name.encode_utf16().collect::<Vec<_>>();
+            let resolved = absolute(&path, cwd);
+            if name.starts_with('/') {
+                assert!(matches!(resolved, Cow::Borrowed(_)));
+                assert_eq!(resolved.as_ref(), path);
+            } else {
+                assert_eq!(resolved.as_ref(), join(&parent, &path));
+            }
+        }
+        assert_eq!(
+            absolute(&[0xd800, 0], cwd).as_ref(),
+            join(&parent, &[0xd800, 0])
+        );
     }
 }
 

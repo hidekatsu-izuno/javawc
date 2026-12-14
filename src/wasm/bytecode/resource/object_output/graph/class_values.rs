@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::wasm::bytecode) struct Descriptors {
     stream: u32,
     mirror: u32,
+    runtime_proxy: Option<u32>,
     unsupported: u32,
     message: u32,
 }
@@ -14,6 +15,10 @@ impl Descriptors {
         Self {
             stream: linker.classes.load_builtin(STREAM),
             mirror: linker.builtin_instance(Builtin::Class),
+            runtime_proxy: linker
+                .classes
+                .shared_builtin_state()
+                .then(|| linker.object_output_graph(Helper::RuntimeProxyDescriptor)),
             unsupported: linker.exception(Builtin::UnsupportedOperationException),
             message: concat::word(
                 "Serialization descriptor for this class is unavailable",
@@ -34,6 +39,17 @@ impl Descriptors {
                 W::If(BlockType::Empty),
                 W::LocalGet(0),
                 W::Call(descriptor),
+                W::Return,
+                W::End,
+            ]);
+        }
+        if let Some(write) = self.runtime_proxy {
+            proxy::test(self.mirror, 1, &mut code);
+            code.extend([
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::LocalGet(1),
+                W::Call(write),
                 W::Return,
                 W::End,
             ]);

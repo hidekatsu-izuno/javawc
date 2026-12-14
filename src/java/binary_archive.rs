@@ -124,7 +124,7 @@ impl std::ops::Deref for Unit {
 
 impl UnitIndex {
     fn jar<R: Read + Seek>(root: &mut ZipArchive<R>, target: JavaVersion) -> Result<Arc<Self>> {
-        let manifest = manifest(root)?;
+        let manifest = manifest(root, target.release())?;
         let (entries, version_resources) = index(
             root,
             u32::from(target.release()),
@@ -176,6 +176,8 @@ enum Dependency {
 
 /// An archive and its distinct classpath units. Entry contents are read on demand.
 pub struct BinaryArchive<R> {
+    /// Preserve Java assertion bytecode for runtime selection.
+    pub keep_assertions: bool,
     release: u16,
     signing: HashMap<Option<usize>, Option<super::jar_signing::Plan>>,
     root: Option<ZipArchive<R>>,
@@ -238,6 +240,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             named_modules: BTreeMap::new(),
             module_reads: HashMap::new(),
             resolved_system_modules: None,
+            keep_assertions: false,
             module_options: ModuleOptions::default(),
         })
     }
@@ -288,7 +291,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         application: Option<&std::path::Path>,
     ) -> Result<Self> {
         let mut root = ZipArchive::new(input).context("invalid JAR or WAR")?;
-        let manifest = manifest(&mut root)?;
+        let manifest = manifest(&mut root, target.release())?;
         // java -jar applies String.trim() to the launcher name.
         let main_class = manifest
             .get("Main-Class")
@@ -472,6 +475,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             named_modules: BTreeMap::new(),
             module_reads: HashMap::new(),
             resolved_system_modules: None,
+            keep_assertions: false,
             module_options: ModuleOptions::default(),
         };
         archive.apply_class_path_options(ModuleOptions::default());
@@ -1179,21 +1183,19 @@ fn deployment_kind<R: Read + Seek>(
     })
 }
 
-fn manifest<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Result<Manifest> {
-    let mut index = None;
-    for (position, name) in archive.file_names().enumerate() {
-        if name
-            .context("reading an archive member name")?
-            .eq_ignore_ascii_case("META-INF/MANIFEST.MF")
-        {
-            index = Some(position);
-            break;
+fn manifest<R: Read + Seek>(archive: &mut ZipArchive<R>, release: u16) -> Result<Manifest> {
+    use crate::wasm::archive_runtime::jar_manifest::ManifestIndex;
+    let mut index = ManifestIndex::default();
+    for (position, name) in archive.file_names_raw().enumerate() {
+        if name.eq_ignore_ascii_case(ManifestIndex::PATH) {
+            let entry = archive.by_index_data(position)?;
+            index.observe(name, position, entry.central_header_start());
         }
     }
-    Ok(match index {
-        Some(index) => Manifest::parse(&read(archive, index)?),
-        None => Manifest::default(),
-    })
+    match index.selected(release) {
+        Some(index) => Manifest::parse(&read(archive, index)?, release),
+        None => Ok(Manifest::default()),
+    }
 }
 
 fn multi_release(manifest: &Manifest) -> bool {

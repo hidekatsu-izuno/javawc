@@ -25,6 +25,59 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok((number, value))
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ComposeDescriptor.name(),
+        |mut caller: Caller<'_, T>,
+         base: GuestArray,
+         single: Option<GuestArray>,
+         extra: Option<GuestArray>,
+         operation: i32,
+         start: i32,
+         end: i32|
+         -> Result<(i32, Option<GuestArray>)> {
+            let mut read = |array: &GuestArray| -> Result<Option<String>> {
+                Ok(String::from_utf16(&units(&mut caller, array)?).ok())
+            };
+            let Some(text) = read(&base)? else {
+                return Ok((INVALID, None));
+            };
+            let single = match single {
+                Some(array) => match read(&array)? {
+                    Some(s) => s,
+                    None => return Ok((INVALID, None)),
+                },
+                None => String::new(),
+            };
+            let mut args = Vec::new();
+            if let Some(extra) = extra {
+                for i in 0..extra.len(&caller)? {
+                    let value = extra.get(&mut caller, i)?;
+                    let Some(item) = value.anyref().flatten() else {
+                        return Ok((INVALID, None));
+                    };
+                    let Some(array) = item.as_array(&caller)? else {
+                        return Ok((INVALID, None));
+                    };
+                    let Ok(s) = String::from_utf16(&units(&mut caller, &array)?) else {
+                        return Ok((INVALID, None));
+                    };
+                    args.push(s);
+                }
+            }
+            match compose(
+                &text,
+                &single,
+                &args,
+                operation,
+                start as usize,
+                end as usize,
+            ) {
+                Ok(s) => Ok((0, Some(char_array(&mut caller, &base, s.encode_utf16())?))),
+                Err(status) => Ok((status, None)),
+            }
+        },
+    )?;
     Ok(())
 }
 
@@ -168,4 +221,74 @@ fn evaluate(text: &str, operation: i32, arg: i32, release: i32) -> Option<(i32, 
         }),
         _ => None,
     }
+}
+
+fn compose(
+    base: &str,
+    single: &str,
+    args: &[String],
+    op: i32,
+    start: usize,
+    end: usize,
+) -> Result<String, i32> {
+    let member = |s: &str| !s.is_empty() && !s.contains(['.', '/', ';', '[']);
+    if op == QUALIFIED {
+        if !member(single) || !base.is_empty() && !base.split('.').all(member) {
+            return Err(INVALID);
+        }
+        let prefix = if base.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", base.replace('.', "/"))
+        };
+        return Ok(format!("L{prefix}{single};"));
+    }
+    if matches!(op, NESTED | NESTED_PATH) {
+        let mut text = base
+            .strip_suffix(';')
+            .filter(|_| base.starts_with('L'))
+            .ok_or(BAD_OWNER)?
+            .to_owned();
+        for name in std::iter::once(single).chain(args.iter().map(String::as_str)) {
+            if !member(name) {
+                return Err(INVALID);
+            }
+            text.push('$');
+            text.push_str(name);
+        }
+        text.push(';');
+        return Ok(text);
+    }
+    // Consume full descriptors so parentheses inside legal binary names do
+    // not terminate the parameter list. No loading or slot limit applies here.
+    let mut params = Vec::new();
+    let mut result = base;
+    if !matches!(op, FACTORY | FACTORY_EMPTY | FACTORY_LIST) {
+        result = base.strip_prefix('(').ok_or(INVALID)?;
+        while !result.starts_with(')') {
+            params.push(take_type(&mut result, false).ok_or(INVALID)?);
+        }
+        result = &result[1..];
+    }
+    match op {
+        FACTORY | FACTORY_EMPTY | FACTORY_LIST => params.extend(args.iter().map(String::as_str)),
+        REBUILD => {
+            params.clear();
+            params.extend(args.iter().map(String::as_str));
+        }
+        CHANGE_RETURN => result = single,
+        CHANGE_PARAMETER => *params.get_mut(start).ok_or(BOUNDS)? = single,
+        INSERT if start <= params.len() => {
+            params.splice(start..start, args.iter().map(String::as_str));
+        }
+        DROP if start < params.len() && start <= end && end <= params.len() => {
+            params.drain(start..end);
+        }
+        DROP | INSERT => return Err(BAD_RANGE),
+        _ => return Err(INVALID),
+    }
+    if params.contains(&"V") {
+        return Err(INVALID);
+    }
+    Ok(format!("({}){result}", params.concat()))
 }

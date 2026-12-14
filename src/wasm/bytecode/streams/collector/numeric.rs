@@ -1,6 +1,7 @@
-//! Integral collectors use the same primitive arrays as OpenJDK. Each partial
+//! Numeric collectors use the same primitive arrays as OpenJDK. Each partial
 //! reduction owns its state, including when used as a downstream collector.
 use super::*;
+mod floating;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Kind {
@@ -9,6 +10,8 @@ pub(in crate::wasm::bytecode) enum Kind {
     SumLong,
     AverageInt,
     AverageLong,
+    SumDouble,
+    AverageDouble,
 }
 
 impl Kind {
@@ -17,14 +20,24 @@ impl Kind {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
-        for class in [
-            NumericSupplier,
-            NumericAccumulator,
-            NumericCombiner,
-            NumericFinisher,
-        ] {
+        let classes = if matches!(self, Self::SumDouble | Self::AverageDouble) {
+            [
+                FloatingSupplier,
+                FloatingAccumulator,
+                FloatingCombiner,
+                FloatingFinisher,
+            ]
+        } else {
+            [
+                NumericSupplier,
+                NumericAccumulator,
+                NumericCombiner,
+                NumericFinisher,
+            ]
+        };
+        for class in classes {
             code.push(W::I32Const(self as i32));
-            if class == NumericAccumulator {
+            if matches!(class, NumericAccumulator | FloatingAccumulator) {
                 code.push(if matches!(self, Self::Count) {
                     W::RefNull(NULL_REF)
                 } else {
@@ -89,6 +102,12 @@ pub(super) fn callback<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    if matches!(
+        callback,
+        FloatingSupplier | FloatingAccumulator | FloatingCombiner | FloatingFinisher
+    ) {
+        return floating::callback(callback, linker, code);
+    }
     let class = instance(callback, linker);
     let int = linker.classes.load("[I")?;
     let long = linker.classes.load("[J")?;

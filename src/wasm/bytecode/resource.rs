@@ -1054,7 +1054,7 @@ impl LoaderMethod {
             Self::Assertion(update) => update.emit(class, linker, &mut code)?,
             Self::ClassResources(lookup) => {
                 if linker.classes.target_release() >= 9 {
-                    return module::Access::Class(lookup).emit(-1, linker, code);
+                    return module::Access::Class(lookup).emit(None, linker, code);
                 }
                 super::documents::nonnull(0, linker, &mut code);
                 super::documents::nonnull(1, linker, &mut code);
@@ -1307,6 +1307,7 @@ pub(super) struct Table {
     rows: i32,
     module_index: i32,
     module_permissions: i32,
+    restricted_packages: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -2001,7 +2002,9 @@ impl Table {
         let url_count = i32::try_from(addresses.len())?;
         entries.extend(addresses.into_iter().map(|(_, entry)| entry));
         let module_permissions = i32::try_from(entries.len())?;
-        entries.extend(permissions.callers);
+        let grants = permissions.finish(&mut names)?;
+        let restricted_packages = !grants.is_empty();
+        entries.extend(grants);
         let stat_base = i32::try_from(entries.len())? - SOURCE_FILE;
         entries.extend(file_stats);
         let chars = linker.classes.load("[C")?;
@@ -2072,6 +2075,7 @@ impl Table {
             rows,
             module_index,
             module_permissions,
+            restricted_packages,
         })
     }
 

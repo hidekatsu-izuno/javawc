@@ -1,3 +1,4 @@
+use super::constant_dynamic::api as bootstraps;
 use std::io::{Read, Seek};
 
 pub(super) mod access_flags;
@@ -86,6 +87,7 @@ pub(super) enum Class {
     MethodHandlesLookup,
     LookupClassOption,
     MethodHandles,
+    ConstantBootstraps,
     VarHandle,
     ArrayVarHandle,
     VarHandleAccessMode,
@@ -98,6 +100,8 @@ pub(super) enum Class {
     MutableCallSite,
     VolatileCallSite,
     MethodHandle,
+    MethodHandleInfo,
+    HandleInfoImpl,
     MethodType,
     KeyComparator,
     ChainedComparator,
@@ -111,7 +115,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 163] = [
+    pub const ALL: [Self; 166] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -160,6 +164,7 @@ impl Class {
         Self::MethodHandlesLookup,
         Self::LookupClassOption,
         Self::MethodHandles,
+        Self::ConstantBootstraps,
         Self::VarHandle,
         Self::ArrayVarHandle,
         Self::VarHandleAccessMode,
@@ -172,6 +177,8 @@ impl Class {
         Self::MutableCallSite,
         Self::VolatileCallSite,
         Self::MethodHandle,
+        Self::MethodHandleInfo,
+        Self::HandleInfoImpl,
         Self::MethodType,
         Self::KeyComparator,
         Self::ChainedComparator,
@@ -390,6 +397,7 @@ impl Class {
             Self::MethodHandlesLookup => "java/lang/invoke/MethodHandles$Lookup",
             Self::LookupClassOption => "java/lang/invoke/MethodHandles$Lookup$ClassOption",
             Self::MethodHandles => "java/lang/invoke/MethodHandles",
+            Self::ConstantBootstraps => bootstraps::NAME,
             Self::VarHandle => "java/lang/invoke/VarHandle",
             Self::ArrayVarHandle => "javawc/internal/ArrayVarHandle",
             Self::VarHandleAccessMode => "java/lang/invoke/VarHandle$AccessMode",
@@ -402,6 +410,8 @@ impl Class {
             Self::MutableCallSite => "java/lang/invoke/MutableCallSite",
             Self::VolatileCallSite => "java/lang/invoke/VolatileCallSite",
             Self::MethodHandle => "java/lang/invoke/MethodHandle",
+            Self::MethodHandleInfo => "java/lang/invoke/MethodHandleInfo",
+            Self::HandleInfoImpl => "java/lang/invoke/InfoFromMemberName",
             Self::MethodType => "java/lang/invoke/MethodType",
             Self::KeyComparator => "javawc/internal/KeyComparator",
             Self::ChainedComparator => "javawc/internal/ChainedComparator",
@@ -519,6 +529,7 @@ pub(super) enum Method {
     Lookup(lookup::Method),
     CallSite(call_site::Method),
     MethodHandle(method_handle::Method),
+    Bootstrap(bootstraps::Method),
     MethodType(method_type::Method),
     VarHandle(var_handle::Method),
     ModuleName,
@@ -528,6 +539,7 @@ pub(super) enum Method {
     ModuleToString,
     ModuleResource,
     ModuleQuery(module::Query),
+    ModuleUpdate(module::Update),
     ModuleLayer(layer::Method),
     ResolvedModule(configuration::Method),
     ModuleMetadata(module_metadata::Method),
@@ -1382,6 +1394,30 @@ impl Method {
         ),
         (
             Builtin::Language(Class::Module),
+            "addReads",
+            "(Ljava/lang/Module;)Ljava/lang/Module;",
+            Self::ModuleUpdate(module::Update::Read),
+        ),
+        (
+            Builtin::Language(Class::Module),
+            "addExports",
+            "(Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/Module;",
+            Self::ModuleUpdate(module::Update::Export),
+        ),
+        (
+            Builtin::Language(Class::Module),
+            "addOpens",
+            "(Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/Module;",
+            Self::ModuleUpdate(module::Update::Open),
+        ),
+        (
+            Builtin::Language(Class::Module),
+            "addUses",
+            "(Ljava/lang/Class;)Ljava/lang/Module;",
+            Self::ModuleUpdate(module::Update::Use),
+        ),
+        (
+            Builtin::Language(Class::Module),
             "canRead",
             "(Ljava/lang/Module;)Z",
             Self::ModuleQuery(module::Query::Read),
@@ -1886,6 +1922,11 @@ impl Method {
         {
             return Some(Self::CallSite(method));
         }
+        if builtin == bootstraps::BUILTIN {
+            return bootstraps::Method::METHODS.iter().find_map(|&(n, d, op)| {
+                ((name, descriptor) == (n, d)).then_some(Self::Bootstrap(op))
+            });
+        }
         if let Some(method) = method_handle::Method::find(builtin, name, descriptor) {
             return Some(Self::MethodHandle(method));
         }
@@ -2046,6 +2087,13 @@ impl Method {
             .chain(template::Method::signatures(builtin))
             .chain(call_site::Method::signatures(builtin))
             .chain(method_handle::Method::signatures(builtin))
+            .chain(
+                bootstraps::Method::METHODS
+                    .iter()
+                    .filter_map(move |&(n, d, _)| {
+                        (builtin == bootstraps::BUILTIN).then_some((n, d))
+                    }),
+            )
             .chain(var_handle::Method::signatures(builtin))
             .chain(super::security_domain::privileged::ControllerMethod::signatures(builtin))
             .chain(
@@ -2163,6 +2211,8 @@ impl Method {
             Self::Lookup(method) => method.since(),
             Self::MethodType(method) => method.since(),
             Self::MethodHandle(method) => method.since(),
+            Self::Bootstrap(bootstraps::Method::Cast) => 15,
+            Self::Bootstrap(_) => 11,
             Self::VarHandle(method) => method.since(),
             Self::Access(method) => method.since(),
             Self::Management(method) => method.since(),
@@ -2182,6 +2232,7 @@ impl Method {
             | Self::ModuleLoader
             | Self::ModuleToString
             | Self::ModuleResource
+            | Self::ModuleUpdate(_)
             | Self::ModuleQuery(_)
             | Self::ResolvedModule(_)
             | Self::ModuleMetadata(_)
@@ -2244,6 +2295,10 @@ impl Method {
                 Self::Scoped(method) => method.flags(),
                 Self::CallSite(method) => method.flags(),
                 Self::MethodHandle(method) => method.flags(),
+                Self::Bootstrap(bootstraps::Method::Invoke) => {
+                    STATIC | crate::java::classfile::VARARGS
+                }
+                Self::Bootstrap(_) => STATIC,
                 Self::VarHandle(method) => method.flags(),
                 Self::Lookup(method) => method.flags(),
                 Self::EnvironmentLookup(_) => 0,
@@ -2279,6 +2334,7 @@ impl Method {
                 | Self::ModuleLoader
                 | Self::ModuleToString
                 | Self::ModuleResource
+                | Self::ModuleUpdate(_)
                 | Self::ModuleQuery(_) => 0,
                 _ => STATIC,
             }
@@ -2450,12 +2506,14 @@ impl Method {
             Self::Scoped(method) => locals = method.emit(linker, &mut code)?,
             Self::CallSite(method) => locals = method.emit(linker, &mut code)?,
             Self::MethodHandle(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Bootstrap(method) => locals = method.emit(class, linker, &mut code)?,
             Self::VarHandle(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Objects(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleNativeAccess => {
                 module::native_access(class, linker, &mut code);
                 locals = vec![ValType::I32];
             }
+            Self::ModuleUpdate(op) => return module::update(op, None, linker, code),
             Self::ModuleQuery(query) => locals = query.emit(class, linker, &mut code),
             Self::ModuleLayer(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ResolvedModule(method) => locals = method.emit(class, linker, &mut code)?,
@@ -2467,7 +2525,7 @@ impl Method {
             Self::ModuleReader(method) => locals = method.emit(class, linker, &mut code)?,
             Self::ModuleToString => module::to_string(class, linker, &mut code)?,
             Self::ModuleResource => {
-                return super::resource::module::Access::Module.emit(-1, linker, code);
+                return super::resource::module::Access::Module.emit(None, linker, code);
             }
             Self::Comparator(method) => locals = method.emit(linker, &mut code)?,
             Self::Functional(method) => locals = method.emit(linker, &mut code)?,

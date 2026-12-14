@@ -888,6 +888,9 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        if matches!(self, Self::Text(super::text::Class::CompactNumberFormat | super::text::Class::NumberStyle)) {
+            return 12;
+        }
         if matches!(
             self,
             Self::FailWebSocketException | Self::Writer(super::writers::Class::NullWriter)
@@ -945,7 +948,7 @@ impl Builtin {
         if matches!(
             self,
             Self::Serialization(
-                Serial::Filter | Serial::FilterInfo | Serial::FilterValues | Serial::FilterStatus
+                Serial::PatternFilter | Serial::FilterConfig | Serial::Filter | Serial::FilterInfo | Serial::FilterValues | Serial::FilterStatus
             )
         ) {
             return 9;
@@ -969,9 +972,12 @@ impl Builtin {
             use super::class_file::Class::*;
             return match class {
                 ClassDesc | MethodTypeDesc | ClassSymbol | MethodSymbol | ConstantDesc
-                | Constable => 12,
+                | ConstantDescs | Constable | TypeDescriptor | OfField | OfMethod => 12,
                 _ => 24,
             };
+        }
+        if self == Self::Language(language::Class::ConstantBootstraps) {
+            return 11;
         }
         if self == Self::Language(language::Class::ExactConversionsSupport) {
             return 23;
@@ -1350,7 +1356,10 @@ impl Builtin {
                 | Self::ZonedDateTime(super::zoned_date_time::Class::PeriodImpl)
                 | Self::Temporal(super::temporal::Class::ChronoPeriod)
                 | Self::LocalDate(
-                    super::local_date::Class::Date | super::local_date::Class::Chrono
+                    super::local_date::Class::Date
+                        | super::local_date::Class::Chrono
+                        | super::local_date::Class::Year
+                        | super::local_date::Class::YearMonth
                 )
                 | Self::LocalDateTime
                 | Self::ChronoLocalDateTime
@@ -1469,6 +1478,11 @@ impl Builtin {
         if let Self::Calendar(class) = self {
             return super::calendar::Method::find(class, name, descriptor)
                 .map(|method| BuiltinMethod::Calendar(class, method));
+        }
+        if let Some(bridge) = super::class_file::bridges::find(self, name, descriptor) {
+            return Some(BuiltinMethod::ClassFileApi(
+                super::class_file::Method::Bridge(bridge),
+            ));
         }
         if let Self::ClassFileApi(class) = self
             && let Some(method) = super::class_file::Method::operation(class, name, descriptor)
@@ -1950,6 +1964,7 @@ impl Builtin {
                     | Self::Flushable
                     | Self::AutoCloseable
                     | Self::ReflectMember
+                    | Self::Language(language::Class::MethodHandleInfo)
                     | Self::UrlStreamHandlerFactory
                     | Self::FileNameMap
                     | Self::ContentHandlerFactory
@@ -2241,6 +2256,17 @@ pub(super) enum BuiltinMethod {
 
 impl BuiltinMethod {
     pub fn available(&self, release: u16) -> bool {
+        // These wrappers used to declare getCause themselves. Newer JDKs
+        // inherit the synchronized implementation from Throwable.
+        if release >= 17 {
+            match self {
+                Self::Throwable(method) if method.legacy_cause() => return false,
+                Self::SecurityDomain(super::security_domain::Method::PrivilegedException(
+                    super::security_domain::privileged::ExceptionMethod::LegacyCause,
+                )) => return false,
+                _ => {}
+            }
+        }
         self.since() <= release
             && !matches!(self, Self::Language(language::Method::Scoped(method)) if method.preview_only() && release >= 25)
     }
@@ -2251,6 +2277,14 @@ impl BuiltinMethod {
                 super::resource::object_input::Method::GetFilter
                 | super::resource::object_input::Method::SetFilter,
             ) => 9,
+            Self::ClassFileApi(super::class_file::Method::Bridge(_)) => 12,
+            Self::ClassFileApi(
+                super::class_file::Method::TypedResolution
+                | super::class_file::Method::Compose(
+                    crate::wasm::archive_runtime::symbol::FACTORY_EMPTY
+                    | crate::wasm::archive_runtime::symbol::FACTORY_LIST,
+                ),
+            ) => 21,
             Self::ClassFileApi(super::class_file::Method::Symbol(
                 crate::wasm::archive_runtime::symbol::INTERNAL,
             )) => 20,
@@ -2271,6 +2305,7 @@ impl BuiltinMethod {
             Self::StackTraceElement(method) => method.since(),
             Self::Loader(method) => method.since(),
             Self::PushbackInput(method) => method.since(),
+            Self::BufferedInput(method) => method.since(),
             Self::SequenceInput(method) => method.since(),
             Self::Thread(method) => method.since(),
             Self::ThreadBuilder(_) => 21,
@@ -2582,7 +2617,7 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::BufferedInput(method) = self {
-            return method.access();
+            return method.access(release);
         }
         if let Self::File(method) = self {
             return method.access();
@@ -2612,7 +2647,7 @@ impl BuiltinMethod {
             return method.access(release);
         }
         if let Self::Document(_, method) = self {
-            return method.flags;
+            return method.access(release);
         }
         if let Self::Writer(method) = self {
             return method.access();

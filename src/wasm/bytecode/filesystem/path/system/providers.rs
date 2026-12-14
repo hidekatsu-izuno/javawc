@@ -86,48 +86,19 @@ pub(super) fn select<R: Read + Seek>(
         default_provider(linker, code);
         code.extend([W::LocalGet(0), W::Call(call), W::Return, W::End]);
     }
-    code.extend([
-        W::Call(static_call(
-            PROVIDER_CLASS,
-            "installedProviders",
-            LIST,
-            linker,
-        )?),
-        W::Call(virtual_call(
-            Builtin::Collections(collections::Class::List),
-            "iterator",
-            ITERATE,
-            linker,
-        )?),
-        W::LocalSet(iterator),
-    ]);
-    let lookup = UriLookup {
-        create: matches!(dispatch, UriDispatch::Create(_)),
+    let lookup = ProviderLookup {
+        env: matches!(dispatch, UriDispatch::Create(_)).then_some(1),
         call,
-        normalized,
+        normalized: Some(normalized),
         iterator,
         entry,
         caught: detail,
     };
-    lookup.scan(linker, code)?;
-    if matches!(dispatch, UriDispatch::Create(true)) {
-        code.extend([
-            W::LocalGet(2),
-            W::RefIsNull,
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-        ]);
-        let provider = linker.classes.load_builtin(PROVIDER_CLASS);
-        code.extend([
-            W::Call(linker.class_mirror(provider).1),
-            W::LocalGet(2),
-            W::Call(static_call(SERVICE_CLASS, "load", LOAD, linker)?),
-            W::Call(virtual_call(SERVICE_CLASS, "iterator", ITERATE, linker)?),
-            W::LocalSet(iterator),
-        ]);
-        lookup.scan(linker, code)?;
-        code.push(W::End);
-    }
+    lookup.search(
+        matches!(dispatch, UriDispatch::Create(true)).then_some(2),
+        linker,
+        code,
+    )?;
     let (error, suffix) = if matches!(dispatch, UriDispatch::Path(_)) {
         (FileSystemNotFound, "\" not installed")
     } else {
@@ -144,22 +115,114 @@ pub(super) fn select<R: Read + Seek>(
     Ok(vec![PAYLOAD; 5])
 }
 
-struct UriLookup {
-    create: bool,
+pub(super) fn open_path<R: Read + Seek>(
+    env: bool,
+    loader: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(0, linker, code);
+    let count = 1 + u32::from(env) + u32::from(loader);
+    let environment = if env {
+        1
+    } else {
+        let (owner, name) = if linker.classes.target_release() >= 13 {
+            (collections::Class::Map, "of")
+        } else {
+            (collections::Class::Collections, "emptyMap")
+        };
+        code.extend([
+            W::Call(static_call(
+                Builtin::Collections(owner),
+                name,
+                "()Ljava/util/Map;",
+                linker,
+            )?),
+            W::LocalSet(count),
+        ]);
+        count
+    };
+    let iterator = count + u32::from(!env);
+    let detail = iterator + 2;
+    let lookup = ProviderLookup {
+        env: Some(environment),
+        call: virtual_call(PROVIDER_CLASS, "newFileSystem", PATH_ENV, linker)?,
+        normalized: None,
+        iterator,
+        entry: iterator + 1,
+        caught: detail,
+    };
+    lookup.search(loader.then_some(count - 1), linker, code)?;
+    code.extend([
+        W::Call(concat::word("Provider not found", linker)),
+        W::LocalSet(detail),
+    ]);
+    message_error(Builtin::NioPath(ProviderNotFound), detail, linker, code);
+    Ok(vec![PAYLOAD; 3 + usize::from(!env)])
+}
+
+struct ProviderLookup {
+    env: Option<u32>,
     call: u32,
-    normalized: u32,
+    // Paths are offered to every provider. Only URI lookups filter by scheme.
+    normalized: Option<u32>,
     iterator: u32,
     entry: u32,
     caught: u32,
 }
 
-impl UriLookup {
+impl ProviderLookup {
+    fn search<R: Read + Seek>(
+        &self,
+        loader: Option<u32>,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let iterator = self.iterator;
+        code.extend([
+            W::Call(static_call(
+                PROVIDER_CLASS,
+                "installedProviders",
+                LIST,
+                linker,
+            )?),
+            W::Call(virtual_call(
+                Builtin::Collections(collections::Class::List),
+                "iterator",
+                ITERATE,
+                linker,
+            )?),
+            W::LocalSet(iterator),
+        ]);
+        self.scan(linker, code)?;
+        if let Some(loader) = loader {
+            code.extend([
+                W::LocalGet(loader),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            let provider = linker.classes.load_builtin(PROVIDER_CLASS);
+            code.extend([
+                W::Call(linker.class_mirror(provider).1),
+                W::LocalGet(loader),
+                W::Call(static_call(SERVICE_CLASS, "load", LOAD, linker)?),
+                W::Call(virtual_call(SERVICE_CLASS, "iterator", ITERATE, linker)?),
+                W::LocalSet(iterator),
+            ]);
+            self.scan(linker, code)?;
+            code.push(W::End);
+        }
+        Ok(())
+    }
+
     fn scan<R: Read + Seek>(
         &self,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
-        let recover = self.create && linker.classes.target_release() >= 11;
+        let recover = self.env.is_some()
+            && (self.normalized.is_none() || linker.classes.target_release() >= 11);
         let iterator = Builtin::Collections(collections::Class::Iterator);
         code.extend([
             W::Block(BlockType::Empty),
@@ -175,25 +238,30 @@ impl UriLookup {
                 "()Ljava/lang/Object;",
                 linker,
             )?),
-            W::LocalTee(self.entry),
-            W::Call(virtual_call(PROVIDER_CLASS, "getScheme", STRING, linker)?),
-            W::LocalTee(self.caught),
-            W::RefIsNull,
-            W::BrIf(0),
-            W::LocalGet(self.caught),
+            W::LocalSet(self.entry),
         ]);
-        lower_scheme(linker, code)?;
-        code.extend([
-            W::LocalGet(self.normalized),
-            W::Call(linker.string_equals()),
-            W::If(BlockType::Empty),
-        ]);
+        if let Some(normalized) = self.normalized {
+            code.extend([
+                W::LocalGet(self.entry),
+                W::Call(virtual_call(PROVIDER_CLASS, "getScheme", STRING, linker)?),
+                W::LocalTee(self.caught),
+                W::RefIsNull,
+                W::BrIf(0),
+                W::LocalGet(self.caught),
+            ]);
+            lower_scheme(linker, code)?;
+            code.extend([
+                W::LocalGet(normalized),
+                W::Call(linker.string_equals()),
+                W::If(BlockType::Empty),
+            ]);
+        }
         if recover {
             exceptions::open_catch(code);
         }
         code.extend([W::LocalGet(self.entry), W::LocalGet(0)]);
-        if self.create {
-            code.push(W::LocalGet(1));
+        if let Some(env) = self.env {
+            code.push(W::LocalGet(env));
         }
         code.extend([W::Call(self.call), W::Return]);
         if recover {
@@ -209,7 +277,10 @@ impl UriLookup {
                 W::End,
             ]);
         }
-        code.extend([W::End, W::Br(0), W::End, W::End]);
+        if self.normalized.is_some() {
+            code.push(W::End);
+        }
+        code.extend([W::Br(0), W::End, W::End]);
         Ok(())
     }
 }

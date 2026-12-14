@@ -8,26 +8,75 @@ pub(in crate::wasm::bytecode) struct Dispatch {
     wire: u32,
     equals: u32,
     missing: u32,
+    proxy: Vec<W<'static>>,
 }
 
 impl Dispatch {
-    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
-        Self {
-            wire: linker.builtin_instance(WIRE_CLASS),
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>, allocate: u32) -> Result<Self> {
+        let wire = linker.builtin_instance(WIRE_CLASS);
+        let mirror = linker.classes.load_builtin(Builtin::Class);
+        let mut proxy = Vec::new();
+        // Use the resolved class's loader and direct interfaces. This works
+        // even when the proxy was generated in a different Wasm image.
+        field(wire, wire_values::MIRROR, 0, &mut proxy);
+        proxy.extend([
+            W::LocalTee(2),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        field(
+            mirror,
+            crate::wasm::bytecode::resource::class_type::CLASS_KIND,
+            2,
+            &mut proxy,
+        );
+        proxy.extend([
+            W::I32Const(crate::wasm::dynamic_class::PROXY_CLASS_KIND),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(2),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "getClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                linker,
+            )?),
+            W::LocalGet(2),
+            W::Call(virtual_call(
+                Builtin::Class,
+                "getInterfaces",
+                "()[Ljava/lang/Class;",
+                linker,
+            )?),
+            // Assign a stream handle before reading Proxy.h so nested
+            // references from the handler can point back to this proxy.
+            null(),
+            W::Call(allocate),
+            W::Else,
+            null(),
+            W::End,
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+        Ok(Self {
+            wire,
+            proxy,
             equals: linker.string_equals(),
             missing: linker.exception(Builtin::ClassNotFoundException),
-        }
+        })
     }
 
     pub fn emit(self, targets: &[(u32, u32, u32)]) -> (Signature, Body) {
-        let mut code = Vec::new();
+        let mut code = self.proxy;
         field(self.wire, NAME, 0, &mut code);
         code.push(W::LocalSet(2));
         for &(_, name, factory) in targets {
+            code.extend([W::LocalGet(2), W::Call(name), W::Call(self.equals)]);
             code.extend([
-                W::LocalGet(2),
-                W::Call(name),
-                W::Call(self.equals),
                 W::If(BlockType::Empty),
                 W::LocalGet(0),
                 W::LocalGet(1),

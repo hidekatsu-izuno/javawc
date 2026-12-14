@@ -43,6 +43,11 @@ const PATH_MATCHER: &str = "(Ljava/lang/String;)Ljava/nio/file/PathMatcher;";
 const MATCHES: &str = "(Ljava/nio/file/Path;)Z";
 const URI_FS: &str = "(Ljava/net/URI;)Ljava/nio/file/FileSystem;";
 const URI_PATH: &str = "(Ljava/net/URI;)Ljava/nio/file/Path;";
+const PATH_OPEN: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/FileSystem;";
+const PATH_ENV: &str = "(Ljava/nio/file/Path;Ljava/util/Map;)Ljava/nio/file/FileSystem;";
+const PATH_LOADER: &str = "(Ljava/nio/file/Path;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;";
+const PATH_ENV_LOADER: &str =
+    "(Ljava/nio/file/Path;Ljava/util/Map;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;";
 const URI_NEW_FS: &str = "(Ljava/net/URI;Ljava/util/Map;)Ljava/nio/file/FileSystem;";
 const URI_NEW_WITH_LOADER: &str =
     "(Ljava/net/URI;Ljava/util/Map;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;";
@@ -81,6 +86,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Matches,
     PatternError(ErrorMethod),
     Select(UriDispatch),
+    OpenPath { env: bool, loader: bool },
     ProviderUri(UriOperation),
     PathUri,
 }
@@ -101,6 +107,10 @@ impl Method {
         (FileSystems, "getFileSystem", URI_FS) => Self::Select(UriDispatch::Open),
         (FileSystems, "newFileSystem", URI_NEW_FS) => Self::Select(UriDispatch::Create(false)),
         (FileSystems, "newFileSystem", URI_NEW_WITH_LOADER) => Self::Select(UriDispatch::Create(true)),
+        (FileSystems, "newFileSystem", PATH_OPEN | PATH_ENV | PATH_LOADER | PATH_ENV_LOADER) => Self::OpenPath {
+            env: matches!(descriptor, PATH_ENV | PATH_ENV_LOADER),
+            loader: matches!(descriptor, PATH_LOADER | PATH_ENV_LOADER),
+        },
         (Paths, "get", URI_PATH) => Self::Select(UriDispatch::Path(8)),
         (Path, "of", URI_PATH) => Self::Select(UriDispatch::Path(11)),
         (Path, "getFileSystem", FS) => Self::Abstract,
@@ -142,7 +152,7 @@ impl Method {
         (Provider, "getPath", URI_PATH) => Self::Abstract,
         (Provider, "getFileSystem", URI_FS) => Self::Abstract,
         (Provider, "newFileSystem", URI_NEW_FS) => Self::Abstract,
-        (Provider, "newFileSystem", "(Ljava/nio/file/Path;Ljava/util/Map;)Ljava/nio/file/FileSystem;") => Self::Unsupported,
+        (Provider, "newFileSystem", PATH_ENV) => Self::Unsupported,
         (WasiProvider, "getPath", URI_PATH) => Self::ProviderUri(UriOperation::Path),
         (WasiProvider, "getFileSystem", URI_FS) => Self::ProviderUri(UriOperation::Open),
         (WasiProvider, "newFileSystem", URI_NEW_FS) => Self::ProviderUri(UriOperation::Create),
@@ -159,17 +169,25 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::Probe | Self::DefaultStatic | Self::Installed | Self::Select(_) => STATIC,
+                Self::Probe
+                | Self::DefaultStatic
+                | Self::Installed
+                | Self::Select(_)
+                | Self::OpenPath { .. } => STATIC,
                 Self::Constructor => return PROTECTED,
                 _ => 0,
             }
     }
 
     pub fn since(self) -> u16 {
-        if let Self::Select(UriDispatch::Path(release)) = self {
-            release
-        } else {
-            8
+        match self {
+            Self::Select(UriDispatch::Path(release)) => release,
+            Self::OpenPath {
+                env: false,
+                loader: true,
+            } => 8,
+            Self::OpenPath { .. } => 13,
+            _ => 8,
         }
     }
 
@@ -226,6 +244,7 @@ impl Method {
             Self::Matcher => matcher::make(linker, &mut code)?,
             Self::Matches => matcher::matches(linker, &mut code)?,
             Self::PatternError(method) => method.emit(linker, &mut code)?,
+            Self::OpenPath { env, loader } => providers::open_path(env, loader, linker, &mut code)?,
             Self::Select(dispatch) => providers::select(dispatch, linker, &mut code)?,
             Self::ProviderUri(operation) => providers::local_uri(operation, linker, &mut code)?,
             Self::PathUri => providers::path_uri(linker, &mut code)?,
@@ -372,4 +391,25 @@ fn constructor<R: Read + Seek>(
         )?
         .context("missing filesystem constructor")?;
     Ok((class, init))
+}
+
+pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
+    if name != "newFileSystem" {
+        return None;
+    }
+    match (owner, descriptor) {
+        ("java/nio/file/FileSystems" | "java/nio/file/spi/FileSystemProvider", PATH_ENV) => Some(
+            "(Ljava/nio/file/Path;Ljava/util/Map<Ljava/lang/String;*>;)Ljava/nio/file/FileSystem;",
+        ),
+        ("java/nio/file/FileSystems", PATH_ENV_LOADER) => Some(
+            "(Ljava/nio/file/Path;Ljava/util/Map<Ljava/lang/String;*>;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;",
+        ),
+        ("java/nio/file/FileSystems" | "java/nio/file/spi/FileSystemProvider", URI_NEW_FS) => {
+            Some("(Ljava/net/URI;Ljava/util/Map<Ljava/lang/String;*>;)Ljava/nio/file/FileSystem;")
+        }
+        ("java/nio/file/FileSystems", URI_NEW_WITH_LOADER) => Some(
+            "(Ljava/net/URI;Ljava/util/Map<Ljava/lang/String;*>;Ljava/lang/ClassLoader;)Ljava/nio/file/FileSystem;",
+        ),
+        _ => None,
+    }
 }

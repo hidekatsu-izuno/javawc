@@ -1296,7 +1296,8 @@ pub(in crate::wasm::bytecode) fn signature(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static str> {
-    directory::signature(owner, name, descriptor)
+    system::signature(owner, name, descriptor)
+        .or_else(|| directory::signature(owner, name, descriptor))
         .or_else(|| links::signature(owner, name, descriptor))
         .or_else(|| temporary::signature(owner, name, descriptor))
         .or_else(|| contents::signature(owner, name, descriptor))
@@ -1324,6 +1325,14 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
         return Some(&["java/io/IOException"]);
     }
     if (owner, name, descriptor) == ("java/nio/channels/AsynchronousChannel", "close", "()V") {
+        return Some(&["java/io/IOException"]);
+    }
+    if name == "newFileSystem"
+        && matches!(
+            owner,
+            "java/nio/file/FileSystems" | "java/nio/file/spi/FileSystemProvider"
+        )
+    {
         return Some(&["java/io/IOException"]);
     }
     watch::checked_exceptions(owner, name, descriptor)

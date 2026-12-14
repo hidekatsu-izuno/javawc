@@ -13,6 +13,10 @@ pub const DATE: i32 = 1;
 pub const TIME: i32 = 2;
 pub const ZONE: i32 = 4;
 pub const OFFSET: i32 = 8;
+// Partial dates share LocalDate storage, but do not expose the filler fields.
+pub const YEAR_ONLY: i32 = 16;
+pub const YEAR_MONTH: i32 = 32;
+pub const MONTH_DAY: i32 = 64;
 
 pub struct Names<'a> {
     pub eras: [&'a [&'a str]; 6],
@@ -725,11 +729,11 @@ fn parse_zone(id: &str, insensitive: bool) -> Option<Zone> {
 impl Field {
     fn attributes(self) -> (i32, &'static str, i32) {
         match self {
-            Self::Era(_) => (DATE, "Era", YEAR),
-            Self::Year(true) => (DATE, "YearOfEra", YEAR),
-            Self::Year(false) => (DATE, "Year", YEAR),
-            Self::Month(_) => (DATE, "MonthOfYear", MONTH),
-            Self::Day => (DATE, "DayOfMonth", DAY),
+            Self::Era(_) => (DATE | YEAR_ONLY | YEAR_MONTH, "Era", YEAR),
+            Self::Year(true) => (DATE | YEAR_ONLY | YEAR_MONTH, "YearOfEra", YEAR),
+            Self::Year(false) => (DATE | YEAR_ONLY | YEAR_MONTH, "Year", YEAR),
+            Self::Month(_) => (DATE | YEAR_MONTH | MONTH_DAY, "MonthOfYear", MONTH),
+            Self::Day => (DATE | MONTH_DAY, "DayOfMonth", DAY),
             Self::Weekday(_) => (DATE, "DayOfWeek", WEEKDAY),
             Self::Hour => (TIME, "HourOfDay", HOUR),
             Self::ClockHourOfDay => (TIME, "ClockHourOfDay", HOUR),

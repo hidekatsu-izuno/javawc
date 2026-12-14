@@ -7,10 +7,10 @@ pub(in crate::wasm::bytecode) const FIND: &str =
 
 // Negative kinds distinguish field handles from the other handle targets.
 // The magnitude is the JVM reference kind (REF_getField through REF_putStatic).
-const GET_FIELD: i32 = -1;
+pub(super) const GET_FIELD: i32 = -1;
 const GET_STATIC: i32 = -2;
 const PUT_FIELD: i32 = -3;
-const PUT_STATIC: i32 = -4;
+pub(super) const PUT_STATIC: i32 = -4;
 
 pub(in crate::wasm::bytecode::language) fn create<R: Read + Seek>(
     is_static: bool,
@@ -64,7 +64,7 @@ pub(in crate::wasm::bytecode::language) fn create<R: Read + Seek>(
 /// invoking its getter. Field.get initializes only the declaring class.
 pub(in crate::wasm::bytecode) fn read_final<R: Read + Seek>(
     handle: u32,
-    name: &str,
+    name: W<'static>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -77,9 +77,15 @@ pub(in crate::wasm::bytecode) fn read_final<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
+    code.extend([
+        W::Call(concat::word("not a final field: ", linker)),
+        name,
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(handle),
+    ]);
     crate::wasm::bytecode::exceptions::throw_new_with_message(
         linker.exception(Builtin::IncompatibleClassChangeError),
-        W::Call(concat::word(&format!("not a final field: {name}"), linker)),
+        W::LocalGet(handle),
         code,
     );
     code.push(W::End);

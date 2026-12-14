@@ -275,7 +275,7 @@ impl Routing {
         );
         for (offset, pattern) in new_patterns.into_iter().enumerate() {
             let units: Vec<_> = pattern.encode_utf16().collect();
-            self.paths.insert(&units, (start + offset) as i32);
+            self.paths.insert(pattern.as_bytes(), (start + offset) as i32);
             self.security.add_mapping(slot, &units);
             self.deployment.routes.push((slot, pattern));
         }

@@ -16,6 +16,7 @@ pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZ
 
 pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
     Some(match (builtin, name) {
+        (Builtin::Proxy, "h") => 0,
         (Builtin::Wrapper(_), "value") => 0,
         (Builtin::StackTraceElement, name) => return stack_trace::wire_slot(name),
         (Builtin::Collections(Collection::ArraysList), "a") => LIST_ELEMENTS,
@@ -75,6 +76,11 @@ const TRACE_9: Fields = &[
 pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> Option<Descriptor> {
     use Builtin::*;
     let (uid, fields, custom): (i64, Fields, bool) = match builtin {
+        Proxy => (
+            -2222568056686623797,
+            &[("h", "Ljava/lang/reflect/InvocationHandler;")],
+            false,
+        ),
         Wrapper(_) | Number => {
             let binary_name = builtin.name().replace('/', ".");
             let &(_, uid, fields) = PLATFORM_DESCRIPTORS
@@ -224,6 +230,14 @@ pub(in crate::wasm::bytecode) fn linked<R: Read + Seek>(
     class: u32,
     linker: &Linker<R>,
 ) -> Option<Descriptor> {
+    if linker.classes.is_linked_proxy(class) {
+        // A proxy has no serial fields of its own. Its handler belongs to Proxy.
+        return Some(Descriptor {
+            uid: 0,
+            fields: &[],
+            custom: false,
+        });
+    }
     descriptor(
         linker.classes.builtin(class)?,
         linker.classes.target_release(),

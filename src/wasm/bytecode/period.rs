@@ -36,6 +36,8 @@ const OF: &str = "(III)Ljava/time/Period;";
 const SCALAR: &str = "(I)Ljava/time/Period;";
 const SHIFT: &str = "(J)Ljava/time/Period;";
 const RESULT: &str = "()Ljava/time/Period;";
+const YEAR: Builtin = Builtin::LocalDate(local_date::Class::Year);
+const YEAR_MONTH: Builtin = Builtin::LocalDate(local_date::Class::YearMonth);
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
 const MATH: Builtin = Builtin::Language(language::Class::Math);
 const CHRONO: Builtin = Builtin::Temporal(temporal::Class::ChronoPeriod);
@@ -114,6 +116,9 @@ impl Method {
         (DATE, "until", "(Ljava/time/chrono/ChronoLocalDate;)Ljava/time/Period;" | CHRONO_UNTIL) => Self::Until(descriptor==CHRONO_UNTIL),
         (CHRONO_DATE, "plus" | "minus", CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
         (Builtin::ChronoLocalDateTime, "plus" | "minus", CHRONO_TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
+        (YEAR | YEAR_MONTH, "plus" | "minus", TEMPORAL_AMOUNT) => Self::Adjust(name=="minus", true),
+        (YEAR, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/Year;") => Self::Adjust(name=="minus", false),
+        (YEAR_MONTH, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/YearMonth;") => Self::Adjust(name=="minus", false),
         (DATE, "plus" | "minus", DATE_AMOUNT | CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=DATE_AMOUNT),
         (Builtin::LocalDateTime, "plus" | "minus", DATE_TIME_AMOUNT | CHRONO_TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=DATE_TIME_AMOUNT),
         (Builtin::LocalTime, "plus" | "minus", TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor!=TIME_AMOUNT),

@@ -1,6 +1,14 @@
 //! Java's seeded Random generator and inherited primitive operations.
 
+mod factory;
+mod lxm;
+mod lxm64;
+use factory::Operation as Factory;
+use lxm::Operation as Lxm;
+mod generators;
+use generators::Operation as Modern;
 mod range;
+mod split;
 pub(in crate::wasm::bytecode) mod stream;
 
 use std::io::{Read, Seek};
@@ -43,11 +51,16 @@ pub(in crate::wasm::bytecode) enum Method {
     UnsupportedNext,
     WrapperString,
     Stream(stream::Source),
-    Supply,
+    Supply(bool),
+    Split(split::Operation),
     GeneratorInt,
     Integer(range::Integer, bool),
     Floating { wide: bool, ranged: bool },
     GeneratorBytes,
+    SplitBytes,
+    Modern(Modern),
+    Factory(Factory),
+    Lxm(Lxm),
     GeneratorBoolean,
     GeneratorDouble,
     GeneratorFloat,
@@ -67,22 +80,62 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Random, "from", "(Ljava/util/random/RandomGenerator;)Ljava/util/Random;") => Self::From,
+        (Class::RandomGeneratorFactory, "all", "()Ljava/util/stream/Stream;") => Self::Factory(Factory::All),
+        (Class::RandomGeneratorFactory, "getDefault", "()Ljava/util/random/RandomGeneratorFactory;") => Self::Factory(Factory::Default(true)),
+        (Class::RandomGenerator, "getDefault", "()Ljava/util/random/RandomGenerator;") => Self::Factory(Factory::Default(false)),
+        (Class::L32X64 | Class::InternalL32X64 | Class::L64X128 | Class::InternalL64X128 | Class::L64X128StarStar | Class::InternalL64X128StarStar | Class::L64X256 | Class::InternalL64X256 | Class::L64X1024 | Class::InternalL64X1024 | Class::L128X128 | Class::InternalL128X128 | Class::L128X256 | Class::InternalL128X256 | Class::L128X1024 | Class::InternalL128X1024, "<init>", "()V" | "(J)V" | "([B)V") => Self::Lxm(Lxm::Init(factory::Seed::from_descriptor(descriptor))),
+        (Class::L32X64 | Class::InternalL32X64, "nextInt", "()I") => Self::Lxm(Lxm::Int),
+        (Class::L32X64 | Class::InternalL32X64 | Class::L64X128 | Class::InternalL64X128 | Class::L64X128StarStar | Class::InternalL64X128StarStar | Class::L64X256 | Class::InternalL64X256 | Class::L64X1024 | Class::InternalL64X1024 | Class::L128X128 | Class::InternalL128X128 | Class::L128X256 | Class::InternalL128X256 | Class::L128X1024 | Class::InternalL128X1024, "nextLong", "()J") => Self::Lxm(Lxm::Long),
+        (Class::L32X64 | Class::InternalL32X64 | Class::L64X128 | Class::InternalL64X128 | Class::L64X128StarStar | Class::InternalL64X128StarStar | Class::L64X256 | Class::InternalL64X256 | Class::L64X1024 | Class::InternalL64X1024 | Class::L128X128 | Class::InternalL128X128 | Class::L128X256 | Class::InternalL128X256 | Class::L128X1024 | Class::InternalL128X1024, "split", "()Ljava/util/random/RandomGenerator$SplittableGenerator;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/random/RandomGenerator$SplittableGenerator;") => Self::Lxm(Lxm::Split(!descriptor.starts_with("()"))),
+        (Class::RandomGeneratorFactory, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGeneratorFactory;") => Self::Factory(Factory::Of(class)),
+        (Class::RandomGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::StreamableGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator$StreamableGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::SplittableGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator$SplittableGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::RandomGeneratorFactory, "create", "()Ljava/util/random/RandomGenerator;" | "(J)Ljava/util/random/RandomGenerator;" | "([B)Ljava/util/random/RandomGenerator;") => Self::Factory(Factory::Create(factory::Seed::from_descriptor(descriptor))),
+        (Class::RandomGeneratorFactory, "name", "()Ljava/lang/String;") => Self::Factory(Factory::Name),
+        (Class::RandomGeneratorFactory, "group", "()Ljava/lang/String;") => Self::Factory(Factory::Group),
+        (Class::RandomGeneratorFactory, "period", "()Ljava/math/BigInteger;") => Self::Factory(Factory::Period),
+        (Class::RandomGeneratorFactory, "stateBits", "()I") => Self::Factory(Factory::Property(factory::Property::StateBits)),
+        (Class::RandomGeneratorFactory, "equidistribution", "()I") => Self::Factory(Factory::Property(factory::Property::Equidistribution)),
+        (Class::RandomGeneratorFactory, "isStatistical", "()Z") => Self::Factory(Factory::Property(factory::Property::Statistical)),
+        (Class::RandomGeneratorFactory, "isStochastic", "()Z") => Self::Factory(Factory::Property(factory::Property::Stochastic)),
+        (Class::RandomGeneratorFactory, "isStreamable" | "isSplittable", "()Z") => Self::Factory(Factory::Property(factory::Property::Splittable)),
+        (Class::RandomGeneratorFactory, "isHardware" | "isDeprecated" | "isJumpable" | "isArbitrarilyJumpable" | "isLeapable", "()Z") => Self::Factory(Factory::Property(factory::Property::False)),
         (Class::RandomGenerator, "isDeprecated", "()Z") => Self::IsDeprecated,
         (Class::RandomWrapper, "setSeed", "(J)V") => Self::UnsupportedSeed,
         (Class::RandomWrapper, "next", "(I)I") => Self::UnsupportedNext,
         (Class::RandomWrapper, "toString", "()Ljava/lang/String;") => Self::WrapperString,
-        (Class::RandomSupplier, "getAsLong", "()J") => Self::Supply,
-        (Random | Class::RandomGenerator, "ints", "()Ljava/util/stream/IntStream;" | "(J)Ljava/util/stream/IntStream;" | "(II)Ljava/util/stream/IntStream;" | "(JII)Ljava/util/stream/IntStream;") => Self::Stream(stream::Source::new(stream::Kind::Int, class, descriptor)),
-        (Random | Class::RandomGenerator, "longs", "()Ljava/util/stream/LongStream;" | "(J)Ljava/util/stream/LongStream;" | "(JJ)Ljava/util/stream/LongStream;" | "(JJJ)Ljava/util/stream/LongStream;") => Self::Stream(stream::Source::new(stream::Kind::Long, class, descriptor)),
-        (Random | Class::RandomGenerator, "doubles", "()Ljava/util/stream/DoubleStream;" | "(J)Ljava/util/stream/DoubleStream;" | "(DD)Ljava/util/stream/DoubleStream;" | "(JDD)Ljava/util/stream/DoubleStream;") => Self::Stream(stream::Source::new(stream::Kind::Double, class, descriptor)),
+        (Class::RandomSupplier | Class::SplitRandomSupplier, "getAsLong", "()J") => Self::Supply(class==Class::SplitRandomSupplier),
+        (Class::SplittableRandom, "<init>", "()V")=>Self::Split(split::Operation::Default),
+        (Class::SplittableRandom, "<init>", "(J)V")=>Self::Split(split::Operation::Seeded),
+        (Class::SplittableRandom, "split", "()Ljava/util/SplittableRandom;")=>Self::Split(split::Operation::Split),
+        (Class::SplittableRandom, "nextBytes", "([B)V") => Self::SplitBytes,
+        (Class::SplittableRandom, "split", "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/SplittableRandom;") => Self::Modern(Modern::FromSource),
+        (Class::SplittableRandom, "split", "()Ljava/util/random/RandomGenerator$SplittableGenerator;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/random/RandomGenerator$SplittableGenerator;") => Self::Modern(Modern::Bridge(!descriptor.starts_with("()"))),
+        (Class::SplittableRandom | Class::L32X64 | Class::InternalL32X64 | Class::L64X128 | Class::InternalL64X128 | Class::L64X128StarStar | Class::InternalL64X128StarStar | Class::L64X256 | Class::InternalL64X256 | Class::L64X1024 | Class::InternalL64X1024 | Class::L128X128 | Class::InternalL128X128 | Class::L128X256 | Class::InternalL128X256 | Class::L128X1024 | Class::InternalL128X1024, "splits", "()Ljava/util/stream/Stream;" | "(J)Ljava/util/stream/Stream;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;" | "(JLjava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;") => Self::Modern(Modern::Stream{ salted:class!=Class::SplittableRandom, sized:descriptor.starts_with("(J"), explicit:descriptor.contains("$SplittableGenerator") }),
+        (Class::SplittableGenerator, "splits", "()Ljava/util/stream/Stream;") => Self::Modern(Modern::DefaultSplits),
+        (Class::SplittableGenerator, "rngs", "()Ljava/util/stream/Stream;" | "(J)Ljava/util/stream/Stream;") => Self::Modern(Modern::Rngs(descriptor.starts_with("(J"))),
+        (Class::StreamableGenerator, "rngs", "(J)Ljava/util/stream/Stream;") => Self::Modern(Modern::Limited),
+        (Class::GeneratorSpliterator, "tryAdvance", "(Ljava/util/function/Consumer;)Z") => Self::Modern(Modern::Advance(false)),
+        (Class::GeneratorSpliterator, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::Modern(Modern::Advance(true)),
+        (Class::GeneratorSpliterator, "trySplit", "()Ljava/util/Spliterator;") => Self::Modern(Modern::Bisect),
+        (Class::GeneratorSpliterator, "estimateSize", "()J") => Self::Modern(Modern::Estimate),
+        (Class::GeneratorSpliterator, "characteristics", "()I") => Self::Modern(Modern::Flags),
+        (Class::SplittableRandom, "nextInt", "()I")=>Self::Split(split::Operation::Int),
+        (Class::SplittableRandom, "nextLong", "()J")=>Self::Split(split::Operation::Long),
+        (Class::SplittableRandom, "nextBoolean", "()Z")=>Self::Split(split::Operation::Boolean),
+        (Class::SplittableRandom, "nextDouble", "()D")=>Self::Split(split::Operation::Double),
+        (Random | Class::SplittableRandom | Class::RandomGenerator, "ints", "()Ljava/util/stream/IntStream;" | "(J)Ljava/util/stream/IntStream;" | "(II)Ljava/util/stream/IntStream;" | "(JII)Ljava/util/stream/IntStream;") => Self::Stream(stream::Source::new(stream::Kind::Int, class, descriptor)),
+        (Random | Class::SplittableRandom | Class::RandomGenerator, "longs", "()Ljava/util/stream/LongStream;" | "(J)Ljava/util/stream/LongStream;" | "(JJ)Ljava/util/stream/LongStream;" | "(JJJ)Ljava/util/stream/LongStream;") => Self::Stream(stream::Source::new(stream::Kind::Long, class, descriptor)),
+        (Random | Class::SplittableRandom | Class::RandomGenerator, "doubles", "()Ljava/util/stream/DoubleStream;" | "(J)Ljava/util/stream/DoubleStream;" | "(DD)Ljava/util/stream/DoubleStream;" | "(JDD)Ljava/util/stream/DoubleStream;") => Self::Stream(stream::Source::new(stream::Kind::Double, class, descriptor)),
         (Class::RandomGenerator, "nextInt", "()I") => Self::GeneratorInt,
-        (Class::RandomGenerator, "nextInt", "(I)I" | "(II)I") =>
+        (Class::SplittableRandom | Class::RandomGenerator, "nextInt", "(I)I" | "(II)I") =>
             Self::Integer(range::Integer::Int, descriptor == "(II)I"),
-        (Class::RandomGenerator, "nextLong", "(J)J" | "(JJ)J") =>
+        (Class::SplittableRandom | Class::RandomGenerator, "nextLong", "(J)J" | "(JJ)J") =>
             Self::Integer(range::Integer::Long, descriptor == "(JJ)J"),
         (Class::RandomGenerator, "nextFloat", "(F)F" | "(FF)F") =>
             Self::Floating { wide: false, ranged: descriptor == "(FF)F" },
-        (Class::RandomGenerator, "nextDouble", "(D)D" | "(DD)D") =>
+        (Class::SplittableRandom | Class::RandomGenerator, "nextDouble", "(D)D" | "(DD)D") =>
             Self::Floating { wide: true, ranged: descriptor == "(DD)D" },
         (Class::RandomGenerator, "nextBytes", "([B)V") => Self::GeneratorBytes,
         (Class::RandomGenerator, "nextBoolean", "()Z") => Self::GeneratorBoolean,
@@ -103,7 +156,9 @@ impl Method {
     }
 
     fn delegates() -> impl Iterator<Item = (&'static str, &'static str)> {
-        Self::operation_signatures(Class::RandomGenerator).chain([("nextLong", "()J")])
+        Self::operation_signatures(Class::RandomGenerator)
+            .filter(|&(name, _)| !matches!(name, "of" | "getDefault"))
+            .chain([("nextLong", "()J")])
     }
 
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -126,7 +181,10 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::From => PUBLIC | crate::java::classfile::STATIC,
+            Self::Modern(Modern::Bridge(_)) => PUBLIC | 0x0040 | 0x1000,
+            Self::Factory(Factory::All | Factory::Of(_) | Factory::Default(_)) | Self::From => {
+                PUBLIC | crate::java::classfile::STATIC
+            }
             Self::Next | Self::UnsupportedNext => PROTECTED,
             Self::Seed | Self::Gaussian => PUBLIC | SYNCHRONIZED,
             _ => PUBLIC,
@@ -213,7 +271,8 @@ impl Method {
                 vec![]
             }
             Self::Stream(source) => source.emit(linker, &mut code)?,
-            Self::Supply => stream::supply(class, linker, &mut code)?,
+            Self::Supply(split) => stream::supply(class, split, linker, &mut code)?,
+            Self::Split(op) => op.emit(class, linker, &mut code)?,
             Self::Integer(kind, ranged) => range::integer(kind, ranged, class, linker, &mut code)?,
             Self::Floating { wide, ranged } => {
                 range::floating(wide, ranged, class, linker, &mut code)?
@@ -382,9 +441,12 @@ impl Method {
                 ]);
                 vec![]
             }
-            Self::Bytes | Self::GeneratorBytes => {
-                let wide = matches!(self, Self::GeneratorBytes);
-                fill(wide, linker, &mut code)?;
+            Self::Lxm(op) => op.emit(class, linker, &mut code)?,
+            Self::Factory(op) => op.emit(class, linker, &mut code)?,
+            Self::Modern(op) => op.emit(class, linker, &mut code)?,
+            Self::Bytes | Self::GeneratorBytes | Self::SplitBytes => {
+                let wide = !matches!(self, Self::Bytes);
+                fill(wide, matches!(self, Self::SplitBytes), linker, &mut code)?;
                 vec![
                     ValType::I32,
                     ValType::I32,
@@ -417,11 +479,14 @@ fn draw(bits: i32, next: u32, code: &mut Vec<W<'static>>) {
 
 fn fill<R: Read + Seek>(
     wide: bool,
+    split: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let array = linker.classes.load("[B")?;
-    let next = if wide {
+    let next = if split {
+        virtual_call(split::OWNER_SPLIT, "nextLong", "()J", linker)?
+    } else if wide {
         virtual_call(
             Builtin::Collections(Class::RandomGenerator),
             "nextLong",

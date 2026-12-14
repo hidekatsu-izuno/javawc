@@ -5,6 +5,8 @@ use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValT
 
 use crate::java::classfile::MethodRef;
 use crate::wasm::archive_runtime::Import;
+pub(in crate::wasm::bytecode) use crate::wasm::archive_runtime::module_access::Update;
+mod updates;
 use crate::wasm::bytecode::{
     boxing::Primitive,
     concat,
@@ -13,6 +15,7 @@ use crate::wasm::bytecode::{
     link::Linker,
     resource::lookup::NAME,
 };
+pub(in crate::wasm::bytecode) use updates::{operation, signature, update};
 
 pub(in crate::wasm::bytecode) const LOADER: u32 = 1;
 pub(in crate::wasm::bytecode) const ID: u32 = 2;
@@ -109,10 +112,8 @@ impl Query {
                     Import::ReadProxyModule
                 }
                 Self::Use => {
-                    let mirror = linker.classes.load_builtin(Builtin::Class);
-                    field(mirror, NAME, 1, code);
-                    code.push(W::RefCastNonNull(STRUCT));
-                    Import::ModuleCanUse
+                    code.extend([W::LocalGet(1), W::RefCastNonNull(STRUCT)]);
+                    Import::ModuleUsesClass
                 }
                 Self::Package { open, qualified } => {
                     if qualified {

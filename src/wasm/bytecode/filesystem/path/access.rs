@@ -24,12 +24,12 @@ use crate::{
 
 use super::{Class, Layout, attributes, basic, cast, channel, directory};
 
-const CHECK: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/AccessMode;)V";
+pub(super) const CHECK: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/AccessMode;)V";
 const PATH: &str = "(Ljava/nio/file/Path;)Z";
 const LINKS: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Z";
 const READ_ATTRS: &str = "(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/BasicFileAttributes;";
-const MODES: &str = "[Ljava/nio/file/AccessMode;";
-const MODE: Builtin = Builtin::NioPath(Class::AccessMode);
+pub(super) const MODES: &str = "[Ljava/nio/file/AccessMode;";
+pub(super) const MODE: Builtin = Builtin::NioPath(Class::AccessMode);
 pub(in crate::wasm::bytecode) const NAMES: &[&str] = &["READ", "WRITE", "EXECUTE"];
 
 #[derive(Clone, Copy)]
@@ -283,7 +283,10 @@ fn file_type<R: Read + Seek>(
     Ok(locals)
 }
 
-fn nofollow<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+pub(super) fn nofollow<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let links = linker.classes.load("[Ljava/nio/file/LinkOption;")?;
     let link = Builtin::NioPath(Class::LinkOption);
     let class = linker.classes.load_builtin(link);

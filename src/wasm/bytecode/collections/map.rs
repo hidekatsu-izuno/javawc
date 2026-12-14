@@ -8,6 +8,7 @@ pub(in crate::wasm::bytecode) mod hashtable;
 pub(in crate::wasm::bytecode) mod identity;
 mod immutable;
 mod linked;
+mod partition;
 mod properties;
 pub(super) mod reverse_sorted;
 mod set_from_map;
@@ -25,7 +26,7 @@ use entry_comparator::{COMPARE as ENTRY_COMPARE, NATURAL, WITH_COMPARATOR};
 pub(super) use identity::spliterator::FIELDS as IDENTITY_SPLITERATOR_FIELDS;
 pub(super) use linked::FIELDS as LINKED_FIELDS;
 pub(in crate::wasm::bytecode) use properties::{
-    DEFAULTS as PROPERTY_DEFAULTS, defaults_field_access,
+    DEFAULTS as PROPERTY_DEFAULTS, defaults_field_access, prepared_load,
 };
 pub(in crate::wasm::bytecode) use table::Helper;
 pub(super) use table::raw_hash;
@@ -252,6 +253,7 @@ impl EntryFields {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     AbstractInit,
+    Partition(partition::Method),
     AbstractEmpty,
     AbstractString,
     EntryComparatorFactory(bool, bool),
@@ -375,6 +377,20 @@ impl Method {
         (MapEntry, "comparingByKey" | "comparingByValue", NATURAL | WITH_COMPARATOR) =>
             Self::EntryComparatorFactory(name == "comparingByKey", descriptor == WITH_COMPARATOR),
         (EntryComparator, "compare", ENTRY_COMPARE) => Self::CompareEntries,
+        (CollectorPartition | PartitionEntries | PartitionKeys | PartitionValues, "size", "()I") => Self::Partition(partition::Method::Size),
+        (CollectorPartition, "get", GET) => Self::Partition(partition::Method::Key(true)),
+        (CollectorPartition, "containsKey", HAS) => Self::Partition(partition::Method::Key(false)),
+        (CollectorPartition, "containsValue", HAS) => Self::Partition(partition::Method::ContainsValue),
+        (CollectorPartition, "put", PAIR) => Self::Unsupported(false),
+        (CollectorPartition, "putAll", MAP) => Self::Partition(partition::Method::PutAll),
+        (CollectorPartition, "remove", GET) => Self::Partition(partition::Method::Remove),
+        (CollectorPartition | PartitionKeys | PartitionValues | PartitionEntries, "clear", "()V") => Self::Unsupported(false),
+        (CollectorPartition, "keySet", SET_VIEW) => Self::Partition(partition::Method::View(PartitionKeys)),
+        (CollectorPartition, "values", COLLECTION_VIEW) => Self::Partition(partition::Method::View(PartitionValues)),
+        (CollectorPartition, "entrySet", SET_VIEW) => Self::Partition(partition::Method::View(PartitionEntries)),
+        (PartitionKeys | PartitionValues | PartitionEntries, "iterator", ITERATOR) => Self::Partition(partition::Method::Iterate(class)),
+        (PartitionIterator, "hasNext", HAS_NEXT) => Self::Partition(partition::Method::Next(false)),
+        (PartitionIterator, "next", NEXT) => Self::Partition(partition::Method::Next(true)),
         (AbstractMap, "<init>", "()V") => Self::AbstractInit,
         (AbstractMap, "isEmpty", "()Z") => Self::AbstractEmpty,
         (AbstractMap, "toString", "()Ljava/lang/String;") => Self::AbstractString,
@@ -600,6 +616,7 @@ impl Method {
                 Vec::new()
             }
             Self::AbstractInit => Vec::new(),
+            Self::Partition(method) => method.emit(class, linker, &mut code)?,
             Self::EntryComparatorFactory(key, custom) => {
                 entry_comparator::factory(key, custom, linker, &mut code);
                 Vec::new()

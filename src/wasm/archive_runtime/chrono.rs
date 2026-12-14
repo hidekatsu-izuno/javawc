@@ -12,6 +12,12 @@ pub const NANOS_PER_DAY: i64 = 86_400 * NANOS_PER_SECOND;
 pub const ABSENT: i64 = i64::MIN;
 pub const UNSUPPORTED: i32 = 3;
 
+// Field operations use the last operand to distinguish a
+// partial date from a LocalDate with the same internal epoch day.
+pub const YEAR_ONLY: i64 = 1;
+pub const YEAR_MONTH: i64 = 2;
+pub const MONTH_DAY: i64 = 3;
+
 pub const FIELD_GET: i32 = 0;
 pub const FIELD_RANGE: i32 = 1;
 pub const FIELD_WITH: i32 = 2;
@@ -484,6 +490,33 @@ pub fn execute(release: i32, op: i32, ordinal: i32, values: [i64; 4]) -> Result<
     let scalar = |value| [value, 0, 0, 0];
     if op <= FIELD_WITH {
         let field = Field::at(ordinal).expect("ChronoField ordinal");
+        if values[3] != 0 {
+            if op == FIELD_WITH && !field.range(release).valid(values[2]) {
+                return Err(invalid(field, values[2], release));
+            }
+            use Field::*;
+            let supported = match values[3] {
+                YEAR_ONLY => matches!(field, YearOfEra | Year | Era),
+                YEAR_MONTH => {
+                    matches!(field, MonthOfYear | ProlepticMonth | YearOfEra | Year | Era)
+                }
+                MONTH_DAY => matches!(field, MonthOfYear | DayOfMonth),
+                _ => false,
+            };
+            if !supported || !local.has_date() {
+                return Err(unsupported("field", field.label()));
+            }
+            if op == FIELD_RANGE
+                && values[3] == MONTH_DAY
+                && field == DayOfMonth
+                && length(local.day) == 29
+            {
+                return Ok(variable(1, 28, 29).0);
+            }
+            if op == FIELD_GET && values[2] != 0 && field == ProlepticMonth {
+                return Err(invalid(field, local.get(field), release));
+            }
+        }
         if !local.supports(field) {
             return Err(unsupported("field", field.label()));
         }

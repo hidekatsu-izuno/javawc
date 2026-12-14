@@ -47,7 +47,8 @@ pub(in crate::wasm::bytecode::resource::object_input::graph) fn read<R: Read + S
     ]);
     exceptions::throw_new_with_message(linker.exception(CORRUPTED), W::LocalGet(value), &mut code);
     code.push(W::End);
-    identity::initialize(class, 2, size, linker, &mut code);
+    let check = check_array(OBJECT_ARRAY, [W::LocalGet(hash), W::I32Const(2), W::I32Mul], linker)?;
+    identity::initialize(class, 2, size, hash, check, linker, &mut code);
     fields::loop_over(index, size, &mut code);
     code.extend([
         W::LocalGet(0),

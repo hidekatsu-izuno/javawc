@@ -216,14 +216,21 @@ impl Method {
             }
             Op::Registration(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::EventConstructor => {
-                code.push(W::LocalGet(1));
-                exceptions::check_nonnull(
-                    &mut code,
-                    1,
-                    linker.exception(Builtin::IllegalArgumentException),
-                );
-                code.push(W::Drop);
-                for argument in 1..signature.params.len() as u32 {
+                let parent = linker.classes.load_builtin(super::EVENT_OBJECT);
+                let constructor = linker
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: super::EVENT_OBJECT.name().into(),
+                            name: "<init>".into(),
+                            descriptor: "(Ljava/lang/Object;)V".into(),
+                        },
+                        parent,
+                        class,
+                    )?
+                    .expect("EventObject constructor");
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(constructor)]);
+                for argument in 2..signature.params.len() as u32 {
                     code.extend([
                         W::LocalGet(0),
                         cast(class),
@@ -341,7 +348,14 @@ impl Method {
             Op::IsWrapperFor(by_type) => {
                 locals = super::wrappers::is_wrapper_for(class, by_type, linker, &mut code)?;
             }
-            Op::Delegate(api) => {
+            Op::RestrictedContext => restricted_context(&mut code, linker),
+            Op::Delegate { api, legacy_guard } => {
+                if legacy_guard {
+                    code.extend(get(class, 1, 0));
+                    code.push(W::If(BlockType::Empty));
+                    restricted_context(&mut code, linker);
+                    code.push(W::End);
+                }
                 code.extend(get(class, 0, 0));
                 let target = linker.classes.load_builtin(Builtin::Servlet(api));
                 let scratch = signature.params.len() as u32;
@@ -571,8 +585,8 @@ impl Method {
                 code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
                 code.extend([W::LocalGet(0), cast(class)]);
                 if writer {
-                    // Use the response as the internal sink's lock.
-                    code.push(W::LocalGet(0));
+                    // Writer.lock is the response, writeBuffer is lazy.
+                    code.extend([W::LocalGet(0), W::RefNull(NULL_REF)]);
                 }
                 code.extend(get(class, 0, 0));
                 if writer {
@@ -991,6 +1005,15 @@ fn sensitive_header<R: Read + Seek>(
     }
     code.push(W::I32Const(0));
     Ok(())
+}
+
+fn restricted_context<R: Read + Seek>(code: &mut Vec<W<'static>>, linker: &mut Linker<R>) {
+    let message = word("Section 4.4 of the Servlet 3.0 specification does not permit this method to be called from a ServletContextListener that was not defined in web.xml, a web-fragment.xml file nor annotated with @WebListener", linker);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::UnsupportedOperationException),
+        W::Call(message),
+        code,
+    );
 }
 
 pub(super) fn virtual_method<R: Read + Seek>(

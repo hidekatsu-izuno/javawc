@@ -178,6 +178,9 @@ pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
             Kind::Chronology => {
                 for owner in [
                     date,
+                    local_date::Class::Year.builtin(),
+                    local_date::Class::YearMonth.builtin(),
+                    local_date::Class::MonthDay.builtin(),
                     Builtin::LocalDateTime,
                     Zoned.builtin(),
                     OffsetDateTime.builtin(),
@@ -191,6 +194,8 @@ pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
             Kind::Precision => {
                 for owner in [
                     date,
+                    local_date::Class::Year.builtin(),
+                    local_date::Class::YearMonth.builtin(),
                     Builtin::Instant,
                     Builtin::LocalTime,
                     Builtin::LocalDateTime,
@@ -201,7 +206,12 @@ pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
                     receiver(owner, linker, code);
                     let unit = linker.object_constant(
                         Builtin::ChronoUnit,
-                        if owner == date { "DAYS" } else { "NANOS" },
+                        match owner {
+                            Builtin::LocalDate(local_date::Class::Year) => "YEARS",
+                            Builtin::LocalDate(local_date::Class::YearMonth) => "MONTHS",
+                            Builtin::LocalDate(local_date::Class::Date) => "DAYS",
+                            _ => "NANOS",
+                        },
                     );
                     code.extend([
                         W::Call(linker.initialize(unit.owner)),

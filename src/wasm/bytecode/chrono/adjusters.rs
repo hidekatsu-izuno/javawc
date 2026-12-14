@@ -18,6 +18,9 @@ use crate::wasm::bytecode::{
     local_date, temporal,
 };
 
+const YEAR: Builtin = Builtin::LocalDate(local_date::Class::Year);
+const YEAR_MONTH: Builtin = Builtin::LocalDate(local_date::Class::YearMonth);
+const MONTH_DAY: Builtin = Builtin::LocalDate(local_date::Class::MonthDay);
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
 const CHRONO_DATE: Builtin = Builtin::LocalDate(local_date::Class::Chrono);
 const DOW: Builtin = Builtin::LocalDate(local_date::Class::DayOfWeek);
@@ -100,14 +103,16 @@ impl Method {
         (TemporalAdjusterValue, "adjustInto", APPLY) => Self::Adjust,
         (DOW, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/DayOfWeek;") => Self::WeekdayFrom,
         (TEMPORAL, "with", TEMPORAL_WITH) => Self::With(false),
-        (DATE | LocalTime | LocalDateTime, "with", TEMPORAL_WITH) => Self::With(true),
+        (YEAR, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/Year;") => Self::With(false),
+        (YEAR_MONTH, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/YearMonth;") => Self::With(false),
+        (YEAR | YEAR_MONTH | DATE | LocalTime | LocalDateTime, "with", TEMPORAL_WITH) => Self::With(true),
         (CHRONO_DATE | ChronoLocalDateTime, "with", TEMPORAL_WITH) => Self::With(true),
         (DATE, "with", DATE_WITH | CHRONO_DATE_WITH) => Self::With(descriptor != DATE_WITH),
         (CHRONO_DATE, "with", CHRONO_DATE_WITH) => Self::With(false),
         (LocalTime, "with", TIME_WITH) => Self::With(false),
         (LocalDateTime, "with", DATE_TIME_WITH | CHRONO_DATE_TIME_WITH) => Self::With(descriptor != DATE_TIME_WITH),
         (ChronoLocalDateTime, "with", CHRONO_DATE_TIME_WITH) => Self::With(false),
-        (DATE | CHRONO_DATE | ChronoLocalDateTime | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
+        (YEAR | YEAR_MONTH | MONTH_DAY | DATE | CHRONO_DATE | ChronoLocalDateTime | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
     }
 
     pub(in crate::wasm::bytecode) fn signatures(
@@ -469,6 +474,70 @@ fn weekday_from<R: Read + Seek>(
     Ok(vec![PAYLOAD, PAYLOAD])
 }
 
+fn apply_partial<R: Read + Seek>(
+    builtin: Builtin,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::zoned_date_time;
+    let chronology = zoned_date_time::Class::Chronology.builtin();
+    code.extend([
+        W::LocalGet(1),
+        W::Call(static_call(
+            class,
+            chronology,
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;",
+            linker,
+        )?),
+    ]);
+    zoned_date_time::iso(linker, code);
+    code.extend([W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::DateTimeException),
+        W::Call(super::super::concat::word(
+            "Adjustment only supported on ISO date-time",
+            linker,
+        )),
+        code,
+    );
+    code.extend([W::End, W::LocalGet(1)]);
+    let component = match builtin {
+        YEAR => "YEAR",
+        YEAR_MONTH => "PROLEPTIC_MONTH",
+        MONTH_DAY => "MONTH_OF_YEAR",
+        _ => unreachable!(),
+    };
+    let with = virtual_call(TEMPORAL, "with", WITH, linker)?;
+    let read = virtual_call(builtin, "getLong", super::GET_LONG, linker)?;
+    chrono_field(component, linker, code);
+    code.push(W::LocalGet(0));
+    chrono_field(component, linker, code);
+    code.extend([W::Call(read), W::Call(with)]);
+    if builtin != MONTH_DAY {
+        return Ok(Vec::new());
+    }
+    // The adjusted receiver supplies the last valid day for its new month.
+    code.push(W::LocalSet(1));
+    end("DAY_OF_MONTH", 1, linker, code)?;
+    code.extend([W::LocalSet(2), W::LocalGet(1)]);
+    chrono_field("DAY_OF_MONTH", linker, code);
+    code.push(W::LocalGet(0));
+    chrono_field("DAY_OF_MONTH", linker, code);
+    code.extend([
+        W::Call(read),
+        W::LocalTee(3),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::LocalGet(2),
+        W::I64LtS,
+        W::Select,
+        W::Call(with),
+    ]);
+    Ok(vec![ValType::I64; 2])
+}
+
 fn apply_this<R: Read + Seek>(
     builtin: Builtin,
     class: u32,
@@ -547,6 +616,9 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         }
         Method::Adjust => adjust(class, linker, &mut code)?,
         Method::WeekdayFrom => weekday_from(class, linker, &mut code)?,
+        Method::ApplyThis if matches!(builtin, YEAR | YEAR_MONTH | MONTH_DAY) => {
+            apply_partial(builtin, class, linker, &mut code)?
+        }
         Method::ApplyThis => {
             apply_this(builtin, class, linker, &mut code)?;
             Vec::new()

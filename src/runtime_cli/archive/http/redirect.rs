@@ -177,7 +177,7 @@ pub(super) fn same_url_destination(left: &Uri, right: &Uri) -> bool {
             .is_some_and(|(left, right)| left.eq_ignore_ascii_case(right))
 }
 
-fn same_origin(left: &str, right: &str) -> bool {
+pub(super) fn same_origin(left: &str, right: &str) -> bool {
     // Java compares the raw authorities, including user info and explicit
     // ports. Those can differ even if both route to the same transport URI.
     fn origin(text: &str) -> Option<(&str, &str)> {

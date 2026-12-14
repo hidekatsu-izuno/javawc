@@ -54,7 +54,7 @@ pub(super) fn infer<R: Read + Seek>(
             }
             scratch_code.clear();
             flow = emit(
-                (*offset, operation),
+                (*offset, operation, false),
                 &mut frame,
                 &mut scratch_locals,
                 (owner, current, signature, link),

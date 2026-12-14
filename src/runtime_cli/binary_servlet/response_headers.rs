@@ -22,7 +22,8 @@ struct Field {
     name: HeaderName,
     spelling: String,
     text: String,
-    sendable: bool,
+    wire: Option<HeaderValue>,
+    session_cookie: bool,
 }
 
 impl Deref for Fields {
@@ -83,26 +84,28 @@ impl Fields {
         wire: Option<HeaderValue>,
         append: bool,
     ) {
-        let mut value = Some((text, wire.is_some()));
+        let mut value = Some((text, wire.clone()));
         if !append {
             self.entries.retain_mut(|entry| {
                 if entry.name != name {
                     return true;
                 }
-                let Some((text, sendable)) = value.take() else {
+                let Some((text, wire)) = value.take() else {
                     return false;
                 };
                 entry.text = text;
-                entry.sendable = sendable;
+                entry.wire = wire;
+                entry.session_cookie = false;
                 true
             });
         }
-        if let Some((text, sendable)) = value {
+        if let Some((text, wire)) = value {
             self.entries.push(Field {
                 name: name.clone(),
                 spelling: spelling.to_owned(),
                 text,
-                sendable,
+                wire,
+                session_cookie: false,
             });
         }
         match wire {
@@ -119,6 +122,56 @@ impl Fields {
         }
     }
 
+    pub(super) fn set_session_cookie(&mut self, value: HeaderValue) {
+        let text = header_text(&value);
+        let (name, _) = text.split_once('=').expect("generated session cookie");
+        let mut replaced = false;
+        // Tomcat matches the original field spelling and the case-sensitive cookie name.
+        for field in self.entries.iter_mut().filter(|field| {
+            field.spelling == "Set-Cookie"
+                && field
+                    .text
+                    .split_once('=')
+                    .is_some_and(|(key, _)| key == name)
+        }) {
+            field.text.clone_from(&text);
+            field.wire = Some(value.clone());
+            field.session_cookie = true;
+            replaced = true;
+        }
+        if replaced {
+            self.wire.remove(header::SET_COOKIE);
+            for value in self
+                .entries
+                .iter()
+                .filter(|field| field.name == header::SET_COOKIE)
+                .filter_map(|field| field.wire.as_ref())
+            {
+                self.wire.append(header::SET_COOKIE, value.clone());
+            }
+        } else {
+            self.wire.append(header::SET_COOKIE, value.clone());
+            self.entries.push(Field {
+                name: header::SET_COOKIE,
+                spelling: "Set-Cookie".to_owned(),
+                text,
+                wire: Some(value),
+                session_cookie: true,
+            });
+        }
+    }
+
+    pub(super) fn copy_session_cookies(&self, target: &mut HeaderMap) {
+        for value in self
+            .entries
+            .iter()
+            .filter(|field| field.session_cookie)
+            .filter_map(|field| field.wire.as_ref())
+        {
+            target.append(header::SET_COOKIE, value.clone());
+        }
+    }
+
     fn values<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
         self.entries
             .iter()
@@ -128,7 +181,7 @@ impl Fields {
 
     pub(super) fn commit(&mut self) {
         // An unrepresentable value is visible to the servlet until serialization.
-        self.entries.retain(|entry| entry.sendable);
+        self.entries.retain(|entry| entry.wire.is_some());
     }
 
     pub(super) fn remove(&mut self, name: HeaderName) {
@@ -157,17 +210,7 @@ impl Exchange {
         if name.eq_ignore_ascii_case(header::CONTENT_LENGTH.as_str()) {
             return self.content_length().map(|length| length.to_string());
         }
-        self.headers
-            .values(name)
-            .next()
-            .map(str::to_owned)
-            .or_else(|| self.session_cookie(name).map(header_text))
-    }
-
-    fn session_cookie(&self, name: &str) -> Option<&HeaderValue> {
-        name.eq_ignore_ascii_case(header::SET_COOKIE.as_str())
-            .then_some(self.session.cookie.as_ref())
-            .flatten()
+        self.headers.values(name).next().map(str::to_owned)
     }
 
     fn response_header_values(&self, name: Option<&str>) -> (bool, Vec<String>) {
@@ -179,12 +222,7 @@ impl Exchange {
         {
             return (true, self.response_header(name).into_iter().collect());
         }
-        let values: IndexSet<_> = self
-            .headers
-            .values(name)
-            .map(str::to_owned)
-            .chain(self.session_cookie(name).map(header_text))
-            .collect();
+        let values: IndexSet<_> = self.headers.values(name).map(str::to_owned).collect();
         (false, values.into_iter().collect())
     }
 
@@ -198,9 +236,6 @@ impl Exchange {
             })
             .map(|entry| entry.spelling.clone())
             .collect::<Vec<_>>();
-        if self.session.cookie.is_some() {
-            names.push("Set-Cookie".into());
-        }
         if self.headers.contains_key(header::CONTENT_TYPE) {
             names.push("Content-Type".into());
         }
@@ -228,7 +263,6 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                         exchange.content_length().is_some()
                     } else {
                         exchange.headers.values(&name).next().is_some()
-                            || exchange.session_cookie(&name).is_some()
                     }
                 },
             )))

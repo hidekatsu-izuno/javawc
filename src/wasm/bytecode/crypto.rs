@@ -843,7 +843,7 @@ impl Class {
             KeyManagerImpl => Api(X509ExtendedKeyManager),
             TrustManagerImpl | PkixTrustManager => Api(X509ExtendedTrustManager),
             InvalidParameter => Builtin::IllegalArgumentException,
-            SslSessionBindingEvent => Builtin::Servlet(super::servlet::Class::EventObject),
+            SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
             EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
             | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,

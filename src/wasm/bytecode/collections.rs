@@ -100,7 +100,29 @@ pub(super) enum Class {
     Random,
     RandomWrapper,
     RandomGenerator,
+    RandomGeneratorFactory,
+    L32X64,
+    InternalL32X64,
+    L64X128,
+    InternalL64X128,
+    L64X128StarStar,
+    InternalL64X128StarStar,
+    L64X256,
+    L64X1024,
+    L128X128,
+    L128X256,
+    L128X1024,
+    InternalL64X256,
+    InternalL64X1024,
+    InternalL128X128,
+    InternalL128X256,
+    InternalL128X1024,
+    StreamableGenerator,
+    SplittableGenerator,
+    GeneratorSpliterator,
     RandomSupplier,
+    SplittableRandom,
+    SplitRandomSupplier,
     ArrayEnumeration,
     CompoundEnumeration,
     ResourceSupplier,
@@ -296,6 +318,11 @@ pub(super) enum Class {
     EmptySet,
     EmptyMap,
     SingletonMap,
+    CollectorPartition,
+    PartitionEntries,
+    PartitionKeys,
+    PartitionValues,
+    PartitionIterator,
     ImmutableMap1,
     ImmutableMapN,
     ImmutableMapKeys,
@@ -432,7 +459,29 @@ impl Class {
         Self::Random,
         Self::RandomWrapper,
         Self::RandomGenerator,
+        Self::RandomGeneratorFactory,
+        Self::L32X64,
+        Self::InternalL32X64,
+        Self::L64X128,
+        Self::InternalL64X128,
+        Self::L64X128StarStar,
+        Self::InternalL64X128StarStar,
+        Self::L64X256,
+        Self::L64X1024,
+        Self::L128X128,
+        Self::L128X256,
+        Self::L128X1024,
+        Self::InternalL64X256,
+        Self::InternalL64X1024,
+        Self::InternalL128X128,
+        Self::InternalL128X256,
+        Self::InternalL128X1024,
+        Self::StreamableGenerator,
+        Self::SplittableGenerator,
+        Self::GeneratorSpliterator,
         Self::RandomSupplier,
+        Self::SplittableRandom,
+        Self::SplitRandomSupplier,
         Self::ArrayEnumeration,
         Self::CompoundEnumeration,
         Self::ResourceSupplier,
@@ -628,6 +677,11 @@ impl Class {
         Self::EmptySet,
         Self::EmptyMap,
         Self::SingletonMap,
+        Self::CollectorPartition,
+        Self::PartitionEntries,
+        Self::PartitionKeys,
+        Self::PartitionValues,
+        Self::PartitionIterator,
         Self::ImmutableMap1,
         Self::ImmutableMapN,
         Self::ImmutableMapKeys,
@@ -763,7 +817,29 @@ impl Class {
             Self::Uuid => "java/util/UUID",
             Self::Random => "java/util/Random",
             Self::RandomWrapper => "java/util/Random$RandomWrapper",
+            Self::StreamableGenerator => "java/util/random/RandomGenerator$StreamableGenerator",
+            Self::SplittableGenerator => "java/util/random/RandomGenerator$SplittableGenerator",
+            Self::GeneratorSpliterator => "javawc/internal/GeneratorSpliterator",
             Self::RandomGenerator => "java/util/random/RandomGenerator",
+            Self::L64X256 => "jdk/random/L64X256MixRandom",
+            Self::L64X1024 => "jdk/random/L64X1024MixRandom",
+            Self::L128X128 => "jdk/random/L128X128MixRandom",
+            Self::L128X256 => "jdk/random/L128X256MixRandom",
+            Self::L128X1024 => "jdk/random/L128X1024MixRandom",
+            Self::InternalL64X256 => "jdk/internal/random/L64X256MixRandom",
+            Self::InternalL64X1024 => "jdk/internal/random/L64X1024MixRandom",
+            Self::InternalL128X128 => "jdk/internal/random/L128X128MixRandom",
+            Self::InternalL128X256 => "jdk/internal/random/L128X256MixRandom",
+            Self::InternalL128X1024 => "jdk/internal/random/L128X1024MixRandom",
+            Self::L64X128StarStar => "jdk/random/L64X128StarStarRandom",
+            Self::InternalL64X128StarStar => "jdk/internal/random/L64X128StarStarRandom",
+            Self::L64X128 => "jdk/random/L64X128MixRandom",
+            Self::InternalL64X128 => "jdk/internal/random/L64X128MixRandom",
+            Self::L32X64 => "jdk/random/L32X64MixRandom",
+            Self::InternalL32X64 => "jdk/internal/random/L32X64MixRandom",
+            Self::RandomGeneratorFactory => "java/util/random/RandomGeneratorFactory",
+            Self::SplittableRandom => "java/util/SplittableRandom",
+            Self::SplitRandomSupplier => "javawc/internal/SplitRandomSupplier",
             Self::RandomSupplier => "javawc/internal/RandomSupplier",
             Self::ArrayEnumeration => "javawc/internal/ArrayEnumeration",
             Self::CompoundEnumeration => "javawc/internal/CompoundEnumeration",
@@ -974,6 +1050,11 @@ impl Class {
             Self::EmptySet => "java/util/Collections$EmptySet",
             Self::EmptyMap => "java/util/Collections$EmptyMap",
             Self::SingletonMap => "java/util/Collections$SingletonMap",
+            Self::CollectorPartition => "java/util/stream/Collectors$Partition",
+            Self::PartitionEntries => "java/util/stream/Collectors$Partition$1",
+            Self::PartitionKeys => "javawc/internal/PartitionKeys",
+            Self::PartitionValues => "javawc/internal/PartitionValues",
+            Self::PartitionIterator => "javawc/internal/PartitionIterator",
             Self::ImmutableMap1 => "java/util/ImmutableCollections$Map1",
             Self::ImmutableMapN => "java/util/ImmutableCollections$MapN",
             Self::ImmutableMapKeys => "javawc/internal/ImmutableMapKeys",
@@ -1117,10 +1198,38 @@ impl Class {
         if self == Self::ScannerStream {
             return 9;
         }
+        if matches!(
+            self,
+            Self::InternalL32X64
+                | Self::InternalL64X128
+                | Self::InternalL64X128StarStar
+                | Self::InternalL64X256
+                | Self::InternalL64X1024
+                | Self::InternalL128X128
+                | Self::InternalL128X256
+                | Self::InternalL128X1024
+        ) {
+            return 25;
+        }
         if self == Self::RandomWrapper {
             return 21;
         }
-        if self == Self::RandomGenerator {
+        if matches!(
+            self,
+            Self::RandomGenerator
+                | Self::StreamableGenerator
+                | Self::SplittableGenerator
+                | Self::GeneratorSpliterator
+                | Self::RandomGeneratorFactory
+                | Self::L32X64
+                | Self::L64X128
+                | Self::L64X128StarStar
+                | Self::L64X256
+                | Self::L64X1024
+                | Self::L128X128
+                | Self::L128X256
+                | Self::L128X1024
+        ) {
             return 17;
         }
         if matches!(
@@ -1203,6 +1312,8 @@ impl Class {
                 | Self::BundleControlProvider
                 | Self::BundleProvider
                 | Self::RandomGenerator
+                | Self::StreamableGenerator
+                | Self::SplittableGenerator
                 | Self::Iterator
                 | Self::Iterable
                 | Self::Collection
@@ -1234,6 +1345,11 @@ impl Class {
             class if class.is_interface() => PUBLIC | ABSTRACT | INTERFACE,
             Self::LocaleCategory => PUBLIC | FINAL | ENUM,
             Self::RandomWrapper => FINAL,
+            Self::CollectorPartition => FINAL,
+            Self::PartitionKeys
+            | Self::PartitionValues
+            | Self::PartitionEntries
+            | Self::PartitionIterator => 0,
             Self::Scanner => PUBLIC | FINAL,
             Self::ScannerStream => FINAL,
             Self::BundleControl => PUBLIC | crate::java::classfile::STATIC,
@@ -1572,7 +1688,10 @@ impl Class {
             | Self::EmptyMap
             | Self::SingletonMap
             | Self::ImmutableMap1
+            | Self::CollectorPartition
             | Self::ImmutableMapN => Self::AbstractMap,
+            Self::PartitionKeys | Self::PartitionEntries => Self::AbstractSet,
+            Self::PartitionValues => Self::AbstractCollection,
             Self::ImmutableMapKeys | Self::ImmutableMapEntries | Self::ImmutableMapSingleEntry => {
                 Self::AbstractSet
             }
@@ -1647,7 +1766,32 @@ impl Class {
             }
             Self::RandomWrapper => &[Collections(Self::RandomGenerator)],
             Self::Random => &[Builtin::Serializable],
-            Self::RandomSupplier => &[Builtin::Sam(super::sam::LONG_SUPPLIER)],
+            Self::SplittableRandom if release >= 17 => &[
+                Collections(Self::RandomGenerator),
+                Collections(Self::SplittableGenerator),
+            ],
+            Self::SplittableGenerator => &[Collections(Self::StreamableGenerator)],
+            Self::StreamableGenerator => &[Collections(Self::RandomGenerator)],
+            Self::L32X64
+            | Self::InternalL32X64
+            | Self::L64X128
+            | Self::InternalL64X128
+            | Self::L64X128StarStar
+            | Self::InternalL64X128StarStar
+            | Self::L64X256
+            | Self::InternalL64X256
+            | Self::L64X1024
+            | Self::InternalL64X1024
+            | Self::L128X128
+            | Self::InternalL128X128
+            | Self::L128X256
+            | Self::InternalL128X256
+            | Self::L128X1024
+            | Self::InternalL128X1024 => &[Collections(Self::SplittableGenerator)],
+            Self::GeneratorSpliterator => &[Collections(Self::Spliterator)],
+            Self::SplitRandomSupplier | Self::RandomSupplier => {
+                &[Builtin::Sam(super::sam::LONG_SUPPLIER)]
+            }
             Self::Scanner => &[Collections(Self::Iterator), Builtin::Closeable],
             Self::ScannerStream => &[
                 Collections(Self::Spliterator),
@@ -1964,7 +2108,8 @@ impl Class {
             Self::HashIterator | Self::IdentityIterator | Self::WeakIterator => {
                 &[Collections(Self::Iterator)]
             }
-            Self::ImmutableMapIterator => &[Collections(Self::Iterator)],
+            Self::CollectorPartition => &[Collections(Self::Map)],
+            Self::PartitionIterator | Self::ImmutableMapIterator => &[Collections(Self::Iterator)],
             Self::HashtableEnumerator => {
                 &[Collections(Self::Iterator), Collections(Self::Enumeration)]
             }
@@ -2017,7 +2162,34 @@ impl Class {
             Self::Uuid => &[ValType::I64, ValType::I64],
             Self::RandomWrapper => &[PAYLOAD],
             Self::Random => random::FIELDS,
-            Self::RandomSupplier => &[PAYLOAD, ValType::I32, ValType::I64, ValType::I64],
+            Self::RandomGeneratorFactory => &[ValType::I32],
+            Self::SplittableRandom => &[ValType::I64; 2],
+            Self::L32X64 | Self::InternalL32X64 => &[ValType::I32; 4],
+            Self::L64X128
+            | Self::InternalL64X128
+            | Self::L64X128StarStar
+            | Self::InternalL64X128StarStar => &[ValType::I64; 4],
+            Self::L64X256 | Self::InternalL64X256 | Self::L128X128 | Self::InternalL128X128 => {
+                &[ValType::I64; 6]
+            }
+            Self::L128X256 | Self::InternalL128X256 => &[ValType::I64; 8],
+            Self::L128X1024 | Self::InternalL128X1024 => &[
+                ValType::I64,
+                ValType::I64,
+                ValType::I64,
+                ValType::I64,
+                PAYLOAD,
+                ValType::I32,
+            ],
+            Self::L64X1024 | Self::InternalL64X1024 => {
+                &[ValType::I64, ValType::I64, PAYLOAD, ValType::I32]
+            }
+            Self::GeneratorSpliterator => {
+                &[PAYLOAD, PAYLOAD, ValType::I64, ValType::I64, ValType::I64]
+            }
+            Self::SplitRandomSupplier | Self::RandomSupplier => {
+                &[PAYLOAD, ValType::I32, ValType::I64, ValType::I64]
+            }
             Self::CompoundEnumeration | Self::IteratorEnumeration => &[PAYLOAD; 2],
             Self::ResourceSupplier => &[PAYLOAD; 2],
             Self::EnumerationIterator
@@ -2042,7 +2214,9 @@ impl Class {
             Self::CheckedMapFunction => map::checked::FUNCTION_FIELDS,
             Self::CheckedMapBiFunction => map::checked::BI_FUNCTION_FIELDS,
             Self::SingletonMap => &[PAYLOAD; 5],
-            Self::ImmutableMap1 => &[PAYLOAD; 4],
+            Self::CollectorPartition | Self::ImmutableMap1 => &[PAYLOAD; 4],
+            Self::PartitionKeys | Self::PartitionValues | Self::PartitionEntries => &[PAYLOAD],
+            Self::PartitionIterator => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::ImmutableMapN => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             Self::ImmutableMapKeys
             | Self::ImmutableMapValues
@@ -2264,6 +2438,9 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (RandomGenerator, "nextLong", "()J") => Self::Abstract,
+        (StreamableGenerator, "rngs", "()Ljava/util/stream/Stream;") => Self::Abstract,
+        (SplittableGenerator, "split", "()Ljava/util/random/RandomGenerator$SplittableGenerator;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/random/RandomGenerator$SplittableGenerator;") => Self::Abstract,
+        (SplittableGenerator, "splits", "(J)Ljava/util/stream/Stream;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;" | "(JLjava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;") => Self::Abstract,
         (Enumeration, "hasMoreElements", HAS_NEXT) => Self::Abstract,
         (Enumeration, "nextElement", NEXT) => Self::Abstract,
         (Enumeration, "asIterator", ITERATOR) => Self::AsIterator,
@@ -2275,7 +2452,7 @@ impl Method {
         (Iterator, "remove", "()V") => Self::Remove,
         (Iterator, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::ForEachRemaining,
         (Collections, "addAll", "(Ljava/util/Collection;[Ljava/lang/Object;)Z") => Self::AddAll,
-        (Collection, "stream" | "parallelStream", "()Ljava/util/stream/Stream;") => Self::Stream(name == "parallelStream"),
+        (Collection | ReversedDeque, "stream" | "parallelStream", "()Ljava/util/stream/Stream;") => Self::Stream(name == "parallelStream"),
         (EnumerationIterator, "hasNext", HAS_NEXT) => Self::DelegateHasMore,
         (EnumerationIterator, "next", NEXT) => Self::DelegateNext,
         (CompoundEnumeration, "hasMoreElements", HAS_NEXT) => Self::CompoundEnumeration(false),
@@ -2479,7 +2656,12 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
-        if let Self::Scanner(scanner::Method::Pipeline(_)) = self {
+        if let Self::Random(random::Method::Modern(_)) = self {
+            return 17;
+        }
+        if let Self::Random(random::Method::SplitBytes)
+        | Self::Scanner(scanner::Method::Pipeline(_)) = self
+        {
             return 9;
         }
         if let Self::Scanner(scanner::Method::Stream(_, scanner::Stream::Charset)) = self {

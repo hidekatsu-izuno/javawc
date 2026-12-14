@@ -10,6 +10,8 @@ pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, Val
 pub(super) enum Op {
     Init(bool),
     Read,
+    ReadOne(bool),
+    ReadBuffer,
     Skip,
     Ready,
     MarkSupported,
@@ -43,6 +45,14 @@ impl Op {
                 field(class, ARRAY, 0, code);
                 check_open(linker, code);
                 match self {
+                    Self::ReadOne(string) => {
+                        read_one(class, string, linker, code)?;
+                        (1, Some(ValType::I32), vec![ValType::I32])
+                    }
+                    Self::ReadBuffer => {
+                        read_buffer(class, linker, code)?;
+                        (2, Some(ValType::I32), vec![ValType::I32; 2])
+                    }
                     Self::Skip => {
                         skip(class, code);
                         (2, Some(ValType::I64), vec![ValType::I64])
@@ -181,6 +191,95 @@ fn init<R: Read + Seek>(
     receiver(class, code);
     code.extend([W::LocalGet(length), set(class, LIMIT)]);
     Ok(vec![ValType::I32; if range { 2 } else { 1 }])
+}
+
+// Both readers store a char array followed by a cursor. StringReader's
+// limit is the array length, while CharArrayReader may expose just a slice.
+fn read_one<R: Read + Seek>(
+    class: u32,
+    string: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const INDEX: u32 = 1;
+    let chars = linker.classes.load("[C")?;
+    field(class, POSITION, 0, code);
+    code.push(W::LocalTee(INDEX));
+    if string {
+        field(class, ARRAY, 0, code);
+        code.extend([cast(chars), W::ArrayLen]);
+    } else {
+        field(class, LIMIT, 0, code);
+    }
+    code.extend([
+        W::I32GeS,
+        W::If(BlockType::Empty),
+        W::I32Const(-1),
+        W::Return,
+        W::End,
+    ]);
+    receiver(class, code);
+    code.extend([
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        set(class, POSITION),
+    ]);
+    field(class, ARRAY, 0, code);
+    code.extend([cast(chars), W::LocalGet(INDEX), W::ArrayGetU(chars)]);
+    Ok(())
+}
+
+fn read_buffer<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const COUNT: u32 = 2;
+    const SPACE: u32 = 3;
+    let buffer = Builtin::Nio(crate::wasm::bytecode::nio::Class::CharBuffer);
+    let remaining = virtual_call(buffer, "remaining", "()I", linker)?;
+    let put = virtual_call(buffer, "put", "([CII)Ljava/nio/CharBuffer;", linker)?;
+    // CharArrayReader checks EOF before accessing the destination.
+    field(class, LIMIT, 0, code);
+    field(class, POSITION, 0, code);
+    code.extend([
+        W::I32Sub,
+        W::LocalTee(COUNT),
+        W::I32Const(0),
+        W::I32LeS,
+        W::If(BlockType::Empty),
+        W::I32Const(-1),
+        W::Return,
+        W::End,
+    ]);
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(remaining),
+        W::LocalSet(SPACE),
+        W::LocalGet(SPACE),
+        W::LocalGet(COUNT),
+        W::LocalGet(SPACE),
+        W::LocalGet(COUNT),
+        W::I32LtS,
+        W::Select,
+        W::LocalSet(COUNT),
+        W::LocalGet(1),
+    ]);
+    field(class, ARRAY, 0, code);
+    field(class, POSITION, 0, code);
+    code.extend([W::LocalGet(COUNT), W::Call(put), W::Drop]);
+    // Advance only when the destination accepted the characters.
+    receiver(class, code);
+    field(class, POSITION, 0, code);
+    code.extend([
+        W::LocalGet(COUNT),
+        W::I32Add,
+        set(class, POSITION),
+        W::LocalGet(COUNT),
+    ]);
+    Ok(())
 }
 
 fn skip(class: u32, code: &mut Vec<W<'static>>) {

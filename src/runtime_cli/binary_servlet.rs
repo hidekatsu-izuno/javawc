@@ -199,7 +199,7 @@ impl Deployment {
         let mut store = Store::new(
             &engine,
             Host {
-                archive: archive::Runtime::new(&[], environment, mounts),
+                archive: archive::Runtime::new(&[], environment, mounts, cache),
                 exchange: None,
                 sessions,
                 routing,
@@ -260,6 +260,7 @@ impl Deployment {
             }
             return Err(error.context("starting binary Servlet deployment").into());
         }
+        store.data_mut().routing.mapper_ready = true;
         Ok(Self {
             store,
             handle,
@@ -492,6 +493,7 @@ impl Deployment {
 
     pub(super) fn stop(&mut self) -> Result<()> {
         let _java = self.store.data().archive.enter_java();
+        self.store.data_mut().routing.mapper_ready = false;
         self.stop
             .call(&mut self.store, ())
             .map_err(|error| error.context("stopping binary Servlet deployment").into())
@@ -772,26 +774,35 @@ impl Exchange {
 
     fn buffered_response(&mut self) -> Response<WasiBody> {
         let head = self.method == Method::HEAD;
+        let sends_body = self.sends_body();
+        let mut incomplete = false;
         if !head && let Some(length) = self.content_length() {
             if self.body.len() < length {
-                self.headers.remove(header::CONTENT_LENGTH);
+                incomplete = sends_body;
+                if !incomplete {
+                    self.headers.remove(header::CONTENT_LENGTH);
+                }
             } else {
                 self.body.truncate(length);
             }
         }
         let size = self.body.len();
-        let data = if self.sends_body() {
+        let data = if sends_body {
             Bytes::from(std::mem::take(&mut self.body))
         } else {
             Bytes::new()
         };
-        let body = Full::new(data).map_err(|never| match never {});
         let trailers = std::mem::take(&mut self.response_trailers.fields);
-        let body = if trailers.is_empty() {
-            body.boxed_unsync()
+        let body = if incomplete {
+            response_output::incomplete_body(data)
         } else {
-            body.with_trailers(std::future::ready(Some(Ok(trailers))))
-                .boxed_unsync()
+            let body = Full::new(data).map_err(|never| match never {});
+            if trailers.is_empty() {
+                body.boxed_unsync()
+            } else {
+                body.with_trailers(std::future::ready(Some(Ok(trailers))))
+                    .boxed_unsync()
+            }
         };
         let mut response = self.response_with_body(body);
         if head && size != 0 && self.status_allows_body() {
@@ -827,17 +838,7 @@ impl Exchange {
         let mut response = Response::new(body);
         *response.status_mut() = self.status;
         *response.headers_mut() = (*self.headers).clone();
-        self.add_session_cookie(&mut response);
         response
-    }
-
-    fn add_session_cookie(&mut self, response: &mut Response<WasiBody>) {
-        if let Some(cookie) = self.session.cookie.take() {
-            response
-                .headers_mut()
-                .append(header::SET_COOKIE, cookie.clone());
-            self.headers.append(header::SET_COOKIE, cookie);
-        }
     }
 
     fn sends_body(&self) -> bool {
@@ -902,16 +903,12 @@ impl Exchange {
             }
             return true;
         }
-        let replaces_session_cookie = mode == 0 && name == header::SET_COOKIE;
         if let Some(value) = value {
             if !self.headers.set_text(name, spelling, value, mode == 1) {
                 return false;
             }
         } else {
             self.headers.remove(name);
-        }
-        if replaces_session_cookie {
-            self.session.cookie = None;
         }
         true
     }
@@ -952,7 +949,7 @@ impl Exchange {
         1
     }
 
-    fn write(&mut self, text: &str, mode: i32) -> bool {
+    fn write(&mut self, text: &[u16], mode: i32) -> bool {
         if self.pending_error.is_some() {
             return true;
         }
@@ -964,7 +961,7 @@ impl Exchange {
             -1 => return self.commit_buffer(),
             0 | 1 if !self.closed => {
                 let bytes = self.encoding.encode(text);
-                return self.write_bytes(&bytes);
+                return bytes.is_empty() || self.write_owned_bytes(bytes);
             }
             0 | 1 => {}
             _ => return false,
@@ -1213,7 +1210,7 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
                 }
             }
             let text = text
-                .map(|text| string(&mut caller, &text))
+                .map(|text| archive::http::units(&mut caller, &text))
                 .transpose()?
                 .unwrap_or_default();
             write_text(&mut caller, token, &text, mode).map(i32::from)
@@ -1224,7 +1221,7 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
         Import::ServletWriteChars.name(),
         |mut caller: Caller<'_, Host>, token: i64, text: GuestArray, offset: i32, length: i32| {
             let units = archive::char_range(&mut caller, &text, offset, length)?;
-            write_text(&mut caller, token, &String::from_utf16_lossy(&units), 0).map(i32::from)
+            write_text(&mut caller, token, &units, 0).map(i32::from)
         },
     )?;
     linker.func_wrap(abi::MODULE, Import::ServletReadBody.name(), read_body)?;
@@ -1284,23 +1281,21 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
 fn write_text(
     caller: &mut Caller<'_, Host>,
     token: i64,
-    mut text: &str,
+    text: &[u16],
     mode: i32,
 ) -> wasmtime::Result<bool> {
     if mode < 0 {
         let accepted = active(caller, token).is_some_and(|exchange| exchange.write(text, mode));
         return Ok(accepted && flush_pending(caller, token)?);
     }
-    while !text.is_empty() {
-        let (chunk, rest) = text.split_at(text.floor_char_boundary(COPY_SIZE));
+    for chunk in text.chunks(COPY_SIZE) {
         let accepted = active(caller, token).is_some_and(|exchange| exchange.write(chunk, mode));
         if !accepted || !flush_pending(caller, token)? {
             return Ok(false);
         }
-        text = rest;
     }
     if mode == 1 {
-        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+        let newline: &[u16] = if cfg!(windows) { &[13, 10] } else { &[10] };
         let accepted = active(caller, token).is_some_and(|exchange| exchange.write(newline, 0));
         return Ok(accepted && flush_pending(caller, token)?);
     }

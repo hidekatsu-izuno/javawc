@@ -132,7 +132,7 @@ pub(super) enum StringMethod {
     OffsetByCodePoints,
     Transform,
     DescribeConstable,
-    ResolveConstant,
+    ResolveConstant(bool),
     Concat,
     Repeat,
     Contains,
@@ -362,7 +362,12 @@ impl StringMethod {
         (
             "resolveConstantDesc",
             "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/String;",
-            Self::ResolveConstant,
+            Self::ResolveConstant(false),
+        ),
+        (
+            "resolveConstantDesc",
+            "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",
+            Self::ResolveConstant(true),
         ),
         ("lines", "()Ljava/util/stream/Stream;", Self::Lines),
         ("<init>", "([BI)V", Self::FromHighByte(false)),
@@ -629,7 +634,10 @@ impl StringMethod {
     }
 
     pub fn is_bridge(&self) -> bool {
-        matches!(self, Self::Compare { bridge: true })
+        matches!(
+            self,
+            Self::Compare { bridge: true } | Self::ResolveConstant(true)
+        )
     }
 
     pub fn is_varargs(&self) -> bool {
@@ -648,7 +656,7 @@ impl StringMethod {
         }
         if matches!(
             self,
-            Self::Indent | Self::Transform | Self::DescribeConstable | Self::ResolveConstant
+            Self::Indent | Self::Transform | Self::DescribeConstable | Self::ResolveConstant(_)
         ) {
             return 12;
         }
@@ -1009,7 +1017,7 @@ impl StringMethod {
                 hash_code(string, chars, &mut code);
                 locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32]);
             }
-            Self::ToString | Self::ResolveConstant => code.push(W::LocalGet(0)),
+            Self::ToString | Self::ResolveConstant(_) => code.push(W::LocalGet(0)),
             Self::DescribeConstable => {
                 let of = linker.call(
                     OBJECT,

@@ -53,7 +53,10 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::ReadBuffer => return read_buffer(linker, code),
+            Self::ReadBuffer => {
+                let read = virtual_call(READER, "read", READ, linker)?;
+                return read_buffer(read, linker, code);
+            }
             Self::Transfer => return transfer(linker, code),
             Self::MarkSupported(supported) => {
                 code.push(W::I32Const(i32::from(supported)));
@@ -143,7 +146,8 @@ impl Method {
     }
 }
 
-fn read_buffer<R: Read + Seek>(
+pub(super) fn read_buffer<R: Read + Seek>(
+    read: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -152,7 +156,6 @@ fn read_buffer<R: Read + Seek>(
     const COUNT: u32 = 4;
     const POSITION: u32 = 5;
     let chars = linker.classes.load("[C")?;
-    let read = virtual_call(READER, "read", READ, linker)?;
     let remaining = virtual_call(BUFFER, "remaining", "()I", linker)?;
     nonnull(1, linker, code);
     if linker.classes.target_release() >= 17 {

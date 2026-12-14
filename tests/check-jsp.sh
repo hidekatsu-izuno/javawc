@@ -38,7 +38,9 @@ printf 'line 1\nline 2\n${unknown.foo}\n' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:3: unsupported EL'
 echo '<%@ include file="../../secret" %>' >"$work/app/WEB-INF/part.jspf"
 reject 'include escapes document root'
-echo 'value=${param.x}' >"$work/app/WEB-INF/part.jspf"
+echo '${pageContext.request.unrecognized}' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:1: unsupported EL'
+echo 'value=${param.x} ${applicationScope.title} ${initParam.name} ${pageContext.request.method}'  >"$work/app/WEB-INF/part.jspf"
 package
 for version in 8 11 17 21 25; do
     "$cli" compile --java-version "$version" "$work/app.war" -o "$work/app.wasm"

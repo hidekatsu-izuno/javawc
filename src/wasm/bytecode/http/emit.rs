@@ -730,7 +730,7 @@ impl Method {
             }
             Op::RequestVersion | Op::RequestHeaders | Op::RequestOptional(_) => {
                 // Keep the raw transport fields intact. The trailing reference,
-                // also null on redirects and pushes, holds per-request Java views.
+                // holds Java views shared by requests in a redirect chain.
                 const VIEW: u32 = http_layout::REQUEST_HEADERS_VIEW;
                 let field = match self.operation {
                     Op::RequestVersion => REQUEST_VERSION,
@@ -1293,6 +1293,25 @@ fn send<R: Read + Seek>(
         W::End,
     ]);
 
+    // Materialize version() once before the host creates redirect requests.
+    // These share its Optional even when a change of origin filters headers.
+    let version = super::super::documents::virtual_call(
+        Builtin::Http(Class::RequestImpl),
+        "version",
+        "()Ljava/util/Optional;",
+        linker,
+    )?;
+    code.extend(get(client, 2, 0));
+    code.extend([
+        cast(redirect),
+        field(redirect, 1),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Call(version),
+        W::Drop,
+        W::End,
+    ]);
+
     if asynchronous {
         code.extend(get(client, http_layout::CLIENT_EXECUTOR, 0));
         code.push(W::LocalSet(EXECUTOR));
@@ -1338,7 +1357,8 @@ fn send<R: Read + Seek>(
                 | abi::HTTP_ENFORCE_INTERIM_LIMIT
                 | abi::HTTP_REPLAY_EMPTY_HEAD
                 | abi::HTTP_OBSERVE_CHUNK_CONTROL
-                | abi::HTTP_RETRY_CONNECT,
+                | abi::HTTP_RETRY_CONNECT
+                | abi::HTTP_RETRY_UNPROCESSED,
         ),
         W::I32Or,
     ]);
@@ -1537,7 +1557,7 @@ pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
     exceptions::new_throwable(timeout, W::RefNull(NULL_REF), W::Call(detail), false)
 }
 
-pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 9] = [
+pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 11] = [
     abi::HTTP_CONNECT_REFUSED,
     abi::HTTP_CONNECT_CLOSED,
     abi::HTTP_CONNECT_RETRY_LIMIT,
@@ -1547,7 +1567,15 @@ pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 9] = [
     abi::HTTP_MALFORMED_LOCATION,
     abi::HTTP_MISSING_REDIRECT_AUTHORITY,
     abi::HTTP_INVALID_ENDPOINT,
+    abi::HTTP_UNPROCESSED,
+    abi::HTTP_UNPROCESSED_RETRY_LIMIT,
 ];
+
+pub(super) fn unprocessed<R: Read + Seek>(linker: &mut Linker<R>) -> [W<'static>; 6] {
+    let io = linker.exception(Builtin::IOException);
+    let detail = concat::word("request not processed by peer", linker);
+    exceptions::new_throwable(io, W::RefNull(NULL_REF), W::Call(detail), false)
+}
 
 pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
     status: i32,
@@ -1555,6 +1583,20 @@ pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if matches!(
+        status,
+        abi::HTTP_UNPROCESSED | abi::HTTP_UNPROCESSED_RETRY_LIMIT
+    ) {
+        code.extend(unprocessed(linker));
+        if status == abi::HTTP_UNPROCESSED_RETRY_LIMIT {
+            let io = linker.exception(Builtin::IOException);
+            let detail = concat::word("Too many retries", linker);
+            let [_, suppressed, detail, flags, trace, make] =
+                exceptions::new_throwable(io, W::Nop, W::Call(detail), true);
+            code.extend([suppressed, detail, flags, trace, make]);
+        }
+        return Ok(());
+    }
     if matches!(
         status,
         abi::HTTP_CONNECT_REFUSED | abi::HTTP_CONNECT_CLOSED | abi::HTTP_CONNECT_RETRY_LIMIT

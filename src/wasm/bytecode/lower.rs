@@ -1,5 +1,11 @@
+mod array_loop;
+mod assertions;
+mod empty_close;
+pub(super) mod fixed_properties;
 mod legacy_frames;
 mod literal_arrays;
+mod local_slots;
+mod minimum;
 mod non_null;
 mod null_detail;
 mod subroutines;
@@ -69,7 +75,7 @@ pub(super) fn compile<R: Read + Seek>(
     link: &mut Linker<R>,
     entry: MethodEntry,
 ) -> Result<Body> {
-    let decoded = decode::instructions(class, &method.bytes)?;
+    let mut decoded = decode::instructions(class, &method.bytes)?;
     let mut allocations = BTreeMap::new();
     for (offset, operation) in &decoded {
         if let Op::New { name, .. } = operation {
@@ -135,12 +141,43 @@ pub(super) fn compile<R: Read + Seek>(
         Some(expanded) => std::mem::take(&mut expanded.frames),
         None => read_stack_maps(method, signature, &mut stack_map_type)?,
     };
+    if expanded.is_none()
+        && class.version.major >= 51
+        && !link.classes.keep_assertions()
+        && assertions::strip(class, method, current, &mut decoded, &mut frames, link)
+    {
+        link.classes.stripped_assertions = true;
+    }
+    let mut omit_cleanup = false;
+    let mut property_helper = None;
+    if expanded.is_none()
+        && class.version.major >= 51
+        && let Some(plan) = fixed_properties::fold(owner, method, &mut decoded, link)
+    {
+        property_helper = plan.helper;
+        frames.clear();
+        omit_cleanup = true;
+    }
+    if expanded.is_none()
+        && class.version.major >= 51
+        && let Some((end, handler)) = empty_close::cleanup(method, &decoded, &allocations, link)
+        && frames.keys().all(|pc| *pc >= decoded[handler].0)
+    {
+        decoded.truncate(handler);
+        decoded.drain(end..end + 2);
+        frames.clear();
+        omit_cleanup = true;
+    }
     let instructions = expanded
         .as_ref()
         .map_or(decoded.as_slice(), |expanded| &expanded.instructions);
-    let exception_handlers = expanded
-        .as_ref()
-        .map_or(method.handlers.as_slice(), |expanded| &expanded.handlers);
+    let exception_handlers = if omit_cleanup {
+        &[][..]
+    } else {
+        expanded
+            .as_ref()
+            .map_or(method.handlers.as_slice(), |expanded| &expanded.handlers)
+    };
     let code_end = expanded
         .as_ref()
         .map_or(method.bytes.len(), |expanded| expanded.instructions.len());
@@ -217,8 +254,13 @@ pub(super) fn compile<R: Read + Seek>(
         });
     }
     let labels: BTreeMap<_, _> = leaders.iter().copied().zip(0_u32..).collect();
-    for interfaces in literal_arrays::proxy_interfaces(instructions, &starts) {
-        link.register_proxy_interfaces(interfaces.into_iter());
+    let mut literal_proxies = BTreeSet::new();
+    for (interfaces, call) in literal_arrays::proxy_interfaces(instructions, &starts) {
+        if link.register_proxy_interfaces(interfaces.into_iter())
+            && let Some(offset) = call
+        {
+            literal_proxies.insert(offset);
+        }
     }
     let mut literal_reads = BTreeMap::new();
     if !legacy {
@@ -243,11 +285,33 @@ pub(super) fn compile<R: Read + Seek>(
         }
         MethodEntry::Instance => {}
     }
-    let trace_entry = code.len();
+    let mut trace_entry = code.len();
     let dispatch = leaders.len() > 1
         || instructions
             .iter()
             .any(|(_, operation)| operation.targets().next().is_some());
+    let mut loop_entries = Vec::new();
+    if matches!(entry, MethodEntry::Static(_))
+        && method.handlers.is_empty()
+        && expanded.is_none()
+        && let [Value::Ref(array), Value::Ref(_), Value::Int] = signature.params.as_slice()
+    {
+        array_loop::emit(
+            instructions,
+            signature,
+            link.classes.component(*array),
+            &mut locals,
+            &mut loop_entries,
+            &mut code,
+        );
+    }
+    if matches!(entry, MethodEntry::Static(_))
+        && method.handlers.is_empty()
+        && expanded.is_none()
+        && instructions.len() == 10
+    {
+        minimum::emit(instructions, signature, &mut locals, link, &mut code);
+    }
     let pc = dispatch.then(|| locals.index(Location::ProgramCounter, Value::Int));
     if let Some(pc) = pc {
         code.push(W::Loop(BlockType::Empty));
@@ -263,7 +327,6 @@ pub(super) fn compile<R: Read + Seek>(
     }
     let mut incoming_facts = BTreeMap::new();
     let mut incoming_hints = BTreeMap::<usize, IncomingHints>::new();
-    let mut loop_entries = Vec::new();
     let mut lines = Vec::new();
     let mut line_entries = method.lines.iter().peekable();
     let mut line = -1;
@@ -325,6 +388,10 @@ pub(super) fn compile<R: Read + Seek>(
         }
         let end = starts.get(block + 1).copied().unwrap_or(instructions.len());
         let mut flow = Flow::Next;
+        // Only trust normal fallthrough within this basic block. A handler
+        // or branch target may have a different pair at the same depth.
+        frame.checked_index = None;
+        let mut duplicated_pair = false;
         for (offset, operation) in &instructions[start..end] {
             let origin = if let Some(expanded) = &expanded {
                 let origin = expanded.origins[*offset];
@@ -357,15 +424,72 @@ pub(super) fn compile<R: Read + Seek>(
                 guard = frame.facts.guard(frame.stack.len(), comparison);
             }
             frame.producer = diagnostics.then_some(origin);
-            flow = emit(
-                (origin, operation),
+            let before = code.len();
+            let checked_load =
+                duplicated_pair && matches!(operation, Op::ArrayAccess { write: false, .. });
+            duplicated_pair = matches!(
+                operation,
+                Op::Duplicate {
+                    width: 2,
+                    beneath: 0
+                }
+            );
+            if let Some((pc, action)) = &property_helper && *pc == origin {
+                match action {
+                    fixed_properties::Action::Lookup(function) => {
+                        let string = Value::Ref(link.runtime_string());
+                        frame.pop_verified(owner, string, link)?;
+                        frame.push(string)?;
+                        code.push(W::Call(*function));
+                    }
+                    fixed_properties::Action::Load(function) => {
+                        let class = link.classes.load_builtin(Builtin::Collections(
+                            super::collections::Class::Properties,
+                        ));
+                        frame.pop_verified(owner, Value::Ref(class), link)?;
+                        code.push(W::Call(*function));
+                    }
+                }
+                continue;
+            }
+            link.begin_module_operand(owner, operation);
+            let emitted = emit(
+                (origin, operation, literal_proxies.contains(offset)),
                 &mut frame,
                 &mut locals,
                 (owner, current, signature, link),
                 &allocations,
                 &mut code,
             )
-            .with_context(|| format!("bytecode offset {origin}"))?;
+            .with_context(|| format!("bytecode offset {origin}"));
+            let guard = link.finish_module_operand();
+            flow = emitted?;
+            if checked_load {
+                // dup2; xaload leaves array, index, value. The reference
+                // and index are the ones just checked, even if the RHS
+                // subsequently changes their source locals or array contents.
+                frame.checked_index = Some(frame.stack.len() - 1);
+            }
+            for check in guard.into_iter().rev() {
+                if matches!(operation, Op::Cast { .. }) {
+                    // checkcast and instanceof do not resolve the class for null.
+                    let temp = locals.index(Location::Temporary(0), Value::Ref(OBJECT));
+                    code.splice(
+                        before..before,
+                        [
+                            W::LocalTee(temp),
+                            W::RefIsNull,
+                            W::I32Eqz,
+                            W::If(BlockType::Empty),
+                            W::Call(check),
+                            W::End,
+                            W::LocalGet(temp),
+                        ],
+                    );
+                } else {
+                    code.insert(before, W::Call(check));
+                }
+            }
             if diagnostics {
                 frame.describe_op(
                     method,
@@ -495,6 +619,13 @@ pub(super) fn compile<R: Read + Seek>(
         code.extend([W::End, W::Unreachable, W::End]);
     }
     code.extend([W::Unreachable, W::End]);
+    local_slots::optimize(
+        &mut locals,
+        &mut code,
+        &mut trace_entry,
+        &mut loop_entries,
+        &mut lines,
+    );
     let mut body = Body::new(locals.extra, code);
     body.loop_entries = loop_entries;
     body.trace = Some(TraceFrame {
@@ -719,7 +850,7 @@ fn emit_linkage_throw<R: Read + Seek>(
 }
 
 fn emit<'a, R: Read + Seek>(
-    (offset, operation): (usize, &'a Op),
+    (offset, operation, literal_proxy): (usize, &'a Op, bool),
     frame: &mut Frame,
     locals: &mut Locals,
     (owner, current, signature, link): (u32, &MethodRef, &Signature, &mut Linker<R>),
@@ -810,6 +941,17 @@ fn emit<'a, R: Read + Seek>(
                     return Ok(Flow::Next);
                 }
             };
+            let constant_sizes = code.iter().rev().take(usize::from(*dimensions))
+                .take_while(|op| matches!(op, W::I32Const(n) if *n >= 0))
+                .count();
+            if runtime.is_none() && constant_sizes == usize::from(*dimensions) {
+                code.push(W::Call(link.array_helper(ArrayHelper::Multi {
+                    array,
+                    dimensions: *dimensions,
+                })));
+                frame.mark_nonnull();
+                return Ok(Flow::Next);
+            }
             let sizes: Vec<_> = (0..usize::from(*dimensions))
                 .map(|slot| locals.index(Location::Temporary(slot), Int))
                 .collect();
@@ -817,9 +959,8 @@ fn emit<'a, R: Read + Seek>(
             if let Some(index) = runtime {
                 link.emit_class_constant(owner, index, code)?;
             }
-            let negative = link.throw_negative_array_size();
-            for &size in &sizes {
-                arrays::check_length(size, negative, code);
+            for &size in &sizes[..sizes.len() - constant_sizes] {
+                arrays::check_length(size, link.throw_negative_array_size(), code);
             }
             code.extend(sizes.into_iter().map(W::LocalGet));
             if runtime.is_some() {
@@ -890,16 +1031,9 @@ fn emit<'a, R: Read + Seek>(
             frame.push(kind)?;
             code.push(W::Call(function));
         }
-        Op::MethodTypeLiteral(descriptor) => {
-            let kind = Value::Ref(
-                link.classes
-                    .load_builtin(super::language::method_type::BUILTIN),
-            );
-            frame.push(kind)?;
-            match link.method_type_constant(owner, descriptor) {
-                Ok(function) => code.push(W::Call(function)),
-                Err(error) => linkage_throw(link, error, 0, Some(kind), code)?,
-            }
+        Op::MethodTypeLiteral(index, descriptor) => {
+            let class = link.emit_method_type_literal(owner, *index, descriptor, code)?;
+            frame.push(Value::Ref(class))?;
         }
         Op::ClassLiteral { name, index } if link.dynamic_class_constant(owner, *index, name) => {
             frame.push(link.emit_class_constant(owner, *index, code)?)?;
@@ -1027,8 +1161,7 @@ fn emit<'a, R: Read + Seek>(
             frame.pop(*value)?;
             frame.push(*value)?;
             match value {
-                Value::Float => code.push(W::Call(link.import(Import::FloatRemainder))),
-                Value::Double => code.push(W::Call(link.import(Import::DoubleRemainder))),
+                Value::Float | Value::Double => code.push(W::Call(link.floating_remainder(*value))),
                 _ => divide(
                     *value,
                     *remainder,
@@ -1083,17 +1216,26 @@ fn emit<'a, R: Read + Seek>(
                 CallKind::Interface(_) => InvocationKind::Interface,
             };
             let call = link.signature(&method.descriptor)?;
-            let require_non_null = matches!(kind, CallKind::Static)
-                && method.class == "java/util/Objects"
-                && method.name == "requireNonNull"
-                && method.descriptor == "(Ljava/lang/Object;)Ljava/lang/Object;";
-            if require_non_null {
-                // On normal return this intrinsic checked and returned its argument.
-                frame.dereference_top();
-            }
+            let result_origin =
+                if matches!(kind, CallKind::Static) && method.class == "java/util/Objects" {
+                    frame.facts.objects_call(method, frame.stack.len())
+                } else {
+                    None
+                };
             let first_argument = frame.hint_from_top(call.params.len());
             let second_argument = frame.hint_from_top(call.params.len().saturating_sub(1));
             let receiver_hint = frame.hint_from_top(call.params.len() + 1);
+            let hash_receiver = if matches!(kind, CallKind::Virtual)
+                && !*interface
+                && method.class == "java/lang/String"
+                && method.name == "hashCode"
+                && method.descriptor == "()I"
+                && frame.facts.known(frame.stack.len())
+            {
+                receiver_hint
+            } else {
+                None
+            };
             let last_argument = frame.hint_from_top(1);
             let mut result_hint = None;
             if let CallKind::Interface(count) = kind {
@@ -1157,7 +1299,14 @@ fn emit<'a, R: Read + Seek>(
             }
             let target = match kind {
                 CallKind::Static => link
-                    .call_with_hint(owner, method, *interface, first_argument, second_argument)
+                    .call_with_hint(
+                        owner,
+                        method,
+                        *interface,
+                        first_argument,
+                        second_argument,
+                        literal_proxy,
+                    )
                     .map(|function| {
                         result_hint = link.get_class_hint(function, None);
                         Some(function)
@@ -1244,8 +1393,8 @@ fn emit<'a, R: Read + Seek>(
             };
             if let Some(kind) = call.result {
                 frame.push(kind)?;
-                if require_non_null {
-                    frame.mark_nonnull();
+                if let Some(origin) = result_origin {
+                    frame.facts.stack.insert(frame.stack.len(), origin);
                 }
                 if (kind.is_reference() || kind == Int) && frame.producer.is_some() {
                     frame.describe(Source::returned(null_detail::method_name(method)?));
@@ -1255,7 +1404,11 @@ fn emit<'a, R: Read + Seek>(
                 }
             }
             match target {
-                Ok(Some(function)) => code.push(W::Call(function)),
+                Ok(Some(function)) => {
+                    if !hash_receiver.is_some_and(|hint| link.literal_hash(hint, function, code)) {
+                        code.push(W::Call(function));
+                    }
+                }
                 Ok(None) => code.push(W::Drop), // java.lang.Object constructor
                 Err(mut error) => {
                     link.invocation_error_message(method, invocation, *interface, &mut error);
@@ -1440,10 +1593,13 @@ fn emit<'a, R: Read + Seek>(
             frame.push(result)?;
             if *test {
                 if let Some(Origin::Local(slot)) = origin {
-                    frame
-                        .facts
-                        .stack
-                        .insert(frame.stack.len(), Origin::InstanceOf(slot));
+                    frame.facts.stack.insert(
+                        frame.stack.len(),
+                        Origin::Guard {
+                            slot,
+                            when_true: true,
+                        },
+                    );
                 }
             } else {
                 if let Some(origin) = origin {
@@ -1629,11 +1785,16 @@ fn new_array<R: Read + Seek>(
 ) -> Result<Value> {
     let (class, resolution) = type_operand(owner, descriptor, component, link)?;
     let result = Value::Ref(class);
+    // A trailing literal is the actual operand on every incoming path.
+    // Do not skip class resolution, even for a constant length.
+    let nonnegative = matches!(code.last(), Some(W::I32Const(n)) if *n >= 0);
     if let TypeResolution::Runtime(index) = resolution {
         let length = locals.index(Location::Temporary(0), Value::Int);
         code.push(W::LocalSet(length));
         link.emit_class_constant(owner, index, code)?;
-        arrays::check_length(length, link.throw_negative_array_size(), code);
+        if !nonnegative {
+            arrays::check_length(length, link.throw_negative_array_size(), code);
+        }
         code.extend([
             W::Call(link.array_class()),
             W::LocalGet(length),
@@ -1645,6 +1806,8 @@ fn new_array<R: Read + Seek>(
     if let TypeResolution::Failed(error) = resolution {
         let symbol = component.map_or(&descriptor[1..], |(name, _)| name);
         emit_linkage_throw(link, error, Some((owner, symbol)), 1, Some(result), code)?;
+    } else if nonnegative {
+        code.push(link.new_array(class));
     } else {
         let length = locals.index(Location::Temporary(0), Value::Int);
         code.push(W::LocalSet(length));
@@ -1739,6 +1902,7 @@ fn array_access<R: Read + Seek>(
         let operand = element.null_component().kind();
         frame.pop_verified(owner, operand, link)?;
     }
+    let checked = write && frame.checked_index == Some(frame.stack.len());
     let subscript = frame.source();
     frame.pop(Int)?;
     let source = frame.source();
@@ -1780,7 +1944,7 @@ fn array_access<R: Read + Seek>(
         code.push(W::LocalSet(value));
     }
     code.push(W::LocalSet(index));
-    if known {
+    if known || checked {
         code.push(W::LocalSet(array));
     } else {
         null_detail::check(
@@ -1798,12 +1962,14 @@ fn array_access<R: Read + Seek>(
         );
         code.push(W::Drop);
     }
-    arrays::check_index(
-        array,
-        index,
-        link.exception(Builtin::ArrayIndexOutOfBoundsException),
-        code,
-    );
+    if !checked {
+        arrays::check_index(
+            array,
+            index,
+            link.exception(Builtin::ArrayIndexOutOfBoundsException),
+            code,
+        );
+    }
     if write && reference {
         code.extend([
             W::LocalGet(array),
@@ -1916,7 +2082,13 @@ fn rearrange(
         .map(|i| (frame.operands.get(i), frame.facts.stack.get(&i).copied()))
         .collect();
     let top = frame.take_slots(width)?;
+    // In postfix expressions dup_x2 / dup2_x2 inserts a copy of the
+    // previous value under the checked pair. Both operands move together.
+    let move_pair = duplicate && beneath == 2 && frame.checked_index == Some(frame.stack.len());
     let bottom = frame.take_slots(beneath)?;
+    if move_pair && bottom.len() == 2 {
+        frame.checked_index = Some(height);
+    }
     let first = sources.len() - top.len() - bottom.len();
     let upper = top
         .into_iter()
@@ -2015,6 +2187,8 @@ struct Frame {
     operands: null_detail::Operands,
     producer: Option<usize>,
     facts: NullFacts,
+    // Value stack height through the index of a successfully read pair.
+    checked_index: Option<usize>,
     locals: Vec<Option<Value>>,
     stack: Vec<Value>,
     // A declared frame starts without hints until its incoming paths are joined.
@@ -2070,6 +2244,7 @@ impl Frame {
             operands: null_detail::Operands::default(),
             producer: None,
             facts: NullFacts::default(),
+            checked_index: None,
             locals: slots,
             stack,
             hints: BTreeMap::new(),
@@ -2230,6 +2405,9 @@ impl Frame {
 
     fn pop_top(&mut self) -> Result<Value> {
         let kind = self.stack.pop().context("operand stack underflow")?;
+        if self.checked_index == Some(self.stack.len() + 1) {
+            self.checked_index = None;
+        }
         self.facts.stack.remove(&(self.stack.len() + 1));
         self.operands.pop(self.stack.len() + 1);
         self.hints.remove(&self.stack.len());
@@ -2247,7 +2425,7 @@ impl Frame {
         match self.facts.stack.get(&height) {
             Some(Origin::NonNull) => true,
             Some(Origin::Local(slot)) => !self.facts.locals.insert(*slot),
-            Some(Origin::InstanceOf(_)) | None => false,
+            Some(Origin::Guard { .. }) | None => false,
         }
     }
 

@@ -10,6 +10,7 @@ use std::{
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::output::NATIVE_CHANNEL,
+    jar_manifest::ManifestIndex,
     resources::{Destination, ResourceFile, Transfer},
     zip_file as abi,
 };
@@ -294,14 +295,17 @@ pub(super) fn link<T: 'static>(
                 .unwrap_or(-1))
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::JarFileInfo.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
-            let archive = archive(&caller, &handle)?;
-            Ok((archive.manifest.unwrap_or(-1), i32::from(archive.signed)))
-        },
-    )?;
+    for (import, release) in [(Import::JarFileInfo, 11), (Import::JarFileInfoModern, 17)] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |caller: Caller<'_, T>, handle: Handle| {
+                let archive = archive(&caller, &handle)?;
+                let index = archive.manifest.selected(release).map_or(-1, |i| i as i32);
+                Ok((index, i32::from(archive.signed)))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::JarNames.name(),
@@ -599,7 +603,7 @@ struct Archive {
     file: SharedFile,
     length: u64,
     entries: Mutex<Option<ZipArchive<BufReader<Source>>>>,
-    manifest: Option<i32>,
+    manifest: ManifestIndex,
     signed: bool,
     signing: OnceLock<std::result::Result<signed::Plan, signed::Error>>,
     verified: Arc<Mutex<BTreeSet<String>>>,
@@ -763,8 +767,7 @@ impl Archive {
         let count = i32::try_from(entries.len()).map_err(|_| abi::OPEN_BAD)?;
         // Keep the existing raw index for UTF-8 archives, including all JARs.
         let mut decoded_names = (!matches!(encoding, Encoding::Utf8)).then(HashMap::new);
-        let mut manifest = None;
-        let mut manifest_count = 0;
+        let mut manifest = ManifestIndex::default();
         let mut signed = false;
         let mut versions = BTreeSet::new();
         let mut file_versions = BTreeSet::new();
@@ -796,10 +799,7 @@ impl Archive {
                 && !resource.contains('/')
             {
                 if resource.eq_ignore_ascii_case("MANIFEST.MF") {
-                    manifest_count += 1;
-                    if manifest.is_none() || name == "META-INF/MANIFEST.MF" {
-                        manifest = Some(index as i32);
-                    }
+                    manifest.observe(name.as_bytes(), index, entry.central_header_start());
                 } else {
                     let name = resource.to_ascii_uppercase();
                     signed |= name.starts_with("SIG-")
@@ -818,8 +818,8 @@ impl Archive {
                 file,
                 length,
                 entries,
+                signed: signed && manifest.selected(17).is_some(),
                 manifest,
-                signed: signed && manifest_count != 0,
                 signing: OnceLock::new(),
                 verified: Arc::new(Mutex::new(BTreeSet::new())),
                 versions,

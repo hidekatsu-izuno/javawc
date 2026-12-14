@@ -38,7 +38,10 @@ pub(super) fn load<R: Read + Seek>(
         let path = home_dir.join("META-INF/MANIFEST.MF");
         if path.is_file() {
             let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-            Some(Manifest::parse(&bytes))
+            Some(
+                Manifest::parse(&bytes, release)
+                    .with_context(|| format!("reading {}", path.display()))?,
+            )
         } else {
             None
         }

@@ -80,7 +80,10 @@ enum Node {
     XmlChildren(dom::List),
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
+) -> Result<()> {
     property_xml::link(linker)?;
     sax::link(linker)?;
     stax::link(linker)?;
@@ -238,7 +241,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             bytes_array(&mut caller, &template, &serialized)
         },
     )?;
-    output::link(linker)?;
+    output::link(linker, runtime)?;
     dom::link(linker)?;
     json::link(linker)
 }

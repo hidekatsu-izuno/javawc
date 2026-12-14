@@ -139,7 +139,6 @@ pub(super) fn print<R: Read + Seek>(
     class: u32,
     argument: Option<Argument>,
     array: bool,
-    line: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -165,19 +164,50 @@ pub(super) fn print<R: Read + Seek>(
         TEXT
     };
     code.push(W::Call(writer(class, "write", descriptor, linker)?));
-    if line {
+    Ok(Vec::new())
+}
+
+pub(super) fn println<R: Read + Seek>(
+    class: u32,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    // Convert objects before locking. Their toString() may itself acquire locks.
+    let descriptor = if descriptor == "(Ljava/lang/Object;)V" {
         code.extend([
-            W::LocalGet(0),
-            W::Call(call(
+            W::LocalGet(1),
+            W::Call(static_call(
                 class,
-                Builtin::Writer(PrintWriter),
-                "println",
-                "()V",
+                Builtin::String,
+                "valueOf",
+                "(Ljava/lang/Object;)Ljava/lang/String;",
                 linker,
             )?),
+            W::LocalSet(1),
         ]);
-    }
-    Ok(Vec::new())
+        TEXT
+    } else {
+        descriptor
+    };
+    let start = code.len();
+    let owner = Builtin::Writer(PrintWriter);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(call(class, owner, "print", descriptor, linker)?),
+        W::LocalGet(0),
+        W::Call(call(class, owner, "println", "()V", linker)?),
+    ]);
+    Ok(documents::synchronize(
+        start,
+        2,
+        None,
+        Vec::new(),
+        get(class, LOCK, 0),
+        linker,
+        code,
+    ))
 }
 
 pub(super) fn newline<R: Read + Seek>(
@@ -189,7 +219,13 @@ pub(super) fn newline<R: Read + Seek>(
     open(class, linker, code);
     code.extend(get(class, OUT, 0));
     code.extend([
-        W::Call(line(linker)),
+        W::Call(static_call(
+            class,
+            Builtin::System,
+            "lineSeparator",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
         W::Call(writer(class, "write", TEXT, linker)?),
     ]);
     code.extend(get(class, AUTO, 0));
@@ -223,6 +259,7 @@ pub(super) fn format<R: Read + Seek>(
         )?));
         return Ok(Vec::new());
     }
+    let start = code.len();
     let (locale, cached, error) = (params, params + 1, params + 2);
     let formatter = formatter::Class::Formatter.builtin();
     let concrete = linker.builtin_instance(formatter);
@@ -289,7 +326,15 @@ pub(super) fn format<R: Read + Seek>(
     ]);
     record_error(class, error, true, linker, code)?;
     code.push(W::LocalGet(0));
-    Ok(vec![PAYLOAD; 3])
+    Ok(documents::synchronize(
+        start,
+        params,
+        Some(PAYLOAD),
+        vec![PAYLOAD; 3],
+        get(class, LOCK, 0),
+        linker,
+        code,
+    ))
 }
 
 pub(super) fn error<R: Read + Seek>(

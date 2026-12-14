@@ -55,7 +55,10 @@ pub(in crate::wasm::bytecode::resource::object_input::graph) fn read<R: Read + S
     ]);
     reject_negative(size, message, "Illegal size: ", linker, &mut code)?;
 
-    hashed::initialize(2, size, factor, capacity, backing, linker, &mut code)?;
+    let mut rounded = Vec::new();
+    crate::wasm::bytecode::collections::map::wire::rounded_capacity(capacity, &mut rounded);
+    let check = check_array(ENTRY_ARRAY, rounded, linker)?;
+    hashed::initialize(2, size, factor, capacity, backing, check, linker, &mut code)?;
     fields::loop_over(index, size, &mut code);
     hashed::insert(
         backing,

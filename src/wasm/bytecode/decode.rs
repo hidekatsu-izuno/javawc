@@ -39,7 +39,7 @@ pub(super) enum Op {
         index: u16,
     },
     MethodHandleLiteral(u16),
-    MethodTypeLiteral(String),
+    MethodTypeLiteral(u16, String),
     DynamicConstant(u16),
     Load(Value, u16),
     Store(Value, u16),
@@ -231,7 +231,7 @@ fn instruction(class: &ClassFile, input: &mut Reader<'_>, offset: usize) -> Resu
                     "method type constants require Java 7 classfiles"
                 );
                 ensure!(opcode != 0x14, "ldc2_w cannot load a method type");
-                Op::MethodTypeLiteral(descriptor)
+                Op::MethodTypeLiteral(index, descriptor)
             } else {
                 match class.literal(index)? {
                     Literal::Number(number) => {

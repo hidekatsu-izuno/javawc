@@ -71,34 +71,9 @@ pub(super) fn load<R: Read + Seek>(
         W::LocalSet(ERROR),
         W::LocalSet(PAIRS),
         W::LocalSet(STATE),
-        W::I32Const(0),
-        W::LocalSet(INDEX),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
     ]);
-    receiver(object_array, PAIRS, code);
-    code.extend([W::ArrayLen, W::I32GeU, W::BrIf(1), W::LocalGet(0)]);
-    receiver(object_array, PAIRS, code);
-    code.extend([W::LocalGet(INDEX), W::ArrayGet(object_array)]);
-    receiver(object_array, PAIRS, code);
-    code.extend([
-        W::LocalGet(INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        W::ArrayGet(object_array),
-        W::Call(put),
-        W::Drop,
-        W::LocalGet(INDEX),
-        W::I32Const(2),
-        W::I32Add,
-        W::LocalSet(INDEX),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(ERROR),
-        W::If(BlockType::Empty),
-    ]);
+    apply_pairs(object_array, PAIRS, INDEX, put, code);
+    code.extend([W::LocalGet(ERROR), W::If(BlockType::Empty)]);
     let message = concat::word("Malformed \\uxxxx encoding.", linker);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IllegalArgumentException),
@@ -121,6 +96,79 @@ pub(super) fn load<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
     ])
+}
+
+fn apply_pairs(object_array: u32, pairs: u32, index: u32, put: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+    ]);
+    receiver(object_array, pairs, code);
+    code.extend([W::ArrayLen, W::I32GeU, W::BrIf(1), W::LocalGet(0)]);
+    receiver(object_array, pairs, code);
+    code.extend([W::LocalGet(index), W::ArrayGet(object_array)]);
+    receiver(object_array, pairs, code);
+    code.extend([
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::ArrayGet(object_array),
+        W::Call(put),
+        W::Drop,
+        W::LocalGet(index),
+        W::I32Const(2),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+}
+
+// Only emitted for an exact, newly constructed Properties receiver, before
+// its first escape. No other thread can observe the receiver monitor.
+pub(in crate::wasm::bytecode) fn prepared_load<R: Read + Seek>(
+    data: Vec<u8>,
+    linker: &mut Linker<R>,
+) -> Result<(crate::wasm::bytecode::Signature, Body)> {
+    let class = linker
+        .classes
+        .load_builtin(Builtin::Collections(Properties));
+    let put = virtual_method(class, Hashtable, "put", PAIR, linker)?;
+    let bytes = linker.classes.load("[B")?;
+    let chars = linker.classes.load("[C")?;
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    let string = linker.runtime_string();
+    let len = i32::try_from(data.len())?;
+    let segment = linker.passive_data(data);
+    let mut code = vec![
+        W::I32Const(0),
+        W::I32Const(len),
+        W::ArrayNewData {
+            array_type_index: bytes,
+            array_data_index: segment,
+        },
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(concat::word("", linker)),
+        cast(string),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        W::Call(linker.import(Import::PackedBundleEntries)),
+        W::LocalSet(1),
+    ];
+    apply_pairs(array, 1, 2, put, &mut code);
+    code.push(W::End);
+    Ok((
+        crate::wasm::bytecode::Signature {
+            params: vec![crate::wasm::bytecode::Value::Ref(class)],
+            result: None,
+        },
+        Body::new([PAYLOAD, ValType::I32], code),
+    ))
 }
 
 pub(super) fn save<R: Read + Seek>(

@@ -8,7 +8,7 @@ public class HttpResponseHistoryProbe {
     private static void show(HttpResponse<String> response, HttpRequest original, String base) {
         while (response != null) {
             HttpRequest request = response.request();
-            System.out.println(response.toString().replace(base, "server"));
+            System.out.println(response.toString().replace("user@", "").replace(base, "server"));
             System.out.println("request " + (request == original) + " " + request.method()
                     + " " + request.uri().getRawPath() + " " + request.uri().equals(response.uri())
                     + " " + request.headers().firstValue("X-Test") + " " + request.timeout()
@@ -19,6 +19,18 @@ public class HttpResponseHistoryProbe {
                     + " " + (original.headers() == original.headers())
                     + " " + (request.headers() == original.headers())
                     + " " + (request.headers().map() == request.headers().map()));
+            System.out.println("names " + request.headers().map().keySet()
+                    + " values " + request.headers().allValues("x-test"));
+            if (request.headers().firstValue("x-mixed").isPresent()) {
+                System.out.println("forwarded " + request.headers().allValues("X-Mixed") + " "
+                        + response.headers().firstValue("X-Received-Origin") + " "
+                        + response.headers().firstValue("X-Received-Mixed"));
+            }
+            if (response.previousResponse().isPresent()) {
+                HttpRequest previous = response.previousResponse().get().request();
+                System.out.println("shared " + (request.headers() == previous.headers())
+                        + " " + (request.version() == previous.version()));
+            }
             System.out.println("response " + response.statusCode() + " " + response.version()
                     + " " + response.body());
             response = response.previousResponse().orElse(null);
@@ -36,8 +48,12 @@ public class HttpResponseHistoryProbe {
         HttpRequest post = HttpRequest.newBuilder(URI.create(base + "/history"))
                 .POST(HttpRequest.BodyPublishers.ofString("payload"))
                 .version(HttpClient.Version.HTTP_1_1).timeout(Duration.ofSeconds(15))
-                .header("X-Test", "post").build();
+                .header("X-Test", "post").header("x-TEST", "again").header("X-Other", "ok").build();
         show(client.send(post, HttpResponse.BodyHandlers.ofString()), post, base);
+        HttpRequest changed = HttpRequest.newBuilder(URI.create(base + "/redirect-test/changed"))
+                .header("X-Mixed", "first").header("Origin", "test").header("X-Mixed", "second")
+                .version(HttpClient.Version.HTTP_1_1).build();
+        show(client.sendAsync(changed, HttpResponse.BodyHandlers.ofString()).join(), changed, base);
         HttpRequest get = HttpRequest.newBuilder(URI.create(base + "/redirect-test/valid")).build();
         show(client.sendAsync(get, HttpResponse.BodyHandlers.ofString()).join(), get, base);
     }

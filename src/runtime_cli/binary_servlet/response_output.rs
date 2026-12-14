@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot};
 use wasmtime::{
     AsContextMut, Caller, EqRef, Linker, OwnedRooted, RootScope, Rooted, StructRef, Val,
 };
-use wasmtime_wasi_http::Error;
+use wasmtime_wasi_http::{Error, WasiBody};
 
 use crate::runtime_cli::{
     archive::{
@@ -205,6 +205,22 @@ enum StreamEnd {
     Ended,
 }
 
+pub(super) fn incomplete_body(data: Bytes) -> WasiBody {
+    let (send, frames) = mpsc::channel(1);
+    if !data.is_empty() {
+        send.try_send(data)
+            .expect("new Servlet response body channel");
+    }
+    drop(send);
+    StreamBody {
+        frames,
+        finished: Arc::new(AtomicBool::new(false)),
+        end: StreamEnd::Open,
+        trailers: None,
+    }
+    .boxed_unsync()
+}
+
 impl Body for StreamBody {
     type Data = Bytes;
     type Error = Error;
@@ -375,7 +391,6 @@ impl Exchange {
                 if action == abi::SERVLET_OUTPUT_RESET {
                     self.status = StatusCode::OK;
                     self.headers.clear();
-                    self.session.cookie = None;
                     self.encoding.reset();
                     self.locale = Default::default();
                     self.output = Mode::Unselected;
@@ -389,7 +404,10 @@ impl Exchange {
                 if self.including() {
                     return 2;
                 }
-                if self.is_committed() || !self.body.is_empty() {
+                if self.is_committed()
+                    || !self.body.is_empty()
+                    || self.encoding.has_buffered_character()
+                {
                     return 0;
                 }
                 if let Ok(size) = u32::try_from(value) {
@@ -478,7 +496,7 @@ impl Exchange {
         })
     }
 
-    fn write_owned_bytes(&mut self, mut bytes: Vec<u8>) -> bool {
+    pub(super) fn write_owned_bytes(&mut self, mut bytes: Vec<u8>) -> bool {
         self.write_body(bytes.len(), |body, count| {
             if body.is_empty() {
                 bytes.truncate(count);
@@ -531,7 +549,7 @@ impl Exchange {
                     self.buffered_response()
                 } else {
                     let mut response = empty_response(StatusCode::INTERNAL_SERVER_ERROR);
-                    self.add_session_cookie(&mut response);
+                    self.headers.copy_session_cookies(response.headers_mut());
                     response
                 };
                 if reply.send(Ok(response)).is_err() {

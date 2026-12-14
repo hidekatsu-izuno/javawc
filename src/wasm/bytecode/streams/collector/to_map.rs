@@ -16,6 +16,7 @@ pub(super) const MERGE: &str =
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Callback {
     Accumulate { unique: bool },
+    ConcurrentSupply,
     CombineUnique,
     RejectDuplicate,
 }
@@ -25,11 +26,57 @@ pub(super) fn factory<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    components(parameters, GroupMapSupplier, linker, code);
+    identity_finish(linker, code)
+}
+
+pub(super) fn concurrent_factory<R: Read + Seek>(
+    parameters: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    // Both paths dispatch merge/putIfAbsent on the supplied map itself, so
+    // ConcurrentMap implementations retain their own atomic update semantics.
+    components(parameters, ConcurrentMapSupplier, linker, code);
+    code.push(W::StructNewDefault(instance(IdentityFinisher, linker)));
+    concurrent_finish(parameters, None, linker, code)?;
+    Ok(vec![PAYLOAD])
+}
+
+pub(super) fn concurrent_finish<R: Read + Seek>(
+    flags: u32,
+    identity: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    new_collection(collections::Class::LinkedHashSet, flags, linker, code)?;
+    let add = call("java/util/Set", "add", "(Ljava/lang/Object;)Z", linker)?;
+    for flag in CHARACTERISTICS {
+        let conditional = identity.filter(|_| *flag == IDENTITY_FINISH);
+        if let Some(local) = conditional {
+            code.extend([W::LocalGet(local), W::If(BlockType::Empty)]);
+        }
+        code.push(W::LocalGet(flags));
+        characteristic(flag, linker, code);
+        code.extend([W::Call(add), W::Drop]);
+        if conditional.is_some() {
+            code.push(W::End);
+        }
+    }
+    finish_factory(flags, linker, code)
+}
+
+pub(super) fn components<R: Read + Seek>(
+    parameters: u32,
+    supplier: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let unique = parameters == 2 && linker.classes.target_release() > 8;
     code.push(if parameters == 4 {
         W::LocalGet(3)
     } else {
-        W::StructNewDefault(instance(GroupMapSupplier, linker))
+        W::StructNewDefault(instance(supplier, linker))
     });
     code.extend([W::LocalGet(0), W::LocalGet(1)]);
     if unique {
@@ -50,18 +97,6 @@ pub(super) fn factory<R: Read + Seek>(
             W::StructNew(instance(GroupCombiner, linker)),
         ]);
     }
-    code.push(W::StructNewDefault(instance(IdentityFinisher, linker)));
-    characteristic(IDENTITY_FINISH, linker, code);
-    code.extend([
-        W::Call(static_method(
-            "java/util/Collections",
-            "singleton",
-            "(Ljava/lang/Object;)Ljava/util/Set;",
-            linker,
-        )?),
-        W::StructNew(instance(CollectorImpl, linker)),
-    ]);
-    Ok(())
 }
 
 impl Callback {
@@ -71,6 +106,11 @@ impl Callback {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::ConcurrentSupply => {
+                new_collection(collections::Class::ConcurrentHashMap, 1, linker, code)?;
+                code.push(W::LocalGet(1));
+                Ok(vec![PAYLOAD])
+            }
             Self::Accumulate { unique } => accumulate(unique, linker, code),
             Self::CombineUnique => {
                 let mut locals = grouping::combine_entries(linker, code, |linker, code| {
@@ -116,7 +156,9 @@ fn accumulate<R: Read + Seek>(
     let apply = call(FUNCTION, "apply", APPLY, linker)?;
     for mapper in 0..=1 {
         code.extend(field(class, 0, mapper));
-        code.extend([W::LocalGet(2), W::Call(apply)]);
+        code.push(W::LocalSet(KEY));
+        nonnull(KEY, linker, code);
+        code.extend([W::LocalGet(KEY), W::LocalGet(2), W::Call(apply)]);
     }
     if unique {
         insert_unique(KEY, VALUE, PREVIOUS, linker, code)?;

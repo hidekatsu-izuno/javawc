@@ -85,6 +85,11 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     for (parse, format, kind) in [
+        (
+            Import::StrictYearParse,
+            Import::YearFormat,
+            abi::Iso::StrictYear,
+        ),
         (Import::YearParse, Import::YearFormat, abi::Iso::Year),
         (
             Import::MonthDayParse,
@@ -122,6 +127,9 @@ pub(super) fn link<T: 'static>(
                 }
             },
         )?;
+        if kind == abi::Iso::StrictYear {
+            continue;
+        }
         linker.func_wrap(
             MODULE,
             format.name(),

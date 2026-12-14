@@ -364,6 +364,7 @@ pub enum Iso {
     Date,
     YearMonth,
     MonthDay,
+    StrictYear,
     Year,
 }
 
@@ -375,7 +376,7 @@ pub fn format_iso(day: i64, kind: Iso) -> String {
     let (year, month, d) = civil_date(day);
     match kind {
         Iso::Date => return format(day),
-        Iso::Year => return year.to_string(),
+        Iso::StrictYear | Iso::Year => return year.to_string(),
         Iso::MonthDay => return format!("--{month:02}-{d:02}"),
         Iso::YearMonth => {}
     }
@@ -451,7 +452,7 @@ pub fn parse_iso(input: &[u16], kind: Iso) -> Result<i64, ParseFailure> {
         }
         year
     };
-    let (month, day) = if kind == Iso::Year {
+    let (month, day) = if matches!(kind, Iso::Year | Iso::StrictYear) {
         (1, 1)
     } else {
         let two = |index: usize| -> Option<i64> {
@@ -488,6 +489,8 @@ pub fn parse_iso(input: &[u16], kind: Iso) -> Result<i64, ParseFailure> {
             format!("Unable to obtain MonthDay from TemporalAccessor: {{MonthOfYear={month}, DayOfMonth={day}}},ISO of type java.time.format.Parsed")
         }else if kind==Iso::YearMonth {
             format!("Unable to obtain YearMonth from TemporalAccessor: {{MonthOfYear={month}, Year={year}}},ISO of type java.time.format.Parsed")
+        }else if kind == Iso::StrictYear {
+            format!("Unable to obtain Year from TemporalAccessor: {{Year={year}}},ISO of type java.time.format.Parsed")
         }else{failure.message};
         let suffix = format!("' could not be parsed: {cause}");
         error(0, &suffix, Some(cause))

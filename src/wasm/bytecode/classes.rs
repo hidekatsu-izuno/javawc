@@ -127,6 +127,7 @@ impl TypeAccess {
 
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
+    pub(super) stripped_assertions: bool,
     class_sources: Option<ClassIndex>,
     module_names: Vec<String>,
     origins: HashMap<String, (usize, usize)>,
@@ -200,6 +201,7 @@ impl<R: Read + Seek> Classes<R> {
         }
         let mut classes = Self {
             archive,
+            stripped_assertions: false,
             class_sources: None,
             module_names,
             origins: HashMap::new(),
@@ -432,6 +434,10 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn target_release(&self) -> u16 {
         self.target.release()
+    }
+
+    pub fn keep_assertions(&self) -> bool {
+        self.archive.keep_assertions
     }
 
     pub fn preview_enabled(&self) -> bool {
@@ -780,7 +786,7 @@ impl<R: Read + Seek> Classes<R> {
         super::platform::module_of(self.target.release(), package(self.name(class)))
     }
 
-    fn module_name(&self, class: u32) -> Option<&str> {
+    pub(super) fn module_name(&self, class: u32) -> Option<&str> {
         self.archive_module(class)
             .map(|unit| self.archive_modules()[&unit].name.as_str())
             .or_else(|| self.system_module(class).map(|module| module.name))
@@ -2539,6 +2545,9 @@ impl<R> Classes<R> {
             super::language::call_site::BASE => &[PAYLOAD],
             Builtin::Language(super::language::Class::ConstantCallSite) => &[ValType::I32],
             super::language::method_handle::HANDLE => super::language::method_handle::FIELDS,
+            super::language::method_handle::info::IMPL => {
+                super::language::method_handle::info::FIELDS
+            }
             super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
             Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
             Builtin::Language(super::language::Class::ArrayVarHandle) => &[PAYLOAD; 2],

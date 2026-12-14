@@ -9,6 +9,7 @@ public final class ServletPageController extends HttpServlet {
             throws IOException, ServletException {
         RequestDispatcher view = req.getRequestDispatcher("/WEB-INF/view.jsp");
         req.setAttribute("title", "view");
+        req.getServletContext().setAttribute("site.title", req.getParameter("name"));
         if (req.getServletPath().equals("/go")) {
             view.forward(req, res);
         } else {

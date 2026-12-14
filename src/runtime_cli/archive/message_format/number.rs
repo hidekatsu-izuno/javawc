@@ -1,5 +1,7 @@
 //! Decimal pattern formatting with the selected OpenJDK release's locale data.
 
+mod compact;
+
 use std::{
     borrow::Cow,
     collections::HashMap,
@@ -7,7 +9,43 @@ use std::{
 };
 
 use super::pattern::Error;
-use javawc::wasm::archive_runtime::big_decimal::Rounding;
+use javawc::wasm::archive_runtime::{big_decimal::Rounding, decimal_format::Field};
+
+// Keep one byte range during rendering. Only the selected field needs UTF-16
+// offsets, and only its first occurrence is reported by FieldPosition.
+pub(super) struct Position {
+    selector: i32,
+    span: Option<(usize, usize)>,
+}
+
+impl Position {
+    pub(super) fn new(selector: i32) -> Self {
+        Self {
+            selector,
+            span: None,
+        }
+    }
+
+    fn record(&mut self, field: Field, begin: usize, end: usize) {
+        if self.selector == field as i32 && self.span.is_none() {
+            self.span = Some((begin, end));
+        }
+    }
+
+    pub(super) fn indices(&self, text: &str) -> (i32, i32) {
+        let Some((begin, end)) = self.span else {
+            return (-1, -1);
+        };
+        if text[..end].is_ascii() {
+            return (begin as i32, end as i32);
+        }
+        let offset = text[..begin].encode_utf16().count() as i32;
+        (
+            offset,
+            offset + text[begin..end].encode_utf16().count() as i32,
+        )
+    }
+}
 
 pub(super) enum Style {
     Number,
@@ -45,6 +83,7 @@ impl Number {
 }
 
 pub(super) struct Symbols {
+    locale: (i32, &'static str),
     zero: char,
     decimal: char,
     grouping: char,
@@ -102,6 +141,7 @@ impl Symbols {
             )
         };
         Self {
+            locale: self.locale,
             zero: symbol(0),
             grouping: symbol(1),
             decimal: symbol(2),
@@ -224,6 +264,7 @@ static SYMBOLS: LazyLock<HashMap<i32, Locales>> = LazyLock::new(|| {
             (
                 (release, *locale),
                 Symbols {
+                    locale: (release, locale),
                     zero: chars[0],
                     decimal: chars[1],
                     grouping: chars[2],
@@ -310,6 +351,7 @@ pub(super) enum Parsed {
 
 #[derive(Clone)]
 pub(super) struct Decimal {
+    compact: Option<&'static compact::Compact>,
     rounding: Rounding,
     max_integer: usize,
     grouping_used: bool,
@@ -378,6 +420,7 @@ impl Decimal {
             return Err(malformed());
         }
         Ok(Self {
+            compact: None,
             positive,
             negative,
             min_integer,
@@ -446,22 +489,33 @@ impl Decimal {
         }
     }
 
-    fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
+    fn prefix(
+        &self,
+        symbols: &Symbols,
+        negative: bool,
+        pos: &mut Position,
+    ) -> (String, &[AffixPart]) {
         let affix = if negative {
             self.negative.as_ref()
         } else {
             None
         };
-        let before = if negative && affix.is_none() {
-            symbols.minus.as_ref()
-        } else {
-            ""
-        };
+        let mut result = String::new();
+        if negative && affix.is_none() {
+            result.push_str(&symbols.minus);
+            pos.record(Field::Sign, 0, result.len());
+        }
         let affix = affix.unwrap_or(&self.positive);
-        (
-            render_affix(&affix.before, symbols, before),
-            render_affix(&affix.after, symbols, ""),
-        )
+        render_affix(&affix.before, symbols, &mut result, pos);
+        (result, &affix.after)
+    }
+
+    fn affixes(&self, symbols: &Symbols, negative: bool) -> (String, String) {
+        let mut pos = Position::new(-1);
+        let (prefix, parts) = self.prefix(symbols, negative, &mut pos);
+        let mut suffix = String::new();
+        render_affix(parts, symbols, &mut suffix, &mut pos);
+        (prefix, suffix)
     }
 
     fn separator(&self, symbols: &Symbols) -> char {
@@ -478,17 +532,47 @@ impl Decimal {
     }
 
     pub(super) fn format_checked(&self, symbols: &Symbols, value: Number) -> Option<String> {
+        self.format_positioned(symbols, value, &mut Position::new(-1))
+    }
+
+    pub(super) fn format_positioned(
+        &self,
+        symbols: &Symbols,
+        value: Number,
+        pos: &mut Position,
+    ) -> Option<String> {
+        if let Some(compact) = self.compact {
+            match value {
+                Number::Int(n) => {
+                    return compact.format(self, symbols, &n.to_string(), 0, false, pos);
+                }
+                Number::Float(n) if n.is_finite() => {
+                    let text = n.abs().to_string();
+                    let scale = text.split_once('.').map_or(0, |(_, f)| f.len() as i32);
+                    let digits = text.replace('.', "");
+                    let trimmed = digits.trim_start_matches('0');
+                    let mut coefficient = if trimmed.is_empty() {
+                        "0".to_string()
+                    } else {
+                        trimmed.to_owned()
+                    };
+                    if n.is_sign_negative() {
+                        coefficient.insert(0, '-');
+                    }
+                    return compact.format(self, symbols, &coefficient, scale, false, pos);
+                }
+                _ => {}
+            }
+        }
         let negative = match value {
             Number::Int(value) => value < 0,
-            Number::Float(value) if value.is_nan() => return Some(symbols.nan.to_string()),
+            Number::Float(value) if value.is_nan() => {
+                pos.record(Field::Integer, 0, symbols.nan.len());
+                return Some(symbols.nan.to_string());
+            }
             Number::Float(value) => value.is_sign_negative(),
         };
-        let (mut result, suffix) = self.affixes(symbols, negative);
-        if matches!(value, Number::Float(value) if value.is_infinite()) {
-            result.push_str(&symbols.infinity);
-            result.push_str(&suffix);
-            return Some(result);
-        }
+        let (mut result, suffix) = self.prefix(symbols, negative, pos);
         let mut exponent = None;
         let ascii = match value {
             Number::Int(value) if self.exponent_digits == 0 => {
@@ -497,8 +581,10 @@ impl Decimal {
             _ => {
                 let value = value.as_float().abs() * f64::from(self.multiplier);
                 if !value.is_finite() {
+                    let start = result.len();
                     result.push_str(&symbols.infinity);
-                    result.push_str(&suffix);
+                    pos.record(Field::Integer, start, result.len());
+                    render_affix(suffix, symbols, &mut result, pos);
                     return Some(result);
                 }
                 if self.exponent_digits != 0 {
@@ -517,10 +603,130 @@ impl Decimal {
                 }
             }
         };
-        let (integer, fraction) = ascii.split_once('.').unwrap_or((&ascii, ""));
+        Some(self.finish(
+            symbols,
+            (result, suffix),
+            &ascii,
+            exponent.map(i64::from),
+            false,
+            pos,
+        ))
+    }
+
+    // Work in decimal positions. The coefficient has no point and no leading
+    // zeros. Percent and per-mille move the point without multiplying a bignum.
+    pub(super) fn format_exact(
+        &self,
+        symbols: &Symbols,
+        coefficient: &str,
+        scale: i32,
+        pos: &mut Position,
+    ) -> Option<String> {
+        let negative = coefficient.starts_with('-');
+        let digits = coefficient.trim_start_matches('-');
+        let mut point =
+            digits.len() as i64 - i64::from(scale) + i64::from(self.multiplier.ilog10());
+        let scientific = self.exponent_digits != 0;
+        let keep = if scientific {
+            (self.integer_digits + self.max_fraction) as i64
+        } else {
+            point + self.max_fraction as i64
+        };
+        let mut magnitude = digits.to_owned();
+        // DecimalFormat discards a magnitude entirely below the first
+        // rounding digit, even with UP or UNNECESSARY.
+        if keep < 0 {
+            magnitude.clear();
+        } else if keep < digits.len() as i64 && digits != "0" {
+            let drop = (digits.len() as i64 - keep) as usize;
+            let (retained, increment) = super::super::big_decimal::round_digits(
+                digits.as_bytes(),
+                drop,
+                self.rounding,
+                negative,
+            )
+            .ok()?;
+            magnitude.truncate(retained);
+            if increment {
+                let last = magnitude.trim_end_matches('9').len();
+                if last == 0 {
+                    magnitude = "1".into();
+                    point += 1;
+                } else {
+                    let digit = magnitude.as_bytes()[last - 1] + 1;
+                    magnitude.truncate(last - 1);
+                    magnitude.push(char::from(digit));
+                }
+            }
+        }
+        let zero = magnitude.is_empty() || magnitude == "0";
+        if zero {
+            magnitude = "0".into();
+            point = 1;
+        }
+        let exponent = if scientific {
+            let width = self.integer_digits.max(1) as i64;
+            let minimum = self.min_integer.max(1) as i64;
+            let power = if zero {
+                0
+            } else if width > minimum {
+                (point - 1).div_euclid(width) * width
+            } else {
+                point - minimum
+            };
+            point -= power;
+            Some(power)
+        } else {
+            None
+        };
+        let mut ascii = String::new();
+        if point <= 0 {
+            ascii.push_str("0.");
+            ascii.extend(std::iter::repeat_n('0', (-point) as usize));
+            ascii.push_str(&magnitude);
+        } else {
+            let end = point as usize;
+            let start = end.saturating_sub(self.max_integer);
+            let split = end.min(magnitude.len());
+            ascii.push_str(&magnitude[start.min(split)..split]);
+            ascii.extend(std::iter::repeat_n('0', end - split.max(start)));
+            if split < magnitude.len() {
+                ascii.push('.');
+                ascii.push_str(&magnitude[split..]);
+            }
+        }
+        Some(self.finish(
+            symbols,
+            self.prefix(symbols, negative, pos),
+            &ascii,
+            exponent,
+            true,
+            pos,
+        ))
+    }
+
+    fn finish(
+        &self,
+        symbols: &Symbols,
+        affixes: (String, &[AffixPart]),
+        ascii: &str,
+        exponent: Option<i64>,
+        exact: bool,
+        pos: &mut Position,
+    ) -> String {
+        let (mut result, suffix) = affixes;
+        let (integer, fraction) = ascii.split_once('.').unwrap_or((ascii, ""));
         let fraction = fraction.trim_end_matches('0');
-        let min_fraction = self.min_fraction.min(340);
-        let min_integer = self.min_integer.min(309);
+        let min_fraction = if exact {
+            self.min_fraction
+        } else {
+            self.min_fraction.min(340)
+        };
+        let min_integer = if exact {
+            self.min_integer
+        } else {
+            self.min_integer.min(309)
+        };
         let integer = &integer[integer.len().saturating_sub(self.max_integer)..];
         let integer =
             if integer == "0" && min_integer == 0 && (!fraction.is_empty() || min_fraction != 0) {
@@ -530,6 +736,7 @@ impl Decimal {
             };
         let leading = min_integer.saturating_sub(integer.len());
         let digits = leading + integer.len();
+        let start = result.len();
         for (index, byte) in std::iter::repeat_n(b'0', leading)
             .chain(integer.bytes())
             .enumerate()
@@ -539,32 +746,47 @@ impl Decimal {
                 && self.grouping != 0
                 && (digits - index).is_multiple_of(self.grouping)
             {
+                let group = result.len();
                 result.push(symbols.grouping);
+                pos.record(Field::GroupingSeparator, group, result.len());
             }
             result.push(localized_digit(symbols, byte));
         }
+        pos.record(Field::Integer, start, result.len());
         if min_fraction != 0 || !fraction.is_empty() || self.decimal_always {
+            let separator = result.len();
             result.push(self.separator(symbols));
+            pos.record(Field::DecimalSeparator, separator, result.len());
+            let start = result.len();
             result.extend(fraction.bytes().map(|byte| localized_digit(symbols, byte)));
             result.extend(std::iter::repeat_n(
                 symbols.zero,
                 min_fraction.saturating_sub(fraction.len()),
             ));
+            pos.record(Field::Fraction, start, result.len());
+        } else {
+            pos.record(Field::Fraction, result.len(), result.len());
         }
         if let Some(exponent) = exponent {
+            let symbol = result.len();
             result.push_str(&symbols.exponent);
+            pos.record(Field::ExponentSymbol, symbol, result.len());
             if exponent < 0 {
+                let sign = result.len();
                 result.push_str(&symbols.minus);
+                pos.record(Field::ExponentSign, sign, result.len());
             }
+            let start = result.len();
             let power = exponent.unsigned_abs().to_string();
             result.extend(std::iter::repeat_n(
                 symbols.zero,
                 self.exponent_digits.saturating_sub(power.len()),
             ));
             result.extend(power.bytes().map(|byte| localized_digit(symbols, byte)));
+            pos.record(Field::Exponent, start, result.len());
         }
-        result.push_str(&suffix);
-        Some(result)
+        render_affix(suffix, symbols, &mut result, pos);
+        result
     }
 
     fn scientific(&self, value: f64, negative: bool) -> Option<(String, i32)> {
@@ -628,6 +850,19 @@ impl Decimal {
         integer_only: bool,
         exact: bool,
     ) -> Option<(Parsed, usize)> {
+        if let Some(compact) = self.compact {
+            return compact.parse(self, symbols, source, integer_only, exact);
+        }
+        self.parse_number(symbols, source, integer_only, exact)
+    }
+
+    fn parse_number(
+        &self,
+        symbols: &Symbols,
+        source: &[u16],
+        integer_only: bool,
+        exact: bool,
+    ) -> Option<(Parsed, usize)> {
         let nan: Vec<_> = symbols.nan.encode_utf16().collect();
         if source.starts_with(&nan) && !nan.is_empty() {
             return Some((Parsed::Primitive(Number::Float(f64::NAN)), nan.len()));
@@ -678,7 +913,7 @@ impl Decimal {
                     }
                     length += 1;
                 }
-                if digits != 0 {
+                if digits != 0 && self.compact.is_none() {
                     length += parse_exponent(symbols, &text[length..], &mut ascii);
                 }
                 if digits == 0 || !text[length..].starts_with(&suffix) {
@@ -811,9 +1046,9 @@ fn affix(tokens: &[(char, bool)]) -> Vec<AffixPart> {
     result
 }
 
-fn render_affix(parts: &[AffixPart], symbols: &Symbols, prefix: &str) -> String {
-    let mut result = prefix.to_owned();
+fn render_affix(parts: &[AffixPart], symbols: &Symbols, result: &mut String, pos: &mut Position) {
     for part in parts {
+        let begin = result.len();
         match *part {
             AffixPart::Text(ch) => result.push(ch),
             AffixPart::Currency(true) => result.push_str(&symbols.currency_code),
@@ -826,8 +1061,15 @@ fn render_affix(parts: &[AffixPart], symbols: &Symbols, prefix: &str) -> String 
                 symbols.minus.as_ref()
             }),
         }
+        let field = match part {
+            AffixPart::Text(_) => continue,
+            AffixPart::Currency(_) => Field::Currency,
+            AffixPart::Percent => Field::Percent,
+            AffixPart::Permille => Field::Permille,
+            AffixPart::Minus => Field::Sign,
+        };
+        pos.record(field, begin, result.len());
     }
-    result
 }
 
 fn localized_digit(symbols: &Symbols, byte: u8) -> char {

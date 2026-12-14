@@ -5,7 +5,7 @@ mod counted;
 mod delegated;
 mod execute;
 pub(super) mod fork_join;
-mod fork_queue;
+pub(in crate::wasm::bytecode) mod fork_queue;
 mod fork_task;
 mod lifecycle;
 mod scheduled;
@@ -253,7 +253,7 @@ impl Kind {
         match self {
             ForkPool => fork_join::FIELDS,
             ForkSubmission => &[PAYLOAD; 5],
-            ForkThread => &[PAYLOAD, ValType::I32],
+            ForkThread => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32],
             ForkAdapter | TaskComputation | AdaptedCallable => &[PAYLOAD],
             RecursiveTask => &[PAYLOAD],
             CountedCompleter => &[PAYLOAD, ValType::I32],

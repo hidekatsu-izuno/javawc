@@ -1,9 +1,11 @@
 //! Managed Java Class-File API metadata backed by the structural classfile decoder.
 
 mod annotations;
+pub(super) mod bridges;
+pub(super) mod constants;
 use annotations::{A, Op};
 mod elements;
-mod symbols;
+pub(super) mod symbols;
 use crate::wasm::archive_runtime::symbol as sym;
 use abi::AttributeKind as Kind;
 use std::io::{Read, Seek};
@@ -101,6 +103,10 @@ pub(super) enum Class {
     AnnotationValue,
     OfConstant,
     ConstantDesc,
+    ConstantDescs,
+    TypeDescriptor,
+    OfField,
+    OfMethod,
     ClassDesc,
     MethodTypeDesc,
     ClassSymbol,
@@ -119,7 +125,7 @@ pub(super) enum Class {
 use Class::*;
 
 impl Class {
-    pub(super) const ALL: [Self; 47] = [
+    pub(super) const ALL: [Self; 51] = [
         File,
         Context,
         ClassModel,
@@ -167,6 +173,10 @@ impl Class {
         PoolEntry,
         LoadableConstantEntry,
         AnnotationConstantValueEntry,
+        ConstantDescs,
+        TypeDescriptor,
+        OfField,
+        OfMethod,
     ];
 
     pub(super) fn all() -> impl Iterator<Item = Self> {
@@ -224,6 +234,10 @@ impl Class {
             ValueType(a) => a.name(),
             ParsedValue(a) => a.implementation(),
             ConstantDesc => "java/lang/constant/ConstantDesc",
+            ConstantDescs => "java/lang/constant/ConstantDescs",
+            TypeDescriptor => "java/lang/invoke/TypeDescriptor",
+            OfField => "java/lang/invoke/TypeDescriptor$OfField",
+            OfMethod => "java/lang/invoke/TypeDescriptor$OfMethod",
             ClassDesc => "java/lang/constant/ClassDesc",
             MethodTypeDesc => "java/lang/constant/MethodTypeDesc",
             ClassSymbol => "javawc/internal/ClassSymbol",
@@ -245,12 +259,11 @@ impl Class {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Attributes | StandardMapper | ClassSymbol | MethodSymbol | Context
-                | ParsedClass | ParsedField | ParsedMethod | ParsedFlags | ParsedClassEntry
-                | ParsedUtf8 | ParsedVersion | ParsedSuperclass | ParsedInterfaces
-                | ParsedInner | Bound(_) | ParsedAnnotation | ParsedElement | ParsedValue(_) => {
-                    FINAL
-                }
+                ConstantDescs | Attributes | StandardMapper | ClassSymbol | MethodSymbol
+                | Context | ParsedClass | ParsedField | ParsedMethod | ParsedFlags
+                | ParsedClassEntry | ParsedUtf8 | ParsedVersion | ParsedSuperclass
+                | ParsedInterfaces | ParsedInner | Bound(_) | ParsedAnnotation | ParsedElement
+                | ParsedValue(_) => FINAL,
                 _ => INTERFACE | ABSTRACT,
             }
     }
@@ -275,7 +288,9 @@ impl Class {
             Bound(kind) => vec![AttributeType(kind).builtin()],
             ClassSymbol => vec![ClassDesc.builtin()],
             MethodSymbol => vec![MethodTypeDesc.builtin()],
-            ClassDesc | MethodTypeDesc => vec![ConstantDesc.builtin()],
+            OfField | OfMethod => vec![TypeDescriptor.builtin()],
+            ClassDesc => vec![ConstantDesc.builtin(), OfField.builtin()],
+            MethodTypeDesc => vec![ConstantDesc.builtin(), OfMethod.builtin()],
             Context => vec![File.builtin()],
             ParsedClass => vec![ClassModel.builtin()],
             ParsedField => vec![FieldModel.builtin()],
@@ -329,7 +344,8 @@ impl Class {
                 &[STATE_TYPE, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
             }
             ParsedFlags => &[ValType::I32, PAYLOAD, PAYLOAD],
-            ClassSymbol | MethodSymbol | ParsedClassEntry | ParsedUtf8 => &[PAYLOAD],
+            MethodSymbol => &[PAYLOAD; 4],
+            ClassSymbol | ParsedClassEntry | ParsedUtf8 => &[PAYLOAD],
             _ => &[],
         }
     }
@@ -360,6 +376,11 @@ pub(super) enum Method {
     EntrySymbol,
     Parameters(bool),
     SymbolEquality(bool),
+    Resolve(bool),
+    TypedResolution,
+    Bridge(bridges::Bridge),
+    Compose(i32),
+    VarargsAbstract,
     InnerClasses,
     InnerFlags,
     InnerHas,
@@ -387,6 +408,18 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, desc => Self;
+        (TypeDescriptor, "descriptorString", TEXT) => Self::Abstract,
+        (OfField, "isArray" | "isPrimitive", "()Z") => Self::Abstract,
+        (OfField, "componentType" | "arrayType", "()Ljava/lang/invoke/TypeDescriptor$OfField;") => Self::Abstract,
+        (OfMethod, "parameterCount", "()I") => Self::Abstract,
+        (OfMethod, "parameterList", LIST) => Self::Abstract,
+        (OfMethod, "returnType", "()Ljava/lang/invoke/TypeDescriptor$OfField;") => Self::Abstract,
+        (OfMethod, "parameterType", "(I)Ljava/lang/invoke/TypeDescriptor$OfField;") => Self::Abstract,
+        (OfMethod, "parameterArray", "()[Ljava/lang/invoke/TypeDescriptor$OfField;") => Self::Abstract,
+        (OfMethod, "changeReturnType", "(Ljava/lang/invoke/TypeDescriptor$OfField;)Ljava/lang/invoke/TypeDescriptor$OfMethod;") => Self::Abstract,
+        (OfMethod, "changeParameterType", "(ILjava/lang/invoke/TypeDescriptor$OfField;)Ljava/lang/invoke/TypeDescriptor$OfMethod;") => Self::Abstract,
+        (OfMethod, "dropParameterTypes", "(II)Ljava/lang/invoke/TypeDescriptor$OfMethod;") => Self::Abstract,
+        (OfMethod, "insertParameterTypes", "(I[Ljava/lang/invoke/TypeDescriptor$OfField;)Ljava/lang/invoke/TypeDescriptor$OfMethod;") => Self::VarargsAbstract,
         (AttributeType(Kind::RuntimeVisibleAnnotations | Kind::RuntimeInvisibleAnnotations),"annotations",LIST)=>Self::Abstract,
         (Bound(Kind::RuntimeVisibleAnnotations | Kind::RuntimeInvisibleAnnotations),"annotations",LIST)=>Self::Read(Op::Children),
         (AttributeType(Kind::RuntimeVisibleParameterAnnotations | Kind::RuntimeInvisibleParameterAnnotations),"parameterAnnotations",LIST)=>Self::Abstract,
@@ -452,12 +485,36 @@ impl Method {
         (FieldModel, "fieldTypeSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::MemberSymbol(false),
         (ClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::Abstract,
         (ParsedClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::EntrySymbol,
+        (Constable, "describeConstable", "()Ljava/util/Optional;") => Self::Abstract,
+        (ConstantDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::Abstract,
+        (ClassDesc | MethodTypeDesc, "equals", "(Ljava/lang/Object;)Z") => Self::Abstract,
+        (ClassDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Class;") => Self::TypedResolution,
+        (MethodTypeDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodType;") => Self::TypedResolution,
+        (ClassSymbol, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Class;" | "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::Resolve(false),
+        (MethodSymbol, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodType;" | "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::Resolve(true),
+        (ClassDesc, "of", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Compose(sym::QUALIFIED),
+        (ClassDesc, "nested", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Abstract,
+        (ClassSymbol, "nested", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Compose(sym::NESTED),
+        (ClassDesc, "nested", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::VarargsAbstract,
+        (ClassSymbol, "nested", "(Ljava/lang/String;[Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Compose(sym::NESTED_PATH),
+        (MethodTypeDesc, "of", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::FACTORY_EMPTY),
+        (MethodTypeDesc, "of", "(Ljava/lang/constant/ClassDesc;Ljava/util/List;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::FACTORY_LIST),
+        (MethodTypeDesc, "of", "(Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::FACTORY),
+        (MethodTypeDesc, "changeReturnType", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Abstract,
+        (MethodSymbol, "changeReturnType", "(Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::CHANGE_RETURN),
+        (MethodTypeDesc, "changeParameterType", "(ILjava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Abstract,
+        (MethodSymbol, "changeParameterType", "(ILjava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::CHANGE_PARAMETER),
+        (MethodTypeDesc, "insertParameterTypes", "(I[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::VarargsAbstract,
+        (MethodSymbol, "insertParameterTypes", "(I[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::INSERT),
+        (MethodTypeDesc, "dropParameterTypes", "(II)Ljava/lang/constant/MethodTypeDesc;") => Self::Abstract,
+        (MethodSymbol, "dropParameterTypes", "(II)Ljava/lang/constant/MethodTypeDesc;") => Self::Compose(sym::DROP),
         (ClassDesc, "ofDescriptor", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Symbol(sym::CLASS),
         (ClassDesc, "of", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Symbol(sym::BINARY),
         (ClassDesc, "ofInternalName", "(Ljava/lang/String;)Ljava/lang/constant/ClassDesc;") => Self::Symbol(sym::INTERNAL),
         (MethodTypeDesc, "ofDescriptor", "(Ljava/lang/String;)Ljava/lang/constant/MethodTypeDesc;") => Self::Symbol(sym::METHOD),
         (ClassDesc | MethodTypeDesc, "descriptorString", TEXT) => Self::Abstract,
-        (ClassSymbol | MethodSymbol, "descriptorString", TEXT) => Self::Field(0),
+        (ClassSymbol, "descriptorString", TEXT) => Self::Field(0),
+        (MethodSymbol, "descriptorString", TEXT) => Self::Compose(sym::REBUILD),
         (ClassSymbol | MethodSymbol, "equals", "(Ljava/lang/Object;)Z") => Self::SymbolEquality(false),
         (ClassSymbol | MethodSymbol, "hashCode", "()I") => Self::SymbolEquality(true),
         (ClassSymbol, "toString", TEXT) => Self::Symbol(sym::CLASS_STRING),
@@ -618,11 +675,19 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        use crate::java::classfile::VARARGS;
         PUBLIC
             | match self {
+                Self::Compose(sym::FACTORY) => STATIC | VARARGS,
+                Self::Compose(sym::FACTORY_LIST | sym::FACTORY_EMPTY | sym::QUALIFIED) => STATIC,
+                Self::Compose(sym::INSERT | sym::NESTED_PATH) => VARARGS,
+                Self::VarargsAbstract => ABSTRACT | VARARGS,
+                Self::Bridge(_) => {
+                    crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
+                }
                 Self::Symbol(sym::CLASS | sym::METHOD | sym::BINARY | sym::INTERNAL) => STATIC,
                 Self::MapperFactory(_) | Self::Of | Self::Latest(_) | Self::NewVersion => STATIC,
-                Self::Abstract => ABSTRACT,
+                Self::Abstract | Self::TypedResolution => ABSTRACT,
                 _ => 0,
             }
     }
@@ -633,13 +698,19 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if let Self::Bridge(bridge) = self {
+            return bridge.emit(linker, code);
+        }
         let class = match linker.classes.builtin(receiver) {
             Some(Builtin::ClassFileApi(class)) => class,
             _ => unreachable!("classfile method receiver"),
         };
         let locals = match self {
+            Self::Bridge(_) => unreachable!(),
             Self::Read(op) => annotations::emit(op, class, receiver, linker, &mut code)?,
-            Self::Symbol(_)
+            Self::Compose(_)
+            | Self::Resolve(_)
+            | Self::Symbol(_)
             | Self::MemberSymbol(_)
             | Self::EntrySymbol
             | Self::Parameters(_)
@@ -653,7 +724,7 @@ impl Method {
                 code.push(W::I32Const(if major { abi::LATEST_MAJOR } else { 0 }));
                 Vec::new()
             }
-            Self::Abstract => {
+            Self::Abstract | Self::TypedResolution | Self::VarargsAbstract => {
                 code.push(W::Unreachable);
                 Vec::new()
             }

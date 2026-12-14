@@ -78,3 +78,15 @@ impl Graph {
         Ok(graph)
     }
 }
+
+// Operations shared by the generated Module methods and the store's module graph.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[repr(i32)]
+pub enum Update {
+    Read,
+    Export,
+    Open,
+    Use,
+}
+pub const ILLEGAL_CALLER: i32 = 1;
+pub const UNKNOWN_PACKAGE: i32 = 2;

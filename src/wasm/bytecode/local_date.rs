@@ -217,6 +217,10 @@ pub(super) enum Method {
     AtDay(bool),
     ValidDay,
     ValidYear,
+    AtMonth,
+    WithMonth,
+    AtMonthDay,
+    ValidMonthDay,
     Iso(bool),
     YearLeap,
     Combine(i32, Class),
@@ -236,6 +240,32 @@ pub(super) enum Relation {
 
 impl Method {
     const YEAR: &[(&str, &str, Self)] = &[
+        ("now", "()Ljava/time/Year;", Self::Now),
+        (
+            "now",
+            "(Ljava/time/Clock;)Ljava/time/Year;",
+            Self::NowAt(true),
+        ),
+        (
+            "now",
+            "(Ljava/time/ZoneId;)Ljava/time/Year;",
+            Self::NowAt(false),
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
+        (
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/Year;",
+            Self::From,
+        ),
+        (
+            "format",
+            "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;",
+            Self::Format,
+        ),
         (
             "parse",
             "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/Year;",
@@ -281,6 +311,21 @@ impl Method {
         ),
         (
             "atMonth",
+            "(Ljava/time/Month;)Ljava/time/YearMonth;",
+            Self::AtMonth,
+        ),
+        (
+            "isValidMonthDay",
+            "(Ljava/time/MonthDay;)Z",
+            Self::ValidMonthDay,
+        ),
+        (
+            "atMonthDay",
+            "(Ljava/time/MonthDay;)Ljava/time/LocalDate;",
+            Self::AtMonthDay,
+        ),
+        (
+            "atMonth",
             "(I)Ljava/time/YearMonth;",
             Self::Combine(abi::WITH_MONTH, Class::YearMonth),
         ),
@@ -296,6 +341,32 @@ impl Method {
         ),
     ];
     const MONTH_DAY: &[(&str, &str, Self)] = &[
+        ("now", "()Ljava/time/MonthDay;", Self::Now),
+        (
+            "now",
+            "(Ljava/time/Clock;)Ljava/time/MonthDay;",
+            Self::NowAt(true),
+        ),
+        (
+            "now",
+            "(Ljava/time/ZoneId;)Ljava/time/MonthDay;",
+            Self::NowAt(false),
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
+        (
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/MonthDay;",
+            Self::From,
+        ),
+        (
+            "format",
+            "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;",
+            Self::Format,
+        ),
         (
             "parse",
             "(Ljava/lang/CharSequence;Ljava/time/format/DateTimeFormatter;)Ljava/time/MonthDay;",
@@ -348,6 +419,11 @@ impl Method {
             Self::Combine(abi::WITH_YEAR, Class::Date),
         ),
         (
+            "with",
+            "(Ljava/time/Month;)Ljava/time/MonthDay;",
+            Self::WithMonth,
+        ),
+        (
             "withMonth",
             "(I)Ljava/time/MonthDay;",
             Self::Change(abi::WITH_MONTH, 0),
@@ -362,6 +438,32 @@ impl Method {
     // YearMonth stores the epoch day of the first day of its month. This
     // preserves the LocalDate range and permits shared checked arithmetic.
     const YEAR_MONTH: &[(&str, &str, Self)] = &[
+        ("now", "()Ljava/time/YearMonth;", Self::Now),
+        (
+            "now",
+            "(Ljava/time/Clock;)Ljava/time/YearMonth;",
+            Self::NowAt(true),
+        ),
+        (
+            "now",
+            "(Ljava/time/ZoneId;)Ljava/time/YearMonth;",
+            Self::NowAt(false),
+        ),
+        (
+            "query",
+            "(Ljava/time/temporal/TemporalQuery;)Ljava/lang/Object;",
+            Self::Query,
+        ),
+        (
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/YearMonth;",
+            Self::From,
+        ),
+        (
+            "format",
+            "(Ljava/time/format/DateTimeFormatter;)Ljava/lang/String;",
+            Self::Format,
+        ),
         ("of", "(II)Ljava/time/YearMonth;", Self::Of(false)),
         (
             "of",
@@ -856,6 +958,52 @@ impl Method {
                 super::local_time::epoch_second(0, 1, 2, linker, &mut code)?;
             }
             Self::EpochDay => field(class, 0, 0, &mut code),
+            Self::AtMonth | Self::WithMonth => {
+                require_nonnull(1, "month", linker, &mut code);
+                let (name, descriptor) = if matches!(self, Self::AtMonth) {
+                    ("atMonth", "(I)Ljava/time/YearMonth;")
+                } else {
+                    ("withMonth", "(I)Ljava/time/MonthDay;")
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Class::Month.builtin(),
+                        "getValue",
+                        "()I",
+                        linker,
+                    )?),
+                    W::Call(virtual_call(kind.builtin(), name, descriptor, linker)?),
+                ]);
+            }
+            Self::AtMonthDay | Self::ValidMonthDay => {
+                let (name, descriptor) = if matches!(self, Self::ValidMonthDay) {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                    ("isValidYear", "(I)Z")
+                } else {
+                    nonnull(1, linker, &mut code);
+                    ("atYear", "(I)Ljava/time/LocalDate;")
+                };
+                code.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(kind.builtin(), "getValue", "()I", linker)?),
+                    W::Call(virtual_call(
+                        Class::MonthDay.builtin(),
+                        name,
+                        descriptor,
+                        linker,
+                    )?),
+                ]);
+            }
             Self::Combine(op, target) => {
                 let mut date = vec![];
                 field(class, 0, 0, &mut date);
@@ -1031,6 +1179,35 @@ impl Method {
                 }
                 code.push(W::Call(super::local_date_time::compose(linker)?));
             }
+            Self::Now | Self::NowAt(_)
+                if matches!(kind, Class::Year | Class::YearMonth | Class::MonthDay) =>
+            {
+                let descriptor = match self {
+                    Self::Now => "()Ljava/time/LocalDate;",
+                    Self::NowAt(true) => "(Ljava/time/Clock;)Ljava/time/LocalDate;",
+                    Self::NowAt(false) => "(Ljava/time/ZoneId;)Ljava/time/LocalDate;",
+                    _ => unreachable!(),
+                };
+                if matches!(self, Self::NowAt(_)) {
+                    code.push(W::LocalGet(0));
+                }
+                code.extend([
+                    W::Call(super::instant::static_call(
+                        class,
+                        Class::Date.builtin(),
+                        "now",
+                        descriptor,
+                        linker,
+                    )?),
+                    W::Call(super::instant::static_call(
+                        class,
+                        kind.builtin(),
+                        "from",
+                        &format!("(Ljava/time/temporal/TemporalAccessor;)L{};", kind.name()),
+                        linker,
+                    )?),
+                ]);
+            }
             Self::NowAt(clock) => {
                 let zoned = super::zoned_date_time::Class::Zoned.builtin();
                 let desc = if clock {
@@ -1162,6 +1339,10 @@ impl Method {
             Self::EnumOf => enum_at(kind, 0, linker, &mut code),
             Self::EnumValues => super::enums::values(kind.builtin(), linker, &mut code)?,
             Self::EnumValueOf => super::enums::value_of(kind.builtin(), linker, &mut code),
+            Self::From if matches!(kind, Class::Year | Class::YearMonth | Class::MonthDay) => {
+                super::zoned_date_time::partial_from(kind.builtin(), class, linker, &mut code)?;
+                locals.extend([PAYLOAD; 2]);
+            }
             Self::From if kind == Class::Chrono => {
                 super::zoned_date_time::chrono_from(kind.builtin(), linker, &mut code)?;
                 locals.push(PAYLOAD);
@@ -1452,6 +1633,7 @@ fn parse<R: Read + Seek>(
     code.extend([
         W::RefCastNonNull(super::arrays::ARRAY_HEAP),
         W::Call(linker.import(match kind {
+            Class::Year if linker.classes.target_release() <= 11 => Import::StrictYearParse,
             Class::Year => Import::YearParse,
             Class::MonthDay => Import::MonthDayParse,
             Class::YearMonth => Import::YearMonthParse,

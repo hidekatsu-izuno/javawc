@@ -6,7 +6,7 @@ use crate::{
     wasm::bytecode::{instant::static_call, language},
 };
 
-const CLOSED: u32 = LOCK + 1;
+const CLOSED: u32 = OUT;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {

@@ -420,8 +420,10 @@ pub(super) fn compile<R: Read + Seek>(
     site: &DynamicCall<'_>,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
-    match compile_resolved(owner, class, site, linker) {
-        Ok(compiled) => Ok(compiled),
+    let mut checks = Vec::new();
+    let resolved = compile_resolved(owner, class, site, linker, &mut checks);
+    let (signature, mut body) = match resolved {
+        Ok(compiled) => compiled,
         Err(error) => {
             let Some(failure) = error.downcast_ref::<LinkageFailure>() else {
                 return Err(error);
@@ -443,9 +445,13 @@ pub(super) fn compile<R: Read + Seek>(
             .then(|| (Builtin::ClassNotFoundException, detail.replace('/', ".")));
             let signature = linker.signature(&site.descriptor)?;
             let body = linkage_error(signature.params.len() as u32, kind, detail, cause, linker);
-            Ok((signature, body))
+            (signature, body)
         }
+    };
+    if !checks.is_empty() {
+        body.prepend(checks.into_iter().map(W::Call));
     }
+    Ok((signature, body))
 }
 
 // Resolve failures of the implementation handle separately from failures
@@ -687,6 +693,7 @@ fn compile_resolved<R: Read + Seek>(
     class: &ClassFile,
     site: &DynamicCall<'_>,
     linker: &mut Linker<R>,
+    checks: &mut Vec<u32>,
 ) -> Result<(Signature, Body)> {
     check_bootstrap(site)?;
     let factory = MethodType::read(&site.descriptor, linker)?;
@@ -715,7 +722,7 @@ fn compile_resolved<R: Read + Seek>(
     };
     let instantiated_descriptor = class.method_type(*instantiated)?;
     let instantiated = MethodType::read(&instantiated_descriptor, linker)?;
-    let handle = class.method_handle(*target)?;
+    let (handle, class_index) = class.method_handle_with_class(*target)?;
     let serialized = serializable.then(|| Serialized {
         owner,
         interface,
@@ -723,7 +730,12 @@ fn compile_resolved<R: Read + Seek>(
         implementation: handle.target.clone(),
         instantiated: instantiated_descriptor,
     });
-    let target = match Target::link(owner, &handle, linker) {
+    // Resolve the implementation handle when the call site is linked,
+    // before allocating or initializing its lambda proxy.
+    linker.begin_module_reference(owner, class_index);
+    let linked = Target::link(owner, &handle, linker);
+    *checks = linker.finish_module_operand();
+    let target = match linked {
         Ok(target) => target,
         Err(error) => {
             let body = handle_failure(&handle, error, factory.params.len() as u32, linker)?;

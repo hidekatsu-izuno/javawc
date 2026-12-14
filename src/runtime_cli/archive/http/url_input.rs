@@ -149,6 +149,7 @@ pub(super) async fn fetch_async(
             retry_limit: None,
             replay: super::Replay::Disabled,
             retry_connect: None,
+            retry_unprocessed: false,
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
@@ -174,6 +175,7 @@ pub(super) async fn fetch_async(
         | super::TransferError::RetryLimit
         | super::TransferError::BodyEof(_)
         | super::TransferError::RetryLimitAfterConnect
+        | super::TransferError::Unprocessed { .. }
         | super::TransferError::Refused { .. }
         | super::TransferError::RetryLimitAfterNoHead
         | super::TransferError::NoResponseHead(_)

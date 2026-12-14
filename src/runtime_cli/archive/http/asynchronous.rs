@@ -665,6 +665,7 @@ fn start<T>(
         retry_limit: (features & abi::HTTP_ENFORCE_RETRY_LIMIT != 0)
             .then(|| redirect::retry_limit(runtime(caller.data_mut()), release)),
         retry_connect: super::connect_policy(features, Some(runtime(caller.data_mut()))),
+        retry_unprocessed: release >= 25 && features & abi::HTTP_RETRY_UNPROCESSED != 0,
         replay: super::Replay::policy(features, Some(runtime(caller.data_mut()))),
         observe_chunk_control: features & abi::HTTP_OBSERVE_CHUNK_CONTROL != 0,
         header_limit: super::header_limit(runtime(caller.data_mut()), release),

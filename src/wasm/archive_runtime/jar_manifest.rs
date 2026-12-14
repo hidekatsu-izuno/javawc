@@ -3,6 +3,38 @@
 use super::charset_decoder::decode_utf8_with_replacement as utf8;
 use crate::java::manifest::physical_lines;
 
+/// Central-directory positions used by JarFile and the deployment index.
+#[derive(Default)]
+pub struct ManifestIndex {
+    legacy: Option<usize>,
+    last: Option<(u64, usize)>,
+}
+
+impl ManifestIndex {
+    pub const PATH: &[u8] = b"META-INF/MANIFEST.MF";
+
+    pub fn observe(&mut self, name: &[u8], index: usize, offset: u64) {
+        if name.eq_ignore_ascii_case(Self::PATH) {
+            // Older JarFile looks up the standard spelling before falling back
+            // to the first matching name. ZIP lookup returns its last copy.
+            if self.legacy.is_none() || name == Self::PATH {
+                self.legacy = Some(index);
+            }
+            // The ZIP index collapses duplicate names at their first slot.
+            // Compare physical positions to retain central-directory order.
+            self.last = self.last.max(Some((offset, index)));
+        }
+    }
+
+    pub fn selected(&self, release: u16) -> Option<usize> {
+        if release < 17 {
+            self.legacy
+        } else {
+            self.last.map(|(_, index)| index)
+        }
+    }
+}
+
 pub const END: i32 = 0;
 pub const ATTRIBUTE: i32 = 1;
 pub const SECTION: i32 = 2;

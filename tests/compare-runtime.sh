@@ -481,6 +481,10 @@ compare_probe() {
     else
         javac --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
     fi
+    if [[ $name == MethodTypeFactoryProbe ]]; then
+        java -cp "$dir/classes" WriteMethodTypeFactoryValues "$dir/classes"
+        mv "$dir/classes/WriteMethodTypeFactoryValues.class" "$dir/"
+    fi
     if [[ $name == ArrayVarHandleProbe ]]; then
         java tests/fixtures/WriteArrayVariables.java "$dir/classes"
     fi
@@ -538,6 +542,34 @@ compare_probe() {
         done
         echo 'value=modern file' >"$dir/classes/BundleLanguageProbe\$Words_he_IL.properties"
         echo 'value=legacy file' >"$dir/classes/BundleLanguageProbe\$Words_in.properties"
+    fi
+    if [[ $name == FixedPropertiesProbe || $name == MutablePropertiesProbe || $name == IndexedPropertiesProbe || $name == PreparedPropertiesProbe ]]; then
+        cat >"$dir/classes/settings.properties" <<'PROPERTIES'
+# fixed-properties-marker
+limit=3
+label=\u65e5\u672c-\
+   west
+limit=173
+offset=-9223372036854775808
+enabled=TrUe
+=empty key
+\u65e5\u672c=non-ASCII key
+PROPERTIES
+        printf '%s\n' 'limit=3' 'bad=\u00zz' >"$dir/classes/malformed.properties"
+    fi
+    if [[ $name == PackedBundleProbe ]]; then
+        cat >"$dir/classes/PackedWords.properties" <<'PROPERTIES'
+# This comment should disappear from the compiled table.
+key\ name=first\
+    second
+dup=old
+dup=last
+label=\uD800\u3042
+empty=
+PROPERTIES
+        printf 'dup=french\n' >"$dir/classes/PackedWords_fr.properties"
+        printf 'name=é\n' >"$dir/classes/LocaleWords.properties"
+        printf '%s\n' 'bad=\u00xx' >"$dir/classes/MalformedWords.properties"
     fi
     if [[ $name == BundleCacheProbe ]]; then
         printf 'source=properties\n' >"$dir/classes/BundleCacheProbe\$Words.properties"
@@ -640,8 +672,50 @@ PYZIP
             fi
         fi
     fi
+    if [[ $name == StartupFilterProbe ]]; then
+        vm_options+=('-Djdk.serialFilter=maxarray=2;*')
+    fi
     "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
+    if [[ $name == FloatingRemainderProbe ]] &&
+            LC_ALL=C grep -aEq 'float-remainder|double-remainder' "$dir/app.wasm"; then
+        echo "Floating-point remainder still needs a host call" >&2
+        return 1
+    fi
+    if [[ $name == FixedPropertiesProbe ]]; then
+        if LC_ALL=C grep -aEq 'fixed-properties-marker|property-load-chunk' "$dir/app.wasm"; then
+            echo "Fixed property lookup still loads a resource" >&2
+            return 1
+        fi
+        # Rebuild the same path with only the settings changed.
+        printf 'limit=21\n' >>"$dir/classes/settings.properties"
+        jar uf "$dir/app.jar" -C "$dir/classes" settings.properties
+        "$cli" compile --java-version "$version" "$dir/app.jar" -o "$dir/rebuilt.wasm"
+        "$reference_java" -jar "$dir/app.jar" >"$dir/changed-reference"
+        "$cli" run "$dir/rebuilt.wasm" >"$dir/changed-actual"
+        diff -u "$dir/changed-reference" "$dir/changed-actual"
+        if cmp -s "$dir/reference" "$dir/changed-reference"; then
+            echo "Changed property did not change the output" >&2
+            return 1
+        fi
+    elif [[ $name == PreparedPropertiesProbe ]]; then
+        grep -aq 'packed-bundle-entries' "$dir/app.wasm"
+        if grep -aq 'property-load-chunk' "$dir/app.wasm"; then
+            echo "Prepared property load still reads a stream" >&2
+            return 1
+        fi
+    elif [[ $name == IndexedPropertiesProbe ]]; then
+        grep -aq 'property-lookup' "$dir/app.wasm"
+        if grep -aq 'property-load-chunk' "$dir/app.wasm"; then
+            echo "Indexed property lookup still loads a resource" >&2
+            return 1
+        fi
+    elif [[ $name == MutablePropertiesProbe ]]; then
+        grep -aq 'property-load-chunk' "$dir/app.wasm"
+    fi
+    if [[ $name == PackedBundleProbe ]]; then
+        grep -aq 'packed-bundle-entries' "$dir/app.wasm"
+    fi
     if [[ ${probe_tls:-false} == true ]]; then
         if [[ $name == WebSocketFramesProbe ]]; then
             runner[2]=--tls-strict
@@ -654,7 +728,9 @@ PYZIP
             "${runner[@]}" "$reference_java" "${vm_options[@]}" -jar "$dir/app.jar" >>"$dir/reference"
             SSL_CERT_FILE="$dir/unrelated.pem" "${runner[@]}" "$cli" run "$dir/app.wasm" -- >>"$dir/actual"
         fi
-    elif [[ $name == CrossImageCallbackProbe || $name == CrossImageDefaultProbe ]]; then
+    elif [[ $name == StartupFilterProbe ]]; then
+        "$cli" run "${vm_options[@]}" "$dir/app.wasm" -- >"$dir/actual"
+    elif [[ $name == CrossImageCallbackProbe || $name == CrossImageDefaultProbe || $name == CrossImageDescriptorsProbe ]]; then
         "$cli" run "$dir/app.wasm" -- check-compilation >"$dir/actual"
     else
         "${runner[@]}" "$cli" run "$dir/app.wasm" -- >"$dir/actual"
@@ -752,6 +828,10 @@ fi
 
 if [[ ${1:-} == --properties-load ]]; then
     release=8 compare_probe PropertiesProbe
+    release=8 compare_probe FixedPropertiesProbe
+    release=8 compare_probe MutablePropertiesProbe
+    release=8 compare_probe IndexedPropertiesProbe
+    release=8 compare_probe PreparedPropertiesProbe
     exit 0
 fi
 
@@ -1060,6 +1140,21 @@ if [[ ${1:-} == --member-names ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --class-types ]]; then
+    release=8 compare_probe ClassTypeProbe
+    if (( version >= 17 )); then
+        javac --release 17 -d "$work/cross" tests/fixtures/CrossImageTypeProbe.java
+        cp "$work/cross/imagetypes/CrossImageTypeProbe\$Body.class" "$work/cross/image-types.bin"
+        cp "$work/cross/imagetypes/CrossImageTypeProbe\$Payload.class" "$work/cross/image-payload.bin"
+        jar cfe "$work/cross.jar" imagetypes.CrossImageTypeProbe -C "$work/cross" .
+        "$reference_java" -jar "$work/cross.jar" >"$work/expected"
+        "$cli" run --java-version "$version" "$work/cross.jar" >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS CrossImageTypeProbe (Java $version)"
+    fi
+    exit 0
+fi
+
 if [[ ${1:-} == --branch-reflection ]]; then
     release=8 compare_probe BranchReflectionProbe
     release=8 compare_probe BranchReflectionFallbackProbe
@@ -1215,6 +1310,7 @@ fi
 
 if [[ ${1:-} == --bundle-cache ]]; then
     release=8 compare_probe BundleCacheProbe
+    release=8 compare_probe PackedBundleProbe
     exit 0
 fi
 
@@ -1268,6 +1364,7 @@ fi
 if [[ ${1:-} == --initialization-failure ]]; then
     release=8
     compare_probe InitializationFailureProbe
+    compare_probe ThrowableCauseProbe
     if (( version >= 11 )); then
         release=11
         compare_probe InterfaceInitializationProbe
@@ -1297,6 +1394,47 @@ fi
 if [[ ${1:-} == --constable ]]; then
     release=8
     compare_probe ConstableReleaseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --edit-descriptors ]]; then
+    release="$version" compare_probe EditDescriptorsProbe
+    if (( version >= 21 )); then
+        release="$version" compare_probe DescriptorListProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --type-descriptor ]]; then
+    release="$version" compare_probe TypeDescriptorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --cross-image-descriptors ]]; then
+    release="$version" compare_probe CrossImageDescriptorsProbe DescriptorInitializer hidden
+    exit 0
+fi
+
+if [[ ${1:-} == --method-type-factory ]]; then
+    release=25 compare_probe MethodTypeFactoryProbe MethodTypeLoaderPayload MethodTypeLoaderPayload
+    exit 0
+fi
+
+if [[ ${1:-} == --constant-descs ]]; then
+    release="$version" compare_probe ConstantDescsProbe
+    if (( version >= 21 )); then
+        release="$version" compare_probe ConstantDescs21Probe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --constant-values ]]; then
+    release="$version" compare_probe ConstantValuesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --resolve-descriptors ]]; then
+    release="$version" compare_probe ResolveDescriptorsProbe DescriptorHidden hidden
     exit 0
 fi
 
@@ -1486,6 +1624,7 @@ fi
 
 if [[ ${1:-} == --charset-strings ]]; then
     release=8 compare_probe CharsetStringProbe
+    release=8 compare_probe ConstantEncodingProbe
     if (( version >= 11 )); then
         release=11 compare_probe CharsetOutputProbe
     fi
@@ -1572,6 +1711,50 @@ fi
 
 if [[ ${1:-} == --http-byte-upload ]]; then
     release=11 compare_probe HttpByteUploadProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --sorted-minimum ]]; then
+    release=8 compare_probe SortedMinimumProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --literal-hash ]]; then
+    release=8 compare_probe LiteralHashProbe
+    release=8 compare_probe LiteralHashInternProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --archive-basics ]]; then
+    release=8 compare_probe BasicArchiveProbe
+    release=8 compare_probe FloatingRemainderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --print-packets ]]; then
+    release=8 compare_probe PrintPacketsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --repeated-work ]]; then
+    release=8 compare_probe RepeatedWorkProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --array-update ]]; then
+    release=8 compare_probe ArrayLoopProbe
+    release=8 compare_probe ArrayDimensionsProbe
+    release=8 compare_probe ArrayUpdateProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --local-slots ]]; then
+    release=8 compare_probe LocalSlotsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --http-line-separator ]]; then
+    release=11 compare_probe HttpLineSeparatorProbe
     exit 0
 fi
 
@@ -1906,6 +2089,40 @@ if [[ ${1:-} == --dynamic-handle ]]; then
     compare_probe DynamicConstantFieldProbe
     compare_probe DynamicConstantSpecialProbe
     compare_probe DynamicConstantExtensionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --headless-awt ]]; then
+    for probe in HeadlessEnvironmentProbe HeadlessColorProbe HeadlessImageProbe; do
+        javac --release "$version" -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
+        jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
+        "$reference_java" -Djava.awt.headless=true -jar "$work/app.jar" true >"$work/expected"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run "$work/app.wasm" -- true >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version)"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --constant-bootstraps ]]; then
+    release=8 compare_probe BootstrapReleaseProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe ConstantBootstrapsProbe
+    fi
+    if (( version >= 17 )); then
+        release=17 compare_probe ConstantCastProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --reveal-direct ]]; then
+    release=8 compare_probe RevealDirectProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --reflect-handles ]]; then
+    release=8 compare_probe ReflectHandlesProbe
     exit 0
 fi
 
@@ -2258,6 +2475,10 @@ if [[ ${1:-} == --year-month ]]; then
     release=8
     compare_probe YearMonthProbe
     compare_probe PartialDateProbe
+    compare_probe PartialFieldsProbe
+    compare_probe PartialQueryProbe
+    compare_probe PartialAdjustProbe
+    compare_probe PartialArithmeticProbe
     compare_probe LocalDateProbe
     exit 0
 fi
@@ -2268,7 +2489,10 @@ if [[ ${1:-} == --number-format ]]; then
     compare_probe DecimalParseProbe
     compare_probe DecimalSettingsProbe
     compare_probe DecimalRoundingProbe
+    compare_probe DecimalExactProbe
+    compare_probe DecimalPositionProbe
     compare_probe DecimalFormatProbe
+    if (( version >= 17 )); then release=17 compare_probe CompactNumberProbe; fi
     exit 0
 fi
 
@@ -2308,6 +2532,10 @@ fi
 
 if [[ ${1:-} == --object-filter ]]; then
     compare_probe ObjectInputFilterProbe
+    compare_probe CollectionFilterProbe
+    compare_probe GlobalFilterProbe
+    compare_probe PatternFilterProbe
+    compare_probe StartupFilterProbe
     exit 0
 fi
 

@@ -11,7 +11,11 @@ use wasm_encoder::{BlockType, Instruction as W};
 use super::{
     CONTEXT_ATTRIBUTE_EVENT, CONTEXT_EVENT, Class, REQUEST_ATTRIBUTE_EVENT, REQUEST_EVENT,
     SESSION_BINDING_EVENT, SESSION_EVENT, SESSION_ID_CHANGED, Scope,
-    deployment::{GuestInstance, remember_failure, throw_failure},
+    attributes::RequestAttributeError,
+    deployment::{
+        CAUGHT_FAILURE, FatalListenerError, GuestInstance, RequestCallbacks, remember_failure,
+        run_and_catch, save_first_failure, throw_failure,
+    },
     emit,
 };
 use crate::wasm::bytecode::{
@@ -37,7 +41,49 @@ pub(super) struct Plan {
     entries: Vec<Listener>,
     callbacks: [Callbacks; 3],
     context_started: Option<u32>,
+    context_failures: Option<ContextFailures>,
+    restricted_context: Option<RestrictedContext>,
     session_ids: Option<(u32, u32)>,
+}
+
+struct RestrictedContext {
+    class: u32,
+    global: u32,
+    legacy: bool,
+}
+
+struct ContextFailures {
+    fatal: FatalListenerError,
+    log: u32,
+    construction: u32,
+    initialize: u32,
+    destroy: u32,
+}
+
+impl ContextFailures {
+    fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        Ok(Self {
+            fatal: FatalListenerError::new(linker),
+            log: emit::virtual_method(OBJECT, Class::Context, "log", super::LOG_THROWABLE, linker)?,
+            construction: word("Servlet listener construction failed", linker),
+            initialize: word("Servlet contextInitialized listener failed", linker),
+            destroy: word("Servlet contextDestroyed listener failed", linker),
+        })
+    }
+
+    fn handler(&self, context: u32, message: u32, startup: bool) -> Vec<W<'static>> {
+        let mut code = vec![W::LocalSet(CAUGHT_FAILURE)];
+        self.fatal.rethrow(CAUGHT_FAILURE, &mut code);
+        if startup {
+            code.extend(save_first_failure());
+        }
+        run_and_catch(
+            [W::GlobalGet(context), W::Call(message), W::LocalGet(CAUGHT_FAILURE), W::Call(self.log)],
+            [W::Drop],
+            &mut code,
+        );
+        code
+    }
 }
 
 struct Listener {
@@ -62,6 +108,48 @@ struct Lifecycle {
 struct Attributes {
     event: u32,
     methods: [(AttributeChange, u32); 3],
+    failure: AttributeFailure,
+}
+
+struct AttributeFailure {
+    error: Option<RequestAttributeError>,
+    fatal: FatalListenerError,
+    log: u32,
+    message: u32,
+}
+
+impl AttributeFailure {
+    fn new<R: Read + Seek>(scope: Scope, linker: &mut Linker<R>) -> Result<Self> {
+        let message = match scope {
+            Scope::Request => "Servlet request attribute listener failed",
+            Scope::Context => "Servlet context attribute listener failed",
+            Scope::Session => "HTTP session attribute listener failed",
+        };
+        Ok(Self {
+            error: (scope == Scope::Request).then(|| RequestAttributeError::new(linker)),
+            fatal: FatalListenerError::new(linker),
+            log: emit::virtual_method(OBJECT, Class::Context, "log", super::LOG_THROWABLE, linker)?,
+            message: word(message, linker),
+        })
+    }
+
+    fn emit(&self, context: u32) -> Vec<W<'static>> {
+        const FAILURE: u32 = 7;
+        const ERROR_KEY: u32 = 8;
+        const CURRENT: u32 = 9;
+        let mut code = vec![W::LocalSet(FAILURE)];
+        self.fatal.rethrow(FAILURE, &mut code);
+        if let Some(error) = &self.error {
+            // Record the request failure silently so the next listener runs once.
+            error.store(FAILURE, ERROR_KEY, CURRENT, &mut code);
+        }
+        run_and_catch(
+            [W::GlobalGet(context), W::Call(self.message), W::LocalGet(FAILURE), W::Call(self.log)],
+            [W::Drop],
+            &mut code,
+        );
+        code
+    }
 }
 
 impl Scope {
@@ -123,12 +211,14 @@ impl Plan {
         registrations: Vec<String>,
         callbacks: Option<&crate::wasm::http::LifecycleMethods>,
         has_initializers: bool,
+        context_major_version: u8,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
         let mut plan = Self::default();
         if registrations.is_empty() && !has_initializers {
             return Ok(plan);
         }
+        plan.context_failures = Some(ContextFailures::new(linker)?);
         let mut builtin = |api| linker.classes.load_builtin(Builtin::Servlet(api));
         let lifecycle_interfaces = Scope::ALL.map(|scope| builtin(scope.lifecycle_listener()));
         let attribute_interfaces = Scope::ALL.map(|scope| builtin(scope.attribute_listener()));
@@ -161,6 +251,14 @@ impl Plan {
                 .any(|entry| entry.lifecycle[Scope::Context as usize]);
         if dynamic {
             plan.dynamic = Some(DynamicListeners::new(linker)?);
+        }
+        if has_initializers {
+            let class = linker.builtin_instance(Builtin::Servlet(Class::RestrictedContext));
+            plan.restricted_context = Some(RestrictedContext {
+                class,
+                global: linker.global(Value::Ref(class)),
+                legacy: context_major_version < 6,
+            });
         }
         for scope in Scope::ALL {
             let index = scope as usize;
@@ -210,15 +308,21 @@ impl Plan {
     }
 
     pub fn start(&self, context: u32, code: &mut Vec<W<'static>>) {
+        let Some(failures) = &self.context_failures else {
+            return;
+        };
+        let failure = failures.handler(context, failures.construction, true);
         for entry in &self.entries {
-            code.extend([
+            let mut create = vec![
                 W::GlobalGet(entry.instance.global),
                 W::RefIsNull,
                 W::If(BlockType::Empty),
-            ]);
-            entry.instance.create(0, code);
-            code.extend([W::GlobalSet(entry.instance.global), W::End]);
+            ];
+            entry.instance.create(0, &mut create);
+            create.extend([W::GlobalSet(entry.instance.global), W::End]);
+            run_and_catch(create, failure.iter().cloned(), code);
         }
+        throw_failure(code);
         if let Some(started) = self.context_started {
             code.extend([
                 W::GlobalGet(started),
@@ -249,6 +353,9 @@ impl Plan {
             }
             dynamic.clear(code);
         }
+        if let Some(restricted) = &self.restricted_context {
+            code.extend([W::RefNull(NULL_REF), W::GlobalSet(restricted.global)]);
+        }
         for entry in self.entries.iter().rev() {
             code.extend([
                 W::GlobalGet(entry.instance.global),
@@ -270,48 +377,86 @@ impl Plan {
             .lifecycle
             .as_ref()
             .expect("linked context listeners");
+        let failures = self.context_failures.as_ref().expect("linked context failure handling");
+        let (callback, message) = if destroy {
+            (callbacks.destroy, failures.destroy)
+        } else {
+            (callbacks.initialize, failures.initialize)
+        };
+        let failure = failures.handler(context, message, !destroy);
+        let notify = |receiver: Vec<W<'static>>, code: &mut Vec<W<'static>>| {
+            run_and_catch(
+                receiver.into_iter().chain([W::LocalGet(EVENT), W::Call(callback)]),
+                failure.iter().cloned(),
+                code,
+            );
+        };
+        let notify_dynamic = |code: &mut Vec<W<'static>>| {
+            if let (Some(dynamic), Some(restricted)) = (self.dynamic, &self.restricted_context) {
+                if !destroy {
+                    code.extend([
+                        W::GlobalGet(context),
+                        W::I32Const(i32::from(restricted.legacy)),
+                        W::StructNew(restricted.class),
+                        W::GlobalSet(restricted.global),
+                    ]);
+                }
+                code.extend([
+                    W::GlobalGet(restricted.global),
+                    W::StructNew(callbacks.event),
+                    W::LocalSet(EVENT),
+                ]);
+                dynamic.context_lifecycle(destroy, notify, code);
+            }
+        };
+        if destroy {
+            notify_dynamic(code);
+        }
         code.extend([
             W::GlobalGet(context),
             W::StructNew(callbacks.event),
             W::LocalSet(EVENT),
         ]);
-        if destroy && let Some(dynamic) = self.dynamic {
-            dynamic.lifecycle(Scope::Context, EVENT, 5, callbacks.destroy, true, code);
-        }
-        let mut notify = |entry: &Listener, function| {
+        let mut notify_entry = |entry: &Listener| {
             if entry.lifecycle[Scope::Context as usize] {
-                remember_failure(
-                    [
-                        W::GlobalGet(entry.instance.global),
-                        W::LocalGet(EVENT),
-                        W::Call(function),
-                    ],
-                    code,
-                );
+                notify(vec![W::GlobalGet(entry.instance.global)], code);
             }
         };
         if destroy {
             for entry in self.entries.iter().rev() {
-                notify(entry, callbacks.destroy);
+                notify_entry(entry);
             }
         } else {
             for entry in &self.entries {
-                notify(entry, callbacks.initialize);
+                notify_entry(entry);
             }
-            if let Some(dynamic) = self.dynamic {
-                dynamic.lifecycle(Scope::Context, EVENT, 5, callbacks.initialize, false, code);
-            }
+            notify_dynamic(code);
         }
     }
 
-    pub fn lifecycle_event(&self, scope: Scope, context: u32, destroy: bool) -> (Signature, Body) {
+    pub fn lifecycle_event(
+        &self,
+        scope: Scope,
+        context: u32,
+        destroy: bool,
+        request: Option<&RequestCallbacks>,
+    ) -> (Signature, Body) {
         let callbacks = self.callbacks[scope as usize]
             .lifecycle
             .as_ref()
             .expect("linked lifecycle listeners");
         let collect_failures = scope == Scope::Session && destroy;
-        let event = if collect_failures { 3 } else { 1 };
+        let mut params = vec![Value::Ref(OBJECT)];
+        if request.is_some() && destroy {
+            params.push(Value::Int);
+        }
+        let event = if collect_failures { 3 } else { params.len() as u32 };
+        let reference_locals = if collect_failures { 3 } else { 1 };
+        let initialize_request = request.is_some() && !destroy;
         let mut code = Vec::new();
+        if request.is_some() {
+            exceptions::open_catch(&mut code);
+        }
         if scope == Scope::Request {
             code.push(W::GlobalGet(context));
         }
@@ -359,16 +504,29 @@ impl Plan {
         if collect_failures {
             throw_failure(&mut code);
         }
+        if let Some(request) = request {
+            if initialize_request {
+                code.push(W::I32Const(1));
+            }
+            code.push(W::Return);
+            exceptions::close_catch(&mut code);
+            // The event is no longer needed once a listener throws.
+            code.push(W::LocalSet(event));
+            request.listener_failed(context, destroy, event, &mut code);
+            if initialize_request {
+                code.push(W::I32Const(0));
+            }
+        }
         code.push(W::End);
         (
             Signature {
-                params: vec![Value::Ref(OBJECT)],
-                result: None,
+                params,
+                result: initialize_request.then_some(Value::Int),
             },
             Body::new(
                 [PAYLOAD; 3]
                     .into_iter()
-                    .take(event as usize)
+                    .take(reference_locals)
                     .chain([wasm_encoder::ValType::I32, wasm_encoder::ValType::I32]),
                 code,
             ),
@@ -411,7 +569,14 @@ impl Plan {
             .attributes
             .as_ref()
             .expect("linked attribute listeners");
+        let failure = callbacks.failure.emit(context);
         let mut code = Vec::new();
+        let mut params = vec![Value::Ref(OBJECT), Value::Ref(OBJECT), Value::Ref(OBJECT), Value::Int];
+        if scope == Scope::Session {
+            // Slot 4 holds the event from the binding listener, if one ran.
+            params.push(Value::Ref(OBJECT));
+            code.extend([W::LocalGet(4), W::RefIsNull, W::If(BlockType::Empty)]);
+        }
         if scope == Scope::Request {
             code.push(W::GlobalGet(context));
         }
@@ -422,7 +587,14 @@ impl Plan {
             W::StructNew(callbacks.event),
             W::LocalSet(4),
         ]);
+        if scope == Scope::Session {
+            code.push(W::End);
+        }
         for (change, function) in callbacks.methods {
+            let notify = |receiver: Vec<W<'static>>, code: &mut Vec<W<'static>>| {
+                let call = receiver.into_iter().chain([W::LocalGet(4), W::Call(function)]);
+                run_and_catch(call, failure.iter().cloned(), code);
+            };
             code.extend([
                 W::LocalGet(3),
                 W::I32Const(change as i32),
@@ -434,26 +606,17 @@ impl Plan {
                 .iter()
                 .filter(|entry| entry.attributes[scope as usize])
             {
-                code.extend([
-                    W::GlobalGet(entry.instance.global),
-                    W::LocalGet(4),
-                    W::Call(function),
-                ]);
+                notify(vec![W::GlobalGet(entry.instance.global)], &mut code);
             }
             if let Some(dynamic) = self.dynamic {
-                dynamic.attribute(scope, function, &mut code);
+                dynamic.attribute(scope, notify, &mut code);
             }
             code.extend([W::Return, W::End]);
         }
         code.extend([W::Unreachable, W::End]);
         (
             Signature {
-                params: vec![
-                    Value::Ref(OBJECT),
-                    Value::Ref(OBJECT),
-                    Value::Ref(OBJECT),
-                    Value::Int,
-                ],
+                params,
                 result: None,
             },
             Body::new(
@@ -461,7 +624,11 @@ impl Plan {
                     PAYLOAD,
                     wasm_encoder::ValType::I32,
                     wasm_encoder::ValType::I32,
-                ],
+                    PAYLOAD,
+                ]
+                .into_iter()
+                .skip(usize::from(scope == Scope::Session))
+                .chain([PAYLOAD; 2].into_iter().take(if scope == Scope::Request { 2 } else { 0 })),
                 code,
             ),
         )
@@ -516,6 +683,7 @@ impl Attributes {
         Ok(Self {
             event: linker.builtin_instance(Builtin::Servlet(event)),
             methods,
+            failure: AttributeFailure::new(scope, linker)?,
         })
     }
 }

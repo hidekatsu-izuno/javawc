@@ -426,6 +426,18 @@ fn attributes(mut text: &str) -> Result<BTreeMap<&str, &str>> {
 
 fn expression(text: &str) -> Result<Value> {
     let expr = text.trim();
+    if let Some(property) = expr.strip_prefix("pageContext.request.") {
+        let getter = match property {
+            "method" => "getMethod",
+            "contextPath" => "getContextPath",
+            "requestURI" => "getRequestURI",
+            "servletPath" => "getServletPath",
+            "pathInfo" => "getPathInfo",
+            "queryString" => "getQueryString",
+            _ => bail!("unsupported EL expression {expr}"),
+        };
+        return Ok(Value::RequestProperty(getter));
+    }
     let (scope, key) = if let Some((scope, key)) = expr.split_once('[') {
         let key = key.strip_suffix(']').context("invalid EL index")?.trim();
         (
@@ -446,6 +458,8 @@ fn expression(text: &str) -> Result<Value> {
         "param" => Value::Parameter(key.into()),
         "header" => Value::Header(key.into()),
         "requestScope" => Value::Attribute(key.into()),
+        "applicationScope" => Value::ApplicationAttribute(key.into()),
+        "initParam" => Value::InitParameter(key.into()),
         _ => bail!("unsupported EL expression {expr}"),
     })
 }

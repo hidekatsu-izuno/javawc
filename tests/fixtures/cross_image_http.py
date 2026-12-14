@@ -137,6 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                     "extended": "/café",
                     "latin": "/café%ZZ",
                     "valid": "../done?x=%2F#fragment",
+                    "changed": f"http://user@127.0.0.1:{self.server.server_port}/start",
                     "no-authority": "http:/path",
                     "no-host": "https:/path",
                     "empty-host": "http://:80/path",
@@ -163,6 +164,9 @@ class Handler(BaseHTTPRequestHandler):
             content = self.rfile.read(int(self.headers.get("Content-Length", "0")))
             body = f"{self.path}/{self.headers.get('Cookie')}/".encode() + content
         if self.path in ("/history", "/start", "/done"):
+            if self.headers.get("X-Mixed"):
+                self.send_header("X-Received-Origin", self.headers.get("Origin", "absent"))
+                self.send_header("X-Received-Mixed", ",".join(self.headers.get_all("X-Mixed")))
             self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()

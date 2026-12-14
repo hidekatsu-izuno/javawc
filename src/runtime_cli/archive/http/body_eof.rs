@@ -1,4 +1,4 @@
-//! Java HTTP/1 response failures derived from the transport's premature EOF.
+//! Java response-body failures derived from the transport.
 
 use std::{error::Error as _, io};
 
@@ -22,6 +22,7 @@ pub(super) enum Failure {
     Fixed { length: i64, received: i64 },
     ChunkData,
     Control(Diagnostic),
+    Unprocessed,
 }
 
 impl Failure {
@@ -47,6 +48,7 @@ impl Failure {
         let arguments = match self {
             Self::Fixed { length, received } => (code::FIXED, length, received),
             Self::ChunkData | Self::Control(Diagnostic::DataEof) => (code::CHUNK_DATA, 0, 0),
+            Self::Unprocessed => (code::UNPROCESSED, 0, 0),
             Self::Control(diagnostic) => {
                 let Some(factory) = &factory.control else {
                     return Ok(None);
@@ -73,6 +75,7 @@ impl Failure {
 pub(super) enum Framing {
     #[default]
     Other,
+    Http2,
     Fixed {
         length: i64,
         received: i64,
@@ -127,6 +130,9 @@ impl Framing {
     }
 
     pub(super) fn failure(&self, error: &Error) -> Option<Failure> {
+        if matches!(self, Self::Http2) && matches!(error, Error::HttpResponseIncomplete) {
+            return Some(Failure::Unprocessed);
+        }
         let Error::Hyper(error) = error else {
             return None;
         };

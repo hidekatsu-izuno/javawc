@@ -108,7 +108,7 @@ impl Environment {
                 .map(|(name, field)| {
                     (
                         name.clone(),
-                        assignments.get(&field.id).copied().unwrap_or_default(),
+                        assignments.get(&field.id).unwrap_or_default(),
                     )
                 })
                 .collect(),
@@ -400,5 +400,5 @@ impl BodyEmitter<'_, '_, '_> {
 fn capture_assignment(local: &Local, assignments: &Assignments) -> Assignment {
     local
         .assignment_id
-        .map_or(local.assignment, |id| assignments[&id])
+        .map_or(local.assignment, |id| assignments.get(&id).expect("captured assignment"))
 }

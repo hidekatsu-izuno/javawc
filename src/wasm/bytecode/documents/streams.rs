@@ -1,5 +1,6 @@
 //! In-memory output streams and charset conversion for the Java runtime.
 
+mod byte_output;
 mod charset_names;
 mod charset_transfer;
 
@@ -9,7 +10,9 @@ use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
-    java::classfile::{BRIDGE, FINAL, PROTECTED, PUBLIC, STATIC, SYNTHETIC},
+    java::classfile::{
+        BRIDGE, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC,
+    },
     wasm::archive_runtime::Import,
 };
 
@@ -27,7 +30,8 @@ const NONE: W<'static> = W::RefNull(HeapType::Abstract {
 const STRING: &str = "()Ljava/lang/String;";
 const UNSUPPORTED: Builtin = Builtin::Document(UnsupportedEncoding);
 const BOUNDS: Builtin = Builtin::IndexOutOfBoundsException;
-const ARGUMENT: Builtin = Builtin::IllegalArgumentException;
+pub(in crate::wasm::bytecode) const BYTE_BUFFER: u32 = 0;
+pub(in crate::wasm::bytecode) const BYTE_COUNT: u32 = 1;
 pub(in crate::wasm::bytecode) fn charsets(release: u16) -> &'static [&'static str] {
     const NAMES: &[&str] = &[
         "US_ASCII",
@@ -54,12 +58,13 @@ pub(in crate::wasm::bytecode) enum CharsetArg {
 pub(super) enum Op {
     NewBuffer(bool),
     WriteUnit,
-    WriteArray(bool),
+    WriteArray,
     WriteBytes,
     OutputSize,
     Reset,
     Bytes,
     Text(CharsetArg),
+    HighByte,
     WriteTo,
     CharsetCheckName,
     CharsetLookup,
@@ -86,12 +91,13 @@ impl Op {
         (ByteArrayOutput, "<init>", "()V") => Self::NewBuffer(false),
         (ByteArrayOutput, "<init>", "(I)V") => Self::NewBuffer(true),
         (ByteArrayOutput, "write", "(I)V") => Self::WriteUnit,
-        (ByteArrayOutput, "write", "([BII)V") => Self::WriteArray(true),
+        (ByteArrayOutput, "write", "([BII)V") => Self::WriteArray,
         (ByteArrayOutput, "writeBytes", "([B)V") => Self::WriteBytes,
         (ByteArrayOutput, "size", "()I") => Self::OutputSize,
         (ByteArrayOutput, "reset", "()V") => Self::Reset,
         (ByteArrayOutput, "toByteArray", "()[B") => Self::Bytes,
         (ByteArrayOutput, "writeTo", "(Ljava/io/OutputStream;)V") => Self::WriteTo,
+        (ByteArrayOutput, "toString", "(I)Ljava/lang/String;") => Self::HighByte,
         (ByteArrayOutput, "toString", STRING) => Self::Text(CharsetArg::Default),
         (ByteArrayOutput, "toString", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Text(CharsetArg::Name),
         (ByteArrayOutput, "toString", "(Ljava/nio/charset/Charset;)Ljava/lang/String;") => Self::Text(CharsetArg::Object),
@@ -128,6 +134,14 @@ impl Op {
         }
         PUBLIC
             | match self {
+                Self::WriteArray
+                | Self::WriteUnit
+                | Self::Bytes
+                | Self::OutputSize
+                | Self::Reset
+                | Self::WriteTo
+                | Self::Text(_)
+                | Self::HighByte => SYNCHRONIZED,
                 Self::CharsetGet
                 | Self::CharsetFallback
                 | Self::CharsetAvailable
@@ -157,9 +171,6 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        if matches!(self, Self::WriteBytes) {
-            return Self::WriteArray(false).emit(class, linker, code);
-        }
         match self {
             Self::CharsetNewDecoder => {
                 return Ok(super::super::nio::charset_decoder::create(
@@ -172,105 +183,98 @@ impl Op {
             Self::CharsetTransfer(decode, string) => {
                 return charset_transfer::emit(decode, string, class, linker, code);
             }
-            Self::NewBuffer(explicit) => {
-                if explicit {
-                    code.extend([W::LocalGet(1), W::I32Const(0), W::I32LtS]);
-                    reject(ARGUMENT, linker, code);
-                }
-                code.extend([
-                    W::LocalGet(0),
-                    cast(class),
-                    W::I32Const(0),
-                    W::Call(linker.import(Import::DocumentBuffer)),
-                    store(class, 0),
-                ]);
+            Self::NewBuffer(explicit) => return byte_output::init(class, explicit, linker, code),
+            Self::WriteUnit | Self::WriteArray => {
+                return byte_output::write(class, matches!(self, Self::WriteArray), linker, code);
             }
-            Self::WriteUnit => {
-                handle(class, 0, code);
-                code.extend([
-                    NONE,
-                    W::LocalGet(1),
-                    W::I32Const(0),
-                    W::Call(linker.import(Import::StreamBufferWrite)),
-                ]);
-            }
-            Self::WriteArray(range) => {
-                let local = if range { 4 } else { 2 };
+            Self::WriteBytes => {
                 let array = linker.classes.load("[B")?;
                 nonnull(1, linker, code);
                 code.extend([
+                    W::LocalGet(0),
                     W::LocalGet(1),
-                    W::LocalTee(local),
+                    W::I32Const(0),
+                    W::LocalGet(1),
                     cast(array),
                     W::ArrayLen,
-                    W::LocalSet(local + 1),
-                ]);
-                if range {
-                    check_range(local + 1, 2, 3, linker, code);
-                }
-                handle(class, 0, code);
-                code.extend([W::LocalGet(local), cast(array)]);
-                if range {
-                    code.extend([W::LocalGet(2), W::LocalGet(3)]);
-                } else {
-                    code.extend([W::I32Const(0), W::LocalGet(local + 1)]);
-                }
-                code.push(W::Call(linker.import(Import::StreamBufferWrite)));
-                return Ok(vec![PAYLOAD, ValType::I32]);
-            }
-            Self::OutputSize | Self::Reset => {
-                handle(class, 0, code);
-                code.push(W::Call(linker.import(
-                    if matches!(self, Self::OutputSize) {
-                        Import::StreamBufferLength
-                    } else {
-                        Import::StreamBufferClear
-                    },
-                )));
-            }
-            Self::Bytes => snapshot(class, linker, code)?,
-            Self::Text(arg) => {
-                let result = if matches!(arg, CharsetArg::Default) {
-                    1
-                } else {
-                    2
-                };
-                if let Some(cs) = custom_charset(arg, 1, result, linker, code)? {
-                    code.push(W::LocalGet(cs));
-                    snapshot(class, linker, code)?;
-                    code.push(W::Call(static_call(
-                        class,
-                        Builtin::Nio(Nio::ByteBuffer),
-                        "wrap",
-                        "([B)Ljava/nio/ByteBuffer;",
+                    W::Call(virtual_call(
+                        Builtin::Document(ByteArrayOutput),
+                        "write",
+                        "([BII)V",
                         linker,
-                    )?));
-                    decode_buffer(linker, code)?;
-                    code.extend([W::Return, W::End]);
-                }
-                handle(class, 0, code);
-                codec_label(arg, 1, result, linker, code)?;
-                template("[C", linker, code)?;
-                code.push(W::Call(linker.import(Import::StreamBufferText)));
-                result_array(
-                    result,
-                    matches!(arg, CharsetArg::Name).then_some(1),
-                    linker,
-                    code,
-                );
-                code.push(W::StructNew(linker.runtime_string()));
-                return Ok(vec![PAYLOAD]);
+                    )?),
+                ]);
             }
+            Self::OutputSize => field(class, BYTE_COUNT, 0, code),
+            Self::Reset => code.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::I32Const(0),
+                store(class, BYTE_COUNT),
+            ]),
+            Self::Bytes => byte_output::snapshot(class, linker, code)?,
+            Self::Text(arg) => return byte_output::text(class, Some(arg), linker, code),
+            Self::HighByte => return byte_output::text(class, None, linker, code),
             Self::WriteTo => {
+                // Java 21 copies under the monitor and releases it before calling
+                // user code on a virtual thread. Platform threads keep the lock.
+                let split_lock = linker.classes.target_release() == 21;
+                if split_lock {
+                    code.extend([
+                        W::Call(linker.current_thread()),
+                        W::Call(virtual_call(Builtin::Thread, "isVirtual", "()Z", linker)?),
+                        W::If(BlockType::Empty),
+                    ]);
+                    let start = code.len();
+                    byte_output::snapshot(class, linker, code)?;
+                    code.push(W::LocalSet(2));
+                    super::synchronize(
+                        start,
+                        2,
+                        None,
+                        vec![PAYLOAD],
+                        [W::LocalGet(0)],
+                        linker,
+                        code,
+                    );
+                    nonnull(1, linker, code);
+                    code.extend([
+                        W::LocalGet(1),
+                        W::LocalGet(2),
+                        W::Call(virtual_call(
+                            Builtin::OutputStream,
+                            "write",
+                            "([B)V",
+                            linker,
+                        )?),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                let start = code.len();
                 nonnull(1, linker, code);
                 code.push(W::LocalGet(1));
-                snapshot(class, linker, code)?;
+                field(class, BYTE_BUFFER, 0, code);
+                code.push(W::I32Const(0));
+                field(class, BYTE_COUNT, 0, code);
                 code.push(W::Call(virtual_call(
                     Builtin::OutputStream,
                     "write",
-                    "([B)V",
+                    "([BII)V",
                     linker,
                 )?));
+                if split_lock {
+                    return Ok(super::synchronize(
+                        start,
+                        2,
+                        None,
+                        vec![PAYLOAD],
+                        [W::LocalGet(0)],
+                        linker,
+                        code,
+                    ));
+                }
+                return Ok(Vec::new());
             }
             Self::CharsetCheckName => return charset_names::check_name(linker, code),
             Self::CharsetLookup => return charset_names::lookup(class, linker, code),
@@ -324,21 +328,9 @@ impl Op {
                 ]);
             }
             Self::Noop => (),
-            Self::WriteBytes => unreachable!(),
         }
         Ok(Vec::new())
     }
-}
-
-fn snapshot<R: Read + Seek>(
-    class: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    handle(class, 0, code);
-    template("[B", linker, code)?;
-    code.push(W::Call(linker.import(Import::StreamBufferBytes)));
-    Ok(())
 }
 
 pub(super) fn handle(class: u32, local: u32, code: &mut Vec<W<'static>>) {
@@ -651,6 +643,37 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
     );
     code.push(store(class, 0));
     Ok(vec![ValType::I32, PAYLOAD])
+}
+
+/// The caller has proved that the name is a built-in constant. Preserve the
+/// argument evaluation and the receiver check, and always produce fresh bytes.
+pub(in crate::wasm::bytecode) fn known_string_encoding<R: Read + Seek>(
+    utf8: bool,
+    linker: &mut Linker<R>,
+) -> Result<(crate::wasm::bytecode::Signature, crate::wasm::bytecode::Body)> {
+    use crate::wasm::bytecode::{Body, Signature, Value};
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    let bytes = linker.classes.load("[B")?;
+    let mut code = Vec::new();
+    nonnull(0, linker, &mut code);
+    nonnull(1, linker, &mut code);
+    code.extend(standard::text(0, string, chars));
+    if utf8 {
+        // TextEncode defines a null label as UTF-8 for every target release.
+        code.push(NONE);
+    } else {
+        code.extend(standard::text(1, string, chars));
+    }
+    template("[B", linker, &mut code)?;
+    code.extend([W::Call(linker.import(Import::TextEncode)), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(string); 2],
+            result: Some(Value::Ref(bytes)),
+        },
+        Body::new([], code),
+    ))
 }
 
 pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(

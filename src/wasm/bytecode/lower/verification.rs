@@ -283,7 +283,7 @@ fn verify_instruction<'a>(
         }
         Op::Constant(number) => frame.push(Value::literal(*number).0)?,
         Op::String(_) => frame.push(Ref(types.reference("java/lang/String")?))?,
-        Op::MethodTypeLiteral(_) => {
+        Op::MethodTypeLiteral(..) => {
             frame.push(Ref(types.reference("java/lang/invoke/MethodType")?))?
         }
         Op::MethodHandleLiteral(_) => {

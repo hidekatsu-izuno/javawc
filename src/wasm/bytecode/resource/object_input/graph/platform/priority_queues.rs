@@ -39,6 +39,7 @@ pub(in crate::wasm::bytecode::resource::object_input::graph) fn read<R: Read + S
         raise(Builtin::NegativeArraySizeException, linker, &mut code);
     }
     code.push(W::End);
+    code.extend(check_array(OBJECT_ARRAY, [W::LocalGet(size)], linker)?);
     queue::restore(
         2,
         size,

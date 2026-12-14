@@ -71,7 +71,6 @@ pub(super) struct RequestSession {
     requested: Option<RequestedId>,
     handle: Option<i64>,
     accessed: i64,
-    pub(super) cookie: Option<HeaderValue>,
 }
 
 struct RequestedId {
@@ -206,7 +205,6 @@ impl Sessions {
             requested,
             handle,
             accessed,
-            cookie: None,
         }
     }
 
@@ -612,7 +610,9 @@ fn create(
     );
     let exchange = host.exchange.as_mut().expect("active request");
     exchange.session.handle = Some(handle);
-    exchange.session.cookie = cookie;
+    if let Some(cookie) = cookie {
+        exchange.headers.set_session_cookie(cookie);
+    }
     Ok(1)
 }
 
@@ -639,9 +639,6 @@ fn text(
     let (handle, committed) = (exchange.session.handle, exchange.is_committed());
     let secure = exchange.is_secure();
     let sessions = &caller.data().sessions;
-    if committed && sessions.cookie().is_some() {
-        return Ok(None);
-    }
     let Some((handle, object)) = handle.and_then(|handle| {
         sessions
             .entries
@@ -651,7 +648,11 @@ fn text(
         return Ok(None);
     };
     let id = sessions.make_id()?;
-    let cookie = sessions.header(&id, secure)?;
+    let cookie = if committed {
+        None
+    } else {
+        sessions.header(&id, secure)?
+    };
     let chars = char_array(&mut caller, &template, id.encode_utf16())?;
     object.set_payload_field(
         &mut caller,
@@ -673,7 +674,9 @@ fn text(
     {
         requested.value.clone_from(&session.id);
     }
-    exchange.session.cookie = cookie;
+    if let Some(cookie) = cookie {
+        exchange.headers.set_session_cookie(cookie);
+    }
     Ok(Some(chars))
 }
 

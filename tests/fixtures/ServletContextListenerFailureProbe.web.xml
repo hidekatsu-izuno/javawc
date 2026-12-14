@@ -1,0 +1,6 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <context-param><param-name>mode</param-name><param-value>PHASE</param-value></context-param>
+  LISTENERS
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletContextListenerFailureProbe</servlet-class><load-on-startup>1</load-on-startup></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/probe</url-pattern></servlet-mapping>
+</web-app>

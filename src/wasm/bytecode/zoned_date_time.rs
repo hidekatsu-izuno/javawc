@@ -1155,13 +1155,90 @@ fn timeline<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn partial_from<R: Read + Seek>(
+    target: Builtin,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use local_date::Class::{MonthDay, Year, YearMonth};
+    require_nonnull(0, "temporal", linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    // Convert non-ISO dates by epoch day before reading calendar fields.
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(instant::static_call(
+            class,
+            Chronology.builtin(),
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;",
+            linker,
+        )?),
+    ]);
+    iso(linker, code);
+    code.extend([
+        W::RefEq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(0),
+        W::Else,
+        W::LocalGet(0),
+        W::Call(instant::static_call(
+            class,
+            local_date::Class::Date.builtin(),
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDate;",
+            linker,
+        )?),
+        W::End,
+        W::LocalSet(1),
+    ]);
+    let fields: &[&str] = match target {
+        Builtin::LocalDate(Year) => &["YEAR"],
+        Builtin::LocalDate(YearMonth) => &["YEAR", "MONTH_OF_YEAR"],
+        Builtin::LocalDate(MonthDay) => &["MONTH_OF_YEAR", "DAY_OF_MONTH"],
+        _ => unreachable!(),
+    };
+    let get = virtual_call(
+        Builtin::Temporal(temporal::Class::Accessor),
+        "get",
+        "(Ljava/time/temporal/TemporalField;)I",
+        linker,
+    )?;
+    for field in fields {
+        let value = linker.object_constant(Builtin::ChronoField, field);
+        code.extend([
+            W::Call(linker.initialize(value.owner)),
+            W::LocalGet(1),
+            W::GlobalGet(value.index),
+            W::Call(get),
+        ]);
+    }
+    let descriptor = format!("({})L{};", "I".repeat(fields.len()), target.name());
+    code.push(W::Call(instant::static_call(
+        class,
+        target,
+        "of",
+        &descriptor,
+        linker,
+    )?));
+    code.push(W::Return);
+    super::local_time::close_from_catch(target, linker, code)
+}
+
 pub(super) fn parse_formatted<R: Read + Seek>(
     target: Builtin,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    use local_date::Class::{MonthDay, Year, YearMonth};
     require_nonnull(1, "formatter", linker, code);
     code.extend([
         W::LocalGet(1),
@@ -1176,49 +1253,17 @@ pub(super) fn parse_formatted<R: Read + Seek>(
     ]);
     // Only conversion errors need wrapping. Parser failures already have a position.
     exceptions::open_catch(code);
-    let fields: &[&str] = match target {
-        Builtin::LocalDate(Year) => &["YEAR"],
-        Builtin::LocalDate(YearMonth) => &["YEAR", "MONTH_OF_YEAR"],
-        Builtin::LocalDate(MonthDay) => &["MONTH_OF_YEAR", "DAY_OF_MONTH"],
-        _ => &[],
-    };
-    if fields.is_empty() {
-        let descriptor = format!("(Ljava/time/temporal/TemporalAccessor;)L{};", target.name());
-        code.extend([
-            W::LocalGet(2),
-            W::Call(instant::static_call(
-                class,
-                target,
-                "from",
-                &descriptor,
-                linker,
-            )?),
-        ]);
-    } else {
-        let get = virtual_call(
-            Builtin::Temporal(temporal::Class::Accessor),
-            "get",
-            "(Ljava/time/temporal/TemporalField;)I",
-            linker,
-        )?;
-        for field in fields {
-            let value = linker.object_constant(Builtin::ChronoField, field);
-            code.extend([
-                W::Call(linker.initialize(value.owner)),
-                W::LocalGet(2),
-                W::GlobalGet(value.index),
-                W::Call(get),
-            ]);
-        }
-        let descriptor = format!("({})L{};", "I".repeat(fields.len()), target.name());
-        code.push(W::Call(instant::static_call(
+    let descriptor = format!("(Ljava/time/temporal/TemporalAccessor;)L{};", target.name());
+    code.extend([
+        W::LocalGet(2),
+        W::Call(instant::static_call(
             class,
             target,
-            "of",
+            "from",
             &descriptor,
             linker,
-        )?));
-    }
+        )?),
+    ]);
     code.push(W::Return);
     exceptions::close_catch(code);
     code.extend([

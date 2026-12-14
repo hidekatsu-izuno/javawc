@@ -6,7 +6,82 @@ use super::{Assignment, BodyEmitter, ControlFlow, Label};
 use crate::java::compiler::emit::body::{FinalField, Local, LocalUse};
 
 // A local declaration has its own ID even if its JVM slot is reused later.
-pub(in crate::java::compiler::emit::body) type Assignments = HashMap<usize, Assignment>;
+// Most methods only need one word. Later declaration ids can be sparse
+// after leaving nested scopes, so only allocate words with live entries.
+#[derive(Clone, Default)]
+pub(in crate::java::compiler::emit::body) struct Assignments {
+    first: Word,
+    more: HashMap<usize, Word>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Word {
+    present: u64,
+    assigned: u64,
+    // Inverted so zero-initialized entries are definitely unassigned.
+    may_be_written: u64,
+}
+
+impl Word {
+    fn merge(&mut self, other: Self) {
+        self.present |= other.present;
+        self.assigned &= other.assigned;
+        self.may_be_written |= other.may_be_written;
+    }
+}
+
+impl FromIterator<(usize, Assignment)> for Assignments {
+    fn from_iter<T: IntoIterator<Item = (usize, Assignment)>>(iter: T) -> Self {
+        let mut states = Self::default();
+        for (id, state) in iter {
+            let word = if id < 64 {
+                &mut states.first
+            } else {
+                states.more.entry(id / 64).or_default()
+            };
+            let mask = 1u64 << (id % 64);
+            word.present |= mask;
+            word.assigned =
+                (word.assigned & !mask) | (u64::from(state.definitely_assigned()) << (id % 64));
+            word.may_be_written = (word.may_be_written & !mask)
+                | (u64::from(!state.definitely_unassigned()) << (id % 64));
+        }
+        states
+    }
+}
+
+impl Assignments {
+    pub(in crate::java::compiler::emit::body) fn get(&self, id: &usize) -> Option<Assignment> {
+        let word = if *id < 64 {
+            &self.first
+        } else {
+            self.more.get(&(id / 64))?
+        };
+        let mask = 1u64 << (id % 64);
+        if word.present & mask == 0 {
+            return None;
+        }
+        Some(
+            match (word.assigned & mask != 0, word.may_be_written & mask != 0) {
+                (false, false) => Assignment::Unassigned,
+                (false, true) => Assignment::MaybeAssigned,
+                (true, false) => Assignment::Vacuous,
+                (true, true) => Assignment::Assigned,
+            },
+        )
+    }
+
+    fn merge_write(&mut self, id: usize) {
+        let word = if id < 64 {
+            &mut self.first
+        } else if let Some(word) = self.more.get_mut(&(id / 64)) {
+            word
+        } else {
+            return;
+        };
+        word.may_be_written |= word.present & (1u64 << (id % 64));
+    }
+}
 
 #[derive(Default)]
 pub(super) struct LoopEntry {
@@ -15,12 +90,16 @@ pub(super) struct LoopEntry {
 }
 
 fn merge(left: &mut Assignments, right: &Assignments) {
-    for (id, state) in left.iter_mut() {
-        *state = merge_state(*state, right.get(id).copied().unwrap_or_default());
+    left.first.merge(right.first);
+    for (index, word) in &mut left.more {
+        word.merge(right.more.get(index).copied().unwrap_or_default());
     }
-    for (&id, &state) in right {
-        left.entry(id)
-            .or_insert_with(|| merge_state(Assignment::Unassigned, state));
+    for (&index, &word) in &right.more {
+        left.more.entry(index).or_insert_with(|| {
+            let mut added = Word::default();
+            added.merge(word);
+            added
+        });
     }
 }
 
@@ -137,11 +216,11 @@ impl BodyEmitter<'_, '_, '_> {
     ) {
         for local in self.locals.values_mut() {
             if let Some(id) = local.assignment_id {
-                local.assignment = state.get(&id).copied().unwrap_or_default();
+                local.assignment = state.get(&id).unwrap_or_default();
             }
         }
         for field in self.final_fields.values_mut() {
-            field.assignment = state.get(&field.id).copied().unwrap_or_default();
+            field.assignment = state.get(&field.id).unwrap_or_default();
         }
     }
 
@@ -217,12 +296,9 @@ impl BodyEmitter<'_, '_, '_> {
             for label in &mut self.flow.labels {
                 if label.offset.is_none()
                     && label.last_predecessor >= start
-                    && let Some(state) = label
-                        .assignments
-                        .as_mut()
-                        .and_then(|states| states.get_mut(&id))
+                    && let Some(states) = label.assignments.as_mut()
                 {
-                    *state = merge_state(*state, Assignment::Assigned);
+                    states.merge_write(id);
                 }
             }
             if let Some(local) = self
@@ -247,10 +323,51 @@ impl BodyEmitter<'_, '_, '_> {
         // The handler can run before any instruction in the protected range
         // has completed, or after a write in that range.
         for id in &self.flow.writes[writes_start..] {
-            if let Some(state) = entry.get_mut(id) {
-                *state = merge_state(*state, Assignment::Assigned);
-            }
+            entry.merge_write(*id);
         }
         entry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_joins_preserve_all_states_and_missing_declarations() {
+        use Assignment::*;
+        let states = [
+            None,
+            Some(Assigned),
+            Some(Unassigned),
+            Some(MaybeAssigned),
+            Some(Vacuous),
+        ];
+        for id in [0, 1, 63, 64, 65, 127, 128, 65535] {
+            let neighbor = id ^ 1;
+            for left in states {
+                for right in states {
+                    let mut actual: Assignments = left
+                        .map(|s| (id, s))
+                        .into_iter()
+                        .chain([(neighbor, Assigned)])
+                        .collect();
+                    let incoming = right
+                        .map(|s| (id, s))
+                        .into_iter()
+                        .chain([(neighbor, Assigned)])
+                        .collect();
+                    merge(&mut actual, &incoming);
+                    let expected = left
+                        .or(right)
+                        .map(|_| merge_state(left.unwrap_or_default(), right.unwrap_or_default()));
+                    assert!(actual.get(&id) == expected);
+                    assert!(actual.get(&neighbor) == Some(Assigned));
+                    actual.merge_write(id);
+                    assert!(actual.get(&id) == expected.map(|s| merge_state(s, Assigned)));
+                    assert!(actual.get(&neighbor) == Some(Assigned));
+                }
+            }
+        }
     }
 }

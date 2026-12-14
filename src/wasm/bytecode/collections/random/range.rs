@@ -51,7 +51,14 @@ pub(super) fn integer<R: Read + Seek>(
     let origin = || if ranged { W::LocalGet(1) } else { literal(0) };
     let (width, mask, bits, value) = (bound + 1, bound + 2, bound + 3, bound + 4);
     let legacy = linker.classes.target_release() < 17;
-    let generator = if legacy { OWNER } else { GENERATOR };
+    let split = linker.classes.builtin(class) == Some(split::OWNER_SPLIT);
+    let generator = if split {
+        split::OWNER_SPLIT
+    } else if legacy {
+        OWNER
+    } else {
+        GENERATOR
+    };
     let next = match kind {
         Integer::RandomInt => next_call(class, linker)?,
         Integer::Int => virtual_call(generator, "nextInt", "()I", linker)?,
@@ -68,7 +75,7 @@ pub(super) fn integer<R: Read + Seek>(
         code,
     );
     code.extend([W::LocalGet(bound), origin(), sub(), W::LocalSet(width)]);
-    if legacy && ranged && !wide {
+    if legacy && !split && ranged && !wide {
         let bounded = virtual_call(OWNER, "nextInt", "(I)I", linker)?;
         code.extend([
             W::LocalGet(width),
@@ -212,7 +219,35 @@ pub(super) fn floating<R: Read + Seek>(
         ("nextFloat", "()F", "(F)F")
     };
     let legacy = linker.classes.target_release() < 17;
-    let draw = virtual_call(if legacy { OWNER } else { GENERATOR }, name, desc, linker)?;
+    let split = linker.classes.builtin(class) == Some(split::OWNER_SPLIT);
+    let draw = virtual_call(
+        if split {
+            split::OWNER_SPLIT
+        } else if legacy {
+            OWNER
+        } else {
+            GENERATOR
+        },
+        name,
+        desc,
+        linker,
+    )?;
+    if legacy && split {
+        code.extend([
+            if ranged { W::LocalGet(1) } else { literal(0.0) },
+            W::LocalGet(bound),
+            lt(),
+        ]);
+        require(
+            if ranged {
+                RANGE_ERROR
+            } else {
+                "bound must be positive"
+            },
+            linker,
+            code,
+        );
+    }
     let math = Builtin::Language(crate::wasm::bytecode::language::Class::Math);
     let extended = linker.classes.target_release() >= 21;
     if !legacy {

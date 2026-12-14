@@ -65,6 +65,7 @@ impl Exchange {
         };
         self.status = status;
         self.body.clear();
+        self.encoding.discard_buffer();
         self.headers.remove(header::CONTENT_LENGTH);
         self.pending_error = Some(Report {
             status,

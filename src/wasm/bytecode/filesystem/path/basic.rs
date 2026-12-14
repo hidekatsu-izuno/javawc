@@ -32,20 +32,20 @@ use super::{
 };
 
 pub(super) const QUERY: &str = "(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/BasicFileAttributes;";
-const VIEW: &str = "(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/FileAttributeView;";
+pub(super) const VIEW: &str = "(Ljava/nio/file/Path;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/FileAttributeView;";
 const READ: &str = "()Ljava/nio/file/attribute/BasicFileAttributes;";
-const SET: &str = "(Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;)V";
+pub(super) const SET: &str = "(Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;)V";
 const SIZE: &str = "(Ljava/nio/file/Path;)J";
 const LAST_MODIFIED: &str =
     "(Ljava/nio/file/Path;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/FileTime;";
 const SET_MODIFIED: &str =
     "(Ljava/nio/file/Path;Ljava/nio/file/attribute/FileTime;)Ljava/nio/file/Path;";
-const TIME: &str = "()Ljava/nio/file/attribute/FileTime;";
-const LINK_OPTIONS: &str = "[Ljava/nio/file/LinkOption;";
+pub(super) const TIME: &str = "()Ljava/nio/file/attribute/FileTime;";
+pub(super) const LINK_OPTIONS: &str = "[Ljava/nio/file/LinkOption;";
 const LONG_TEXT: &str = "(J)Ljava/lang/String;";
 const DOS_READ: &str = "()Ljava/nio/file/attribute/DosFileAttributes;";
 const DOS_VIEW: Builtin = Builtin::NioPath(Class::FileStore(file_store::Kind::Dos));
-const BASIC_VIEW: Builtin = Builtin::NioPath(Class::FileStore(file_store::Kind::Basic));
+pub(super) const BASIC_VIEW: Builtin = Builtin::NioPath(Class::FileStore(file_store::Kind::Basic));
 const FILE_TIME: Builtin = Builtin::NioPath(Class::FileTime);
 const FILESYSTEM_PROVIDER: Builtin = Builtin::NioPath(Class::Provider);
 const CACHED_KEY: u32 = 1;

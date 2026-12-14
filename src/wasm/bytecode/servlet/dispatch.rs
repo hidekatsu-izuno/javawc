@@ -29,6 +29,7 @@ pub(super) enum Operation {
     Call(i32),
     Type,
     Mapping,
+    DefaultMapping,
     Values,
     ValueOf,
 }
@@ -81,6 +82,18 @@ impl Operation {
                 mapping("current", class, 1, linker, &mut code)?;
                 vec![PAYLOAD]
             }
+            Self::DefaultMapping => {
+                let empty = concat::word("", linker);
+                let implementation = linker.builtin_instance(Builtin::Servlet(Class::MappingImpl));
+                code.extend([
+                    W::Call(empty),
+                    W::Call(empty),
+                    W::Call(empty),
+                    W::RefNull(super::super::link::NULL_REF),
+                    W::StructNew(implementation),
+                ]);
+                Vec::new()
+            }
             Self::Values => {
                 enums::values(builtin, linker, &mut code)?;
                 Vec::new()
@@ -113,17 +126,20 @@ fn lookup<R: Read + Seek>(
             W::LocalGet(2),
             cast(chars),
             W::ArrayLen,
-            W::If(BlockType::Empty),
+            W::If(BlockType::Result(ValType::I32)),
             W::LocalGet(2),
             cast(chars),
             W::I32Const(0),
             W::ArrayGetU(chars),
             W::I32Const(i32::from(b'/')),
             W::I32Ne,
+            W::Else,
+            W::I32Const(1),
+            W::End,
             W::If(BlockType::Empty),
         ]);
         throw(Builtin::IllegalArgumentException, linker, code);
-        code.extend([W::End, W::End]);
+        code.push(W::End);
     }
     if mode == abi::DISPATCH_RELATIVE {
         code.extend(get(class, 0, 0));

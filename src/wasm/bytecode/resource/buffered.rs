@@ -168,6 +168,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Reset,
     MarkSupported,
     Close,
+    Transfer,
 }
 
 impl Method {
@@ -182,6 +183,7 @@ impl Method {
         ("reset", "()V", Self::Reset),
         ("markSupported", "()Z", Self::MarkSupported),
         ("close", "()V", Self::Close),
+        ("transferTo", super::stream::TRANSFER, Self::Transfer),
     ];
 
     pub fn find(name: &str, descriptor: &str) -> Option<Self> {
@@ -198,13 +200,18 @@ impl Method {
             .map(|&(name, descriptor, _)| (name, descriptor))
     }
 
-    pub fn access(self) -> u16 {
-        PUBLIC
-            | if matches!(self, Self::Init(_) | Self::MarkSupported) {
-                0
-            } else {
-                SYNCHRONIZED
-            }
+    pub fn since(self) -> u16 {
+        if matches!(self, Self::Transfer) {
+            21
+        } else {
+            8
+        }
+    }
+
+    pub fn access(self, release: u16) -> u16 {
+        let synchronized = !matches!(self, Self::Init(_) | Self::MarkSupported | Self::Close)
+            && !(21..=23).contains(&release);
+        PUBLIC | if synchronized { SYNCHRONIZED } else { 0 }
     }
 
     pub fn emit<R: Read + Seek>(
@@ -214,6 +221,10 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let bytes = linker.classes.load("[B")?;
+        if matches!(self, Self::Transfer) {
+            code.extend([W::LocalGet(1), W::RefIsNull]);
+            throw_if(Builtin::NullPointerException, "out", linker, &mut code);
+        }
         if !matches!(
             self,
             Self::Init(_) | Self::Mark | Self::MarkSupported | Self::Close
@@ -265,6 +276,7 @@ impl Method {
                 vec![]
             }
             Self::ReadRange => read_range(stream, bytes, linker, &mut code)?,
+            Self::Transfer => transfer(stream, bytes, linker, &mut code)?,
             Self::Skip => skip(stream, linker, &mut code)?,
             Self::Available => available(stream, linker, &mut code)?,
             Self::Mark => {
@@ -460,6 +472,122 @@ pub(in crate::wasm::bytecode) fn fill<R: Read + Seek>(
     ))
 }
 
+fn transfer<R: Read + Seek>(
+    stream: u32,
+    bytes: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::java::classfile::MethodRef;
+    use crate::wasm::bytecode::{documents, filesystem};
+    const AVAILABLE: u32 = 2;
+    const SCRATCH: u32 = 3;
+    const COUNT_OUT: u32 = 4;
+    const FAILURE: u32 = 5;
+    let base = MethodRef {
+        class: Builtin::InputStream.name().into(),
+        name: "transferTo".into(),
+        descriptor: super::stream::TRANSFER.into(),
+    };
+    // The generic loop must see subclass overrides and preserve a live mark.
+    field(stream, MARK, 0, code);
+    code.extend([
+        W::I32Const(-1),
+        W::I32Ne,
+        W::LocalGet(0),
+        W::Call(linker.object_class_function()),
+        W::Call(linker.class_mirror(stream).1),
+        W::RefEq,
+        W::I32Eqz,
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(linker.special_call(stream, &base, false)?.0),
+        W::Return,
+        W::End,
+    ]);
+    remaining(stream, code);
+    code.extend([
+        W::LocalTee(AVAILABLE),
+        W::I32Const(0),
+        W::I32GtS,
+        W::If(BlockType::Empty),
+    ]);
+    let trusted = linker.classes.target_release() >= 25;
+    if trusted {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(linker.object_class_function()),
+            W::LocalSet(SCRATCH),
+        ]);
+        for (i, class) in [
+            Builtin::Document(documents::Class::ByteArrayOutput),
+            Builtin::NioPath(filesystem::path::Class::FileOutput),
+            Builtin::Document(documents::Class::PipedOutputStream),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let class = linker.classes.load_builtin(class);
+            code.extend([
+                W::LocalGet(SCRATCH),
+                W::Call(linker.class_mirror(class).1),
+                W::RefEq,
+            ]);
+            if i != 0 {
+                code.push(W::I32Or);
+            }
+        }
+        code.extend([W::If(BlockType::Empty), W::LocalGet(1)]);
+        array_contents(stream, bytes, code);
+        field(stream, POSITION, 0, code);
+        code.extend([
+            W::LocalGet(AVAILABLE),
+            W::Call(virtual_call(
+                Builtin::OutputStream,
+                "write",
+                "([BII)V",
+                linker,
+            )?),
+            W::Else,
+        ]);
+    }
+    // Never expose consumed bytes or let arbitrary sinks mutate our buffer.
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        W::ArrayNewDefault(bytes),
+        W::LocalTee(SCRATCH),
+        cast(bytes),
+        W::I32Const(0),
+    ]);
+    array_contents(stream, bytes, code);
+    field(stream, POSITION, 0, code);
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        copy(bytes),
+        W::LocalGet(1),
+        W::LocalGet(SCRATCH),
+        W::Call(virtual_call(
+            Builtin::OutputStream,
+            "write",
+            "([B)V",
+            linker,
+        )?),
+    ]);
+    if trusted {
+        code.push(W::End);
+    }
+    put_with(stream, POSITION, code, |code| field(stream, COUNT, 0, code));
+    code.push(W::End);
+    // A sink can close the stream while consuming the prefix.
+    field(stream, IN, 0, code);
+    code.push(W::RefIsNull);
+    throw_if(Builtin::IOException, "Stream closed", linker, code);
+    super::stream::delegate_transfer(stream, AVAILABLE, COUNT_OUT, FAILURE, linker, code)?;
+    Ok(vec![ValType::I32, PAYLOAD, ValType::I64, PAYLOAD])
+}
+
 fn read_range<R: Read + Seek>(
     stream: u32,
     bytes: u32,
@@ -486,11 +614,48 @@ fn read_range<R: Read + Seek>(
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
+        W::Block(BlockType::Empty),
+    ]);
+    // With an empty buffer and no mark a large read can go straight to
+    // the caller's array. This also preserves the wrapped stream's read sizes.
+    remaining(stream, code);
+    code.push(W::I32Eqz);
+    field(stream, MARK, 0, code);
+    code.extend([
+        W::I32Const(0),
+        W::I32LtS,
+        W::I32And,
+        W::LocalGet(3),
+        W::LocalGet(READ),
+        W::I32Sub,
+        W::LocalTee(CHUNK),
+    ]);
+    array_contents(stream, bytes, code);
+    code.extend([W::ArrayLen, W::I32GeU, W::I32And, W::If(BlockType::Empty)]);
+    field(stream, IN, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(READ),
+        W::I32Add,
+        W::LocalGet(CHUNK),
+        W::Call(virtual_call(
+            Builtin::InputStream,
+            "read",
+            READ_RANGE,
+            linker,
+        )?),
+        W::LocalTee(CHUNK),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(3),
+        W::Br(1),
+        W::End,
         W::LocalGet(0),
         W::Call(linker.fill_input_buffer()),
         W::LocalTee(AVAILABLE),
         W::I32Eqz,
-        W::BrIf(1),
+        W::BrIf(2),
         W::LocalGet(3),
         W::LocalGet(READ),
         W::I32Sub,
@@ -510,6 +675,7 @@ fn read_range<R: Read + Seek>(
     code.extend([W::LocalGet(CHUNK), copy(bytes)]);
     advance(stream, W::LocalGet(CHUNK), code);
     code.extend([
+        W::End,
         W::LocalGet(READ),
         W::LocalGet(CHUNK),
         W::I32Add,

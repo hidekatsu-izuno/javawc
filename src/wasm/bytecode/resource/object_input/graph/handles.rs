@@ -8,12 +8,30 @@ const UNSHARED: Builtin = Builtin::Serialization(serialization::Class::UnsharedH
 
 pub(super) fn resolve<R: Read + Seek>(
     stream: u32,
+    stream_hook: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let (value, unshared, index, replacement) = (1, 2, 3, 4);
-    let mut code = vec![
-        W::LocalGet(value),
-        W::Call(linker.serialization_hook(serialization::hooks::Kind::ReadResolve)),
+    let mut code = Vec::new();
+    if stream_hook {
+        field(stream, SUBSTITUTION_ENABLED, 0, &mut code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(value),
+            W::Return,
+            W::End,
+            W::LocalGet(0),
+            W::LocalGet(value),
+            W::Call(protected(stream, "resolveObject", SUBSTITUTE, linker)?),
+        ]);
+    } else {
+        code.extend([
+            W::LocalGet(value),
+            W::Call(linker.serialization_hook(serialization::hooks::Kind::ReadResolve)),
+        ]);
+    }
+    code.extend([
         W::LocalTee(replacement),
         W::LocalGet(value),
         W::RefEq,
@@ -21,39 +39,43 @@ pub(super) fn resolve<R: Read + Seek>(
         W::LocalGet(value),
         W::Return,
         W::End,
-        W::LocalGet(unshared),
-        W::If(BlockType::Empty),
-        W::LocalGet(replacement),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-    ];
-    if linker.classes.target_release() >= 15 {
-        fail(
-            Builtin::NullPointerException,
-            "Cannot invoke \"Object.getClass()\" because \"rep\" is null",
-            linker,
-            &mut code,
-        );
-    } else {
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::NullPointerException),
-        ));
-    }
-    code.extend([
-        W::End,
-        W::LocalGet(replacement),
-        W::Call(linker.object_class_function()),
-        W::Call(virtual_call(Builtin::Class, "isArray", "()Z", linker)?),
-        W::If(BlockType::Empty),
-        W::LocalGet(replacement),
-        W::Call(linker.array_helper(crate::wasm::bytecode::arrays::Helper::Clone)),
-        W::LocalSet(replacement),
-        W::End,
-        W::End,
     ]);
+    if !stream_hook {
+        code.extend([
+            W::LocalGet(unshared),
+            W::If(BlockType::Empty),
+            W::LocalGet(replacement),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        if linker.classes.target_release() >= 15 {
+            fail(
+                Builtin::NullPointerException,
+                "Cannot invoke \"Object.getClass()\" because \"rep\" is null",
+                linker,
+                &mut code,
+            );
+        } else {
+            code.extend(exceptions::throw_new(
+                linker.exception(Builtin::NullPointerException),
+            ));
+        }
+        code.extend([
+            W::End,
+            W::LocalGet(replacement),
+            W::Call(linker.object_class_function()),
+            W::Call(virtual_call(Builtin::Class, "isArray", "()Z", linker)?),
+            W::If(BlockType::Empty),
+            W::LocalGet(replacement),
+            W::Call(linker.array_helper(crate::wasm::bytecode::arrays::Helper::Clone)),
+            W::LocalSet(replacement),
+            W::End,
+            W::End,
+        ]);
+    }
     if linker.classes.target_release() >= 9 {
         use crate::wasm::bytecode::arrays::ARRAY_HEAP;
-        // A readResolve replacement has its own type and, for arrays, length.
+        // A replacement has its own type and, for arrays, length.
         field(stream, FILTER, 0, &mut code);
         code.extend([
             W::RefIsNull,

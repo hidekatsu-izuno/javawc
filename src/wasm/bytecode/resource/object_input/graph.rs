@@ -9,6 +9,7 @@ mod filter;
 mod handles;
 pub(in crate::wasm::bytecode) mod named_fields;
 mod platform;
+pub(super) mod proxy;
 pub(in crate::wasm::bytecode) mod record;
 mod wire_values;
 
@@ -27,6 +28,7 @@ const TC_CLASS: i32 = 0x76;
 const TC_ENDBLOCKDATA: i32 = 0x78;
 const TC_EXCEPTION: i32 = 0x7b;
 const TC_LONGSTRING: i32 = 0x7c;
+const TC_PROXYCLASSDESC: i32 = 0x7d;
 const TC_ENUM: i32 = 0x7e;
 const WIRE_CLASS: Builtin = Builtin::Serialization(serialization::Class::Wire);
 const INVALID_CLASS: Builtin = Builtin::IoException(io::Class::InvalidClass);
@@ -85,6 +87,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     ConstructRecord,
     FindRecordField,
     Resolve,
+    Substitute,
     ReadList,
     ReadLinkedList,
     ReadTree(bool),
@@ -145,7 +148,9 @@ impl Helper {
             Self::BindDescriptor => wire_values::bind(stream, wire, linker),
             Self::ReadRecord => record::read(stream, wire, linker),
             Self::FindRecordField => record::find_field(linker),
-            Self::Resolve => handles::resolve(stream, linker),
+            Self::Resolve | Self::Substitute => {
+                handles::resolve(stream, self == Self::Substitute, linker)
+            }
             Self::ReadList => platform::read_list(stream, linker),
             Self::ReadLinkedList => platform::read_linked_list(stream, linker),
             Self::ReadTree(map) => platform::read_tree(stream, map, linker),
@@ -210,9 +215,25 @@ fn restore_mode(input: u32, block: u32, mode: u32, code: &mut Vec<W<'static>>) {
     code.push(W::End);
 }
 
+// Internal field signatures and enum names are strings with normal handles,
+// but do not participate in user substitution.
+const METADATA_STRING: i32 = 2;
+
 fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Result<Body> {
     let (token, temporary, value, index, store, grown) = (2, 3, 4, 5, 6, 7);
     let mut code = Vec::new();
+    let metadata = 8;
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(METADATA_STRING),
+        W::I32Eq,
+        W::LocalTee(metadata),
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::LocalSet(1),
+        W::End,
+    ]);
+    let substitute = linker.object_graph(Helper::Substitute);
     scalar(stream, 1, linker, &mut code)?;
     code.push(W::LocalSet(token));
 
@@ -271,15 +292,37 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
         linker,
         &mut code,
     )?;
-    code.extend([W::LocalGet(value), W::Return, W::End]);
+    code.extend([
+        W::LocalGet(metadata),
+        W::If(BlockType::Empty),
+        W::LocalGet(value),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(value),
+        W::LocalGet(1),
+        W::LocalGet(index),
+        W::Call(substitute),
+        W::Return,
+        W::End,
+    ]);
 
     matches_token(token, TC_ARRAY, &mut code);
     code.extend([
         W::LocalGet(0),
+        W::LocalGet(0),
         W::LocalGet(1),
         W::LocalGet(0),
         W::Call(linker.object_graph(Helper::Descriptor)),
+    ]);
+    // Save the handle index before nested array elements or the enum name.
+    field(stream, HANDLE_COUNT, 0, &mut code);
+    code.extend([
+        W::LocalSet(index),
         W::Call(linker.object_graph(Helper::ReadArray)),
+        W::LocalGet(1),
+        W::LocalGet(index),
+        W::Call(substitute),
         W::Return,
         W::End,
     ]);
@@ -308,10 +351,19 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
     matches_token(token, TC_ENUM, &mut code);
     code.extend([
         W::LocalGet(0),
+        W::LocalGet(0),
         W::LocalGet(1),
         W::LocalGet(0),
         W::Call(linker.object_graph(Helper::Descriptor)),
+    ]);
+    // Save the handle index before nested array elements or the enum name.
+    field(stream, HANDLE_COUNT, 0, &mut code);
+    code.extend([
+        W::LocalSet(index),
         W::Call(linker.object_graph(Helper::ReadEnum)),
+        W::LocalGet(1),
+        W::LocalGet(index),
+        W::Call(substitute),
         W::Return,
         W::End,
     ]);
@@ -327,6 +379,8 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
     fail(INVALID_CLASS, "null class descriptor", linker, &mut code);
     code.push(W::End);
     wire_values::check_object(wire, temporary, grown, linker, &mut code)?;
+    field(stream, HANDLE_COUNT, 0, &mut code);
+    code.push(W::LocalSet(index));
     if linker.classes.target_release() >= 16 {
         field(wire, wire_values::MIRROR, temporary, &mut code);
         code.extend([
@@ -336,6 +390,12 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
             W::LocalGet(1),
             W::LocalGet(temporary),
             W::Call(linker.object_graph(Helper::ReadRecord)),
+            W::LocalSet(value),
+            W::LocalGet(0),
+            W::LocalGet(value),
+            W::LocalGet(1),
+            W::LocalGet(index),
+            W::Call(substitute),
             W::Return,
             W::End,
         ]);
@@ -400,6 +460,12 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
         W::LocalGet(1),
         W::LocalGet(index),
         W::Call(linker.object_graph(Helper::Resolve)),
+        W::LocalSet(value),
+        W::LocalGet(0),
+        W::LocalGet(value),
+        W::LocalGet(1),
+        W::LocalGet(index),
+        W::Call(substitute),
         W::Return,
         W::End,
     ]);
@@ -419,6 +485,7 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
             ValType::I32,
             PAYLOAD,
             PAYLOAD,
+            ValType::I32,
         ],
         code,
     ))
@@ -536,6 +603,9 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
     );
     code.extend([W::End, W::LocalGet(value), W::Return, W::End]);
 
+    matches_token(token, TC_PROXYCLASSDESC, &mut code);
+    proxy::read(stream, wire, linker, &mut code)?;
+    code.push(W::Else);
     code.extend([
         W::LocalGet(token),
         W::I32Const(TC_CLASSDESC),
@@ -676,6 +746,7 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         [W::LocalGet(grown)],
         &mut code,
     );
+    code.push(W::End);
     let filtered = linker.classes.target_release() >= 9;
     if filtered {
         field(stream, FILTER, 0, &mut code);
@@ -704,9 +775,16 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
         W::LocalSet(parent),
     ]);
     put(wire, fields::SUPER, value, [W::LocalGet(parent)], &mut code);
+    // A generated proxy class has no wire name, UID or declared fields.
+    // The proxy branch has already validated the resolved class and interfaces.
     code.extend([
+        W::LocalGet(token),
+        W::I32Const(TC_PROXYCLASSDESC),
+        W::I32Ne,
+        W::If(BlockType::Empty),
         W::LocalGet(value),
         W::Call(linker.object_graph(Helper::BindDescriptor)),
+        W::End,
     ]);
     put(wire, COMPLETE, value, [W::I32Const(1)], &mut code);
     code.extend([W::LocalGet(value), W::End]);
@@ -718,6 +796,7 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
             PAYLOAD,
             PAYLOAD,
             PAYLOAD,
+            ValType::I32,
         ],
         code,
     ))

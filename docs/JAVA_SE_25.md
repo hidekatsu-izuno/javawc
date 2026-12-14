@@ -4,8 +4,15 @@ Generated with OpenJDK 25.0.2+10-69 by `bash tests/compare-java-se.sh`.
 Pass an optional output path to save missing types and members of matched types as TSV.
 
 Each cell shows matching javawc declarations divided by OpenJDK declarations.
-The reference covers unqualified exports of the modules required by `java.se`,
-including desktop UI APIs. It includes public and protected declarations with
+The reference covers unqualified exports of the modules required by `java.se`.
+The counts and missing-declaration TSV exclude `java.applet`, `javax.swing`,
+`java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
+`java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
+server-side types and their nested types. It also omits `java.awt.image.BufferStrategy`.
+See the [scope rules](../tests/JavaSeDeclarations.java) for the exact type list.
+The inventory omits desktop operations on `Toolkit`, full-screen and display mode
+controls on `GraphicsDevice`, and window translucency and screen buffer capabilities.
+The inventory includes public and protected declarations with
 visible enclosing types and excludes synthetic members and bridge methods.
 Types match by module, binary name, visibility and kind. Members must match
 on the declaring type, JVM name, descriptor, static status and visibility.
@@ -17,10 +24,9 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1104/1635 | 10237/15229 | 805/2271 |
+| java.base | 1118/1635 | 10478/15229 | 889/2271 |
 | java.compiler | 24/146 | 128/687 | 113/134 |
-| java.datatransfer | 0/12 | 0/84 | 0/12 |
-| java.desktop | 54/1692 | 390/17788 | 64/4543 |
+| java.desktop | 53/548 | 390/4973 | 64/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
 | java.management | 60/191 | 332/1460 | 14/113 |
@@ -37,25 +43,25 @@ exception declarations, annotations or compatibility with headless execution.
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
 | java.xml | 56/194 | 413/1494 | 52/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 1445/4293 | 13096/40500 | 1259/7819 |
+| Total | 1458/3137 | 13337/27601 | 1343/5432 |
 
 ## java.base
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.io | 80/86 | 768/833 | 37/89 |
-| java.lang | 113/129 | 1193/1553 | 144/666 |
+| java.io | 81/86 | 784/833 | 39/89 |
+| java.lang | 113/129 | 1208/1553 | 144/666 |
 | java.lang.annotation | 11/12 | 14/20 | 15/15 |
 | java.lang.classfile | 34/102 | 111/674 | 0/429 |
 | java.lang.classfile.attribute | 38/55 | 17/246 | 0/16 |
 | java.lang.classfile.constantpool | 5/26 | 5/111 | 0/17 |
 | java.lang.classfile.instruction | 0/37 | 0/125 | 0/9 |
-| java.lang.constant | 4/12 | 20/91 | 0/77 |
+| java.lang.constant | 5/12 | 36/91 | 50/77 |
 | java.lang.foreign | 0/25 | 0/244 | 0/17 |
-| java.lang.invoke | 16/25 | 219/279 | 33/52 |
+| java.lang.invoke | 21/25 | 255/279 | 49/52 |
 | java.lang.module | 16/19 | 86/136 | 12/12 |
 | java.lang.ref | 7/7 | 22/22 | 0/0 |
-| java.lang.reflect | 33/34 | 234/273 | 72/73 |
+| java.lang.reflect | 33/34 | 234/273 | 73/73 |
 | java.lang.runtime | 1/3 | 21/24 | 0/0 |
 | java.math | 4/4 | 121/147 | 28/28 |
 | java.net | 47/66 | 421/667 | 25/98 |
@@ -65,30 +71,30 @@ exception declarations, annotations or compatibility with headless execution.
 | java.nio.channels.spi | 4/6 | 14/47 | 0/0 |
 | java.nio.charset | 12/12 | 84/92 | 14/14 |
 | java.nio.charset.spi | 1/1 | 3/3 | 0/0 |
-| java.nio.file | 44/47 | 212/226 | 26/26 |
+| java.nio.file | 44/47 | 216/226 | 26/26 |
 | java.nio.file.attribute | 19/25 | 61/86 | 9/34 |
 | java.nio.file.spi | 2/2 | 33/33 | 0/0 |
 | java.security | 64/98 | 325/634 | 8/27 |
 | java.security.cert | 44/54 | 242/390 | 26/30 |
 | java.security.interfaces | 0/19 | 0/44 | 0/8 |
 | java.security.spec | 11/35 | 22/146 | 17/26 |
-| java.text | 19/35 | 264/471 | 34/88 |
+| java.text | 22/35 | 284/471 | 49/88 |
 | java.text.spi | 0/6 | 0/21 | 0/0 |
-| java.time | 19/19 | 666/748 | 37/43 |
+| java.time | 19/19 | 719/748 | 37/43 |
 | java.time.chrono | 9/21 | 160/375 | 3/17 |
 | java.time.format | 6/8 | 49/107 | 24/34 |
 | java.time.temporal | 15/16 | 111/115 | 51/58 |
 | java.time.zone | 3/6 | 28/62 | 0/3 |
-| java.util | 117/134 | 1782/2108 | 103/126 |
+| java.util | 118/134 | 1805/2108 | 103/126 |
 | java.util.concurrent | 76/81 | 931/1183 | 15/15 |
 | java.util.concurrent.atomic | 16/16 | 319/319 | 0/0 |
 | java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
 | java.util.function | 43/43 | 79/79 | 0/0 |
 | java.util.jar | 7/8 | 71/73 | 19/20 |
-| java.util.random | 1/7 | 27/90 | 0/0 |
+| java.util.random | 4/7 | 61/90 | 0/0 |
 | java.util.regex | 4/4 | 72/73 | 9/9 |
 | java.util.spi | 3/10 | 6/33 | 0/0 |
-| java.util.stream | 16/21 | 245/297 | 3/3 |
+| java.util.stream | 16/21 | 269/297 | 3/3 |
 | java.util.zip | 20/21 | 203/210 | 25/30 |
 | javax.crypto | 8/35 | 53/258 | 8/9 |
 | javax.crypto.interfaces | 0/4 | 0/8 | 0/3 |
@@ -113,27 +119,15 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.lang.model.util | 0/59 | 0/277 | 0/9 |
 | javax.tools | 17/24 | 95/150 | 26/32 |
 
-## java.datatransfer
-
-| Package | Types | Methods and constructors | Fields |
-|---|---:|---:|---:|
-| java.awt.datatransfer | 0/12 | 0/84 | 0/12 |
-
 ## java.desktop
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.applet | 0/5 | 0/48 | 0/0 |
-| java.awt | 14/161 | 95/2317 | 35/706 |
+| java.awt | 13/54 | 95/586 | 35/385 |
 | java.awt.color | 2/7 | 9/45 | 0/152 |
-| java.awt.desktop | 0/30 | 0/39 | 0/6 |
-| java.awt.dnd | 0/24 | 0/200 | 0/24 |
-| java.awt.event | 0/44 | 0/214 | 0/314 |
 | java.awt.font | 0/20 | 0/216 | 0/199 |
 | java.awt.geom | 5/36 | 36/602 | 4/106 |
-| java.awt.im | 0/4 | 0/27 | 0/15 |
-| java.awt.im.spi | 0/3 | 0/25 | 0/0 |
-| java.awt.image | 13/55 | 122/781 | 22/86 |
+| java.awt.image | 13/54 | 122/774 | 22/86 |
 | java.awt.image.renderable | 0/7 | 0/98 | 0/3 |
 | java.awt.print | 0/10 | 0/68 | 0/6 |
 | java.beans | 20/41 | 128/274 | 3/8 |
@@ -156,24 +150,6 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.sound.midi.spi | 0/4 | 0/22 | 0/0 |
 | javax.sound.sampled | 0/34 | 0/219 | 0/45 |
 | javax.sound.sampled.spi | 0/4 | 0/29 | 0/0 |
-| javax.swing | 0/243 | 0/4009 | 0/480 |
-| javax.swing.border | 0/11 | 0/113 | 0/45 |
-| javax.swing.colorchooser | 0/4 | 0/29 | 0/3 |
-| javax.swing.event | 0/49 | 0/166 | 0/43 |
-| javax.swing.filechooser | 0/4 | 0/43 | 0/0 |
-| javax.swing.plaf | 0/49 | 0/168 | 0/0 |
-| javax.swing.plaf.basic | 0/193 | 0/1760 | 0/390 |
-| javax.swing.plaf.metal | 0/70 | 0/558 | 0/51 |
-| javax.swing.plaf.multi | 0/31 | 0/446 | 0/30 |
-| javax.swing.plaf.nimbus | 0/6 | 0/47 | 0/9 |
-| javax.swing.plaf.synth | 0/51 | 0/735 | 0/70 |
-| javax.swing.table | 0/15 | 0/260 | 0/34 |
-| javax.swing.text | 0/116 | 0/1315 | 0/157 |
-| javax.swing.text.html | 0/44 | 0/333 | 0/244 |
-| javax.swing.text.html.parser | 0/10 | 0/102 | 0/75 |
-| javax.swing.text.rtf | 0/1 | 0/6 | 0/0 |
-| javax.swing.tree | 0/20 | 0/348 | 0/51 |
-| javax.swing.undo | 0/9 | 0/86 | 0/13 |
 
 ## java.instrument
 

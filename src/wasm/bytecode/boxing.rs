@@ -158,6 +158,16 @@ impl Primitive {
         code.extend(narrow(target.descriptor()));
     }
 
+    pub fn constant_resolution(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Int => "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Integer;",
+            Self::Long => "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Long;",
+            Self::Float => "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Float;",
+            Self::Double => "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Double;",
+            _ => return None,
+        })
+    }
+
     pub fn factory_descriptor(self) -> String {
         format!("({})L{};", self.descriptor(), self.wrapper())
     }
@@ -180,6 +190,8 @@ pub(super) enum Method {
         target: Primitive,
     },
     NumberValue,
+    DescribeConstable,
+    ResolveConstant(bool),
     NumberNarrow(Primitive),
     ParseBoolean {
         boxed: bool,
@@ -370,6 +382,21 @@ impl Method {
             return None;
         };
         source.value()?;
+        if let Some(typed) = source.constant_resolution() {
+            match (name, descriptor) {
+                ("describeConstable", "()Ljava/util/Optional;") => {
+                    return Some(Self::DescribeConstable);
+                }
+                (
+                    "resolveConstantDesc",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",
+                ) => return Some(Self::ResolveConstant(true)),
+                ("resolveConstantDesc", signature) if signature == typed => {
+                    return Some(Self::ResolveConstant(false));
+                }
+                _ => {}
+            }
+        }
         if let Some(method) = property::Method::find(source, name, descriptor) {
             return Some(Self::Property(method));
         }
@@ -555,6 +582,7 @@ impl Method {
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::DescribeConstable | Self::ResolveConstant(_) => 12,
             Self::ParseSequence(_) => 9,
             Self::Unsigned(method) => method.since(),
             _ => 8,
@@ -585,7 +613,7 @@ impl Method {
                 | Self::Decode(_)
                 | Self::FloatingBits(_, _)
                 | Self::Classify(_, _, true) => STATIC,
-                Self::CompareTo(_, true) => BRIDGE | SYNTHETIC,
+                Self::CompareTo(_, true) | Self::ResolveConstant(true) => BRIDGE | SYNTHETIC,
                 Self::NumberValue => ABSTRACT,
                 _ => 0,
             }
@@ -599,6 +627,23 @@ impl Method {
     ) -> Result<Body> {
         let heap = HeapType::Concrete(class);
         let locals = match self {
+            Self::ResolveConstant(_) => {
+                code.push(W::LocalGet(0));
+                vec![]
+            }
+            Self::DescribeConstable => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(super::instant::static_call(
+                        class,
+                        Builtin::Http(super::http::Class::Optional),
+                        "of",
+                        "(Ljava/lang/Object;)Ljava/util/Optional;",
+                        linker,
+                    )?),
+                ]);
+                vec![]
+            }
             Self::Property(method) => method.emit(class, linker, &mut code)?,
             Self::Signum(wide) => {
                 let (zero, positive, negative) = if wide {

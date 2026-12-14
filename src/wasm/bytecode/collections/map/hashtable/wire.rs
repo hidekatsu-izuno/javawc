@@ -108,6 +108,7 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
     count: u32,
     factor: u32,
     capacity: u32,
+    check: Vec<W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -174,6 +175,7 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
         W::LocalSet(capacity),
         W::End,
     ]);
+    code.extend(check);
     receiver(class, owner, code);
     code.extend([W::LocalGet(factor), set(class, LOAD_FACTOR)]);
     receiver(class, owner, code);

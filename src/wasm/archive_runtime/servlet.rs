@@ -203,7 +203,32 @@ pub fn valid_url_pattern(pattern: &str) -> bool {
 }
 
 impl ServletMappings {
+    // Keep the order and index of every registration, including duplicates.
+    // Only routes have a binary representation. The rest of the deployment
+    // is an ordinary JSON object with an empty routes array.
     pub fn encode(&self) -> Result<Vec<u8>> {
+        if self.routes.len() < 8
+            || self.routes.len() > i32::MAX as usize
+            || self.routes.iter().any(|(slot, path)| {
+                *slot as usize >= self.names.len()
+                    || u16::try_from(*slot).is_err()
+                    || path.len() > u16::MAX as usize
+            })
+        {
+            return self.encode_json(&self.routes);
+        }
+        let mut bytes = b"JWR\x01".to_vec();
+        bytes.extend_from_slice(&(self.routes.len() as u32).to_le_bytes());
+        for (slot, path) in &self.routes {
+            bytes.extend_from_slice(&(*slot as u16).to_le_bytes());
+            bytes.extend_from_slice(&(path.len() as u16).to_le_bytes());
+            bytes.extend_from_slice(path.as_bytes());
+        }
+        bytes.extend_from_slice(&self.encode_json(&[])?);
+        Ok(bytes)
+    }
+
+    fn encode_json(&self, routes: &[(i32, String)]) -> Result<Vec<u8>> {
         if self.names.is_empty()
             && self.error_pages.is_empty()
             && self.filters.is_empty()
@@ -221,7 +246,7 @@ impl ServletMappings {
             && self.role_references.is_empty()
             && self.basic.is_none()
         {
-            return Ok(serde_json::to_vec(&self.routes)?);
+            return Ok(serde_json::to_vec(routes)?);
         }
         let filters: Vec<_> = self
             .filters
@@ -241,7 +266,7 @@ impl ServletMappings {
             })
             .collect();
         Ok(serde_json::to_vec(&json!({
-            "routes": self.routes,
+            "routes": routes,
             "names": self.names,
             "errors": self.error_pages,
             "filters": filters,
@@ -269,6 +294,48 @@ impl ServletMappings {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let Some(mut input) = bytes.strip_prefix(b"JWR") else {
+            return Self::decode_json(bytes);
+        };
+        ensure!(
+            input.first() == Some(&1),
+            "unsupported Servlet route version"
+        );
+        input = &input[1..];
+        let word = |input: &mut &[u8]| -> Result<u32> {
+            let (bytes, rest) = input
+                .split_first_chunk::<4>()
+                .context("truncated Servlet route header")?;
+            *input = rest;
+            Ok(u32::from_le_bytes(*bytes))
+        };
+        let count = word(&mut input)? as usize;
+        ensure!(
+            count > 0 && count <= i32::MAX as usize && count <= input.len() / 4,
+            "invalid Servlet route count"
+        );
+        let mut routes = Vec::with_capacity(count.min(4096));
+        for _ in 0..count {
+            let entry = word(&mut input)?;
+            let slot = (entry & 0xffff) as i32;
+            let path = input
+                .split_off(..(entry >> 16) as usize)
+                .context("truncated Servlet route")?;
+            routes.push((slot, std::str::from_utf8(path)?.to_owned()));
+        }
+        let mut deployment = Self::decode_json(input)?;
+        ensure!(
+            deployment.routes.is_empty()
+                && routes
+                    .iter()
+                    .all(|(slot, _)| (*slot as usize) < deployment.names.len()),
+            "invalid Servlet route target"
+        );
+        deployment.routes = routes;
+        Ok(deployment)
+    }
+
+    fn decode_json(bytes: &[u8]) -> Result<Self> {
         let value: Value = serde_json::from_slice(bytes)?;
         // Early binaries stored the Servlet routes as a bare array.
         let mut sessions = SessionSettings::default();
@@ -578,6 +645,50 @@ mod tests {
         FilterMapping, FilterTarget::*, ServletMappings, ServletRoleReferences, SessionSettings,
     };
     use crate::wasm::archive_runtime::{DISPATCH_FORWARD, DISPATCH_INCLUDE, DISPATCH_REQUEST};
+
+    #[test]
+    fn binary_routes_preserve_order_and_validate_records() {
+        let mut m = ServletMappings::decode(br#"[]"#).unwrap();
+        m.names = vec!["one".into(), "two".into()];
+        m.routes = ["", "/", "/店/*", "*.文", "/📚", "/a", "/b", "/a"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, path)| ((i % 2) as i32, path.into()))
+            .collect();
+        let data = m.encode().unwrap();
+        assert!(data.starts_with(b"JWR\x01"));
+        let decoded = ServletMappings::decode(&data).unwrap();
+        assert_eq!(decoded.names, m.names);
+        assert_eq!(decoded.routes, m.routes);
+        assert_eq!(
+            ServletMappings::decode(&m.encode_json(&m.routes).unwrap())
+                .unwrap()
+                .routes,
+            m.routes
+        );
+        for at in 0..data.len() {
+            assert!(ServletMappings::decode(&data[..at]).is_err(), "length {at}");
+        }
+        for (at, byte) in [(3, 2), (7, 255), (8, 2), (11, 255), (16, 255)] {
+            let mut corrupt = data.clone();
+            corrupt[at] = byte;
+            assert!(ServletMappings::decode(&corrupt).is_err(), "offset {at}");
+        }
+        let mut dual =
+            data[..8 + m.routes.iter().map(|(_, p)| 4 + p.len()).sum::<usize>()].to_vec();
+        dual.extend(m.encode_json(&m.routes).unwrap());
+        assert!(ServletMappings::decode(&dual).is_err());
+        m.routes[0].1 = "x".repeat(65536);
+        let oversized = m.encode().unwrap();
+        assert!(oversized.starts_with(b"{"));
+        assert_eq!(
+            ServletMappings::decode(&oversized).unwrap().routes,
+            m.routes
+        );
+        m.routes.pop();
+        m.routes[0].1.clear();
+        assert!(m.encode().unwrap().starts_with(b"{"));
+    }
 
     #[test]
     fn retains_dispatchers_and_named_routes_in_binary_metadata() {

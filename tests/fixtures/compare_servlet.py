@@ -17,10 +17,23 @@ import time
 from urllib.parse import quote
 
 
+def context_failure_events(output):
+    return re.findall(rb"^context-failure ([\w-]+ [\w-]+)$", output, re.M)
+
+
+context_failure_start = [
+    b"construct dynamic", b"construct tail", b"construct first", b"construct last",
+    b"initialize first", b"initialize last", b"initialize dynamic", b"initialize tail",
+]
+context_failure_stop = [b"destroy tail", b"destroy dynamic", b"destroy last", b"destroy first"]
+
+
 @contextlib.contextmanager
 def server(command, env=None):
     with tempfile.TemporaryFile() as log:
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
+        controlled_stop = context_listener_failure_probe and command[0] == "java"
+        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                   stdin=subprocess.PIPE if controlled_stop else None)
         try:
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline and process.poll() is None:
@@ -38,7 +51,10 @@ def server(command, env=None):
             log.seek(0)
             raise RuntimeError(log.read().decode(errors="replace"))
         finally:
-            process.terminate()
+            if controlled_stop:
+                process.stdin.close()
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -69,6 +85,21 @@ def server(command, env=None):
                 stopped = re.findall(rb"listener-stop (\w+)", output)
                 if stopped != [b"context", b"named"]:
                     raise RuntimeError(f"Listener shutdown failed: {output[-1500:]}")
+            if listener_context_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                stopped = re.findall(rb"listener-context-stop (.*)", log.read())
+                if stopped != [b"second:true", b"programmatic:true:restricted", b"declared:true:false:true"]:
+                    raise RuntimeError(f"Listener context shutdown failed: {stopped}")
+            if context_listener_failure_probe and sys.exc_info()[0] is None:
+                log.seek(0)
+                output = log.read()
+                events = context_failure_events(output)
+                if events != context_failure_start + [b"servlet initialized"] + context_failure_stop:
+                    raise RuntimeError(f"Context listener shutdown events differ: {events}")
+                if b"probe-destroy-first" not in output or b"probe-destroy-dynamic" not in output:
+                    raise RuntimeError(f"Missing contextDestroyed diagnostics: {output[-3000:]}")
+                if command[0] == cli and process.returncode != 0:
+                    raise RuntimeError(f"Listener failure escaped shutdown: {output[-3000:]}")
 
 
 def request(port, method, path):
@@ -111,6 +142,8 @@ def request(port, method, path):
             for field in fields:
                 connection.putheader("X-Probe-Date", field)
             connection.endheaders()
+        elif fixed_length_probe:
+            connection.request(method, path, headers={"Connection": "close"})
         elif upload_probe and method == "POST":
             body = (b'--upload-boundary\r\nContent-Disposition: form-data; name="upload"; filename="data.bin"\r\n'
                     b'Content-Type: application/octet-stream\r\n\r\n\x00\x7f\xff\r\n--upload-boundary--\r\n')
@@ -126,14 +159,20 @@ def request(port, method, path):
             connection.request(method, path + "?x=42", body=b"")
         if reply is None:
             reply = connection.getresponse()
+        if default_mapping_probe or event_source_probe or scope_attribute_failure_probe or session_binding_failure_probe or context_listener_failure_probe:
+            return (reply.status, reply.read())
         if options == ["--default-missing"]:
             return (reply.status, reply.getheader("X-Static"), reply.read())
         if options == ["--default-redispatch"]:
             return (reply.status, reply.getheader("X-Static"), reply.getheader("X-Error"), reply.read())
-        if date_headers_probe:
+        if date_headers_probe or writer_surrogate_probe:
             return (reply.status, reply.read())
         if response_reset_probe:
             cookies = sorted(value.split("=", 1)[0] for value in reply.headers.get_all("Set-Cookie", []))
+            return (reply.status, cookies, reply.read())
+        if session_cookie_order_probe:
+            cookies = [re.sub(r"^JSESSIONID=[0-9a-fA-F]{32}(?=;|$)", "JSESSIONID=current", value)
+                       for value in reply.headers.get_all("Set-Cookie", [])]
             return (reply.status, cookies, reply.read())
         if header_octets_probe:
             names = ("X-Bytes", "X-Mixed", "X-Outside", "X-Replaced", "X-Whitespace", "Set-Cookie")
@@ -152,6 +191,8 @@ def request(port, method, path):
         except http.client.IncompleteRead as error:
             body = error.partial
             complete = False
+        if fixed_length_probe:
+            return (reply.status, reply.getheader("Content-Length"), body, complete)
         if mounted:
             location = reply.getheader("Location")
             if location:
@@ -162,7 +203,12 @@ def request(port, method, path):
             return (reply.status, reply.getheader("Content-Type"), body, reply.getheader("Allow"))
         if security_probe and reply.status == 302:
             return (reply.status, reply.getheader("Location"))
-        if roles_probe or lifecycle_probe or security_probe or listener_probe or filter_probe or servlet_probe:
+        if request_listener_failure_probe or request_attribute_failure_probe:
+            if reply.status == 500 and b"Internal Server Error" in body:
+                body = b"default error report"
+            header = "X-Attribute-Result" if request_attribute_failure_probe else "X-Before-Listener"
+            return (reply.status, reply.getheader(header), body, complete)
+        if roles_probe or lifecycle_probe or security_probe or listener_probe or listener_context_probe or filter_probe or servlet_probe:
             # Compare custom success bodies, not container-specific error pages.
             return (reply.status, body if reply.status == 200 else None)
         reusable = False
@@ -255,6 +301,11 @@ async_io_handoff_probe = options == ["--async-io-handoff"]
 header_octets_probe = options in (["--header-octets"], ["--legacy-header-octets"])
 date_headers_probe = options in (["--date-headers"], ["--legacy-date-headers"])
 response_reset_probe = options in (["--response-reset"], ["--legacy-response-reset"])
+writer_surrogate_probe = options in (["--writer-surrogates"], ["--legacy-writer-surrogates"])
+session_cookie_order_probe = options in (["--session-cookie-order"], ["--legacy-session-cookie-order"])
+fixed_length_probe = options in (["--fixed-length"], ["--legacy-fixed-length"])
+default_mapping_probe = options in (["--default-mapping"], ["--legacy-default-mapping"])
+event_source_probe = options in (["--event-source"], ["--legacy-event-source"])
 mounted = options in (["--context-path"], ["--context-utf8"])
 pages_probe = options in (["--jsp-pages"], ["--jsp-only"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
@@ -263,6 +314,14 @@ availability_probe = dynamic_availability or options == ["--unavailable"]
 servlet_probe = options in (["--dynamic-servlets"], ["--legacy-servlets"], ["--startup-servlets"])
 filter_probe = options in (["--dynamic-filters"], ["--legacy-filters"])
 listener_probe = options in (["--dynamic-listeners"], ["--legacy-listeners"])
+listener_context_probe = options in (["--dynamic-listener-context"], ["--legacy-listener-context"],
+                                    ["--servlet5-listener-context"])
+context_listener_failure_probe = bool(options) and options[0] in (
+    "--context-listener-failure", "--legacy-context-listener-failure")
+request_listener_failure_probe = options in (["--request-listener-failure"], ["--legacy-request-listener-failure"])
+request_attribute_failure_probe = options in (["--request-attribute-failure"], ["--legacy-request-attribute-failure"])
+scope_attribute_failure_probe = options in (["--scope-attribute-failure"], ["--legacy-scope-attribute-failure"])
+session_binding_failure_probe = options in (["--session-binding-failure"], ["--legacy-session-binding-failure"])
 security_probe = options in (["--dynamic-security"], ["--legacy-security"])
 roles_probe = options in (["--declare-roles"], ["--legacy-roles"])
 lifecycle_probe = options in (["--lifecycle"], ["--lifecycle-complete"], ["--lifecycle-xml"])
@@ -320,6 +379,12 @@ if options == ["--locales"]:
         ("/locale", "en-US-posix,en-GB-oed,ja-JP-u-ca-japanese"),
     )]
 
+if default_mapping_probe:
+    cases = [("GET", "/mapping/child")]
+
+if event_source_probe:
+    cases = [("GET", "/event-source")]
+
 if options == ["--default-missing"]:
     cases = [("GET", path) for path in (
         "/assets/missing.txt", "/plain/missing.txt", "/assets/virtual",
@@ -331,6 +396,23 @@ if header_octets_probe:
 
 if response_reset_probe:
     cases = [("GET", f"/reset/{mode}") for mode in ("full", "buffer", "rotated", "new", "rotate-after", "committed")]
+
+if writer_surrogate_probe:
+    cases = [("GET", f"/writer-surrogate/{mode}") for mode in (
+        "split", "flush", "reset-buffer", "reset", "malformed", "copy-boundary", "end", "close", "latin1",
+        "utf16", "buffer-size",
+    )]
+
+if session_cookie_order_probe:
+    cases = [("GET", f"/session-cookie-order/{mode}") for mode in (
+        "sequence", "session-first", "collide", "rotate", "replaced", "committed-rotate",
+    )]
+
+if fixed_length_probe:
+    cases = [("GET", f"/fixed-length/{mode}") for mode in (
+        "short-stream", "short-writer", "short-empty", "short-flush", "short-close", "exact", "overflow",
+        "automatic", "no-content",
+    )] + [("HEAD", "/fixed-length/short-stream")]
 
 if date_headers_probe:
     cases = [("GET", ("/date", *fields)) for fields in (
@@ -416,7 +498,8 @@ if pages_probe:
     private_paths = ("/WEB-INF/view.jsp",)
     cases = [("GET", "/hello.jsp" + query) for query in
              ("", "?name=", "?name=A&name=B", "?name=%E6%97%A5%F0%9F%92%BB")]
-    cases += [("POST", "/hello.jsp?name=posted"), ("HEAD", "/hello.jsp"),
+    cases += [("GET", "/context.jsp"), ("POST", "/context.jsp?q=1&q=2"),
+              ("POST", "/hello.jsp?name=posted"), ("HEAD", "/hello.jsp"),
               ("GET", "/named?name=alias"), ("GET", "/report.jspx?name=xml"),
               ("GET", "/WEB-INF/view.jsp"), ("GET", "/include.jsp?name=include"),
               ("GET", "/send.jsp?view=/hello.jsp&name=forward"),
@@ -495,6 +578,31 @@ if listener_probe:
     reference_options = ["--listeners"]
     cases = [("GET", "/events")] * 2
 
+if listener_context_probe:
+    reference_options = ["--listeners"]
+    cases = [("GET", "/listener-context")]
+
+if context_listener_failure_probe:
+    reference_options = ["--listener-failure"]
+    cases = [("GET", "/probe")]
+
+if request_listener_failure_probe:
+    cases = [("GET", path) for path in ("/init", "/snapshot", "/destroy", "/snapshot",
+                                        "/flushed", "/snapshot", "/async", "/snapshot")]
+
+if request_attribute_failure_probe:
+    paths = ["/handled", "/snapshot", "/buffered", "/snapshot", "/flushed", "/snapshot"]
+    if options == ["--request-attribute-failure"]:
+        paths += ["/async", "/snapshot"]
+    paths += ["/async-recover", "/snapshot", "/async-completing", "/snapshot"]
+    cases = [("GET", path) for path in paths]
+
+if scope_attribute_failure_probe:
+    cases = [("GET", "/context"), ("GET", "/session")]
+
+if session_binding_failure_probe:
+    cases = [("GET", path) for path in ("/replacement", "/remove", "/clear", "/invalidate", "/listeners")]
+
 if filter_probe:
     reference_options = ["--listeners"]
     cases = [("GET", "/filtered/one"), ("GET", "/filtered/two"), ("GET", "/other")]
@@ -520,9 +628,35 @@ if mounted:
         prefix + ";v=123/api/resume", escaped + "/api/start", escaped + "/api/forward",
     )]
 
+if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdown":
+    phase = options[1]
+    commands = [
+        ("Tomcat", ["java", "-Djava.awt.headless=true", "-cp", classpath,
+                    "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]),
+        *((artifact, [cli, "serve", "--addr", "127.0.0.1:0", root / artifact])
+          for artifact in ("app.wasm", "app.component.wasm")),
+    ]
+    if phase == "construct":
+        required = [b"construct broken", b"construct also-broken", b"construct last"]
+        messages = (b"probe-construct-broken", b"probe-construct-also-broken")
+    else:
+        required = context_failure_start + context_failure_stop
+        messages = (b"probe-initialize-first", b"probe-initialize-dynamic", b"probe-destroy-first", b"probe-destroy-dynamic")
+    for name, command in commands:
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=45)
+        output = result.stdout
+        if (result.returncode == 0 or b"Serving HTTP on " in output
+                or context_failure_events(output) != required
+                or any(message not in output for message in messages)):
+            raise RuntimeError(f"{name} did not reject {phase} with the expected events and diagnostics: {output[-5000:]}")
+        print(f"PASS {name} ({phase} startup rejected)")
+    sys.exit(0)
+
 with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
     expected = [observe(port, *case) for case in cases]
+    if context_listener_failure_probe and expected != [(200, b"available")]:
+        raise RuntimeError(f"Tomcat context listener shutdown fixture failed: {expected}")
     if date_headers_probe:
         if (any(status != 200 for status, _ in expected)
                 or expected[0][1] != b"-1\n"
@@ -536,6 +670,28 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                        (200, ["JSESSIONID"]), (200, ["JSESSIONID"]), (201, committed_cookies)]
                 or any(b"sameSession=true" not in body for _, _, body in expected)):
             raise RuntimeError(f"Tomcat response reset probe failed: {expected}")
+    if writer_surrogate_probe:
+        bodies = [b"[\xf0\x9f\x98\x83]", b"[a\xf0\x9f\x98\x83b]", b"?]", b"?]",
+                  b"[?a??\xf0\x9f\x98\x83]", b"[" + b"x" * 8191 + b"\xf0\x9f\x98\x83]", b"[a", b"[a", b"[?]",
+                  b"\xfe\xff\x00[\xd8=\xde\x03\x00]", b"resize rejected=true"]
+        if expected != [(200, body) for body in bodies]:
+            raise RuntimeError(f"Tomcat writer surrogate probe failed: {expected}")
+    if session_cookie_order_probe:
+        generated = "JSESSIONID=current; Path=/; HttpOnly"
+        wire = [["pref=before", generated, "theme=after"], [generated, "pref=after"],
+                [generated, "pref=between", "JSESSIONID=wrong-two", "Jsessionid=case-different",
+                 "JSESSIONID-shadow=prefix-different"], [generated, "pref=between", generated],
+                ["custom=only", generated], [generated, "pref=after"]]
+        if ([(status, cookies) for status, cookies, _ in expected] != [(200, cookies) for cookies in wire]
+                or not expected[-1][2].endswith(b"rotated=true")):
+            raise RuntimeError(f"Tomcat session cookie order probe failed: {expected}")
+    if fixed_length_probe:
+        results = [(200, "7", b"part", False), (200, "7", b"\xc3\xa9\xe2\x82\xac", False),
+                   (200, "7", b"", False), (200, "7", b"part", False), (200, "7", b"part", False),
+                   (200, "7", b"1234567", True), (200, "7", b"1234567", True), (200, "7", b"1234567", True),
+                   (204, None, b"", True), (200, "7", b"", True)]
+        if expected != results:
+            raise RuntimeError(f"Tomcat fixed-length probe failed: {expected}")
     if header_octets_probe:
         status, fields, body = expected[0]
         wire = ((b"caf\xe9", b"\x80\xff"), (b"before", b"after\xb5"), (),
@@ -543,6 +699,15 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
         if (status != 200 or fields != wire or b"X-Outside listed true" not in body
                 or b"X-Outside listed false" not in body):
             raise RuntimeError(f"Tomcat header octets probe failed: {expected}")
+    if event_source_probe:
+        body = (b"true true true\n" + b"true true name\n" * 3
+                + b"true true true true\ntrue true true\nnull source true\n")
+        if expected != [(200, body)]:
+            raise AssertionError(expected)
+    if default_mapping_probe:
+        mapped = b"[/mapping/*,child,mapping,PATH]\n"
+        if expected != [(200, mapped * 2 + b"true\n[,,,null]\n[,,,null]\ntrue\n")]:
+            raise AssertionError(expected)
     if options == ["--default-missing"]:
         missing = b"The requested resource [/assets/missing.txt] is not available"
         results = [
@@ -629,6 +794,79 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 or b"-late -named -class -instance" not in expected[1][1]
                 or b"create session-attr rotate destroy closed" not in expected[0][1]):
             raise RuntimeError(f"Tomcat listener probe failed: {expected}")
+    if listener_context_probe:
+        getter = b"allowed" if options == ["--dynamic-listener-context"] else b"restricted"
+        result = (
+            b"initializer:false:true:true:true\n"
+            b"declared:true:true:false:true\n"
+            b"programmatic:true:startup:true:false:true\n"
+            b"mutations:restricted:restricted:restricted:restricted\n"
+            b"getters:restricted:restricted:restricted:" + b":".join([getter] * 3) + b"\n"
+            b"second:true:shared\n"
+            b"filter:false:true\n"
+            b"servlet:false:true\n"
+            b"request:true:shared:allowed:restricted:true:true:true:true\n"
+            b"include:null\n"
+            b"include:path\n"
+        )
+        if expected != [(200, result)]:
+            raise RuntimeError(f"Tomcat listener context probe failed: {expected}")
+    if request_listener_failure_probe:
+        initial = b"init-first;init-failure;error-attribute:init:true;"
+        destruction = b"init-first;init-failure;init-last;service;destroy-last;destroy-failure;error-attribute:destroy:true;"
+        failure = (500, None, b"default error report", True)
+        success = (201, "preserved", b"service response", True)
+        if expected != [failure, (200, None, initial, True), failure,
+                        (200, None, destruction, True), success, (200, None, destruction, True),
+                        success, (200, None, destruction, True)]:
+            raise RuntimeError(f"Tomcat request listener failure probe failed: {expected}")
+    if request_attribute_failure_probe:
+        trace = (
+            b"first:add:one;middle:true:one;dynamic:add:one;last:true:one;"
+            b"first:replace:one;middle:true:two;dynamic:replace:one;last:true:two;"
+            b"first:remove:two;middle:true:null;dynamic:remove:two;last:true:null;"
+        )
+        success = (201, "true", b"handler completed", True)
+        failure = (500, None, b"default error report", True)
+        snapshot = (200, None, trace, True)
+        async_failure = (500, "true", b"handler completed", True)
+        async_trace = trace + b"exception-event:replace;" * 4 + b"async-error:true:true;async-complete;"
+        result = [success, (200, None, trace + b"exception-event:remove;" * 4, True),
+                  failure, snapshot, success, snapshot]
+        if options == ["--request-attribute-failure"]:
+            result += [async_failure, (200, None, async_trace, True)]
+        result += [success, (200, None, async_trace, True),
+                   failure, (200, None, trace + b"async-complete;", True)]
+        if expected != result:
+            raise RuntimeError(f"Tomcat request attribute listener failure probe failed: {expected}")
+    if scope_attribute_failure_probe:
+        def events(scope, changes):
+            return "".join(f"{scope}:{listener}:{kind}:{value}:{current}:true;"
+                           for kind, value, current in changes
+                           for listener in ("first", "middle", "dynamic", "last"))
+
+        changes = [("add", "one", "one"), ("replace", "one", "two"), ("remove", "two", "null")]
+        context = events("context", changes) + "context-cleared:true:true"
+        session = (
+            events("session", changes + [("add", "last-value", "last-value")])
+            + "session-destroyed:true;"
+            + events("session", [("remove", "last-value", "invalidating")])
+            + "request-unaffected:true"
+        )
+        if expected != [(200, context.encode()), (200, session.encode())]:
+            raise RuntimeError(f"Tomcat context/session attribute listener probe failed: {expected}")
+    if session_binding_failure_probe:
+        replacement = (b"bound:first:true:null;add:first:first:true;returned;"
+                       b"unbound:first:null:replacement;replace:first:replacement:false;returned;current:replacement;")
+        removal = (b"bound:direct:true:null;add:direct:direct:true;unbound:direct:direct:null;threw:true;"
+                   b"bound:safe:true:null;add:safe:safe:true;unbound:safe:safe:null;remove:safe:null:true;current:null;")
+        invalidation = (b"bound:expired:true:null;add:expired:expired:true;unbound:expired:expired:invalid;"
+                        b"threw:true;current:invalid;")
+        listeners = (b"bound:one:true:null;add:one:one:true;bound:two:true:one;unbound:one:null:two;"
+                     b"replace:two:two:true;replace:two:two:false;unbound:two:two:invalid;remove:two:invalid:true;current:invalid;")
+        if expected != [(200, body + b"request-unaffected:true")
+                        for body in (replacement, removal, removal, invalidation, listeners)]:
+            raise RuntimeError(f"Tomcat session binding failure probe failed: {expected}")
     if security_probe:
         if ([status for status, _ in expected] != [200, 401, 403, 200, 302, 403, 401, 200, 200] * 2 + [403, 403]
                 or expected[0][1] != b"true 1 true closed GET\n"):

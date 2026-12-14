@@ -121,7 +121,16 @@ impl DateTime {
         use pattern::{DATE, OFFSET, TIME};
         let offset = available & OFFSET != 0;
         if !time_only(style) && available & DATE == 0 {
-            return Err(("Unsupported field: Year".into(), true));
+            let missing = if style == RFC_1123 && available & pattern::MONTH_DAY == 0 {
+                "DayOfMonth"
+            } else if available & pattern::YEAR_ONLY != 0 {
+                "MonthOfYear"
+            } else if available & pattern::YEAR_MONTH != 0 {
+                "DayOfMonth"
+            } else {
+                "Year"
+            };
+            return Err((format!("Unsupported field: {missing}"), true));
         }
         if !date_only(style) && available & TIME == 0 {
             return Err(("Unsupported field: HourOfDay".into(), true));

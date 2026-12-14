@@ -411,7 +411,10 @@ pub(in crate::wasm::bytecode) fn intern<R: Read + Seek>(
     let map = linker.builtin_instance(Builtin::Collections(
         crate::wasm::bytecode::collections::Class::HashMap,
     ));
-    let global = linker.global(Value::Ref(map));
+    // A descriptor resolved by a dynamically linked image must return the
+    // same MethodType as its caller. Keys compare actual class mirrors so
+    // unrelated classes with the same name under different loaders stay distinct.
+    let global = linker.builtin_global("java/lang/invoke/MethodType/intern", Value::Ref(map));
     let constructor = MethodRef {
         class: "java/util/HashMap".into(),
         name: "<init>".into(),

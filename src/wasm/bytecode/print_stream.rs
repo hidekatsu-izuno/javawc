@@ -35,10 +35,11 @@ const ERROR: u32 = AUTO + 1;
 const CLOSING: u32 = ERROR + 1;
 const CHARSET: u32 = CLOSING + 1;
 const FORMATTER: u32 = CHARSET + 1;
+const LEGACY_SEPARATOR: u32 = FORMATTER + 1;
 
 const I32: ValType = ValType::I32;
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const FIELDS: &[ValType] = &[I32, EXTERN, I32, I32, I32, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[I32, EXTERN, I32, I32, I32, PAYLOAD, PAYLOAD, PAYLOAD];
 
 pub(super) const RANGE: &str = "([BII)V";
 
@@ -303,6 +304,7 @@ impl Method {
             self,
             Self::Init { .. }
                 | Self::Charset
+                | Self::Text(Value::Text(concat::Argument::Object), _)
                 | Self::WriteBytes(_)
                 | Self::SetError(_)
                 | Self::CheckError
@@ -324,6 +326,24 @@ impl Method {
             } => init(class, destination, charset, linker, &mut code)?,
             Self::Charset => {
                 charset::get_charset(class, linker, &mut code);
+                Vec::new()
+            }
+            Self::Text(Value::Text(concat::Argument::Object), line) => {
+                // Invoke user toString() before acquiring the stream monitor.
+                // Reuse the locked base implementation, bypassing a subclass's
+                // println(String) override but preserving its print(String) hook.
+                let (target, _) = linker.special_call(
+                    class,
+                    &MethodRef {
+                        class: Builtin::PrintStream.name().into(),
+                        name: if line { "println" } else { "print" }.into(),
+                        descriptor: "(Ljava/lang/String;)V".into(),
+                    },
+                    false,
+                )?;
+                code.push(W::LocalGet(0));
+                concat::object_string(1, linker, &mut code)?;
+                code.push(W::Call(target));
                 Vec::new()
             }
             Self::Text(value, line) => text::print(class, value, line, linker, &mut code)?,
@@ -372,6 +392,7 @@ pub(super) fn console(class: u32, stream: i32, code: &mut Vec<W<'static>>) {
         W::I32Const(1),
         W::I32Const(0),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::StructNew(class),
@@ -456,6 +477,27 @@ fn init<R: Read + Seek>(
     });
     put(class, ENCODER, W::LocalGet(handle), code);
     put(class, CHARSET, W::LocalGet(chosen), code);
+    // The Java 8 BufferedWriter inside PrintStream captured the mutable
+    // property on construction. Later releases use System.lineSeparator().
+    if linker.classes.target_release() == 8 {
+        let property = super::instant::static_call(
+            class,
+            Builtin::System,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(0),
+            cast(class),
+            W::Call(concat::word("line.separator", linker)),
+            W::Call(property),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: LEGACY_SEPARATOR,
+            },
+        ]);
+    }
     if auto {
         put(class, AUTO, W::LocalGet(2), code);
     }

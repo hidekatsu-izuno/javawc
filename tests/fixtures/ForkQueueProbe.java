@@ -69,6 +69,33 @@ public class ForkQueueProbe extends RecursiveAction {
         System.out.println(getQueuedTaskCount());
     }
 
+    // Submit A, B, C in that order, with B owned by another worker.
+    // Popping either end of the local deque must skip B.
+    static void interleaved() {
+        CountDownLatch first = new CountDownLatch(1);
+        CountDownLatch middle = new CountDownLatch(1);
+        CountDownLatch drained = new CountDownLatch(1);
+        CountDownLatch finished = new CountDownLatch(1);
+        ForkJoinTask<?> other = ForkJoinTask.adapt(() -> {
+            waitFor(first);
+            new ForkQueueProbe('B').fork();
+            middle.countDown();
+            waitFor(drained);
+            System.out.println(getQueuedTaskCount() + "/" + id(pollNextLocalTask()) + "/" + getQueuedTaskCount());
+            finished.countDown();
+        });
+        other.fork();
+        new ForkQueueProbe('A').fork();
+        first.countDown();
+        waitFor(middle);
+        new ForkQueueProbe('C').fork();
+        System.out.println(getQueuedTaskCount() + "/" + id(pollNextLocalTask())
+                + "/" + id(peekNextLocalTask()) + "/" + id(pollNextLocalTask()) + "/" + getQueuedTaskCount());
+        drained.countDown();
+        waitFor(finished);
+        other.join();
+    }
+
     static void external() throws Exception {
         ForkJoinPool pool = new ForkJoinPool(1);
         CountDownLatch start = new CountDownLatch(1);
@@ -110,6 +137,8 @@ public class ForkQueueProbe extends RecursiveAction {
         run(new ForkJoinPool(1), ForkQueueProbe::local);
         run(new ForkJoinPool(1, ForkJoinPool.defaultForkJoinWorkerThreadFactory, null, true), ForkQueueProbe::local);
         run(new ForkJoinPool(2), ForkQueueProbe::steal);
+        run(new ForkJoinPool(2), ForkQueueProbe::interleaved);
+        run(new ForkJoinPool(2, ForkJoinPool.defaultForkJoinWorkerThreadFactory, null, true), ForkQueueProbe::interleaved);
         external();
     }
 }

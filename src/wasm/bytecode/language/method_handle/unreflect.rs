@@ -219,3 +219,89 @@ fn signature<R: Read + Seek>(
     ]);
     Ok(())
 }
+
+/// The invocation mirror has its accessible flag set by the originating
+/// lookup. Reflection returns a fresh mirror with ordinary access checks.
+pub(super) fn reflect_as<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const KIND_ID: u32 = 2;
+    const MIRROR: u32 = 3;
+    let handle = linker.classes.load_builtin(HANDLE);
+    nonnull(1, linker, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            HANDLE,
+            "asFixedArity",
+            "()Ljava/lang/invoke/MethodHandle;",
+            linker,
+        )?),
+        W::LocalSet(1),
+        W::Block(BlockType::Result(PAYLOAD)),
+    ]);
+    field(handle, KIND, 1, code);
+    code.extend([
+        W::LocalTee(KIND_ID),
+        W::I32Const(direct::BASE),
+        W::I32GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(KIND_ID),
+        W::I32Const(direct::BASE),
+        W::I32Sub,
+        W::Call(linker.direct_handle_member()?),
+        W::LocalTee(MIRROR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(MIRROR),
+        W::Br(2),
+        W::End,
+        W::End,
+    ]);
+    field(handle, TARGET, 1, code);
+    code.push(W::LocalSet(MIRROR));
+    for kind in Kind::ALL {
+        let class = linker.builtin_instance(kind.builtin());
+        let (low, high) = match kind {
+            Kind::Method => (member::STATIC_METHOD, member::VIRTUAL_METHOD),
+            Kind::Constructor => (member::CONSTRUCTOR, member::CONSTRUCTOR),
+            Kind::Field => (fields::PUT_STATIC, fields::GET_FIELD),
+        };
+        code.extend([
+            W::LocalGet(KIND_ID),
+            W::I32Const(low),
+            W::I32Sub,
+            W::I32Const(high - low),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+        ]);
+        for index in 0..linker.classes.field_types(class).count() as u32 {
+            if index == ACCESSIBLE {
+                code.push(W::I32Const(0));
+            } else {
+                field(class, index, MIRROR, code);
+            }
+        }
+        code.extend([W::StructNew(class), W::Br(1), W::End]);
+    }
+    crate::wasm::bytecode::exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(concat::word("not a direct method handle", linker)),
+        code,
+    );
+    code.extend([W::End, W::LocalSet(MIRROR)]);
+    nonnull(0, linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(MIRROR),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "cast",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    Ok(vec![ValType::I32, PAYLOAD])
+}

@@ -23,11 +23,11 @@ pub(super) fn scan<R: Read + Seek>(
         "(C)Ljava/lang/StringBuilder;",
         false,
     )?;
-    let length = virtual_call(
+    let append_range = virtual_call(
         linker,
         Builtin::StringBuilder.name(),
-        "length",
-        "()I",
+        "append",
+        "([CII)Ljava/lang/StringBuilder;",
         false,
     )?;
     let chars = linker.classes.load("[C")?;
@@ -36,7 +36,8 @@ pub(super) fn scan<R: Read + Seek>(
     code.push(W::LocalSet(PATTERN_LOCAL));
     code.extend(get(class, 0, PREFIX));
     code.push(W::LocalSet(PREFIX_LOCAL));
-    code.push(W::Loop(BlockType::Empty));
+    // All terminators share the same line construction code after the loop.
+    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
     code.extend(get(class, 0, CARRY));
     code.extend([
         W::LocalTee(UNIT),
@@ -67,11 +68,15 @@ pub(super) fn scan<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
+    // A partial separator at EOF is ordinary text.
+    code.extend(get(class, 0, MATCHED));
+    code.extend([W::LocalTee(COUNT), W::If(BlockType::Empty)]);
+    append_prefix(class, append_range, linker, code)?;
+    code.push(W::End);
     flags(class, 0, PENDING_CR, code);
     code.extend(get(class, 0, PARTIAL));
-    code.extend([W::Call(length), W::I32Or, W::If(BlockType::Empty)]);
-    line(class, false, linker, code)?;
-    code.extend([W::End, W::RefNull(NULL_REF), W::Return, W::End]);
+    code.extend([W::RefIsNull, W::I32Eqz, W::I32Or, W::BrIf(2)]);
+    code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
 
     code.extend([
         W::LocalGet(PATTERN_LOCAL),
@@ -88,7 +93,7 @@ pub(super) fn scan<R: Read + Seek>(
     ]);
     set(class, 0, CARRY, W::LocalGet(UNIT), code);
     code.push(W::End);
-    line(class, false, linker, code)?;
+    code.push(W::Br(3));
     code.extend([
         W::End,
         W::LocalGet(UNIT),
@@ -103,15 +108,10 @@ pub(super) fn scan<R: Read + Seek>(
         W::LocalGet(UNIT),
         W::I32Const(10),
         W::I32Eq,
-        W::If(BlockType::Empty),
+        W::BrIf(2),
     ]);
-    line(class, false, linker, code)?;
-    code.push(W::End);
-    code.extend(get(class, 0, PARTIAL));
-    code.extend([W::LocalGet(UNIT), W::Call(append), W::Drop, W::Else]);
-
-    code.extend(get(class, 0, PARTIAL));
-    code.extend([W::LocalGet(UNIT), W::Call(append), W::Drop]);
+    append_unit(class, append, linker, code)?;
+    code.push(W::Else);
     code.extend(get(class, 0, MATCHED));
     code.push(W::LocalSet(MATCHED_LOCAL));
     advance(
@@ -121,6 +121,7 @@ pub(super) fn scan<R: Read + Seek>(
         PREFIX_LOCAL,
         MATCHED_LOCAL,
         UNIT,
+        Some((class, internal("separatorPrefixes", PATTERN, linker)?)),
         code,
     );
     code.extend([
@@ -129,12 +130,33 @@ pub(super) fn scan<R: Read + Seek>(
         cast(chars),
         W::ArrayLen,
         W::I32Eq,
+        W::BrIf(2),
+    ]);
+    // The longest matching suffix remains pending. Emit the discarded
+    // prefix, then the current unit only if it is outside that suffix.
+    code.extend(get(class, 0, MATCHED));
+    code.extend([
+        W::LocalGet(MATCHED_LOCAL),
+        W::I32Sub,
+        W::LocalGet(MATCHED_LOCAL),
+        W::I32Eqz,
+        W::I32Eqz,
+        W::I32Add,
+        W::LocalTee(COUNT),
         W::If(BlockType::Empty),
     ]);
-    line(class, true, linker, code)?;
+    append_prefix(class, append_range, linker, code)?;
+    code.extend([
+        W::End,
+        W::LocalGet(MATCHED_LOCAL),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    append_unit(class, append, linker, code)?;
     code.push(W::End);
     set(class, 0, MATCHED, W::LocalGet(MATCHED_LOCAL), code);
-    code.extend([W::End, W::Br(0), W::End, W::Unreachable]);
+    code.extend([W::End, W::Br(0), W::End, W::End]);
+    line(class, linker, code)?;
     Ok(vec![
         ValType::I32,
         PAYLOAD,
@@ -212,9 +234,54 @@ fn refill<R: Read + Seek>(
     Ok(())
 }
 
+fn partial<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend(get(class, 0, PARTIAL));
+    code.extend([
+        W::LocalTee(BUFFER),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+    ]);
+    construct(Builtin::StringBuilder, BUFFER, linker, code)?;
+    code.extend([put(class, PARTIAL), W::End, W::LocalGet(BUFFER)]);
+    Ok(())
+}
+
+fn append_unit<R: Read + Seek>(
+    class: u32,
+    append: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    partial(class, linker, code)?;
+    code.extend([W::LocalGet(UNIT), W::Call(append), W::Drop]);
+    Ok(())
+}
+
+fn append_prefix<R: Read + Seek>(
+    class: u32,
+    append: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    partial(class, linker, code)?;
+    code.extend([
+        W::LocalGet(PATTERN_LOCAL),
+        W::I32Const(0),
+        W::LocalGet(COUNT),
+        W::Call(append),
+        W::Drop,
+    ]);
+    Ok(())
+}
+
 fn line<R: Read + Seek>(
     class: u32,
-    custom: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -226,34 +293,22 @@ fn line<R: Read + Seek>(
         false,
     )?;
     code.extend(get(class, 0, PARTIAL));
-    code.push(W::Call(stringify));
-    if custom {
-        let length = virtual_call(
-            linker,
-            Builtin::StringBuilder.name(),
-            "length",
-            "()I",
-            false,
-        )?;
-        let substring = virtual_call(
-            linker,
-            Builtin::String.name(),
-            "substring",
-            "(II)Ljava/lang/String;",
-            false,
-        )?;
-        code.push(W::I32Const(0));
-        code.extend(get(class, 0, PARTIAL));
+    code.extend([
+        W::LocalTee(BUFFER),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    if matches!(linker.classes.target_release(), 17 | 25) {
+        code.push(W::Call(linker.string_literal(&[]).1));
+    } else {
         code.extend([
-            W::Call(length),
-            W::LocalGet(MATCHED_LOCAL),
-            W::I32Sub,
-            W::Call(substring),
+            W::I32Const(0),
+            W::ArrayNewDefault(linker.classes.load("[C")?),
+            W::StructNew(linker.runtime_string()),
         ]);
     }
-    code.extend([W::LocalGet(0), cast(class)]);
-    construct(Builtin::StringBuilder, BUFFER, linker, code)?;
-    code.push(put(class, PARTIAL));
+    code.extend([W::Else, W::LocalGet(BUFFER), W::Call(stringify), W::End]);
+    set(class, 0, PARTIAL, W::RefNull(NULL_REF), code);
     set(class, 0, MATCHED, W::I32Const(0), code);
     mark(class, 0, 0, PENDING_CR, code);
     code.push(W::Return);
@@ -293,7 +348,7 @@ pub(super) fn prefix_table<R: Read + Seek>(
         W::ArrayGetU(chars),
         W::LocalSet(UNIT),
     ]);
-    advance(chars, ints, PATTERN, TABLE, MATCHED, UNIT, code);
+    advance(chars, ints, PATTERN, TABLE, MATCHED, UNIT, None, code);
     code.extend([
         W::LocalGet(TABLE),
         cast(ints),
@@ -327,6 +382,7 @@ fn advance(
     table: u32,
     matched: u32,
     unit: u32,
+    lazy: Option<(u32, u32)>,
     code: &mut Vec<W<'static>>,
 ) {
     let equal = [
@@ -345,8 +401,31 @@ fn advance(
         W::BrIf(1),
     ]);
     code.extend(equal.iter().cloned());
+    code.push(W::BrIf(1));
+    if let Some((class, build)) = lazy {
+        // A one-unit prefix has no proper nonempty suffix.
+        code.extend([
+            W::LocalGet(matched),
+            W::I32Const(1),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::LocalSet(matched),
+            W::Br(2),
+            W::End,
+            W::LocalGet(table),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            cast(class),
+            W::LocalGet(pattern),
+            W::Call(build),
+            W::LocalTee(table),
+            put(class, PREFIX),
+            W::End,
+        ]);
+    }
     code.extend([
-        W::BrIf(1),
         W::LocalGet(table),
         cast(ints),
         W::LocalGet(matched),

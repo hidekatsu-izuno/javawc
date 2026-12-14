@@ -112,6 +112,52 @@ pub(crate) fn platform_method_signature(
     if let Some(signature) = generic_signatures::lookup(owner, name, descriptor, release) {
         return Some(signature);
     }
+    if owner == "java/lang/Module" && release >= 9 {
+        match (name, descriptor) {
+            ("addUses", "(Ljava/lang/Class;)Ljava/lang/Module;") => {
+                return Some("(Ljava/lang/Class<*>;)Ljava/lang/Module;");
+            }
+            ("canUse", "(Ljava/lang/Class;)Z") => return Some("(Ljava/lang/Class<*>;)Z"),
+            _ => {}
+        }
+    }
+    if owner == "java/lang/invoke/ConstantBootstraps" && release >= 11 {
+        return match name {
+            "nullConstant" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;)Ljava/lang/Object;",
+            ),
+            "primitiveClass" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;)Ljava/lang/Class<*>;",
+            ),
+            "enumConstant" => Some(
+                "<E:Ljava/lang/Enum<TE;>;>(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<TE;>;)TE;",
+            ),
+            "getStaticFinal"
+                if descriptor
+                    .ends_with("Ljava/lang/Class;Ljava/lang/Class;)Ljava/lang/Object;") =>
+            {
+                Some(
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;Ljava/lang/Class<*>;)Ljava/lang/Object;",
+                )
+            }
+            "getStaticFinal" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;)Ljava/lang/Object;",
+            ),
+            "invoke" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;Ljava/lang/invoke/MethodHandle;[Ljava/lang/Object;)Ljava/lang/Object;",
+            ),
+            "fieldVarHandle" | "staticFieldVarHandle" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<Ljava/lang/invoke/VarHandle;>;Ljava/lang/Class<*>;Ljava/lang/Class<*>;)Ljava/lang/invoke/VarHandle;",
+            ),
+            "arrayVarHandle" => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<Ljava/lang/invoke/VarHandle;>;Ljava/lang/Class<*>;)Ljava/lang/invoke/VarHandle;",
+            ),
+            "explicitCast" if release >= 15 => Some(
+                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/Class<*>;Ljava/lang/Object;)Ljava/lang/Object;",
+            ),
+            _ => None,
+        };
+    }
     match (owner, name, descriptor) {
         (
             "java/time/LocalDate",
@@ -858,7 +904,10 @@ pub(crate) fn platform_method_signature(
             "()Ljava/lang/Class;",
         ) => return Some("()Ljava/lang/Class<*>;"),
         (
-            "java/lang/reflect/Member" | "java/lang/reflect/Executable" | "java/lang/reflect/Field",
+            "java/lang/Class"
+            | "java/lang/reflect/Member"
+            | "java/lang/reflect/Executable"
+            | "java/lang/reflect/Field",
             "accessFlags",
             "()Ljava/util/Set;",
         ) => return Some("()Ljava/util/Set<Ljava/lang/reflect/AccessFlag;>;"),
@@ -1139,6 +1188,7 @@ pub(crate) fn platform_method_exceptions(
         return method.checked();
     }
     if owner == Builtin::ObjectOutputStream.name()
+        && name != "enableReplaceObject"
         && resource::object_output::Method::find(name, descriptor).is_some()
     {
         return IO;
@@ -1394,7 +1444,11 @@ pub(crate) fn platform_method_exceptions(
             "java/lang/NoSuchMethodException",
             "java/lang/IllegalAccessException",
         ],
-        ("java/lang/invoke/MethodHandle", "invoke" | "invokeExact" | "invokeWithArguments", _) => {
+        ("java/lang/invoke/ConstantBootstraps", "explicitCast", _) => {
+            &["java/lang/ClassCastException"]
+        }
+        ("java/lang/invoke/ConstantBootstraps", "invoke", _)
+        | ("java/lang/invoke/MethodHandle", "invoke" | "invokeExact" | "invokeWithArguments", _) => {
             &["java/lang/Throwable"]
         }
         (
@@ -1567,10 +1621,17 @@ pub(crate) fn platform_method_exceptions(
             _,
         ) => IO,
         ("java/io/StringWriter", "close", "()V") => IO,
-        ("java/io/CharArrayWriter", "writeTo", "(Ljava/io/Writer;)V") => IO,
-        ("java/io/StringWriter" | "java/io/CharArrayWriter", "append", signature)
-            if signature.ends_with(")Ljava/io/Writer;")
-                || signature.ends_with(")Ljava/lang/Appendable;") =>
+        ("java/io/CharArrayWriter", "writeTo", "(Ljava/io/Writer;)V")
+        | ("java/io/ByteArrayOutputStream", "writeTo", "(Ljava/io/OutputStream;)V") => IO,
+        (
+            "java/io/StringWriter"
+            | "java/io/CharArrayWriter"
+            | "java/io/PrintWriter"
+            | "java/lang/Appendable",
+            "append",
+            signature,
+        ) if signature.ends_with(")Ljava/io/Writer;")
+            || signature.ends_with(")Ljava/lang/Appendable;") =>
         {
             IO
         }
@@ -1911,6 +1972,18 @@ fn declaration(builtin: Builtin, module: &'static str, release: u16) -> Platform
         .flatten();
     let mut methods = members(builtin, MemberKind::Constructor, release);
     methods.extend(members(builtin, MemberKind::Method, release));
+    // From Java 12 Enum itself supplies this final implementation of
+    // Constable. Application enums cannot be required to override it.
+    if builtin == Builtin::Enum && release >= 12 {
+        methods.push((
+            PUBLIC | FINAL,
+            MethodRef {
+                class: name.into(),
+                name: "describeConstable".into(),
+                descriptor: "()Ljava/util/Optional;".into(),
+            },
+        ));
+    }
     methods
         .sort_unstable_by(|a, b| (&a.1.name, &a.1.descriptor).cmp(&(&b.1.name, &b.1.descriptor)));
     methods.dedup_by(|a, b| a.1 == b.1);
@@ -2145,6 +2218,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return PUBLIC | ABSTRACT | INTERFACE;
     }
     match builtin {
+        Builtin::Language(super::language::Class::HandleInfoImpl) => return FINAL,
         Builtin::AbstractStringBuilder => return ABSTRACT,
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
@@ -2176,7 +2250,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::Language(super::language::Class::MethodHandlesLookup) => {
             return PUBLIC | STATIC | FINAL;
         }
-        Builtin::Language(super::language::Class::MethodHandles) => return PUBLIC | FINAL,
+        Builtin::Language(
+            super::language::Class::MethodHandles | super::language::Class::ConstantBootstraps,
+        ) => return PUBLIC | FINAL,
         Builtin::Language(
             super::language::Class::MethodHandle
             | super::language::Class::VarHandle
@@ -2280,6 +2356,7 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
                 | "java/text/AttributedCharacterIterator$Attribute"
                 | "java/text/Format$Field"
                 | "java/text/MessageFormat$Field"
+                | "java/text/NumberFormat$Field"
                 | "java/util/AbstractMap$SimpleEntry"
                 | "java/util/AbstractMap$SimpleImmutableEntry"
         )
@@ -2319,6 +2396,9 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Annotation(super::annotation::Class::GenericDeclaration),
             Builtin::Generic(super::reflection::generic::types::Class::Type),
         ],
+        Builtin::Language(super::language::Class::HandleInfoImpl) => {
+            vec![Builtin::Language(super::language::Class::MethodHandleInfo)]
+        }
         Builtin::Language(super::language::Class::MethodType) => vec![Builtin::Serializable],
         Builtin::Language(super::language::Class::Management(class)) => class.interfaces().to_vec(),
         Builtin::Language(
@@ -2579,7 +2659,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     };
     if release >= 12 {
         use super::boxing::Primitive::*;
-        use super::class_file::Class::{Constable, ConstantDesc};
+        use super::class_file::Class::{Constable, ConstantDesc, OfField, OfMethod};
         use super::language::Class::{MethodHandle, MethodType, VarHandle};
         match builtin {
             Builtin::String | Builtin::Wrapper(Int | Long | Float | Double) => {
@@ -2588,10 +2668,17 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
                     Builtin::ClassFileApi(ConstantDesc),
                 ]);
             }
-            Builtin::Class
-            | Builtin::Enum
+            Builtin::Class => result.extend([
+                Builtin::ClassFileApi(OfField),
+                Builtin::ClassFileApi(Constable),
+            ]),
+            Builtin::Language(MethodType) => {
+                result.insert(0, Builtin::ClassFileApi(Constable));
+                result.insert(1, Builtin::ClassFileApi(OfMethod));
+            }
+            Builtin::Enum
             | Builtin::Wrapper(Boolean | Char | Short | Byte)
-            | Builtin::Language(MethodType | MethodHandle | VarHandle) => {
+            | Builtin::Language(MethodHandle | VarHandle) => {
                 result.push(Builtin::ClassFileApi(Constable));
             }
             _ => {}
@@ -2671,8 +2758,12 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE, "className", "Ljava/lang/String;"),
                 (PRIVATE, "key", "Ljava/lang/String;"),
             ],
+            Builtin::Proxy => &[(PROTECTED, "h", "Ljava/lang/reflect/InvocationHandler;")],
             Builtin::FilterOutputStream => &[(PROTECTED, "out", "Ljava/io/OutputStream;")],
-            Builtin::BufferedOutputStream => &[(PROTECTED, "buf", "[B"), (PROTECTED, "count", "I")],
+            Builtin::BufferedOutputStream
+            | Builtin::Document(super::documents::Class::ByteArrayOutput) => {
+                &[(PROTECTED, "buf", "[B"), (PROTECTED, "count", "I")]
+            }
             Builtin::Writer(super::writers::Class::Writer) => {
                 &[(PROTECTED, "lock", "Ljava/lang/Object;")]
             }
@@ -3142,6 +3233,7 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::class_file::constants::OWNER => Some(super::class_file::constants::names(release)),
         concurrent::thread_pool::FORK_POOL => Some(&["defaultForkJoinWorkerThreadFactory"]),
         Builtin::Language(super::language::Class::FormatProcessor) if release == 21 => {
             Some(&["FMT"])
@@ -3179,6 +3271,10 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::LoggingLevel => Some(super::logging::CONSTANTS),
         super::logging::jul::logger::LOGGER => Some(&["global"]),
         Builtin::Text(super::text::Class::MessageField) => Some(&["ARGUMENT"]),
+        Builtin::Text(super::text::Class::NumberField) => {
+            let fields = crate::wasm::archive_runtime::decimal_format::FIELDS;
+            Some(if release < 12 { &fields[..11] } else { fields })
+        }
         Builtin::Collections(collections::Class::Locale) => Some(collections::locale::CONSTANTS),
         Builtin::Collections(class) => collections::empty::constants(class, release)
             .or_else(|| enums::constants(builtin, release)),
@@ -3241,6 +3337,7 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
         return option;
     }
     match builtin {
+        super::class_file::constants::OWNER => super::class_file::constants::field_type(name),
         Builtin::WeekFields | Builtin::IsoFields
             if super::chrono::week_unit::CONSTANTS.contains(&name) =>
         {

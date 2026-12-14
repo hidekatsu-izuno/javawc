@@ -185,6 +185,7 @@ pub(crate) struct DynamicCall<'a> {
     pub name: String,
     pub descriptor: String,
     pub bootstrap: MethodRef,
+    pub bootstrap_class_index: u16,
     pub handle_kind: u8,
     pub interface: bool,
     pub arguments: &'a [u16],
@@ -1329,11 +1330,12 @@ impl ClassFile {
             .bootstraps
             .get(usize::from(bootstrap))
             .context("invalid BootstrapMethods index")?;
-        let handle = self.method_handle(bootstrap.handle)?;
+        let (handle, bootstrap_class_index) = self.method_handle_with_class(bootstrap.handle)?;
         Ok(DynamicCall {
             name,
             descriptor: self.pool.descriptor(descriptor)?,
             bootstrap: handle.target,
+            bootstrap_class_index,
             handle_kind: handle.kind,
             interface: handle.interface,
             arguments: &bootstrap.arguments,
@@ -1341,19 +1343,30 @@ impl ClassFile {
     }
 
     pub fn method_handle(&self, index: u16) -> Result<MethodHandle> {
+        self.method_handle_with_class(index)
+            .map(|(handle, _)| handle)
+    }
+
+    pub(crate) fn method_handle_with_class(&self, index: u16) -> Result<(MethodHandle, u16)> {
         let Constant::MethodHandle(kind, target) = *self.pool.entry(index)? else {
             bail!("constant #{index} is not a MethodHandle");
         };
-        let (target, interface) = match kind {
-            1..=4 => (self.field_ref(target)?, false),
-            5..=9 => self.method_ref(target)?,
+        let (target, interface, class_index) = match kind {
+            1..=4 => {
+                let (field, class_index) = self.field_ref_with_class(target)?;
+                (field, false, class_index)
+            }
+            5..=9 => self.method_ref_with_class(target)?,
             _ => bail!("invalid method handle kind {kind}"),
         };
-        Ok(MethodHandle {
-            kind,
-            target,
-            interface,
-        })
+        Ok((
+            MethodHandle {
+                kind,
+                target,
+                interface,
+            },
+            class_index,
+        ))
     }
 
     pub fn method_type(&self, index: u16) -> Result<String> {

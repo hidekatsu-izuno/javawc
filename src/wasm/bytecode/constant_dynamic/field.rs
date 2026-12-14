@@ -69,6 +69,7 @@ pub(super) fn resolve<R: Read + Seek>(
         .map(|slot| Type::Reference(slot.receiver));
     let parameters: Vec<_> = receiver.into_iter().chain(write.then_some(field)).collect();
     Ok(MethodCall {
+        declaring_class: slot.as_ref().map_or(symbolic, |slot| slot.owner),
         invocation: Invocation::Field(Field {
             mirror: mirror.map(|(_, function)| function),
             slot,

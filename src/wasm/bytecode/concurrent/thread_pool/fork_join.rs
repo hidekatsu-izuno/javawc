@@ -4,7 +4,7 @@ use super::*;
 use crate::java::classfile::ABSTRACT;
 use crate::wasm::{
     archive_runtime::Import,
-    bytecode::{Value, exceptions, instant::static_call, link::NULL_REF, threads},
+    bytecode::{exceptions, instant::static_call, link::NULL_REF, threads},
 };
 
 const DELEGATE: u32 = 0;
@@ -259,8 +259,11 @@ impl Method {
                         code,
                     )?;
                     code.push(W::Drop);
-                    store(class, 0, HEAD, W::RefNull(NULL_REF), code);
-                    store(class, 0, TAIL, W::RefNull(NULL_REF), code);
+                    code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+                    field(class, HEAD, 0, code);
+                    code.extend([W::RefIsNull, W::BrIf(1)]);
+                    field(class, HEAD, 0, code);
+                    code.extend([W::Call(linker.unlink_fork()), W::Br(0), W::End, W::End]);
                 } else {
                     forward(class, builtin(Pool), "shutdown", "()V", 0, linker, code)?;
                 }
@@ -733,9 +736,7 @@ fn create<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let (pool, init) = construct(caller, FORK_POOL, FULL, linker)?;
     let result = u32::from(explicit);
-    let global = common.then(|| {
-        linker.builtin_global("java/util/concurrent/ForkJoinPool/common", Value::Ref(pool))
-    });
+    let global = common.then(|| linker.common_fork_pool(pool));
     if let Some(g) = global {
         code.extend([
             W::GlobalGet(g),

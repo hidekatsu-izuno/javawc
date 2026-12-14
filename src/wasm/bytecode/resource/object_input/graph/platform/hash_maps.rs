@@ -75,7 +75,8 @@ pub(in crate::wasm::bytecode::resource::object_input::graph) fn read<R: Read + S
         &mut code,
     )?;
     code.push(W::End);
-    table::prepare_read(map, 2, factor, count, capacity, linker, &mut code);
+    let check = check_array(ENTRY_ARRAY, [W::LocalGet(capacity)], linker)?;
+    table::prepare_read(map, 2, factor, count, capacity, check, linker, &mut code);
 
     fields::loop_over(index, count, &mut code);
     code.extend([

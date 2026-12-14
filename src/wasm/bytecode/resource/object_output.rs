@@ -30,6 +30,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
+    ValType::I32,
 ];
 pub(in crate::wasm::bytecode) const OBJECT_OUTPUT: Builtin =
     Builtin::Document(documents::Class::ObjectOutput);
@@ -52,6 +53,8 @@ const ACTIVE_OBJECT: u32 = 8;
 const ACTIVE_MIRROR: u32 = 9;
 const ACTIVE_PUT: u32 = 10;
 const LEGACY_PROTOCOL: u32 = 11;
+const SUBSTITUTION_ENABLED: u32 = 12;
+const SUBSTITUTE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const INITIALIZE: &str = "(Ljava/io/OutputStream;)V";
 const VOID: &str = "()V";
 const CLASS_ARG: &str = "(Ljava/lang/Class;)V";
@@ -65,6 +68,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
     Header,
     AnnotateClass,
+    EnableSubstitution,
+    Substitute,
     Write(bool),
     DefaultFields,
     PutFields,
@@ -82,9 +87,12 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     const METHODS: &[(&str, &str, Self)] = &[
         ("<init>", INITIALIZE, Self::Init(false)),
+        ("enableReplaceObject", "(Z)Z", Self::EnableSubstitution),
+        ("replaceObject", SUBSTITUTE, Self::Substitute),
         ("<init>", VOID, Self::Init(true)),
         ("writeStreamHeader", VOID, Self::Header),
         ("annotateClass", CLASS_ARG, Self::AnnotateClass),
+        ("annotateProxyClass", CLASS_ARG, Self::AnnotateClass),
         ("writeObject", OBJECT, Self::Write(true)),
         ("writeUnshared", OBJECT, Self::Write(false)),
         ("defaultWriteObject", VOID, Self::DefaultFields),
@@ -143,6 +151,7 @@ impl Method {
 
     pub fn flags(self) -> u16 {
         match self {
+            Self::EnableSubstitution | Self::Substitute => PROTECTED,
             Self::Init(true)
             | Self::Header
             | Self::AnnotateClass
@@ -161,6 +170,15 @@ impl Method {
     ) -> Result<Body> {
         let block = linker.classes.load_builtin(BLOCK);
         let locals = match self {
+            Self::EnableSubstitution => {
+                field(stream, SUBSTITUTION_ENABLED, 0, &mut code);
+                put(stream, SUBSTITUTION_ENABLED, 0, [W::LocalGet(1)], &mut code);
+                vec![]
+            }
+            Self::Substitute => {
+                code.push(W::LocalGet(1));
+                vec![]
+            }
             Self::Init(false) => initialize(stream, linker, &mut code)?,
             Self::Init(true) => {
                 put(stream, OVERRIDE, 0, [W::I32Const(1)], &mut code);

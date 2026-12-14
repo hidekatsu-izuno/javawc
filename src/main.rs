@@ -2,6 +2,7 @@ use javawc::java::{
     JavaVersion,
     binary_archive::{BinaryArchive, Kind, ModuleOptions, ModulePathJar},
 };
+mod cli_config;
 mod runtime_cli;
 
 use javawc::wasm::{
@@ -16,19 +17,21 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] <deployment.wasm>
 
+Use --config FILE to load command options from jwc.config.json.
+Use --keep-assertions to preserve Java assertions during archive conversion.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
 Package JVM class files in a JAR or WAR before running archive commands.";
 
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
-    let mut args = args.peekable();
+    let mut args = cli_config::expand(args)?.into_iter().peekable();
     if args.next_if_eq("inspect").is_some() {
         return inspect_archive(args);
     }
@@ -44,6 +47,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     args.next_if_eq("compile");
     let mut version = JavaVersion::default();
     let mut preview = false;
+    let mut keep_assertions = false;
     let mut remap_javax = true;
     let mut output = None;
     let mut specs = Vec::new();
@@ -115,6 +119,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             (true, Some(option)) if is_module_option(option) => {
                 read_module_option(option, &mut module_options, &mut args)?;
             }
+            (true, Some("--keep-assertions")) => keep_assertions = true,
             (true, Some("--enable-preview")) => preview = true,
             (true, Some("--wasi-http-component")) => wasi_http_component = true,
             (true, Some("--javax-to-jakarta")) => remap_javax = true,
@@ -158,6 +163,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
+    archive.keep_assertions = keep_assertions;
     configure_modules(
         &mut archive,
         &path,

@@ -268,6 +268,7 @@ impl Operation {
             owner,
             head,
             entry,
+            key: NAME,
             current,
             previous: (self != Self::Get).then_some(previous),
             equals: linker.string_equals(),
@@ -285,6 +286,7 @@ impl Operation {
             .then(|| linker.session_event(Phase::SessionBinding { bound: false }))
             .flatten();
         let saves_old_value = self == Self::Set && (notification.is_some() || unbound.is_some());
+        let binding_event = session.then_some(old_value + u32::from(saves_old_value));
         if self == Self::Set {
             code.extend([
                 W::LocalGet(NEW_VALUE),
@@ -303,10 +305,15 @@ impl Operation {
                     W::If(BlockType::Empty),
                 ]);
                 binding(bound, [W::LocalGet(NEW_VALUE)], &mut code);
-                code.push(W::If(BlockType::Empty));
+                code.extend([
+                    W::LocalTee(binding_event.expect("session binding event")),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
                 sessions::is_live(owner, linker, &mut code);
                 code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
-                binding(unbound, [W::LocalGet(NEW_VALUE)], &mut code);
+                unbinding(unbound, [W::LocalGet(NEW_VALUE)], true, &mut code);
                 code.extend([W::Return, W::End]);
                 // The callback can change this or another mapping in the session.
                 lookup.emit(&mut code);
@@ -327,6 +334,7 @@ impl Operation {
                 notify(
                     function,
                     AttributeChange::Added,
+                    binding_event,
                     [W::LocalGet(NEW_VALUE)],
                     &mut code,
                 );
@@ -350,13 +358,14 @@ impl Operation {
                     W::I32Eqz,
                     W::If(BlockType::Empty),
                 ]);
-                binding(unbound, [W::LocalGet(old_value)], &mut code);
+                unbinding(unbound, [W::LocalGet(old_value)], true, &mut code);
                 code.push(W::End);
             }
             if let Some(function) = notification {
                 notify(
                     function,
                     AttributeChange::Replaced,
+                    binding_event,
                     [W::LocalGet(old_value)],
                     &mut code,
                 );
@@ -387,21 +396,24 @@ impl Operation {
         code.extend(get(entry, NEXT, current));
         code.extend([set(entry, NEXT), W::End]);
         if let Some(unbound) = unbound {
-            binding(unbound, get(entry, VALUE, current), &mut code);
+            unbinding(unbound, get(entry, VALUE, current), false, &mut code);
+            code.push(W::LocalSet(binding_event.expect("session removal event")));
         }
         if let Some(function) = notification {
             notify(
                 function,
                 AttributeChange::Removed,
+                binding_event,
                 get(entry, VALUE, current),
                 &mut code,
             );
         }
         code.push(W::End);
         Ok(Body::new(
-            [PAYLOAD; 3]
-                .into_iter()
-                .take(2 + usize::from(saves_old_value)),
+            std::iter::repeat_n(
+                PAYLOAD,
+                2 + usize::from(saves_old_value) + usize::from(session),
+            ),
             code,
         ))
     }
@@ -411,6 +423,7 @@ struct Lookup {
     owner: u32,
     head: u32,
     entry: u32,
+    key: u32,
     current: u32,
     previous: Option<u32>,
     equals: u32,
@@ -425,7 +438,7 @@ impl Lookup {
         code.push(W::LocalSet(self.current));
         list_loop(self.current, code);
         code.extend(get(self.entry, KEY, self.current));
-        code.extend([W::LocalGet(NAME), W::Call(self.equals), W::BrIf(1)]);
+        code.extend([W::LocalGet(self.key), W::Call(self.equals), W::BrIf(1)]);
         if let Some(previous) = self.previous {
             code.extend([W::LocalGet(self.current), W::LocalSet(previous)]);
         }
@@ -442,6 +455,60 @@ impl Lookup {
         ]);
         code.extend(get(self.entry, VALUE, self.current));
         code.push(W::End);
+    }
+}
+
+pub(super) struct RequestAttributeError {
+    owner: u32,
+    entry: u32,
+    equals: u32,
+    pub(super) name: u32,
+}
+
+impl RequestAttributeError {
+    pub(super) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
+        Self {
+            owner: linker
+                .classes
+                .load_builtin(Builtin::Servlet(Class::RequestImpl)),
+            entry: linker.builtin_instance(Builtin::Servlet(Class::AttributeEntry)),
+            equals: linker.string_equals(),
+            name: word("jakarta.servlet.error.exception", linker),
+        }
+    }
+
+    pub(super) fn store(&self, failure: u32, key: u32, current: u32, code: &mut Vec<W<'static>>) {
+        let lookup = Lookup {
+            owner: self.owner,
+            head: REQUEST_ATTRIBUTES,
+            entry: self.entry,
+            key,
+            current,
+            previous: None,
+            equals: self.equals,
+        };
+        code.extend([W::Call(self.name), W::LocalSet(key)]);
+        lookup.emit(code);
+        code.extend([
+            W::LocalGet(current),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::LocalGet(RECEIVER),
+            cast(self.owner),
+            W::LocalGet(key),
+            W::LocalGet(failure),
+        ]);
+        code.extend(get(self.owner, REQUEST_ATTRIBUTES, RECEIVER));
+        code.extend([
+            W::StructNew(self.entry),
+            set(self.owner, REQUEST_ATTRIBUTES),
+            W::Else,
+            W::LocalGet(current),
+            cast(self.entry),
+            W::LocalGet(failure),
+            set(self.entry, VALUE),
+            W::End,
+        ]);
     }
 }
 
@@ -466,15 +533,17 @@ pub(super) fn drain_session(
             .chain(get(entry, KEY, CURRENT))
             .chain(get(entry, VALUE, CURRENT))
     };
-    remember_failure(arguments().chain([W::Call(unbound)]), code);
-    if let Some(removed) = removed {
-        remember_failure(
-            arguments().chain([
-                W::I32Const(AttributeChange::Removed as i32),
-                W::Call(removed),
-            ]),
-            code,
-        );
+    let unbind = arguments().chain([W::I32Const(0), W::Call(unbound)]);
+    // Leave the event returned by valueUnbound as the final argument.
+    // A failed unbind skips this notification but not the remaining entries.
+    if let Some(listener) = removed {
+        let notify = arguments()
+            .chain([W::I32Const(AttributeChange::Removed as i32)])
+            .chain(unbind)
+            .chain([W::Call(listener)]);
+        remember_failure(notify, code);
+    } else {
+        remember_failure(unbind.chain([W::Drop]), code);
     }
     advance(entry, CURRENT, code);
 }
@@ -485,15 +554,36 @@ fn binding(function: u32, value: impl IntoIterator<Item = W<'static>>, code: &mu
     code.push(W::Call(function));
 }
 
+fn unbinding(
+    function: u32,
+    value: impl IntoIterator<Item = W<'static>>,
+    replacement: bool,
+    code: &mut Vec<W<'static>>,
+) {
+    binding(
+        function,
+        value
+            .into_iter()
+            .chain([W::I32Const(i32::from(replacement))]),
+        code,
+    );
+    if replacement {
+        code.push(W::Drop);
+    }
+}
+
 fn notify(
     function: u32,
     change: AttributeChange,
+    binding_event: Option<u32>,
     value: impl IntoIterator<Item = W<'static>>,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([W::LocalGet(RECEIVER), W::LocalGet(NAME)]);
     code.extend(value);
-    code.extend([W::I32Const(change as i32), W::Call(function)]);
+    code.push(W::I32Const(change as i32));
+    code.extend(binding_event.map(W::LocalGet));
+    code.push(W::Call(function));
 }
 
 fn names<R: Read + Seek>(

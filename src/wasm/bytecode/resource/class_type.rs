@@ -69,10 +69,12 @@ pub(in crate::wasm::bytecode) enum Method {
     PackageName,
     DesiredAssertionStatus,
     GetModifiers,
+    AccessFlags,
     ToString,
     GenericString,
     TypeName,
     DescriptorString,
+    DescribeConstable,
     SimpleName,
     CanonicalName,
     EnclosingClass(bool),
@@ -113,10 +115,12 @@ impl Method {
         (Class::Class, "getPackage", "()Ljava/lang/Package;") => Self::GetPackage,
         (Class::Class, "getPackageName", "()Ljava/lang/String;") => Self::PackageName,
         (Class::Class, "desiredAssertionStatus", "()Z") => Self::DesiredAssertionStatus,
+        (Class::Class, "accessFlags", "()Ljava/util/Set;") => Self::AccessFlags,
         (Class::Class, "getModifiers", "()I") => Self::GetModifiers,
         (Class::Class, "toString", "()Ljava/lang/String;") => Self::ToString,
         (Class::Class, "toGenericString", "()Ljava/lang/String;") => Self::GenericString,
         (Class::Class, "getTypeName", "()Ljava/lang/String;") => Self::TypeName,
+        (Class::Class, "describeConstable", "()Ljava/util/Optional;") => Self::DescribeConstable,
         (Class::Class, "descriptorString", "()Ljava/lang/String;") => Self::DescriptorString,
         (Class::Class, "getSimpleName", "()Ljava/lang/String;") => Self::SimpleName,
         (Class::Class, "getCanonicalName", "()Ljava/lang/String;") => Self::CanonicalName,
@@ -153,7 +157,11 @@ impl Method {
             Self::IsHidden => 15,
             Self::GetNestHost | Self::GetNestMembers | Self::IsNestmateOf => 11,
             Self::IsSealed => 17,
-            Self::ComponentType(true) | Self::ArrayType | Self::DescriptorString => 12,
+            Self::AccessFlags => 20,
+            Self::ComponentType(true)
+            | Self::ArrayType
+            | Self::DescriptorString
+            | Self::DescribeConstable => 12,
             _ => 8,
         }
     }
@@ -165,6 +173,39 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::AccessFlags => {
+                use super::super::reflection::member::{Flags, Location};
+                use crate::wasm::dynamic_class::{
+                    ANONYMOUS_CLASS_KIND, LOCAL_CLASS_KIND, MEMBER_CLASS_KIND,
+                };
+                let flags = Flags::new(linker)?;
+                let major = [W::I32Const(i32::from(flags.major))];
+                // InnerClasses supplies visibility and static modifiers for nested
+                // types. Arrays inherit visibility from their component type.
+                code.extend(field(class, 0, CLASS_KIND));
+                code.extend([
+                    W::I32Const(MEMBER_CLASS_KIND | LOCAL_CLASS_KIND | ANONYMOUS_CLASS_KIND),
+                    W::I32And,
+                ]);
+                code.extend(field(class, 0, COMPONENT));
+                code.extend([
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::I32Or,
+                    W::If(BlockType::Result(PAYLOAD)),
+                ]);
+                code.extend(field(class, 0, MODIFIERS));
+                flags.select(Location::InnerClass, major.clone(), &mut code);
+                code.push(W::Else);
+                // Primitives have no classfile. Ordinary classes retain ACC_SUPER.
+                code.extend(field(class, 0, MODIFIERS));
+                code.extend(field(class, 0, FLAGS));
+                code.extend(field(class, 0, CLASS_ID));
+                code.extend([W::I32Const(0), W::I32LtS, W::Select]);
+                flags.select(Location::Class, major, &mut code);
+                code.push(W::End);
+                Vec::new()
+            }
             Self::GetModifiers => {
                 code.extend(field(class, 0, MODIFIERS));
                 Vec::new()
@@ -327,10 +368,15 @@ impl Method {
                 code.extend([W::LocalGet(0), W::Call(linker.enclosing_executable(kind))]);
                 Vec::new()
             }
-            Self::DescriptorString => {
+            Self::DescriptorString | Self::DescribeConstable => {
                 super::super::language::method_type::render::class_descriptor(
                     class, 0, 1, 2, linker, &mut code,
                 )?;
+                if matches!(self, Self::DescribeConstable) {
+                    super::super::class_file::symbols::describe(
+                        class, false, 2, linker, &mut code,
+                    )?;
+                }
                 vec![ValType::I32, PAYLOAD]
             }
             Self::IsMemberClass | Self::IsLocalClass | Self::IsAnonymousClass | Self::IsHidden => {
@@ -684,23 +730,6 @@ pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
     // were created at runtime, including arrays of primitive arrays.
     let (actual_id, target_id) = (2, 3);
     let mut code = Vec::new();
-    if let Some(registered) = registered {
-        let heap = HeapType::Concrete(mirror);
-        code.extend([
-            W::LocalGet(0),
-            W::RefCastNonNull(heap),
-            W::LocalGet(1),
-            W::RefCastNonNull(heap),
-            W::Call(registered),
-            W::LocalTee(actual_id),
-            W::I32Const(0),
-            W::I32GeS,
-            W::If(BlockType::Empty),
-            W::LocalGet(actual_id),
-            W::Return,
-            W::End,
-        ]);
-    }
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -748,6 +777,26 @@ pub(in crate::wasm::bytecode) fn assignability<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    // The host performs the same identity, component, primitive and Object
+    // checks. Only unresolved relationships need the cross-image registry.
+    // Local 5 is free until the linked hierarchy row is opened.
+    if let Some(registered) = registered {
+        let heap = HeapType::Concrete(mirror);
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(heap),
+            W::LocalGet(1),
+            W::RefCastNonNull(heap),
+            W::Call(registered),
+            W::LocalTee(5),
+            W::I32Const(0),
+            W::I32GeS,
+            W::If(BlockType::Empty),
+            W::LocalGet(5),
+            W::Return,
+            W::End,
+        ]);
+    }
     code.extend(field(mirror, 0, COMPONENT));
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     for builtin in [Builtin::Cloneable, Builtin::Serializable] {

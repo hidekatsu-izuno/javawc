@@ -173,7 +173,7 @@ fn type_signature<R: Read + Seek>(
     code.extend([
         W::End,
         W::LocalGet(0),
-        W::I32Const(0),
+        W::I32Const(METADATA_STRING),
         // A field signature is metadata and does not start a new object read.
         W::Call(linker.object_graph(Helper::ReadBody)),
         W::LocalTee(scratch),

@@ -23,6 +23,9 @@ use crate::wasm::bytecode::{
     local_date, zoned_date_time,
 };
 
+const YEAR: Builtin = Builtin::LocalDate(local_date::Class::Year);
+const YEAR_MONTH: Builtin = Builtin::LocalDate(local_date::Class::YearMonth);
+const MONTH_DAY: Builtin = Builtin::LocalDate(local_date::Class::MonthDay);
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
 const CHRONO_DATE: Builtin = Builtin::LocalDate(local_date::Class::Chrono);
 const STAMP: Builtin = Builtin::LocalDate(local_date::Class::ChronoStamp);
@@ -64,6 +67,18 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
+        (YEAR | YEAR_MONTH, "until", UNTIL) => Self::Until,
+        (YEAR | YEAR_MONTH, "with", WITH) => Self::With(true),
+        (YEAR, "with", "(Ljava/time/temporal/TemporalField;J)Ljava/time/Year;") => Self::With(false),
+        (YEAR_MONTH, "with", "(Ljava/time/temporal/TemporalField;J)Ljava/time/YearMonth;") => Self::With(false),
+        (YEAR | YEAR_MONTH, "plus" | "minus", PLUS) => Self::Plus(name == "minus", true),
+        (YEAR, "plus" | "minus", "(JLjava/time/temporal/TemporalUnit;)Ljava/time/Year;") => Self::Plus(name == "minus", false),
+        (YEAR_MONTH, "plus" | "minus", "(JLjava/time/temporal/TemporalUnit;)Ljava/time/YearMonth;") => Self::Plus(name == "minus", false),
+        (YEAR | YEAR_MONTH, "isSupported", UNIT_ARG) => Self::Supported(true),
+        (YEAR | YEAR_MONTH | MONTH_DAY, "isSupported", FIELD_ARG) => Self::Supported(false),
+        (YEAR | YEAR_MONTH | MONTH_DAY, "get", FIELD_INT) => Self::Get(true),
+        (YEAR | YEAR_MONTH | MONTH_DAY, "getLong", GET_LONG) => Self::Get(false),
+        (YEAR | YEAR_MONTH | MONTH_DAY, "range", FIELD_RANGE) => Self::Range,
         (ChronoLocalDateTime, "isSupported", FIELD_ARG | UNIT_ARG) => Self::Supported(descriptor == UNIT_ARG),
         (CHRONO_DATE | ChronoLocalDateTime | STAMP, "with", WITH) => Self::With(true),
         (CHRONO_DATE, "with", CHRONO_DATE_WITH) => Self::With(false),
@@ -149,7 +164,7 @@ fn coordinates<R: Read + Seek>(
 ) {
     let class = linker.classes.load_builtin(builtin);
     for (part, index) in [(DATE, 0), (LocalTime, 1)] {
-        if builtin == part {
+        if builtin == part || (part == DATE && matches!(builtin, YEAR | YEAR_MONTH | MONTH_DAY)) {
             field(class, 0, this, code);
         } else if builtin == LocalDateTime {
             let type_index = linker.classes.load_builtin(part);
@@ -169,6 +184,8 @@ fn coordinates<R: Read + Seek>(
 
 fn from<R: Read + Seek>(builtin: Builtin, linker: &mut Linker<R>) -> Result<u32> {
     let descriptor = match builtin {
+        YEAR => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/Year;",
+        YEAR_MONTH => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/YearMonth;",
         DATE => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDate;",
         LocalTime => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalTime;",
         _ => "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDateTime;",
@@ -275,12 +292,16 @@ fn support_interval(builtin: Builtin, unit: bool) -> (i32, i32) {
     use abi::{Field, Unit};
     if unit {
         match builtin {
+            YEAR => (Unit::Years as i32, Unit::Eras as i32),
+            YEAR_MONTH => (Unit::Months as i32, Unit::Eras as i32),
             DATE | CHRONO_DATE => (Unit::Days as i32, Unit::Eras as i32),
             LocalTime => (0, Unit::HalfDays as i32),
             _ => (0, Unit::Eras as i32),
         }
     } else {
         match builtin {
+            YEAR => (Field::YearOfEra as i32, Field::Era as i32),
+            YEAR_MONTH => (Field::MonthOfYear as i32, Field::Era as i32),
             DATE | CHRONO_DATE => (Field::DayOfWeek as i32, Field::Era as i32),
             LocalTime => (0, Field::AmPmOfDay as i32),
             _ => (0, Field::Era as i32),
@@ -339,7 +360,20 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     custom(method, selector, linker, &mut code)?;
+    if matches!(builtin, YEAR | YEAR_MONTH) && matches!(method, Method::With(_) | Method::Plus(..))
+    {
+        let class = linker.classes.load_builtin(builtin);
+        linker.checked_cast(class, selector, &mut code);
+    }
     code.extend([W::Return, W::End]);
+    if matches!(method, Method::Supported(false)) && builtin == MONTH_DAY {
+        for component in [abi::Field::MonthOfYear, abi::Field::DayOfMonth] {
+            field(enum_type, 1, selector, &mut code);
+            code.extend([W::I32Const(component as i32), W::I32Eq]);
+        }
+        code.extend([W::I32Or, W::End]);
+        return Ok(Body::new([], code));
+    }
     if let Method::Supported(unit) = method {
         let (min, max) = support_interval(builtin, unit);
         field(enum_type, 1, selector, &mut code);
@@ -351,6 +385,36 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
             W::End,
         ]);
         return Ok(Body::new([], code));
+    }
+    if matches!(builtin, YEAR | YEAR_MONTH) && method.unit() {
+        let (min, max) = support_interval(builtin, true);
+        field(enum_type, 1, selector, &mut code);
+        code.extend([
+            W::I32Const(min),
+            W::I32Sub,
+            W::I32Const(max - min),
+            W::I32GtU,
+            W::If(BlockType::Empty),
+            W::Call(crate::wasm::bytecode::concat::word(
+                "Unsupported unit: ",
+                linker,
+            )),
+            W::LocalGet(selector),
+            W::Call(virtual_call(
+                Builtin::ChronoUnit,
+                "toString",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::Call(linker.concatenate_strings(2)),
+            W::LocalSet(selector),
+        ]);
+        throw_new_with_message(
+            linker.exception(zoned_date_time::Class::UnsupportedField.builtin()),
+            W::LocalGet(selector),
+            &mut code,
+        );
+        code.push(W::End);
     }
     let first = if matches!(method, Method::With(_)) {
         3
@@ -373,7 +437,12 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
             Method::Get(int) => W::I64Const(i64::from(int)),
             _ => W::I64Const(0),
         });
-        code.push(W::I64Const(0));
+        code.push(W::I64Const(match builtin {
+            YEAR => abi::YEAR_ONLY,
+            YEAR_MONTH => abi::YEAR_MONTH,
+            MONTH_DAY => abi::MONTH_DAY,
+            _ => 0,
+        }));
     }
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
@@ -423,7 +492,20 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
             code.extend((first..first + 4).map(W::LocalGet));
             code.push(W::StructNew(linker.builtin_instance(Builtin::ValueRange)));
         }
-        Method::With(_) | Method::Plus(_, _) => local_result(builtin, first, linker, &mut code),
+        Method::With(_) | Method::Plus(_, _) => {
+            if matches!(builtin, YEAR | YEAR_MONTH) {
+                field(linker.classes.load_builtin(builtin), 0, 0, &mut code);
+                code.extend([
+                    W::LocalGet(first),
+                    W::I64Eq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                ]);
+            }
+            local_result(builtin, first, linker, &mut code);
+        }
         Method::Get(_) | Method::Until => {
             code.push(W::LocalGet(first));
             if matches!(method, Method::Get(true)) {

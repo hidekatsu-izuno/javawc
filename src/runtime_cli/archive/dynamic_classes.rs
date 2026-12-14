@@ -1787,7 +1787,10 @@ fn instantiate_image<T: 'static>(
     wasi: super::WasiAccess<T>,
     wasm: &[u8],
 ) -> anyhow::Result<Instance> {
-    let (module, compilation) = super::compile_module(caller.engine(), wasm, None);
+    // Reuse only native code. Link against the current loader and store on every load.
+    let engine = caller.engine().clone();
+    let cache = state(caller.data_mut()).aot_cache.as_ref();
+    let (module, compilation) = super::compile_module(&engine, wasm, cache);
     state(caller.data_mut()).record_compilation(compilation);
     let module = module.map_err(|error| anyhow::anyhow!("{error:#}"))?;
     let mut linker = Linker::new(caller.engine());

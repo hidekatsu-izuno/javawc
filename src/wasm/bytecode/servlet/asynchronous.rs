@@ -749,11 +749,32 @@ pub(super) fn request_action(
     argument: W<'static>,
     import: u32,
 ) -> Vec<W<'static>> {
+    request_action_value(class, local, action, 0, argument, import)
+}
+
+pub(super) fn request_attribute_failure(
+    class: u32,
+    request: u32,
+    failure: u32,
+    import: u32,
+) -> Vec<W<'static>> {
+    // ASYNC_FAILURE value 1 is a stored attribute, rather than an escaped dispatch exception.
+    request_action_value(class, request, abi::ASYNC_FAILURE, 1, W::LocalGet(failure), import)
+}
+
+fn request_action_value(
+    class: u32,
+    local: u32,
+    action: i32,
+    value: i64,
+    argument: W<'static>,
+    import: u32,
+) -> Vec<W<'static>> {
     let mut code = get(class, 0, local).to_vec();
     code.extend([
         W::I64Const(0),
         W::I32Const(action),
-        W::I64Const(0),
+        W::I64Const(value),
         argument,
         W::Call(import),
     ]);

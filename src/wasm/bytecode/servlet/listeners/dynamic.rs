@@ -141,7 +141,7 @@ impl DynamicListeners {
         destroy: bool,
         code: &mut Vec<W<'static>>,
     ) {
-        let collect = scope == Scope::Context || (scope == Scope::Session && destroy);
+        let collect = scope == Scope::Session && destroy;
         self.notify(
             self.lifecycle[scope as usize],
             index,
@@ -157,17 +157,22 @@ impl DynamicListeners {
             },
         );
     }
-    pub(super) fn attribute(self, scope: Scope, function: u32, code: &mut Vec<W<'static>>) {
-        self.notify(
-            self.attributes[scope as usize],
-            5,
-            false,
-            code,
-            |receiver, code| {
-                code.extend(receiver);
-                code.extend([W::LocalGet(4), W::Call(function)]);
-            },
-        );
+    pub(super) fn context_lifecycle(
+        self,
+        destroy: bool,
+        emit: impl FnOnce(Vec<W<'static>>, &mut Vec<W<'static>>),
+        code: &mut Vec<W<'static>>,
+    ) {
+        self.notify(self.lifecycle[Scope::Context as usize], 5, destroy, code, emit);
+    }
+
+    pub(super) fn attribute(
+        self,
+        scope: Scope,
+        emit: impl FnOnce(Vec<W<'static>>, &mut Vec<W<'static>>),
+        code: &mut Vec<W<'static>>,
+    ) {
+        self.notify(self.attributes[scope as usize], 5, false, code, emit);
     }
     pub(super) fn session_id(self, function: u32, code: &mut Vec<W<'static>>) {
         self.notify(self.session_id, 3, false, code, |receiver, code| {

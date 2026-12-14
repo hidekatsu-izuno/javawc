@@ -426,6 +426,29 @@ fn load<R: Read + Seek>(
         let visible = linker.service_access(caller);
         code.extend(get(mirror, CLASS_ID, service));
         code.extend([W::Call(visible), W::I32Eqz, W::If(BlockType::Empty)]);
+        // A qualified export can be added after linking. It can only make
+        // a public service in the newly exported package accessible.
+        if linker.classes.shared_builtin_state() {
+            let exported = invoke_virtual(
+                module,
+                "isExported",
+                "(Ljava/lang/String;Ljava/lang/Module;)Z",
+                linker,
+            )?;
+            code.extend(get(mirror, super::resource::class_type::MODIFIERS, service));
+            code.extend([W::I32Const(i32::from(PUBLIC)), W::I32And]);
+            code.extend(get(mirror, MODULE, service));
+            code.extend(get(mirror, super::resource::lookup::PACKAGE_NAME, service));
+            code.extend([
+                W::Call(linker.class_mirror(caller).1),
+                cast(mirror),
+                field(mirror, MODULE),
+                W::Call(exported),
+                W::I32And,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+        }
         code.extend(get(mirror, CLASS_NAME, service));
         code.extend([
             W::Call(concat::word(": service type not accessible to ", linker)),
@@ -438,8 +461,12 @@ fn load<R: Read + Seek>(
         ]);
         throw_service_error(scratch, linker, code);
         code.push(W::End);
+        if linker.classes.shared_builtin_state() {
+            code.push(W::End);
+        }
     }
-    if let Some(module) = caller.and_then(|caller| linker.classes.archive_module(caller))
+    if let Some(caller) = caller
+        && let Some(module) = linker.classes.archive_module(caller)
         && !linker.classes.archive_modules()[&module].automatic
     {
         let descriptor = linker.classes.archive_modules()[&module].clone();
@@ -448,13 +475,15 @@ fn load<R: Read + Seek>(
             linker,
         );
         let concatenate = linker.concatenate_strings(2);
-        code.push(W::I32Const(0));
-        for name in &descriptor.uses {
-            if let Ok(id) = linker.classes.load(name) {
-                code.extend(get(mirror, CLASS_ID, service));
-                code.extend([W::I32Const(id as i32), W::I32Eq, W::I32Or]);
-            }
-        }
+        let module_type = Builtin::Language(language::Class::Module);
+        let can_use = invoke_virtual(module_type, "canUse", "(Ljava/lang/Class;)Z", linker)?;
+        code.extend([
+            W::Call(linker.class_mirror(caller).1),
+            cast(mirror),
+            field(mirror, MODULE),
+            W::LocalGet(service),
+            W::Call(can_use),
+        ]);
         code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
         code.extend(get(mirror, CLASS_NAME, service));
         code.extend([W::Call(suffix), W::Call(concatenate), W::LocalSet(scratch)]);

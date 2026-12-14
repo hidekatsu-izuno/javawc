@@ -83,6 +83,27 @@ JavaWC uses the manifest's `Main-Class` for ordinary JARs and `Start-Class`
 for Spring Boot executable archives. Choose the Java version when compiling
 or running the archive. The compiled Wasm artifact retains that choice.
 
+### Java assertions
+
+By default, archive conversion strips recognized `javac` assertion checks,
+including their condition and detail expressions. This also affects assertions
+that class loaders enable or that run during recursive class initialization.
+Explicit `throw new AssertionError(...)` statements remain intact.
+
+Use `--keep-assertions` to preserve the checks for runtime selection. This
+option alone leaves them disabled under the usual Java defaults.
+
+```sh
+javawc-cli compile --keep-assertions app.jar -o app.wasm
+javawc-cli run -ea app.wasm
+javawc-cli run -ea app.jar
+```
+
+When running an archive directly, an enabling switch such as `-ea` also
+preserves assertions. A Wasm file marked as stripped must be recompiled
+before assertions can be enabled. In `jwc.config.json`, add
+`"--keep-assertions"` to the `compile` or `run` argument array.
+
 ### Serve a WAR
 
 ```sh
@@ -142,6 +163,29 @@ mkdir -p data
 javawc-cli run --dir "$PWD/data::/data" -Dapp.home=/data --env APP_MODE=local app.wasm
 ```
 
+### Save command options in jwc.config.json
+
+Pass `--config FILE` before or after the command to load a trusted file.
+JavaWC never loads a file automatically. Each optional section in the
+[example configuration](docs/jwc.config.json) holds an array of CLI arguments,
+one string per argument. For example, `"run": ["--env", "APP_MODE=local"]`
+sets a default environment variable for `run`.
+
+```sh
+javawc-cli --config jwc.config.json compile app.jar -o app.wasm
+javawc-cli run --config jwc.config.json --env APP_MODE=test app.wasm -- input.txt
+```
+
+CLI values override single-value defaults and matching names for `-D`,
+`--env`, `--module`, `--allow-process` and guest paths for `--dir`.
+Repeatable options such as `--split-jar` accumulate in file order followed by
+CLI order. Relative paths use the working directory. Strings receive no shell
+expansion. Keep the input file, `--` and application arguments on the CLI.
+
+The configuration only supplies CLI options. JavaWC always returns `null`
+from `System.getSecurityManager()`, including for Java 8, 11 and 17.
+Setting `java.security.policy` does not import permissions into the CLI.
+
 ## API support
 
 Each count shows **matching declarations / reference declarations** in the
@@ -149,8 +193,17 @@ runtime's virtual classfiles. A dash means the reference declares no members
 in that category. Matching all declarations does not guarantee matching behavior.
 See the [comparison tests and known limits](docs/COMPATIBILITY.md).
 
-The references are [OpenJDK 25](docs/JAVA_SE_25.md), including desktop APIs
-outside the headless target, and Jakarta Servlet 6.1, Annotations 3.0,
+**Current exclusions on all Java targets** include `java.applet`, `javax.swing`,
+`java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
+`java.awt.im` and all their subpackages. The Java SE counts exclude these
+packages, desktop controls, windowing types and desktop operations on
+`Toolkit`, `GraphicsDevice` and `GraphicsConfiguration`.
+
+Headless rendering, image processing, fonts, print output and JavaBeans
+remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
+for the boundaries and [the inventory](docs/JAVA_SE_25.md) for counting rules.
+
+The references are [OpenJDK 25](docs/JAVA_SE_25.md) and Jakarta Servlet 6.1, Annotations 3.0,
 Dependency Injection 2.0, JSON Processing 2.1 and CDI 4.1. The CDI counts
 include the full API. JavaWC targets CDI Lite.
 
@@ -165,7 +218,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 1,445/4,293 | 13,096/40,500 | 1,259/7,819 | 84/182 packages have at least one matching type. |
+| **Java SE 25 total** | 1,458/3,137 | 13,337/27,601 | 1,343/5,432 | 84/157 packages have at least one matching type. |
 | **Jakarta total** | 157/318 | 1,022/1,756 | 131/181 | 14/24 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
@@ -181,24 +234,24 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
 | `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
 | `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. |
-| `java.awt` | 14/161 | 95/2,317 | 35/706 | Headless only. No window system. |
+| `java.awt` | 13/54 | 95/586 | 35/385 | Server-side types only. No desktop UI or input handling. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
 | `java.awt.geom` | 5/36 | 36/602 | 4/106 |  |
-| `java.awt.image` | 13/55 | 122/781 | 22/86 | In-memory raster operations only. |
+| `java.awt.image` | 13/54 | 122/774 | 22/86 | In-memory raster operations only. |
 | `java.beans` | 20/41 | 128/274 | 3/8 |  |
-| `java.io` | 80/86 | 768/833 | 37/89 | Host paths require WASI directory preopens. Object serialization is partial. |
-| `java.lang` | 113/129 | 1,193/1,553 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
+| `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
+| `java.lang` | 113/129 | 1,208/1,553 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
 | `java.lang.annotation` | 11/12 | 14/20 | 15/15 |  |
 | `java.lang.classfile` | 34/102 | 111/674 | 0/429 | The runtime uses JavaWC's Rust classfile implementation. |
 | `java.lang.classfile.attribute` | 38/55 | 17/246 | 0/16 |  |
 | `java.lang.classfile.constantpool` | 5/26 | 5/111 | 0/17 |  |
-| `java.lang.constant` | 4/12 | 20/91 | 0/77 |  |
+| `java.lang.constant` | 5/12 | 36/91 | 50/77 | WasmGC stores shared descriptor constants and caches parsed class descriptors. Bootstrap handle constants are missing. |
 | `java.lang.instrument` | 6/6 | 28/28 | — |  |
-| `java.lang.invoke` | 16/25 | 219/279 | 33/52 | Method handles and dynamic linkage are partial. |
+| `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. |
 | `java.lang.management` | 16/20 | 135/159 | 9/13 | Compilation counters include Wasmtime compilation. |
 | `java.lang.module` | 16/19 | 86/136 | 12/12 |  |
 | `java.lang.ref` | 7/7 | 22/22 | — |  |
-| `java.lang.reflect` | 33/34 | 234/273 | 72/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
+| `java.lang.reflect` | 33/34 | 234/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
 | `java.lang.runtime` | 1/3 | 21/24 | — |  |
 | `java.math` | 4/4 | 121/147 | 28/28 | The Rust host uses OpenSSL BIGNUM for big-number arithmetic. |
 | `java.net` | 47/66 | 421/667 | 25/98 | Host sockets and WASI HTTP. |
@@ -208,30 +261,30 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.nio.channels.spi` | 4/6 | 14/47 | — |  |
 | `java.nio.charset` | 12/12 | 84/92 | 14/14 | Selected codecs use `encoding_rs`. |
 | `java.nio.charset.spi` | 1/1 | 3/3 | — |  |
-| `java.nio.file` | 44/47 | 212/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. |
+| `java.nio.file` | 44/47 | 216/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
 | `java.security` | 64/98 | 325/634 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.spec` | 11/35 | 22/146 | 17/26 |  |
 | `java.sql` | 45/55 | 1,004/1,055 | 93/189 | JDBC drivers must be supplied separately. Database access is partial. |
-| `java.text` | 19/35 | 264/471 | 34/88 |  |
-| `java.time` | 19/19 | 666/748 | 37/43 |  |
+| `java.text` | 22/35 | 284/471 | 49/88 |  |
+| `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
 | `java.time.format` | 6/8 | 49/107 | 24/34 |  |
 | `java.time.temporal` | 15/16 | 111/115 | 51/58 |  |
 | `java.time.zone` | 3/6 | 28/62 | 0/3 | The Rust host uses `jiff` with bundled time zone data. |
-| `java.util` | 117/134 | 1,782/2,108 | 103/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
+| `java.util` | 118/134 | 1,805/2,108 | 103/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
 | `java.util.concurrent` | 76/81 | 931/1,183 | 15/15 | Tasks share the cooperative Java scheduler. |
 | `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
 | `java.util.concurrent.locks` | 11/14 | 114/201 | — |  |
 | `java.util.function` | 43/43 | 79/79 | — |  |
 | `java.util.jar` | 7/8 | 71/73 | 19/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
 | `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
-| `java.util.random` | 1/7 | 27/90 | — |  |
+| `java.util.random` | 4/7 | 61/90 | — | Defaults to `L32X64MixRandom`. `RandomGeneratorFactory.all()` lists 8 LXM and 3 legacy generators. Jumpable generators are pending. |
 | `java.util.regex` | 4/4 | 72/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
 | `java.util.spi` | 3/10 | 6/33 | — |  |
-| `java.util.stream` | 16/21 | 245/297 | 3/3 | Parallel execution is partial. |
+| `java.util.stream` | 16/21 | 269/297 | 3/3 | Parallel execution is partial. |
 | `java.util.zip` | 20/21 | 203/210 | 25/30 | DEFLATE uses `zlib-rs`. |
 | `javax.annotation.processing` | 2/13 | 4/54 | 0/1 |  |
 | `javax.crypto` | 8/35 | 53/258 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
@@ -267,7 +320,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `org.xml.sax.helpers` | 1/10 | 18/160 | 0/2 |  |
 
 <details>
-<summary>Packages with no matching declarations (108)</summary>
+<summary>Packages with no matching declarations (83)</summary>
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
@@ -281,14 +334,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.enterprise.inject.spi` | 0/54 | 0/213 | 0/14 |  |
 | `jakarta.enterprise.inject.spi.configurator` | 0/11 | 0/106 | — |  |
 | `jakarta.enterprise.invoke` | 0/2 | 0/4 | — |  |
-| `java.applet` | 0/5 | 0/48 | — |  |
-| `java.awt.datatransfer` | 0/12 | 0/84 | 0/12 |  |
-| `java.awt.desktop` | 0/30 | 0/39 | 0/6 |  |
-| `java.awt.dnd` | 0/24 | 0/200 | 0/24 |  |
-| `java.awt.event` | 0/44 | 0/214 | 0/314 |  |
 | `java.awt.font` | 0/20 | 0/216 | 0/199 |  |
-| `java.awt.im` | 0/4 | 0/27 | 0/15 |  |
-| `java.awt.im.spi` | 0/3 | 0/25 | — |  |
 | `java.awt.image.renderable` | 0/7 | 0/98 | 0/3 |  |
 | `java.awt.print` | 0/10 | 0/68 | 0/6 |  |
 | `java.beans.beancontext` | 0/23 | 0/168 | 0/20 |  |
@@ -345,24 +391,6 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.sql.rowset` | 0/12 | 0/270 | 0/15 |  |
 | `javax.sql.rowset.serial` | 0/10 | 0/135 | — |  |
 | `javax.sql.rowset.spi` | 0/8 | 0/38 | 0/18 |  |
-| `javax.swing` | 0/243 | 0/4,009 | 0/480 |  |
-| `javax.swing.border` | 0/11 | 0/113 | 0/45 |  |
-| `javax.swing.colorchooser` | 0/4 | 0/29 | 0/3 |  |
-| `javax.swing.event` | 0/49 | 0/166 | 0/43 |  |
-| `javax.swing.filechooser` | 0/4 | 0/43 | — |  |
-| `javax.swing.plaf` | 0/49 | 0/168 | — |  |
-| `javax.swing.plaf.basic` | 0/193 | 0/1,760 | 0/390 |  |
-| `javax.swing.plaf.metal` | 0/70 | 0/558 | 0/51 |  |
-| `javax.swing.plaf.multi` | 0/31 | 0/446 | 0/30 |  |
-| `javax.swing.plaf.nimbus` | 0/6 | 0/47 | 0/9 |  |
-| `javax.swing.plaf.synth` | 0/51 | 0/735 | 0/70 |  |
-| `javax.swing.table` | 0/15 | 0/260 | 0/34 |  |
-| `javax.swing.text` | 0/116 | 0/1,315 | 0/157 |  |
-| `javax.swing.text.html` | 0/44 | 0/333 | 0/244 |  |
-| `javax.swing.text.html.parser` | 0/10 | 0/102 | 0/75 |  |
-| `javax.swing.text.rtf` | 0/1 | 0/6 | — |  |
-| `javax.swing.tree` | 0/20 | 0/348 | 0/51 |  |
-| `javax.swing.undo` | 0/9 | 0/86 | 0/13 |  |
 | `javax.xml` | 0/1 | — | 0/16 |  |
 | `javax.xml.catalog` | 0/8 | 0/26 | 0/7 |  |
 | `javax.xml.datatype` | 0/6 | 0/98 | 0/38 |  |

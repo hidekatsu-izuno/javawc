@@ -92,7 +92,7 @@ const START_LOCALS: &[ValType] = &[
     PAYLOAD,
 ];
 const FIRST_FAILURE: u32 = 1;
-const CAUGHT_FAILURE: u32 = 2;
+pub(super) const CAUGHT_FAILURE: u32 = 2;
 const HANDLE_REQUEST: u32 = 2;
 const HANDLE_TLS_TEXT: u32 = 6;
 const HANDLE_TLS_KEY_SIZE: u32 = 7;
@@ -172,6 +172,7 @@ pub(in crate::wasm::bytecode) struct Plan {
     pub(super) listeners: listeners::Plan,
     pub(super) listener_callbacks: Option<std::rc::Rc<LifecycleMethods>>,
     request_callbacks: Option<RequestCallbacks>,
+    request_attribute_report: Option<RequestAttributeReport>,
     request: u32,
     initial_request_attributes: Vec<W<'static>>,
     response: u32,
@@ -203,11 +204,133 @@ struct StreamCallbacks {
     io_exception: u32,
 }
 
-struct RequestCallbacks {
+pub(super) struct RequestCallbacks {
     initialize: u32,
     destroy: u32,
     set_attribute: u32,
     error_attribute: u32,
+    log: u32,
+    failure_messages: [u32; 2],
+    request: u32,
+    response: ListenerErrorResponse,
+    fatal: FatalListenerError,
+}
+
+#[derive(Clone, Copy)]
+struct ListenerErrorResponse {
+    committed: u32,
+    reset: u32,
+    send_error: u32,
+}
+
+impl ListenerErrorResponse {
+    fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
+        Ok(Self {
+            committed: emit::virtual_method(OBJECT, Class::Response, "isCommitted", "()Z", linker)?,
+            reset: emit::virtual_method(OBJECT, Class::Response, "reset", "()V", linker)?,
+            send_error: emit::virtual_method(OBJECT, Class::HttpResponse, "sendError", "(I)V", linker)?,
+        })
+    }
+
+    fn emit(&self, response: impl IntoIterator<Item = W<'static>> + Clone, code: &mut Vec<W<'static>>) {
+        code.extend(response.clone());
+        code.extend([W::Call(self.committed), W::I32Eqz, W::If(BlockType::Empty)]);
+        code.extend(response.clone());
+        code.push(W::Call(self.reset));
+        code.extend(response);
+        code.extend([W::I32Const(500), W::Call(self.send_error), W::End]);
+    }
+}
+
+pub(super) struct FatalListenerError {
+    virtual_machine_error: u32,
+    stack_overflow: u32,
+}
+
+impl FatalListenerError {
+    pub(super) fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
+        Self {
+            virtual_machine_error: linker.exception(Builtin::VirtualMachineError),
+            stack_overflow: linker.exception(Builtin::StackOverflowError),
+        }
+    }
+
+    pub(super) fn rethrow(&self, failure: u32, code: &mut Vec<W<'static>>) {
+        use wasm_encoder::HeapType::Concrete;
+        code.extend([
+            W::LocalGet(failure),
+            W::RefTestNonNull(Concrete(self.virtual_machine_error)),
+            W::LocalGet(failure),
+            W::RefTestNonNull(Concrete(self.stack_overflow)),
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(failure),
+            W::Throw(TAG),
+            W::End,
+        ]);
+    }
+}
+
+struct RequestAttributeReport {
+    response: ListenerErrorResponse,
+    get: u32,
+    name: u32,
+    throwable: u32,
+}
+
+impl RequestAttributeReport {
+    fn read(&self, request: u32, code: &mut Vec<W<'static>>) {
+        code.extend([W::LocalGet(request), W::Call(self.name), W::Call(self.get)]);
+    }
+
+    fn test_throwable(&self) -> W<'static> {
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(self.throwable))
+    }
+}
+
+impl RequestCallbacks {
+    fn record(&self, request: u32, failure: u32, code: &mut Vec<W<'static>>) {
+        preserve_failure(
+            [
+                W::LocalGet(request),
+                W::Call(self.error_attribute),
+                W::LocalGet(failure),
+                W::Call(self.set_attribute),
+            ],
+            code,
+        );
+    }
+
+    pub(super) fn listener_failed(
+        &self,
+        context: u32,
+        destroy: bool,
+        failure: u32,
+        code: &mut Vec<W<'static>>,
+    ) {
+        self.fatal.rethrow(failure, code);
+        preserve_failure(
+            [
+                W::GlobalGet(context),
+                W::Call(self.failure_messages[usize::from(destroy)]),
+                W::LocalGet(failure),
+                W::Call(self.log),
+            ],
+            code,
+        );
+        self.record(0, failure, code);
+        // Use the default report once listener notification has finished.
+        // A committed response or an earlier sendError already owns the output.
+        if destroy {
+            // Async completion delivers the event without the synchronous error reporter.
+            code.extend([W::LocalGet(1), W::If(BlockType::Empty)]);
+        }
+        self.response.emit(emit::get(self.request, asynchronous::REQUEST_RESPONSE, 0), code);
+        if destroy {
+            code.push(W::End);
+        }
+    }
 }
 
 struct Context {
@@ -326,8 +449,13 @@ impl Plan {
         let callbacks = deployment
             .deployment_annotations
             .then_some(&deployment.lifecycle);
-        let listeners =
-            listeners::Plan::new(deployment.listeners, callbacks, has_initializers, linker)?;
+        let listeners = listeners::Plan::new(
+            deployment.listeners,
+            callbacks,
+            has_initializers,
+            deployment.context.effective_version.0,
+            linker,
+        )?;
         let request_callbacks = if listeners.has_request() {
             Some(RequestCallbacks {
                 initialize: linker.servlet_phase(Phase::RequestInitialize),
@@ -340,6 +468,24 @@ impl Plan {
                     linker,
                 )?,
                 error_attribute: text("jakarta.servlet.error.exception", linker),
+                log: emit::virtual_method(OBJECT, Class::Context, "log", super::LOG_THROWABLE, linker)?,
+                failure_messages: [
+                    text("Servlet requestInitialized listener failed", linker),
+                    text("Servlet requestDestroyed listener failed", linker),
+                ],
+                request: linker.classes.load_builtin(Builtin::Servlet(Class::RequestImpl)),
+                response: ListenerErrorResponse::new(linker)?,
+                fatal: FatalListenerError::new(linker),
+            })
+        } else {
+            None
+        };
+        let request_attribute_report = if listeners.has_attributes(ListenerScope::Request) {
+            Some(RequestAttributeReport {
+                response: ListenerErrorResponse::new(linker)?,
+                get: emit::virtual_method(OBJECT, Class::Request, "getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;", linker)?,
+                name: text("jakarta.servlet.error.exception", linker),
+                throwable: linker.classes.load_builtin(Builtin::Throwable),
             })
         } else {
             None
@@ -483,6 +629,7 @@ impl Plan {
                 .deployment_annotations
                 .then(|| std::rc::Rc::new(deployment.lifecycle)),
             request_callbacks,
+            request_attribute_report,
             request,
             initial_request_attributes: attributes::transport(
                 request,
@@ -628,7 +775,7 @@ impl Plan {
                     .context;
                 if let Some(callbacks) = &self.request_callbacks {
                     code.extend(emit::get(context, asynchronous::ORIGINAL_REQUEST, 0));
-                    code.push(W::Call(callbacks.destroy));
+                    code.extend([W::I32Const(0), W::Call(callbacks.destroy)]);
                 }
                 (vec![Value::Ref(OBJECT)], &[][..])
             }
@@ -794,6 +941,7 @@ impl Plan {
                     ListenerScope::Request,
                     self.context.global,
                     false,
+                    self.request_callbacks.as_ref(),
                 );
             }
             Phase::RequestDestroy => {
@@ -801,6 +949,7 @@ impl Plan {
                     ListenerScope::Request,
                     self.context.global,
                     true,
+                    self.request_callbacks.as_ref(),
                 );
             }
             Phase::SessionCreate | Phase::SessionDestroy => {
@@ -808,6 +957,7 @@ impl Plan {
                     ListenerScope::Session,
                     self.context.global,
                     phase == Phase::SessionDestroy,
+                    None,
                 );
             }
             Phase::SessionIdChange => return self.listeners.session_id_event(),
@@ -912,6 +1062,7 @@ impl Plan {
         ];
         if self.errors.is_none()
             && self.request_callbacks.is_none()
+            && self.request_attribute_report.is_none()
             && self.asynchronous.is_none()
             && self.require_security.is_none()
             && self.basic_authentication.is_none()
@@ -920,7 +1071,14 @@ impl Plan {
             return;
         }
         if let Some(callbacks) = &self.request_callbacks {
-            code.extend([W::LocalGet(REQUEST), W::Call(callbacks.initialize)]);
+            code.extend([
+                W::LocalGet(REQUEST),
+                W::Call(callbacks.initialize),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::Return,
+                W::End,
+            ]);
         }
         if let Some(authentication) = self.basic_authentication {
             code.extend([
@@ -997,32 +1155,43 @@ impl Plan {
             ]);
         }
         code.extend([W::LocalGet(FAILURE), W::RefIsNull, W::If(BlockType::Empty)]);
-        if let Some(callbacks) = &self.request_callbacks {
-            if let Some(plan) = &self.asynchronous {
-                code.extend(asynchronous::request_state_call(
-                    self.request,
-                    REQUEST,
-                    abi::ASYNC_HAS_CONTEXT,
-                    plan.state,
-                ));
-                code.extend([W::I32WrapI64, W::If(BlockType::Empty), W::Return, W::End]);
+        if (self.request_callbacks.is_some() || self.request_attribute_report.is_some())
+            && let Some(plan) = &self.asynchronous
+        {
+            code.extend(asynchronous::request_state_call(
+                self.request, REQUEST, abi::ASYNC_HAS_CONTEXT, plan.state,
+            ));
+            code.extend([W::I32WrapI64, W::If(BlockType::Empty)]);
+            if let Some(report) = &self.request_attribute_report {
+                report.read(REQUEST, code);
+                code.extend([W::LocalTee(FAILURE), report.test_throwable(), W::If(BlockType::Empty)]);
+                code.extend(asynchronous::request_attribute_failure(self.request, REQUEST, FAILURE, plan.state));
+                // Explicit completion keeps onError closed while the stored
+                // throwable is still eligible for the default response report.
+                code.extend([W::I64Eqz, W::If(BlockType::Empty)]);
+                report.response.emit([W::LocalGet(RESPONSE)], code);
+                code.extend([W::End, W::End]);
             }
-            code.extend([W::LocalGet(REQUEST), W::Call(callbacks.destroy)]);
+            code.extend([W::Return, W::End]);
+        }
+        if let Some(callbacks) = &self.request_callbacks {
+            code.extend([W::LocalGet(REQUEST), W::I32Const(1), W::Call(callbacks.destroy)]);
+        }
+        if let Some(report) = &self.request_attribute_report {
+            report.read(REQUEST, code);
+            code.extend([report.test_throwable(), W::If(BlockType::Empty)]);
+            report.response.emit([W::LocalGet(RESPONSE)], code);
+            code.push(W::End);
         }
         code.extend([W::Return, W::End]);
         if let Some(callbacks) = &self.request_callbacks {
             // Destruction still runs after a failure. Preserve the exception that
             // escaped request processing even if a listener also throws.
+            callbacks.record(REQUEST, FAILURE, code);
             preserve_failure(
-                [
-                    W::LocalGet(REQUEST),
-                    W::Call(callbacks.error_attribute),
-                    W::LocalGet(FAILURE),
-                    W::Call(callbacks.set_attribute),
-                ],
+                [W::LocalGet(REQUEST), W::I32Const(1), W::Call(callbacks.destroy)],
                 code,
             );
-            preserve_failure([W::LocalGet(REQUEST), W::Call(callbacks.destroy)], code);
         }
         code.extend([W::LocalGet(FAILURE), W::Throw(TAG)]);
     }
@@ -1039,6 +1208,7 @@ pub(super) fn remember_failure(
     remember_failure_at(body, FIRST_FAILURE, CAUGHT_FAILURE, code);
 }
 
+// Injection cleanup helpers use different local slots from the deployment.
 fn remember_failure_at(
     body: impl IntoIterator<Item = W<'static>>,
     first: u32,
@@ -1047,20 +1217,27 @@ fn remember_failure_at(
 ) {
     run_and_catch(
         body,
-        [
-            W::LocalSet(caught),
-            W::LocalGet(first),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::LocalGet(caught),
-            W::LocalSet(first),
-            W::End,
-        ],
+        std::iter::once(W::LocalSet(caught)).chain(save_first_failure_at(first, caught)),
         code,
     );
 }
 
-fn run_and_catch(
+pub(super) fn save_first_failure() -> [W<'static>; 6] {
+    save_first_failure_at(FIRST_FAILURE, CAUGHT_FAILURE)
+}
+
+fn save_first_failure_at(first: u32, caught: u32) -> [W<'static>; 6] {
+    [
+        W::LocalGet(first),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(caught),
+        W::LocalSet(first),
+        W::End,
+    ]
+}
+
+pub(super) fn run_and_catch(
     body: impl IntoIterator<Item = W<'static>>,
     handler: impl IntoIterator<Item = W<'static>>,
     code: &mut Vec<W<'static>>,

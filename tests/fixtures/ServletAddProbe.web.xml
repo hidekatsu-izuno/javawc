@@ -7,5 +7,13 @@
   <servlet-mapping>
     <servlet-name>fixed</servlet-name>
     <url-pattern>/fixed</url-pattern>
+    <!-- Exercise the packed route table before startup adds more mappings. -->
+    <url-pattern>/fixed/1</url-pattern>
+    <url-pattern>/fixed/2</url-pattern>
+    <url-pattern>/fixed/3</url-pattern>
+    <url-pattern>/fixed/4</url-pattern>
+    <url-pattern>/fixed/5</url-pattern>
+    <url-pattern>/fixed/6</url-pattern>
+    <url-pattern>/fixed/7</url-pattern>
   </servlet-mapping>
 </web-app>

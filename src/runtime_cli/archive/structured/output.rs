@@ -267,6 +267,37 @@ struct StreamEncoder {
 }
 
 impl StreamEncoder {
+    const CAPACITY: usize = 8192;
+
+    // ASCII occupies exactly one UTF-8 byte. Keep the normal encoder's
+    // packet boundaries even if a previous write left a partial packet.
+    fn write_text(
+        &mut self,
+        text: &[u16],
+        separator: &[u16],
+        packets: &mut Vec<Vec<u8>>,
+    ) -> Result<(), i32> {
+        if self.high.is_none()
+            && matches!(self.encoding, Encoding::Utf8)
+            && text.iter().chain(separator).all(|&unit| unit < 128)
+        {
+            let mut units = text.iter().chain(separator).map(|&unit| unit as u8);
+            let mut remaining = text.len() + separator.len();
+            self.started |= remaining != 0;
+            while remaining != 0 {
+                if self.bytes.len() == Self::CAPACITY {
+                    packets.push(std::mem::take(&mut self.bytes));
+                }
+                let count = remaining.min(Self::CAPACITY - self.bytes.len());
+                self.bytes.extend(units.by_ref().take(count));
+                remaining -= count;
+            }
+            return Ok(());
+        }
+        self.write(text, packets)?;
+        self.write(separator, packets)
+    }
+
     fn name(&self) -> &'static str {
         match self.encoding {
             Encoding::Utf8 => "UTF8",
@@ -344,11 +375,10 @@ impl StreamEncoder {
     }
 
     fn push(&mut self, bytes: &[u8], packets: &mut Vec<Vec<u8>>) {
-        const CAPACITY: usize = 8192;
-        if self.bytes.len() + bytes.len() > CAPACITY {
+        if self.bytes.len() + bytes.len() > Self::CAPACITY {
             packets.push(std::mem::replace(
                 &mut self.bytes,
-                Vec::with_capacity(CAPACITY),
+                Vec::with_capacity(Self::CAPACITY),
             ));
         }
         self.bytes.extend_from_slice(bytes);
@@ -367,34 +397,40 @@ impl StreamEncoder {
 
 fn encode_batch<T>(
     caller: &mut Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
     handle: &Handle,
     input: Option<(GuestArray, i32, i32)>,
     mode: i32,
     bytes: &GuestArray,
     batch: &GuestArray,
 ) -> Result<(GuestArray, i32)> {
-    let mut chars = input
+    let chars = input
         .map(|(input, offset, length)| char_range(caller, &input, offset, length))
         .transpose()?;
-    if mode == abi::text_writer::PRINTLN
-        && let Some(chars) = &mut chars
-    {
-        let newline = if cfg!(windows) { "\r\n" } else { "\n" };
-        chars.extend(newline.encode_utf16());
-    }
+    let separator: Cow<'_, [u16]> = if mode == abi::text_writer::PRINTLN && chars.is_some() {
+        match runtime(caller.data_mut()).line_separator() {
+            "\n" => Cow::Borrowed(&[10]),
+            "\r\n" => Cow::Borrowed(&[13, 10]),
+            other => Cow::Owned(other.encode_utf16().collect()),
+        }
+    } else {
+        Cow::Borrowed(&[])
+    };
     let mut packets = Vec::new();
     let result = {
         let mut encoder = data::<Mutex<StreamEncoder>, _>(caller, handle)?
             .lock()
             .expect("stream encoder");
         match chars {
-            Some(chars) => encoder.write(&chars, &mut packets).and_then(|()| {
-                if matches!(mode, abi::text_writer::PRINT | abi::text_writer::PRINTLN) {
-                    encoder.finish(false, &mut packets)
-                } else {
-                    Ok(())
-                }
-            }),
+            Some(chars) => encoder
+                .write_text(&chars, &separator, &mut packets)
+                .and_then(|()| {
+                    if matches!(mode, abi::text_writer::PRINT | abi::text_writer::PRINTLN) {
+                        encoder.finish(false, &mut packets)
+                    } else {
+                        Ok(())
+                    }
+                }),
             None => encoder.finish(mode == 2, &mut packets),
         }
     };
@@ -410,7 +446,10 @@ fn encode_batch<T>(
     Ok((ArrayRef::new_fixed(caller, &constructor, &chunks)?, result))
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
+) -> Result<()> {
     for (import, strict) in [
         (Import::StreamWriterOpen, false),
         (Import::StreamWriterOpenStrict, true),
@@ -447,16 +486,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::StreamWriterEncode.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         input: Option<GuestArray>,
-         offset: i32,
-         length: i32,
-         mode: i32,
-         bytes: GuestArray,
-         batch: GuestArray| {
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              input: Option<GuestArray>,
+              offset: i32,
+              length: i32,
+              mode: i32,
+              bytes: GuestArray,
+              batch: GuestArray| {
             encode_batch(
                 &mut caller,
+                runtime,
                 &handle,
                 input.map(|input| (input, offset, length)),
                 mode,
@@ -469,16 +509,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::StreamWriterEncodeChecked.name(),
-        |mut caller: Caller<'_, T>,
-         handle: Handle,
-         input: Option<GuestArray>,
-         offset: i32,
-         length: i32,
-         mode: i32,
-         bytes: GuestArray,
-         batch: GuestArray| {
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              input: Option<GuestArray>,
+              offset: i32,
+              length: i32,
+              mode: i32,
+              bytes: GuestArray,
+              batch: GuestArray| {
             encode_batch(
                 &mut caller,
+                runtime,
                 &handle,
                 input.map(|input| (input, offset, length)),
                 mode,

@@ -386,15 +386,30 @@ fn chrono_value(value: DateTime, available: i32, field: ChronoField, release: i3
         return (available & (DATE | TIME | OFFSET) == DATE | TIME | OFFSET)
             .then_some(value.seconds);
     }
-    let day = if available & DATE != 0 { day } else { ABSENT };
+    let partial = match available & (YEAR_ONLY | YEAR_MONTH | MONTH_DAY) {
+        YEAR_ONLY => chrono::YEAR_ONLY,
+        YEAR_MONTH => chrono::YEAR_MONTH,
+        MONTH_DAY => chrono::MONTH_DAY,
+        _ => 0,
+    };
+    let day = if available & DATE != 0 || partial != 0 {
+        day
+    } else {
+        ABSENT
+    };
     let time = if available & TIME != 0 {
         local_seconds * NANOS_PER_SECOND + i64::from(value.nanos)
     } else {
         ABSENT
     };
-    chrono::execute(release, chrono::FIELD_GET, field as i32, [day, time, 0, 0])
-        .ok()
-        .map(|parts| parts[0])
+    chrono::execute(
+        release,
+        chrono::FIELD_GET,
+        field as i32,
+        [day, time, 0, partial],
+    )
+    .ok()
+    .map(|parts| parts[0])
 }
 
 impl Parsed {

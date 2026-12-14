@@ -604,6 +604,7 @@ fn method_uses_caller(reference: &MethodRef) -> bool {
             || super::resource::lookup::is_caller_for_name(reference))
         || reference.class == Builtin::ClassLoader.name()
             && super::resource::parallel::is_registration(reference)
+        || super::language::module::operation(reference).is_some()
         || super::language::package::caller_query(reference).is_some()
         || super::language::lookup::is_original(reference)
         || super::proxy::defaults::is_call(reference)
@@ -803,6 +804,38 @@ impl Registry {
                 }
             })
             .collect()
+    }
+
+    pub(super) fn handle_member<R: Read + Seek>(
+        &mut self,
+        owner: u32,
+        kind: Kind,
+        target: &MethodRef,
+        adapter: usize,
+        linker: &mut Linker<R>,
+        code: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        let Some((position, (access, declaration))) = linker
+            .reflected_declarations(owner, kind)
+            .into_iter()
+            .enumerate()
+            .find(|(_, (_, entry))| {
+                entry.name == target.name && entry.descriptor == target.descriptor
+            })
+        else {
+            return Ok(());
+        };
+        let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
+        let class = linker.builtin_instance(kind.builtin());
+        code.extend([
+            W::LocalGet(0),
+            W::I32Const(adapter as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        method_object(kind, class, id, linker.linked_member_factory(kind), code);
+        code.extend([W::Return, W::End]);
+        Ok(())
     }
 
     pub(super) fn force_method<R: Read + Seek>(
@@ -1657,6 +1690,15 @@ fn preferred<R>(ids: &[u32], members: &[Member], classes: &Classes<R>) -> Vec<u3
 }
 
 pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
+    let mut signatures = declared_signatures(builtin);
+    signatures.extend(
+        super::class_file::bridges::signatures(builtin)
+            .map(|(name, desc)| (name.to_owned(), desc.to_owned())),
+    );
+    signatures
+}
+
+fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
     fn methods<'a>(signatures: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, String)> {
         signatures
             .filter(|(name, _)| !name.starts_with('<'))
@@ -2232,6 +2274,14 @@ pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
     if let Builtin::Wrapper(primitive) = builtin
         && primitive.value().is_some()
     {
+        if let Some(typed) = primitive.constant_resolution() {
+            methods.push(("describeConstable".into(), "()Ljava/util/Optional;".into()));
+            methods.push(("resolveConstantDesc".into(), typed.into()));
+            methods.push((
+                "resolveConstantDesc".into(),
+                "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;".into(),
+            ));
+        }
         methods.push(("valueOf".into(), primitive.factory_descriptor()));
         methods.push(("hashCode".into(), format!("({})I", primitive.descriptor())));
         methods.push((

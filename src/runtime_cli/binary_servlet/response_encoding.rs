@@ -1,7 +1,5 @@
 //! Response charset selection and encoding of character output.
 
-use std::borrow::Cow;
-
 use hyper::header::{self, HeaderValue};
 use javawc::wasm::archive_runtime as abi;
 use wasmtime::{Caller, Linker, Result};
@@ -16,6 +14,7 @@ pub(super) struct ResponseEncoding {
     explicit: bool,
     writer: Option<TextEncoding>,
     wrote_text: bool,
+    pending_high: Option<u16>,
 }
 
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
@@ -55,6 +54,7 @@ impl ResponseEncoding {
             explicit: false,
             writer: None,
             wrote_text: false,
+            pending_high: None,
         }
     }
 
@@ -75,29 +75,51 @@ impl ResponseEncoding {
 
     pub(super) fn discard_buffer(&mut self) {
         self.wrote_text = false;
+        self.pending_high = None;
     }
 
     pub(super) fn writer(&self) -> Option<TextEncoding> {
         self.writer
     }
 
-    pub(super) fn encode<'a>(&mut self, text: &'a str) -> Cow<'a, [u8]> {
-        match self.writer.unwrap_or(TextEncoding::Latin1) {
-            TextEncoding::Utf32(order) => {
-                Cow::Owned(text.chars().flat_map(|ch| order.encode(ch)).collect())
-            }
-            TextEncoding::Utf8 => Cow::Borrowed(text.as_bytes()),
+    pub(super) fn has_buffered_character(&self) -> bool {
+        self.pending_high.is_some()
+    }
+
+    pub(super) fn encode(&mut self, units: &[u16]) -> Vec<u8> {
+        let Some((&last, rest)) = units.split_last() else {
+            return Vec::new();
+        };
+        let previous = self.pending_high.take();
+        let units = if (0xd800..=0xdbff).contains(&last) {
+            self.pending_high = Some(last);
+            rest
+        } else {
+            units
+        };
+        let encoding = self.writer.unwrap_or(TextEncoding::Latin1);
+        let replacement = match encoding {
+            TextEncoding::Utf16
+            | TextEncoding::Utf16Be
+            | TextEncoding::Utf16Le
+            | TextEncoding::Utf32(_) => char::REPLACEMENT_CHARACTER,
+            _ => '?',
+        };
+        let text: String = char::decode_utf16(previous.into_iter().chain(units.iter().copied()))
+            .map(|unit| unit.unwrap_or(replacement))
+            .collect();
+        match encoding {
+            TextEncoding::Utf32(order) => text.chars().flat_map(|ch| order.encode(ch)).collect(),
+            TextEncoding::Utf8 => text.into_bytes(),
             encoding @ (TextEncoding::Ascii | TextEncoding::Latin1) => {
                 let max = if matches!(encoding, TextEncoding::Latin1) {
                     255
                 } else {
                     127
                 };
-                Cow::Owned(
-                    text.chars()
-                        .map(|ch| if u32::from(ch) <= max { ch as u8 } else { b'?' })
-                        .collect(),
-                )
+                text.chars()
+                    .map(|ch| if u32::from(ch) <= max { ch as u8 } else { b'?' })
+                    .collect()
             }
             encoding @ (TextEncoding::Utf16 | TextEncoding::Utf16Be | TextEncoding::Utf16Le) => {
                 let mut bytes = Vec::new();
@@ -113,12 +135,12 @@ impl ResponseEncoding {
                     };
                     bytes.extend_from_slice(&pair);
                 }
-                Cow::Owned(bytes)
+                bytes
             }
             TextEncoding::Other(codec) => {
-                let (bytes, _, unmappable) = codec.encode(text);
+                let (bytes, _, unmappable) = codec.encode(&text);
                 if !unmappable {
-                    return bytes;
+                    return bytes.into_owned();
                 }
                 let text: String = text
                     .chars()
@@ -131,7 +153,7 @@ impl ResponseEncoding {
                         }
                     })
                     .collect();
-                Cow::Owned(codec.encode(&text).0.into_owned())
+                codec.encode(&text).0.into_owned()
             }
         }
     }

@@ -19,7 +19,7 @@ use crate::wasm::{
 
 use super::{
     Class, REQUEST_CONTEXT_FIELD, SESSION_BINDING_EVENT, Scope, attributes,
-    deployment::{Phase, remember_failure, throw_failure},
+    deployment::{FatalListenerError, Phase, remember_failure, run_and_catch, throw_failure},
     emit::{cast, get, virtual_method},
 };
 
@@ -303,6 +303,7 @@ pub(in crate::wasm::bytecode) fn binding<R: Read + Seek>(
     const SESSION: u32 = 0;
     const NAME: u32 = 1;
     const VALUE: u32 = 2;
+    const REPLACEMENT: u32 = 3;
     let listener = Class::SessionBindingListener;
     let interface = linker.classes.load_builtin(Builtin::Servlet(listener));
     let method = if bound { "valueBound" } else { "valueUnbound" };
@@ -311,29 +312,67 @@ pub(in crate::wasm::bytecode) fn binding<R: Read + Seek>(
     let mut code = vec![W::LocalGet(VALUE)];
     linker.type_test(interface, &mut code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    if bound {
-        code.push(W::I32Const(0));
-    }
+    let failure = if bound { 3 } else { 4 };
+    let saved = failure + 1;
     code.extend([
+        W::RefNull(NULL_REF),
         W::Return,
         W::End,
-        W::LocalGet(VALUE),
         W::LocalGet(SESSION),
         W::LocalGet(NAME),
-        W::LocalGet(VALUE),
-        W::StructNew(event),
-        W::Call(callback),
     ]);
     if bound {
-        code.push(W::I32Const(1));
+        code.push(W::LocalGet(VALUE));
+    } else {
+        // Tomcat uses the two-argument event constructor for replacement.
+        // Explicit removal and invalidation expose the departing value.
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::LocalGet(VALUE),
+            W::LocalGet(REPLACEMENT),
+            W::TypedSelect(PAYLOAD),
+        ]);
     }
-    code.push(W::End);
+    code.extend([W::StructNew(event), W::LocalSet(saved)]);
+    let invoke = [W::LocalGet(VALUE), W::LocalGet(saved), W::Call(callback)];
+    let session = linker
+        .classes
+        .load_builtin(Builtin::Servlet(Class::SessionImpl));
+    let log = virtual_method(OBJECT, Class::Context, "log", super::LOG_THROWABLE, linker)?;
+    let mut report = vec![W::LocalSet(failure)];
+    if !bound {
+        FatalListenerError::new(linker).rethrow(failure, &mut report);
+    }
+    let mut log_failure = get(session, abi::SESSION_CONTEXT_FIELD, SESSION).to_vec();
+    log_failure.extend([
+        W::Call(super::super::concat::word(
+            "HTTP session binding listener failed",
+            linker,
+        )),
+        W::LocalGet(failure),
+        W::Call(log),
+    ]);
+    run_and_catch(log_failure, [W::Drop], &mut report);
+    if !bound {
+        code.extend([W::LocalGet(REPLACEMENT), W::If(BlockType::Empty)]);
+    }
+    run_and_catch(invoke.clone(), report, &mut code);
+    if !bound {
+        code.push(W::Else);
+        code.extend(invoke);
+        code.push(W::End);
+    }
+    code.extend([W::LocalGet(saved), W::End]);
+    let mut params = vec![Value::Ref(OBJECT); 3];
+    if !bound {
+        params.push(Value::Int);
+    }
     Ok((
         Signature {
-            params: vec![Value::Ref(OBJECT); 3],
-            result: bound.then_some(Value::Int),
+            params,
+            result: Some(Value::Ref(OBJECT)),
         },
-        Body::new([], code),
+        Body::new([PAYLOAD; 2], code),
     ))
 }
 

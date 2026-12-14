@@ -9,6 +9,7 @@ mod combine;
 pub(in crate::wasm::bytecode) mod direct;
 pub(in crate::wasm::bytecode) mod explicit;
 pub(in crate::wasm::bytecode) mod fields;
+pub(in crate::wasm::bytecode) mod info;
 pub(in crate::wasm::bytecode) mod initialization;
 mod invoker;
 mod loops;
@@ -81,6 +82,8 @@ pub(in crate::wasm::bytecode) struct Features {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Info(info::Operation),
+    ReflectAs,
     Find(bool),
     FindConstructor,
     FindSpecial,
@@ -127,6 +130,12 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
+        (
+            FACTORY,
+            "reflectAs",
+            "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/reflect/Member;",
+            Self::ReflectAs,
+        ),
         (
             super::lookup::BUILTIN,
             "findStatic",
@@ -463,6 +472,9 @@ impl Method {
         (HANDLE, "invokeExact", ERASED, Self::Erased),
     ];
     pub(super) fn find(owner: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(operation) = info::Operation::find(owner, name, descriptor) {
+            return Some(Self::Info(operation));
+        }
         Self::METHODS
             .iter()
             .find_map(|&(b, n, d, m)| ((b, n, d) == (owner, name, descriptor)).then_some(m))
@@ -471,6 +483,7 @@ impl Method {
         Self::METHODS
             .iter()
             .filter_map(move |&(b, n, d, _)| (b == owner).then_some((n, d)))
+            .chain(info::Operation::signatures(owner))
     }
     pub(super) fn since(self) -> u16 {
         match self {
@@ -495,7 +508,9 @@ impl Method {
     }
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Invoker(_)
+            Self::Info(op) => op.flags(),
+            Self::ReflectAs
+            | Self::Invoker(_)
             | Self::Explicit
             | Self::ArrayFactory(_)
             | Self::Identity
@@ -557,6 +572,8 @@ impl Method {
             _ => {}
         }
         match self {
+            Self::Info(op) => return op.emit(class, linker, code),
+            Self::ReflectAs => return unreflect::reflect_as(linker, code),
             Self::ArrayFactory(op) => return op.create(class, linker, code),
             Self::FindField(static_field, access) => {
                 let search = linker.handle_field_search(None, None)?;

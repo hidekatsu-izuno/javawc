@@ -1,7 +1,7 @@
 //! Match stream fields to local archive storage and validate before writing.
 
 use super::super::*;
-use crate::java::classfile::{Field, FieldRef, STATIC, TRANSIENT};
+use crate::java::classfile::{FieldRef, STATIC, TRANSIENT};
 use crate::wasm::bytecode::resource::serialization::{named, persistent};
 
 pub(super) const SCHEMA: i32 = 0;
@@ -63,6 +63,35 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
 ) -> Result<(Signature, Body)> {
     let wire = linker.builtin_instance(WIRE_CLASS);
     let string = linker.runtime_string();
+    if linker.classes.builtin(target) == Some(Builtin::Proxy) {
+        // Proxy.h is declared in the platform class but must pass the same
+        // assignment checks as an application field, including readResolve.
+        let mut code = vec![
+            W::LocalGet(NAME_LOCAL),
+            W::Call(concat::word("h", linker)),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+        ];
+        apply_field(
+            target,
+            wire,
+            "h",
+            "Ljava/lang/reflect/InvocationHandler;",
+            linker,
+            &mut code,
+        )?;
+        // A proxy created by the runtime lives in another Wasm image. Its
+        // constructor received null, so publish the actual handler here for
+        // interface dispatch when the proxy invokes it in that image.
+        if linker.classes.shared_builtin_state() {
+            code.extend([
+                W::LocalGet(REFERENCE),
+                W::Call(linker.import(crate::wasm::archive_runtime::Import::PublishSharedObject)),
+            ]);
+        }
+        code.extend([W::End, W::End]);
+        return Ok((signature(wire, string), Body::new([PAYLOAD], code)));
+    }
     if serialization::platform::linked(target, linker).is_some() {
         return Ok((
             signature(wire, string),
@@ -112,7 +141,14 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
             ]);
         }
         code.push(W::If(BlockType::Empty));
-        apply_field(target, wire, member, linker, &mut code)?;
+        apply_field(
+            target,
+            wire,
+            &member.name,
+            &member.descriptor,
+            linker,
+            &mut code,
+        )?;
         code.extend([W::Return, W::End]);
     }
     code.push(W::End);
@@ -192,11 +228,12 @@ fn signature(wire: u32, string: u32) -> Signature {
 fn apply_field<R: Read + Seek>(
     target: u32,
     wire: u32,
-    member: &Field,
+    name: &str,
+    descriptor: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let shape = member.descriptor.as_bytes()[0];
+    let shape = descriptor.as_bytes()[0];
     let reference = matches!(shape, b'L' | b'[');
     code.extend([W::LocalGet(MODE), W::I32Eqz, W::If(BlockType::Empty)]);
     if reference {
@@ -221,8 +258,8 @@ fn apply_field<R: Read + Seek>(
         target,
         &FieldRef {
             class: linker.classes.name(target).to_owned(),
-            name: member.name.clone(),
-            descriptor: member.descriptor.clone(),
+            name: name.to_owned(),
+            descriptor: descriptor.to_owned(),
         },
         false,
     );
@@ -258,7 +295,7 @@ fn apply_field<R: Read + Seek>(
                 code,
             );
         } else {
-            check_value(target, expected, member, linker, code)?;
+            check_value(target, expected, name, linker, code)?;
         }
         code.push(W::End);
     }
@@ -296,7 +333,7 @@ fn apply_field<R: Read + Seek>(
 fn check_value<R: Read + Seek>(
     target: u32,
     expected: u32,
-    member: &Field,
+    name: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -314,7 +351,7 @@ fn check_value<R: Read + Seek>(
     let field = format!(
         " to field {}.{} of type {} in instance of ",
         linker.classes.binary_name(target),
-        member.name,
+        name,
         linker.classes.binary_name(expected),
     );
     code.extend([

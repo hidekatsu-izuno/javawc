@@ -17,7 +17,46 @@ public class NumericCollectorsProbe {
         System.out.println(Stream.of(-7, 3, 11).collect(collector));
     }
 
+    static int calls;
+
+    static double mapped(double value) {
+        calls++;
+        return value;
+    }
+
+    static <A> void floating(Collector<Double, A, Double> collector) {
+        calls = 0;
+        A left = collector.supplier().get();
+        A right = collector.supplier().get();
+        collector.accumulator().accept(left, -1e16);
+        collector.accumulator().accept(right, 1e16);
+        collector.accumulator().accept(right, 1.0);
+        A combined = collector.combiner().apply(left, right);
+        System.out.println(Double.doubleToLongBits(collector.finisher().apply(combined)) + "/" + calls);
+        checkBits(collector);
+        checkBits(collector, -0.0);
+        checkBits(collector, 1e16, 1.0, 1.0, -1e16);
+        checkBits(collector, 1e16, 1.0, -1e16, 1.0);
+        checkBits(collector, Double.MAX_VALUE, Double.MAX_VALUE, 1.0);
+        checkBits(collector, Double.NaN, 0.0);
+        checkBits(collector, Double.POSITIVE_INFINITY, 1.0);
+        checkBits(collector, Double.NEGATIVE_INFINITY, -1.0);
+        checkBits(collector, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY);
+        checkBits(collector, Double.MIN_VALUE, Double.MIN_VALUE, Double.MIN_VALUE);
+    }
+
+    static void checkBits(Collector<Double, ?, Double> collector, Double... values) {
+        calls = 0;
+        double value = Stream.of(values).collect(collector);
+        System.out.println(Double.doubleToLongBits(value) + "/" + calls);
+    }
+
     public static void main(String[] args) {
+        floating(summingDouble(NumericCollectorsProbe::mapped));
+        floating(averagingDouble(NumericCollectorsProbe::mapped));
+        Map<Integer, Double> grouped = Stream.of("a", "xx", "b").collect(
+            groupingBy(String::length, summingDouble(s -> s.length() + 0.25)));
+        System.out.println(grouped.get(1) + "/" + grouped.get(2));
         test(counting());
         test(summingInt(x -> x * 3));
         test(summingLong(x -> x * 5000000000L));

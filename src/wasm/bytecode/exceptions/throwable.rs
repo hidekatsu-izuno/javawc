@@ -479,6 +479,8 @@ enum Operation {
     Message,
     LocalizedMessage,
     Cause,
+    SynchronizedCause,
+    LegacyCause,
     RootCause,
     InitCause,
     ToString,
@@ -592,7 +594,13 @@ impl ThrowableMethod {
             (Throwable, "setStackTrace", SET_TRACE) => Operation::SetTrace,
             (Throwable, "getMessage", GET_MESSAGE) => Operation::Message,
             (Throwable, "getLocalizedMessage", GET_MESSAGE) => Operation::LocalizedMessage,
-            (Throwable | InvocationTargetException, "getCause", GET_CAUSE)
+            (Throwable, "getCause", GET_CAUSE) => Operation::SynchronizedCause,
+            (
+                ClassNotFoundException | ExceptionInInitializerError | UndeclaredThrowableException,
+                "getCause",
+                GET_CAUSE,
+            ) => Operation::LegacyCause,
+            (InvocationTargetException, "getCause", GET_CAUSE)
             | (UncheckedIOException, "getCause", GET_CAUSE | GET_IO_CAUSE)
             | (ClassNotFoundException | ExceptionInInitializerError, "getException", GET_CAUSE)
             | (InvocationTargetException, "getTargetException", GET_CAUSE) => Operation::Cause,
@@ -608,14 +616,20 @@ impl ThrowableMethod {
         }))
     }
 
+    pub fn legacy_cause(&self) -> bool {
+        matches!(self.0, Operation::LegacyCause)
+    }
+
     pub fn access(&self) -> u16 {
         match self.0 {
             Operation::Constructor(ctor)
             | Operation::MissingTypeConstructor(ctor)
             | Operation::CharsetConstructor(_, ctor)
             | Operation::ResourceConstructor(ctor) => ctor.access,
-            Operation::FillTrace | Operation::InitCause => PUBLIC | SYNCHRONIZED,
-            Operation::AddSuppressed | Operation::GetSuppressed => PUBLIC | FINAL,
+            Operation::FillTrace | Operation::InitCause | Operation::SynchronizedCause => {
+                PUBLIC | SYNCHRONIZED
+            }
+            Operation::AddSuppressed | Operation::GetSuppressed => PUBLIC | FINAL | SYNCHRONIZED,
             _ => PUBLIC,
         }
     }
@@ -711,7 +725,7 @@ impl ThrowableMethod {
                 code.extend(get_cause(throwable));
                 code.push(W::End);
             }
-            Operation::Cause => {
+            Operation::Cause | Operation::SynchronizedCause | Operation::LegacyCause => {
                 code.push(W::LocalGet(0));
                 code.extend(get_cause(throwable));
             }

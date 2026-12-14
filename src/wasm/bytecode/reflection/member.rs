@@ -36,15 +36,17 @@ pub(in crate::wasm::bytecode) fn abstract_declaration(
 pub(in crate::wasm::bytecode) enum Location {
     Field,
     Method,
+    Class,
+    InnerClass,
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct Flags {
     initialize: u32,
-    locations: [u32; 2],
+    locations: [u32; 4],
     select: u32,
     format: Option<u32>,
-    pub(super) major: u16,
+    pub(in crate::wasm::bytecode) major: u16,
 }
 
 impl Flags {
@@ -53,8 +55,8 @@ impl Flags {
         let location = builtin(access_flags::Class::Location);
         let location_id = linker.classes.load_builtin(location);
         let initialize = linker.initialize(location_id);
-        let locations =
-            ["FIELD", "METHOD"].map(|name| linker.object_constant(location, name).index);
+        let locations = ["FIELD", "METHOD", "CLASS", "INNER_CLASS"]
+            .map(|name| linker.object_constant(location, name).index);
         let format = if release >= 25 {
             Some(static_call(
                 builtin(access_flags::Class::Format),
@@ -85,7 +87,7 @@ impl Flags {
         })
     }
 
-    pub(super) fn select(
+    pub(in crate::wasm::bytecode) fn select(
         self,
         location: Location,
         major: impl IntoIterator<Item = W<'static>>,

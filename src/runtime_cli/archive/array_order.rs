@@ -3,7 +3,7 @@
 use std::{cmp::Ordering, ops::Range};
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, StorageType, Val, ValType, bail, ensure};
+use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, StorageType, ValType, bail, ensure};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -40,55 +40,52 @@ fn sort_range<T>(
 
     let storage = array.ty(&*caller)?.element_type().clone();
     let kind = u8::try_from(descriptor)?;
-    match (kind, storage) {
-        (b'B', I8) => sort_bytes(caller, &array, range),
-        (b'S' | b'C', I16) => {
+    macro_rules! sorted {
+        ($read:ident, $write:ident, $sort:expr) => {{
             if range.len() < 2 {
                 return Ok(());
             }
-            let mut items = vec![0; range.len()];
-            array.copy_i16_range_to_slice(&mut *caller, range.start, &mut items)?;
-            if kind == b'S' {
-                items.sort_unstable_by_key(|&n| n as i16);
-            } else {
-                items.sort_unstable();
-            }
-            array.copy_i16_range_from_slice(caller, range.start, &items)
-        }
-        (b'I', Storage(ValType::I32)) => write_sorted(
-            caller,
-            &array,
-            range,
-            Val::unwrap_i32,
-            Val::I32,
-            <[i32]>::sort_unstable,
+            let mut items = vec![Default::default(); range.len()];
+            array.$read(&mut *caller, range.start, &mut items)?;
+            ($sort)(&mut items);
+            array.$write(caller, range.start, &items)
+        }};
+    }
+    match (kind, storage) {
+        (b'B', I8) => sort_bytes(caller, &array, range),
+        (b'S', I16) => sorted!(
+            copy_i16_range_to_slice,
+            copy_i16_range_from_slice,
+            |items: &mut [u16]| items.sort_unstable_by_key(|&n| n as i16)
         ),
-        (b'J', Storage(ValType::I64)) => write_sorted(
-            caller,
-            &array,
-            range,
-            Val::unwrap_i64,
-            Val::I64,
-            <[i64]>::sort_unstable,
+        (b'C', I16) => sorted!(
+            copy_i16_range_to_slice,
+            copy_i16_range_from_slice,
+            <[u16]>::sort_unstable
         ),
-        (b'F', Storage(ValType::F32)) => write_sorted(
-            caller,
-            &array,
-            range,
-            Val::unwrap_f32,
-            |value| Val::F32(value.to_bits()),
-            |items| {
-                items
-                    .sort_unstable_by(|a, b| float_order(a.is_nan(), b.is_nan(), || a.total_cmp(b)))
-            },
+        (b'I', Storage(ValType::I32)) => sorted!(
+            copy_i32_range_to_slice,
+            copy_i32_range_from_slice,
+            <[i32]>::sort_unstable
         ),
-        (b'D', Storage(ValType::F64)) => write_sorted(
-            caller,
-            &array,
-            range,
-            Val::unwrap_f64,
-            |value| Val::F64(value.to_bits()),
-            sort_doubles,
+        (b'J', Storage(ValType::I64)) => sorted!(
+            copy_i64_range_to_slice,
+            copy_i64_range_from_slice,
+            <[i64]>::sort_unstable
+        ),
+        (b'F', Storage(ValType::F32)) => sorted!(
+            copy_f32_range_to_slice,
+            copy_f32_range_from_slice,
+            |items: &mut [f32]| items.sort_unstable_by(|a, b| float_order(
+                a.is_nan(),
+                b.is_nan(),
+                || a.total_cmp(b)
+            ))
+        ),
+        (b'D', Storage(ValType::F64)) => sorted!(
+            copy_f64_range_to_slice,
+            copy_f64_range_from_slice,
+            sort_doubles
         ),
         _ => bail!("invalid primitive sort array type"),
     }
@@ -146,28 +143,6 @@ fn sort_bytes<T>(
     Ok(())
 }
 
-fn write_sorted<T, E>(
-    caller: &mut Caller<'_, T>,
-    array: &Rooted<ArrayRef>,
-    range: Range<u32>,
-    read: fn(&Val) -> E,
-    write: fn(E) -> Val,
-    sort: impl FnOnce(&mut [E]),
-) -> Result<()> {
-    if range.len() < 2 {
-        return Ok(());
-    }
-    let mut items = Vec::with_capacity(range.len());
-    for index in range.clone() {
-        items.push(read(&array.get(&mut *caller, index)?));
-    }
-    sort(&mut items);
-    for (index, value) in range.zip(items) {
-        array.set(&mut *caller, index, write(value))?;
-    }
-    Ok(())
-}
-
 fn sort_doubles(items: &mut [f64]) {
     // Keep raw NaN payloads in encounter order while moving them after numbers.
     let mut end = items
@@ -189,4 +164,49 @@ fn float_order(a_nan: bool, b_nan: bool, finite_order: impl FnOnce() -> Ordering
     } else {
         finite_order()
     }
+}
+
+#[test]
+fn numeric_ranges_preserve_bits_and_check_before_writing() -> Result<()> {
+    use wasmtime::{ArrayRefPre, ArrayType, Config, Engine, FieldType, Mutability, Store, Val};
+    let engine = Engine::new(Config::new().wasm_gc(true))?;
+    let mut store = Store::new(&engine, ());
+    for mode in [Mutability::Var, Mutability::Const] {
+        let ty = ArrayType::new(&engine, FieldType::new(mode, ValType::F32.into()));
+        let pre = ArrayRefPre::new(&mut store, ty);
+        let array = ArrayRef::new(&mut store, &pre, &Val::F32(0), 4)?;
+        let values = [f32::from_bits(0xffc01234), -0.0];
+        assert!(
+            array
+                .copy_i32_range_from_slice(&mut store, 0, &[1])
+                .is_err()
+        );
+        assert!(
+            array
+                .copy_i32_range_to_slice(&mut store, 0, &mut [0])
+                .is_err()
+        );
+        assert!(
+            array
+                .copy_f32_range_from_slice(&mut store, 3, &values)
+                .is_err()
+        );
+        assert!(
+            array
+                .copy_f32_range_to_slice(&mut store, u32::MAX, &mut [])
+                .is_err()
+        );
+        array.copy_f32_range_to_slice(&mut store, 4, &mut [])?;
+        let write = array.copy_f32_range_from_slice(&mut store, 1, &values);
+        assert_eq!(write.is_ok(), mode.is_var());
+        let mut result = [0.0; 4];
+        array.copy_f32_range_to_slice(&mut store, 0, &mut result)?;
+        let expected = if mode.is_var() {
+            [0, 0xffc01234, 0x80000000, 0]
+        } else {
+            [0; 4]
+        };
+        assert_eq!(result.map(f32::to_bits), expected);
+    }
+    Ok(())
 }

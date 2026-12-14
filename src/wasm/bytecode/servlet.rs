@@ -54,9 +54,12 @@ use crate::{
 };
 
 use super::{
+    beans,
     collections::ENUMERATION,
     exceptions::{Builtin, PAYLOAD},
 };
+
+const EVENT_OBJECT: Builtin = Builtin::Beans(beans::Class::EventObject);
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Scope {
@@ -82,6 +85,7 @@ pub(super) enum Class {
     Taglib,
     TaglibImpl,
     ContextImpl,
+    RestrictedContext,
     SessionCookieConfig,
     SessionCookieConfigImpl,
     SessionCookieComparator,
@@ -99,7 +103,6 @@ pub(super) enum Class {
     FilterRegistrationDynamic,
     FilterRegistrationImpl,
     EventListener,
-    EventObject,
     ContextListener,
     ContextAttributeListener,
     ContextEvent,
@@ -193,6 +196,7 @@ impl Class {
             Self::Taglib => "jakarta/servlet/descriptor/TaglibDescriptor",
             Self::TaglibImpl => "javawc/internal/ArchiveTaglibImpl",
             Self::ContextImpl => "javawc/internal/ArchiveServletContext",
+            Self::RestrictedContext => "javawc/internal/RestrictedServletContext",
             Self::SessionCookieConfig => "jakarta/servlet/SessionCookieConfig",
             Self::SessionCookieConfigImpl => "javawc/internal/ArchiveSessionCookieConfig",
             Self::SessionCookieComparator => "javawc/internal/SessionCookieAttributeComparator",
@@ -210,7 +214,6 @@ impl Class {
             Self::FilterRegistrationDynamic => "jakarta/servlet/FilterRegistration$Dynamic",
             Self::FilterRegistrationImpl => "javawc/internal/ArchiveFilterRegistration",
             Self::EventListener => "java/util/EventListener",
-            Self::EventObject => "java/util/EventObject",
             Self::ContextListener => "jakarta/servlet/ServletContextListener",
             Self::ContextAttributeListener => "jakarta/servlet/ServletContextAttributeListener",
             Self::ContextEvent => "jakarta/servlet/ServletContextEvent",
@@ -303,6 +306,7 @@ impl Class {
         Self::Taglib,
         Self::TaglibImpl,
         Self::ContextImpl,
+        Self::RestrictedContext,
         Self::SessionCookieConfig,
         Self::SessionCookieConfigImpl,
         Self::SessionCookieComparator,
@@ -320,7 +324,6 @@ impl Class {
         Self::FilterRegistrationDynamic,
         Self::FilterRegistrationImpl,
         Self::EventListener,
-        Self::EventObject,
         Self::ContextListener,
         Self::ContextAttributeListener,
         Self::ContextEvent,
@@ -412,11 +415,9 @@ impl Class {
             Self::Exception => Builtin::Exception,
             Self::Unavailable => Builtin::Servlet(Self::Exception),
             Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => Builtin::Enum,
-            Self::ContextEvent => Builtin::Servlet(Self::EventObject),
+            Self::ContextEvent | Self::RequestEvent | Self::SessionEvent => EVENT_OBJECT,
             Self::ContextAttributeEvent => Builtin::Servlet(Self::ContextEvent),
-            Self::RequestEvent => Builtin::Servlet(Self::EventObject),
             Self::RequestAttributeEvent => Builtin::Servlet(Self::RequestEvent),
-            Self::SessionEvent => Builtin::Servlet(Self::EventObject),
             Self::SessionBindingEvent => Builtin::Servlet(Self::SessionEvent),
             Self::CookieViewMap => Builtin::Collections(super::collections::Class::AbstractMap),
             Self::CookieViewSet => Builtin::Collections(super::collections::Class::AbstractSet),
@@ -440,7 +441,7 @@ impl Class {
             JspConfigImpl => &[Builtin::Servlet(JspConfig)],
             JspGroupImpl => &[Builtin::Servlet(JspGroup)],
             TaglibImpl => &[Builtin::Servlet(Taglib)],
-            ContextImpl => &[Builtin::Servlet(Context)],
+            ContextImpl | RestrictedContext => &[Builtin::Servlet(Context)],
             SessionCookieConfigImpl => &[Builtin::Servlet(SessionCookieConfig)],
             SessionCookieComparator => &[session_cookie::COMPARATOR_INTERFACE],
             RegistrationDynamic | ServletRegistration | FilterRegistration => {
@@ -466,7 +467,6 @@ impl Class {
             | SessionBindingListener
             | SessionActivationListener
             | SessionIdListener => &[Builtin::Servlet(EventListener)],
-            EventObject => &[Builtin::Serializable],
             GenericFilter => &[
                 Builtin::Servlet(Filter),
                 Builtin::Servlet(FilterConfig),
@@ -568,6 +568,7 @@ impl Class {
             | Self::JspGroupImpl
             | Self::TaglibImpl
             | Self::ContextImpl
+            | Self::RestrictedContext
             | Self::SessionCookieConfigImpl
             | Self::SessionCookieComparator
             | Self::ServletRegistrationImpl
@@ -606,6 +607,7 @@ impl Class {
                 ValType::I32,
                 PAYLOAD, // JSP configuration
             ],
+            Self::RestrictedContext => &[PAYLOAD, ValType::I32],
             Self::SessionCookieConfigImpl => session_cookie::FIELDS,
             Self::ServletRegistrationImpl => &[
                 PAYLOAD,
@@ -624,7 +626,7 @@ impl Class {
             Self::HttpConstraintElement => &[PAYLOAD; 3],
             Self::HttpMethodConstraintElement | Self::ServletSecurityElement => &[PAYLOAD],
             Self::MultipartConfigElement => &[PAYLOAD, ValType::I64, ValType::I64, ValType::I32],
-            Self::EventObject | Self::RequestEvent => &[PAYLOAD],
+            Self::RequestEvent => &[PAYLOAD],
             Self::AsyncEvent => &[PAYLOAD; 4],
             Self::RequestAttributeEvent
             | Self::ContextAttributeEvent
@@ -672,6 +674,7 @@ impl Class {
 
     fn wrapped_api(self) -> Option<Self> {
         Some(match self {
+            Self::RestrictedContext => Self::Context,
             Self::RequestWrapper => Self::Request,
             Self::HttpRequestWrapper => Self::HttpRequest,
             Self::ResponseWrapper => Self::Response,
@@ -744,6 +747,7 @@ enum Op {
     ContextResource(resources::Operation),
     ContextSettings(context_settings::Method),
     ContextLog(bool),
+    RestrictedContext,
     ServletLog(bool),
     SessionCookie(session_cookie::Method),
     SessionTracking(session_tracking::Method),
@@ -756,7 +760,10 @@ enum Op {
     SetWrapped,
     GetWrapped,
     IsWrapperFor(bool),
-    Delegate(Class),
+    Delegate {
+        api: Class,
+        legacy_guard: bool,
+    },
     ConfigDelegate(Class),
     ConfigParameterNames,
     Cookies(cookies::Operation),
@@ -1015,8 +1022,6 @@ impl Method {
             (ServletRegistration | ServletRegistrationImpl, "getRunAsRole", GET_STRING) => Op::Field(4),
             (FilterRegistration | FilterRegistrationImpl, "getServletNameMappings" | "getUrlPatternMappings", "()Ljava/util/Collection;") => Op::Registration(registration::Method::FilterMappings(name == "getServletNameMappings")),
             (FilterRegistration | FilterRegistrationImpl, "addMappingForServletNames" | "addMappingForUrlPatterns", "(Ljava/util/EnumSet;Z[Ljava/lang/String;)V") => Op::Registration(registration::Method::AddFilterMappings(name == "addMappingForServletNames")),
-            (EventObject, "<init>", "(Ljava/lang/Object;)V") => Op::EventConstructor,
-            (EventObject, "getSource", "()Ljava/lang/Object;") => Op::Field(0),
             (ContextEvent, "<init>", "(Ljakarta/servlet/ServletContext;)V") => Op::EventConstructor,
             (ContextEvent, "getServletContext", CONTEXT) => Op::Field(0),
             (ContextAttributeEvent, "<init>", "(Ljakarta/servlet/ServletContext;Ljava/lang/String;Ljava/lang/Object;)V") => Op::EventConstructor,
@@ -1105,7 +1110,8 @@ impl Method {
             (SessionTrackingMode, "valueOf", "(Ljava/lang/String;)Ljakarta/servlet/SessionTrackingMode;") => Op::Dispatch(dispatch::Operation::ValueOf),
             (MappingMatch, "values", "()[Ljakarta/servlet/http/MappingMatch;") => Op::Dispatch(dispatch::Operation::Values),
             (MappingMatch, "valueOf", "(Ljava/lang/String;)Ljakarta/servlet/http/MappingMatch;") => Op::Dispatch(dispatch::Operation::ValueOf),
-            (HttpRequest | RequestImpl, "getHttpServletMapping", "()Ljakarta/servlet/http/HttpServletMapping;") => Op::Dispatch(dispatch::Operation::Mapping),
+            (HttpRequest, "getHttpServletMapping", "()Ljakarta/servlet/http/HttpServletMapping;") => Op::Dispatch(dispatch::Operation::DefaultMapping),
+            (RequestImpl, "getHttpServletMapping", "()Ljakarta/servlet/http/HttpServletMapping;") => Op::Dispatch(dispatch::Operation::Mapping),
             (Mapping, "getPattern" | "getMatchValue" | "getServletName", GET_STRING) => Op::Abstract,
             (Mapping, "getMappingMatch", "()Ljakarta/servlet/http/MappingMatch;") => Op::Abstract,
             (MappingImpl, "getPattern", GET_STRING) => Op::Field(0),
@@ -1403,8 +1409,46 @@ impl Method {
             Op::OutputStream(method)
         } else {
             let api = class.wrapped_api()?;
-            Self::operation(api, name, descriptor)?;
-            Op::Delegate(api)
+            let inherited = Self::operation(api, name, descriptor)?;
+            if class != RestrictedContext {
+                Op::Delegate { api, legacy_guard: false }
+            } else if matches!(inherited, Op::Parameters(parameters::Method::ContextCharset(_))) {
+                inherited
+            } else {
+                match name {
+                    "setInitParameter"
+                    | "addServlet"
+                    | "addJspFile"
+                    | "createServlet"
+                    | "getServletRegistration"
+                    | "getServletRegistrations"
+                    | "addFilter"
+                    | "createFilter"
+                    | "getFilterRegistration"
+                    | "getFilterRegistrations"
+                    | "getSessionCookieConfig"
+                    | "setSessionTrackingModes"
+                    | "addListener"
+                    | "createListener"
+                    | "declareRoles"
+                    | "setSessionTimeout"
+                    | "setRequestCharacterEncoding"
+                    | "setResponseCharacterEncoding" => Op::RestrictedContext,
+                    // Servlet 5.0 and earlier also restrict these getters.
+                    "getEffectiveMajorVersion"
+                    | "getEffectiveMinorVersion"
+                    | "getDefaultSessionTrackingModes"
+                    | "getEffectiveSessionTrackingModes"
+                    | "getJspConfigDescriptor"
+                    | "getClassLoader"
+                    | "getSessionTimeout"
+                    | "getRequestCharacterEncoding"
+                    | "getResponseCharacterEncoding" => {
+                        Op::Delegate { api, legacy_guard: true }
+                    }
+                    _ => Op::Delegate { api, legacy_guard: false },
+                }
+            }
         };
         let abstract_api = matches!(
             class,
@@ -1434,6 +1478,7 @@ impl Method {
                 | Op::RedirectDefault { .. }
                 | Op::ReadByteBuffer
                 | Op::ReadLine
+                | Op::Dispatch(dispatch::Operation::DefaultMapping)
                 | Op::Super(_)
                 | Op::RequestTrailers(_)
                 | Op::ResponseTrailers(_)
@@ -1473,7 +1518,7 @@ impl Method {
                     registration::Method::ServletMappings(true)
                         | registration::Method::AddFilterMappings(_)
                 )
-        ) {
+        ) || class == RestrictedContext && name == "declareRoles" {
             flags | VARARGS
         } else {
             flags

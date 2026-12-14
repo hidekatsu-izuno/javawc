@@ -66,6 +66,7 @@ public class FindSpecialProbe {
         MethodHandles.Lookup lookup = Child.lookup();
         MethodType type = MethodType.methodType(int.class);
         MethodHandle parent = select(lookup, Base.class, type);
+        System.out.println(MethodHandles.reflectAs(java.lang.reflect.Method.class, parent).getDeclaringClass().getName());
         System.out.println((int) byName(lookup, "value", type, Child.class).invokeExact(child));
         System.out.println(parent.type() == MethodType.methodType(int.class, Child.class));
         System.out.println((int) parent.invokeExact(child));

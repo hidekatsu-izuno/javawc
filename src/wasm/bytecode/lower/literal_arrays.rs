@@ -21,7 +21,7 @@ pub(super) struct LiteralArray<'a> {
 pub(super) fn proxy_interfaces<'a>(
     instructions: &'a [(usize, Op)],
     starts: &[usize],
-) -> Vec<Vec<&'a str>> {
+) -> Vec<(Vec<&'a str>, Option<usize>)> {
     let mut lists = Vec::new();
     for (start, end) in starts.iter().copied().zip(
         starts
@@ -33,7 +33,40 @@ pub(super) fn proxy_interfaces<'a>(
         let block = &instructions[start..end];
         for index in 0..block.len() {
             if let Some(interfaces) = class_initializer(&block[index..]) {
-                lists.push(interfaces);
+                // A complete fresh array passed immediately in this block has no
+                // escaping alias and cannot be mutated before getProxyClass.
+                let after = &block[index + 2 + 4 * interfaces.len()..];
+                let call = match after.first() {
+                    Some((
+                        offset,
+                        Op::Call {
+                            kind: CallKind::Static,
+                            method,
+                            ..
+                        },
+                    )) if method.class == "java/lang/reflect/Proxy"
+                        && method.name == "getProxyClass"
+                        && method.descriptor
+                            == "(Ljava/lang/ClassLoader;[Ljava/lang/Class;)Ljava/lang/Class;" =>
+                    {
+                        Some(*offset)
+                    }
+                    _ => None,
+                };
+                // newProxyInstance also takes a handler. Retain the literal
+                // list as a fast path when loading a handler or constructing
+                // a lambda immediately after the array. A mutable list still
+                // goes through the loader-aware factory.
+                let handler_call = matches!(after,
+                    [(_, Op::Load(Value::Ref(_), _) | Op::InvokeDynamic(_)),
+                     (_, Op::Call { kind: CallKind::Static, method, .. }), ..]
+                    if method.class == "java/lang/reflect/Proxy"
+                        && method.name == "newProxyInstance"
+                        && method.descriptor == "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;"
+                );
+                if call.is_some() || handler_call || interfaces.len() >= 2 {
+                    lists.push((interfaces, call));
+                }
             }
         }
     }
@@ -50,7 +83,7 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
         return None;
     };
     let count = usize::try_from(*count).ok()?;
-    if component != "java/lang/Class" || !(2..=u16::MAX as usize).contains(&count) {
+    if component != "java/lang/Class" || count > u16::MAX as usize {
         return None;
     }
     let contents = contents.get(..count * 4)?;

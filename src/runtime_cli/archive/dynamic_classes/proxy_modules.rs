@@ -1,5 +1,7 @@
 //! Module membership and qualified access for generated Java proxies.
 
+mod updates;
+
 use std::{collections::HashMap, mem};
 
 use javawc::{
@@ -31,6 +33,8 @@ pub(super) struct ProxyModules {
     modules: HashMap<i32, ProxyModule>,
     bootstrap_unnamed: Option<OwnedRooted<StructRef>>,
     private_opens: Vec<(ModuleKey, String)>,
+    grants: Vec<updates::Grant>,
+    services: Vec<updates::Service>,
     issued: i32,
 }
 
@@ -93,6 +97,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     state: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    updates::link(linker, state)?;
     linker.func_wrap(
         MODULE,
         Import::ConfigureProxyModule.name(),
@@ -151,6 +156,11 @@ pub(super) fn link<T: 'static>(
             let owner = Module::read(&mut caller, owner)?;
             let target = Module::read(&mut caller, target)?;
             if owner.same(&caller, &target)? || owner.name.is_none() {
+                return Ok(1);
+            }
+            if with_modules(&mut caller, state, |modules, caller| {
+                modules.permits(caller, &owner, &target, None, false)
+            })? {
                 return Ok(1);
             }
             if owner.id < 0 {
@@ -349,6 +359,11 @@ pub(super) fn package_access<T>(
     }
     let owner = Module::read(caller, owner)?;
     if let Some(target) = &accessor {
+        if with_modules(caller, state, |modules, caller| {
+            modules.permits(caller, &owner, target, Some(&package), open)
+        })? {
+            return Ok(Some(true));
+        }
         if target.is_base()
             && with_modules(caller, state, |modules, caller| {
                 modules.is_private_open(caller, &owner, &package)

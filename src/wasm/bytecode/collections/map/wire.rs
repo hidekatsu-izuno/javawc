@@ -8,6 +8,10 @@ pub(in crate::wasm::bytecode) const WIRE_SIZE: u32 = SIZE;
 pub(in crate::wasm::bytecode) const WIRE_ACCESS_ORDER: u32 = linked::ACCESS_ORDER;
 pub(in crate::wasm::bytecode) const WIRE_DEFAULT_LOAD: f32 = DEFAULT_LOAD;
 
+pub(in crate::wasm::bytecode) fn rounded_capacity(local: u32, code: &mut Vec<W<'static>>) {
+    table::capacity(local, code);
+}
+
 pub(in crate::wasm::bytecode) fn capacity<R: Read + Seek>(
     class: u32,
     owner: u32,
@@ -36,6 +40,7 @@ pub(in crate::wasm::bytecode) fn prepare_read<R: Read + Seek>(
     factor: u32,
     count: u32,
     capacity: u32,
+    check: Vec<W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -75,6 +80,7 @@ pub(in crate::wasm::bytecode) fn prepare_read<R: Read + Seek>(
     ]);
     table::capacity(capacity, code);
     code.extend([W::End, W::LocalSet(capacity)]);
+    code.extend(check);
     receiver(class, owner, code);
     code.extend([
         W::LocalGet(capacity),

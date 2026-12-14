@@ -6,6 +6,7 @@ pub(in crate::wasm::bytecode) mod class_values;
 pub(in crate::wasm::bytecode) mod named_fields;
 mod persistent_fields;
 mod platform;
+mod proxy;
 mod text;
 
 use super::*;
@@ -20,6 +21,7 @@ const TC_REFERENCE: i32 = 0x71;
 const TC_CLASSDESC: i32 = 0x72;
 const TC_OBJECT: i32 = 0x73;
 const TC_ENDBLOCKDATA: i32 = 0x78;
+const TC_PROXYCLASSDESC: i32 = 0x7d;
 const BASE_HANDLE: i32 = 0x7e0000;
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const PAIR: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
@@ -29,11 +31,14 @@ const SC_WRITE_METHOD: i32 = 0x01;
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
     Value,
+    TypeString,
     Object,
     Text,
     FindHandle,
     AssignHandle,
     Descriptor,
+    RuntimeProxy,
+    RuntimeProxyDescriptor,
     Class,
     Enum,
     DefaultFields,
@@ -46,11 +51,30 @@ impl Helper {
     pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
         let stream = linker.classes.load_builtin(STREAM);
         match self {
+            Self::TypeString => {
+                // Field signatures share ordinary string handles but never pass
+                // through writeReplace or replaceObject.
+                let mut code = Vec::new();
+                try_reference(stream, 1, 3, linker, &mut code)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::I32Const(0),
+                    W::Call(linker.object_output_graph(Helper::AssignHandle)),
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(linker.object_output_graph(Helper::Text)),
+                    W::End,
+                ]);
+                Ok((value_signature(stream), Body::new([ValType::I32], code)))
+            }
             Self::Value => Ok((value_signature(stream), value(stream, linker)?)),
             Self::WriteExternal => callback::write_external(stream, linker),
             Self::Text => text::emit(stream, linker),
             Self::FindHandle => Ok((handle_signature(stream, false), find(stream, linker)?)),
             Self::AssignHandle => Ok((handle_signature(stream, true), assign(stream, linker)?)),
+            Self::RuntimeProxy => proxy::object(stream, linker),
+            Self::RuntimeProxyDescriptor => proxy::descriptor(stream, linker),
             Self::Class => class_values::write_class(stream, linker),
             Self::Enum => class_values::write_enum(stream, linker),
             Self::Fatal => super::fatal::write(stream, linker),
@@ -68,6 +92,7 @@ pub(in crate::wasm::bytecode) struct Dispatch {
     class: u32,
     get_name: u32,
     serializable: u32,
+    runtime_proxy: Option<u32>,
     missing: u32,
     unsupported: u32,
     message: u32,
@@ -81,6 +106,10 @@ impl Dispatch {
             mirror: linker.builtin_instance(Builtin::Class),
             class: linker.object_class_function(),
             get_name: virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?,
+            runtime_proxy: linker
+                .classes
+                .shared_builtin_state()
+                .then(|| linker.object_output_graph(Helper::RuntimeProxy)),
             serializable: linker.array_helper(ArrayHelper::Test(serializable)),
             missing: linker.exception(Builtin::IoException(exceptions::io::Class::NotSerializable)),
             unsupported: linker.exception(Builtin::UnsupportedOperationException),
@@ -102,6 +131,19 @@ impl Dispatch {
                 W::LocalGet(1),
                 W::LocalGet(2),
                 W::Call(factory),
+                W::Return,
+                W::End,
+            ]);
+        }
+        if let Some(write) = self.runtime_proxy {
+            proxy::test(self.mirror, 3, &mut code);
+            code.extend([
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::LocalGet(1),
+                W::LocalGet(2),
+                W::LocalGet(3),
+                W::Call(write),
                 W::Return,
                 W::End,
             ]);
@@ -197,6 +239,17 @@ fn value<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Body> {
         W::BrIf(1),
         W::Br(0),
         W::End,
+        W::End,
+    ]);
+    // Stream substitution runs after the class-specific writeReplace chain
+    // and before committing the replacement in the identity table.
+    field(stream, SUBSTITUTION_ENABLED, 0, &mut code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(protected(stream, "replaceObject", SUBSTITUTE, linker)?),
+        W::LocalSet(1),
         W::End,
         W::LocalGet(1),
         W::LocalGet(original),
@@ -480,7 +533,8 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
 
 fn externalizable<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> bool {
     let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
-    linker.classes.is_assignable(class, external)
+    !linker.classes.is_linked_proxy(class)
+        && linker.classes.is_assignable(class, external)
         && !linker
             .classes
             .file(class)
@@ -516,6 +570,127 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let stream = linker.classes.load_builtin(STREAM);
+    let (mirror, parent, proxy) = match target {
+        serialization::Target::Primitive(primitive) => {
+            (linker.primitive_mirror(primitive).1, None, None)
+        }
+        serialization::Target::Linked(class) => (
+            linker.class_mirror(class).1,
+            serial_parent(class, linker),
+            linker.classes.is_linked_proxy(class).then_some(class),
+        ),
+    };
+    let metadata = linker.serialization_factory(target);
+    let mut code = vec![W::Call(mirror), W::Call(metadata), W::LocalSet(1)];
+    try_reference(stream, 1, 2, linker, &mut code)?;
+    tag(
+        stream,
+        if proxy.is_some() {
+            TC_PROXYCLASSDESC
+        } else {
+            TC_CLASSDESC
+        },
+        linker,
+        &mut code,
+    )?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::Call(linker.object_output_graph(Helper::AssignHandle)),
+    ]);
+    let mut locals = vec![PAYLOAD, ValType::I32];
+    let hook = if let Some(class) = proxy {
+        // Proxy descriptors contain only the ordered direct interface names.
+        // The superclass descriptor carries the invocation handler field.
+        let interfaces = linker.classes.interfaces(class).to_vec();
+        data(
+            stream,
+            0,
+            "writeInt",
+            INT,
+            [W::I32Const(interfaces.len() as i32)],
+            linker,
+            &mut code,
+        )?;
+        for interface in interfaces {
+            let name = concat::word(&linker.classes.binary_name(interface), linker);
+            data(
+                stream,
+                0,
+                "writeUTF",
+                TEXT,
+                [W::Call(name)],
+                linker,
+                &mut code,
+            )?;
+        }
+        "annotateProxyClass"
+    } else {
+        locals.extend(ordinary_descriptor(stream, target, linker, &mut code)?);
+        "annotateClass"
+    };
+    let frame = 1 + locals.len() as u32;
+    locals.push(PAYLOAD);
+    finish_descriptor(
+        stream,
+        W::Call(mirror),
+        frame,
+        hook,
+        parent,
+        linker,
+        &mut code,
+    )?;
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream)],
+            result: None,
+        },
+        Body::new(locals, code),
+    ))
+}
+
+fn finish_descriptor<R: Read + Seek>(
+    stream: u32,
+    mirror: W<'static>,
+    frame: u32,
+    hook: &str,
+    parent: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Class annotations are block data, with object handles shared by the
+    // entire stream. The descriptor handle is already visible to the hook.
+    let block = linker.classes.load_builtin(BLOCK);
+    field(stream, FRAME, 0, code);
+    code.push(W::LocalSet(frame));
+    put(block, block::MODE, frame, [W::I32Const(1)], code);
+    code.extend([
+        W::LocalGet(0),
+        mirror,
+        W::Call(protected(stream, hook, CLASS_ARG, linker)?),
+    ]);
+    drain(stream, frame, linker, code)?;
+    put(block, block::MODE, frame, [W::I32Const(0)], code);
+    tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+    if let Some(parent) = parent {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.object_output_descriptor(serialization::Target::Linked(parent))),
+        ]);
+    } else {
+        tag(stream, TC_NULL, linker, code)?;
+    }
+    Ok(())
+}
+
+fn ordinary_descriptor<R: Read + Seek>(
+    stream: u32,
+    target: serialization::Target,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
     let file = match target {
         serialization::Target::Linked(class) => linker.classes.file(class),
         serialization::Target::Primitive(_) => None,
@@ -524,13 +699,8 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
         serialization::Target::Linked(class) => serialization::platform::linked(class, linker),
         serialization::Target::Primitive(_) => None,
     };
-    let (name, flags, parent, mirror) = match target {
-        serialization::Target::Primitive(primitive) => (
-            primitive.name().to_owned(),
-            0,
-            None,
-            linker.primitive_mirror(primitive).1,
-        ),
+    let (name, flags) = match target {
+        serialization::Target::Primitive(primitive) => (primitive.name().to_owned(), 0),
         serialization::Target::Linked(class) => {
             let enum_class = linker.classes.load_builtin(Builtin::Enum);
             let serializable = linker.classes.load_builtin(Builtin::Serializable);
@@ -558,12 +728,7 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
             } else {
                 0
             };
-            (
-                linker.classes.binary_name(class),
-                flags,
-                serial_parent(class, linker),
-                linker.class_mirror(class).1,
-            )
+            (linker.classes.binary_name(class), flags)
         }
     };
     let platform = serialization::PLATFORM_DESCRIPTORS
@@ -591,37 +756,19 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
     } else {
         vec![]
     };
-    let metadata = linker.serialization_factory(target);
     let uid = virtual_call(
         Builtin::Serialization(serialization::Class::Descriptor),
         "getSerialVersionUID",
         "()J",
         linker,
     )?;
-    let mut code = vec![W::Call(mirror), W::Call(metadata), W::LocalSet(1)];
-    try_reference(stream, 1, 2, linker, &mut code)?;
-    tag(stream, TC_CLASSDESC, linker, &mut code)?;
-    code.extend([
-        W::LocalGet(0),
-        W::LocalGet(1),
-        W::I32Const(0),
-        W::Call(linker.object_output_graph(Helper::AssignHandle)),
-    ]);
     let name = concat::word(&name, linker);
     let value = platform.map_or_else(
         || vec![W::LocalGet(1), W::Call(uid)],
         |&(_, number, _)| vec![W::I64Const(number)],
     );
-    data(
-        stream,
-        0,
-        "writeUTF",
-        TEXT,
-        [W::Call(name)],
-        linker,
-        &mut code,
-    )?;
-    data(stream, 0, "writeLong", "(J)V", value, linker, &mut code)?;
+    data(stream, 0, "writeUTF", TEXT, [W::Call(name)], linker, code)?;
+    data(stream, 0, "writeLong", "(J)V", value, linker, code)?;
     if flags & serialization::SC_EXTERNALIZABLE != 0 {
         let mut wire_flags = Vec::new();
         field(stream, LEGACY_PROTOCOL, 0, &mut wire_flags);
@@ -632,79 +779,39 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
             W::I32Const(flags | serialization::SC_BLOCK_DATA),
             W::End,
         ]);
-        data(stream, 0, "writeByte", INT, wire_flags, linker, &mut code)?;
+        data(stream, 0, "writeByte", INT, wire_flags, linker, code)?;
     } else {
-        tag(stream, flags, linker, &mut code)?;
+        tag(stream, flags, linker, code)?;
     }
-    let mut locals = vec![PAYLOAD, ValType::I32];
+
     if dynamic {
-        locals.extend(persistent_fields::descriptor(stream, linker, &mut code)?);
-    } else {
-        data(
-            stream,
-            0,
-            "writeShort",
-            INT,
-            [W::I32Const(fields.len() as i32)],
-            linker,
-            &mut code,
-        )?;
-        for (field_name, descriptor) in fields {
-            let kind = descriptor.as_bytes()[0];
-            tag(stream, i32::from(kind), linker, &mut code)?;
-            let name = concat::word(field_name, linker);
-            data(
-                stream,
-                0,
-                "writeUTF",
-                TEXT,
-                [W::Call(name)],
-                linker,
-                &mut code,
-            )?;
-            if matches!(kind, b'L' | b'[') {
-                let signature = concat::word(descriptor, linker);
-                code.extend([
-                    W::LocalGet(0),
-                    W::Call(signature),
-                    W::I32Const(0),
-                    W::Call(linker.object_output_graph(Helper::Value)),
-                ]);
-            }
+        return persistent_fields::descriptor(stream, linker, code);
+    }
+    data(
+        stream,
+        0,
+        "writeShort",
+        INT,
+        [W::I32Const(fields.len() as i32)],
+        linker,
+        code,
+    )?;
+    for (field_name, descriptor) in fields {
+        let kind = descriptor.as_bytes()[0];
+        tag(stream, i32::from(kind), linker, code)?;
+        let name = concat::word(field_name, linker);
+        data(stream, 0, "writeUTF", TEXT, [W::Call(name)], linker, code)?;
+        if matches!(kind, b'L' | b'[') {
+            let signature = concat::word(descriptor, linker);
+            code.extend([
+                W::LocalGet(0),
+                W::Call(signature),
+                W::I32Const(0),
+                W::Call(linker.object_output_graph(Helper::TypeString)),
+            ]);
         }
     }
-    // Class annotations are block data, with object handles shared by the
-    // entire stream. The descriptor handle is already visible to the hook.
-    let frame = 1 + locals.len() as u32;
-    locals.push(PAYLOAD);
-    let block = linker.classes.load_builtin(BLOCK);
-    field(stream, FRAME, 0, &mut code);
-    code.push(W::LocalSet(frame));
-    put(block, block::MODE, frame, [W::I32Const(1)], &mut code);
-    code.extend([
-        W::LocalGet(0),
-        W::Call(mirror),
-        W::Call(protected(stream, "annotateClass", CLASS_ARG, linker)?),
-    ]);
-    drain(stream, frame, linker, &mut code)?;
-    put(block, block::MODE, frame, [W::I32Const(0)], &mut code);
-    tag(stream, TC_ENDBLOCKDATA, linker, &mut code)?;
-    if let Some(parent) = parent {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(linker.object_output_descriptor(serialization::Target::Linked(parent))),
-        ]);
-    } else {
-        tag(stream, TC_NULL, linker, &mut code)?;
-    }
-    code.push(W::End);
-    Ok((
-        Signature {
-            params: vec![Value::Ref(stream)],
-            result: None,
-        },
-        Body::new(locals, code),
-    ))
+    Ok(vec![])
 }
 
 pub(in crate::wasm::bytecode) fn supports_descriptor<R: Read + Seek>(
@@ -734,6 +841,11 @@ pub(in crate::wasm::bytecode) fn fields<R: Read + Seek>(
             W::LocalGet(1),
             W::Call(linker.object_output_fields(parent)),
         ]);
+    }
+    if linker.classes.is_linked_proxy(target) {
+        // Generated proxies have no declared instance fields or callbacks.
+        code.push(W::End);
+        return Ok((field_signature(stream), Body::new([], code)));
     }
     let default = linker.object_output_default_fields(target);
     let locals = if let Some(callback) =

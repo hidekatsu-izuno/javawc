@@ -45,6 +45,7 @@ pub(super) enum Method {
     Encoding,
     Read,
     ReadOne,
+    ReadBuffer,
     Ready,
     Close,
 }
@@ -59,6 +60,7 @@ impl Method {
         (InputStreamReader, "getEncoding", "()Ljava/lang/String;") => Self::Encoding,
         (InputStreamReader, "read", CHAR_RANGE) => Self::Read,
         (InputStreamReader, "read", "()I") => Self::ReadOne,
+        (InputStreamReader, "read", "(Ljava/nio/CharBuffer;)I") => Self::ReadBuffer,
         (InputStreamReader, "ready", "()Z") => Self::Ready,
         (InputStreamReader, "close", "()V") => Self::Close,
     }
@@ -88,6 +90,10 @@ impl Method {
                 Some((4, Some(ValType::I32))),
             ),
             Self::ReadOne => (read_one(class, linker, code)?, None),
+            Self::ReadBuffer => {
+                let read = decoder_read(class, linker)?;
+                (reader_defaults::read_buffer(read, linker, code)?, None)
+            }
             Self::Ready => {
                 open(class, linker, code);
                 field(class, LEFTOVER, 0, code);
@@ -207,23 +213,28 @@ fn initialize<R: Read + Seek>(
     Ok(vec![EXTERN, ARRAY, PAYLOAD])
 }
 
+// InputStreamReader delegates single-unit and CharBuffer reads directly
+// to its decoder. Neither should invoke a subclass's read(char[], int, int).
+fn decoder_read<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> {
+    let (read, _) = linker.special_call(
+        class,
+        &MethodRef {
+            class: InputStreamReader.name().into(),
+            name: "read".into(),
+            descriptor: CHAR_RANGE.into(),
+        },
+        false,
+    )?;
+    Ok(read)
+}
+
 fn read_one<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let chars = linker.classes.load("[C")?;
-    let read = linker
-        .special_call(
-            class,
-            &MethodRef {
-                class: InputStreamReader.name().into(),
-                name: "read".into(),
-                descriptor: CHAR_RANGE.into(),
-            },
-            false,
-        )?
-        .0;
+    let read = decoder_read(class, linker)?;
     code.extend([
         W::LocalGet(0),
         W::I32Const(1),

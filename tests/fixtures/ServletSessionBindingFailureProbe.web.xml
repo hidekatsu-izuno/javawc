@@ -1,0 +1,5 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletSessionBindingFailureProbe$Observer</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletSessionBindingFailureProbe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/</url-pattern></servlet-mapping>
+</web-app>

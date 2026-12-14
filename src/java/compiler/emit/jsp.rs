@@ -18,8 +18,12 @@ pub(crate) enum Value {
     Parameter(String),
     Header(String),
     Attribute(String),
+    ApplicationAttribute(String),
+    InitParameter(String),
+    RequestProperty(&'static str),
 }
 
+const CONTEXT: &str = "jakarta/servlet/ServletContext";
 const HTTP: &str = "jakarta/servlet/http/HttpServlet";
 const REQ: &str = "jakarta/servlet/http/HttpServletRequest";
 const RES: &str = "jakarta/servlet/http/HttpServletResponse";
@@ -201,23 +205,44 @@ pub(crate) fn servlet(
 
 impl Value {
     fn emit(&self, pool: &mut Pool, code: &mut Code) -> Result<()> {
-        let (key, getter, desc) = match self {
-            Self::Literal(text) => return literal(pool, code, text),
-            Self::Parameter(key) => (
-                key,
-                "getParameter",
-                "(Ljava/lang/String;)Ljava/lang/String;",
-            ),
-            Self::Header(key) => (key, "getHeader", "(Ljava/lang/String;)Ljava/lang/String;"),
-            Self::Attribute(key) => (
-                key,
-                "getAttribute",
-                "(Ljava/lang/String;)Ljava/lang/Object;",
-            ),
-        };
+        if let Self::Literal(text) = self {
+            return literal(pool, code, text);
+        }
         code.op(&[0x2b], 0, 1)?;
-        literal(pool, code, key)?;
-        interface(code, pool.member(11, REQ, getter, desc)?, 2, 1)?;
+        if let Self::RequestProperty(getter) = self {
+            interface(
+                code,
+                pool.member(11, REQ, getter, "()Ljava/lang/String;")?,
+                1,
+                1,
+            )?;
+        } else {
+            const STRING: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+            const OBJECT: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
+            let (owner, key, getter, desc) = match self {
+                Self::Parameter(key) => (REQ, key, "getParameter", STRING),
+                Self::Header(key) => (REQ, key, "getHeader", STRING),
+                Self::Attribute(key) => (REQ, key, "getAttribute", OBJECT),
+                Self::ApplicationAttribute(key) => (CONTEXT, key, "getAttribute", OBJECT),
+                Self::InitParameter(key) => (CONTEXT, key, "getInitParameter", STRING),
+                Self::Literal(_) | Self::RequestProperty(_) => unreachable!(),
+            };
+            if owner == CONTEXT {
+                interface(
+                    code,
+                    pool.member(
+                        11,
+                        REQ,
+                        "getServletContext",
+                        "()Ljakarta/servlet/ServletContext;",
+                    )?,
+                    1,
+                    1,
+                )?;
+            }
+            literal(pool, code, key)?;
+            interface(code, pool.member(11, owner, getter, desc)?, 2, 1)?;
+        }
         literal(pool, code, "")?;
         code.indexed(
             0xb8,

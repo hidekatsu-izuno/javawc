@@ -1,5 +1,7 @@
 //! Provider-dispatched copies, moves and Java filesystem failures.
 
+mod foreign;
+
 use super::{Class, Layout, channel, directory};
 use crate::{
     java::classfile::{ABSTRACT, MethodRef, PUBLIC, STATIC, VARARGS},
@@ -101,52 +103,9 @@ fn files<R: Read + Seek>(
         W::End,
     ]);
 
-    let flags = flags(2, 4, copying, linker, code)?;
-    let text = virtual_call(
-        Builtin::NioPath(Class::Path),
-        "toString",
-        "()Ljava/lang/String;",
-        linker,
-    )?;
-    for (argument, result) in [(0, 8), (1, 9)] {
-        code.extend([W::LocalGet(argument), W::Call(text), W::LocalSet(result)]);
-    }
-    code.extend([
-        W::LocalGet(7),
-        W::I32Const(mv::ATOMIC),
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
-    raise(
-        io::Class::AtomicMoveUnsupported,
-        10,
-        W::LocalGet(8),
-        W::LocalGet(9),
-        W::Call(concat::word(
-            "Atomic move between providers is not supported",
-            linker,
-        )),
-        linker,
-        code,
-    )?;
-    code.push(W::End);
-    raise(
-        io::Class::FileSystem,
-        10,
-        W::LocalGet(8),
-        W::LocalGet(9),
-        W::Call(concat::word(
-            if copying {
-                "Copy between file system providers is not supported"
-            } else {
-                "Move between file system providers requires a copy operation"
-            },
-            linker,
-        )),
-        linker,
-        code,
-    )?;
-    Ok([&[PAYLOAD][..], &flags, &[PAYLOAD; 3]].concat())
+    let flags = flags(2, 4, copying, true, linker, code)?;
+    foreign::transfer(copying, linker, code)?;
+    Ok([&[PAYLOAD][..], &flags, &[PAYLOAD; foreign::LOCALS]].concat())
 }
 
 fn wasi<R: Read + Seek>(
@@ -166,7 +125,7 @@ fn wasi<R: Read + Seek>(
     let layout = Layout::new(linker)?;
     directory::check_wasi_path(&layout, SOURCE, linker, code);
     directory::check_wasi_path(&layout, TARGET, linker, code);
-    let locals = flags(OPTIONS, 4, copying, linker, code)?;
+    let locals = flags(OPTIONS, 4, copying, false, linker, code)?;
     layout.path_units(SOURCE, code);
     layout.path_units(TARGET, code);
     code.extend([
@@ -264,6 +223,7 @@ fn flags<R: Read + Seek>(
     options: u32,
     next: u32,
     copying: bool,
+    foreign: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<FlagLocals> {
@@ -299,7 +259,7 @@ fn flags<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(link_type)),
         W::If(BlockType::Empty),
     ]);
-    if copying {
+    if copying || foreign {
         code.extend([
             W::LocalGet(flags),
             W::I32Const(mv::NOFOLLOW),
@@ -315,7 +275,7 @@ fn flags<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::LocalGet(item),
         W::Call(ordinal),
-        W::I32Const(if copying { 2 } else { 1 }),
+        W::I32Const(if copying || foreign { 2 } else { 1 }),
         W::I32Ne,
         W::If(BlockType::Empty),
         W::LocalGet(flags),
@@ -325,7 +285,7 @@ fn flags<R: Read + Seek>(
         W::If(BlockType::Result(ValType::I32)),
         W::I32Const(mv::REPLACE),
         W::Else,
-        W::I32Const(if copying {
+        W::I32Const(if copying || foreign {
             mv::COPY_ATTRIBUTES
         } else {
             mv::ATOMIC
@@ -335,10 +295,24 @@ fn flags<R: Read + Seek>(
         W::LocalSet(flags),
         W::Br(2),
         W::End,
-        W::End,
     ]);
+    if foreign && !copying {
+        foreign::atomic(item, linker, code)?;
+    }
+    code.push(W::End);
     let unsupported = linker.exception(Builtin::UnsupportedOperationException);
-    let reason = if linker.classes.target_release() >= 21 {
+    let reason = if foreign {
+        let text = virtual_call(Builtin::Object, "toString", "()Ljava/lang/String;", linker)?;
+        code.extend([
+            W::Call(concat::word("'", linker)),
+            W::LocalGet(item),
+            W::Call(text),
+            W::Call(concat::word("' is not a recognized copy option", linker)),
+            W::Call(linker.concatenate_strings(3)),
+            W::LocalSet(item),
+        ]);
+        W::LocalGet(item)
+    } else if linker.classes.target_release() >= 21 {
         let text = virtual_call(Builtin::Object, "toString", "()Ljava/lang/String;", linker)?;
         code.extend([
             W::Call(concat::word(

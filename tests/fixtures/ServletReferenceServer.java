@@ -27,7 +27,8 @@ public final class ServletReferenceServer {
             connector.addUpgradeProtocol(new Http2Protocol());
         }
         boolean listeners = args.length > 2 && args[2].equals("--listeners");
-        if (listeners || (args.length > 2 && args[2].equals("--lifecycle"))) {
+        boolean controlledStop = args.length > 2 && args[2].equals("--listener-failure");
+        if (listeners || controlledStop || (args.length > 2 && args[2].equals("--lifecycle"))) {
             server.enableNaming();
         }
         String mount = args.length > 3 && args[2].equals("--context-path") ? args[3] : "";
@@ -46,6 +47,11 @@ public final class ServletReferenceServer {
         }
         System.out.println("Serving HTTP on " + (tls ? "https" : "http")
                 + "://127.0.0.1:" + server.getConnector().getLocalPort() + "/");
+        if (controlledStop) {
+            System.in.read();
+            server.stop();
+            return;
+        }
         if (listeners) {
             Runtime.getRuntime().addShutdownHook(new Thread(() -> {
                 try {

@@ -216,6 +216,7 @@ pub mod compiler_modules {
 }
 
 pub const MODULE: &str = "javawc:archive-runtime";
+pub const STRIPPED_ASSERTIONS_SECTION: &str = "javawc-stripped-assertions";
 pub const ASSERTION_OPTIONS_ENV: &str = "JAVAWC_ASSERTION_OPTIONS";
 pub const COMMAND_SECTION: &str = "javawc-archive-command";
 pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
@@ -1141,11 +1142,48 @@ pub mod message_format {
 }
 
 pub mod decimal_format {
+    // The first two ordinals also match NumberFormat.INTEGER_FIELD and FRACTION_FIELD.
+    #[repr(i32)]
+    #[derive(Clone, Copy)]
+    pub enum Field {
+        Integer,
+        Fraction,
+        Exponent,
+        DecimalSeparator,
+        Sign,
+        GroupingSeparator,
+        ExponentSymbol,
+        Percent,
+        Permille,
+        Currency,
+        ExponentSign,
+        Prefix,
+        Suffix,
+    }
+
+    pub const FIELDS: &[&str] = &[
+        "INTEGER",
+        "FRACTION",
+        "EXPONENT",
+        "DECIMAL_SEPARATOR",
+        "SIGN",
+        "GROUPING_SEPARATOR",
+        "EXPONENT_SYMBOL",
+        "PERCENT",
+        "PERMILLE",
+        "CURRENCY",
+        "EXPONENT_SIGN",
+        "PREFIX",
+        "SUFFIX",
+    ];
+
     // Zero selects the caller's pattern. The remaining styles select locale data.
     pub const NUMBER: i32 = 1;
     pub const INTEGER: i32 = 2;
     pub const CURRENCY: i32 = 3;
     pub const PERCENT_STYLE: i32 = 4;
+    pub const COMPACT_SHORT: i32 = 5;
+    pub const COMPACT_LONG: i32 = 6;
 
     pub const MIN_FRACTION: i32 = 0;
     pub const MAX_FRACTION: i32 = 1;
@@ -1422,6 +1460,8 @@ pub enum Import {
     InitializeDefinedStaticField,
     CheckModulePackageAccess,
     ModuleCanUse,
+    ModuleUsesClass,
+    UpdateModule,
     ReadModuleNativeAccess,
     ReadProxyModule,
     ReadProxyModuleDescriptor,
@@ -1500,6 +1540,7 @@ pub enum Import {
     LegacyZoneLocalOffset,
     CalendarCompare,
     SymbolicDescriptor,
+    ComposeDescriptor,
     ClassFileParse,
     ClassFileNumber,
     ClassFileText,
@@ -1510,6 +1551,7 @@ pub enum Import {
     LocalDateMessage,
     MonthDayParse,
     MonthDayFormat,
+    StrictYearParse,
     YearParse,
     YearFormat,
     YearMonthParse,
@@ -1588,6 +1630,8 @@ pub enum Import {
     DecimalFormatCompile,
     DecimalFormatRender,
     DecimalFormatChecked,
+    DecimalFormatExact,
+    DecimalFormatPosition,
     DecimalFormatParse,
     DecimalFormatSetting,
     MessageStep,
@@ -1785,6 +1829,11 @@ pub enum Import {
     BundleCandidates,
     InitializePropertyBundle,
     PropertyBundleEntries,
+    PackedBundleEntries,
+    StartupSerialFilter,
+    ParseSerialFilter,
+    CheckSerialFilter,
+    PropertyLookup,
     PropertyLoadChunk,
     PropertyStoreText,
     PropertyXmlLoad,
@@ -2365,6 +2414,7 @@ pub enum Import {
     ZipFileArchiveSize,
     ZipFileLookup,
     JarFileInfo,
+    JarFileInfoModern,
     JarFileLookup,
     JarNames,
     JarNextName,
@@ -2564,6 +2614,8 @@ impl Import {
             Self::InitializeDefinedStaticField => "initialize-defined-static-field",
             Self::CheckModulePackageAccess => "check-module-package-access",
             Self::ModuleCanUse => "module-can-use",
+            Self::ModuleUsesClass => "module-uses-class",
+            Self::UpdateModule => "update-module",
             Self::ReadModuleNativeAccess => "read-module-native-access",
             Self::ReadProxyModule => "read-proxy-module",
             Self::ReadProxyModuleDescriptor => "read-proxy-module-descriptor",
@@ -2644,6 +2696,7 @@ impl Import {
             Self::LegacyZoneLocalOffset => "legacy-zone-local-offset",
             Self::CalendarCompare => "calendar-compare",
             Self::SymbolicDescriptor => "symbolic-descriptor",
+            Self::ComposeDescriptor => "compose-descriptor",
             Self::ClassFileParse => "class-file-parse",
             Self::ClassFileNumber => "class-file-number",
             Self::ClassFileText => "class-file-text",
@@ -2652,6 +2705,7 @@ impl Import {
             Self::DatesUntil => "dates-until",
             Self::PeriodBetween => "period-between",
             Self::LocalDateMessage => "local-date-message",
+            Self::StrictYearParse => "strict-year-parse",
             Self::YearParse => "year-parse",
             Self::YearFormat => "year-format",
             Self::MonthDayParse => "month-day-parse",
@@ -2731,6 +2785,8 @@ impl Import {
             Self::DecimalSymbolsText => "decimal-symbols-text",
             Self::DecimalFormatCompile => "decimal-format-compile",
             Self::DecimalFormatRender => "decimal-format-render",
+            Self::DecimalFormatPosition => "decimal-format-position",
+            Self::DecimalFormatExact => "decimal-format-exact",
             Self::DecimalFormatChecked => "decimal-format-checked",
             Self::DecimalFormatParse => "decimal-format-parse",
             Self::DecimalFormatSetting => "decimal-format-setting",
@@ -2939,6 +2995,11 @@ impl Import {
             Self::BundleCandidates8 => "bundle-candidates-8",
             Self::BundleCandidates => "bundle-candidates",
             Self::InitializePropertyBundle => "initialize-property-bundle",
+            Self::StartupSerialFilter => "startup-serial-filter",
+            Self::ParseSerialFilter => "parse-serial-filter",
+            Self::CheckSerialFilter => "check-serial-filter",
+            Self::PropertyLookup => "property-lookup",
+            Self::PackedBundleEntries => "packed-bundle-entries",
             Self::PropertyBundleEntries => "property-bundle-entries",
             Self::PropertyLoadChunk => "property-load-chunk",
             Self::PropertyStoreText => "property-store-text",
@@ -3527,6 +3588,7 @@ impl Import {
             Self::ZipFileArchiveSize => "zip-file-archive-size",
             Self::ZipFileLookup => "zip-file-lookup",
             Self::JarFileInfo => "jar-file-info",
+            Self::JarFileInfoModern => "jar-file-info-modern",
             Self::JarFileLookup => "jar-file-lookup",
             Self::JarNames => "jar-names",
             Self::JarNextName => "jar-next-name",
@@ -3676,7 +3738,10 @@ impl Import {
             Self::RegexStep => (&[EXTERN_REF, EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
             Self::RegexControl => (&[EXTERN_REF, I32, I32, I32, I32], &[I32]),
             Self::RegexProperty => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
-            Self::RegexNames => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::RegexNames => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[ARRAY_REF],
+            ),
             Self::RegexOffsets => (
                 &[EXTERN_REF, EXTERN_REF, NULLABLE_ARRAY, I32, I32],
                 &[I32, I32],
@@ -3873,7 +3938,19 @@ impl Import {
             Self::InitializeDefinedStaticField => (&[I32], &[]),
             Self::CheckModulePackageAccess => (&[STRUCT_REF, STRUCT_REF, STRUCT_REF, I32], &[I32]),
             Self::ReadModuleNativeAccess => (&[STRUCT_REF], &[I32]),
-            Self::ReadProxyModule | Self::ModuleCanUse => (&[STRUCT_REF, STRUCT_REF], &[I32]),
+            Self::UpdateModule => (
+                &[
+                    STRUCT_REF,
+                    NULLABLE_STRUCT,
+                    STRUCT_REF,
+                    NULLABLE_STRUCT,
+                    I32,
+                ],
+                &[I32],
+            ),
+            Self::ReadProxyModule | Self::ModuleCanUse | Self::ModuleUsesClass => {
+                (&[STRUCT_REF, STRUCT_REF], &[I32])
+            }
             Self::ReadProxyModuleDescriptor => (&[STRUCT_REF, STRUCT_REF], &[STRUCT_REF]),
             Self::RegisterOriginModuleDescriptor => (&[STRUCT_REF, Ref(RefType::FUNCREF)], &[]),
             Self::ReadOriginModuleDescriptor => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
@@ -4053,6 +4130,10 @@ impl Import {
                 (&[EXTERN_REF, I32, I32, I32, I32, I32, I32], &[I32, I32])
             }
             Self::CalendarCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32, I32]),
+            Self::ComposeDescriptor => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32, I32],
+                &[I32, NULLABLE_ARRAY],
+            ),
             Self::SymbolicDescriptor => (&[ARRAY_REF, I32, I32, I32], &[I32, NULLABLE_ARRAY]),
             Self::ClassFileParse => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, NULLABLE_ARRAY]),
             Self::ClassFileNumber => (&[EXTERN_REF, I32, I32, I32], &[I32]),
@@ -4062,7 +4143,7 @@ impl Import {
             Self::DatesUntil => (&[I64, I64, I64, I64, ARRAY_REF], &[I64, NULLABLE_ARRAY]),
             Self::PeriodBetween => (&[I64, I64], &[I32, I32, I32]),
             Self::LocalDateMessage => (&[I32, I32, I64, I64, I64, ARRAY_REF], &[ARRAY_REF]),
-            Self::YearParse | Self::MonthDayParse | Self::YearMonthParse | Self::LocalDateParse => {
+            Self::StrictYearParse | Self::YearParse | Self::MonthDayParse | Self::YearMonthParse | Self::LocalDateParse => {
                 (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY])
             }
             Self::YearFormat
@@ -4194,6 +4275,14 @@ impl Import {
                 &[EXTERN_REF, EXTERN_REF, ARRAY_REF, I32, I32, I32, I32],
                 &[I64, I32, I32, EXTERN],
             ),
+            Self::DecimalFormatPosition => (
+                &[EXTERN_REF, EXTERN_REF, ARRAY_REF, EXTERN, I64, I32, I32],
+                &[NULLABLE_ARRAY, I32, I32],
+            ),
+            Self::DecimalFormatExact => (
+                &[EXTERN_REF, EXTERN_REF, ARRAY_REF, EXTERN_REF, I32],
+                &[NULLABLE_ARRAY],
+            ),
             Self::DecimalFormatChecked => (
                 &[EXTERN_REF, EXTERN_REF, ARRAY_REF, I64, I32],
                 &[NULLABLE_ARRAY],
@@ -4300,6 +4389,17 @@ impl Import {
                 &[ARRAY_REF],
             ),
             Self::InitializePropertyBundle => (&[], &[]),
+            Self::StartupSerialFilter => (&[STRUCT_REF, I32], &[NULLABLE_STRUCT, EXTERN]),
+            Self::ParseSerialFilter => (&[STRUCT_REF, I32], &[EXTERN, NULLABLE_STRUCT, I32]),
+            Self::CheckSerialFilter => (
+                &[EXTERN_REF, NULLABLE_STRUCT, NULLABLE_STRUCT, I64, I64, I64, I64],
+                &[I32],
+            ),
+            Self::PropertyLookup => (&[ARRAY_REF, STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::PackedBundleEntries => (
+                &[ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[ARRAY_REF],
+            ),
             Self::PropertyBundleEntries => (
                 &[EXTERN_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF, I32, I32],
                 &[I32, NULLABLE_ARRAY],
@@ -5947,7 +6047,7 @@ impl Import {
             Self::ZipFileOpenBytes => (&[ARRAY_REF], &[EXTERN, I32]),
             Self::ZipFileArchiveSize => (&[EXTERN_REF], &[I64]),
             Self::ZipFileLookup => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
-            Self::JarFileInfo => (&[EXTERN_REF], &[I32, I32]),
+            Self::JarFileInfo | Self::JarFileInfoModern => (&[EXTERN_REF], &[I32, I32]),
             Self::JarNames => (&[I32], &[EXTERN_REF]),
             Self::JarNextName => (&[EXTERN_REF, EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::JarFileLookup => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
@@ -6136,6 +6236,7 @@ pub const HTTP_RESPONSE_CALLBACK_ERROR: i32 = 4;
 pub mod http_body_eof {
     pub const FIXED: i32 = 0;
     pub const CHUNK_DATA: i32 = 1;
+    pub const UNPROCESSED: i32 = 2;
 }
 
 pub mod http_chunk_control {
@@ -6173,6 +6274,8 @@ pub const HTTP_CONNECT_REFUSED: i32 = -19;
 pub const HTTP_CONNECT_CLOSED: i32 = -20;
 pub const HTTP_CONNECT_RETRY_LIMIT: i32 = -21;
 pub const HTTP_REQUEST_CANCELLED: i32 = -22;
+pub const HTTP_UNPROCESSED: i32 = -23;
+pub const HTTP_UNPROCESSED_RETRY_LIMIT: i32 = -24;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
@@ -6270,6 +6373,7 @@ pub const HTTP_ENFORCE_INTERIM_LIMIT: i32 = 8;
 pub const HTTP_REPLAY_EMPTY_HEAD: i32 = 16;
 pub const HTTP_OBSERVE_CHUNK_CONTROL: i32 = 32;
 pub const HTTP_RETRY_CONNECT: i32 = 64;
+pub const HTTP_RETRY_UNPROCESSED: i32 = 128;
 pub const HTTP_PENDING: i32 = 1;
 pub const HTTP_EXECUTOR_DEFERRED: i32 = 1;
 pub const HTTP_EXECUTOR_IMMEDIATE: i32 = 2;

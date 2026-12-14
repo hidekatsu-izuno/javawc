@@ -84,7 +84,7 @@ pub(super) fn descriptor<R: Read + Seek>(
         W::LocalGet(item),
         W::Call(signature),
         W::I32Const(0),
-        W::Call(linker.object_output_graph(Helper::Value)),
+        W::Call(linker.object_output_graph(Helper::TypeString)),
         W::End,
         W::LocalGet(index),
         W::I32Const(1),

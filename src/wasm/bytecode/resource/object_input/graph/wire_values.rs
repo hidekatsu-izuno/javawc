@@ -206,7 +206,7 @@ pub(super) fn read_enum<R: Read + Seek>(
     code.extend([
         W::End,
         W::LocalGet(0),
-        W::I32Const(0),
+        W::I32Const(METADATA_STRING),
         // The enum name is read as a string within the current object.
         W::Call(linker.object_graph(Helper::ReadBody)),
         W::LocalSet(name),

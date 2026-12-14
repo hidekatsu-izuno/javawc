@@ -7,16 +7,19 @@ use wasmtime::{Engine, Module, Result, component::Component};
 #[cfg(target_os = "linux")]
 mod linux;
 
+#[derive(Clone)]
 pub(super) struct Cache {
     #[cfg(target_os = "linux")]
-    directory: linux::Directory,
+    directory: std::sync::Arc<linux::Directory>,
 }
 
 impl Cache {
     pub(super) fn open(mounts: &[(PathBuf, String)]) -> Option<Self> {
         #[cfg(target_os = "linux")]
         {
-            linux::Directory::open(mounts).map(|directory| Self { directory })
+            linux::Directory::open(mounts).map(|directory| Self {
+                directory: std::sync::Arc::new(directory),
+            })
         }
         #[cfg(not(target_os = "linux"))]
         {

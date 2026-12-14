@@ -1,4 +1,8 @@
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.lang.reflect.Constructor;
 
 public class HandleConstantProbe {
     static int initialized;
@@ -52,6 +56,19 @@ public class HandleConstantProbe {
         MethodHandle create = HandleConstants.create();
         MethodHandle read = HandleConstants.read();
         MethodHandle viaInterface = HandleConstants.viaInterface();
+        for (MethodHandle accessor : new MethodHandle[]{get, set, readShared, writeShared}) {
+            Field field = MethodHandles.reflectAs(Field.class, accessor);
+            System.out.println(field.getDeclaringClass() == Target.class);
+            System.out.println(field.getName());
+        }
+        System.out.println(MethodHandles.reflectAs(Constructor.class, create).getDeclaringClass() == Target.class);
+        System.out.println(MethodHandles.reflectAs(Method.class, sum).getName());
+        System.out.println(MethodHandles.reflectAs(Method.class, read).getDeclaringClass() == Target.class);
+        System.out.println(MethodHandles.reflectAs(Method.class, viaInterface).getDeclaringClass() == Reader.class);
+        for (MethodHandle constant : new MethodHandle[]{get, readShared, set, writeShared, read, sum, create, viaInterface}) {
+            java.lang.invoke.MethodHandleInfo info = MethodHandles.lookup().revealDirect(constant);
+            System.out.println(info.getReferenceKind() + "/" + info.getName() + "/" + info.getMethodType().toMethodDescriptorString());
+        }
         System.out.println(initialized);
         System.out.println((int) sum.invoke(2, 3, 5));
         System.out.println(initialized);
@@ -72,6 +89,9 @@ public class HandleConstantProbe {
         System.out.println(special.score());
         MethodHandle parent = SpecialConstants.superRead();
         System.out.println(parent == SpecialConstants.superRead());
+        System.out.println(MethodHandles.lookup().revealDirect(parent).getReferenceKind());
+        System.out.println(MethodHandles.reflectAs(Method.class, parent).getDeclaringClass() == Target.class);
+        System.out.println(MethodHandles.reflectAs(Method.class, SpecialConstants.defaultScore()).getDeclaringClass() == Defaults.class);
         System.out.println((int) parent.invokeExact(special));
         System.out.println((int) SpecialConstants.defaultScore().invokeExact(special));
         MethodHandle add = SpecialConstants.superAdd();

@@ -217,7 +217,8 @@ mod tests {
                 root.path().metadata().unwrap().uid(),
                 &[],
             )
-            .unwrap(),
+            .unwrap()
+            .into(),
         };
         let engine = Engine::default();
         let module = wasm_encoder::Module::new().finish();

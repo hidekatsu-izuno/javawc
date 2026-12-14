@@ -6,13 +6,18 @@
 use super::fork_join::{ASYNC, HEAD, QUIESCING, TAIL, THREAD_POOL};
 use super::*;
 use crate::java::classfile::FINAL;
-use crate::wasm::bytecode::{Value, exceptions, instant::static_call, link::NULL_REF};
+use crate::wasm::bytecode::{Body, Value, exceptions, instant::static_call, link::NULL_REF};
 
 const TASK: u32 = 0;
 const OWNER: u32 = 1;
 const SUBMITTER: u32 = 2;
 const OLDER: u32 = 3;
 const NEWER: u32 = 4;
+// Worker endpoints point into the pool's existing list. This avoids two
+// extra links on every submission and retains the pool-wide drain order.
+const LOCAL_HEAD: u32 = THREAD_POOL + 2;
+const LOCAL_TAIL: u32 = THREAD_POOL + 3;
+const LOCAL_COUNT: u32 = THREAD_POOL + 4;
 const DELEGATE: u32 = 0;
 const NEXT_TASK: &str = "()Ljava/util/concurrent/ForkJoinTask;";
 const POOL_TYPE: &str = "()Ljava/util/concurrent/ForkJoinPool;";
@@ -129,9 +134,7 @@ impl Method {
                 W::Return,
                 W::End,
             ]);
-            field(class, OWNER, 0, code);
-            code.push(W::LocalSet(2));
-            unlink(class, pool, 0, 2, 3, code);
+            code.extend([W::LocalGet(0), W::Call(linker.unlink_fork())]);
             code.extend([
                 W::LocalGet(1),
                 W::StructNew(linker.builtin_instance(builtin(TaskComputation))),
@@ -142,7 +145,7 @@ impl Method {
                     linker,
                 )?),
             ]);
-            return Ok(vec![PAYLOAD; 4]);
+            return Ok(vec![PAYLOAD]);
         }
 
         const POOL: u32 = 2;
@@ -161,8 +164,7 @@ impl Method {
 
         let node = linker.classes.load_builtin(builtin(ForkSubmission));
         let current = static_call(class, builtin(ForkTask), "getPool", POOL_TYPE, linker)?;
-        let common =
-            linker.builtin_global("java/util/concurrent/ForkJoinPool/common", Value::Ref(pool));
+        let common = linker.common_fork_pool(pool);
         code.extend([
             W::Call(current),
             W::LocalTee(POOL),
@@ -198,73 +200,64 @@ impl Method {
             ]);
         }
 
-        if matches!(self, Self::Peek | Self::PollLocal | Self::Poll) {
-            // A worker owns the entries it submitted. Walk newest to oldest,
-            // keeping the oldest foreign entry for stealing if no local work
-            // is found. Async mode takes the oldest local entry as well.
+        let worker = linker.classes.load_builtin(builtin(ForkThread));
+        code.extend([
+            W::LocalGet(THREAD),
+            W::RefTestNonNull(wasm_encoder::HeapType::Concrete(worker)),
+            W::If(BlockType::Empty),
+        ]);
+        if matches!(self, Self::Count) {
+            field(worker, LOCAL_COUNT, THREAD, code);
+            code.push(W::Return);
+        } else {
+            field(worker, LOCAL_HEAD, THREAD, code);
+            code.push(W::LocalSet(NODE));
+            if matches!(self, Self::Peek | Self::PollLocal | Self::Poll) {
+                field(pool, ASYNC, POOL, code);
+                code.push(W::If(BlockType::Empty));
+                field(worker, LOCAL_TAIL, THREAD, code);
+                code.extend([W::LocalSet(NODE), W::End]);
+                if matches!(self, Self::Poll) {
+                    // With no local tasks the pool tail is the oldest foreign task.
+                    code.extend([W::LocalGet(NODE), W::RefIsNull, W::If(BlockType::Empty)]);
+                    field(pool, TAIL, POOL, code);
+                    code.extend([W::LocalSet(NODE), W::End]);
+                }
+            }
+        }
+        if !matches!(self, Self::PollLocal | Self::Poll) {
+            // Non-workers have no local fields. They may inspect their own
+            // external submissions to the common pool.
+            code.push(W::Else);
             field(pool, HEAD, POOL, code);
             code.extend([
-                W::LocalSet(TEMP),
+                W::LocalSet(NODE),
                 W::Block(BlockType::Empty),
                 W::Loop(BlockType::Empty),
-                W::LocalGet(TEMP),
+                W::LocalGet(NODE),
                 W::RefIsNull,
                 W::BrIf(1),
             ]);
-            field(node, SUBMITTER, TEMP, code);
-            code.extend([
-                W::LocalGet(THREAD),
-                W::RefEq,
-                W::If(BlockType::Empty),
-                W::LocalGet(TEMP),
-                W::LocalSet(NODE),
-            ]);
-            field(pool, ASYNC, POOL, code);
-            code.extend([W::I32Eqz, W::BrIf(2)]);
-            if matches!(self, Self::Poll) {
-                code.extend([W::Else, W::LocalGet(TEMP), W::LocalSet(CANDIDATE)]);
+            field(node, SUBMITTER, NODE, code);
+            code.extend([W::LocalGet(THREAD), W::RefEq]);
+            if matches!(self, Self::Count) {
+                code.extend([W::LocalGet(COUNT), W::I32Add, W::LocalSet(COUNT)]);
+            } else {
+                code.push(W::BrIf(1));
             }
-            code.push(W::End);
-            field(node, OLDER, TEMP, code);
-            code.extend([W::LocalSet(TEMP), W::Br(0), W::End, W::End]);
-            if matches!(self, Self::Poll) {
-                code.extend([
-                    W::LocalGet(NODE),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(CANDIDATE),
-                    W::LocalSet(NODE),
-                    W::End,
-                ]);
-            }
+            field(node, OLDER, NODE, code);
+            code.extend([W::LocalSet(NODE), W::Br(0), W::End, W::End]);
+        }
+        code.push(W::End);
+        if matches!(self, Self::Peek | Self::PollLocal | Self::Poll) {
             code.extend([W::LocalGet(NODE), W::RefIsNull, W::BrIf(0)]);
             field(node, TASK, NODE, code);
             if !matches!(self, Self::Peek) {
-                unlink(node, pool, NODE, POOL, TEMP, code);
+                code.extend([W::LocalGet(NODE), W::Call(linker.unlink_fork())]);
             }
             code.extend([W::Return, W::End, W::RefNull(NULL_REF)]);
             return Ok(locals);
         }
-
-        // Search the submitting thread’s stack from the newest entry.
-        field(pool, HEAD, POOL, code);
-        code.extend([
-            W::LocalSet(NODE),
-            W::Block(BlockType::Empty),
-            W::Loop(BlockType::Empty),
-            W::LocalGet(NODE),
-            W::RefIsNull,
-            W::BrIf(1),
-        ]);
-        field(node, SUBMITTER, NODE, code);
-        code.extend([W::LocalGet(THREAD), W::RefEq]);
-        if matches!(self, Self::Count) {
-            code.extend([W::LocalGet(COUNT), W::I32Add, W::LocalSet(COUNT)]);
-        } else {
-            code.push(W::BrIf(1));
-        }
-        field(node, OLDER, NODE, code);
-        code.extend([W::LocalSet(NODE), W::Br(0), W::End, W::End]);
         match self {
             Self::IsQuiescent
             | Self::AwaitQuiescence
@@ -280,7 +273,7 @@ impl Method {
                 code.extend([W::LocalGet(NODE), W::RefIsNull, W::BrIf(0)]);
                 field(node, TASK, NODE, code);
                 code.extend([W::LocalGet(0), W::RefEq, W::I32Eqz, W::BrIf(0)]);
-                unlink(node, pool, NODE, POOL, TEMP, code);
+                code.extend([W::LocalGet(NODE), W::Call(linker.unlink_fork())]);
                 code.extend([W::I32Const(1), W::Return, W::End, W::I32Const(0)]);
             }
             Self::Help => {
@@ -400,6 +393,19 @@ pub(super) fn enqueue<R: Read + Seek>(
     code.push(W::End);
     store(pool, 0, HEAD, W::LocalGet(NODE), code);
 
+    let worker = linker.classes.load_builtin(builtin(ForkThread));
+    field(node, SUBMITTER, NODE, code);
+    code.push(W::LocalSet(OLD));
+    local_worker(worker, OLD, 0, code);
+    code.push(W::If(BlockType::Empty));
+    field(worker, LOCAL_COUNT, OLD, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    store(worker, OLD, LOCAL_TAIL, W::LocalGet(NODE), code);
+    code.push(W::End);
+    store(worker, OLD, LOCAL_HEAD, W::LocalGet(NODE), code);
+    change_count(worker, OLD, 1, code);
+    code.push(W::End);
+
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     field(pool, DELEGATE, 0, code);
@@ -412,11 +418,9 @@ pub(super) fn enqueue<R: Read + Seek>(
     code.push(W::LocalSet(ERROR));
     field(node, TASK, NODE, code);
     code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
-    // Preserve the failure on the operand stack while reusing scratch locals.
-    code.push(W::LocalGet(ERROR));
-    unlink(node, pool, NODE, 0, OLD, code);
     code.extend([
-        W::Throw(exceptions::TAG),
+        W::LocalGet(NODE),
+        W::Call(linker.unlink_fork()),
         W::End,
         W::LocalGet(ERROR),
         W::Throw(exceptions::TAG),
@@ -425,7 +429,76 @@ pub(super) fn enqueue<R: Read + Seek>(
     Ok(())
 }
 
-fn unlink(node: u32, pool: u32, item: u32, owner: u32, scratch: u32, code: &mut Vec<W<'static>>) {
+fn local_worker(worker: u32, thread: u32, owner: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(thread),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(worker)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(worker, THREAD_POOL, thread, code);
+    code.extend([
+        W::LocalGet(owner),
+        W::RefEq,
+        W::Else,
+        W::I32Const(0),
+        W::End,
+    ]);
+}
+
+fn change_count(worker: u32, thread: u32, delta: i32, code: &mut Vec<W<'static>>) {
+    code.extend([W::LocalGet(thread), cast(worker)]);
+    field(worker, LOCAL_COUNT, thread, code);
+    code.extend([
+        W::I32Const(delta),
+        W::I32Add,
+        W::StructSet {
+            struct_type_index: worker,
+            field_index: LOCAL_COUNT,
+        },
+    ]);
+}
+
+// All ways of claiming, draining or rejecting a node go through this helper.
+pub(in crate::wasm::bytecode) fn unlink<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> (crate::wasm::bytecode::Signature, Body) {
+    let node = linker.classes.load_builtin(builtin(ForkSubmission));
+    let pool = linker.classes.load_builtin(FORK_POOL);
+    let worker = linker.classes.load_builtin(builtin(ForkThread));
+    let (item, owner, thread, scratch) = (0, 1, 2, 3);
+    let mut body = Vec::new();
+    let code = &mut body;
+    field(node, OWNER, item, code);
+    code.push(W::LocalSet(owner));
+    field(node, SUBMITTER, item, code);
+    code.push(W::LocalSet(thread));
+    local_worker(worker, thread, owner, code);
+    code.push(W::If(BlockType::Empty));
+    change_count(worker, thread, -1, code);
+    field(worker, LOCAL_COUNT, thread, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    for end in [LOCAL_HEAD, LOCAL_TAIL] {
+        store(worker, thread, end, W::RefNull(NULL_REF), code);
+    }
+    code.push(W::Else);
+    for (end, direction) in [(LOCAL_HEAD, OLDER), (LOCAL_TAIL, NEWER)] {
+        field(worker, end, thread, code);
+        code.extend([
+            W::LocalGet(item),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(item),
+            W::LocalSet(scratch),
+            W::Loop(BlockType::Empty),
+        ]);
+        field(node, direction, scratch, code);
+        code.push(W::LocalSet(scratch));
+        field(node, SUBMITTER, scratch, code);
+        code.extend([W::LocalGet(thread), W::RefEq, W::I32Eqz, W::BrIf(0), W::End]);
+        store(worker, thread, end, W::LocalGet(scratch), code);
+        code.push(W::End);
+    }
+    code.extend([W::End, W::End]);
     let (older, newer) = (scratch, scratch + 1);
     field(node, OLDER, item, code);
     code.push(W::LocalSet(older));
@@ -448,6 +521,14 @@ fn unlink(node: u32, pool: u32, item: u32, owner: u32, scratch: u32, code: &mut 
     for slot in [TASK, OWNER, SUBMITTER, OLDER, NEWER] {
         store(node, item, slot, W::RefNull(NULL_REF), code);
     }
+    code.push(W::End);
+    (
+        crate::wasm::bytecode::Signature {
+            params: vec![Value::Ref(node)],
+            result: None,
+        },
+        Body::new([PAYLOAD; 4], body),
+    )
 }
 
 impl PoolOperation {
@@ -479,7 +560,7 @@ impl PoolOperation {
             // as Collection.add may submit more work or modify the queue.
             code.push(W::LocalGet(1));
             field(node, TASK, NODE, code);
-            unlink(node, pool, NODE, 0, TEMP, code);
+            code.extend([W::LocalGet(NODE), W::Call(linker.unlink_fork())]);
             code.extend([
                 W::Call(virtual_call(
                     COLLECTION,
@@ -518,7 +599,7 @@ impl PoolOperation {
                 Self::PollSubmission => {
                     code.push(W::If(BlockType::Empty));
                     field(node, TASK, NODE, code);
-                    unlink(node, pool, NODE, 0, TEMP, code);
+                    code.extend([W::LocalGet(NODE), W::Call(linker.unlink_fork())]);
                     code.extend([W::Return, W::End]);
                 }
                 Self::Drain => unreachable!(),

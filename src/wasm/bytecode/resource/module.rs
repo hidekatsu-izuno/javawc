@@ -77,7 +77,7 @@ impl Access {
 
     pub fn emit<R: Read + Seek>(
         self,
-        caller: i32,
+        caller: Option<u32>,
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
@@ -123,10 +123,26 @@ impl Access {
             W::Return,
             W::End,
         ]);
-        if self != Self::Module || caller != linker.classes.module_id("java.base") {
+        let caller_id = caller.map_or(-1, |class| linker.classes.class_module_id(class));
+        if self != Self::Module || caller_id != linker.classes.module_id("java.base") {
             code.extend([
                 W::LocalGet(ENTRY),
-                W::I32Const(caller),
+                W::I32Const(caller_id),
+                W::LocalGet(MODULE),
+            ]);
+            if let Some(caller) = caller {
+                code.extend([
+                    W::Call(linker.class_mirror(caller).1),
+                    W::RefCastNonNull(HeapType::Concrete(mirror)),
+                    W::StructGet {
+                        struct_type_index: mirror,
+                        field_index: lookup::MODULE,
+                    },
+                ]);
+            } else {
+                code.push(W::RefNull(NULL_REF));
+            }
+            code.extend([
                 W::Call(linker.module_resource_allowed()),
                 W::I32Eqz,
                 W::If(BlockType::Empty),
@@ -170,7 +186,8 @@ impl Access {
 #[derive(Default)]
 pub(super) struct Permissions {
     offsets: HashMap<(i32, String), i32>,
-    pub callers: Vec<i32>,
+    callers: Vec<i32>,
+    packages: Vec<(usize, String)>,
 }
 
 impl Permissions {
@@ -205,8 +222,22 @@ impl Permissions {
         );
         self.callers.push(i32::try_from(allowed.len())?);
         self.callers.extend(allowed);
+        // The two trailing words locate the package if a later addOpens
+        // grant is needed. Append text after all resource names are indexed.
+        self.packages.push((self.callers.len(), package.to_owned()));
+        self.callers.extend([0, 0]);
         self.offsets.insert(key, offset);
         Ok(offset)
+    }
+
+    pub fn finish(mut self, names: &mut Vec<u16>) -> Result<Vec<i32>> {
+        for (index, package) in self.packages {
+            let start = names.len();
+            names.extend(package.encode_utf16());
+            self.callers[index] = i32::try_from(start)?;
+            self.callers[index + 1] = i32::try_from(names.len() - start)?;
+        }
+        Ok(self.callers)
     }
 }
 
@@ -304,11 +335,16 @@ impl Table {
         )
     }
 
-    pub fn module_resource_allowed(self) -> (Signature, Body) {
+    pub fn module_resource_allowed<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+    ) -> (Signature, Body) {
         const ENTRY: u32 = 0;
         const CALLER: u32 = 1;
-        const ACCESS: u32 = 2;
-        const END: u32 = 3;
+        const OWNER_MODULE: u32 = 2;
+        const CALLER_MODULE: u32 = 3;
+        const ACCESS: u32 = 4;
+        const END: u32 = 5;
 
         let mut code = Vec::new();
         self.entries.init(self.ints, &mut code);
@@ -352,12 +388,43 @@ impl Table {
             W::Br(0),
             W::End,
             W::End,
-            W::I32Const(0),
-            W::End,
         ]);
+        let module = linker
+            .classes
+            .load_builtin(Builtin::Language(language::Class::Module));
+        if linker.classes.shared_builtin_state() && self.restricted_packages {
+            code.extend([
+                W::LocalGet(OWNER_MODULE),
+                W::RefCastNonNull(HeapType::Concrete(module)),
+                W::LocalGet(CALLER_MODULE),
+                W::RefCastNullable(HeapType::Concrete(module)),
+            ]);
+            for index in [1, 2] {
+                self.int(self.entries, END, index, &mut code);
+                code.extend([W::I32Const(2), W::I32Mul]);
+            }
+            self.names.read_range(self.chars, &mut code);
+            code.extend([
+                W::StructNew(self.string),
+                W::I32Const(1),
+                W::Call(
+                    linker.import(crate::wasm::archive_runtime::Import::CheckProxyModulePackage),
+                ),
+                W::I32Const(0),
+                W::I32GtS,
+            ]);
+        } else {
+            code.push(W::I32Const(0));
+        }
+        code.push(W::End);
         (
             Signature {
-                params: vec![Value::Int; 2],
+                params: vec![
+                    Value::Int,
+                    Value::Int,
+                    Value::Ref(module),
+                    Value::Ref(module),
+                ],
                 result: Some(Value::Int),
             },
             Body::new([ValType::I32; 2], code),

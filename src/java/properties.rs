@@ -1,4 +1,5 @@
 //! Shared incremental decoder for java.util.Properties and archive launch settings.
+pub mod index;
 pub type Entry = (Vec<u16>, Vec<u16>);
 const BACKSLASH: u16 = 92;
 
@@ -162,4 +163,84 @@ fn trim_start(text: &[u16]) -> &[u16] {
 
 fn space(unit: u16) -> bool {
     matches!(unit, 9 | 12 | 32)
+}
+
+// The two byte encodings selectable at class initialization agree on ASCII.
+// Preserve duplicate entries, escaped UTF-16 units and their insertion order.
+pub fn pack_bundle(bytes: &[u8], release: u16) -> Option<Vec<u8>> {
+    if release >= 9 && !bytes.is_ascii() {
+        return None;
+    }
+    let text: Vec<_> = bytes.iter().copied().map(u16::from).collect();
+    let (entries, malformed) = Lines::new(release >= 11).feed(&text, true);
+    if malformed {
+        return None;
+    }
+    pack_entries(entries, bytes.len())
+}
+
+pub(crate) fn pack_entries(entries: Vec<Entry>, original: usize) -> Option<Vec<u8>> {
+    let mut packed = Vec::new();
+    for (key, value) in entries {
+        for units in [key, value] {
+            if units.len() < 255 && units.iter().all(|&unit| unit <= 255) {
+                packed.push(units.len() as u8);
+                packed.extend(units.into_iter().map(|unit| unit as u8));
+            } else {
+                packed.push(255);
+                packed.extend_from_slice(&u32::try_from(units.len()).ok()?.to_le_bytes());
+                packed.extend(units.into_iter().flat_map(u16::to_le_bytes));
+            }
+        }
+    }
+    // One final line may omit its line terminator.
+    (packed.len() <= original.saturating_add(1)).then_some(packed)
+}
+
+pub fn unpack_bundle(mut bytes: &[u8]) -> Option<Vec<Entry>> {
+    fn field(input: &mut &[u8]) -> Option<Vec<u16>> {
+        let tag = *input.split_off_first()?;
+        if tag < 255 {
+            return Some(
+                input
+                    .split_off(..usize::from(tag))?
+                    .iter()
+                    .copied()
+                    .map(u16::from)
+                    .collect(),
+            );
+        }
+        let count = u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?) as usize;
+        Some(
+            input
+                .split_off(..count.checked_mul(2)?)?
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect(),
+        )
+    }
+    let mut entries = Vec::new();
+    while !bytes.is_empty() {
+        entries.push((field(&mut bytes)?, field(&mut bytes)?));
+    }
+    Some(entries)
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+    #[test]
+    fn packed_bundle_round_trip() {
+        let data = b"# comment\na=one\na=two\n=\nkey\\ name=\\uD800\\u3042\\u0000\n";
+        let packed = pack_bundle(data, 17).unwrap();
+        let text: Vec<_> = data.iter().copied().map(u16::from).collect();
+        assert_eq!(
+            unpack_bundle(&packed).unwrap(),
+            Lines::new(true).feed(&text, true).0
+        );
+        assert!(unpack_bundle(&packed[..packed.len() - 1]).is_none());
+        assert!(pack_bundle(b"k=\\u00zz", 17).is_none());
+        assert!(pack_bundle(b"k=\xff", 17).is_none());
+        assert!(pack_bundle(b"k=\xff", 8).is_some());
+    }
 }

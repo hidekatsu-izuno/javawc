@@ -69,6 +69,9 @@ pub(super) fn link<T: 'static>(
               from: i32,
               to: i32| {
             let original = units(&mut caller, &base)?;
+            if op == path::ABSOLUTE && original.starts_with(&[SEPARATOR]) {
+                return Ok(Some(base));
+            }
             if op == path::CONTENT_TYPE {
                 let name = String::from_utf16_lossy(&original);
                 let state = runtime(caller.data_mut());
@@ -210,7 +213,7 @@ fn transform(
             }
             parts.get(from..to)?.join(&SEPARATOR)
         }
-        path::ABSOLUTE => absolute(base, cwd),
+        path::ABSOLUTE => absolute(base, cwd).into_owned(),
         path::NORMALIZE => collapse_dots(base),
         path::RESOLVE => resolve(base, other?),
         path::SIBLING => resolve(parent_units(base).unwrap_or_default(), other?),

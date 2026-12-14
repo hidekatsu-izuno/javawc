@@ -527,6 +527,61 @@ fn generic_read_n_into<R: Read + Seek>(
     Ok(Body::new([ValType::I32; 3], code))
 }
 
+pub(super) const TRANSFER: &str = "(Ljava/io/OutputStream;)J";
+
+/// After a buffered prefix has been written, allow the wrapped input to use
+/// its own transfer implementation and saturate the combined byte count.
+pub(super) fn delegate_transfer<R: Read + Seek>(
+    class: u32,
+    available: u32,
+    count: u32,
+    failure: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::filter::IN;
+    use crate::wasm::bytecode::documents::{field, virtual_call};
+    exceptions::open_catch(code);
+    field(class, IN, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::InputStream,
+            "transferTo",
+            TRANSFER,
+            linker,
+        )?),
+        W::LocalSet(count),
+        W::I64Const(i64::MAX),
+        W::LocalGet(count),
+        W::LocalGet(available),
+        W::I64ExtendI32S,
+        W::I64Add,
+        W::LocalGet(count),
+        W::I64Const(i64::MAX),
+        W::LocalGet(available),
+        W::I64ExtendI32S,
+        W::I64Sub,
+        W::I64GtS,
+        W::Select,
+        W::Return,
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(failure),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.exception(Builtin::ArithmeticException),
+        )),
+        W::If(BlockType::Empty),
+        W::I64Const(i64::MAX),
+        W::Return,
+        W::End,
+        W::LocalGet(failure),
+        W::Throw(exceptions::TAG),
+    ]);
+    Ok(())
+}
+
 fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>) -> Result<Body> {
     const BUFFER: u32 = 2;
     const COUNT: u32 = 3;
@@ -549,14 +604,14 @@ fn transfer_to<R: Read + Seek>(linker: &mut Linker<R>, mut code: Vec<W<'static>>
     };
     let read = call(Builtin::InputStream, "read", "([BII)I")?;
     let write = call(Builtin::OutputStream, "write", "([BII)V")?;
-    code.push(W::LocalGet(1));
-    exceptions::check_nonnull(
-        &mut code,
-        1,
+    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
         linker.exception(Builtin::NullPointerException),
+        W::Call(crate::wasm::bytecode::concat::word("out", linker)),
+        &mut code,
     );
     code.extend([
-        W::Drop,
+        W::End,
         W::I32Const(buffer_size),
         W::ArrayNewDefault(bytes),
         W::LocalSet(BUFFER),

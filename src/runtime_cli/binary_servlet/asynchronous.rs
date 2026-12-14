@@ -97,6 +97,11 @@ enum AsyncFailure {
     Write,
 }
 
+enum InitialFailure {
+    Dispatch(GuestRoot),
+    Attribute(GuestRoot),
+}
+
 pub(super) struct Cycle {
     id: i64,
     context: Option<OwnedRooted<EqRef>>,
@@ -109,7 +114,7 @@ pub(super) struct Cycle {
     pub(super) request_servlet: i32,
     pub(super) parameters: std::sync::Arc<super::parameters::ParameterView>,
     listeners: Vec<Listener>,
-    failure: Option<GuestRoot>,
+    failure: Option<InitialFailure>,
     error_notified: bool,
 }
 
@@ -301,22 +306,28 @@ impl Deployment {
             .async_cycle
             .as_mut()
             .expect("active async request");
-        if let Some(failure) = cycle.failure.take() {
-            self.active_exchange().send_error(500, None);
-            self.store_async_exception(&failure);
-            self.async_error_page(Some(&failure));
-            // The initial dispatch's error page has already run. Take one
-            // snapshot before any onError listener can change the attribute.
-            let reported = self.async_initial_error_cause();
-            self.notify_cycle(
-                abi::ASYNC_ON_ERROR,
-                Some(reported.as_ref().unwrap_or(&failure)),
-            );
-            if self.has_async_completion() {
-                return Ok(Some(self.park_active()));
+        match cycle.failure.take() {
+            Some(InitialFailure::Attribute(failure)) => {
+                return Ok(self.async_attribute_failure(&failure));
             }
-            self.finish_async(false);
-            return Ok(None);
+            Some(InitialFailure::Dispatch(failure)) => {
+                self.active_exchange().send_error(500, None);
+                self.store_async_exception(&failure);
+                self.async_error_page(Some(&failure));
+                // The initial dispatch's error page has already run. Take one
+                // snapshot before any onError listener can change the attribute.
+                let reported = self.async_initial_error_cause();
+                self.notify_cycle(
+                    abi::ASYNC_ON_ERROR,
+                    Some(reported.as_ref().unwrap_or(&failure)),
+                );
+                if self.has_async_completion() {
+                    return Ok(Some(self.park_active()));
+                }
+                self.finish_async(false);
+                return Ok(None);
+            }
+            None => {}
         }
         self.update_output_position()?;
         let cycle = self
@@ -589,6 +600,27 @@ impl Deployment {
             .async_cycle
             .as_ref()
             .is_some_and(|cycle| cycle.completion.is_some())
+    }
+
+    fn async_attribute_failure(&mut self, failure: &GuestRoot) -> Option<Pending> {
+        if let Some(cycle) = self.active_exchange().async_cycle.as_mut() {
+            cycle.error_notified = true;
+            cycle.deadline = None;
+        }
+        self.store_async_exception(failure);
+        self.notify_cycle(abi::ASYNC_ON_ERROR, Some(failure));
+        if self.has_async_completion() {
+            return Some(self.park_active());
+        }
+        // AsyncListener may recover first. The default report retains buffered output.
+        let exchange = self.active_exchange();
+        if !exchange.is_committed() {
+            exchange.status = StatusCode::INTERNAL_SERVER_ERROR;
+            exchange.report_uncaught_exception();
+        }
+        self.async_error_page(Some(failure));
+        self.finish_async(false);
+        None
     }
 
     fn store_async_exception(&mut self, failure: &GuestRoot) {
@@ -976,13 +1008,22 @@ fn action(
             return Ok(1);
         }
         abi::ASYNC_FAILURE => {
-            if exchange.async_cycle.is_none() {
+            let Some(cycle) = exchange.async_cycle.as_mut() else {
+                return Ok(0);
+            };
+            let attribute = value == 1;
+            if attribute && matches!(cycle.completion, Some(Completion::Complete)) {
                 return Ok(0);
             }
             let Some(failure) = argument else {
                 return Ok(0);
             };
             let failure = failure.to_owned_rooted(&mut caller)?;
+            let failure = if attribute {
+                InitialFailure::Attribute(failure)
+            } else {
+                InitialFailure::Dispatch(failure)
+            };
             active(&mut caller, token)
                 .unwrap()
                 .async_cycle

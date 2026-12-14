@@ -2,6 +2,7 @@
 
 mod text;
 mod xml;
+pub(in crate::wasm::bytecode) use text::prepared_load;
 
 use super::*;
 use crate::wasm::bytecode::collections::constructor;

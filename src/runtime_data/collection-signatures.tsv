@@ -819,5 +819,12 @@ java/util/function/Function	compose	(Ljava/util/function/Function;)Ljava/util/fu
 java/util/function/Function	identity	()Ljava/util/function/Function;	<T:Ljava/lang/Object;>()Ljava/util/function/Function<TT;TT;>;	8	25
 java/util/function/UnaryOperator	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/util/function/Function<TT;TT;>;	8	25
 java/util/function/UnaryOperator	identity	()Ljava/util/function/UnaryOperator;	<T:Ljava/lang/Object;>()Ljava/util/function/UnaryOperator<TT;>;	8	25
+java/util/random/RandomGeneratorFactory	-	-	<T::Ljava/util/random/RandomGenerator;>Ljava/lang/Object;	17	25
+java/util/random/RandomGeneratorFactory	of	(Ljava/lang/String;)Ljava/util/random/RandomGeneratorFactory;	<T::Ljava/util/random/RandomGenerator;>(Ljava/lang/String;)Ljava/util/random/RandomGeneratorFactory<TT;>;	17	25
+java/util/random/RandomGeneratorFactory	all	()Ljava/util/stream/Stream;	()Ljava/util/stream/Stream<Ljava/util/random/RandomGeneratorFactory<Ljava/util/random/RandomGenerator;>;>;	17	25
+java/util/random/RandomGeneratorFactory	getDefault	()Ljava/util/random/RandomGeneratorFactory;	()Ljava/util/random/RandomGeneratorFactory<Ljava/util/random/RandomGenerator;>;	17	25
+java/util/random/RandomGeneratorFactory	create	()Ljava/util/random/RandomGenerator;	()TT;	17	25
+java/util/random/RandomGeneratorFactory	create	(J)Ljava/util/random/RandomGenerator;	(J)TT;	17	25
+java/util/random/RandomGeneratorFactory	create	([B)Ljava/util/random/RandomGenerator;	([B)TT;	17	25
 java/util/regex/Pattern	asMatchPredicate	()Ljava/util/function/Predicate;	()Ljava/util/function/Predicate<Ljava/lang/String;>;	11	25
 java/util/regex/Pattern	asPredicate	()Ljava/util/function/Predicate;	()Ljava/util/function/Predicate<Ljava/lang/String;>;	8	25

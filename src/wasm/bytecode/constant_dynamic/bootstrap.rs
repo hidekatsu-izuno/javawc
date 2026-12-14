@@ -29,7 +29,12 @@ pub(super) fn emit<R: Read + Seek>(
         target: site.bootstrap.clone(),
         interface: site.interface,
     };
-    let call = MethodCall::resolve(caller, &handle, linker)?;
+    linker.begin_module_reference(caller, site.bootstrap_class_index);
+    let call = MethodCall::resolve(caller, &handle, linker);
+    resolution
+        .code
+        .extend(linker.finish_module_operand().into_iter().map(W::Call));
+    let call = call?;
     let lookup_class = Type::Reference(linker.classes.load_builtin(lookup::BUILTIN));
     if !invocation && (call.parameters.len() < 2 || call.parameters[0] != lookup_class) {
         resolution.code.extend(exceptions::throw_new(

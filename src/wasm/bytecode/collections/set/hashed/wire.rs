@@ -12,6 +12,7 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
     factor: u32,
     capacity: u32,
     backing: u32,
+    check: Vec<W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -31,6 +32,7 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
         W::I32TruncSatF32S,
         W::LocalSet(capacity),
     ]);
+    code.extend(check);
     let class = linker
         .classes
         .load_builtin(Builtin::Collections(Class::HashSet));

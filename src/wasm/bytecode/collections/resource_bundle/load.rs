@@ -576,6 +576,30 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         }
         Source::Properties(resource) => {
             let (data, _, _, _) = linker.classes.read_resource(resource)?;
+            if let Some(packed) =
+                crate::java::properties::pack_bundle(&data, linker.classes.target_release())
+            {
+                let length = i32::try_from(packed.len()).context("oversized property table")?;
+                let segment = linker.passive_data(packed);
+                let bytes = linker.classes.load("[B")?;
+                code.extend([
+                    W::I32Const(0),
+                    W::I32Const(length),
+                    W::ArrayNewData {
+                        array_type_index: bytes,
+                        array_data_index: segment,
+                    },
+                    W::Call(linker.packed_bundle()),
+                    W::End,
+                ]);
+                return Ok((
+                    Signature {
+                        params: vec![],
+                        result: Some(Value::Ref(bundle)),
+                    },
+                    Body::new([], code),
+                ));
+            }
             let length = i32::try_from(data.len()).context("oversized properties resource")?;
             let data = linker.passive_data(data);
             let bytes = linker.classes.load("[B")?;
@@ -611,5 +635,44 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
             result: Some(Value::Ref(bundle)),
         },
         Body::new([PAYLOAD; 2], code),
+    ))
+}
+
+// Shared by all pre-parsed bundles. Construct fresh strings and a fresh
+// lookup map on each cache miss, just like the stream constructor.
+pub(in crate::wasm::bytecode) fn packed<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let bytes = linker.classes.load("[B")?;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let array = list::arrays(linker)?;
+    let property = linker.builtin_instance(Builtin::Collections(PropertyResourceBundle));
+    let mut code = Vec::new();
+    if linker.classes.target_release() >= 9 {
+        code.push(W::Call(linker.initialize(property)));
+    }
+    code.extend([
+        W::StructNewDefault(property),
+        W::LocalSet(1),
+        W::LocalGet(0),
+        cast(bytes),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::Call(concat::word("", linker)),
+        cast(string),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        W::Call(linker.import(Import::PackedBundleEntries)),
+        W::LocalSet(2),
+    ]);
+    properties::populate(property, 1, 2, 3, 4, linker, &mut code)?;
+    code.extend([W::LocalGet(1), W::End]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(bytes)],
+            result: Some(Value::Ref(linker.classes.load_builtin(BUNDLE))),
+        },
+        Body::new([PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32], code),
     ))
 }

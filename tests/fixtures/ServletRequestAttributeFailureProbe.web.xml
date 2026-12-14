@@ -1,0 +1,6 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletRequestAttributeFailureProbe$First</listener-class></listener>
+  <listener><listener-class>ServletRequestAttributeFailureProbe$Middle</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletRequestAttributeFailureProbe</servlet-class><async-supported>true</async-supported></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/</url-pattern></servlet-mapping>
+</web-app>

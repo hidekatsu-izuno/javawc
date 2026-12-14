@@ -271,7 +271,14 @@ impl ClassPath {
                         .methods
                         .into_iter()
                         .map(|(access, method)| {
-                            let signature = match (
+                            // Use the same type variable names as the platform class signature.
+                            let signature = crate::wasm::platform_method_signature(
+                                class.name,
+                                &method.name,
+                                &method.descriptor,
+                                release,
+                            )
+                            .or_else(|| match (
                                 class.name,
                                 method.name.as_str(),
                                 method.descriptor.as_str(),
@@ -297,14 +304,6 @@ impl ClassPath {
                                     &method.name,
                                     &method.descriptor,
                                 ),
-                            }
-                            .or_else(|| {
-                                crate::wasm::platform_method_signature(
-                                    class.name,
-                                    &method.name,
-                                    &method.descriptor,
-                                    release,
-                                )
                             })
                             .and_then(signature::method);
                             BinaryMethod {

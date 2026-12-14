@@ -18,10 +18,12 @@ use crate::{
 use super::{Class, cast, contents::Cleanup, input};
 
 const FILES: Builtin = Builtin::NioPath(Class::Files);
-const TO_PATH: &str = "(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J";
+pub(super) const TO_PATH: &str =
+    "(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J";
 const FROM_PATH: &str = "(Ljava/nio/file/Path;Ljava/io/OutputStream;)J";
-const OPEN_OPTIONS: &str = "[Ljava/nio/file/OpenOption;";
-const OPEN_INPUT: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;";
+pub(super) const OPEN_OPTIONS: &str = "[Ljava/nio/file/OpenOption;";
+pub(super) const OPEN_INPUT: &str =
+    "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;";
 const OPEN_OUTPUT: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/OutputStream;";
 
 #[derive(Clone, Copy)]

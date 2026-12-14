@@ -5,7 +5,7 @@ use wasmtime::{Caller, ExternRef, Linker, Result, error::Context};
 
 use super::{
     GuestArray, Handle, char_array, decimal_symbols,
-    number::{Decimal, Number, Parsed},
+    number::{Decimal, Number, Parsed, Position},
     units,
 };
 
@@ -48,6 +48,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalFormatCompile.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, symbols: Handle, style: i32| {
+            use javawc::wasm::archive_runtime::decimal_format::{COMPACT_LONG, COMPACT_SHORT};
+            if matches!(style, COMPACT_SHORT | COMPACT_LONG) {
+                let data = decimal_symbols::format_symbols(&caller, &symbols)?;
+                let decimal = Decimal::compact(&data, style == COMPACT_LONG)
+                    .context("no compact number patterns")?;
+                return Ok((Some(ExternRef::new(&mut caller, decimal)?), None));
+            }
             let custom;
             let pattern = if style != 0 {
                 decimal_symbols::number_pattern(&caller, &symbols, style)?
@@ -59,6 +66,71 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Ok(decimal) => Ok((Some(ExternRef::new(&mut caller, decimal)?), None)),
                 Err(error) => Ok((None, Some(char_array(&mut caller, &input, error.message)?))),
             }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalFormatPosition.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Handle,
+         symbols: Handle,
+         template: GuestArray,
+         coefficient: Option<Handle>,
+         bits: i64,
+         kind: i32,
+         selector: i32|
+         -> Result<(Option<GuestArray>, i32, i32)> {
+            let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
+            let decimal = reference
+                .data(&caller)?
+                .and_then(|state| state.downcast_ref::<Decimal>())
+                .context("invalid DecimalFormat handle")?;
+            let mut pos = Position::new(selector);
+            let text = if let Some(coefficient) = coefficient {
+                let value = super::super::big_integer::value(&caller, &coefficient)?;
+                let digits = super::super::big_integer::render(value, 10)
+                    .context("decimal coefficient conversion failed")?;
+                decimal.format_coefficient(&symbols, &digits, bits as i32, kind == 2, &mut pos)
+            } else {
+                let number = if kind == 0 {
+                    Number::Int(bits)
+                } else {
+                    Number::Float(f64::from_bits(bits as u64))
+                };
+                decimal.format_positioned(&symbols, number, &mut pos)
+            };
+            let Some(text) = text else {
+                return Ok((None, -1, -1));
+            };
+            let (begin, end) = pos.indices(&text);
+            Ok((
+                Some(char_array(&mut caller, &template, text.encode_utf16())?),
+                begin,
+                end,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalFormatExact.name(),
+        |mut caller: Caller<'_, T>,
+         reference: Handle,
+         symbols: Handle,
+         template: GuestArray,
+         coefficient: Handle,
+         scale: i32| {
+            let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
+            let decimal = reference
+                .data(&caller)?
+                .and_then(|state| state.downcast_ref::<Decimal>())
+                .context("invalid DecimalFormat handle")?;
+            let value = super::super::big_integer::value(&caller, &coefficient)?;
+            let digits = super::super::big_integer::render(value, 10)
+                .context("decimal coefficient conversion failed")?;
+            decimal
+                .format_exact(&symbols, &digits, scale, &mut Position::new(-1))
+                .map(|text| char_array(&mut caller, &template, text.encode_utf16()))
+                .transpose()
         },
     )?;
     // Keep the original non-null ABI for archives built before rounding modes.

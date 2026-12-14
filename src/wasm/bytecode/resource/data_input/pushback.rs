@@ -572,39 +572,7 @@ fn transfer<R: Read + Seek>(
     store(class, 0, POSITION, [W::LocalGet(available)], code);
     code.push(W::End);
 
-    exceptions::open_catch(code);
-    field(class, IN, 0, code);
-    code.extend([
-        W::LocalGet(1),
-        W::Call(virtual_call(SOURCE, "transferTo", TRANSFER, linker)?),
-        W::LocalSet(count),
-        W::I64Const(i64::MAX),
-        W::LocalGet(count),
-        W::LocalGet(available),
-        W::I64ExtendI32S,
-        W::I64Add,
-        W::LocalGet(count),
-        W::I64Const(i64::MAX),
-        W::LocalGet(available),
-        W::I64ExtendI32S,
-        W::I64Sub,
-        W::I64GtS,
-        W::Select,
-        W::Return,
-    ]);
-    exceptions::close_catch(code);
-    code.extend([
-        W::LocalTee(failure),
-        W::RefTestNonNull(HeapType::Concrete(
-            linker.exception(Builtin::ArithmeticException),
-        )),
-        W::If(BlockType::Empty),
-        W::I64Const(i64::MAX),
-        W::Return,
-        W::End,
-        W::LocalGet(failure),
-        W::Throw(exceptions::TAG),
-    ]);
+    super::super::stream::delegate_transfer(class, available, count, failure, linker, code)?;
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I64, PAYLOAD])
 }
 

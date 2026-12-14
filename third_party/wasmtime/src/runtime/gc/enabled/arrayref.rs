@@ -5,7 +5,7 @@ use crate::store::{Asyncness, StoreId, StoreResourceLimiter};
 #[cfg(feature = "async")]
 use crate::vm::VMStore;
 use crate::vm::{self, VMArrayRef, VMGcHeader};
-use crate::{AnyRef, FieldType};
+use crate::{AnyRef, FieldType, StorageType};
 use crate::{
     ArrayType, AsContext, AsContextMut, EqRef, GcHeapOutOfMemory, GcRefImpl, GcRootIndex, HeapType,
     OwnedRooted, RefType, Rooted, Val, ValRaw, ValType, WasmTy, bail_bug,
@@ -280,6 +280,56 @@ fn write_i16(dst: &mut [u8], src: &[u16]) {
     for (word, unit) in words.iter_mut().zip(src) {
         *word = unit.to_le_bytes();
     }
+}
+
+macro_rules! numeric_range {
+    ($read:ident, $write:ident, $ty:ty, $storage:expr) => {
+        /// Copy numeric elements starting at an element index. Checks the exact
+        /// storage type, root and bounds before reading any elements.
+        pub fn $read(
+            &self,
+            mut store: impl AsContextMut,
+            start: u32,
+            dst: &mut [$ty],
+        ) -> Result<()> {
+            let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+            let (array, offset, size) =
+                self.numeric_range(&store, start, dst.len(), false, $storage)?;
+            let bytes = store
+                .require_gc_store_mut()?
+                .gc_object_data(array.as_gc_ref())?
+                .slice(offset, size)?;
+            let (words, tail) = bytes.as_chunks::<{ mem::size_of::<$ty>() }>();
+            debug_assert!(tail.is_empty() && words.len() == dst.len());
+            for (unit, word) in dst.iter_mut().zip(words) {
+                *unit = <$ty>::from_le_bytes(*word);
+            }
+            Ok(())
+        }
+
+        /// Copy into a mutable numeric array starting at an element index.
+        /// Checks the exact storage type, root and bounds before writing.
+        pub fn $write(
+            &self,
+            mut store: impl AsContextMut,
+            start: u32,
+            src: &[$ty],
+        ) -> Result<()> {
+            let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+            let (array, offset, size) =
+                self.numeric_range(&store, start, src.len(), true, $storage)?;
+            let bytes = store
+                .require_gc_store_mut()?
+                .gc_object_data(array.as_gc_ref())?
+                .slice_mut(offset, size)?;
+            let (words, tail) = bytes.as_chunks_mut::<{ mem::size_of::<$ty>() }>();
+            debug_assert!(tail.is_empty() && words.len() == src.len());
+            for (word, unit) in words.iter_mut().zip(src) {
+                *word = unit.to_le_bytes();
+            }
+            Ok(())
+        }
+    };
 }
 
 impl ArrayRef {
@@ -857,7 +907,7 @@ impl ArrayRef {
         read: impl FnOnce(&[u8]) -> R,
     ) -> Result<R> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, count) = self.packed_range(&store, start, len, false, 1)?;
+        let (array, offset, count) = self.numeric_range(&store, start, len, false, StorageType::I8)?;
         let data = store
             .require_gc_store_mut()?
             .gc_object_data(array.as_gc_ref())?;
@@ -876,72 +926,68 @@ impl ArrayRef {
         src: &[u8],
     ) -> Result<()> {
         let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, _) = self.packed_range(&store, start, src.len(), true, 1)?;
+        let (array, offset, _) = self.numeric_range(&store, start, src.len(), true, StorageType::I8)?;
         store
             .require_gc_store_mut()?
             .gc_object_data(array.as_gc_ref())?
             .copy_from_slice(offset, src)
     }
 
-    /// Copy a range of `i16` elements into `dst`. The start is an element index.
-    /// Returns an error on a type mismatch, unrooted array or invalid range.
-    pub fn copy_i16_range_to_slice(
-        &self,
-        mut store: impl AsContextMut,
-        start: u32,
-        dst: &mut [u16],
-    ) -> Result<()> {
-        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, size) = self.packed_range(&store, start, dst.len(), false, 2)?;
-        let bytes = store
-            .require_gc_store_mut()?
-            .gc_object_data(array.as_gc_ref())?
-            .slice(offset, size)?;
-        let (words, tail) = bytes.as_chunks::<2>();
-        debug_assert!(tail.is_empty() && words.len() == dst.len());
-        for (unit, word) in dst.iter_mut().zip(words) {
-            *unit = u16::from_le_bytes(*word);
-        }
-        Ok(())
-    }
+    numeric_range!(
+        copy_i16_range_to_slice,
+        copy_i16_range_from_slice,
+        u16,
+        StorageType::I16
+    );
+    numeric_range!(
+        copy_i32_range_to_slice,
+        copy_i32_range_from_slice,
+        i32,
+        StorageType::ValType(ValType::I32)
+    );
+    numeric_range!(
+        copy_i64_range_to_slice,
+        copy_i64_range_from_slice,
+        i64,
+        StorageType::ValType(ValType::I64)
+    );
+    numeric_range!(
+        copy_f32_range_to_slice,
+        copy_f32_range_from_slice,
+        f32,
+        StorageType::ValType(ValType::F32)
+    );
+    numeric_range!(
+        copy_f64_range_to_slice,
+        copy_f64_range_from_slice,
+        f64,
+        StorageType::ValType(ValType::F64)
+    );
 
-    /// Copy `src` into a mutable `i16` array starting at the given element.
-    /// Returns an error on a type mismatch, immutable or unrooted array, or invalid range.
-    pub fn copy_i16_range_from_slice(
-        &self,
-        mut store: impl AsContextMut,
-        start: u32,
-        src: &[u16],
-    ) -> Result<()> {
-        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
-        let (array, offset, size) = self.packed_range(&store, start, src.len(), true, 2)?;
-        let dst = store
-            .require_gc_store_mut()?
-            .gc_object_data(array.as_gc_ref())?
-            .slice_mut(offset, size)?;
-        write_i16(dst, src);
-        Ok(())
-    }
-
-    fn packed_range(
+    fn numeric_range(
         &self,
         store: &AutoAssertNoGc<'_>,
         start: u32,
         count: usize,
         write: bool,
-        width: u32,
+        expected: StorageType,
     ) -> Result<(VMArrayRef, u32, u32)> {
         assert!(
             self.comes_from_same_store(store),
             "attempted to use an array with the wrong store",
         );
         let field = self.field_ty(store)?;
-        let element = field.element_type();
         ensure!(
-            (width == 1 && element.is_i8()) || (width == 2 && element.is_i16()),
-            "array elements must be i{}",
-            width * 8
+            StorageType::eq(field.element_type(), &expected),
+            "array elements must be {expected}"
         );
+        let width = match expected {
+            StorageType::I8 => 1,
+            StorageType::I16 => 2,
+            StorageType::ValType(ValType::I32 | ValType::F32) => 4,
+            StorageType::ValType(ValType::I64 | ValType::F64) => 8,
+            _ => crate::bail!("unsupported numeric storage type"),
+        };
         ensure!(
             !write || field.mutability().is_var(),
             "array elements are not mutable",

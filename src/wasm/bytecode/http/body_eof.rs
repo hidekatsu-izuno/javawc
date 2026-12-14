@@ -1,4 +1,4 @@
-//! Throwable construction shared by buffered, Flow, and stream HTTP/1 failures.
+//! Throwable construction shared by buffered, Flow, and stream response failures.
 
 use std::io::{Read, Seek};
 
@@ -22,6 +22,14 @@ pub(super) fn throwable<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    code.extend([
+        W::LocalGet(0),
+        W::I32Const(abi::UNPROCESSED),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(super::super::emit::unprocessed(linker));
+    code.extend([W::Return, W::End]);
     let long_text = linker.call(
         OBJECT,
         &MethodRef {

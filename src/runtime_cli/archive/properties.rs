@@ -41,6 +41,68 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::PropertyLookup.name(),
+        |mut caller: Caller<'_, T>,
+         input: Rooted<ArrayRef>,
+         key: Rooted<StructRef>|
+         -> Result<Option<Rooted<StructRef>>> {
+            let bytes = crate::runtime_cli::http_io::GuestBytes::new(
+                &caller,
+                &input,
+                0,
+                i32::try_from(input.len(&caller)?)?,
+            )?;
+            // Reuse the key's backing array as a type template for the result.
+            let chars = key
+                .payload_field(&mut caller, 0)?
+                .unwrap_anyref()
+                .context("missing property key contents")?
+                .unwrap_array(&caller)?;
+            let name = units(&mut caller, &chars)?;
+            let Some(value) = bytes.with_range(&mut caller, 0, bytes.len(), |data| {
+                javawc::java::properties::index::find(data, &name)
+            })?
+            else {
+                return Ok(None);
+            };
+            let ty = key.ty(&caller)?;
+            let string = PayloadAllocator::new(&mut caller, ty);
+            let contents = char_array(&mut caller, &chars, value)?;
+            PayloadAllocator::allocate(
+                &mut caller,
+                &string,
+                &[wasmtime::Val::AnyRef(Some(contents.to_anyref()))],
+            )
+            .map(Some)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PackedBundleEntries.name(),
+        |mut caller: Caller<'_, T>,
+         input: Rooted<ArrayRef>,
+         chars: Rooted<ArrayRef>,
+         string: Rooted<StructRef>,
+         result: Rooted<ArrayRef>| {
+            let bytes = crate::runtime_cli::http_io::GuestBytes::new(
+                &caller,
+                &input,
+                0,
+                i32::try_from(input.len(&caller)?)?,
+            )?;
+            let entries = bytes
+                .with_range(
+                    &mut caller,
+                    0,
+                    bytes.len(),
+                    javawc::java::properties::unpack_bundle,
+                )?
+                .context("invalid packed property bundle")?;
+            as_guest(&mut caller, &chars, &string, result, entries)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::PropertyBundleEntries.name(),
         move |mut caller: Caller<'_, T>,
               input: Rooted<ExternRef>,

@@ -346,7 +346,7 @@ pub(super) fn run(
     let datagrams = super::datagrams::Datagrams::for_command(&mut builder);
     let mut wasi = builder.build_p1();
     let mounts = unix_filesystem::mounts(&mut wasi)?;
-    let mut archive = super::archive::Runtime::new(arguments, environment, mounts);
+    let mut archive = super::archive::Runtime::new(arguments, environment, mounts, cache);
     archive.prepare_command(bytes)?;
     archive.share_command_streams(&datagrams);
     archive.processes = processes.clone();

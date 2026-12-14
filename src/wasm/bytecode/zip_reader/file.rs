@@ -737,7 +737,12 @@ pub(super) fn jar_info<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) {
     zip_handle(class, recv, code);
-    code.push(W::Call(linker.import(Import::JarFileInfo)));
+    let info = if linker.classes.target_release() >= 17 {
+        Import::JarFileInfoModern
+    } else {
+        Import::JarFileInfo
+    };
+    code.push(W::Call(linker.import(info)));
 }
 
 fn stream_handle(class: u32, code: &mut Vec<W<'static>>) {

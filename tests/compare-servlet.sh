@@ -7,9 +7,11 @@ repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
 tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
 annotations="$repo/jakarta/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar"
 tomcat9=${JAVAWC_TOMCAT9:-$repo/org/apache/tomcat/embed/tomcat-embed-core/9.0.118/tomcat-embed-core-9.0.118.jar}
-if [[ ${1:-} == --legacy-@(context-path|uploads|tempdir|ordered|api|security|listeners|filters|servlets|jsp-file|unavailable|async-access|tls-attributes|header-octets|date-headers|response-reset) ]]; then
+if [[ ${1:-} == --legacy-@(context-path|uploads|tempdir|ordered|api|security|listeners|listener-context|context-listener-failure|request-listener-failure|request-attribute-failure|scope-attribute-failure|session-binding-failure|filters|servlets|jsp-file|unavailable|async-access|tls-attributes|header-octets|date-headers|response-reset|writer-surrogates|session-cookie-order|fixed-length|default-mapping|event-source) ]]; then
     tomcat=$tomcat9
     annotations="$repo/javax/annotation/javax.annotation-api/1.2/javax.annotation-api-1.2.jar"
+elif [[ ${1:-} == --servlet5-listener-context ]]; then
+    tomcat=${JAVAWC_TOMCAT10_0:-$repo/org/apache/tomcat/embed/tomcat-embed-core/10.0.27/tomcat-embed-core-10.0.27.jar}
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -56,12 +58,15 @@ elif [[ ${1:-} == --legacy-api || ${1:-} == --servlet-api ]]; then
     probe=ServletApiProbe
     if [[ $1 == --legacy-api ]]; then probe=ServletLegacyApiProbe; fi
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "tests/fixtures/$probe.java"
-elif [[ ${1:-} == --@(header-octets|legacy-header-octets|date-headers|legacy-date-headers|response-reset|legacy-response-reset) ]]; then
+elif [[ ${1:-} == --?(legacy-)@(header-octets|date-headers|response-reset|writer-surrogates|session-cookie-order|fixed-length) ]]; then
     ns=jakarta
     if [[ $1 == --legacy-* ]]; then ns=javax; fi
     probe=ServletHeaderOctetsProbe
     if [[ $1 == *date-headers ]]; then probe=ServletDateHeaderProbe; fi
     if [[ $1 == *response-reset ]]; then probe=ServletResponseResetProbe; fi
+    if [[ $1 == *writer-surrogates ]]; then probe=ServletWriterSurrogateProbe; fi
+    if [[ $1 == *session-cookie-order ]]; then probe=ServletSessionCookieOrderProbe; fi
+    if [[ $1 == *fixed-length ]]; then probe=ServletFixedLengthProbe; fi
     sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
 elif [[ ${1:-} == --@(lifecycle|lifecycle-complete|lifecycle-xml|legacy-lifecycle) ]]; then
@@ -236,10 +241,12 @@ elif [[ ${1:-} == --unavailable || ${1:-} == --@(dynamic|legacy)-unavailable ]];
     fi
     javac --release 17 -cp "$tomcat:$annotations" -d "$classes" "$source"
     cp tests/fixtures/ServletUnavailableProbe.web.xml "$work/app/WEB-INF/web.xml"
-elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|filters|servlets|jsp-file) || ${1:-} == --startup-servlets ]]; then
+elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|listener-context|filters|servlets|jsp-file) ||
+        ${1:-} == --@(startup-servlets|servlet5-listener-context) ]]; then
     ns=jakarta
     if [[ $1 == --legacy-* ]]; then ns=javax; fi
     probe=ServletDynamicListenerProbe
+    if [[ $1 == *-listener-context ]]; then probe=ServletListenerContextProbe; fi
     if [[ $1 == *-jsp-file ]]; then probe=ServletJspFileProbe; fi
     if [[ $1 == *-filters ]]; then probe=ServletDynamicFilterProbe; fi
     if [[ $1 == *-servlets ]]; then
@@ -253,6 +260,53 @@ elif [[ ${1:-} == --@(dynamic|legacy)-@(listeners|filters|servlets|jsp-file) || 
     echo "$probe"'$Bootstrap' >"$classes/META-INF/services/$ns.servlet.ServletContainerInitializer"
     if [[ $1 != --startup-servlets ]]; then
         cp "tests/fixtures/$probe.web.xml" "$work/app/WEB-INF/web.xml"
+    fi
+    if [[ $1 == --legacy-listener-context ]]; then
+        sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"
+    elif [[ $1 == --servlet5-listener-context ]]; then
+        sed -i 's/version="6.1"/version="5.0"/' "$work/app/WEB-INF/web.xml"
+    fi
+elif [[ ${1:-} == --?(legacy-)context-listener-failure ]]; then
+    probe=ServletContextListenerFailureProbe
+    phase=${2:-shutdown}
+    ns=jakarta
+    if [[ $1 == --legacy-* ]]; then ns=javax; fi
+    case $phase in
+        shutdown|initialize) names=(First Last) ;;
+        construct) names=(Broken AlsoBroken Last) ;;
+        *) echo "Unknown listener failure phase: $phase" >&2; exit 2 ;;
+    esac
+    listeners=
+    for name in "${names[@]}"; do
+        listeners+="<listener><listener-class>$probe\$$name</listener-class></listener>"
+    done
+    sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
+    services="$work/app/WEB-INF/classes/META-INF/services"
+    mkdir -p "$services"
+    echo "$probe"'$Bootstrap' >"$services/$ns.servlet.ServletContainerInitializer"
+    sed "s/PHASE/$phase/;s|LISTENERS|$listeners|" "tests/fixtures/$probe.web.xml" >"$work/app/WEB-INF/web.xml"
+    if [[ $ns == javax ]]; then
+        sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"
+    fi
+elif [[ ${1:-} == --?(legacy-)request-@(listener|attribute)-failure ||
+        ${1:-} == --?(legacy-)@(scope-attribute-failure|session-binding-failure) ]]; then
+    probe=ServletRequestListenerFailureProbe
+    if [[ $1 == *-attribute-failure ]]; then probe=ServletRequestAttributeFailureProbe; fi
+    if [[ $1 == *-scope-attribute-failure ]]; then probe=ServletScopeAttributeFailureProbe; fi
+    if [[ $1 == *-session-binding-failure ]]; then probe=ServletSessionBindingFailureProbe; fi
+    ns=jakarta
+    if [[ $1 == --legacy-* ]]; then ns=javax; fi
+    sed "s/^import jakarta\./import $ns./" "tests/fixtures/$probe.java" >"$work/$probe.java"
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$work/$probe.java"
+    if [[ $1 == *-attribute-failure ]]; then
+        services="$work/app/WEB-INF/classes/META-INF/services"
+        mkdir -p "$services"
+        echo "$probe"'$Bootstrap' >"$services/$ns.servlet.ServletContainerInitializer"
+    fi
+    cp "tests/fixtures/$probe.web.xml" "$work/app/WEB-INF/web.xml"
+    if [[ $ns == javax ]]; then
+        sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"
     fi
 elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
     ns=jakarta
@@ -272,11 +326,15 @@ elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-only ]]; then
     cat >"$work/app/WEB-INF/parts/banner.jspf" <<'JSP'
 <%@ page pageEncoding="UTF-8" %>こんにちは
 JSP
+    cat >"$work/app/context.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %>${initParam['site.name']}:${initParam.absent}:${applicationScope.missing}
+${pageContext.request.method}:${pageContext.request.contextPath}:${pageContext.request.requestURI}:${pageContext.request.servletPath}:${pageContext.request.pathInfo}:${pageContext.request.queryString}
+JSP
     cat >"$work/app/hello.jsp" <<'JSP'
 <%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>name=${param.name} / ${header['X-Test']}
 JSP
     cat >"$work/app/WEB-INF/view.jsp" <<'JSP'
-<%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="parts/banner.jspf" %>${requestScope.title}:${param.name}
+<%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="parts/banner.jspf" %>${requestScope.title}:${param.name}:${applicationScope['site.title']}
 JSP
     cat >"$work/app/report.jspx" <<'JSP'
 <jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"><jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/><jsp:text>XML &amp; ${param.name}</jsp:text></jsp:root>
@@ -299,6 +357,7 @@ JSP
     printf 'custom=${param.name}' >"$work/app/name.page"
     cat >"$work/app/WEB-INF/web.xml" <<'XML'
 <web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <context-param><param-name>site.name</param-name><param-value>example</param-value></context-param>
   <jsp-config><jsp-property-group>
     <url-pattern>*.page</url-pattern>
     <page-encoding>UTF-8</page-encoding>
@@ -346,6 +405,13 @@ XML
 elif [[ ${1:-} == --context-lookup ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletContextLookupProbe.java
     cp tests/fixtures/ServletContextLookupProbe.web.xml "$work/app/WEB-INF/web.xml"
+elif [[ ${1:-} == --@(default-mapping|legacy-default-mapping) ]]; then
+    probe=tests/fixtures/ServletDefaultMappingProbe.java
+    if [[ $1 == --legacy-default-mapping ]]; then
+        sed 's/^import jakarta[.]/import javax./' "$probe" >"$work/ServletDefaultMappingProbe.java"
+        probe="$work/ServletDefaultMappingProbe.java"
+    fi
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$probe"
 elif [[ ${1:-} == --default-missing ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDefaultMissingProbe.java
     mkdir -p "$work/app/assets"
@@ -355,6 +421,13 @@ elif [[ ${1:-} == --default-missing ]]; then
   <error-page><error-code>404</error-code><location>/plain-error</location></error-page>
 </web-app>
 XML
+elif [[ ${1:-} == --@(event-source|legacy-event-source) ]]; then
+    probe=tests/fixtures/ServletEventSourceProbe.java
+    if [[ $1 == --legacy-event-source ]]; then
+        sed 's/^import jakarta[.]/import javax./' "$probe" >"$work/ServletEventSourceProbe.java"
+        probe="$work/ServletEventSourceProbe.java"
+    fi
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" "$probe"
 elif [[ ${1:-} == --default-redispatch ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDefaultRedispatchProbe.java
     mkdir -p "$work/app/target"
@@ -387,11 +460,14 @@ compare_war() {
     local flags=(--java-version 25)
     if [[ ${1:-} == --legacy-roles ]]; then flags+=(--no-javax-to-jakarta); fi
     "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
+    if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then
+        LC_ALL=C grep -aq $'javawc-archive-servletJWR\x01' "$work/app.wasm"
+    fi
     "$cli" compile "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
     python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" "$@"
 }
 
-if [[ ${1:-} == --legacy-context-* ]]; then
+if [[ ${1:-} == --legacy-@(context-path|context-utf8) ]]; then
     sed 's/jakarta\.servlet/javax.servlet/g' tests/fixtures/ServletMountProbe.java >"$work/ServletMountProbe.java"
     javac --release 17 -cp "$tomcat9" -d "$work/app/WEB-INF/classes" "$work/ServletMountProbe.java"
     sed -i 's|https://jakarta.ee/xml/ns/jakartaee|http://xmlns.jcp.org/xml/ns/javaee|;s/version="6.1"/version="4.0"/' "$work/app/WEB-INF/web.xml"

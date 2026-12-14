@@ -8,6 +8,8 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
     class: u32,
     owner: u32,
     count: u32,
+    scratch: u32,
+    check: Vec<W<'static>>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -37,6 +39,10 @@ pub(in crate::wasm::bytecode) fn initialize<R: Read + Seek>(
         W::I32Shl,
         W::End,
         W::End,
+        W::LocalTee(scratch),
+    ]);
+    code.extend(check);
+    code.extend([
         set(class, THRESHOLD),
         W::LocalGet(owner),
         W::Call(linker.map_helper(Helper::Identity(TableOperation::Resize))),

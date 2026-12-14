@@ -20,9 +20,11 @@ pub(super) fn init<R: Read + Seek>(
             W::I32LeS,
             W::If(BlockType::Empty),
         ]);
-        code.extend(exceptions::throw_new(
+        exceptions::throw_new_with_message(
             linker.exception(Builtin::IllegalArgumentException),
-        ));
+            W::Call(concat::word("Buffer size <= 0", linker)),
+            code,
+        );
         code.push(W::End);
     }
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, OUT)]);
@@ -49,6 +51,7 @@ pub(super) fn wrap<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     code.extend([
         W::LocalTee(scratch),
+        W::RefNull(NULL_REF),
         W::LocalGet(scratch),
         W::I32Const(CAPACITY),
         W::ArrayNewDefault(chars),
@@ -58,8 +61,41 @@ pub(super) fn wrap<R: Read + Seek>(
     Ok(())
 }
 
+/// A single-character write drains only a previously full buffer. Unlike
+/// bulk writes it may leave the buffer full until the next call.
+pub(super) fn unit<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chars = linker.classes.load("[C")?;
+    let write = writer(class, "write", CHAR_RANGE, linker)?;
+    open(class, linker, code);
+    code.extend(get(class, COUNT, 0));
+    code.extend(get(class, BUFFER, 0));
+    code.extend([cast(chars), W::ArrayLen, W::I32GeU, W::If(BlockType::Empty)]);
+    flush(class, write, code);
+    code.push(W::End);
+    code.extend(get(class, BUFFER, 0));
+    code.push(cast(chars));
+    code.extend(get(class, COUNT, 0));
+    code.extend([
+        W::LocalTee(2),
+        W::LocalGet(1),
+        W::ArraySet(chars),
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(2),
+        W::I32Const(1),
+        W::I32Add,
+        set(class, COUNT),
+    ]);
+    Ok(vec![ValType::I32])
+}
+
 pub(super) fn write<R: Read + Seek>(
     class: u32,
+    text: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -67,27 +103,67 @@ pub(super) fn write<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let write = writer(class, "write", CHAR_RANGE, linker)?;
     open(class, linker, code);
-    documents::nonnull(1, linker, code);
-    check_range(1, 2, 3, chars, linker, code);
     code.extend(get(class, BUFFER, 0));
-    code.extend([
-        cast(chars),
-        W::ArrayLen,
-        W::LocalTee(capacity),
-        W::LocalGet(3),
-        W::I32LeU,
-        W::If(BlockType::Empty),
-    ]);
-    flush(class, write, code);
-    code.extend(get(class, OUT, 0));
-    code.extend([
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::LocalGet(3),
-        W::Call(write),
-        W::Return,
-        W::End,
-    ]);
+    code.extend([cast(chars), W::ArrayLen, W::LocalSet(capacity)]);
+    if text {
+        // OpenJDK compares offset to offset + length using signed int
+        // arithmetic. Empty and reversed ranges never dereference the string.
+        code.extend([
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::I32Add,
+            W::LocalGet(2),
+            W::I32LeS,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+        ]);
+        check_nonnull(
+            1,
+            r#"Cannot invoke "String.getChars(int, int, char[], int)""#,
+            "s",
+            linker,
+            code,
+        );
+    } else {
+        check_nonnull(1, "Cannot read the array length", "cbuf", linker, code);
+        if linker.classes.target_release() >= 21 {
+            let check = crate::wasm::bytecode::instant::static_call(
+                class,
+                Builtin::Objects,
+                "checkFromIndexSize",
+                "(III)I",
+                linker,
+            )?;
+            code.extend([
+                W::LocalGet(2),
+                W::LocalGet(3),
+                W::LocalGet(1),
+                cast(chars),
+                W::ArrayLen,
+                W::Call(check),
+                W::Drop,
+            ]);
+        } else {
+            check_range(1, 2, 3, chars, linker, code);
+        }
+        code.extend([
+            W::LocalGet(capacity),
+            W::LocalGet(3),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+        ]);
+        flush(class, write, code);
+        code.extend(get(class, OUT, 0));
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(write),
+            W::Return,
+            W::End,
+        ]);
+    }
 
     code.extend([
         W::Block(BlockType::Empty),
@@ -110,18 +186,43 @@ pub(super) fn write<R: Read + Seek>(
         W::Select,
         W::LocalSet(amount),
     ]);
-    code.extend(get(class, BUFFER, 0));
+    if text {
+        // Validate each chunk separately: a later invalid endpoint must not
+        // undo characters already delivered to the underlying writer.
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(2),
+            W::LocalGet(amount),
+            W::I32Add,
+        ]);
+        code.extend(get(class, BUFFER, 0));
+        code.extend([
+            W::LocalGet(count),
+            W::Call(call(
+                class,
+                Builtin::String,
+                "getChars",
+                "(II[CI)V",
+                linker,
+            )?),
+        ]);
+    } else {
+        code.extend(get(class, BUFFER, 0));
+        code.extend([
+            cast(chars),
+            W::LocalGet(count),
+            W::LocalGet(1),
+            cast(chars),
+            W::LocalGet(2),
+            W::LocalGet(amount),
+            W::ArrayCopy {
+                array_type_index_dst: chars,
+                array_type_index_src: chars,
+            },
+        ]);
+    }
     code.extend([
-        cast(chars),
-        W::LocalGet(count),
-        W::LocalGet(1),
-        cast(chars),
-        W::LocalGet(2),
-        W::LocalGet(amount),
-        W::ArrayCopy {
-            array_type_index_dst: chars,
-            array_type_index_src: chars,
-        },
         W::LocalGet(0),
         cast(class),
         W::LocalGet(count),

@@ -42,12 +42,12 @@ const FILE_SYSTEM: &str = "()Ljava/nio/file/FileSystem;";
 const PROVIDER: &str = "()Ljava/nio/file/spi/FileSystemProvider;";
 const PATH_MATCHER: &str = "(Ljava/lang/String;)Ljava/nio/file/PathMatcher;";
 const PATH: &str = "()Ljava/nio/file/Path;";
-const DELETE: &str = "(Ljava/nio/file/Path;)V";
-const DELETE_OPTIONAL: &str = "(Ljava/nio/file/Path;)Z";
+pub(super) const DELETE: &str = "(Ljava/nio/file/Path;)V";
+pub(super) const DELETE_OPTIONAL: &str = "(Ljava/nio/file/Path;)Z";
 const RESOLVE: &str = "(Ljava/lang/String;)Ljava/nio/file/Path;";
 const READ_LINK: &str = "(Ljava/nio/file/Path;)Ljava/nio/file/Path;";
 const ATTRIBUTES: &str = "[Ljava/nio/file/attribute/FileAttribute;";
-const CREATE: &str =
+pub(super) const CREATE: &str =
     "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/file/Path;";
 const PROVIDER_CREATE: &str = "(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V";
 const DIRECTORY: u32 = 0;

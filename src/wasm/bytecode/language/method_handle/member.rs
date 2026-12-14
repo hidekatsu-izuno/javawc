@@ -16,8 +16,8 @@ pub(in crate::wasm::bytecode) const FIND_CONSTRUCTOR: &str =
 pub(in crate::wasm::bytecode) const CONSTRUCTOR_LOOKUP: &str =
     "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;";
 pub(super) const CONSTRUCTOR: i32 = 4;
-const STATIC_METHOD: i32 = 2;
-const VIRTUAL_METHOD: i32 = 3;
+pub(super) const STATIC_METHOD: i32 = 2;
+pub(super) const VIRTUAL_METHOD: i32 = 3;
 
 pub(in crate::wasm::bytecode) fn find<R: Read + Seek>(
     lookup: u32,

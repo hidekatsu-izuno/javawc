@@ -13,7 +13,7 @@ const APPEND_UNIT: &str = "(C)Ljava/io/CharArrayWriter;";
 const APPEND_SEQUENCE: &str = "(Ljava/lang/CharSequence;)Ljava/io/CharArrayWriter;";
 const APPEND_RANGE: &str = "(Ljava/lang/CharSequence;II)Ljava/io/CharArrayWriter;";
 
-pub(in crate::wasm::bytecode) const BUFFER: u32 = LOCK + 1;
+pub(in crate::wasm::bytecode) const BUFFER: u32 = OUT;
 pub(in crate::wasm::bytecode) const COUNT: u32 = BUFFER + 1;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 

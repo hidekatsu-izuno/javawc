@@ -1,0 +1,8 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletRequestListenerFailureProbe$First</listener-class></listener>
+  <listener><listener-class>ServletRequestListenerFailureProbe$Failure</listener-class></listener>
+  <listener><listener-class>ServletRequestListenerFailureProbe$Last</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletRequestListenerFailureProbe</servlet-class><async-supported>true</async-supported></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/</url-pattern></servlet-mapping>
+  <error-page><exception-type>java.lang.IllegalStateException</exception-type><location>/error</location></error-page>
+</web-app>

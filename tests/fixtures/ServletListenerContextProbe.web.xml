@@ -1,0 +1,7 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <filter><filter-name>startup</filter-name><filter-class>ServletListenerContextProbe$StartupFilter</filter-class></filter>
+  <filter-mapping><filter-name>startup</filter-name><url-pattern>/listener-context</url-pattern></filter-mapping>
+  <listener><listener-class>ServletListenerContextProbe$Declared</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletListenerContextProbe</servlet-class><load-on-startup>1</load-on-startup></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/listener-context</url-pattern></servlet-mapping>
+</web-app>

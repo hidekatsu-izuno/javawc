@@ -26,6 +26,26 @@ use super::*;
 use crate::java::classfile::MethodRef;
 use crate::wasm::bytecode::{collections::Class as Collection, resource::serialization::platform};
 
+// Report the Java backing array before allocation, even when the guest
+// represents it using a different element type or physical capacity.
+fn check_array<R: Read + Seek>(
+    descriptor: &str,
+    length: impl IntoIterator<Item = W<'static>>,
+    linker: &mut Linker<R>,
+) -> Result<Vec<W<'static>>> {
+    if linker.classes.target_release() < 9 {
+        return Ok(Vec::new());
+    }
+    let array = linker.classes.load(descriptor)?;
+    let mut check = vec![W::LocalGet(0), W::Call(linker.class_mirror(array).1)];
+    check.extend(length);
+    check.push(W::Call(linker.object_graph(Helper::Check)));
+    Ok(check)
+}
+
+const OBJECT_ARRAY: &str = "[Ljava/lang/Object;";
+const ENTRY_ARRAY: &str = "[Ljava/util/Map$Entry;";
+
 const INSTANCE: u32 = 1;
 const KEY: u32 = 2;
 const PRIMITIVE: u32 = 4;
@@ -288,8 +308,13 @@ pub(super) fn read_list<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     fail(INVALID_OBJECT, "negative ArrayList size", linker, &mut code);
+    code.push(W::End);
+    if linker.classes.target_release() >= 9 {
+        code.extend([W::LocalGet(size), W::If(BlockType::Empty)]);
+        code.extend(check_array(OBJECT_ARRAY, [W::LocalGet(size)], linker)?);
+        code.push(W::End);
+    }
     code.extend([
-        W::End,
         W::LocalGet(size),
         W::ArrayNewDefault(array),
         W::LocalSet(data),

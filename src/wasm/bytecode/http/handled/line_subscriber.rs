@@ -276,7 +276,6 @@ fn create<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let bytes = linker.classes.load("[B")?;
     let charset_class = linker.builtin_instance(Builtin::Document(documents::Class::Charset));
-    let prefixes = internal("separatorPrefixes", PATTERN, linker)?;
     code.push(W::StructNewDefault(future(linker)));
     code.extend(subscriber);
     code.extend(finisher);
@@ -289,18 +288,8 @@ fn create<R: Read + Seek>(
         W::Else,
     ]);
     code.extend(get(string, pattern, 0));
-    code.extend([
-        W::End,
-        W::LocalTee(pattern),
-        W::LocalGet(pattern),
-        W::RefIsNull,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::RefNull(NULL_REF),
-        W::Else,
-        W::LocalGet(pattern),
-        W::Call(prefixes),
-        W::End,
-    ]);
+    // No prefix table is needed until a partial match has to backtrack.
+    code.extend([W::End, W::RefNull(NULL_REF)]);
     if let Some(charset) = charset {
         code.extend(get(charset_class, charset, 0));
         code.extend([
@@ -325,9 +314,7 @@ fn create<R: Read + Seek>(
         W::I32Const(CHUNK_SIZE),
         W::ArrayNewDefault(bytes),
         W::RefNull(NULL_REF),
-    ]);
-    construct(Builtin::StringBuilder, pattern + 1, linker, code)?;
-    code.extend([
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::I64Const(0),

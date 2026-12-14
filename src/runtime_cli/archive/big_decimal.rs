@@ -263,11 +263,32 @@ fn rescale_with_rounding(
     let source = digits(value)?;
     let sign = usize::from(value.is_negative());
     let magnitude = &source.as_bytes()[sign..];
+    let (keep, round_up) = round_digits(magnitude, drop, mode, value.is_negative())?;
+    let whole = if keep == 0 {
+        BigNum::new().map_err(|_| op::RANGE)?
+    } else {
+        integer::decimal(&source[..sign + keep]).ok_or(op::RANGE)?
+    };
+    if round_up {
+        add_unit(whole, value.is_negative())
+    } else {
+        Ok(whole)
+    }
+}
+
+// Shared by setScale and DecimalFormat. A drop larger than the coefficient
+// includes implicit zeroes between the rounding point and the first digit.
+pub(super) fn round_digits(
+    magnitude: &[u8],
+    drop: usize,
+    mode: op::Rounding,
+    negative: bool,
+) -> Arithmetic<(usize, bool)> {
     let keep = magnitude.len().saturating_sub(drop);
     let (retained, discarded) = magnitude.split_at(keep);
     let round_up = if discarded.iter().any(|&digit| digit != b'0') {
         let odd = retained.last().is_some_and(|&digit| digit % 2 != 0);
-        increment(mode, value.is_negative(), odd, || {
+        increment(mode, negative, odd, || {
             if discarded.len() != drop {
                 return Ok(Ordering::Less);
             }
@@ -282,16 +303,7 @@ fn rescale_with_rounding(
     } else {
         false
     };
-    let whole = if keep == 0 {
-        BigNum::new().map_err(|_| op::RANGE)?
-    } else {
-        integer::decimal(&source[..sign + keep]).ok_or(op::RANGE)?
-    };
-    if round_up {
-        add_unit(whole, value.is_negative())
-    } else {
-        Ok(whole)
-    }
+    Ok((keep, round_up))
 }
 
 fn add_unit(whole: BigNum, negative: bool) -> Arithmetic<BigNum> {

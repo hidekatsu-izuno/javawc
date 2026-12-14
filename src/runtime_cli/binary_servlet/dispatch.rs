@@ -38,7 +38,8 @@ pub(super) enum DefaultServlet {
 pub(super) struct Routing {
     pub(super) context_path: String,
     pub(super) encoded_context: String,
-    paths: Mappings,
+    pub(super) mapper_ready: bool,
+    paths: Mappings<u8>,
     pub(super) security: security::Policies,
     deployment: ServletMappings,
     before_filter_count: usize,
@@ -66,13 +67,13 @@ impl Routing {
             https_redirect,
         )?;
         for (index, (slot, pattern)) in deployment.routes.iter().enumerate() {
-            let pattern: Vec<_> = pattern.encode_utf16().collect();
-            paths.insert(&pattern, i32::try_from(index)?);
-            security.add_mapping(*slot, &pattern);
+            paths.insert(pattern.as_bytes(), i32::try_from(index)?);
+            security.add_mapping(*slot, &pattern.encode_utf16().collect::<Vec<_>>());
         }
         Ok(Self {
             context_path: context_path.into(),
             encoded_context: web::context_path(context_path),
+            mapper_ready: false,
             paths,
             security,
             deployment,
@@ -103,9 +104,7 @@ impl Routing {
     }
 
     fn application(&self, path: &str) -> Option<(i32, &str)> {
-        let route = self
-            .paths
-            .select(&path.encode_utf16().collect::<Vec<_>>())?;
+        let route = self.paths.select(path.as_bytes())?;
         let (servlet, pattern) = &self.deployment.routes[route as usize];
         Some((*servlet, pattern))
     }
@@ -620,6 +619,9 @@ fn target(
     mode: i32,
     raw: GuestArray,
 ) -> wasmtime::Result<Option<GuestArray>> {
+    if mode == abi::DISPATCH_ABSOLUTE && !caller.data().routing.mapper_ready {
+        return Ok(None);
+    }
     let raw_path = string(&mut caller, &raw)?;
     if mode == abi::DISPATCH_NAMED {
         return Ok(caller.data().routing.named(&raw_path).map(|_| raw));

@@ -15,7 +15,9 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, VARARGS},
+    java::classfile::{
+        ABSTRACT, BRIDGE, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, SYNTHETIC, VARARGS,
+    },
     wasm::archive_runtime::Import,
 };
 
@@ -33,7 +35,10 @@ const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 const EXTERN_HEAP: HeapType = RefType::EXTERNREF.heap_type;
 const ARRAYS: HeapType = RefType::ARRAYREF.heap_type;
 pub(super) const LOCK: u32 = 0;
-pub(super) const OUT: u32 = LOCK + 1;
+const WRITE_BUFFER: u32 = LOCK + 1;
+pub(super) const OUT: u32 = WRITE_BUFFER + 1;
+const APPEND_SEQUENCE: &str = "(Ljava/lang/CharSequence;)Ljava/io/Writer;";
+const PRINT_APPEND_SEQUENCE: &str = "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;";
 const STD_WRITER: &str = "(Ljava/io/Writer;)V";
 const AUTO_WRITER: &str = "(Ljava/io/Writer;Z)V";
 const STD_STREAM: &str = "(Ljava/io/OutputStream;)V";
@@ -135,7 +140,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::Writer | Self::FilterWriter => &[PAYLOAD],
+            Self::Writer => &[PAYLOAD, PAYLOAD],
+            Self::FilterWriter => &[PAYLOAD],
             Self::BufferedWriter => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::CharArrayWriter => char_array::FIELDS,
             Self::OutputStreamWriter => supplied_encoder::FIELDS,
@@ -226,6 +232,7 @@ enum Op {
         unit: bool,
         range: bool,
     },
+    AppendBridge(&'static str),
     NewLine,
     BufferLine,
     Encoding,
@@ -262,7 +269,7 @@ impl Method {
         (PrintWriter, "<init>", STD_WRITER | AUTO_WRITER) => Op::PrintInit { charset: None, auto: descriptor == AUTO_WRITER },
         (PrintWriter, "<init>", STD_STREAM | AUTO_STREAM) => Op::PrintInit { charset: Some(CharsetArg::Default), auto: descriptor == AUTO_STREAM },
         (PrintWriter, "<init>", AUTO_CHARSET) => Op::PrintInit { charset: Some(CharsetArg::Object), auto: true },
-        (Writer | FilterWriter | PrintWriter | OutputStreamWriter, "write", CHAR) => Op::Write(Input::Unit),
+        (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter, "write", CHAR) => Op::Write(Input::Unit),
         (Writer | PrintWriter, "write", CHARS) => Op::Write(Input::Chars),
         (Writer | PrintWriter, "write", TEXT) => Op::Write(Input::Text),
         (Writer | FilterWriter | PrintWriter | OutputStreamWriter | BufferedWriter, "write", TEXT_RANGE) => Op::Write(Input::TextRange),
@@ -281,15 +288,21 @@ impl Method {
         (PrintWriter, "checkError", "()Z") => Op::CheckError,
         (PrintWriter, "setError" | "clearError", "()V") => Op::SetError(i32::from(name == "setError")),
         (Appendable, "append", "(C)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::Abstract,
-        (Writer | PrintWriter, "append", "(C)Ljava/io/Writer;" | "(C)Ljava/lang/Appendable;" | "(C)Ljava/io/PrintWriter;") => Op::Append { unit: true, range: false },
-        (Writer | PrintWriter, "append", "(Ljava/lang/CharSequence;)Ljava/io/Writer;" | "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;)Ljava/io/PrintWriter;") => Op::Append { unit: false, range: false },
-        (Writer | PrintWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/io/Writer;" | "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;") => Op::Append { unit: false, range: true },
+        (Writer, "append", "(C)Ljava/io/Writer;") => Op::Append { unit: true, range: false },
+        (Writer, "append", APPEND_SEQUENCE) => Op::Append { unit: false, range: false },
+        (Writer, "append", "(Ljava/lang/CharSequence;II)Ljava/io/Writer;") => Op::Append { unit: false, range: true },
+        (Writer, "append", "(C)Ljava/lang/Appendable;") => Op::AppendBridge("(C)Ljava/io/Writer;"),
+        (Writer, "append", "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;") => Op::AppendBridge(APPEND_SEQUENCE),
+        (Writer, "append", "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::AppendBridge("(Ljava/lang/CharSequence;II)Ljava/io/Writer;"),
+        (PrintWriter, "append", "(C)Ljava/io/PrintWriter;") => Op::Append { unit: true, range: false },
+        (PrintWriter, "append", PRINT_APPEND_SEQUENCE) => Op::Append { unit: false, range: false },
+        (PrintWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;") => Op::Append { unit: false, range: true },
+        (PrintWriter, "append", "(C)Ljava/io/Writer;" | "(C)Ljava/lang/Appendable;") => Op::AppendBridge("(C)Ljava/io/PrintWriter;"),
+        (PrintWriter, "append", APPEND_SEQUENCE | "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;") => Op::AppendBridge(PRINT_APPEND_SEQUENCE),
+        (PrintWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/io/Writer;" | "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::AppendBridge("(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;"),
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
-        if descriptor.ends_with("Ljava/io/PrintWriter;") && class != PrintWriter {
-            return None;
-        }
         Self::operation(class, name, descriptor)
             .or_else(|| file_writer::Method::operation(class, name, descriptor).map(Op::FileWriter))
             .or_else(|| char_array::Method::operation(class, name, descriptor).map(Op::CharArray))
@@ -330,6 +343,7 @@ impl Method {
             Op::Abstract => PUBLIC | ABSTRACT,
             Op::WriterInit(_) | Op::FilterInit | Op::SetError(_) => PROTECTED,
             Op::Format { .. } => PUBLIC | VARARGS,
+            Op::AppendBridge(_) => PUBLIC | BRIDGE | SYNTHETIC,
             Op::CharArray(method) => method.flags(),
             Op::Null(method) => method.flags(),
             Op::Pipe(method) => method.access(),
@@ -340,10 +354,11 @@ impl Method {
     pub fn emit<R: Read + Seek>(
         self,
         class: u32,
-        _: &str,
+        descriptor: &str,
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        let body = code.len();
         let locals = match self.op {
             Op::Abstract => {
                 code.push(W::Unreachable);
@@ -392,7 +407,10 @@ impl Method {
                 }
                 (PrintWriter, _) => print::write(class, input, linker, &mut code)?,
                 (OutputStreamWriter, Input::CharRange) => encoder::write(class, linker, &mut code)?,
-                (BufferedWriter, Input::CharRange) => buffered::write(class, linker, &mut code)?,
+                (BufferedWriter, Input::Unit) => buffered::unit(class, linker, &mut code)?,
+                (BufferedWriter, Input::TextRange | Input::CharRange) => {
+                    buffered::write(class, matches!(input, Input::TextRange), linker, &mut code)?
+                }
                 (ServletWriter, Input::CharRange) => servlet_write(class, linker, &mut code)?,
                 _ => forward(class, input, linker, &mut code)?,
             },
@@ -421,13 +439,26 @@ impl Method {
                 }
                 _ => unreachable!("writer control method"),
             },
+            Op::Print { line: true, .. } => print::println(class, descriptor, linker, &mut code)?,
             Op::Print {
-                argument,
-                array,
-                line,
-            } => print::print(class, argument, array, line, linker, &mut code)?,
+                argument, array, ..
+            } => print::print(class, argument, array, linker, &mut code)?,
             Op::Format { locale, alias } => print::format(class, locale, alias, linker, &mut code)?,
-            Op::Append { unit, range } => append(class, unit, range, linker, &mut code)?,
+            Op::AppendBridge(target) => {
+                let params = if target.contains(";II)") { 4 } else { 2 };
+                code.extend((0..params).map(W::LocalGet));
+                code.push(W::Call(call(
+                    class,
+                    Builtin::Writer(self.owner),
+                    "append",
+                    target,
+                    linker,
+                )?));
+                Vec::new()
+            }
+            Op::Append { unit, range } => {
+                append(class, self.owner, unit, range, linker, &mut code)?
+            }
             Op::NewLine => print::newline(class, linker, &mut code)?,
             Op::BufferLine => {
                 write_line(class, linker, &mut code)?;
@@ -439,6 +470,31 @@ impl Method {
                 print::set_error(class, error, &mut code);
                 Vec::new()
             }
+        };
+        let params = match (self.owner, self.op) {
+            (BufferedWriter, Op::Write(input))
+            | (
+                PrintWriter,
+                Op::Write(input @ (Input::Unit | Input::TextRange | Input::CharRange)),
+            )
+            | (Writer | OutputStreamWriter, Op::Write(input @ (Input::Unit | Input::TextRange))) => {
+                Some(input.params())
+            }
+            (BufferedWriter | PrintWriter, Op::Change(_)) | (PrintWriter, Op::NewLine) => Some(1),
+            _ => None,
+        };
+        let locals = if let Some(params) = params {
+            documents::synchronize(
+                body,
+                params,
+                None,
+                locals,
+                get(class, LOCK, 0),
+                linker,
+                &mut code,
+            )
+        } else {
+            locals
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -538,6 +594,7 @@ pub(super) fn response<R: Read + Seek>(
     code.extend([
         W::StructNew(writer),
         W::LocalTee(scratch),
+        W::RefNull(NULL_REF),
         W::LocalGet(scratch),
         W::RefNull(NULL_REF),
         W::I32Const(0),
@@ -762,6 +819,85 @@ pub(super) fn check_nonnull<R: Read + Seek>(
     code.push(W::End);
 }
 
+/// Writer.write(int) and Writer.write(String, int, int) dispatch to a
+/// user-overridable char[] overload. Only pass a writer-owned array to it.
+fn write_buffer<R: Read + Seek>(
+    class: u32,
+    input: Input,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const SIZE: i32 = 1024;
+    let buffer = input.params();
+    let text = matches!(input, Input::TextRange);
+    if text {
+        code.extend([
+            W::LocalGet(3),
+            W::I32Const(SIZE),
+            W::I32GtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(3),
+            W::ArrayNewDefault(chars),
+            W::LocalSet(buffer),
+            W::Else,
+        ]);
+    }
+    code.extend(get(class, WRITE_BUFFER, 0));
+    code.extend([
+        W::LocalTee(buffer),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+        W::I32Const(SIZE),
+        W::ArrayNewDefault(chars),
+        W::LocalTee(buffer),
+        set(class, WRITE_BUFFER),
+        W::End,
+    ]);
+    if text {
+        code.push(W::End);
+        check_nonnull(
+            1,
+            r#"Cannot invoke "String.getChars(int, int, char[], int)""#,
+            "str",
+            linker,
+            code,
+        );
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::I32Add,
+            W::LocalGet(buffer),
+            W::I32Const(0),
+            W::Call(call(
+                class,
+                Builtin::String,
+                "getChars",
+                "(II[CI)V",
+                linker,
+            )?),
+        ]);
+    } else {
+        code.extend([
+            W::LocalGet(buffer),
+            cast(chars),
+            W::I32Const(0),
+            W::LocalGet(1),
+            W::ArraySet(chars),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(buffer),
+        W::I32Const(0),
+        if text { W::LocalGet(3) } else { W::I32Const(1) },
+    ]);
+    Ok(())
+}
+
 fn forward<R: Read + Seek>(
     class: u32,
     input: Input,
@@ -772,15 +908,10 @@ fn forward<R: Read + Seek>(
     let mut locals = Vec::new();
     code.push(W::LocalGet(0));
     match input {
-        Input::Unit => code.extend([
-            W::LocalGet(1),
-            W::ArrayNewFixed {
-                array_type_index: chars,
-                array_size: 1,
-            },
-            W::I32Const(0),
-            W::I32Const(1),
-        ]),
+        Input::Unit | Input::TextRange => {
+            write_buffer(class, input, chars, linker, code)?;
+            locals.push(PAYLOAD);
+        }
         Input::Text => {
             documents::nonnull(1, linker, code);
             code.extend([W::LocalGet(1), W::I32Const(0)]);
@@ -801,14 +932,6 @@ fn forward<R: Read + Seek>(
                 W::ArrayLen,
             ]);
         }
-        Input::TextRange => {
-            documents::nonnull(1, linker, code);
-            code.extend(standard::text(1, linker.runtime_string(), chars));
-            code.push(W::LocalSet(4));
-            check_range(4, 2, 3, chars, linker, code);
-            code.extend([W::LocalGet(4), W::LocalGet(2), W::LocalGet(3)]);
-            locals.push(PAYLOAD);
-        }
         Input::CharRange => unreachable!("direct character range method"),
     }
     code.push(W::Call(writer(class, "write", CHAR_RANGE, linker)?));
@@ -822,18 +945,21 @@ fn write_line<R: Read + Seek>(
 ) -> Result<()> {
     code.extend([
         W::LocalGet(0),
-        W::Call(line(linker)),
+        W::Call(super::instant::static_call(
+            class,
+            Builtin::System,
+            "lineSeparator",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
         W::Call(writer(class, "write", TEXT, linker)?),
     ]);
     Ok(())
 }
 
-fn line<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
-    concat::word(if cfg!(windows) { "\r\n" } else { "\n" }, linker)
-}
-
 fn append<R: Read + Seek>(
     class: u32,
+    owner: Class,
     unit: bool,
     range: bool,
     linker: &mut Linker<R>,
@@ -871,6 +997,23 @@ fn append<R: Read + Seek>(
                 linker,
             )?),
         ]);
+        // Java 8 converted the subsequence directly. Later releases delegate
+        // to the single-argument overload and propagate its return value.
+        if linker.classes.target_release() > 8 {
+            let descriptor = if owner == PrintWriter {
+                PRINT_APPEND_SEQUENCE
+            } else {
+                APPEND_SEQUENCE
+            };
+            code.push(W::Call(call(
+                class,
+                Builtin::Writer(owner),
+                "append",
+                descriptor,
+                linker,
+            )?));
+            return Ok(Vec::new());
+        }
     }
     code.extend([
         W::Call(call(

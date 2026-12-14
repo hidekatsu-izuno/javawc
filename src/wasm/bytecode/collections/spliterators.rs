@@ -102,7 +102,7 @@ impl Method {
         (Iterable, "spliterator", SPLIT) => Self::DefaultIterator,
         (Collection, "spliterator", SPLIT) => Self::DefaultCollection(0),
         (Set, "spliterator", SPLIT) => Self::DefaultCollection(1),
-        (List, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED),
+        (List | ReversedDeque, "spliterator", SPLIT) => Self::DefaultCollection(ORDERED),
         (SortedSet, "spliterator", SPLIT) => Self::DefaultSortedSet,
         (SortedSetSpliterator, "getComparator", COMPARATOR) => Self::SortedSetComparator,
         (Spliterators, "spliterator", "(Ljava/util/Collection;I)Ljava/util/Spliterator;") => Self::CollectionFactory,

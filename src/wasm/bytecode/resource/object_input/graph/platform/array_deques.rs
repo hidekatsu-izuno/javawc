@@ -34,6 +34,7 @@ pub(in crate::wasm::bytecode::resource::object_input::graph) fn read<R: Read + S
     }
     code.push(W::End);
 
+    code.extend(check_array(OBJECT_ARRAY, [W::LocalGet(size), W::I32Const(1), W::I32Add], linker)?);
     deque::restore(
         2,
         size,

@@ -1,0 +1,7 @@
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <listener><listener-class>ServletScopeAttributeFailureProbe$First</listener-class></listener>
+  <listener><listener-class>ServletScopeAttributeFailureProbe$Middle</listener-class></listener>
+  <listener><listener-class>ServletScopeAttributeFailureProbe$Startup</listener-class></listener>
+  <servlet><servlet-name>probe</servlet-name><servlet-class>ServletScopeAttributeFailureProbe</servlet-class></servlet>
+  <servlet-mapping><servlet-name>probe</servlet-name><url-pattern>/</url-pattern></servlet-mapping>
+</web-app>

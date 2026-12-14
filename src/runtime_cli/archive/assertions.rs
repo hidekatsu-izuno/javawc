@@ -147,6 +147,13 @@ pub(in crate::runtime_cli) fn is_switch(option: &str) -> bool {
     Flag::parse(option).is_some()
 }
 
+pub(in crate::runtime_cli) fn enables(option: &str) -> bool {
+    matches!(
+        Flag::parse(option),
+        Some(Flag::User(true) | Flag::System(true) | Flag::Class(_, true) | Flag::Package(_, true))
+    )
+}
+
 type Handle = Rooted<ExternRef>;
 
 pub(super) fn link<T: 'static>(

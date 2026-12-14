@@ -21,8 +21,6 @@ pub(super) fn initialize<R: Read + Seek>(
     const BUFFER: u32 = 2;
     const PAIRS: u32 = 5;
     const STATUS: u32 = 6;
-    const TABLE: u32 = 7;
-    const INDEX: u32 = 8;
     const ERROR: u32 = 9;
 
     let chars = linker.classes.load("[C")?;
@@ -79,47 +77,7 @@ pub(super) fn initialize<R: Read + Seek>(
         W::Throw(exceptions::TAG),
         W::End,
     ]);
-    let (map, init) = constructor(class, Builtin::Collections(HashMap), "()V", linker)?;
-    let put = call(
-        linker,
-        Map,
-        "put",
-        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-    )?;
-    code.extend([
-        W::StructNewDefault(map),
-        W::LocalTee(TABLE),
-        W::Call(init),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
-        W::LocalGet(PAIRS),
-        cast(array),
-        W::ArrayLen,
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(TABLE),
-        W::LocalGet(PAIRS),
-        cast(array),
-        W::LocalGet(INDEX),
-        W::ArrayGet(array),
-        W::LocalGet(PAIRS),
-        cast(array),
-        W::LocalGet(INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        W::ArrayGet(array),
-        W::Call(put),
-        W::Drop,
-        W::LocalGet(INDEX),
-        W::I32Const(2),
-        W::I32Add,
-        W::LocalSet(INDEX),
-        W::Br(0),
-        W::End,
-        W::End,
-    ]);
-    store(class, LIST_LOOKUP, TABLE, code);
+    populate(class, 0, PAIRS, 7, 8, linker, code)?;
     Ok(vec![
         PAYLOAD,
         ValType::Ref(RefType::EXTERNREF),
@@ -130,4 +88,63 @@ pub(super) fn initialize<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
     ])
+}
+
+pub(super) fn populate<R: Read + Seek>(
+    class: u32,
+    receiver: u32,
+    pairs: u32,
+    table: u32,
+    index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let array = list::arrays(linker)?;
+    let (map, init) = constructor(class, Builtin::Collections(HashMap), "()V", linker)?;
+    let put = call(
+        linker,
+        Map,
+        "put",
+        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    )?;
+    code.extend([
+        W::StructNewDefault(map),
+        W::LocalTee(table),
+        W::Call(init),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(pairs),
+        cast(array),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(table),
+        W::LocalGet(pairs),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
+        W::LocalGet(pairs),
+        cast(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::ArrayGet(array),
+        W::Call(put),
+        W::Drop,
+        W::LocalGet(index),
+        W::I32Const(2),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    code.extend([
+        W::LocalGet(receiver),
+        cast(class),
+        W::LocalGet(table),
+        set(class, LIST_LOOKUP),
+    ]);
+    Ok(())
 }

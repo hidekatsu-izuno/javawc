@@ -46,7 +46,17 @@ pub(super) fn print<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    let mode = if line {
+    let mode = if line && linker.classes.target_release() == 8 {
+        // For non-console streams split_line already printed the argument.
+        // Only the no-argument println reaches this point.
+        get(class, LEGACY_SEPARATOR, code);
+        code.push(W::LocalSet(input));
+        documents::nonnull(input, linker, code);
+        code.push(W::LocalGet(input));
+        code.extend(standard::backing(string, chars));
+        code.push(W::LocalSet(input));
+        text_writer::PRINT
+    } else if line {
         text_writer::PRINTLN
     } else {
         text_writer::PRINT
@@ -157,8 +167,7 @@ fn split_line<R: Read + Seek>(
     code.push(W::LocalGet(0));
     let descriptor = match value {
         Value::Text(concat::Argument::Object) => {
-            concat::object_string(1, linker, code)?;
-            "(Ljava/lang/String;)V".to_owned()
+            unreachable!("objects are converted before locking")
         }
         Value::Text(concat::Argument::String) => {
             code.push(W::LocalGet(1));

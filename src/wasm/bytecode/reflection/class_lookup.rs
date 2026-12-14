@@ -55,10 +55,57 @@ impl Query {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) struct Table {
     array: u32,
+    packed: bool,
     global: u32,
     segment: u32,
     words: i32,
     owners: i32,
+}
+
+fn encode_table(
+    words: &[u32],
+    loaded: impl Fn(&str) -> Option<u32>,
+) -> Option<(u32, bool, Vec<u8>)> {
+    let max = words.iter().copied().max().unwrap_or(0);
+    if max <= u8::MAX as u32
+        && let Some(array) = loaded("[B")
+    {
+        return Some((array, true, words.iter().map(|&v| v as u8).collect()));
+    }
+    if max <= u16::MAX as u32
+        && let Some(array) = loaded("[C").or_else(|| loaded("[S"))
+    {
+        let bytes = words
+            .iter()
+            .flat_map(|&v| (v as u16).to_le_bytes())
+            .collect();
+        return Some((array, true, bytes));
+    }
+    let array = loaded("[I")?;
+    let bytes = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+    Some((array, false, bytes))
+}
+
+#[test]
+fn lookup_table_width_covers_offsets_and_linkage_failures() {
+    let loaded = |name: &str| match name {
+        "[B" => Some(1),
+        "[C" => Some(2),
+        "[I" => Some(4),
+        _ => None,
+    };
+    for (max, width) in [(255, 1), (256, 2), (65535, 2), (65536, 4), (u32::MAX, 4)] {
+        let (array, packed, bytes) = encode_table(&[0, max], loaded).unwrap();
+        assert_eq!(array, width);
+        assert_eq!(packed, width < 4);
+        assert_eq!(bytes.len(), width as usize * 2);
+        assert_eq!(
+            &bytes[width as usize..],
+            &max.to_le_bytes()[..width as usize]
+        );
+    }
+    let fallback = encode_table(&[1], |name| (name == "[I").then_some(4)).unwrap();
+    assert_eq!(fallback, (4, false, vec![1, 0, 0, 0]));
 }
 
 impl Table {
@@ -66,17 +113,18 @@ impl Table {
         words: Vec<u32>,
         linker: &mut Linker<R>,
     ) -> Result<Self> {
-        let array = linker
-            .classes
-            .loaded("[I")
-            .context("reflection index array")?;
+        // The class set is frozen. Only reuse array types already linked.
+        // Include offsets and failure sentinels in the range check.
+        let (array, packed, bytes) =
+            encode_table(words.as_slice(), |name| linker.classes.loaded(name))
+                .context("reflection index array")?;
         let owners = linker.classes.count();
         let length =
             i32::try_from(words.len()).context("reflection table exceeds Wasm array size")?;
-        let bytes = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let data = linker.passive_data(bytes);
         Ok(Self {
             array,
+            packed,
             global: linker.global(Value::Ref(array)),
             segment: data,
             words: length,
@@ -98,6 +146,20 @@ impl Table {
             W::I32Const(self.owners),
             W::I32LtU,
             W::If(BlockType::Empty),
+        ]);
+        self.load(row.table, code);
+        self.word(row.table, [W::LocalGet(owner)], code);
+        code.push(W::LocalSet(row.start));
+        self.word(
+            row.table,
+            [W::LocalGet(owner), W::I32Const(1), W::I32Add],
+            code,
+        );
+        code.push(W::LocalSet(row.end));
+    }
+
+    pub(in crate::wasm::bytecode) fn load(self, table: u32, code: &mut Vec<W<'static>>) {
+        code.extend([
             W::GlobalGet(self.global),
             W::RefIsNull,
             W::If(BlockType::Empty),
@@ -110,16 +172,8 @@ impl Table {
             W::GlobalSet(self.global),
             W::End,
             W::GlobalGet(self.global),
-            W::LocalSet(row.table),
+            W::LocalSet(table),
         ]);
-        self.word(row.table, [W::LocalGet(owner)], code);
-        code.push(W::LocalSet(row.start));
-        self.word(
-            row.table,
-            [W::LocalGet(owner), W::I32Const(1), W::I32Add],
-            code,
-        );
-        code.push(W::LocalSet(row.end));
     }
 
     pub(in crate::wasm::bytecode) fn word(
@@ -133,7 +187,11 @@ impl Table {
             W::RefCastNonNull(HeapType::Concrete(self.array)),
         ]);
         code.extend(index);
-        code.push(W::ArrayGet(self.array));
+        code.push(if self.packed {
+            W::ArrayGetU(self.array)
+        } else {
+            W::ArrayGet(self.array)
+        });
     }
 
     pub(super) fn match_text(self, table: u32, start: u32, text: Text, code: &mut Vec<W<'static>>) {

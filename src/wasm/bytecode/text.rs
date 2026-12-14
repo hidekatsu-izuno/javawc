@@ -71,12 +71,15 @@ pub(super) enum Class {
     CharacterAttribute,
     FormatField,
     MessageField,
+    NumberField,
+    NumberStyle,
+    CompactNumberFormat,
 }
 
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         BreakIterator,
         RuleBreakIterator,
         DictionaryBreakIterator,
@@ -107,6 +110,9 @@ impl Class {
         CharacterAttribute,
         FormatField,
         MessageField,
+        NumberField,
+        NumberStyle,
+        CompactNumberFormat,
     ];
 
     pub(self) fn builtin(self) -> Builtin {
@@ -147,6 +153,9 @@ impl Class {
             CharacterAttribute => "java/text/AttributedCharacterIterator$Attribute",
             FormatField => "java/text/Format$Field",
             MessageField => "java/text/MessageFormat$Field",
+            NumberField => "java/text/NumberFormat$Field",
+            NumberStyle => "java/text/NumberFormat$Style",
+            CompactNumberFormat => "java/text/CompactNumberFormat",
         }
     }
 
@@ -156,7 +165,10 @@ impl Class {
                 PUBLIC | ABSTRACT
             }
             CharacterIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
-            StringCharacterIterator | RegexPattern | RegexMatcher => PUBLIC | FINAL,
+            NumberStyle => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat => {
+                PUBLIC | FINAL
+            }
             GraphemeBreakIterator
             | ImmutableMatchResult
             | RuleBasedCollationKey
@@ -174,10 +186,11 @@ impl Class {
             RuleBasedCollationKey => CollationKey.builtin(),
             MessageFormat | DateFormat | NumberFormat => Format.builtin(),
             SimpleDateFormat => DateFormat.builtin(),
-            DecimalFormat => NumberFormat.builtin(),
+            DecimalFormat | CompactNumberFormat => NumberFormat.builtin(),
+            NumberStyle => Builtin::Enum,
             ParseException => Builtin::Exception,
             FormatField => CharacterAttribute.builtin(),
-            MessageField => FormatField.builtin(),
+            MessageField | NumberField => FormatField.builtin(),
             _ => Builtin::Object,
         }
     }
@@ -203,12 +216,14 @@ impl Class {
             SimpleDateFormat => date_format::FIELDS,
             DateSymbols => date_symbols::FIELDS,
             DecimalSymbols => decimal_symbols::FIELDS,
-            DecimalFormat => decimal_format::FIELDS,
+            DecimalFormat | CompactNumberFormat => decimal_format::FIELDS,
+            NumberStyle => &[],
             FieldPosition => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
             ParsePosition => &[ValType::I32; 2],
             ParseException => &[ValType::I32],
             CharacterAttribute => &[PAYLOAD],
             FormatField | MessageField => &[],
+            NumberField => &[ValType::I32],
         }
     }
 }
@@ -285,7 +300,7 @@ impl Method {
         (FieldPosition | ParsePosition, "toString", STRING) => Self::PositionText(class == ParsePosition),
         (ParseException, "<init>", "(Ljava/lang/String;I)V") => Self::ExceptionInit,
         (ParseException, "getErrorOffset", "()I") => Self::PositionField(ERROR_OFFSET, false),
-        (CharacterAttribute | FormatField | MessageField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
+        (CharacterAttribute | FormatField | MessageField | NumberField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
         (CharacterAttribute, "getName", STRING) => Self::AttributeName,
         (CharacterAttribute, "toString", STRING) => Self::AttributeString,
     }
@@ -328,6 +343,9 @@ impl Method {
         match self {
             Self::Regex(method) => method.since(),
             Self::DecimalSymbols(method) => method.since(),
+            Self::Decimal(
+                decimal_format::Method::Compact(_) | decimal_format::Method::Styles(_),
+            ) => 12,
             _ => 8,
         }
     }

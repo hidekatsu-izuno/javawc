@@ -905,7 +905,7 @@ impl Class {
             PipedOutputStream => &[PAYLOAD],
             StreamTokenizer => stream_tokenizer::FIELDS,
             BufferedReaderLines => &[PAYLOAD; 2],
-            ByteArrayOutput => &[EXTERN],
+            ByteArrayOutput => &[PAYLOAD, ValType::I32],
             StringWriter => &[PAYLOAD],
             Charset => &[PAYLOAD, PAYLOAD],
             Transformer => &[EXTERN, PAYLOAD, PAYLOAD],
@@ -1043,6 +1043,8 @@ impl Method {
         (CharacterReader, "ready", "()Z") => Op::ReaderReady,
         (CharacterReader, "close", "()V") => Op::Abstract,
         (StringReader, "<init>", "(Ljava/lang/String;)V") => Op::StringReaderInit,
+        (StringReader | CharArrayReader, "read", "()I") => Op::ArrayReader(array_reader::Op::ReadOne(class == StringReader)),
+        (CharArrayReader, "read", "(Ljava/nio/CharBuffer;)I") => Op::ArrayReader(array_reader::Op::ReadBuffer),
         (StringReader, "read", "([CII)I") => Op::StringReaderRead,
         (StringReader, "ready", "()Z") => Op::StringReaderReady,
         (StringReader, "close", "()V") => Op::StringReaderClose,
@@ -1300,10 +1302,20 @@ impl Method {
         Some(Self { op, flags })
     }
 
+    pub fn access(self, release: u16) -> u16 {
+        if release == 21 && matches!(self.op, Op::StreamIo(streams::Op::WriteTo)) {
+            self.flags & !crate::java::classfile::SYNCHRONIZED
+        } else {
+            self.flags
+        }
+    }
+
     pub fn since(self) -> u16 {
         match self.op {
             Op::StreamIo(operation) => operation.since(),
             Op::ReaderDefault(operation) => operation.since(),
+            Op::ArrayReader(array_reader::Op::ReadBuffer)
+            | Op::InputReader(input_reader::Method::ReadBuffer) => 17,
             Op::ReaderValue(operation) => operation.since(),
             Op::FileReader(operation) => operation.since(),
             Op::SequenceReader(_) => 24,

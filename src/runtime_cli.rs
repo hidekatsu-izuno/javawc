@@ -53,11 +53,17 @@ fn current_time_millis() -> i64 {
     )
 }
 
+pub(super) fn is_assertion_switch(option: &str) -> bool {
+    archive::assertions::is_switch(option)
+}
+
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
+Use --config FILE to load command options from jwc.config.json.
 
+Use --keep-assertions to retain Java assertions when running a JAR or WAR.
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
@@ -79,6 +85,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut module_path = None;
     let mut module_options = ModuleOptions::default();
     let mut preview = false;
+    let mut keep_assertions = false;
     let mut remap_javax = true;
     let mut addr = None;
     let mut handler = None;
@@ -133,6 +140,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         .parse::<JavaVersion>()?,
                 );
             }
+            Some("--keep-assertions") if action == "run" => keep_assertions = true,
             Some("--enable-preview") if action == "run" => {
                 preview = true;
                 vm_arguments.push("--enable-preview".to_owned());
@@ -197,7 +205,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                     vm_arguments.push(option.to_owned());
                 }
             }
-            Some(option) if archive::assertions::is_switch(option) => {
+            Some(option) if is_assertion_switch(option) => {
+                keep_assertions |= archive::assertions::enables(option);
                 assertion_arguments.push(option.to_owned());
                 vm_arguments.push(option.to_owned());
             }
@@ -297,6 +306,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &environment.iter().cloned().collect(),
                 module_path.is_none().then_some(module.as_path()),
             )?;
+            archive.keep_assertions = keep_assertions;
             crate::configure_modules(
                 &mut archive,
                 &module,
@@ -338,6 +348,22 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     if action == "serve" && !trailing.is_empty() {
         return Err("serve accepts one HTTP component without guest arguments".into());
     }
+    let read = |path: &Path| -> Result<Vec<u8>, String> {
+        let bytes = read(path)?;
+        if keep_assertions {
+            use javawc::wasm::archive_runtime::STRIPPED_ASSERTIONS_SECTION;
+            use wasmparser::{Parser, Payload};
+            if Parser::new(0).parse_all(&bytes).any(|payload| {
+                matches!(payload, Ok(Payload::CustomSection(s)) if s.name() == STRIPPED_ASSERTIONS_SECTION)
+            }) {
+                return Err(format!(
+                    "{}: Java assertions were stripped. Recompile with --keep-assertions",
+                    path.display()
+                ));
+            }
+        }
+        Ok(bytes)
+    };
     let launch_properties = |enabled: bool, environment: &mut Vec<(String, String)>| {
         use javawc::wasm::{LAUNCH_COMMAND_ENV, LAUNCH_VM_ARGUMENTS_ENV};
 

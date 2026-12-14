@@ -46,6 +46,7 @@ mod module_descriptor;
 pub(super) mod object;
 pub(super) mod process;
 mod properties;
+mod serial_filter;
 mod property_permission;
 mod references;
 mod regex;
@@ -83,12 +84,14 @@ use wasmtime_wasi::I32Exit;
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    aot_cache: Option<super::aot_cache::Cache>,
     arguments: Vec<Vec<u16>>,
     assertions: assertions::Launch,
     properties: HashMap<String, String>,
     bundle_encoding: std::sync::OnceLock<Option<String>>,
     property_overrides: HashMap<Vec<u16>, Option<Vec<u16>>>,
     system_properties: Option<wasmtime::OwnedRooted<wasmtime::EqRef>>,
+    startup_serial_filter: Option<String>,
     startup_charset: Option<structured::Encoding>,
     startup_line_separator: Option<String>,
     legacy_temporary_directory: Option<Vec<u16>>,
@@ -168,6 +171,7 @@ impl Runtime {
         arguments: &[OsString],
         environment: &[(String, String)],
         mounts: Vec<(String, Dir)>,
+        cache: Option<&super::aot_cache::Cache>,
     ) -> Self {
         let properties = launch_properties(environment);
         let startup_charset = properties
@@ -175,12 +179,14 @@ impl Runtime {
             .and_then(|name| structured::Encoding::open(name));
         let startup_line_separator = properties.get("line.separator").cloned();
         Self {
+            aot_cache: cache.cloned(),
             arguments: arguments
                 .iter()
                 .map(|arg| arg.to_string_lossy().encode_utf16().collect())
                 .collect(),
             assertions: assertions::Launch::from_environment(environment),
             runtime_info: management::runtime::Info::from_environment(environment),
+            startup_serial_filter: properties.get("jdk.serialFilter").cloned(),
             properties,
             startup_charset,
             startup_line_separator,
@@ -393,6 +399,7 @@ pub(super) fn link<T: 'static>(
     chrono::link(linker)?;
     local_date::link(linker, runtime)?;
     properties::link(linker, runtime)?;
+    serial_filter::link(linker, runtime)?;
     process::link(linker, runtime)?;
     references::link(linker, runtime)?;
     command_line::link(linker, runtime)?;
@@ -408,7 +415,7 @@ pub(super) fn link<T: 'static>(
     integer_parse::link(linker)?;
     stages::link(linker, runtime)?;
     base64::link(linker)?;
-    structured::link(linker)?;
+    structured::link(linker, runtime)?;
     big_decimal::link(linker)?;
     big_integer::link(linker)?;
     crypto::link(linker, runtime)?;

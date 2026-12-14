@@ -28,6 +28,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     ValType::I64,
     ValType::I64,
+    ValType::I32,
 ];
 const FILTER: u32 = 7;
 const FILTER_SET: u32 = 8;
@@ -46,12 +47,15 @@ const PRIMITIVES: u32 = 1;
 const OVERRIDE: u32 = 2;
 const ACTIVE_DESC: u32 = 5;
 const ACTIVE_OBJECT: u32 = 6;
+const SUBSTITUTION_ENABLED: u32 = 11;
+const SUBSTITUTE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const INITIALIZE: &str = "(Ljava/io/InputStream;)V";
 const VOID: &str = "()V";
 const OBJECT: &str = "()Ljava/lang/Object;";
 const SINGLE: &str = "()I";
 const RANGE: &str = "([BII)I";
 const FULLY: &str = "([BII)V";
+const RESOLVE_PROXY_CLASS: &str = "([Ljava/lang/String;)Ljava/lang/Class;";
 const RESOLVE_CLASS: &str = "(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;";
 const HEADER: &str = "readStreamHeader";
 const OVERRIDE_METHOD: &str = "readObjectOverride";
@@ -63,6 +67,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
     Header,
     ResolveClass,
+    ResolveProxyClass,
+    EnableSubstitution,
+    Substitute,
     Object {
         shared: bool,
     },
@@ -90,9 +97,16 @@ impl Method {
             Self::SetFilter,
         ),
         ("<init>", INITIALIZE, Self::Init(false)),
+        ("enableResolveObject", "(Z)Z", Self::EnableSubstitution),
+        ("resolveObject", SUBSTITUTE, Self::Substitute),
         ("<init>", VOID, Self::Init(true)),
         (HEADER, VOID, Self::Header),
         ("resolveClass", RESOLVE_CLASS, Self::ResolveClass),
+        (
+            "resolveProxyClass",
+            RESOLVE_PROXY_CLASS,
+            Self::ResolveProxyClass,
+        ),
         ("readObject", OBJECT, Self::Object { shared: true }),
         ("readUnshared", OBJECT, Self::Object { shared: false }),
         (OVERRIDE_METHOD, OBJECT, Self::Override),
@@ -150,7 +164,12 @@ impl Method {
 
     pub fn flags(self) -> u16 {
         match self {
-            Self::Init(true) | Self::Header | Self::Override | Self::ResolveClass => PROTECTED,
+            Self::EnableSubstitution | Self::Substitute => PROTECTED,
+            Self::Init(true)
+            | Self::Header
+            | Self::Override
+            | Self::ResolveClass
+            | Self::ResolveProxyClass => PROTECTED,
             Self::GetFilter | Self::SetFilter | Self::Object { shared: true } => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -158,11 +177,12 @@ impl Method {
 
     pub fn checked(self) -> &'static [&'static str] {
         match self {
-            Self::GetFilter | Self::SetFilter => &[],
+            Self::GetFilter | Self::SetFilter | Self::EnableSubstitution => &[],
             Self::Header => &["java/io/IOException", "java/io/StreamCorruptedException"],
             Self::Object { .. }
             | Self::Override
             | Self::ResolveClass
+            | Self::ResolveProxyClass
             | Self::DefaultFields
             | Self::ReadFields => &["java/io/IOException", "java/lang/ClassNotFoundException"],
             _ => &["java/io/IOException"],
@@ -175,7 +195,20 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if matches!(self, Self::Init(_)) && linker.classes.target_release() >= 9 {
+            let get = super::serialization::get_serial_filter(class, linker)?;
+            put(class, FILTER, 0, [W::Call(get)], &mut code);
+        }
         let locals = match self {
+            Self::EnableSubstitution => {
+                field(class, SUBSTITUTION_ENABLED, 0, &mut code);
+                put(class, SUBSTITUTION_ENABLED, 0, [W::LocalGet(1)], &mut code);
+                vec![]
+            }
+            Self::Substitute => {
+                code.push(W::LocalGet(1));
+                vec![]
+            }
             Self::GetFilter => {
                 field(class, FILTER, 0, &mut code);
                 vec![]
@@ -200,6 +233,24 @@ impl Method {
                 );
                 code.push(W::End);
                 put(class, FILTER_SET, 0, [W::I32Const(1)], &mut code);
+                if linker.classes.target_release() >= 17 {
+                    field(class, FILTER, 0, &mut code);
+                    code.extend([
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::LocalGet(1),
+                        W::RefIsNull,
+                        W::I32And,
+                        W::If(BlockType::Empty),
+                    ]);
+                    fail(
+                        Builtin::IllegalStateException,
+                        "filter can not be replaced with null filter",
+                        linker,
+                        &mut code,
+                    );
+                    code.push(W::End);
+                }
                 put(class, FILTER, 0, [W::LocalGet(1)], &mut code);
                 vec![]
             }
@@ -209,6 +260,7 @@ impl Method {
                 vec![]
             }
             Self::ResolveClass => graph::resolve_class(linker, &mut code)?,
+            Self::ResolveProxyClass => graph::proxy::resolve(class, linker, &mut code)?,
             Self::Header => read_header(class, linker, &mut code)?,
             Self::Object { shared } => read_object(class, shared, linker, &mut code)?,
             Self::DefaultFields | Self::ReadFields => graph::callback::read_fields(

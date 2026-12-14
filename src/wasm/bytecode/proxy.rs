@@ -48,6 +48,8 @@ pub(super) fn is_object_method(method: &MethodRef) -> bool {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Method {
     Constructor,
+    // Only used by ObjectInputStream before it restores the handler field.
+    Allocate,
     New,
     Class,
     IsClass,
@@ -103,6 +105,7 @@ impl Method {
 #[derive(Default)]
 pub(super) struct Plan {
     pub needed: bool,
+    pub dynamic_interfaces: bool,
     lists: BTreeSet<Vec<u32>>,
     read_metadata: bool,
     shapes: BTreeMap<(Vec<u32>, u8), Shape>,
@@ -189,7 +192,11 @@ impl Plan {
             self.read_metadata = true;
         }
         let base = linker.classes.load_builtin(Builtin::Proxy);
-        self.lists.insert(Vec::new());
+        // Empty lists seen in the archive are registered like any other
+        // literal. Only standalone images need an unconditional fallback.
+        if !linker.classes.shared_builtin_state() {
+            self.lists.insert(Vec::new());
+        }
         self.lists
             .extend(interfaces.iter().map(|&interface| vec![interface]));
         for interfaces in self.lists.clone() {
@@ -588,7 +595,7 @@ pub(super) struct RuntimeFactory {
 impl Layout {
     pub fn new<R: Read + Seek>(linker: &mut Linker<R>, method: Method) -> Result<Self> {
         linker.classes.load("[Ljava/lang/Class;")?;
-        let runtime = if matches!(method, Method::Class | Method::New)
+        let runtime = if matches!(method, Method::Class | Method::New | Method::Allocate)
             && linker.classes.shared_builtin_state()
         {
             linker.enable_runtime_class_definition()?;
@@ -665,9 +672,9 @@ impl Layout {
                 );
                 Vec::new()
             }
-            Method::New | Method::Class => {
-                let create = method == Method::New;
-                if create {
+            Method::New | Method::Class | Method::Allocate => {
+                let create = method != Method::Class;
+                if method == Method::New {
                     require(2, self.null, &mut code);
                 }
                 require(1, self.null, &mut code);

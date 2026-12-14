@@ -222,6 +222,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ParameterList,
     Descriptor,
     TypeDescriptor,
+    DescribeConstable,
     Display,
     HasPrimitives,
     HasWrappers,
@@ -234,7 +235,7 @@ pub(in crate::wasm::bytecode) enum Method {
 }
 
 impl Method {
-    pub(super) const METHODS: [(&'static str, &'static str, Self); 33] = [
+    pub(super) const METHODS: [(&'static str, &'static str, Self); 34] = [
         ("returnType", "()Ljava/lang/Class;", Self::ReturnType),
         ("parameterCount", "()I", Self::ParameterCount),
         ("parameterType", "(I)Ljava/lang/Class;", Self::ParameterType),
@@ -253,6 +254,11 @@ impl Method {
             "toMethodDescriptorString",
             "()Ljava/lang/String;",
             Self::Descriptor,
+        ),
+        (
+            "describeConstable",
+            "()Ljava/util/Optional;",
+            Self::DescribeConstable,
         ),
         (
             "descriptorString",
@@ -389,7 +395,7 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::LastParameterType => 10,
-            Self::TypeDescriptor => 12,
+            Self::TypeDescriptor | Self::DescribeConstable => 12,
             _ => 8,
         }
     }
@@ -401,6 +407,11 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::DescribeConstable => {
+                code.extend([W::LocalGet(0), W::Call(linker.render_method_type(true))]);
+                super::super::class_file::symbols::describe(class, true, 1, linker, code)?;
+                return Ok(vec![PAYLOAD]);
+            }
             Self::ReturnType => load(class, RETURN, code),
             Self::Descriptor | Self::TypeDescriptor | Self::Display => {
                 let render = linker.render_method_type(!matches!(self, Self::Display));

@@ -22,6 +22,8 @@ const DOUBLE_BUFFER: &str =
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(i32, bool),
+    Compact(bool),
+    Styles(bool),
     Currency(bool),
     Setting(i32, bool),
     IntegerOnly(bool),
@@ -42,26 +44,29 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (NumberFormat, "getCompactNumberInstance", FACTORY | "(Ljava/util/Locale;Ljava/text/NumberFormat$Style;)Ljava/text/NumberFormat;") => Self::Compact(descriptor != FACTORY),
+        (NumberStyle, "values", "()[Ljava/text/NumberFormat$Style;") => Self::Styles(true),
+        (NumberStyle, "valueOf", "(Ljava/lang/String;)Ljava/text/NumberFormat$Style;") => Self::Styles(false),
         (NumberFormat, "getInstance" | "getNumberInstance", FACTORY | LOCALIZED) => Self::Factory(abi::NUMBER, descriptor == LOCALIZED),
         (NumberFormat, "getIntegerInstance", FACTORY | LOCALIZED) => Self::Factory(abi::INTEGER, descriptor == LOCALIZED),
         (NumberFormat, "getCurrencyInstance", FACTORY | LOCALIZED) => Self::Factory(abi::CURRENCY, descriptor == LOCALIZED),
         (NumberFormat, "getPercentInstance", FACTORY | LOCALIZED) => Self::Factory(abi::PERCENT_STYLE, descriptor == LOCALIZED),
-        (NumberFormat | DecimalFormat, "getMinimumFractionDigits", "()I") => Self::Setting(abi::MIN_FRACTION, false),
-        (NumberFormat | DecimalFormat, "setMinimumFractionDigits", "(I)V") => Self::Setting(abi::MIN_FRACTION, true),
-        (NumberFormat | DecimalFormat, "getMaximumFractionDigits", "()I") => Self::Setting(abi::MAX_FRACTION, false),
-        (NumberFormat | DecimalFormat, "setMaximumFractionDigits", "(I)V") => Self::Setting(abi::MAX_FRACTION, true),
-        (NumberFormat | DecimalFormat, "getMinimumIntegerDigits", "()I") => Self::Setting(abi::MIN_INTEGER, false),
-        (NumberFormat | DecimalFormat, "setMinimumIntegerDigits", "(I)V") => Self::Setting(abi::MIN_INTEGER, true),
-        (NumberFormat | DecimalFormat, "getMaximumIntegerDigits", "()I") => Self::Setting(abi::MAX_INTEGER, false),
-        (NumberFormat | DecimalFormat, "setMaximumIntegerDigits", "(I)V") => Self::Setting(abi::MAX_INTEGER, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "getMinimumFractionDigits", "()I") => Self::Setting(abi::MIN_FRACTION, false),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setMinimumFractionDigits", "(I)V") => Self::Setting(abi::MIN_FRACTION, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "getMaximumFractionDigits", "()I") => Self::Setting(abi::MAX_FRACTION, false),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setMaximumFractionDigits", "(I)V") => Self::Setting(abi::MAX_FRACTION, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "getMinimumIntegerDigits", "()I") => Self::Setting(abi::MIN_INTEGER, false),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setMinimumIntegerDigits", "(I)V") => Self::Setting(abi::MIN_INTEGER, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "getMaximumIntegerDigits", "()I") => Self::Setting(abi::MAX_INTEGER, false),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setMaximumIntegerDigits", "(I)V") => Self::Setting(abi::MAX_INTEGER, true),
         (NumberFormat, "isGroupingUsed", "()Z") => Self::Setting(abi::GROUPING_USED, false),
-        (NumberFormat | DecimalFormat, "setGroupingUsed", "(Z)V") => Self::Setting(abi::GROUPING_USED, true),
-        (DecimalFormat, "getGroupingSize", "()I") => Self::Setting(abi::GROUPING_SIZE, false),
-        (DecimalFormat, "setGroupingSize", "(I)V") => Self::Setting(abi::GROUPING_SIZE, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setGroupingUsed", "(Z)V") => Self::Setting(abi::GROUPING_USED, true),
+        (DecimalFormat | CompactNumberFormat, "getGroupingSize", "()I") => Self::Setting(abi::GROUPING_SIZE, false),
+        (DecimalFormat | CompactNumberFormat, "setGroupingSize", "(I)V") => Self::Setting(abi::GROUPING_SIZE, true),
         (DecimalFormat, "isDecimalSeparatorAlwaysShown", "()Z") => Self::Setting(abi::ALWAYS_DECIMAL, false),
         (DecimalFormat, "setDecimalSeparatorAlwaysShown", "(Z)V") => Self::Setting(abi::ALWAYS_DECIMAL, true),
-        (NumberFormat | DecimalFormat, "getRoundingMode", "()Ljava/math/RoundingMode;") => Self::Setting(abi::ROUNDING, false),
-        (NumberFormat | DecimalFormat, "setRoundingMode", "(Ljava/math/RoundingMode;)V") => Self::Setting(abi::ROUNDING, true),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "getRoundingMode", "()Ljava/math/RoundingMode;") => Self::Setting(abi::ROUNDING, false),
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "setRoundingMode", "(Ljava/math/RoundingMode;)V") => Self::Setting(abi::ROUNDING, true),
         (NumberFormat | DecimalFormat, "getCurrency", "()Ljava/util/Currency;") => Self::Currency(false),
         (NumberFormat | DecimalFormat, "setCurrency", "(Ljava/util/Currency;)V") => Self::Currency(true),
         (NumberFormat, "isParseIntegerOnly", "()Z") => Self::IntegerOnly(false),
@@ -69,10 +74,10 @@ impl Method {
         (NumberFormat, "parse", PARSE) => Self::Abstract,
         (NumberFormat, "parse", "(Ljava/lang/String;)Ljava/lang/Number;") => Self::ParseOne,
         (NumberFormat, "parseObject", PARSE_OBJECT) => Self::ParseObject,
-        (NumberFormat | DecimalFormat, "format", FORMAT_BUFFER) => Self::FormatObject,
-        (DecimalFormat, "isParseBigDecimal", "()Z") => Self::BigDecimal(false),
-        (DecimalFormat, "setParseBigDecimal", "(Z)V") => Self::BigDecimal(true),
-        (DecimalFormat, "parse", PARSE) => Self::Parse,
+        (NumberFormat | DecimalFormat | CompactNumberFormat, "format", FORMAT_BUFFER) => Self::FormatObject,
+        (DecimalFormat | CompactNumberFormat, "isParseBigDecimal", "()Z") => Self::BigDecimal(false),
+        (DecimalFormat | CompactNumberFormat, "setParseBigDecimal", "(Z)V") => Self::BigDecimal(true),
+        (DecimalFormat | CompactNumberFormat, "parse", PARSE) => Self::Parse,
         (NumberFormat, "<init>", "()V") => Self::Base,
         (NumberFormat, "format", "(J)Ljava/lang/String;" | "(D)Ljava/lang/String;") =>
             Self::One(descriptor.starts_with("(D")),
@@ -83,12 +88,15 @@ impl Method {
         (DecimalFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
         (DecimalFormat, "getDecimalFormatSymbols", SYMBOLS_GET) => Self::Symbols(false),
         (DecimalFormat, "setDecimalFormatSymbols", SYMBOLS_SET) => Self::Symbols(true),
-        (DecimalFormat, "format", LONG_BUFFER | DOUBLE_BUFFER) => Self::Render(descriptor == DOUBLE_BUFFER),
+        (DecimalFormat | CompactNumberFormat, "format", LONG_BUFFER | DOUBLE_BUFFER) => Self::Render(descriptor == DOUBLE_BUFFER),
     }
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Factory(_, locale) => PUBLIC | STATIC | if locale { 0 } else { FINAL },
+            Self::Styles(_) => PUBLIC | STATIC,
+            Self::Compact(locale) | Self::Factory(_, locale) => {
+                PUBLIC | STATIC | if locale { 0 } else { FINAL }
+            }
             Self::ParseObject => PUBLIC | FINAL,
             Self::Base => PROTECTED,
             Self::Abstract => PUBLIC | ABSTRACT,
@@ -104,10 +112,25 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Factory(style, locale) => {
-                let decimal = linker.builtin_instance(DecimalFormat.builtin());
+            Self::Styles(true) => {
+                crate::wasm::bytecode::enums::values(NumberStyle.builtin(), linker, code)?
+            }
+            Self::Styles(false) => {
+                crate::wasm::bytecode::enums::value_of(NumberStyle.builtin(), linker, code)
+            }
+            Self::Compact(locale) | Self::Factory(_, locale) => {
+                let (kind, style) = match self {
+                    Self::Compact(_) => (CompactNumberFormat, abi::COMPACT_SHORT),
+                    Self::Factory(style, _) => (DecimalFormat, style),
+                    _ => unreachable!(),
+                };
+                let decimal = linker.builtin_instance(kind.builtin());
                 let chars = linker.classes.load("[C")?;
-                let symbols = u32::from(locale);
+                let with_style = matches!(self, Self::Compact(true));
+                let symbols = u32::from(locale) + u32::from(with_style);
+                if with_style {
+                    nonnull(1, linker, code);
+                }
                 decimal_symbols::initialize(locale.then_some(0), linker, code);
                 code.extend([
                     W::LocalSet(symbols),
@@ -117,6 +140,17 @@ impl Method {
                     W::LocalGet(symbols),
                     W::RefAsNonNull,
                     W::I32Const(style),
+                ]);
+                if with_style {
+                    read(
+                        linker.classes.load_builtin(NumberStyle.builtin()),
+                        1,
+                        1,
+                        code,
+                    );
+                    code.push(W::I32Add);
+                }
+                code.extend([
                     W::Call(linker.import(Import::DecimalFormatCompile)),
                     W::Drop,
                     W::RefAsNonNull,
@@ -203,7 +237,14 @@ impl Method {
                     )?),
                 ]);
             }
-            Self::FormatObject => format_object(linker, code)?,
+            Self::FormatObject => {
+                if class != linker.classes.load_builtin(NumberFormat.builtin()) {
+                    exact_numbers(class, linker, code)?;
+                    format_object(linker, code)?;
+                    return Ok(RENDER_LOCALS.to_vec());
+                }
+                format_object(linker, code)?;
+            }
             Self::Base => {}
             Self::Abstract => code.push(W::Unreachable),
             Self::Init(args) => return compile(class, args, false, linker, code),
@@ -252,47 +293,14 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Render(double) => {
-                nonnull(2, linker, code);
-                nonnull(3, linker, code);
-                let chars = linker.classes.load("[C")?;
-                code.push(W::LocalGet(2));
-                read(class, 0, PATTERN, code);
-                code.push(W::RefAsNonNull);
-                read(class, 0, SYMBOLS, code);
-                code.push(W::RefAsNonNull);
-                code.extend([W::I32Const(0), W::ArrayNewDefault(chars), W::LocalGet(1)]);
+                render_args(class, linker, code)?;
+                code.extend([W::RefNull(RefType::EXTERNREF.heap_type), W::LocalGet(1)]);
                 if double {
                     code.push(W::I64ReinterpretF64);
                 }
-                let append = virtual_call(
-                    Builtin::StringBuffer,
-                    "append",
-                    "(Ljava/lang/String;)Ljava/lang/StringBuffer;",
-                    linker,
-                )?;
-                code.extend([
-                    W::I32Const(i32::from(double)),
-                    W::Call(linker.import(Import::DecimalFormatChecked)),
-                    W::LocalTee(4),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                ]);
-                throw_message(
-                    Builtin::ArithmeticException,
-                    W::Call(concat::word(
-                        "Rounding needed with the rounding mode being set to RoundingMode.UNNECESSARY",
-                        linker,
-                    )),
-                    linker,
-                    code,
-                );
-                code.extend([
-                    W::End,
-                    W::LocalGet(4),
-                    W::StructNew(linker.runtime_string()),
-                    W::Call(append),
-                ]);
-                return Ok(vec![PAYLOAD]);
+                code.extend([W::I32Const(i32::from(double))]);
+                append_result(linker, code)?;
+                return Ok(RENDER_LOCALS.to_vec());
             }
         }
         Ok(vec![])
@@ -547,5 +555,152 @@ fn format_object<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'stati
         ]);
     }
     code.push(W::End);
+    Ok(())
+}
+
+fn render_args<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    nonnull(2, linker, code);
+    nonnull(3, linker, code);
+    let chars = linker.classes.load("[C")?;
+    code.push(W::LocalGet(2));
+    read(class, 0, PATTERN, code);
+    code.push(W::RefAsNonNull);
+    read(class, 0, SYMBOLS, code);
+    code.push(W::RefAsNonNull);
+
+    code.extend([W::I32Const(0), W::ArrayNewDefault(chars)]);
+    Ok(())
+}
+
+// The array, begin/end indices and the original StringBuffer length.
+const RENDER_LOCALS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
+fn append_result<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    let append = virtual_call(
+        Builtin::StringBuffer,
+        "append",
+        "(Ljava/lang/String;)Ljava/lang/StringBuffer;",
+        linker,
+    )?;
+    let position = linker.classes.load_builtin(FieldPosition.builtin());
+    let attribute = linker.classes.load_builtin(NumberField.builtin());
+    // An explicit attribute takes precedence over the numeric field ID.
+    read(position, 3, ATTRIBUTE_FIELD, code);
+    code.extend([
+        W::LocalTee(4),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    read(position, 3, 0, code);
+    code.extend([
+        W::LocalTee(5),
+        W::I32Const(2),
+        W::I32LtU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(5),
+        W::Else,
+        W::I32Const(-1),
+        W::End,
+        W::Else,
+        W::LocalGet(4),
+        W::RefTestNonNull(HeapType::Concrete(attribute)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    read(attribute, 4, 1, code);
+    code.extend([
+        W::I32Const(1),
+        W::I32Sub,
+        W::Else,
+        W::I32Const(-1),
+        W::End,
+        W::End,
+        W::Call(linker.import(Import::DecimalFormatPosition)),
+        W::LocalSet(6),
+        W::LocalSet(5),
+        W::LocalTee(4),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    throw_message(
+        Builtin::ArithmeticException,
+        W::Call(concat::word(
+            "Rounding needed with the rounding mode being set to RoundingMode.UNNECESSARY",
+            linker,
+        )),
+        linker,
+        code,
+    );
+    let length = virtual_call(Builtin::StringBuffer, "length", "()I", linker)?;
+    code.extend([W::End, W::LocalGet(2), W::Call(length), W::LocalSet(7)]);
+    for (index, local) in [(1, 5), (2, 6)] {
+        code.extend([
+            W::LocalGet(3),
+            cast(position),
+            W::LocalGet(local),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+            W::LocalGet(local),
+            W::LocalGet(7),
+            W::I32Add,
+            W::End,
+            write(position, index),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(4),
+        W::StructNew(linker.runtime_string()),
+        W::Call(append),
+    ]);
+
+    Ok(())
+}
+
+fn exact_numbers<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::crypto::Class::{BigDecimal, BigInteger};
+    let decimal = linker.classes.load_builtin(Builtin::Crypto(BigDecimal));
+    let integer = linker.classes.load_builtin(Builtin::Crypto(BigInteger));
+    for ty in [decimal, integer] {
+        code.extend([W::LocalGet(1), W::RefTestNonNull(HeapType::Concrete(ty))]);
+    }
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
+    render_args(class, linker, code)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(decimal)),
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    read(decimal, 1, 0, code);
+    code.push(W::Else);
+    read(integer, 1, 0, code);
+    code.extend([
+        W::End,
+        W::RefAsNonNull,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(decimal)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    read(decimal, 1, 1, code);
+    code.extend([
+        W::Else,
+        W::I32Const(0),
+        W::End,
+        W::I64ExtendI32S,
+        W::I32Const(2),
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(integer)),
+        W::I32Add,
+    ]);
+    append_result(linker, code)?;
+    code.extend([W::Return, W::End]);
     Ok(())
 }

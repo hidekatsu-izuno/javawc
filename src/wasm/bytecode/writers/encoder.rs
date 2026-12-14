@@ -182,6 +182,7 @@ pub(super) fn file<R: Read + Seek>(
         W::LocalGet(options),
         W::Call(stream),
         W::LocalTee(encoder_local + 2),
+        W::RefNull(NULL_REF),
         W::LocalGet(encoder_local + 2),
         W::LocalGet(encoder_local),
     ]);

@@ -1,5 +1,6 @@
 //! Resolution of dynamic constants in an archive's constant pool.
 
+pub(super) mod api;
 mod bootstrap;
 pub(super) mod cast;
 mod collector;
@@ -88,17 +89,23 @@ pub(super) fn compile<R: Read + Seek>(
         result: Some(kind),
     };
     let mut resolution = Resolution::default();
-    let result = if let Value::Ref(class) = kind
-        && let Err(error) = linker.check_class_access(caller, class)
-    {
-        Err(error)
+    let access = if let Value::Ref(class) = kind {
+        linker.begin_module_descriptor(caller, index);
+        let access = linker.check_class_access(caller, class);
+        resolution
+            .code
+            .extend(linker.finish_module_operand().into_iter().map(W::Call));
+        access
     } else {
+        Ok(())
+    };
+    let result = access.and_then(|()| {
         let result = emit(caller, &file, &site, kind, linker, &mut resolution);
         if matches!(result, Ok(true)) {
             resolution.cyclic = references_self(&file, index, site.arguments)?;
         }
         result
-    };
+    });
     finish(kind, signature, site, resolution, result, linker)
 }
 
@@ -517,7 +524,12 @@ fn computed_static_final<R: Read + Seek>(
     let code = &mut resolution.code;
     lookup_field(caller, site, [owner, field], None, linker, code)?;
     code.push(W::LocalSet(TEMPORARY));
-    language::method_handle::fields::read_final(TEMPORARY, &site.name, linker, code)?;
+    language::method_handle::fields::read_final(
+        TEMPORARY,
+        W::Call(super::concat::word(&site.name, linker)),
+        linker,
+        code,
+    )?;
     adapt_argument(
         Type::Reference(super::classes::OBJECT),
         expected,
@@ -562,6 +574,16 @@ fn lookup_field<R: Read + Seek>(
         W::Br(2),
     ]);
     exceptions::close_catch(code);
+    lookup_failure(owner, field, W::Call(literal), linker, code)
+}
+
+fn lookup_failure<R: Read + Seek>(
+    owner: u32,
+    field: u32,
+    field_name: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     // ConstantBootstraps translates checked lookup failures to linkage errors.
     code.push(W::LocalSet(TEMPORARY));
     let throwable = linker.classes.load_builtin(Builtin::Throwable);
@@ -587,11 +609,13 @@ fn lookup_field<R: Read + Seek>(
             W::Call(super::concat::word(" does not have member field '", linker)),
             W::LocalGet(field),
             W::Call(name),
-            W::Call(super::concat::word(&format!(" {}'", site.name), linker)),
-            W::Call(linker.concatenate_strings(5)),
+            W::Call(super::concat::word(" ", linker)),
+            field_name,
+            W::Call(super::concat::word("'", linker)),
+            W::Call(linker.concatenate_strings(7)),
         ]);
     } else {
-        code.push(W::Call(super::concat::word(&site.name, linker)));
+        code.push(field_name);
     }
     code.push(W::LocalSet(field));
     exceptions::throw_new_with_message(
@@ -812,6 +836,9 @@ enum RequestedType {
 }
 
 struct MethodCall {
+    // The selected declaration can differ from the symbolic owner for
+    // inherited members and for invokespecial selection.
+    declaring_class: u32,
     invocation: Invocation,
     parameters: Vec<Type>,
     result: Type,
@@ -837,7 +864,8 @@ impl MethodCall {
             .strip_prefix('(')
             .and_then(|descriptor| descriptor.split_once(')'))
             .context("invalid dynamic constant method handle descriptor")?;
-        let (invocation, receiver, varargs) = resolve_invocation(caller, handle, linker)?;
+        let (invocation, receiver, varargs, declaring_class) =
+            resolve_invocation(caller, handle, linker)?;
         let mut parameters: Vec<_> = receiver.into_iter().collect();
         while !remaining.is_empty() {
             let expected = Type::parse(&mut remaining, linker)?;
@@ -862,6 +890,7 @@ impl MethodCall {
             from
         };
         Ok(Self {
+            declaring_class,
             invocation,
             parameters,
             result,
@@ -1000,18 +1029,20 @@ fn resolve_invocation<R: Read + Seek>(
     caller: u32,
     handle: &MethodHandle,
     linker: &mut Linker<R>,
-) -> Result<(Invocation, Option<Type>, bool)> {
+) -> Result<(Invocation, Option<Type>, bool, u32)> {
     let target = &handle.target;
     if handle.kind == 7 {
-        let (function, varargs) =
+        let (function, varargs, declaring_class) =
             linker.constant_special_handle(caller, target, handle.interface)?;
         return Ok((
             Invocation::Special(function),
             Some(Type::Reference(caller)),
             varargs,
+            declaring_class,
         ));
     }
-    let (class, varargs) = linker.constant_handle_owner(caller, target, handle.interface)?;
+    let (class, varargs, declaring_class) =
+        linker.constant_handle_owner(caller, target, handle.interface)?;
     let (invocation, receiver) = match handle.kind {
         5 | 9 => {
             ensure!(
@@ -1043,7 +1074,7 @@ fn resolve_invocation<R: Read + Seek>(
         }
         _ => unreachable!("validated method handle kind"),
     };
-    Ok((invocation, receiver, varargs))
+    Ok((invocation, receiver, varargs, declaring_class))
 }
 
 fn adapt_argument<R: Read + Seek>(
@@ -1118,15 +1149,7 @@ fn argument<R: Read + Seek>(
         return Ok(Type::Reference(class));
     }
     if let Some(descriptor) = file.method_type_constant(index)? {
-        let class = linker
-            .classes
-            .load_builtin(super::language::method_type::BUILTIN);
-        match linker.method_type_constant(caller, &descriptor) {
-            Ok(function) => code.push(W::Call(function)),
-            Err(error) => {
-                super::lower::linkage_throw(linker, error, 0, Some(Value::Ref(class)), code)?
-            }
-        }
+        let class = linker.emit_method_type_literal(caller, index, &descriptor, code)?;
         return Ok(Type::Reference(class));
     }
     Ok(match file.literal(index)? {
@@ -1148,7 +1171,10 @@ fn argument<R: Read + Seek>(
             Type::Reference(class)
         }
         Literal::Class(name) => {
-            let target = linker.cast_target(caller, &name)?;
+            linker.begin_module_reference(caller, index);
+            let target = linker.cast_target(caller, &name);
+            code.extend(linker.finish_module_operand().into_iter().map(W::Call));
+            let target = target?;
             let (Value::Ref(class), load) = linker.class_mirror(target) else {
                 unreachable!()
             };
@@ -1487,6 +1513,7 @@ pub(super) fn direct_handle<R: Read + Seek>(
         return Ok((ty, adapter, varargs));
     }
     let result = call.result;
+    let declaring_class = call.declaring_class;
     let array = linker.classes.load("[Ljava/lang/Object;")?;
     let mut resolution = Resolution::default();
     for (index, &kind) in call.parameters.iter().enumerate() {
@@ -1508,7 +1535,8 @@ pub(super) fn direct_handle<R: Read + Seek>(
     // Once all arguments are on the stack, local zero becomes TEMPORARY.
     // Reserve RESULT so saved arguments use the same layout as dynamic constants.
     let locals = std::iter::once(PAYLOAD).chain(resolution.locals);
-    let adapter = linker.direct_handle_adapter(handle.kind, Body::new(locals, resolution.code));
+    let adapter =
+        linker.direct_handle_adapter(declaring_class, handle, Body::new(locals, resolution.code));
     if let Some(key) = special {
         linker.special_adapters.insert(key, adapter);
     }
