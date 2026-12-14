@@ -6,7 +6,7 @@ use std::{
 use wasm_encoder::{CodeSection, FunctionSection, TypeSection, ValType};
 
 use super::super::{
-    body::{Emission, FunctionTarget},
+    body::{Effect, Emission, FunctionTarget},
     identity,
 };
 use super::{
@@ -64,7 +64,68 @@ impl Batches {
         let mut targets = Vec::with_capacity(definitions.len());
         let mut emitted = vec![true; definitions.len()];
         let mut dispatches = HashMap::new();
-        let empty_initializers = linker.simplify_initializers(definitions);
+        let (empty_initializers, registrations) = linker.simplify_initializers(definitions);
+        if definitions
+            .iter()
+            .any(|d| matches!(d, Definition::Method(_, b) if b.has_catches()))
+        {
+            let mut safe: Vec<_> = empty_initializers
+                .iter()
+                .map(|&empty| {
+                    if empty {
+                        Effect::Never
+                    } else {
+                        Effect::Unknown
+                    }
+                })
+                .collect();
+            for index in registrations {
+                safe[index] = Effect::After(index as u32);
+            }
+            // Literal interning and stack capture only allocate/read GC
+            // objects. Their host failures trap, never raising the Java tag.
+            // Only built-in catch classes can bypass cross-image lookup
+            // for a fresh exception allocated in this image.
+            for (effect, definition) in safe.iter_mut().zip(definitions.iter()) {
+                match definition {
+                    Definition::StringLiteral { .. } => *effect = Effect::Never,
+                    Definition::Array(super::ArrayHelper::Test(class), _)
+                        if linker.classes.builtin(*class).is_some() =>
+                    {
+                        *effect = Effect::Test(*class);
+                    }
+                    _ => {}
+                }
+            }
+            // Short call chains converge quickly. A cycle or an unclassified
+            // target stays potentially throwing, even at the iteration limit.
+            for _ in 0..4 {
+                let mut changed = false;
+                for (i, definition) in definitions.iter().enumerate().rev() {
+                    if safe[i] == Effect::Unknown
+                        && matches!(
+                            linker.queue[i],
+                            Task::Method(_) | Task::ArrayMethod(..) | Task::InternalMethod(..)
+                        )
+                        && let Definition::Method(_, body) = definition
+                        && let Some(effect) = body.exception_effect(&safe)
+                    {
+                        safe[i] = effect;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            for definition in definitions.iter_mut() {
+                if let Definition::Method(_, body) = definition {
+                    body.resolve_catches(&safe, |actual, expected| {
+                        linker.classes.is_subclass(actual, expected)
+                    });
+                }
+            }
+        }
         for (index, (definition, task)) in definitions.iter().zip(&linker.queue).enumerate() {
             if let Definition::Virtual(
                 signature,

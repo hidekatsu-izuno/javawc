@@ -12,8 +12,11 @@ if [[ ${1:-} == --packages ]]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-JAVAWC_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored >&2
-java "${options[@]}" tests/JakartaDeclarations.java "$work/classes" "${1:-$work/missing.tsv}" \
+classes=${JAVAWC_API_CLASSES:-$work/classes}
+if [[ -z ${JAVAWC_API_CLASSES:-} ]]; then
+    JAVAWC_API_OUTPUT="$work/classes" cargo test --locked --lib export_jakarta_declarations -- --ignored >&2
+fi
+java "${options[@]}" tests/JakartaDeclarations.java "$classes" "${1:-$work/missing.tsv}" \
     "$repo/servlet/jakarta.servlet-api/6.1.0/jakarta.servlet-api-6.1.0.jar" \
     "$repo/annotation/jakarta.annotation-api/3.0.0/jakarta.annotation-api-3.0.0.jar" \
     "$repo/inject/jakarta.inject-api/2.0.1/jakarta.inject-api-2.0.1.jar" \

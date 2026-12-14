@@ -155,18 +155,39 @@ impl Resources {
         pack: &mut super::resources::Builder,
     ) -> Result<(Vec<u8>, i64)> {
         let mut payload = super::resources::Payload::default();
-        for (path, file) in &self.files {
-            payload.resource(pack, path, &file.bytes)?;
-        }
+        // Consume files in index order so deferred small blocks can reuse
+        // their buffers and large sources drop as soon as they are packed.
+        let mut metadata = self.encode_index(u32::MAX, true, |path, bytes| {
+            payload.resource_data(pack, path, bytes.into())
+        })?;
         let key = payload.finish(pack)?;
-        let (mut metadata, _) = self.encode(u32::MAX)?;
-        metadata.splice(4..4, key.to_le_bytes());
+        metadata[4..12].copy_from_slice(&key.to_le_bytes());
         Ok((metadata, key))
     }
 
     pub fn encode(self, segment: u32) -> Result<(Vec<u8>, Vec<u8>)> {
+        let mut payload = Vec::new();
+        let output = self.encode_index(segment, false, |_, bytes| {
+            if segment != u32::MAX {
+                payload.extend(bytes);
+            }
+            Ok(())
+        })?;
+        i32::try_from(payload.len()).context("web resources exceed Java array limits")?;
+        Ok((output, payload))
+    }
+
+    fn encode_index(
+        self,
+        segment: u32,
+        reserve_key: bool,
+        mut store: impl FnMut(&str, Vec<u8>) -> Result<()>,
+    ) -> Result<Vec<u8>> {
         let mut output = Vec::new();
         output.extend(segment.to_le_bytes());
+        if reserve_key {
+            output.extend(0i64.to_le_bytes());
+        }
         write_length(&mut output, self.mime_types.len())?;
         for (extension, mime) in self.mime_types {
             write_field(&mut output, extension.as_bytes())?;
@@ -181,7 +202,6 @@ impl Resources {
             write_field(&mut output, path.as_bytes())?;
         }
         write_length(&mut output, self.files.len())?;
-        let mut payload = Vec::new();
         for (path, file) in self.files {
             write_field(&mut output, path.as_bytes())?;
             write_field(&mut output, file.content_type.as_bytes())?;
@@ -190,11 +210,10 @@ impl Resources {
             if let Some(modified) = file.modified {
                 output.extend(modified.to_le_bytes());
             }
-            if segment != u32::MAX {
-                payload.extend(file.bytes);
-            } else if file.static_file {
+            if segment == u32::MAX && file.static_file {
                 output.extend(openssl::sha::sha256(&file.bytes));
             }
+            store(&path, file.bytes)?;
         }
         // Older deployments end immediately after the file table.
         if !self.collisions.is_empty() || !self.origins.is_empty() {
@@ -218,8 +237,7 @@ impl Resources {
                 }
             }
         }
-        i32::try_from(payload.len()).context("web resources exceed Java array limits")?;
-        Ok((output, payload))
+        Ok(output)
     }
 
     pub fn decode(input: &[u8], wasm: &[u8]) -> Result<Self> {
@@ -495,6 +513,42 @@ fn read_text<'a>(input: &mut &'a [u8]) -> Result<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_index_and_blocks_match_borrowed_encoding() -> Result<()> {
+        use super::super::resources::{Builder, Payload};
+        let mut resources = Resources::default();
+        let mut expected = Builder::default();
+        let mut payload = Payload::default();
+        for (i, size) in [0, 37, 4096, 4097, 37].into_iter().enumerate() {
+            let path = format!("/file{i}.txt");
+            let bytes = vec![42; size];
+            payload.resource(&mut expected, &path, &bytes)?;
+            resources.files.insert(
+                path,
+                File {
+                    packed: None,
+                    bytes,
+                    content_type: "text/plain".into(),
+                    static_file: i != 2,
+                    modified: Some(1234),
+                },
+            );
+        }
+        let expected_key = payload.finish(&mut expected)?;
+        let mut actual = Builder::default();
+        let (index, key) = resources.encode_packed(&mut actual)?;
+        assert_eq!(key, expected_key);
+        assert_eq!(actual.finish()?, expected.finish()?);
+        let decoded = Resources::decode_index(&index, &[])?;
+        assert_eq!(decoded.files["/file2.txt"].len(), 4096);
+        assert!(!decoded.files["/file2.txt"].static_file);
+        assert_eq!(
+            decoded.files["/file3.txt"].digest(),
+            openssl::sha::sha256(&[42; 4097])
+        );
+        Ok(())
+    }
 
     #[test]
     fn mixes_entries_with_and_without_timestamps_in_the_same_payload() {

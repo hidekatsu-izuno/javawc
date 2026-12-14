@@ -15,7 +15,10 @@ use crate::wasm::{
 use super::{CAPACITY, CONTENT, Class, DIRECT, Layout, OFFSET, READ_ONLY, cast, check_range};
 
 pub(in crate::wasm::bytecode) const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const STORAGE_FIELDS: &[ValType] = &[EXTERN];
+// The same file handle can also back a plain native segment obtained
+// through a typed buffer. Only the original mapping exposes file controls.
+pub(in crate::wasm::bytecode) const HAS_CONTROLS: u32 = 2;
+pub(super) const STORAGE_FIELDS: &[ValType] = &[EXTERN, ValType::I32, ValType::I32];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -54,7 +57,31 @@ impl Method {
 
         let indexed = matches!(self, Self::Force(true));
         let scratch = if indexed { 3 } else { 1 };
-        if indexed {
+        // Empty mappings have no file descriptor. force also skips
+        // zero-capacity slices, including the indexed bounds check.
+        layout.get(0, CONTENT, code);
+        code.extend([
+            cast(layout.mapped_type),
+            W::StructGet {
+                struct_type_index: layout.mapped_type,
+                field_index: 1,
+            },
+            W::I32Eqz,
+        ]);
+        layout.get(0, CONTENT, code);
+        code.extend([
+            cast(layout.mapped_type),
+            W::StructGet {
+                struct_type_index: layout.mapped_type,
+                field_index: HAS_CONTROLS,
+            },
+            W::I32Eqz,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
+        finish(self, code);
+        code.extend([W::Return, W::End]);
+        if matches!(self, Self::Force(_)) {
             layout.get(0, CAPACITY, code);
             code.push(W::LocalTee(scratch));
             code.extend([
@@ -64,7 +91,9 @@ impl Method {
                 W::Return,
                 W::End,
             ]);
-            check_range(1, 2, scratch, linker, code);
+            if indexed {
+                check_range(1, 2, scratch, linker, code);
+            }
         }
         handle(layout, 0, code);
         code.push(W::I32Const(match self {
@@ -135,6 +164,11 @@ pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
             W::I32WrapI64,
             W::LocalGet(backing),
             W::RefAsNonNull,
+            W::LocalGet(offset),
+            W::LocalGet(size),
+            W::I32WrapI64,
+            W::I32Add,
+            W::I32Const(1),
             W::StructNew(storage),
             W::LocalGet(offset),
             W::I32Const(if read_only {
@@ -142,6 +176,8 @@ pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
             } else {
                 DIRECT
             }),
+            W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+            W::I64Const(0),
             W::StructNew(class),
             if read_only { W::Else } else { W::End },
         ]);
@@ -149,12 +185,17 @@ pub(in crate::wasm::bytecode) fn construct<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode) fn test(layout: Layout, object: u32, code: &mut Vec<W<'static>>) {
-    layout.get(object, CONTENT, code);
+    if layout.character || layout.integral.is_some() {
+        layout.backing(object, code);
+    } else {
+        layout.view_backing(object, code);
+    }
     code.push(W::RefTestNonNull(HeapType::Concrete(layout.mapped_type)));
 }
 
 fn handle(layout: Layout, object: u32, code: &mut Vec<W<'static>>) {
-    layout.get(object, CONTENT, code);
+    // Check the direct buffer's arena at the point of actual access.
+    layout.backing(object, code);
     code.extend([
         cast(layout.mapped_type),
         W::StructGet {
@@ -228,7 +269,10 @@ pub(super) fn copy<R: Read + Seek>(
 }
 
 // Source backing and byte offset, destination backing and byte offset, length.
-pub(super) fn copy_bytes<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn copy_bytes<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.push(W::Call(linker.import(Import::NioMappedCopy)));
     reject_status(linker, code);
 }

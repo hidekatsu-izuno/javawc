@@ -9,8 +9,10 @@ use crate::wasm::{
     archive_runtime::{Import, filesystem::mapping as abi},
     bytecode::{
         Body,
-        documents::field,
+        documents::{field, throw, virtual_call},
         exceptions::{Builtin, PAYLOAD},
+        foreign,
+        instant::static_call,
         link::Linker,
         nio,
     },
@@ -22,6 +24,7 @@ use super::{
 };
 
 const MAP: &str = "(Ljava/nio/channels/FileChannel$MapMode;JJ)Ljava/nio/MappedByteBuffer;";
+const MAP_SEGMENT: &str = "(Ljava/nio/channels/FileChannel$MapMode;JJLjava/lang/foreign/Arena;)Ljava/lang/foreign/MemorySegment;";
 const ORDINAL: u32 = 1;
 pub(in crate::wasm::bytecode) const MODES: &[&str] = &["READ_ONLY", "READ_WRITE", "PRIVATE"];
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
@@ -30,6 +33,8 @@ pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32];
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Map,
+    SegmentFallback,
+    MapSegment,
     Name,
 }
 
@@ -38,6 +43,8 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::Channel(Kind::File), "map", MAP) => Self::Abstract,
         (Class::Channel(Kind::WasiFile), "map", MAP) => Self::Map,
+        (Class::Channel(Kind::File), "map", MAP_SEGMENT) => Self::SegmentFallback,
+        (Class::Channel(Kind::WasiFile), "map", MAP_SEGMENT) => Self::MapSegment,
         (Class::Channel(Kind::MapMode), "toString", "()Ljava/lang/String;") => Self::Name,
     }
 
@@ -57,10 +64,67 @@ impl Method {
                 Vec::new()
             }
             Self::Map => map(linker, &mut code)?,
+            Self::SegmentFallback => {
+                // Custom providers need not implement the Java 22 overload.
+                throw(Builtin::UnsupportedOperationException, linker, &mut code);
+                Vec::new()
+            }
+            Self::MapSegment => {
+                map_segment(linker, &mut code)?;
+                Vec::new()
+            }
         };
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+fn map_segment<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+    // The arena overload checks the caller's scope and negative ranges even
+    // on a closed channel, before any operation that could extend the file.
+    for (local, message) in [(1, "Mode is null"), (4, "Arena is null")] {
+        code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+        output::throw_message(Builtin::NullPointerException, message, linker, code);
+        code.push(W::End);
+    }
+    code.extend([
+        W::LocalGet(4),
+        W::Call(virtual_call(
+            Builtin::Foreign(foreign::Class::Arena),
+            "scope",
+            "()Ljava/lang/foreign/MemorySegment$Scope;",
+            linker,
+        )?),
+        W::Call(foreign::scope_check_function(linker)?),
+    ]);
+    nonnegative(
+        2,
+        Some("Requested bytes offset must be >= 0."),
+        linker,
+        code,
+    );
+    nonnegative(3, Some("Requested bytes size must be >= 0."), linker, code);
+
+    // Reuse the mapped buffer's region and page-relative offset. The buffer
+    // implementation also enforces the current signed 32-bit storage limit.
+    let heap = Builtin::Foreign(foreign::Class::Heap);
+    let caller = linker.classes.load_builtin(heap);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::Call(virtual_call(builtin(Kind::File), "map", MAP, linker)?),
+        W::LocalGet(4),
+        W::Call(static_call(
+            caller,
+            heap,
+            "mappedSegment",
+            "(Ljava/nio/MappedByteBuffer;Ljava/lang/foreign/Arena;)Ljava/lang/foreign/MemorySegment;",
+            linker,
+        )?),
+    ]);
+    Ok(())
 }
 
 fn map<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {

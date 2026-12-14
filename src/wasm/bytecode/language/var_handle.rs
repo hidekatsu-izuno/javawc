@@ -1,4 +1,4 @@
-//! Signature-polymorphic access through array, byte-array view and field VarHandles.
+//! Signature-polymorphic access through array, byte view, field and segment VarHandles.
 
 pub(in crate::wasm::bytecode) mod lazy;
 mod view;
@@ -35,6 +35,11 @@ use crate::wasm::archive_runtime::Import;
 
 const HANDLES: Builtin = Builtin::Language(Class::MethodHandles);
 pub(in crate::wasm::bytecode) const HANDLE: Builtin = Builtin::Language(Class::VarHandle);
+pub(in crate::wasm::bytecode) const SEGMENT_HANDLE: Builtin =
+    Builtin::Language(Class::SegmentVarHandle);
+const SEGMENT_COORDINATES: u32 = 5;
+const SEGMENT_VARIABLE: u32 = 6;
+const SEGMENT_MODES: u32 = 7;
 const ARRAY: Builtin = Builtin::Language(Class::ArrayVarHandle);
 pub(in crate::wasm::bytecode) const ARRAY_FACTORY: &str =
     "(Ljava/lang/Class;)Ljava/lang/invoke/VarHandle;";
@@ -81,6 +86,7 @@ pub(in crate::wasm::bytecode) enum Method {
     HasExactBehavior,
     InvokeBehavior(bool, bool),
     FieldBehavior(bool),
+    SegmentBehavior(bool),
 }
 
 impl Method {
@@ -148,7 +154,7 @@ impl Method {
         }
         if matches!(
             builtin,
-            HANDLE | VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE
+            HANDLE | VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE
         ) {
             let method = Self::METHODS
                 .iter()
@@ -162,6 +168,9 @@ impl Method {
                 }
                 (fields::FIELD_HANDLE, Self::InvokeBehavior(exact, _)) => {
                     Some(Self::FieldBehavior(exact))
+                }
+                (SEGMENT_HANDLE, Self::InvokeBehavior(exact, _)) => {
+                    Some(Self::SegmentBehavior(exact))
                 }
                 (HANDLE, _) => Some(method),
                 _ => None,
@@ -196,8 +205,10 @@ impl Method {
                     .iter()
                     .filter_map(move |&(name, descriptor, method)| {
                         (builtin == HANDLE
-                            || matches!(builtin, VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE)
-                                && matches!(method, Self::InvokeBehavior(..)))
+                            || matches!(
+                                builtin,
+                                VIEW | BUFFER_VIEW | ARRAY | fields::FIELD_HANDLE | SEGMENT_HANDLE
+                            ) && matches!(method, Self::InvokeBehavior(..)))
                         .then_some((name, descriptor))
                     }),
             )
@@ -210,6 +221,7 @@ impl Method {
             | Self::InvokeBehavior(..)
             | Self::ArrayBehavior(_)
             | Self::FieldBehavior(_) => 16,
+            Self::SegmentBehavior(_) => 22,
             _ => 9,
         }
     }
@@ -283,6 +295,7 @@ impl Method {
             Self::HasExactBehavior => field(class, EXACT, 0, code),
             Self::InvokeBehavior(exact, true)
             | Self::ArrayBehavior(exact)
+            | Self::SegmentBehavior(exact)
             | Self::FieldBehavior(exact) => {
                 field(class, EXACT, 0, code);
                 code.extend([
@@ -299,6 +312,7 @@ impl Method {
                 let end = match self {
                     Self::ArrayBehavior(_) => 5,
                     Self::FieldBehavior(_) => 7,
+                    Self::SegmentBehavior(_) => SEGMENT_MODES + 1,
                     _ => 3,
                 };
                 for slot in 3..end {
@@ -499,6 +513,9 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
     };
     let mut code = Vec::new();
     nonnull(0, linker, &mut code);
+    if linker.classes.target_release() >= 22 {
+        super::super::foreign::variable::call_site(reference, types.len(), linker, &mut code)?;
+    }
     // Cooperative guest threads observe program order. Field and array element
     // operations are already indivisible between scheduling points.
     let (write, ordered) = match reference.name.as_str() {

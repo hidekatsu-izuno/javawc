@@ -49,6 +49,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         }
         "-o" | "--output" if action == "compile" => Single("output"),
         "--entry" | "--servlet" if action == "compile" => Single("entrypoint"),
+        "--lifetime-report" if action == "compile" => Single("lifetime-report"),
         "--split-report" if action == "compile" => Single("split-report"),
         "--split-jar" if action == "compile" => Append,
         "--wasi-http-component" if action == "compile" => Flag,

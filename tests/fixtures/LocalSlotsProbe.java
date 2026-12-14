@@ -47,6 +47,12 @@ public class LocalSlotsProbe {
         return result;
     }
 
+    static Object overwrite(int n) {
+        Object result = produce(n);
+        result = produce(n + 1);
+        return result;
+    }
+
     public static void main(String[] args) {
         System.out.println(sum(4));
         try {
@@ -57,6 +63,13 @@ public class LocalSlotsProbe {
             System.out.println(site.getMethodName() + "/" + site.getLineNumber());
         }
         System.out.println(run(7));
+        System.out.println(overwrite(7));
+        try {
+            overwrite(3);
+            throw new AssertionError();
+        } catch (IllegalStateException expected) {
+            System.out.println(expected.getMessage());
+        }
         System.out.println(calls);
     }
 }

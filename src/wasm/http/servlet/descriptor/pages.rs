@@ -381,6 +381,21 @@ impl Page<'_> {
         Ok(())
     }
 
+    // Static includes and constant EL can share a writer call. Never
+    // coalesce across a dispatch or a request-dependent expression.
+    fn literal(&mut self, text: &str) {
+        // Repeated includes should still share constant-pool entries.
+        // Leave long source literals intact for the classfile writer.
+        const MERGE_LIMIT: usize = 512;
+        if let Some(Part::Text(previous)) = self.parts.last_mut()
+            && previous.len() + text.len() <= MERGE_LIMIT
+        {
+            previous.push_str(text);
+        } else if !text.is_empty() {
+            self.parts.push(Part::Text(text.into()));
+        }
+    }
+
     fn text(&mut self, mut text: &str, line: &mut usize) -> Result<()> {
         let source = text;
         if self.trim && text.trim().is_empty() {
@@ -390,13 +405,12 @@ impl Page<'_> {
             && let Some((before, tail)) = text.split_once("${")
         {
             if let Some(literal) = before.strip_suffix('\\') {
-                self.parts.push(Part::Text(format!("{literal}${{")));
+                self.literal(literal);
+                self.literal("${");
                 text = tail;
                 continue;
             }
-            if !before.is_empty() {
-                self.parts.push(Part::Text(before.into()));
-            }
+            self.literal(before);
             let (value, rest) = tail
                 .split_once('}')
                 .context("unclosed EL expression")
@@ -404,12 +418,13 @@ impl Page<'_> {
                 .inspect_err(|_| {
                     *line += source[..source.len() - tail.len()].matches('\n').count();
                 })?;
-            self.parts.push(Part::Expression(value));
+            match value {
+                Value::Literal(text) => self.literal(&text),
+                other => self.parts.push(Part::Expression(other)),
+            }
             text = rest;
         }
-        if !text.is_empty() {
-            self.parts.push(Part::Text(text.into()));
-        }
+        self.literal(text);
         Ok(())
     }
 }
@@ -444,6 +459,58 @@ fn attributes(mut text: &str) -> Result<BTreeMap<&str, &str>> {
 
 fn expression(text: &str) -> Result<Value> {
     let expr = text.trim();
+    match expr {
+        "null" => return Ok(Value::Literal(String::new())),
+        "true" | "false" => return Ok(Value::Literal(expr.into())),
+        _ => {}
+    }
+    if let Some(value) = quoted(expr) {
+        let delimiter = expr.chars().next().unwrap();
+        ensure!(
+            !value.contains([delimiter, '\\']),
+            "unsupported EL string {expr}"
+        );
+        return Ok(Value::Literal(value.into()));
+    }
+    if let Ok(number) = expr.parse::<i64>()
+        && !expr.starts_with('+')
+    {
+        return Ok(Value::Literal(number.to_string()));
+    }
+    let negated = expr
+        .strip_prefix('!')
+        .or_else(|| expr.strip_prefix("not")?.strip_prefix(char::is_whitespace));
+    let negate = negated.is_some();
+    if let Some(operand) = negated
+        .unwrap_or(expr)
+        .trim_start()
+        .strip_prefix("empty")
+        .and_then(|s| s.strip_prefix(char::is_whitespace))
+    {
+        let operand = operand.trim();
+        if matches!(operand, "null" | "true" | "false")
+            || quoted(operand).is_some()
+            || operand.parse::<i64>().is_ok()
+        {
+            let Value::Literal(text) = expression(operand)? else {
+                bail!("unsupported EL empty operand {operand}");
+            };
+            return Ok(Value::Literal((text.is_empty() ^ negate).to_string()));
+        }
+        let value = property(operand)?;
+        ensure!(
+            !matches!(value, Value::Attribute(_) | Value::ApplicationAttribute(_)),
+            "unsupported EL empty operand {operand}"
+        );
+        return Ok(Value::EmptyString {
+            value: Box::new(value),
+            negate,
+        });
+    }
+    property(expr)
+}
+
+fn property(expr: &str) -> Result<Value> {
     if let Some(property) = expr.strip_prefix("pageContext.request.") {
         let getter = match property {
             "method" => "getMethod",

@@ -73,7 +73,8 @@ impl Constructor {
         if class == Servlet(super::super::servlet::Class::Unavailable) && descriptor != MESSAGE {
             return None;
         }
-        if class == Desktop(super::super::desktop::Class::AwtError) && descriptor != MESSAGE {
+        if matches!(class, Desktop(super::super::desktop::Class::AwtError)
+            | ZipReader(super::super::zip_reader::Class::ZipError)) && descriptor != MESSAGE {
             return None;
         }
 
@@ -160,7 +161,11 @@ impl Constructor {
                 | Crypto(super::super::crypto::Class::CertPathValidatorError)
                 | Crypto(super::super::crypto::Class::CertificateRevoked)
                 | Document(
-                    super::super::documents::Class::SaxParsingError
+                    super::super::documents::Class::DomException
+                        | super::super::documents::Class::EventException
+                        | super::super::documents::Class::LSException
+                        | super::super::documents::Class::RangeException
+                        | super::super::documents::Class::SaxParsingError
                         | super::super::documents::Class::JsonParsingError
                 )
         ) || matches!(
@@ -176,6 +181,9 @@ impl Constructor {
         {
             return None;
         }
+        if matches!(class, Xpath(_)) && !matches!(descriptor, MESSAGE | CAUSE) {
+            return None;
+        }
         let http_timeout = matches!(
             class,
             Http(super::super::http::Class::Timeout | super::super::http::Class::ConnectTimeout)
@@ -184,6 +192,8 @@ impl Constructor {
         let cause_message = matches!(
             class,
             Throwable
+                | Datatype(super::super::datatype::Class::ConfigException)
+                | Xpath(_)
                 | Exception
                 | RuntimeException
                 | DateTimeException
@@ -578,13 +588,13 @@ impl ThrowableMethod {
             (MissingResourceException, "getKey", GET_MESSAGE) => {
                 Operation::ResourceField(RESOURCE_KEY)
             }
-            (Throwable, "printStackTrace", EMPTY) => Operation::PrintTrace(None),
-            (Throwable, "printStackTrace", descriptor)
+            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", EMPTY) => Operation::PrintTrace(None),
+            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", descriptor)
                 if descriptor == stack_trace::Sink::Stream.print_descriptor() =>
             {
                 Operation::PrintTrace(Some(stack_trace::Sink::Stream))
             }
-            (Throwable, "printStackTrace", descriptor)
+            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", descriptor)
                 if descriptor == stack_trace::Sink::Writer.print_descriptor() =>
             {
                 Operation::PrintTrace(Some(stack_trace::Sink::Writer))
@@ -594,6 +604,7 @@ impl ThrowableMethod {
             (Throwable, "setStackTrace", SET_TRACE) => Operation::SetTrace,
             (Throwable, "getMessage", GET_MESSAGE) => Operation::Message,
             (Throwable, "getLocalizedMessage", GET_MESSAGE) => Operation::LocalizedMessage,
+            (Xpath(super::super::xpath::Class::Error), "getCause", GET_CAUSE) => Operation::Cause,
             (Throwable, "getCause", GET_CAUSE) => Operation::SynchronizedCause,
             (
                 ClassNotFoundException | ExceptionInInitializerError | UndeclaredThrowableException,

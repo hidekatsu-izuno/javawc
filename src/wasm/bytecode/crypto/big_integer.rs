@@ -166,10 +166,12 @@ impl Op {
             }
             Self::Bytes { signed, range } => bytes(class, signed, range, linker, code),
             Self::Value => {
+                // A static factory may be the only allocation in the archive.
+                // Register its result as a receiver for virtual calls.
                 code.extend([
                     W::LocalGet(0),
                     W::Call(linker.import(Import::BigIntegerFromLong)),
-                    W::StructNew(class),
+                    W::StructNew(instance(BigInteger, linker)),
                 ]);
                 Ok(vec![])
             }

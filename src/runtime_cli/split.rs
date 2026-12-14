@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use javawc::wasm::split::{self, HOST, Manifest, PACK, SECTION};
 use std::{
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -31,6 +32,15 @@ impl Libraries {
         path: &Path,
         overrides: &[(String, PathBuf, OsString)],
     ) -> Result<Self> {
+        Self::open_inspected(bytes, path, overrides, &mut HashMap::new())
+    }
+
+    pub fn open_inspected(
+        bytes: &[u8],
+        path: &Path,
+        overrides: &[(String, PathBuf, OsString)],
+        inspected: &mut HashMap<&str, Vec<u8>>,
+    ) -> Result<Self> {
         let Some(json) = section(bytes, SECTION)? else {
             return Ok(Self::default());
         };
@@ -57,9 +67,12 @@ impl Libraries {
                     path.with_extension("libs")
                         .join(format!("{}.wasm", part.name))
                 });
-            let content = std::fs::read(&file).with_context(|| {
-                format!("loading split module {} from {}", part.name, file.display())
-            })?;
+            let content = match inspected.remove(part.name.as_str()) {
+                Some(bytes) => bytes,
+                None => std::fs::read(&file).with_context(|| {
+                    format!("loading split module {} from {}", part.name, file.display())
+                })?,
+            };
             ensure!(
                 split::digest(&content) == part.sha256,
                 "split module {} SHA-256 mismatch: {}",

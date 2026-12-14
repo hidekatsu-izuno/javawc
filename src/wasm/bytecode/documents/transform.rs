@@ -701,7 +701,7 @@ fn feature<R: Read + Seek>(
     }
 }
 
-fn read_source<R: Read + Seek>(
+pub(super) fn read_source<R: Read + Seek>(
     source: u32,
     class: u32,
     input: u32,

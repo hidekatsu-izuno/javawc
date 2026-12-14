@@ -395,6 +395,17 @@ impl Op {
                     field(class, op::LISTENER_KEYS_FIELD, 0, code);
                     code.push(NULL.clone());
                     field(class, op::LISTENER_TRUST_FIELD, 0, code);
+                    // A zero limit selects the record size when TLS is initialized.
+                    field(class, packet_field(owner), 0, code);
+                    code.extend([
+                        W::I32Eqz,
+                        W::If(BlockType::Result(ValType::I32)),
+                        W::I32Const(super::DEFAULT_TLS_PACKET_SIZE),
+                        W::Else,
+                    ]);
+                    field(class, packet_field(owner), 0, code);
+                    code.push(W::End);
+                    field(class, packet_field(owner) + 1, 0, code);
                     code.push(W::StructNew(instance(SslSocketImpl, linker)));
                 } else {
                     construct(2, false, None, linker, code);
@@ -613,6 +624,9 @@ impl Op {
                     field(class, matchers_field(owner), 0, code);
                     native(class, code);
                     control(op::GET_CIPHER_ORDER, W::I32Const(0), linker, code);
+                    let packet = packet_field(owner);
+                    field(class, packet, 0, code);
+                    field(class, packet + 1, 0, code);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -740,6 +754,14 @@ fn server_names_field(class: Class) -> u32 {
         op::LISTENER_SERVER_NAMES_FIELD
     } else {
         op::SERVER_NAMES_FIELD
+    }
+}
+
+fn packet_field(class: Class) -> u32 {
+    if is_ssl_server(class) {
+        op::LISTENER_TRUST_FIELD + 1
+    } else {
+        op::TRUST_MANAGER_FIELD + 1
     }
 }
 
@@ -920,6 +942,13 @@ fn construct<R: Read + Seek>(
                 field_index: jca::SSL_CONTEXT_TRUST,
             },
         ]);
+        // The listener has no TLS record layer until a connection is accepted.
+        let packet = if server {
+            0
+        } else {
+            super::DEFAULT_TLS_PACKET_SIZE
+        };
+        code.extend([W::I32Const(packet), W::I32Const(0)]);
     }
     code.push(W::StructNew(instance(class, linker)));
 }
@@ -1176,6 +1205,7 @@ fn configure<R: Read + Seek>(
         code.push(W::End);
         super::sni::copy_requested_names(class, server_names_field(owner), params, code);
         super::sni::copy_matchers(class, matchers_field(owner), params, code);
+        super::copy_packet_parameters(class, packet_field(owner), params, code);
     }
     Ok(locals)
 }

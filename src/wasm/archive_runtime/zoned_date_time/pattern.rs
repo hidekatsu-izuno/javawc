@@ -4,7 +4,10 @@ use super::*;
 
 mod builder;
 mod offset;
+mod preset;
 mod resolved;
+
+pub use preset::Preset;
 
 pub use builder::LookupEntry;
 pub use resolved::Resolved;
@@ -615,7 +618,19 @@ impl Part {
                 set(target, parser.number(width, max)?, first)?;
             }
             Field::Fraction => {
-                let nanos = parser.number(width, width)? as i32 * 10_i32.pow((9 - width) as u32);
+                // Older fraction parsers point at the first invalid digit
+                // when the full field fits, but at its start for short input.
+                let digits = if matches!(release, 8 | 11) && parser.text.len() - first >= width {
+                    let mut digits = 0;
+                    for _ in 0..width {
+                        digits = digits * 10
+                            + parser.digit().ok_or_else(|| ParseError::syntax(parser.position))?;
+                    }
+                    digits
+                } else {
+                    parser.number(width, width)? as i32
+                };
+                let nanos = digits * 10_i32.pow((9 - width) as u32);
                 set(&mut fields.nanos, nanos, first)?;
             }
             Field::Offset(letter) => {

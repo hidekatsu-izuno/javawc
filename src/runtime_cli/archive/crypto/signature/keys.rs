@@ -13,6 +13,7 @@ use openssl::{
 use openssl_sys as ffi;
 
 use super::*;
+mod components;
 mod specs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +198,7 @@ pub(in crate::runtime_cli::archive::crypto) fn key_name(id: Id) -> &'static str 
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     specs::link(linker)?;
+    components::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::AsymmetricOpen.name(),

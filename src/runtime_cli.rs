@@ -332,7 +332,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &directories,
             &environment,
             &processes,
-            &preloads,
+            core_host::Preloads::new(&preloads),
             open_cache().as_ref(),
         ));
     }
@@ -527,14 +527,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         }
     } else {
         let core = read(&module)?;
-        let mut needs_runtime = core_host::requires_runtime(&core);
-        let mut needs_launch_properties = javawc::wasm::uses_vm_launch_properties(&core);
-        for (_, path, _) in &preloads {
-            if let Ok(bytes) = fs::read(path) {
-                needs_runtime |= core_host::requires_runtime(&bytes);
-                needs_launch_properties |= javawc::wasm::uses_vm_launch_properties(&bytes);
-            }
-        }
+        let mut inputs = core_host::Preloads::new(&preloads);
+        let (needs_runtime, needs_launch_properties) = inputs.inspect(&core);
         launch_properties(needs_launch_properties, &mut environment);
         if needs_runtime {
             return embedded_status(core_host::run(
@@ -545,7 +539,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &directories,
                 &environment,
                 &processes,
-                &preloads,
+                inputs,
                 open_cache().as_ref(),
             ));
         }
@@ -590,7 +584,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                     &directories,
                     &environment,
                     &processes,
-                    &preloads,
+                    core_host::Preloads::new(&preloads),
                     open_cache().as_ref(),
                 ));
             }

@@ -14,6 +14,7 @@ pub(super) mod enum_map;
 pub(super) mod enum_set;
 pub(super) use enum_set::from_ordinal_bits;
 mod list;
+pub use list::compile_array_list_step;
 pub(super) use list::{ELEMENTS as ARRAY_LIST_ELEMENTS, SIZE as ARRAY_LIST_SIZE};
 pub(super) mod locale;
 pub(super) use list::MOD_COUNT as LIST_MOD_COUNT;

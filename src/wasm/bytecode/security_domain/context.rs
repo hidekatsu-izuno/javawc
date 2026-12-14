@@ -474,7 +474,25 @@ pub(in crate::wasm::bytecode) fn controller_get<R: Read + Seek>(
         // the default capture cannot grant a Java permission.
         code.push(W::LocalSet(0));
         field(context, DOMAINS, 0, code);
-        code.extend([W::RefNull(NULL_REF), W::StructNew(context)]);
+        let thread = linker.classes.load_builtin(Builtin::Thread);
+        let combiner = linker.builtin_instance(Builtin::Auth(super::super::auth::Class::Combiner));
+        code.extend([
+            W::Call(linker.current_thread()),
+            cast(thread),
+            W::StructGet {
+                struct_type_index: thread,
+                field_index: super::super::threads::SUBJECT,
+            },
+            W::LocalTee(1),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+            W::LocalGet(1),
+            W::StructNew(combiner),
+            W::End,
+            W::StructNew(context),
+        ]);
     }
     Ok(vec![PAYLOAD; 2])
 }

@@ -250,6 +250,7 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Adapter(adapters::Method::Text(_, adapters::Encoding::Charset)) => 10,
+            Self::Map(mapping::Method::SegmentFallback | mapping::Method::MapSegment) => 22,
             Self::Socket(method) => method.since(),
             _ => 8,
         }

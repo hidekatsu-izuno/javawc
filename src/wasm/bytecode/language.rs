@@ -94,6 +94,7 @@ pub(super) enum Class {
     ByteBufferVarHandle,
     ByteArrayVarHandle,
     FieldVarHandle,
+    SegmentVarHandle,
     SwitchPoint,
     CallSite,
     ConstantCallSite,
@@ -115,7 +116,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 166] = [
+    pub const ALL: [Self; 167] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -171,6 +172,7 @@ impl Class {
         Self::ByteBufferVarHandle,
         Self::ByteArrayVarHandle,
         Self::FieldVarHandle,
+        Self::SegmentVarHandle,
         Self::SwitchPoint,
         Self::CallSite,
         Self::ConstantCallSite,
@@ -404,6 +406,7 @@ impl Class {
             Self::ByteBufferVarHandle => "javawc/internal/ByteBufferViewVarHandle",
             Self::ByteArrayVarHandle => "javawc/internal/ByteArrayViewVarHandle",
             Self::FieldVarHandle => "javawc/internal/FieldVarHandle",
+            Self::SegmentVarHandle => "javawc/internal/SegmentVarHandle",
             Self::SwitchPoint => "java/lang/invoke/SwitchPoint",
             Self::CallSite => "java/lang/invoke/CallSite",
             Self::ConstantCallSite => "java/lang/invoke/ConstantCallSite",

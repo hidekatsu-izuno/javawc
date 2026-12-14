@@ -136,6 +136,14 @@ def request(port, method, path):
             for field in fields:
                 connection.putheader("Accept-Language", field)
             connection.endheaders()
+        elif session_cookie_order_probe and path.endswith("/duplicates"):
+            connection.request("GET", "/session-cookie-order/session-first")
+            seed = connection.getresponse()
+            seed.read()
+            session = seed.getheader("Set-Cookie").split(";", 1)[0]
+            connection.request(method, path, headers={"Cookie": f"JSESSIONID=old; {session}; JSESSIONID=last"})
+        elif session_cookie_order_probe and path.endswith("/stale"):
+            connection.request(method, path, headers={"Cookie": "JSESSIONID=old; JSESSIONID=last"})
         elif date_headers_probe:
             target, *fields = path
             connection.putrequest(method, target)
@@ -405,7 +413,7 @@ if writer_surrogate_probe:
 
 if session_cookie_order_probe:
     cases = [("GET", f"/session-cookie-order/{mode}") for mode in (
-        "sequence", "session-first", "collide", "rotate", "replaced", "committed-rotate",
+        "sequence", "session-first", "collide", "rotate", "replaced", "committed-rotate", "duplicates", "stale",
     )]
 
 if fixed_length_probe:
@@ -682,8 +690,9 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 [generated, "pref=between", "JSESSIONID=wrong-two", "Jsessionid=case-different",
                  "JSESSIONID-shadow=prefix-different"], [generated, "pref=between", generated],
                 ["custom=only", generated], [generated, "pref=after"]]
-        if ([(status, cookies) for status, cookies, _ in expected] != [(200, cookies) for cookies in wire]
-                or not expected[-1][2].endswith(b"rotated=true")):
+        if ([(status, cookies) for status, cookies, _ in expected[:6]] != [(200, cookies) for cookies in wire]
+                or not expected[5][2].endswith(b"rotated=true")
+                or expected[6:] != [(200, [], b"live:true:true"), (200, [], b"last:false:true")]):
             raise RuntimeError(f"Tomcat session cookie order probe failed: {expected}")
     if fixed_length_probe:
         results = [(200, "7", b"part", False), (200, "7", b"\xc3\xa9\xe2\x82\xac", False),
@@ -763,7 +772,9 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
         if any(item[0] != (404 if path in private_paths else 200)
-               for (_, path), item in zip(cases, expected)) or expected[2][2] != "こんにちは\nname=A / example\n".encode():
+               for (_, path), item in zip(cases, expected)) or expected[2][2] != ("こんにちは\nname=A / example\n"
+                   "ab:true:false::-123:0\nfalse:true:false:false:true\n"
+                   "true:false:true:true:false:false:true\n").encode():
             raise RuntimeError(f"Tomcat JSP rendering failed: {[(x[0], x[2][:200] if len(x)>1 else None) for x in expected]}")
     if jsp_file_probe:
         pages = (b"page /WEB-INF/page.jsp inherited local", b"second /another.jsp inherited null",

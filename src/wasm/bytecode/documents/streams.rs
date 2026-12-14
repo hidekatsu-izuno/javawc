@@ -648,7 +648,7 @@ pub(in crate::wasm::bytecode) fn string_decode<R: Read + Seek>(
 /// The caller has proved that the name is a built-in constant. Preserve the
 /// argument evaluation and the receiver check, and always produce fresh bytes.
 pub(in crate::wasm::bytecode) fn known_string_encoding<R: Read + Seek>(
-    utf8: bool,
+    kind: i32,
     linker: &mut Linker<R>,
 ) -> Result<(crate::wasm::bytecode::Signature, crate::wasm::bytecode::Body)> {
     use crate::wasm::bytecode::{Body, Signature, Value};
@@ -659,14 +659,9 @@ pub(in crate::wasm::bytecode) fn known_string_encoding<R: Read + Seek>(
     nonnull(0, linker, &mut code);
     nonnull(1, linker, &mut code);
     code.extend(standard::text(0, string, chars));
-    if utf8 {
-        // TextEncode defines a null label as UTF-8 for every target release.
-        code.push(NONE);
-    } else {
-        code.extend(standard::text(1, string, chars));
-    }
+    code.push(W::I32Const(kind));
     template("[B", linker, &mut code)?;
-    code.extend([W::Call(linker.import(Import::TextEncode)), W::End]);
+    code.extend([W::Call(linker.import(Import::TextEncodeKnown)), W::End]);
     Ok((
         Signature {
             params: vec![Value::Ref(string); 2],

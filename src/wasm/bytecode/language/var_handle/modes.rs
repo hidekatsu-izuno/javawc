@@ -22,7 +22,7 @@ pub(super) const METHODS: &[(&str, &str, Method)] = &[
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::wasm::bytecode::language) enum Group {
+pub(in crate::wasm::bytecode) enum Group {
     Load,
     Write,
     Compare,
@@ -36,7 +36,7 @@ use Group::*;
 macro_rules! modes {
     ($($constant:ident $method:ident $group:ident),* $(,)?) => {
         pub(in crate::wasm::bytecode) const NAMES: &[&str] = &[$(stringify!($constant)),*];
-        pub(in crate::wasm::bytecode::language) const ACCESS: &[(&str, &str, Group)] = &[$((
+        pub(in crate::wasm::bytecode) const ACCESS: &[(&str, &str, Group)] = &[$((
             stringify!($method),
             match $group {
                 Write => ERASED_SET,
@@ -155,6 +155,18 @@ pub(super) fn supported<R: Read + Seek>(
     nonnull(1, linker, code);
     let mode = linker.classes.load_builtin(MODE);
     let member = linker.classes.load_builtin(fields::FIELD_HANDLE);
+
+    if linker.classes.target_release() >= 22 {
+        let segment = linker.classes.load_builtin(SEGMENT_HANDLE);
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(segment)),
+            W::If(BlockType::Empty),
+        ]);
+        field(segment, SEGMENT_MODES, 0, code);
+        field(mode, 1, 1, code);
+        code.extend([W::I32ShrU, W::I32Const(1), W::I32And, W::Return, W::End]);
+    }
 
     let normal = mask(&[Load, Write, Compare, Exchange, Set]);
     let all = normal | mask(&[Add, Bits]);

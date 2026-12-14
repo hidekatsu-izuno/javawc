@@ -2559,6 +2559,7 @@ impl<R> Classes<R> {
             super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
             Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
             Builtin::Language(super::language::Class::ArrayVarHandle) => &[PAYLOAD; 2],
+            Builtin::Language(super::language::Class::SegmentVarHandle) => &[PAYLOAD,ValType::I32,PAYLOAD,PAYLOAD,ValType::I32],
             Builtin::Language(super::language::Class::FieldVarHandle) => {
                 super::language::var_handle::fields::FIELDS
             }
@@ -2652,6 +2653,20 @@ impl<R> Classes<R> {
             Builtin::Prefs(class) => class.fields(),
             Builtin::Beans(class) => class.fields(),
             Builtin::Sql(class) => class.fields(),
+            Builtin::Jgss(class) => class.fields(),
+            Builtin::Catalog(class) => class.fields(),
+            Builtin::Datatype(class) => class.fields(),
+            Builtin::Xpath(class) => class.fields(),
+            Builtin::Auth(class) => class.fields(),
+            Builtin::Login(class) => class.fields(),
+            Builtin::Sasl(class) => class.fields(),
+            Builtin::Kerberos(class) => class.fields(),
+            Builtin::LegacyCert(class) => class.fields(),
+            Builtin::RowMeta(class) => class.fields(),
+            Builtin::RowBase(class) => class.fields(),
+            Builtin::RowSerial(class) => class.fields(),
+            Builtin::RowSet(class) => class.fields(),
+            Builtin::Foreign(class) => class.fields(),
             Builtin::Desktop(class) => class.fields(),
             Builtin::ZipReader(class) => class.fields(),
             Builtin::Services(class) => class.fields(),

@@ -332,6 +332,9 @@ ${pageContext.request.method}:${pageContext.request.contextPath}:${pageContext.r
 JSP
     cat >"$work/app/hello.jsp" <<'JSP'
 <%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>name=${param.name} / ${header['X-Test']}
+${'a'}${"b"}:${true}:${false}:${null}:${-123}:${0}
+${empty param.name}:${empty param.absent}:${empty header['X-Test']}:${empty initParam['site.name']}:${empty pageContext.request.pathInfo}
+${not empty param.name}:${!empty param.absent}:${! empty header['X-Test']}:${empty null}:${not empty ''}:${empty 0}:${not empty false}
 JSP
     cat >"$work/app/WEB-INF/view.jsp" <<'JSP'
 <%@ page pageEncoding="UTF-8" contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="parts/banner.jspf" %>${requestScope.title}:${param.name}:${applicationScope['site.title']}

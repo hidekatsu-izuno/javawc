@@ -633,6 +633,7 @@ fn drive<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>) 
         W::RefNull(NULL_REF),
         &mut code,
     );
+    store(thread, running, SUBJECT, W::RefNull(NULL_REF), &mut code);
     store(thread, running, SCOPES, W::RefNull(NULL_REF), &mut code);
     store(thread, running, HANDLER, W::RefNull(NULL_REF), &mut code);
     code.extend([

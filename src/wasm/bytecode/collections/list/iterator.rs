@@ -1,3 +1,6 @@
+mod step;
+pub use step::compile_array_list_step;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;

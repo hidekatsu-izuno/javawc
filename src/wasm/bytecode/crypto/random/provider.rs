@@ -20,10 +20,10 @@ pub(in crate::wasm::bytecode) enum Selection {
 
 pub(super) fn factory<R: Read + Seek>(
     selection: Selection,
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let class = linker.builtin_instance(SECURE);
     let modern = linker.classes.target_release() >= 11;
     if modern {
         check_algorithm(true, linker, code);

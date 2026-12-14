@@ -33,6 +33,7 @@ pub(super) mod streams;
 pub(super) mod string_buffer_input;
 mod string_writer;
 mod transform;
+mod validation;
 
 pub(super) use json_parser::EVENT_NAMES as PARSER_EVENTS;
 pub(super) use json_patch::OPERATIONS as PATCH_OPERATIONS;
@@ -147,6 +148,12 @@ pub(super) enum Class {
     XmlEventConsumer,
     XmlEventWriter,
     XmlStreamWriter,
+    SchemaFactory,
+    SchemaFactoryImpl,
+    Schema,
+    SchemaImpl,
+    Validator,
+    ValidatorImpl,
     TransformFactory,
     TransformFactoryImpl,
     Transformer,
@@ -271,6 +278,51 @@ pub(super) enum Class {
     ProcessingInstructionImpl,
     ElementTraversal,
     DomException,
+    DOMImplementation,
+    DocumentType,
+    DOMImplementationLS,
+    LSInput,
+    LSOutput,
+    LSException,
+    DocumentView,
+    AbstractView,
+    DocumentTraversal,
+    NodeIterator,
+    TreeWalker,
+    NodeFilter,
+    DocumentRange,
+    Range,
+    RangeException,
+    DomProvider,
+    DOMImplementationRegistry,
+    DOMImplementationList,
+    DOMImplementationSource,
+    DocumentEvent,
+    Event,
+    EventListener,
+    EventTarget,
+    EventException,
+    MutationEvent,
+    UIEvent,
+    MouseEvent,
+    LSParser,
+    LSLoadEvent,
+    LSProgressEvent,
+    LSResourceResolver,
+    LSSerializer,
+    LSParserFilter,
+    LSSerializerFilter,
+    EventImpl,
+    MutationImpl,
+    ListenerEntry,
+    ProviderList,
+    ParserLSImpl,
+    SerializerLSImpl,
+    InputImpl,
+    OutputImpl,
+    IteratorImpl,
+    WalkerImpl,
+    RangeImpl,
     SaxError,
     SaxParsingError,
     SaxNotRecognized,
@@ -367,6 +419,12 @@ impl Class {
         XmlEventConsumer,
         XmlEventWriter,
         XmlStreamWriter,
+        SchemaFactory,
+        SchemaFactoryImpl,
+        Schema,
+        SchemaImpl,
+        Validator,
+        ValidatorImpl,
         TransformFactory,
         TransformFactoryImpl,
         Transformer,
@@ -491,6 +549,51 @@ impl Class {
         ProcessingInstructionImpl,
         ElementTraversal,
         DomException,
+        DOMImplementation,
+        DocumentType,
+        DOMImplementationLS,
+        LSInput,
+        LSOutput,
+        LSException,
+        DocumentView,
+        AbstractView,
+        DocumentTraversal,
+        NodeIterator,
+        TreeWalker,
+        NodeFilter,
+        DocumentRange,
+        Range,
+        RangeException,
+        DomProvider,
+        DOMImplementationRegistry,
+        DOMImplementationList,
+        DOMImplementationSource,
+        DocumentEvent,
+        Event,
+        EventListener,
+        EventTarget,
+        EventException,
+        MutationEvent,
+        UIEvent,
+        MouseEvent,
+        LSParser,
+        LSLoadEvent,
+        LSProgressEvent,
+        LSResourceResolver,
+        LSSerializer,
+        LSParserFilter,
+        LSSerializerFilter,
+        EventImpl,
+        MutationImpl,
+        ListenerEntry,
+        ProviderList,
+        ParserLSImpl,
+        SerializerLSImpl,
+        InputImpl,
+        OutputImpl,
+        IteratorImpl,
+        WalkerImpl,
+        RangeImpl,
         SaxError,
         SaxParsingError,
         SaxNotRecognized,
@@ -587,6 +690,12 @@ impl Class {
             XmlEventConsumer => "javax/xml/stream/util/XMLEventConsumer",
             XmlEventWriter => "javax/xml/stream/XMLEventWriter",
             XmlStreamWriter => "javax/xml/stream/XMLStreamWriter",
+            SchemaFactory => "javax/xml/validation/SchemaFactory",
+            SchemaFactoryImpl => "javawc/internal/XsdSchemaFactory",
+            Schema => "javax/xml/validation/Schema",
+            SchemaImpl => "javawc/internal/XsdSchema",
+            Validator => "javax/xml/validation/Validator",
+            ValidatorImpl => "javawc/internal/XsdValidator",
             TransformFactory => "javax/xml/transform/TransformerFactory",
             TransformFactoryImpl => "javawc/internal/XmlTransformerFactory",
             Transformer => "javax/xml/transform/Transformer",
@@ -711,6 +820,54 @@ impl Class {
             ProcessingInstructionImpl => "javawc/internal/XmlProcessingInstruction",
             ElementTraversal => "org/w3c/dom/ElementTraversal",
             DomException => "org/w3c/dom/DOMException",
+            DOMImplementation => "org/w3c/dom/DOMImplementation",
+            DocumentType => "org/w3c/dom/DocumentType",
+            DOMImplementationLS => "org/w3c/dom/ls/DOMImplementationLS",
+            LSInput => "org/w3c/dom/ls/LSInput",
+            LSOutput => "org/w3c/dom/ls/LSOutput",
+            LSException => "org/w3c/dom/ls/LSException",
+            DocumentView => "org/w3c/dom/views/DocumentView",
+            AbstractView => "org/w3c/dom/views/AbstractView",
+            DocumentTraversal => "org/w3c/dom/traversal/DocumentTraversal",
+            NodeIterator => "org/w3c/dom/traversal/NodeIterator",
+            TreeWalker => "org/w3c/dom/traversal/TreeWalker",
+            NodeFilter => "org/w3c/dom/traversal/NodeFilter",
+            DocumentRange => "org/w3c/dom/ranges/DocumentRange",
+            Range => "org/w3c/dom/ranges/Range",
+            RangeException => "org/w3c/dom/ranges/RangeException",
+            DomProvider => "javawc/internal/XmlDomProvider",
+            DOMImplementationRegistry => "org/w3c/dom/bootstrap/DOMImplementationRegistry",
+            DOMImplementationList => "org/w3c/dom/DOMImplementationList",
+            DOMImplementationSource => "org/w3c/dom/DOMImplementationSource",
+            DocumentEvent => "org/w3c/dom/events/DocumentEvent",
+            Event => "org/w3c/dom/events/Event",
+            EventListener => "org/w3c/dom/events/EventListener",
+            EventTarget => "org/w3c/dom/events/EventTarget",
+            EventException => "org/w3c/dom/events/EventException",
+            MutationEvent => "org/w3c/dom/events/MutationEvent",
+            UIEvent => "org/w3c/dom/events/UIEvent",
+            MouseEvent => "org/w3c/dom/events/MouseEvent",
+            LSParser => "org/w3c/dom/ls/LSParser",
+            LSLoadEvent => "org/w3c/dom/ls/LSLoadEvent",
+            LSProgressEvent => "org/w3c/dom/ls/LSProgressEvent",
+            LSResourceResolver => "org/w3c/dom/ls/LSResourceResolver",
+
+            LSSerializer => "org/w3c/dom/ls/LSSerializer",
+            LSParserFilter => "org/w3c/dom/ls/LSParserFilter",
+            LSSerializerFilter => "org/w3c/dom/ls/LSSerializerFilter",
+            EventImpl => "javawc/internal/XmlEventImpl",
+            MutationImpl => "javawc/internal/XmlMutationImpl",
+            ListenerEntry => "javawc/internal/XmlListenerEntry",
+            ProviderList => "javawc/internal/XmlProviderList",
+            ParserLSImpl => "javawc/internal/XmlParserLSImpl",
+            SerializerLSImpl => "javawc/internal/XmlSerializerLSImpl",
+
+            InputImpl => "javawc/internal/XmlInputImpl",
+            OutputImpl => "javawc/internal/XmlOutputImpl",
+            IteratorImpl => "javawc/internal/XmlIteratorImpl",
+            WalkerImpl => "javawc/internal/XmlWalkerImpl",
+            RangeImpl => "javawc/internal/XmlRangeImpl",
+
             SaxError => "org/xml/sax/SAXException",
             SaxParsingError => "org/xml/sax/SAXParseException",
             SaxNotRecognized => "org/xml/sax/SAXNotRecognizedException",
@@ -813,6 +970,35 @@ impl Class {
             | Document
             | Element
             | ElementTraversal
+            | DOMImplementation
+            | DocumentType
+            | DOMImplementationLS
+            | DOMImplementationList
+            | DOMImplementationSource
+            | DocumentEvent
+            | Event
+            | EventListener
+            | EventTarget
+            | MutationEvent
+            | UIEvent
+            | MouseEvent
+            | LSParser
+            | LSLoadEvent
+            | LSProgressEvent
+            | LSResourceResolver
+            | LSSerializer
+            | LSParserFilter
+            | LSSerializerFilter
+            | LSInput
+            | LSOutput
+            | DocumentView
+            | AbstractView
+            | DocumentTraversal
+            | NodeIterator
+            | TreeWalker
+            | NodeFilter
+            | DocumentRange
+            | Range
             | Node
             | NodeList
             | Attr
@@ -866,7 +1052,7 @@ impl Class {
             Json | JsonBackend | JsonConfig => PUBLIC | FINAL,
             ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
             SaxSource | SaxResult | StaxSource | StaxResult => PUBLIC,
-            SaxTransformFactory => PUBLIC | ABSTRACT,
+            SaxTransformFactory | SchemaFactory | Schema | Validator => PUBLIC | ABSTRACT,
             CharacterReader | FilterReader | Transformer | TransformFactory | Charset
             | SaxFactory | SaxParser => PUBLIC | ABSTRACT,
             XmlInputFactory | JsonProvider | CharsetProvider => PUBLIC | ABSTRACT,
@@ -887,8 +1073,9 @@ impl Class {
             XmlStreamError | XmlInternalStreamError | XmlQualifiedName => PUBLIC,
             StandardCharsets | OutputKeys => PUBLIC | FINAL,
             XmlEventImpl => ABSTRACT,
+            DOMImplementationRegistry => PUBLIC | FINAL,
             JsonNode | NodeImpl | CharacterDataImpl => ABSTRACT,
-            TextImpl | BufferedReaderLines | NullReader | SequenceReader => 0,
+            EventImpl | TextImpl | BufferedReaderLines | NullReader | SequenceReader => 0,
             StringReader
             | CharArrayReader
             | InputStreamReader
@@ -905,7 +1092,8 @@ impl Class {
             | SaxDefaultHandler
             | SaxDefaultHandler2 => PUBLIC,
             JsonError | JsonParsingError | JsonGenerationError | Factory | Builder | SaxError
-            | SaxParsingError | SaxNotRecognized | SaxNotSupported | DomException => PUBLIC,
+            | SaxParsingError | SaxNotRecognized | SaxNotSupported | DomException
+            | EventException | LSException | RangeException => PUBLIC,
             _ => FINAL,
         }
     }
@@ -914,13 +1102,16 @@ impl Class {
         match self {
             ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => Builtin::Enum,
             JsonProviderImpl => Builtin::Document(JsonProvider),
-            JsonError | DomException => Builtin::RuntimeException,
+            JsonError | DomException | EventException | LSException | RangeException => {
+                Builtin::RuntimeException
+            }
             DocumentImpl
             | ElementImpl
             | AttrImpl
             | FragmentImpl
             | CharacterDataImpl
             | ProcessingInstructionImpl => Builtin::Document(NodeImpl),
+            MutationImpl => Builtin::Document(EventImpl),
             TextImpl | CommentImpl => Builtin::Document(CharacterDataImpl),
             CDataImpl => Builtin::Document(TextImpl),
             JsonParsingError | JsonGenerationError => Builtin::Document(JsonError),
@@ -956,6 +1147,9 @@ impl Class {
             TransformConfigurationError => Builtin::Document(TransformError),
             ParserFactoryError | TransformFactoryError => Builtin::Error,
             ParserConfigError => Builtin::Exception,
+            SchemaFactoryImpl => Builtin::Document(SchemaFactory),
+            SchemaImpl => Builtin::Document(Schema),
+            ValidatorImpl => Builtin::Document(Validator),
             TransformFactoryImpl => Builtin::Document(SaxTransformFactory),
             SaxTransformFactory => Builtin::Document(TransformFactory),
             TransformerImpl => Builtin::Document(Transformer),
@@ -1021,9 +1215,9 @@ impl Class {
             StringImpl => &[Api(String)],
             NumberImpl => &[Api(Number)],
             Document
+            | DocumentType
             | Element
             | Attr
-            | NodeImpl
             | DocumentFragment
             | CharacterData
             | ProcessingInstruction => &[Api(Node)],
@@ -1035,7 +1229,29 @@ impl Class {
             CDataImpl => &[Api(CData)],
             CommentImpl => &[Api(Comment)],
             ProcessingInstructionImpl => &[Api(ProcessingInstruction)],
-            DocumentImpl => &[Api(Document)],
+            DocumentImpl => &[
+                Api(Document),
+                Api(DocumentRange),
+                Api(DocumentTraversal),
+                Api(DocumentEvent),
+            ],
+            NodeImpl => &[Api(Node), Api(EventTarget)],
+            LSLoadEvent | LSProgressEvent | UIEvent | MutationEvent => &[Api(Event)],
+            MouseEvent => &[Api(UIEvent)],
+            LSSerializerFilter => &[Api(NodeFilter)],
+            EventImpl => &[Api(Event)],
+            MutationImpl => &[Api(MutationEvent)],
+            ProviderList => &[Api(DOMImplementationList)],
+            ParserLSImpl => &[Api(LSParser)],
+            SerializerLSImpl => &[Api(LSSerializer)],
+
+            DomProvider => &[Api(DOMImplementation), Api(DOMImplementationLS)],
+            InputImpl => &[Api(LSInput)],
+            OutputImpl => &[Api(LSOutput)],
+            IteratorImpl => &[Api(NodeIterator)],
+            WalkerImpl => &[Api(TreeWalker)],
+            RangeImpl => &[Api(Range)],
+
             ElementImpl => &[Api(Element), Api(ElementTraversal)],
             NodeListImpl => &[Api(NodeList)],
             AttrImpl => &[Api(Attr), Api(NodeList)],
@@ -1118,6 +1334,9 @@ impl Class {
             SaxResult | StaxSource | StaxResult => &[PAYLOAD; 3],
             TransformError => &[PAYLOAD],
             Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            SchemaFactoryImpl => &[PAYLOAD],
+            SchemaImpl => &[EXTERN],
+            ValidatorImpl => &[PAYLOAD, EXTERN],
             TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             DomSource => &[PAYLOAD; 2],
             DomResult | StreamResult => &[PAYLOAD; 3],
@@ -1138,9 +1357,57 @@ impl Class {
             JsonParserView => json_parser::stream::FIELDS,
             JsonLocationImpl => &[ValType::I64; 3],
             JsonParsingError => &[PAYLOAD],
-            NodeImpl | NodeListImpl | AttributeMapImpl => &[EXTERN, PAYLOAD],
-            DocumentImpl | ElementImpl => &[PAYLOAD],
-            DomException => &[ValType::I32],
+            NodeListImpl | AttributeMapImpl => &[EXTERN, PAYLOAD],
+            // Field 2 is the document cache or element attribute map. Keep its ABI stable.
+            NodeImpl => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD],
+            DomException | EventException | LSException | RangeException => &[ValType::I32],
+            DOMImplementationRegistry => &[PAYLOAD],
+            ProviderList => &[PAYLOAD],
+            DomProvider => &[ValType::I32],
+            EventImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I64,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+            ],
+            MutationImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            ListenerEntry => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
+            SerializerLSImpl => &[PAYLOAD, PAYLOAD],
+            ParserLSImpl => &[PAYLOAD, ValType::I32],
+            InputImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+            ],
+            OutputImpl => &[PAYLOAD; 4],
+            IteratorImpl | WalkerImpl => &[
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
+            RangeImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
             SaxFactory => &[ValType::I32],
             SaxError => &[PAYLOAD],
             SaxParserImpl | SaxAttributesImpl => &[PAYLOAD],
@@ -1190,6 +1457,7 @@ enum Op {
     StringReaderInit,
     StreamIo(streams::Op),
     StringWriter(string_writer::Method),
+    Validation(validation::Op),
     Transform(transform::Op),
     Sax(sax::Method),
     Stax(stax::Method),
@@ -1459,6 +1727,12 @@ impl Method {
                 flags: method.flags(),
             });
         }
+        if let Some(operation) = validation::Op::operation(class, name, descriptor) {
+            return Some(Self {
+                op: Op::Validation(operation),
+                flags: operation.flags(class),
+            });
+        }
         if let Some(operation) = transform::Op::find(class, name, descriptor) {
             return Some(Self {
                 op: Op::Transform(operation),
@@ -1510,7 +1784,8 @@ impl Method {
             || matches!(op, Op::BuildJson(operation) if operation.has_default());
         let flags = if matches!(op, Op::ReaderInit(_) | Op::CharsetProviderInit) {
             crate::java::classfile::PROTECTED
-        } else if matches!(op, Op::NewFactory(_) | Op::Values | Op::ValueOf)
+        } else if class == DOMImplementationRegistry && name == "newInstance"
+            || matches!(op, Op::NewFactory(_) | Op::Values | Op::ValueOf)
             || matches!(op, Op::BuildJson(operation) if operation.is_static())
             || matches!(op, Op::JsonPointer(method) if method.is_static())
             || matches!(op, Op::JsonMergePatch(method) if method.is_static())
@@ -1547,6 +1822,7 @@ impl Method {
             Op::ReaderValue(operation) => operation.since(),
             Op::FileReader(operation) => operation.since(),
             Op::SequenceReader(_) => 24,
+            Op::Validation(validation::Op::Factory(true)) => 9,
             Op::Transform(operation) => operation.since(),
             Op::Sax(operation) => operation.since(),
             Op::Stax(operation) => operation.since(),
@@ -1560,6 +1836,7 @@ impl Method {
         Self::operation_signatures(class)
             .chain(object_io::Checked::operation_signatures(class))
             .chain(dom::Op::operation_signatures(class))
+            .chain(validation::Op::operation_signatures(class))
             .chain(transform::Op::operation_signatures(class))
             .chain(streams::Op::operation_signatures(class))
             .chain(string_writer::Method::operation_signatures(class))
@@ -1612,6 +1889,9 @@ impl Method {
         match self.op {
             Op::Sax(method) => locals.extend(method.emit(class, owner, linker, &mut code)?),
             Op::Stax(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Validation(operation) => {
+                locals.extend(operation.emit(class, owner, linker, &mut code)?)
+            }
             Op::Transform(operation) => {
                 locals.extend(operation.emit(class, owner, linker, &mut code)?)
             }

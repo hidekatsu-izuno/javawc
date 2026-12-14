@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hyper::header::{self, HeaderValue};
+use hyper::header::{self, HeaderMap, HeaderValue};
 use javawc::wasm::archive_runtime::{self as abi, Import};
 use wasmtime::{ArrayRefPre, Caller, Linker, Result, Rooted, StructRef};
 
@@ -32,12 +32,7 @@ fn request(
     let Some(exchange) = active(&mut caller, token) else {
         return Ok(None);
     };
-    let values: Vec<_> = exchange
-        .request_headers
-        .get_all(header::COOKIE)
-        .iter()
-        .flat_map(|line| line.as_bytes().split(|&byte| byte == b';'))
-        .filter_map(request_pair)
+    let values: Vec<_> = request_pairs(&exchange.request_headers)
         .flat_map(|(name, value)| [name.to_owned(), String::from_utf8_lossy(value).into_owned()])
         .collect();
     if values.is_empty() {
@@ -48,6 +43,14 @@ fn request(
     let array_type = pairs.ty(&caller)?;
     let array = ArrayRefPre::new(&mut caller, array_type);
     text_values(&mut caller, &text, &array, &chars, &values).map(Some)
+}
+
+pub(super) fn request_pairs(headers: &HeaderMap) -> impl Iterator<Item = (&str, &[u8])> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|line| line.as_bytes().split(|&byte| byte == b';'))
+        .filter_map(request_pair)
 }
 
 fn request_pair(pair: &[u8]) -> Option<(&str, &[u8])> {

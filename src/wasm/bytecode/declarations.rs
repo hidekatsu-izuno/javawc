@@ -112,6 +112,13 @@ pub(crate) fn platform_method_signature(
     if let Some(signature) = generic_signatures::lookup(owner, name, descriptor, release) {
         return Some(signature);
     }
+    if matches!(
+        (owner, name, descriptor),
+        ("java/security/interfaces/EdECPrivateKey", "getBytes", "()Ljava/util/Optional;")
+            | ("java/security/interfaces/XECPrivateKey", "getScalar", "()Ljava/util/Optional;")
+    ) {
+        return Some("()Ljava/util/Optional<[B>;");
+    }
     if owner == "java/lang/Module" && release >= 9 {
         match (name, descriptor) {
             ("addUses", "(Ljava/lang/Class;)Ljava/lang/Module;") => {
@@ -1036,7 +1043,44 @@ pub(crate) fn platform_method_exceptions(
 ) -> &'static [&'static str] {
     const IO: &[&str] = &["java/io/IOException"];
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
+    match (owner,name){
+        ("javax/security/auth/Refreshable","refresh")=>return &["javax/security/auth/RefreshFailedException"],
+        ("javax/security/auth/Subject","doAs"|"doAsPrivileged") if descriptor.contains("PrivilegedExceptionAction")=>return &["java/security/PrivilegedActionException"],
+        ("javax/security/auth/Subject","callAs")=>return &["java/util/concurrent/CompletionException"],
+        _=>{}
+    }
+    if let Some(list)=super::sasl::method_exceptions(owner,name){return list;}
+    if owner.starts_with("javax/security/auth/login/")||owner.starts_with("javax/security/auth/spi/"){
+        return super::login::method_exceptions(owner,name,descriptor);
+    }
+    if owner.starts_with("javax/security/cert/"){return super::legacycert::method_exceptions(name,descriptor);}
+    if let Some(class) = owner.strip_prefix("javax/security/auth/kerberos/") {
+        return match (class, name) {
+            ("KerberosKey" | "EncryptionKey" | "KerberosTicket", "destroy") =>
+                &["javax/security/auth/DestroyFailedException"],
+            ("KerberosTicket", "refresh") => &["javax/security/auth/RefreshFailedException"],
+            _ => &[],
+        };
+    }
+    if owner.starts_with("javax/sql/rowset/serial/"){return super::rowserial::method_exceptions(owner,name,descriptor);}
+    if owner=="javax/sql/rowset/BaseRowSet" || (owner.starts_with("javax/sql/rowset/spi/Sync") && !owner.ends_with("SyncResolver")){
+        return super::rowbase::method_exceptions(owner,name,descriptor);
+    }
+    if (owner=="javax/sql/rowset/RowSetMetaDataImpl" && name!="<init>") || (owner=="javax/sql/rowset/RowSetProvider" && name=="newFactory"){
+        return &["java/sql/SQLException"];
+    }
+    if let Some(class) = owner.strip_prefix("org/ietf/jgss/") {
+        return super::jgss::method_exceptions(class, name, descriptor);
+    }
     match (owner, name, descriptor) {
+        ("javax/xml/xpath/XPath"|"javax/xml/xpath/XPathExpression","compile"|"evaluate"|"evaluateExpression",_)=>return &["javax/xml/xpath/XPathExpressionException"],
+        ("javax/xml/xpath/XPathFactory","getFeature"|"setFeature",_)
+        | ("javax/xml/xpath/XPathFactory","newInstance",_) if !descriptor.starts_with("()")=>return &["javax/xml/xpath/XPathFactoryConfigurationException"],
+        ("javax/xml/xpath/XPathFunction","evaluate",_)=>return &["javax/xml/xpath/XPathFunctionException"],
+        ("javax/xml/xpath/XPathNodes","get",_)=>return &["javax/xml/xpath/XPathException"],
+        ("java/security/interfaces/DSAKeyPairGenerator", "initialize", _) if release < 20 => {
+            return &["java/security/InvalidParameterException"];
+        }
         ("java/util/concurrent/StructuredTaskScope", "join", _) => return INTERRUPTED,
         ("java/util/concurrent/StructuredTaskScope$Joiner", "result", _) => {
             return &["java/lang/Throwable"];
@@ -1551,7 +1595,7 @@ pub(crate) fn platform_method_exceptions(
             &["java/lang/IllegalAccessException"]
         }
         ("java/lang/AutoCloseable", "close", "()V") => &["java/lang/Exception"],
-        ("java/nio/channels/FileChannel", "transferFrom" | "transferTo", _) => IO,
+        ("java/nio/channels/FileChannel", "transferFrom" | "transferTo" | "map", _) => IO,
         ("java/io/Closeable", "close", "()V")
         | ("java/io/Flushable", "flush", "()V")
         | ("java/io/ByteArrayInputStream" | "java/io/ByteArrayOutputStream", "close", "()V") => IO,
@@ -2198,6 +2242,22 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::Sql(class) = builtin {
         return class.access();
     }
+    if let Builtin::Jgss(class) = builtin { return class.access(); }
+    if let Builtin::Catalog(class) = builtin { return class.access(); }
+    if let Builtin::Datatype(class) = builtin { return class.access(); }
+    if let Builtin::Xpath(class) = builtin { return class.access(); }
+    if let Builtin::Auth(class) = builtin { return class.access(); }
+    if let Builtin::Login(class) = builtin { return class.access(); }
+    if let Builtin::Sasl(class) = builtin { return class.access(); }
+    if let Builtin::Kerberos(class) = builtin { return class.access(); }
+    if let Builtin::LegacyCert(class) = builtin { return class.access(); }
+    if let Builtin::RowMeta(class) = builtin { return class.access(); }
+    if let Builtin::RowBase(class) = builtin { return class.access(); }
+    if let Builtin::RowSerial(class) = builtin { return class.access(); }
+    if let Builtin::RowSet(class) = builtin { return class.access(); }
+    if let Builtin::Foreign(class) = builtin {
+        return class.access();
+    }
     if let Builtin::Desktop(class) = builtin {
         return class.access();
     }
@@ -2283,7 +2343,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             super::language::Class::ArrayVarHandle
             | super::language::Class::ByteBufferVarHandle
             | super::language::Class::ByteArrayVarHandle
-            | super::language::Class::FieldVarHandle,
+            | super::language::Class::FieldVarHandle | super::language::Class::SegmentVarHandle,
         ) => return FINAL,
         Builtin::Language(
             super::language::Class::ModuleDirective(_) | super::language::Class::ModuleVersion,
@@ -2452,6 +2512,20 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Prefs(class) => class.interfaces().to_vec(),
         Builtin::Beans(class) => class.interfaces().to_vec(),
         Builtin::Sql(class) => class.interfaces(),
+        Builtin::Jgss(class) => class.interfaces().to_vec(),
+        Builtin::Catalog(class) => class.interfaces().to_vec(),
+        Builtin::Datatype(class) => class.interfaces().to_vec(),
+        Builtin::Xpath(class) => class.interfaces().to_vec(),
+        Builtin::Auth(class) => class.interfaces().to_vec(),
+        Builtin::Login(class) => class.interfaces().to_vec(),
+        Builtin::Sasl(class) => class.interfaces().to_vec(),
+        Builtin::Kerberos(class) => class.interfaces().to_vec(),
+        Builtin::LegacyCert(class) => class.interfaces().to_vec(),
+        Builtin::RowMeta(class) => class.interfaces(),
+        Builtin::RowBase(class) => class.interfaces(),
+        Builtin::RowSerial(class) => class.interfaces(),
+        Builtin::RowSet(class) => class.interfaces(),
+        Builtin::Foreign(class) => class.interfaces().to_vec(),
         Builtin::Desktop(class) => class.interfaces().to_vec(),
         Builtin::ZipReader(
             super::zip_reader::Class::Entry | super::zip_reader::Class::Manifest,
@@ -2827,6 +2901,12 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::ZipReader(super::zip_reader::Class::Attributes) => {
                 &[(PROTECTED, "map", "Ljava/util/Map;")]
             }
+            Builtin::RowBase(super::rowbase::Class::Base)=>&[
+                (PROTECTED,"binaryStream","Ljava/io/InputStream;"),
+                (PROTECTED,"unicodeStream","Ljava/io/InputStream;"),
+                (PROTECTED,"asciiStream","Ljava/io/InputStream;"),
+                (PROTECTED,"charStream","Ljava/io/Reader;"),
+            ],
             Builtin::ZipReader(super::zip_reader::Class::DeflaterInput) => &[
                 (PROTECTED | FINAL, "def", "Ljava/util/zip/Deflater;"),
                 (PROTECTED | FINAL, "buf", "[B"),
@@ -2909,7 +2989,12 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PROTECTED, "url", "Ljava/net/URL;"),
                 (PROTECTED, "useCaches", "Z"),
             ],
-            Builtin::Document(super::documents::Class::DomException) => &[(PUBLIC, "code", "S")],
+            Builtin::Document(
+                super::documents::Class::DomException
+                | super::documents::Class::EventException
+                | super::documents::Class::RangeException
+                | super::documents::Class::LSException,
+            ) => &[(PUBLIC, "code", "S")],
             Builtin::CommandLine(super::command_line::Class::UnmatchedQuote) => {
                 &[(PUBLIC | FINAL, "variableName", "Ljava/lang/String;")]
             }
@@ -2960,6 +3045,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 if !matches!(
                     class,
                     super::zip_reader::Class::Error | super::zip_reader::Class::DataFormat
+                        | super::zip_reader::Class::JarException | super::zip_reader::Class::ZipError
                 ) =>
             {
                 super::zip_reader::Method::signatures(class)
@@ -2971,12 +3057,67 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::Jgss(class) => super::jgss::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Catalog(class) => super::catalog::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Datatype(super::datatype::Class::ConfigException) => throwable,
+            Builtin::Datatype(class) => super::datatype::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Xpath(super::xpath::Class::Factory)=>vec!["()V".to_owned()],
+            Builtin::Xpath(_) => throwable,
+            Builtin::Auth(super::auth::Class::RefreshFailed) => throwable,
+            Builtin::Auth(class) => super::auth::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Login(class) if class.is_exception()=>throwable,
+            Builtin::LegacyCert(class) if class.is_exception()=>throwable,
+            Builtin::Login(class) => super::login::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Sasl(class) => super::sasl::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Kerberos(class) => super::kerberos::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::LegacyCert(class) => super::legacycert::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::RowMeta(class) => super::rowmeta::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::RowBase(class) => super::rowbase::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::RowSerial(class) => super::rowserial::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::RowSet(class) => super::rowset::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Foreign(_) => vec![],
             Builtin::Desktop(class) => super::desktop::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .chain(throwable.iter().cloned())
                 .collect(),
-            Builtin::Compiler(class) => super::compiler::Method::operation_signatures(class)
+            Builtin::Compiler(class) => super::compiler::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -3276,7 +3417,16 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Collections(collections::Class::BundleControl) => {
             Some(&["FORMAT_DEFAULT", "FORMAT_CLASS", "FORMAT_PROPERTIES"])
         }
+        Builtin::Login(super::login::Class::Flag)=>Some(super::login::FLAGS),
+        Builtin::Jgss(super::jgss::Class::Name) => Some(super::jgss::NAME_CONSTANTS),
+        Builtin::Datatype(super::datatype::Class::Constants) => Some(super::xml_constants::DATATYPES),
+        Builtin::Xpath(super::xpath::Class::Constants) => Some(super::xml_constants::XPATH),
+        Builtin::Foreign(super::foreign::Class::Segment) => Some(&["NULL"]),
+        Builtin::Foreign(super::foreign::Class::Value) => Some(super::foreign::layouts::CONSTANTS),
         super::desktop::color::CLASS => Some(super::desktop::color::NAMES),
+        super::desktop::jpeg::QUANT => Some(super::desktop::jpeg::Q_NAMES),
+        super::desktop::jpeg::HUFF => Some(super::desktop::jpeg::H_NAMES),
+        super::desktop::font::HINTS => Some(super::desktop::font::hints::names(release)),
         Builtin::SecurityDomain(super::security_domain::Class::Policy) => {
             Some(super::security_domain::policy::OBJECT_CONSTANTS)
         }
@@ -3333,6 +3483,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
             Some(&super::crypto::MGF_CONSTANTS[..count])
         }
         Builtin::Crypto(super::crypto::Class::PssParameterSpec) => Some(&["DEFAULT"]),
+        Builtin::Crypto(super::crypto::Class::EcPoint) => Some(&["POINT_INFINITY"]),
         Builtin::Crypto(super::crypto::Class::BigDecimal) => Some(if release >= 19 {
             &["ZERO", "ONE", "TWO", "TEN"][..]
         } else {
@@ -3368,6 +3519,15 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
         return option;
     }
     match builtin {
+        Builtin::Login(super::login::Class::Flag)=>Builtin::Login(super::login::Class::Flag),
+        Builtin::Jgss(super::jgss::Class::Name) => Builtin::Jgss(super::jgss::Class::Oid),
+        Builtin::Datatype(super::datatype::Class::Constants) if super::xml_constants::field_index(name).is_some() => Builtin::Datatype(super::datatype::Class::Field),
+        Builtin::Datatype(super::datatype::Class::Constants) | Builtin::Xpath(super::xpath::Class::Constants) => Builtin::Document(super::documents::Class::XmlQualifiedName),
+        Builtin::Foreign(super::foreign::Class::Value) => super::foreign::layouts::constant_type(name),
+        super::desktop::font::HINTS if name.starts_with("KEY_") => {
+            Builtin::Desktop(super::desktop::Class::HintKey)
+        }
+        super::desktop::font::HINTS => Builtin::Object,
         super::class_file::constants::OWNER => super::class_file::constants::field_type(name),
         Builtin::WeekFields | Builtin::IsoFields
             if super::chrono::week_unit::CONSTANTS.contains(&name) =>

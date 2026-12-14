@@ -17,6 +17,7 @@ use bytes::Bytes;
 use lz4::block::{self, CompressionMode};
 use openssl::sha::sha256;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex},
 };
@@ -128,18 +129,28 @@ impl Payload {
     }
 
     pub fn resource(&mut self, pack: &mut Builder, name: &str, bytes: &[u8]) -> Result<()> {
-        let owner = crate::wasm::split::resource_owner(name, bytes);
+        self.resource_data(pack, name, Cow::Borrowed(bytes))
+    }
+
+    pub(super) fn resource_data(
+        &mut self,
+        pack: &mut Builder,
+        name: &str,
+        bytes: Cow<'_, [u8]>,
+    ) -> Result<()> {
+        let owner = crate::wasm::split::resource_owner(name, &bytes);
         let start = pack.hashes.len();
         let result = if name.ends_with(".class") && bytes.len() > 8 {
-            let plan = image::encode(bytes, false)?;
-            self.push(pack.block(DECLARATION, bytes, &plan)?, bytes.len())
-        } else if archive::is_archive(name, bytes) {
-            self.archive(pack, bytes, false, 0)
+            let plan = image::encode(&bytes, false)?;
+            self.push(pack.block(DECLARATION, &bytes, &plan)?, bytes.len())
+        } else if archive::is_archive(name, &bytes) {
+            self.archive(pack, &bytes, false, 0)
         } else if owner == 0 && (1..=SMALL).contains(&bytes.len()) {
-            self.small.push(bytes.to_vec());
-            self.push(u32::MAX, bytes.len())
+            self.push(u32::MAX, bytes.len())?;
+            self.small.push(bytes.into_owned());
+            Ok(())
         } else {
-            self.bytes(pack, bytes)
+            self.bytes(pack, &bytes)
         };
         crate::wasm::split::mark(owner, &pack.hashes[start..]);
         result

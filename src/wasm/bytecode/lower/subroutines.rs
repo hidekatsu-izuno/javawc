@@ -326,7 +326,7 @@ pub(super) fn expand<R: Read + Seek>(
                 _ => {
                     scratch.clear();
                     flow = emit(
-                        (*offset, operation, false),
+                        (*offset, operation, false, None, 0),
                         &mut frame,
                         &mut locals,
                         (owner, current, signature, link),

@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use javawc::wasm::archive_runtime::{
     self as abi, Import, SessionSettings,
     servlet_context_settings::{DEFAULT_TRACKING, TRACK_COOKIE, TRACK_URL},
@@ -161,10 +161,28 @@ impl Sessions {
 
     pub(super) fn append_redirect_id(&self, headers: &HeaderMap, raw: &str, location: &mut String) {
         if let Some(tracking) = self.url_tracking()
-            && self.cookie().and_then(|c| c.read(headers)).is_none()
+            && self.requested_cookie(headers).is_none()
         {
             tracking.append_requested_id(raw, location);
         }
+    }
+
+    fn requested_cookie(&self, headers: &HeaderMap) -> Option<String> {
+        let cookie = self.cookie()?;
+        // Cookies for different paths can share a name. Like Tomcat, keep
+        // the first live session, or expose the last ID if all are stale.
+        let mut requested = None;
+        for (name, value) in cookies::request_pairs(headers) {
+            if name == cookie.name {
+                let id: String = value.iter().copied().map(char::from).collect();
+                let valid = self.by_id.contains_key(&id);
+                requested = Some(id);
+                if valid {
+                    break;
+                }
+            }
+        }
+        requested
     }
 
     fn expiration_candidates(&self, all: bool) -> Vec<i64> {
@@ -182,8 +200,7 @@ impl Sessions {
 
     pub(super) fn begin(&mut self, headers: &HeaderMap, path: &str) -> RequestSession {
         let requested = self
-            .cookie()
-            .and_then(|cookie| cookie.read(headers))
+            .requested_cookie(headers)
             .map(|value| RequestedId {
                 value,
                 from_cookie: true,
@@ -313,24 +330,6 @@ impl Cookie {
             (None, Some(value)) => self.attributes.push((name, value)),
             (None, None) => {}
         }
-    }
-
-    fn read(&self, headers: &HeaderMap) -> Option<String> {
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|value| value.to_str().ok())
-            .flat_map(|line| line.split(';'))
-            .filter_map(|part| part.trim().split_once('='))
-            .find(|(name, _)| name.trim() == self.name)
-            .map(|(_, value)| {
-                let value = value.trim();
-                value
-                    .strip_prefix('"')
-                    .and_then(|value| value.strip_suffix('"'))
-                    .unwrap_or(value)
-                    .to_owned()
-            })
     }
 
     fn header(&self, id: &str, secure: bool) -> wasmtime::Result<HeaderValue> {
@@ -893,6 +892,26 @@ mod tests {
     use wasmtime::{Store, StructType};
 
     use super::*;
+
+    #[test]
+    fn session_cookie_selection_across_fields() {
+        let mut sessions = Sessions::new(&SessionSettings::default(), "").unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "cookie",
+            HeaderValue::from_bytes(b"pref=\xff; JSESSIONID=a").unwrap(),
+        );
+        headers.append(
+            "cookie",
+            HeaderValue::from_static("JSESSIONID=b; JSESSIONID=c"),
+        );
+        assert_eq!(sessions.requested_cookie(&headers).as_deref(), Some("c"));
+        sessions.by_id.insert("b".into(), 2);
+        sessions.by_id.insert("c".into(), 3);
+        assert_eq!(sessions.requested_cookie(&headers).as_deref(), Some("b"));
+        sessions.by_id.insert("a".into(), 1);
+        assert_eq!(sessions.requested_cookie(&headers).as_deref(), Some("a"));
+    }
 
     #[test]
     fn nested_access_defers_expiration_until_the_outer_access_finishes() {

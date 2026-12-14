@@ -240,12 +240,27 @@ fn wrap_failure<R: Read + Seek>(
     let middle = linker.exception(middle);
     for class in [middle, io] {
         code.extend([W::LocalGet(failure), W::Call(text), W::LocalSet(detail)]);
-        code.extend(exceptions::new_throwable(
-            class,
-            W::LocalGet(failure),
-            W::LocalGet(detail),
-            true,
-        ));
+        if legacy && class == middle {
+            // TransformerException adds a nullable SourceLocator after
+            // Throwable's fields. The XML writer has no source position.
+            const NONE: W<'static> = W::RefNull(crate::wasm::bytecode::link::NULL_REF);
+            code.extend([
+                W::LocalGet(failure),
+                NONE,
+                W::LocalGet(detail),
+                W::I32Const(exceptions::CAUSE_LOCKED),
+                NONE,
+                NONE,
+                W::StructNew(class),
+            ]);
+        } else {
+            code.extend(exceptions::new_throwable(
+                class,
+                W::LocalGet(failure),
+                W::LocalGet(detail),
+                true,
+            ));
+        }
         code.push(W::LocalSet(failure));
     }
     code.extend([W::End, W::LocalGet(failure), W::Throw(exceptions::TAG)]);

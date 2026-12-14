@@ -722,6 +722,26 @@ pub(in crate::runtime_cli) fn bind_module<T: 'static>(
     linker: &mut Linker<T>,
     module: &Module,
 ) -> anyhow::Result<()> {
+    use javawc::wasm::archive_runtime::{Import, MODULE};
+    for import in module.imports().filter(|i| i.module() == MODULE) {
+        let Some(release) = import.name().strip_prefix(Import::ArrayListStep.name())
+            .and_then(|suffix| suffix.strip_prefix('/')) else { continue };
+        if linker.get(store.as_context_mut(), MODULE, import.name()).is_ok() {
+            continue;
+        }
+        let target = release.parse().map_err(anyhow::Error::msg)?;
+        let bytes = javawc::wasm::compile_array_list_step(target)?;
+        let mut context = store.as_context_mut();
+        let cache = state(context.data_mut()).aot_cache.as_ref();
+        let (compiled, _) = super::super::compilation::compile_module(linker.engine(), &bytes, cache);
+        let compiled = compiled.map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let instance = wasmtime::Instance::new(store.as_context_mut(), &compiled, &[])
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+        let step = instance.get_func(store.as_context_mut(), "step")
+            .ok_or_else(|| anyhow::anyhow!("missing ArrayList step export"))?;
+        linker.define(store.as_context_mut(), MODULE, import.name(), step)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+    }
     bind(store.as_context_mut(), state, linker, module)
         .and_then(|()| bind_virtual_calls(store.as_context_mut(), state, wasi, linker, module))
         .and_then(|()| {

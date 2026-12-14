@@ -96,6 +96,9 @@ pub(super) fn dispatch<R: Read + Seek>(
     ]);
     unsupported(3, linker, code)?;
     code.push(W::End);
+    if linker.classes.target_release() >= 22 {
+        super::super::super::foreign::variable::dispatch(3, ID, linker, code)?;
+    }
     // The cooperative store preserves program order. Keep ordered view
     // accesses distinct from plain accesses for alignment checks.
     let mut operations = std::collections::BTreeMap::new();

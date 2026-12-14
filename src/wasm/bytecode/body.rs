@@ -6,6 +6,9 @@ use crate::wasm::archive_runtime::stack_trace::Frame as TraceFrame;
 
 use super::{exceptions, identity, threads::scheduler};
 
+mod catches;
+pub(super) use catches::Effect;
+
 pub(super) struct Body {
     locals: Vec<ValType>,
     code: Instructions,
@@ -14,6 +17,7 @@ pub(super) struct Body {
 }
 
 enum Instructions {
+    Guarded(Box<catches::Guarded>),
     Decoded(Vec<W<'static>>),
     Packed(Box<PackedInstructions>),
 }
@@ -71,7 +75,17 @@ impl Body {
     pub(super) fn decoded(&self) -> Option<&[W<'static>]> {
         match &self.code {
             Instructions::Decoded(code) => Some(code),
-            Instructions::Packed(_) => None,
+            Instructions::Packed(_) | Instructions::Guarded(_) => None,
+        }
+    }
+
+    pub(super) fn redirect_call(&mut self, from: u32, to: u32) {
+        if let Instructions::Decoded(code) = &mut self.code {
+            for op in code {
+                if matches!(op, W::Call(index) if *index == from) {
+                    *op = W::Call(to);
+                }
+            }
         }
     }
 
@@ -143,6 +157,7 @@ impl Body {
     pub(super) fn linkage_instructions(&self) -> impl Iterator<Item = &W<'static>> {
         let (decoded, relocations) = match &self.code {
             Instructions::Decoded(code) => (code.as_slice(), &[][..]),
+            Instructions::Guarded(body) => (body.code.as_slice(), &[][..]),
             Instructions::Packed(packed) => (&[][..], packed.relocations.as_ref()),
         };
         decoded
@@ -216,6 +231,7 @@ impl Body {
             identity,
         };
         match self.code {
+            Instructions::Guarded(_) => unreachable!("catch regions resolved during linkage"),
             Instructions::Decoded(code) => {
                 for (position, instruction) in code.into_iter().enumerate() {
                     writer.instruction(position, instruction);

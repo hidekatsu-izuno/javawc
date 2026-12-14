@@ -516,6 +516,18 @@ fn fork<R: Read + Seek>(
     code.extend([W::LocalGet(3), cast(thread)]);
     code.extend(get(scope, BINDINGS, 0));
     code.push(set(thread, threads::SCOPED_BINDINGS));
+    // Structured children inherit the parent subject along with scoped values.
+    code.extend([
+        W::LocalGet(3),
+        cast(thread),
+        W::Call(linker.current_thread()),
+        cast(thread),
+        W::StructGet {
+            struct_type_index: thread,
+            field_index: threads::SUBJECT,
+        },
+        set(thread, threads::SUBJECT),
+    ]);
     adjust_active(scope, 0, 1, code);
     code.extend([
         W::LocalGet(3),

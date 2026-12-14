@@ -56,6 +56,7 @@ pub(super) const CLASS_ID: u32 = crate::wasm::dynamic_class::MIRROR_ID;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Hint {
+    ExactArray(u32),
     IntZero,
     StringLiteral(u32),
     StringSet(u32),
@@ -1744,6 +1745,25 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
             return methods(super::sql::manager::Method::signatures());
         }
         Builtin::Sql(class) => return methods(super::sql::Method::signatures(class)),
+        Builtin::Jgss(class) => return methods(super::jgss::Method::signatures(class)),
+        Builtin::Catalog(class) => return methods(super::catalog::Method::signatures(class)),
+        Builtin::Datatype(class) => return methods(super::datatype::Method::signatures(class)),
+        Builtin::Xpath(class) => return methods(
+            super::xpath::Method::signatures(class)
+                .chain(super::exceptions::ThrowableMethod::signatures(builtin)),
+        ),
+        Builtin::Auth(class) => return methods(super::auth::Method::signatures(class)),
+        Builtin::Login(class) => return methods(super::login::Method::signatures(class)),
+        Builtin::Sasl(class) => return methods(super::sasl::Method::signatures(class)),
+        Builtin::Kerberos(class) => return methods(super::kerberos::Method::signatures(class)),
+        Builtin::LegacyCert(class) => return methods(super::legacycert::Method::signatures(class)),
+        Builtin::RowMeta(class) => return methods(super::rowmeta::Method::signatures(class)),
+        Builtin::RowBase(class) => return methods(super::rowbase::Method::signatures(class)),
+        Builtin::RowSerial(class) => return methods(super::rowserial::Method::signatures(class)),
+        Builtin::RowSet(class) => return methods(super::rowset::Method::signatures(class)),
+        Builtin::Foreign(class) => {
+            return methods(super::foreign::Method::signatures(class));
+        }
         Builtin::Desktop(class) => {
             return methods(super::desktop::Method::signatures(class));
         }
@@ -1751,7 +1771,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
             return methods(super::zip_reader::Method::signatures(class));
         }
         Builtin::Compiler(class) => {
-            return methods(super::compiler::Method::operation_signatures(class));
+            return methods(super::compiler::Method::signatures(class));
         }
         Builtin::Annotation(super::annotation::Class::Jakarta(class)) => {
             return methods(class.signatures());

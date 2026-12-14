@@ -22,7 +22,8 @@ type Object = Rooted<StructRef>;
 
 struct Program {
     localized: Option<usize>,
-    pattern: Pattern,
+    pattern: std::borrow::Cow<'static, Pattern>,
+    preset: Option<&'static pattern::Preset>,
     names: pattern::Names<'static>,
     release: i32,
 }
@@ -30,7 +31,8 @@ struct Program {
 fn localized(release: i32, location: &[String; 4], style: usize) -> Program {
     let symbols = date_format::symbols(release, location);
     Program {
-        pattern: Pattern::localized(symbols.time_styles[style]),
+        pattern: std::borrow::Cow::Owned(Pattern::localized(symbols.time_styles[style])),
+        preset: None,
         localized: Some(style),
         names: symbols.time_names(),
         release,
@@ -127,7 +129,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             builder(&caller, &handle)?
                 .lock()
                 .unwrap()
-                .append_formatter(child.map(|child| &child.pattern), style);
+                .append_formatter(child.map(|child| child.pattern.as_ref()), style);
             Ok(())
         },
     )?;
@@ -225,7 +227,27 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 &mut caller,
                 Program {
                     localized: None,
-                    pattern,
+                    pattern: std::borrow::Cow::Owned(pattern),
+                    preset: None,
+                    names,
+                    release,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternPreset.name(),
+        |mut caller: Caller<'_, T>, id: i32, locale: Object, release: i32| {
+            let preset = pattern::Preset::get(id).context("invalid date-time preset")?;
+            let locale = locale::decimal_locale(&mut caller, &locale)?;
+            let names = date_format::symbols(release, &locale).time_names();
+            ExternRef::new(
+                &mut caller,
+                Program {
+                    localized: None,
+                    pattern: std::borrow::Cow::Borrowed(preset.pattern()),
+                    preset: Some(preset),
                     names,
                     release,
                 },
@@ -246,7 +268,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             &mut caller,
                             Program {
                                 localized: None,
-                                pattern,
+                                pattern: std::borrow::Cow::Owned(pattern),
+                                preset: None,
                                 names,
                                 release,
                             },
@@ -280,6 +303,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Program {
                     localized: None,
                     pattern: previous.pattern.clone(),
+                    preset: previous.preset,
                     names: date_format::symbols(previous.release, &locale).time_names(),
                     release: previous.release,
                 }
@@ -361,13 +385,17 @@ fn render<T>(
     let region = text(&mut caller, region)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        program.pattern.format(
-            value,
-            available,
-            region.as_deref(),
-            &program.names,
-            program.release,
-        )
+        if let Some(text) = program.preset.and_then(|f| f.format(value, available)) {
+            Ok(text)
+        } else {
+            program.pattern.format(
+                value,
+                available,
+                region.as_deref(),
+                &program.names,
+                program.release,
+            )
+        }
     } else {
         value
             .format_temporal(style, region.as_deref(), available)
@@ -430,14 +458,20 @@ fn temporal<T>(
     let zone = text(&mut caller, zone)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        program.pattern.parse_temporal(
-            &value,
-            &program.names,
-            zone.as_deref(),
-            false,
-            release,
-            resolver,
-        )
+        if zone.is_none()
+            && let Some(local) = program.preset.and_then(|f| f.parse_local(&value, resolver))
+        {
+            Ok(local)
+        } else {
+            program.pattern.parse_temporal(
+                &value,
+                &program.names,
+                zone.as_deref(),
+                false,
+                release,
+                resolver,
+            )
+        }
     } else {
         abi::parse_temporal(&value, style, release, zone.as_deref(), resolver)
     };

@@ -15,6 +15,8 @@ pub(super) mod engine;
 mod factory;
 mod factory_native;
 mod key_selection;
+mod interface_specs;
+mod security_interfaces;
 mod key_specs;
 mod matcher;
 pub(super) mod math_context;
@@ -46,7 +48,7 @@ use crate::wasm::archive_runtime::{Import, crypto as jca};
 use super::{
     Body,
     documents::{field, nonnull, nonnull_with, throw, virtual_call},
-    exceptions::{Builtin, PAYLOAD},
+    exceptions::{self, Builtin, PAYLOAD},
     link::Linker,
     nio::{self, Layout},
     standard,
@@ -98,6 +100,44 @@ pub(super) enum Class {
     IllegalBlockSize,
     InvalidParameter,
     Key,
+    DsaKey,
+    DsaKeyPairGenerator,
+    DsaParams,
+    DsaPrivateKey,
+    DsaPublicKey,
+    EcKey,
+    EcPrivateKey,
+    EcPublicKey,
+    EdEcKey,
+    EdEcPrivateKey,
+    EdEcPublicKey,
+    RsaKey,
+    RsaMultiPrimePrivateCrtKey,
+    RsaPrivateCrtKey,
+    RsaPrivateKey,
+    RsaPublicKey,
+    XecKey,
+    XecPrivateKey,
+    XecPublicKey,
+    DsaPrivateImpl,
+    DsaPublicImpl,
+    EcPrivateImpl,
+    EcPublicImpl,
+    EdEcPrivateImpl,
+    EdEcPublicImpl,
+    RsaSimplePrivateImpl,
+    RsaPrivateImpl,
+    RsaPublicImpl,
+    XecPrivateImpl,
+    XecPublicImpl,
+    DsaParameterSpec,
+    EcParameterSpec,
+    EcPoint,
+    EcField,
+    EcFieldFp,
+    EllipticCurve,
+    EdEcPoint,
+    RsaOtherPrimeInfo,
     DhKey,
     DhPublicKey,
     DhPrivateKey,
@@ -374,6 +414,44 @@ impl Class {
         IllegalBlockSize,
         InvalidParameter,
         Key,
+        DsaKey,
+        DsaKeyPairGenerator,
+        DsaParams,
+        DsaPrivateKey,
+        DsaPublicKey,
+        EcKey,
+        EcPrivateKey,
+        EcPublicKey,
+        EdEcKey,
+        EdEcPrivateKey,
+        EdEcPublicKey,
+        RsaKey,
+        RsaMultiPrimePrivateCrtKey,
+        RsaPrivateCrtKey,
+        RsaPrivateKey,
+        RsaPublicKey,
+        XecKey,
+        XecPrivateKey,
+        XecPublicKey,
+        DsaPrivateImpl,
+        DsaPublicImpl,
+        EcPrivateImpl,
+        EcPublicImpl,
+        EdEcPrivateImpl,
+        EdEcPublicImpl,
+        RsaSimplePrivateImpl,
+        RsaPrivateImpl,
+        RsaPublicImpl,
+        XecPrivateImpl,
+        XecPublicImpl,
+        DsaParameterSpec,
+        EcParameterSpec,
+        EcPoint,
+        EcField,
+        EcFieldFp,
+        EllipticCurve,
+        EdEcPoint,
+        RsaOtherPrimeInfo,
         DhKey,
         DhPublicKey,
         DhPrivateKey,
@@ -646,6 +724,44 @@ impl Class {
             IllegalBlockSize => "javax/crypto/IllegalBlockSizeException",
             InvalidParameter => "java/security/InvalidParameterException",
             Key => "java/security/Key",
+            DsaKey => "java/security/interfaces/DSAKey",
+            DsaKeyPairGenerator => "java/security/interfaces/DSAKeyPairGenerator",
+            DsaParams => "java/security/interfaces/DSAParams",
+            DsaPrivateKey => "java/security/interfaces/DSAPrivateKey",
+            DsaPublicKey => "java/security/interfaces/DSAPublicKey",
+            EcKey => "java/security/interfaces/ECKey",
+            EcPrivateKey => "java/security/interfaces/ECPrivateKey",
+            EcPublicKey => "java/security/interfaces/ECPublicKey",
+            EdEcKey => "java/security/interfaces/EdECKey",
+            EdEcPrivateKey => "java/security/interfaces/EdECPrivateKey",
+            EdEcPublicKey => "java/security/interfaces/EdECPublicKey",
+            RsaKey => "java/security/interfaces/RSAKey",
+            RsaMultiPrimePrivateCrtKey => "java/security/interfaces/RSAMultiPrimePrivateCrtKey",
+            RsaPrivateCrtKey => "java/security/interfaces/RSAPrivateCrtKey",
+            RsaPrivateKey => "java/security/interfaces/RSAPrivateKey",
+            RsaPublicKey => "java/security/interfaces/RSAPublicKey",
+            XecKey => "java/security/interfaces/XECKey",
+            XecPrivateKey => "java/security/interfaces/XECPrivateKey",
+            XecPublicKey => "java/security/interfaces/XECPublicKey",
+            DsaPrivateImpl => "javawc/internal/OpenSslDsaPrivateKey",
+            DsaPublicImpl => "javawc/internal/OpenSslDsaPublicKey",
+            EcPrivateImpl => "javawc/internal/OpenSslEcPrivateKey",
+            EcPublicImpl => "javawc/internal/OpenSslEcPublicKey",
+            EdEcPrivateImpl => "javawc/internal/OpenSslEdEcPrivateKey",
+            EdEcPublicImpl => "javawc/internal/OpenSslEdEcPublicKey",
+            RsaSimplePrivateImpl => "javawc/internal/OpenSslRsaSimplePrivateKey",
+            RsaPrivateImpl => "javawc/internal/OpenSslRsaPrivateKey",
+            RsaPublicImpl => "javawc/internal/OpenSslRsaPublicKey",
+            XecPrivateImpl => "javawc/internal/OpenSslXecPrivateKey",
+            XecPublicImpl => "javawc/internal/OpenSslXecPublicKey",
+            DsaParameterSpec => "java/security/spec/DSAParameterSpec",
+            EcParameterSpec => "java/security/spec/ECParameterSpec",
+            EcPoint => "java/security/spec/ECPoint",
+            EcField => "java/security/spec/ECField",
+            EcFieldFp => "java/security/spec/ECFieldFp",
+            EllipticCurve => "java/security/spec/EllipticCurve",
+            EdEcPoint => "java/security/spec/EdECPoint",
+            RsaOtherPrimeInfo => "java/security/spec/RSAOtherPrimeInfo",
             DhKey => "javax/crypto/interfaces/DHKey",
             DhPublicKey => "javax/crypto/interfaces/DHPublicKey",
             DhPrivateKey => "javax/crypto/interfaces/DHPrivateKey",
@@ -886,6 +1002,9 @@ impl Class {
             SecureRandom => super::collections::random::OWNER,
             SignatureImpl => Api(Signature),
             Signature => Api(SignatureSpi),
+            DsaPublicImpl | EcPublicImpl | EdEcPublicImpl | RsaPublicImpl | XecPublicImpl => Api(PublicKeyImpl),
+            DsaPrivateImpl | EcPrivateImpl | EdEcPrivateImpl | RsaPrivateImpl
+            | RsaSimplePrivateImpl | XecPrivateImpl => Api(PrivateKeyImpl),
             DhPublicImpl => Api(PublicKeyImpl),
             DhPrivateImpl => Api(PrivateKeyImpl),
             KeyPairGeneratorImpl => Api(KeyPairGenerator),
@@ -979,6 +1098,10 @@ impl Class {
             | AsymmetricKey
             | DerEncodable
             | PublicKey
+            | DsaKey | DsaKeyPairGenerator | DsaParams | DsaPrivateKey | DsaPublicKey
+            | EcKey | EcPrivateKey | EcPublicKey | EdEcKey | EdEcPrivateKey | EdEcPublicKey
+            | RsaKey | RsaMultiPrimePrivateCrtKey | RsaPrivateCrtKey | RsaPrivateKey | RsaPublicKey
+            | XecKey | XecPrivateKey | XecPublicKey | EcField
             | DhKey | DhPublicKey | DhPrivateKey | PbeKey
             | SecretKey
             | KeySpec
@@ -1072,6 +1195,10 @@ impl Class {
             | CertificateImpl | TrustManagerImpl | PkixTrustManager
             | KeyManagerImpl | SslSessionValues | SslSessionValueEntry | RawSniServerName
             | SniHostNameMatcher | ClientHelloTask | KeySelectionTask | TrustCheckTask => FINAL,
+            DsaPublicImpl | DsaPrivateImpl | EcPublicImpl | EcPrivateImpl | EdEcPublicImpl
+            | EdEcPrivateImpl | RsaPublicImpl | RsaPrivateImpl | RsaSimplePrivateImpl
+            | XecPublicImpl | XecPrivateImpl => FINAL,
+            EdEcPoint => PUBLIC | FINAL,
             PublicKeyImpl | PrivateKeyImpl => 0,
             TlsTask => ABSTRACT,
             SessionImpl => 0,
@@ -1121,6 +1248,32 @@ impl Class {
             EcGenParameterSpec | NamedParameterSpec | PssParameterSpec | MgfParameterSpec => {
                 &[Api(AlgorithmParameterSpec)]
             }
+            DsaParams if release >= 25 => &[Api(AlgorithmParameterSpec)],
+            DsaParameterSpec => &[Api(AlgorithmParameterSpec), Api(DsaParams)],
+            EcParameterSpec => &[Api(AlgorithmParameterSpec)],
+            EcFieldFp => &[Api(EcField)],
+            DsaPrivateKey => &[Api(DsaKey), Api(PrivateKey)],
+            DsaPublicKey => &[Api(DsaKey), Api(PublicKey)],
+            EcPrivateKey => &[Api(PrivateKey), Api(EcKey)],
+            EcPublicKey => &[Api(PublicKey), Api(EcKey)],
+            EdEcPrivateKey => &[Api(EdEcKey), Api(PrivateKey)],
+            EdEcPublicKey => &[Api(EdEcKey), Api(PublicKey)],
+            RsaPrivateKey => &[Api(PrivateKey), Api(RsaKey)],
+            RsaPublicKey => &[Api(PublicKey), Api(RsaKey)],
+            RsaPrivateCrtKey | RsaMultiPrimePrivateCrtKey => &[Api(RsaPrivateKey)],
+            XecPrivateKey => &[Api(XecKey), Api(PrivateKey)],
+            XecPublicKey => &[Api(XecKey), Api(PublicKey)],
+            DsaPrivateImpl => &[Api(DsaPrivateKey)],
+            DsaPublicImpl => &[Api(DsaPublicKey)],
+            EcPrivateImpl => &[Api(EcPrivateKey)],
+            EcPublicImpl => &[Api(EcPublicKey)],
+            EdEcPrivateImpl => &[Api(EdEcPrivateKey)],
+            EdEcPublicImpl => &[Api(EdEcPublicKey)],
+            RsaSimplePrivateImpl => &[Api(RsaPrivateKey)],
+            RsaPrivateImpl => &[Api(RsaPrivateCrtKey)],
+            RsaPublicImpl => &[Api(RsaPublicKey)],
+            XecPrivateImpl => &[Api(XecPrivateKey)],
+            XecPublicImpl => &[Api(XecPublicKey)],
             DhPublicKey => &[Api(DhKey), Api(PublicKey)],
             DhPrivateKey => &[Api(DhKey), Api(PrivateKey)],
             DhPublicImpl => &[Api(DhPublicKey)],
@@ -1184,6 +1337,8 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Signature => &[EXTERN, PAYLOAD],
+            DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
+            | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
             PublicKeyImpl => &[EXTERN],
             KeyPair => &[PAYLOAD, PAYLOAD],
             KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32],
@@ -1260,6 +1415,8 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                ValType::I32,
+                ValType::I32,
             ],
             SslEngine => &[
                 EXTERN,
@@ -1278,6 +1435,8 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
+                ValType::I32,
+                ValType::I32,
             ],
             EngineResult => engine::result::FIELDS,
             SessionImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, EXTERN, PAYLOAD],
@@ -1291,11 +1450,34 @@ impl Class {
             ClientHelloTask => &[PAYLOAD; 3],
             KeySelectionTask | TrustCheckTask => &[PAYLOAD; 4],
             Socket => &[EXTERN, PAYLOAD, PAYLOAD],
-            SslSocket => &[PAYLOAD; 11],
+            SslSocket => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
             SslRmiServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerSocket => &[EXTERN],
             SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
-            SslServerSocket => &[PAYLOAD; 6],
+            SslServerSocket => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+            ],
             SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
             InetSocketAddress => &[PAYLOAD, ValType::I32, PAYLOAD],
             _ => &[],
@@ -1335,6 +1517,7 @@ enum Op {
     SetParameterArray(usize),
     ParameterClientAuth(i32, bool),
     ParameterCipherOrder(bool),
+    PacketParameter(usize, bool),
     Endpoint,
     SetEndpoint,
     Engine(engine::Op),
@@ -1365,6 +1548,8 @@ enum Op {
     BigDecimal(big_decimal::Op),
     MathContext(math_context::Op),
     BigInteger(big_integer::Op),
+    InterfaceSpecs(interface_specs::Op),
+    SecurityInterfaces(security_interfaces::Op),
     KeySpecs(key_specs::Op),
     Signature(signature::Op),
     XmlSignature(xml_signature::Op),
@@ -1423,6 +1608,10 @@ impl Method {
         (SslParameters, "<init>", "()V") => Op::ParametersInit(0),
         (SslParameters, "<init>", "([Ljava/lang/String;)V") => Op::ParametersInit(1),
         (SslParameters, "<init>", "([Ljava/lang/String;[Ljava/lang/String;)V") => Op::ParametersInit(2),
+        (SslParameters, "getMaximumPacketSize", "()I") => Op::PacketParameter(jca::PARAMETERS_PACKET_SIZE, false),
+        (SslParameters, "setMaximumPacketSize", "(I)V") => Op::PacketParameter(jca::PARAMETERS_PACKET_SIZE, true),
+        (SslParameters, "getEnableRetransmissions", "()Z") => Op::PacketParameter(jca::PARAMETERS_RETRANSMISSIONS, false),
+        (SslParameters, "setEnableRetransmissions", "(Z)V") => Op::PacketParameter(jca::PARAMETERS_RETRANSMISSIONS, true),
         (SslParameters, "getProtocols", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_PROTOCOLS),
         (SslParameters, "setProtocols", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_PROTOCOLS),
         (SslParameters, "getCipherSuites", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_CIPHERS),
@@ -1470,6 +1659,12 @@ impl Method {
                     op: Op::XmlSignature(operation),
                     flags: operation.flags(class),
                 });
+            }
+            if let Some(method) = interface_specs::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::InterfaceSpecs(method), flags: method.flags(class) });
+            }
+            if let Some(method) = security_interfaces::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::SecurityInterfaces(method), flags: method.flags() });
             }
             if let Some(method) = key_specs::Op::operation(class, name, descriptor) {
                 return Some(Self { op: Op::KeySpecs(method), flags: method.flags(class) });
@@ -1654,6 +1849,8 @@ impl Method {
             .chain(big_integer::Op::operation_signatures(class))
             .chain(cipher::Op::signatures(class))
             .chain(random::Method::operation_signatures(class))
+            .chain(interface_specs::Op::operation_signatures(class))
+            .chain(security_interfaces::Op::operation_signatures(class))
             .chain(key_specs::Op::operation_signatures(class))
             .chain(signature::Op::signatures(class))
             .chain(xml_signature::Op::operation_signatures(class))
@@ -1686,6 +1883,8 @@ impl Method {
         match self.op {
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
             Op::Session(operation) => operation.since(),
+            Op::PacketParameter(..) => 9,
+            Op::SecurityInterfaces(operation) => operation.since(),
             Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
             Op::BigInteger(operation) => operation.since(),
             Op::Engine(
@@ -1726,6 +1925,8 @@ impl Method {
             Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::InterfaceSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
+            Op::SecurityInterfaces(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::KeySpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::XmlSignature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
@@ -2061,10 +2262,39 @@ impl Method {
                     W::RefNull(RefType::EQREF.heap_type),
                     W::RefNull(RefType::EQREF.heap_type),
                     W::I32Const(i32::from(default_cipher_order(linker))),
+                    W::I32Const(DEFAULT_TLS_PACKET_SIZE),
+                    W::I32Const(0),
                     W::StructNew(instance(SslParameters, linker)),
                 ]);
             }
+            Op::PacketParameter(index, set) => {
+                if set {
+                    if index == jca::PARAMETERS_PACKET_SIZE {
+                        code.extend([
+                            W::LocalGet(1),
+                            W::I32Const(0),
+                            W::I32LtS,
+                            W::If(BlockType::Empty),
+                        ]);
+                        exceptions::throw_new_with_message(
+                            linker.exception(Builtin::IllegalArgumentException),
+                            literal("The maximum packet size cannot be negative", linker),
+                            &mut code,
+                        );
+                        code.push(W::End);
+                    }
+                    set_field(class, index as u32, [W::LocalGet(1)], &mut code);
+                } else {
+                    field(class, index as u32, 0, &mut code);
+                }
+            }
             Op::ParametersInit(args) => {
+                set_field(
+                    class,
+                    jca::PARAMETERS_RETRANSMISSIONS as u32,
+                    [W::I32Const(1)],
+                    &mut code,
+                );
                 if args != 0 {
                     let array = linker.classes.load("[Ljava/lang/String;")?;
                     let buffer = u32::from(args) + 1;
@@ -2140,6 +2370,24 @@ impl Method {
 
 fn instance<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> u32 {
     linker.builtin_instance(Builtin::Crypto(class))
+}
+
+// JSSE's default stream TLS record limit. A fresh SSLParameters instead
+// starts with zero (let the provider choose) and retransmissions enabled.
+const DEFAULT_TLS_PACKET_SIZE: i32 = 16_709;
+
+fn copy_packet_parameters(class: u32, offset: u32, params: u32, code: &mut Vec<W<'static>>) {
+    for (slot, source) in [
+        (offset, jca::PARAMETERS_PACKET_SIZE),
+        (offset + 1, jca::PARAMETERS_RETRANSMISSIONS),
+    ] {
+        code.extend([W::LocalGet(0), cast(class)]);
+        field(params, source as u32, 1, code);
+        code.push(W::StructSet {
+            struct_type_index: class,
+            field_index: slot,
+        });
+    }
 }
 
 fn literal<R: Read + Seek>(value: &str, linker: &mut Linker<R>) -> W<'static> {

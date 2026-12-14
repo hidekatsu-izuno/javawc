@@ -3,6 +3,9 @@
 use super::*;
 
 pub(super) mod clip;
+mod hints;
+mod skia;
+mod transform;
 
 pub(super) fn clip_signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
     clip::Method::operation_signatures(class)
@@ -14,11 +17,23 @@ const BACKGROUND: u32 = 2;
 const TRANSLATE_X: u32 = 3;
 const TRANSLATE_Y: u32 = 4;
 const CLIP: u32 = 5;
+const FONT: u32 = 6;
+const TRANSFORM: u32 = 7;
+const RASTER_TRANSFORM: u32 = 8;
+const HINT_MAP: u32 = 9;
+const OPTIONS: u32 = 10;
+const CACHED_CONTEXT: u32 = 11;
 pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     PAYLOAD,
     PAYLOAD,
     ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+    PAYLOAD,
     ValType::I32,
     PAYLOAD,
 ];
@@ -38,11 +53,20 @@ pub(in crate::wasm::bytecode) enum Method {
     GetImageGraphics,
     Copy,
     Color(u32),
-    SetColor(u32),
-    Translate,
+    SetPaintObject(u32),
+    Transform(&'static str, &'static str),
     Fill(bool),
     Line,
     Outline,
+    Blit(bool),
+    Polygon(i32),
+    Path(bool),
+    Curve(i32),
+    Oval(bool),
+    Text(bool, bool),
+    CurrentFont,
+    FontContext,
+    Hints(hints::Op),
     Dispose,
 }
 
@@ -61,16 +85,72 @@ impl Method {
         (SunGraphics2D, "getBackground", COLOR) => Self::Color(BACKGROUND),
         (Graphics, "setColor", SET_COLOR) => Self::Abstract,
         (Graphics2D, "setBackground", SET_COLOR) => Self::Abstract,
-        (SunGraphics2D, "setColor", SET_COLOR) => Self::SetColor(FOREGROUND),
-        (SunGraphics2D, "setBackground", SET_COLOR) => Self::SetColor(BACKGROUND),
+        (SunGraphics2D, "setColor", SET_COLOR) => Self::SetPaintObject(FOREGROUND),
+        (SunGraphics2D, "setBackground", SET_COLOR) => Self::SetPaintObject(BACKGROUND),
         (Graphics, "translate", "(II)V") => Self::Abstract,
-        (SunGraphics2D, "translate", "(II)V") => Self::Translate,
+        (SunGraphics2D,"translate","(II)V")=>Self::Transform("translate","(II)V"),
+        (Graphics2D,"translate","(DD)V")=>Self::Abstract,
+        (SunGraphics2D,"translate","(DD)V")=>Self::Transform("translate","(DD)V"),
+        (Graphics2D,"scale","(DD)V")=>Self::Abstract,
+        (SunGraphics2D,"scale","(DD)V")=>Self::Transform("scale","(DD)V"),
+        (Graphics2D,"rotate","(D)V")=>Self::Abstract,
+        (SunGraphics2D,"rotate","(D)V")=>Self::Transform("rotate","(D)V"),
+        (Graphics2D,"rotate","(DDD)V")=>Self::Abstract,
+        (SunGraphics2D,"rotate","(DDD)V")=>Self::Transform("rotate","(DDD)V"),
+        (Graphics2D,"shear","(DD)V")=>Self::Abstract,
+        (SunGraphics2D,"shear","(DD)V")=>Self::Transform("shear","(DD)V"),
+        (Graphics2D,"transform","(Ljava/awt/geom/AffineTransform;)V")=>Self::Abstract,
+        (SunGraphics2D,"transform","(Ljava/awt/geom/AffineTransform;)V")=>Self::Transform("transform","(Ljava/awt/geom/AffineTransform;)V"),
+        (Graphics2D,"setTransform","(Ljava/awt/geom/AffineTransform;)V")=>Self::Abstract,
+        (SunGraphics2D,"setTransform","(Ljava/awt/geom/AffineTransform;)V")=>Self::Transform("setTransform","(Ljava/awt/geom/AffineTransform;)V"),
+        (Graphics2D,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Abstract,
+        (SunGraphics2D,"getTransform","()Ljava/awt/geom/AffineTransform;")=>Self::Transform("getTransform","()Ljava/awt/geom/AffineTransform;"),
+        (Graphics2D,"fill" | "draw","(Ljava/awt/Shape;)V")=>Self::Abstract,
+        (SunGraphics2D,"fill","(Ljava/awt/Shape;)V")=>Self::Path(true),
+        (SunGraphics2D,"draw","(Ljava/awt/Shape;)V")=>Self::Path(false),
         (Graphics, "fillRect" | "clearRect", "(IIII)V") => Self::Abstract,
         (SunGraphics2D, "fillRect", "(IIII)V") => Self::Fill(false),
         (SunGraphics2D, "clearRect", "(IIII)V") => Self::Fill(true),
         (Graphics, "drawLine", "(IIII)V") => Self::Abstract,
         (SunGraphics2D, "drawLine", "(IIII)V") => Self::Line,
         (Graphics | SunGraphics2D, "drawRect", "(IIII)V") => Self::Outline,
+        (Graphics, "getFont", "()Ljava/awt/Font;") => Self::Abstract,
+        (SunGraphics2D, "getFont", "()Ljava/awt/Font;") => Self::CurrentFont,
+        (Graphics, "setFont", "(Ljava/awt/Font;)V") => Self::Abstract,
+        (SunGraphics2D, "setFont", "(Ljava/awt/Font;)V") => Self::SetPaintObject(FONT),
+        (Graphics2D,"getRenderingHint","(Ljava/awt/RenderingHints$Key;)Ljava/lang/Object;")=>Self::Abstract,
+        (SunGraphics2D,"getRenderingHint","(Ljava/awt/RenderingHints$Key;)Ljava/lang/Object;")=>Self::Hints(hints::Op::Get),
+        (Graphics2D,"setRenderingHint","(Ljava/awt/RenderingHints$Key;Ljava/lang/Object;)V")=>Self::Abstract,
+        (SunGraphics2D,"setRenderingHint","(Ljava/awt/RenderingHints$Key;Ljava/lang/Object;)V")=>Self::Hints(hints::Op::Set),
+        (Graphics2D,"getRenderingHints","()Ljava/awt/RenderingHints;")=>Self::Abstract,
+        (SunGraphics2D,"getRenderingHints","()Ljava/awt/RenderingHints;")=>Self::Hints(hints::Op::Read),
+        (Graphics2D,"setRenderingHints","(Ljava/util/Map;)V")=>Self::Abstract,
+        (SunGraphics2D,"setRenderingHints","(Ljava/util/Map;)V")=>Self::Hints(hints::Op::Replace),
+        (Graphics2D,"addRenderingHints","(Ljava/util/Map;)V")=>Self::Abstract,
+        (SunGraphics2D,"addRenderingHints","(Ljava/util/Map;)V")=>Self::Hints(hints::Op::Add),
+        (Graphics2D, "getFontRenderContext", "()Ljava/awt/font/FontRenderContext;") => Self::Abstract,
+        (SunGraphics2D, "getFontRenderContext", "()Ljava/awt/font/FontRenderContext;") => Self::FontContext,
+        (Graphics, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z" | "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Abstract,
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IILjava/awt/image/ImageObserver;)Z") => Self::Blit(false),
+        (SunGraphics2D, "drawImage", "(Ljava/awt/Image;IIIILjava/awt/image/ImageObserver;)Z") => Self::Blit(true),
+        (Graphics, "fillPolygon" | "drawPolygon" | "drawPolyline", "([I[II)V") => Self::Abstract,
+        (SunGraphics2D, "drawPolyline", "([I[II)V") => Self::Polygon(0),
+        (SunGraphics2D, "drawPolygon", "([I[II)V") => Self::Polygon(1),
+        (SunGraphics2D, "fillPolygon", "([I[II)V") => Self::Polygon(2),
+        (Graphics, "drawArc" | "fillArc" | "drawRoundRect" | "fillRoundRect", "(IIIIII)V") => Self::Abstract,
+        (SunGraphics2D, "drawArc", "(IIIIII)V") => Self::Curve(0),
+        (SunGraphics2D, "fillArc", "(IIIIII)V") => Self::Curve(1),
+        (SunGraphics2D, "drawRoundRect", "(IIIIII)V") => Self::Curve(2),
+        (SunGraphics2D, "fillRoundRect", "(IIIIII)V") => Self::Curve(3),
+        (Graphics, "fillOval" | "drawOval", "(IIII)V") => Self::Abstract,
+        (SunGraphics2D, "fillOval", "(IIII)V") => Self::Oval(true),
+        (SunGraphics2D, "drawOval", "(IIII)V") => Self::Oval(false),
+        (Graphics | Graphics2D, "drawString", "(Ljava/lang/String;II)V") => Self::Abstract,
+        (Graphics2D, "drawString", "(Ljava/lang/String;FF)V") => Self::Abstract,
+        (Graphics2D, "drawGlyphVector", "(Ljava/awt/font/GlyphVector;FF)V") => Self::Abstract,
+        (SunGraphics2D, "drawString", "(Ljava/lang/String;II)V") => Self::Text(false,true),
+        (SunGraphics2D, "drawString", "(Ljava/lang/String;FF)V") => Self::Text(false,false),
+        (SunGraphics2D, "drawGlyphVector", "(Ljava/awt/font/GlyphVector;FF)V") => Self::Text(true,false),
         (Graphics, "dispose", "()V") => Self::Abstract,
         (SunGraphics2D, "dispose", "()V") => Self::Dispose,
     }
@@ -109,8 +189,8 @@ impl Method {
                 code.push(W::StructNew(class));
             }
             Self::Color(field) => get(class, field, code),
-            Self::SetColor(field) => {
-                if field == FOREGROUND {
+            Self::SetPaintObject(field) => {
+                if field == FOREGROUND || field == FONT {
                     code.extend([
                         W::LocalGet(1),
                         W::RefIsNull,
@@ -121,17 +201,51 @@ impl Method {
                 }
                 set(class, field, [W::LocalGet(1)], code);
             }
-            Self::Translate => {
-                for (index, change) in [(TRANSLATE_X, 1), (TRANSLATE_Y, 2)] {
-                    let mut value = Vec::new();
-                    get(class, index, &mut value);
-                    value.extend([W::LocalGet(change), W::I32Add]);
-                    set(class, index, value, code);
+            Self::Transform(name, desc) => return transform::emit(class, name, desc, linker, code),
+            Self::Fill(_) | Self::Line | Self::Outline => {
+                let mut fast = Vec::new();
+                let locals = match self {
+                    Self::Fill(clear) => fill(class, clear, linker, &mut fast)?,
+                    Self::Line => line(class, linker, &mut fast)?,
+                    _ => outline(class, linker, &mut fast)?,
+                };
+                if class != linker.classes.load_builtin(SURFACE) {
+                    code.extend(fast);
+                    return Ok(locals);
                 }
+                get(class, RASTER_TRANSFORM, code);
+                code.extend([W::RefIsNull, W::I32Eqz]);
+                get(class, OPTIONS, code);
+                code.extend([W::I32Const(1), W::I32And, W::I32Or, W::If(BlockType::Empty)]);
+                let mut raster = skia::draw(class, self, linker, code)?;
+                code.extend([W::Return, W::End]);
+                // The integer outline uses two i32 scratch locals instead of
+                // the image and face references used by the raster path.
+                if matches!(self, Self::Outline) {
+                    for op in &mut fast {
+                        match op {
+                            W::LocalGet(i) | W::LocalSet(i) | W::LocalTee(i) if *i >= 5 => {
+                                *i += raster.len() as u32
+                            }
+                            _ => {}
+                        }
+                    }
+                    raster.extend(locals);
+                }
+                code.extend(fast);
+                return Ok(raster);
             }
-            Self::Fill(clear) => return fill(class, clear, linker, code),
-            Self::Line => return line(class, linker, code),
-            Self::Outline => return outline(class, linker, code),
+            Self::Path(_)
+            | Self::Curve(_)
+            | Self::Blit(_)
+            | Self::Polygon(_)
+            | Self::Oval(_)
+            | Self::Text(..) => {
+                return skia::draw(class, self, linker, code);
+            }
+            Self::CurrentFont => skia::font(class, linker, code)?,
+            Self::FontContext => return hints::context(class, linker, code),
+            Self::Hints(op) => return op.emit(class, linker, code),
             Self::Dispose => set(
                 class,
                 TARGET,
@@ -154,6 +268,14 @@ fn create_from_image<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'s
         W::GlobalGet(white),
         W::GlobalGet(black),
         W::I32Const(0),
+        W::I32Const(0),
+        W::RefNull(super::super::link::NULL_REF),
+        W::RefNull(super::super::link::NULL_REF),
+    ]);
+    affine::identity(linker, code);
+    code.extend([
+        W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type),
+        W::RefNull(super::super::link::NULL_REF),
         W::I32Const(0),
         W::RefNull(super::super::link::NULL_REF),
         W::StructNew(linker.builtin_instance(SURFACE)),

@@ -11,6 +11,7 @@ mod decimal_symbols;
 mod message;
 mod position;
 pub(super) mod regular;
+mod spi;
 
 use std::io::{Read, Seek};
 
@@ -41,6 +42,13 @@ const ATTRIBUTE_FIELD: u32 = 3;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
+    LocaleServiceProvider,
+    BreakIteratorProvider,
+    CollatorProvider,
+    DateFormatProvider,
+    DateFormatSymbolsProvider,
+    DecimalFormatSymbolsProvider,
+    NumberFormatProvider,
     BreakIterator,
     RuleBreakIterator,
     DictionaryBreakIterator,
@@ -79,7 +87,14 @@ pub(super) enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 40] = [
+        LocaleServiceProvider,
+        BreakIteratorProvider,
+        CollatorProvider,
+        DateFormatProvider,
+        DateFormatSymbolsProvider,
+        DecimalFormatSymbolsProvider,
+        NumberFormatProvider,
         BreakIterator,
         RuleBreakIterator,
         DictionaryBreakIterator,
@@ -121,6 +136,13 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            LocaleServiceProvider => "java/util/spi/LocaleServiceProvider",
+            BreakIteratorProvider => "java/text/spi/BreakIteratorProvider",
+            CollatorProvider => "java/text/spi/CollatorProvider",
+            DateFormatProvider => "java/text/spi/DateFormatProvider",
+            DateFormatSymbolsProvider => "java/text/spi/DateFormatSymbolsProvider",
+            DecimalFormatSymbolsProvider => "java/text/spi/DecimalFormatSymbolsProvider",
+            NumberFormatProvider => "java/text/spi/NumberFormatProvider",
             BreakIterator => "java/text/BreakIterator",
             RuleBreakIterator => "sun/text/RuleBasedBreakIterator",
             DictionaryBreakIterator => "sun/text/DictionaryBasedBreakIterator",
@@ -161,6 +183,13 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            LocaleServiceProvider
+            | BreakIteratorProvider
+            | CollatorProvider
+            | DateFormatProvider
+            | DateFormatSymbolsProvider
+            | DecimalFormatSymbolsProvider
+            | NumberFormatProvider => PUBLIC | ABSTRACT,
             Format | DateFormat | NumberFormat | BreakIterator | Collator | CollationKey => {
                 PUBLIC | ABSTRACT
             }
@@ -180,6 +209,12 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            BreakIteratorProvider
+            | CollatorProvider
+            | DateFormatProvider
+            | DateFormatSymbolsProvider
+            | DecimalFormatSymbolsProvider
+            | NumberFormatProvider => LocaleServiceProvider.builtin(),
             RuleBreakIterator | GraphemeBreakIterator => BreakIterator.builtin(),
             DictionaryBreakIterator => RuleBreakIterator.builtin(),
             RuleBasedCollator => Collator.builtin(),
@@ -197,6 +232,13 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            LocaleServiceProvider
+            | BreakIteratorProvider
+            | CollatorProvider
+            | DateFormatProvider
+            | DateFormatSymbolsProvider
+            | DecimalFormatSymbolsProvider
+            | NumberFormatProvider => &[],
             BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
             RuleBreakIterator | GraphemeBreakIterator => boundaries::FIELDS,
             StringCharacterIterator => character_iterator::FIELDS,
@@ -232,6 +274,8 @@ impl Class {
 pub(super) enum Method {
     Abstract,
     FormatInit,
+    SupportsLocale,
+    CompactProvider,
     FormatOne,
     Clone,
     ParseObject,
@@ -267,6 +311,17 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
+        (LocaleServiceProvider | BreakIteratorProvider | CollatorProvider | DateFormatProvider | DateFormatSymbolsProvider | DecimalFormatSymbolsProvider | NumberFormatProvider, "<init>", "()V") => Self::FormatInit,
+        (LocaleServiceProvider, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Abstract,
+        (LocaleServiceProvider, "isSupportedLocale", "(Ljava/util/Locale;)Z") => Self::SupportsLocale,
+        (BreakIteratorProvider, "getCharacterInstance" | "getWordInstance" | "getLineInstance" | "getSentenceInstance", "(Ljava/util/Locale;)Ljava/text/BreakIterator;") => Self::Abstract,
+        (CollatorProvider, "getInstance", "(Ljava/util/Locale;)Ljava/text/Collator;") => Self::Abstract,
+        (DateFormatProvider, "getDateInstance" | "getTimeInstance", "(ILjava/util/Locale;)Ljava/text/DateFormat;") => Self::Abstract,
+        (DateFormatProvider, "getDateTimeInstance", "(IILjava/util/Locale;)Ljava/text/DateFormat;") => Self::Abstract,
+        (DateFormatSymbolsProvider, "getInstance", "(Ljava/util/Locale;)Ljava/text/DateFormatSymbols;") => Self::Abstract,
+        (DecimalFormatSymbolsProvider, "getInstance", "(Ljava/util/Locale;)Ljava/text/DecimalFormatSymbols;") => Self::Abstract,
+        (NumberFormatProvider, "getCurrencyInstance" | "getIntegerInstance" | "getNumberInstance" | "getPercentInstance", "(Ljava/util/Locale;)Ljava/text/NumberFormat;") => Self::Abstract,
+        (NumberFormatProvider, "getCompactNumberInstance", "(Ljava/util/Locale;Ljava/text/NumberFormat$Style;)Ljava/text/NumberFormat;") => Self::CompactProvider,
         (Format, "<init>", "()V") => Self::FormatInit,
         (Format, "format", OBJECT_STRING) => Self::FormatOne,
         (Format, "format", FORMAT_BUFFER) => Self::Abstract,
@@ -341,6 +396,7 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::CompactProvider => 12,
             Self::Regex(method) => method.since(),
             Self::DecimalSymbols(method) => method.since(),
             Self::Decimal(
@@ -374,7 +430,8 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        let locals = match self {
+        let start = code.len();
+        let mut locals = match self {
             Self::Boundary(method) => method.emit(class, linker, &mut code)?,
             Self::CharacterIterator(method) => method.emit(class, linker, &mut code)?,
             Self::Collator(method) => method.emit(class, linker, &mut code)?,
@@ -388,6 +445,8 @@ impl Method {
                 Vec::new()
             }
             Self::FormatInit => Vec::new(),
+            Self::SupportsLocale => spi::supports_locale(linker, &mut code)?,
+            Self::CompactProvider => spi::compact_error(linker, &mut code)?,
             Self::FormatOne => format_one(class, linker, &mut code)?,
             Self::Clone => {
                 let (clone, _) = linker.special_call(
@@ -492,6 +551,7 @@ impl Method {
             }
         };
         code.push(W::End);
+        spi::dispatch(self, class, linker, &mut locals, &mut code, start)?;
         Ok(Body::new(locals, code))
     }
 }

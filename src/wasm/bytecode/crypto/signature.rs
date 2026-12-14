@@ -215,10 +215,9 @@ fn nullable_key<R: Read + Seek>(
         W::If(BlockType::Result(PAYLOAD)),
         NULL,
         W::Else,
-        W::LocalGet(handle),
-        W::StructNew(instance(class, linker)),
-        W::End,
     ]);
+    wrap_key(handle, class == PrivateKeyImpl, linker, code);
+    code.push(W::End);
 }
 
 fn initialize<R: Read + Seek>(
@@ -409,4 +408,73 @@ fn finish<R: Read + Seek>(
     fail_if(SIGNATURE_ERROR, linker, code);
     code.push(W::LocalGet(if verifying || range { count } else { first }));
     Ok(vec![PAYLOAD, ValType::I32])
+}
+
+// Choose the Java interfaces from the decoded OpenSSL key, including when
+// the key came from a certificate, a key store, or an algorithm alias.
+pub(super) fn wrap_key<R: Read + Seek>(
+    handle: u32,
+    private: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    let cases = if private {
+        [
+            RsaPrivateImpl,
+            EcPrivateImpl,
+            DsaPrivateImpl,
+            EdEcPrivateImpl,
+            XecPrivateImpl,
+            DhPrivateImpl,
+            RsaSimplePrivateImpl,
+        ]
+    } else {
+        [
+            RsaPublicImpl,
+            EcPublicImpl,
+            DsaPublicImpl,
+            EdEcPublicImpl,
+            XecPublicImpl,
+            DhPublicImpl,
+            RsaPublicImpl,
+        ]
+    };
+    let fallback = if private {
+        PrivateKeyImpl
+    } else {
+        PublicKeyImpl
+    };
+    let default = cases.len() as u32;
+    // SecurityKeyKind uses the runtime's Algorithm ordinal. Branch once so
+    // each wrapping operation queries the native key exactly once.
+    c.push(W::Block(BlockType::Result(PAYLOAD)));
+    for _ in 0..=default {
+        c.push(W::Block(BlockType::Empty));
+    }
+    c.extend([
+        W::LocalGet(handle),
+        W::RefAsNonNull,
+        W::I32Const(private as i32),
+        W::Call(l.import(Import::SecurityKeyKind)),
+        W::BrTable(vec![0, 0, 1, 2, 3, 3, 3, 4, 4, 4, 5, 6].into(), default),
+    ]);
+    for (i, kind) in cases.into_iter().enumerate() {
+        let available = match i {
+            3 => l.classes.target_release() >= 15,
+            4 => l.classes.target_release() >= 11,
+            _ => true,
+        };
+        c.extend([
+            W::End,
+            W::LocalGet(handle),
+            W::StructNew(instance(if available { kind } else { fallback }, l)),
+            W::Br(default - i as u32),
+        ]);
+    }
+    c.extend([
+        W::End,
+        W::LocalGet(handle),
+        W::StructNew(instance(fallback, l)),
+        W::End,
+    ]);
 }

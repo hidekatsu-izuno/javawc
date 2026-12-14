@@ -70,6 +70,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Available,
     ParseTag,
     HasExtensions,
+    StripExtensions,
     Display { country: bool, explicit: bool },
     Equals,
     Hash,
@@ -99,6 +100,7 @@ impl Method {
         (Locale, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available,
         (Locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;") => Self::ParseTag,
         (Locale, "hasExtensions", "()Z") => Self::HasExtensions,
+        (Locale, "stripExtensions", LOCALE_DESCRIPTOR) => Self::StripExtensions,
         (Locale, "getDisplayLanguage" | "getDisplayCountry", STRING | LOCALIZED_NAME) =>
             Self::Display { country: name == "getDisplayCountry", explicit: descriptor == LOCALIZED_NAME },
         (Locale, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
@@ -276,6 +278,24 @@ impl Method {
                     W::LocalGet(1),
                 ]);
                 vec![PAYLOAD]
+            }
+            Self::StripExtensions => {
+                code.extend(get(class, EXTENSIONS, 0));
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                ]);
+                for field in 0..EXTENSIONS {
+                    code.extend(get(class, field, 0));
+                }
+                code.extend([
+                    W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+                    W::StructNew(class),
+                ]);
+                Vec::new()
             }
             Self::HasExtensions => {
                 code.extend(get(class, EXTENSIONS, 0));

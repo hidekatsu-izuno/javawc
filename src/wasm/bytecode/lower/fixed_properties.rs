@@ -191,6 +191,61 @@ pub(super) enum Action {
     Load(u32),
 }
 
+// A caller-owned dictionary may already be shared. Preserve the normal
+// virtual call (including stream construction) for null and subclasses.
+pub(super) fn shared<R: Read + Seek>(
+    owner: u32,
+    ops: &[Insn],
+    link: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Option<()> {
+    let [
+        (_, receiver),
+        (_, Op::ClassLiteral { name: anchor, .. }),
+        (_, Op::String(path)),
+        (_, open),
+        (_, read),
+        (_, Op::Return(None)),
+    ] = ops
+    else {
+        return None;
+    };
+    if !load(receiver, 0)
+        || !is_load(read)
+        || anchor != link.classes.name(owner)
+        || !virtual_call(
+            open,
+            "java/lang/Class",
+            "getResourceAsStream",
+            "(Ljava/lang/String;)Ljava/io/InputStream;",
+        )
+    {
+        return None;
+    }
+    let (entries, size) = values(owner, path, link)?;
+    let data = crate::java::properties::pack_entries(entries, size)?;
+    let class = link.classes.load_builtin(Builtin::Collections(
+        crate::wasm::bytecode::collections::Class::Properties,
+    ));
+    code.extend([
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(link.object_class_function()),
+        W::Call(link.class_mirror(class).1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(link.shared_properties_load(data)),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    Some(())
+}
+
 pub(super) fn fold<R: Read + Seek>(
     owner: u32,
     method: &Code,
@@ -239,6 +294,17 @@ pub(super) fn fold<R: Read + Seek>(
         return None;
     };
     let mut start = ctor_index + 2;
+    // Copying a reference between locals cannot expose the dictionary.
+    // Keep the copies in the mutable path and erase them only if the
+    // complete continuation reduces to primitive reads.
+    let mut aliases = BTreeSet::from([slot]);
+    while let [(_, receiver), (_, Op::Store(Value::Ref(_), dest)), ..] = &ops[start..]
+        && alias(receiver, &aliases)
+    {
+        aliases.insert(*dest);
+        start += 2;
+    }
+    let fresh = start;
     // Only literal String arguments on an exact Properties receiver. These
     // puts cannot expose the dictionary to user code before load.
     while let [
@@ -249,7 +315,7 @@ pub(super) fn fold<R: Read + Seek>(
         (_, Op::Drop(1)),
         ..,
     ] = &ops[start..]
-        && load(receiver, slot)
+        && alias(receiver, &aliases)
         && virtual_call(
             set,
             PROPERTIES,
@@ -260,7 +326,7 @@ pub(super) fn fold<R: Read + Seek>(
         start += 5;
     }
     let (base, end, stream) = if method.handlers.is_empty() {
-        if !load(&ops.get(start)?.1, slot) || !is_load(&ops.get(start + 4)?.1) {
+        if !alias(&ops.get(start)?.1, &aliases) || !is_load(&ops.get(start + 4)?.1) {
             return None;
         }
         (start + 1, start + 5, None)
@@ -268,7 +334,19 @@ pub(super) fn fold<R: Read + Seek>(
         (
             start,
             start + 24,
-            Some(cleanup(ops.get(start + 3..)?, method, slot)?),
+            Some({
+                let Op::Load(Value::Ref(_), receiver) = ops.get(start + 4)?.1 else {
+                    return None;
+                };
+                if !aliases.contains(&receiver) {
+                    return None;
+                }
+                let input = cleanup(ops.get(start + 3..)?, method, receiver)?;
+                if aliases.contains(&input) {
+                    return None;
+                }
+                input
+            }),
         )
     };
     let [
@@ -290,9 +368,11 @@ pub(super) fn fold<R: Read + Seek>(
         return None;
     }
     let (entries, size) = values(owner, path, link)?;
-    if start == 4 {
+    if !defaults && start == fresh {
         let map: HashMap<_, _> = entries.iter().map(|(k, v)| (k.as_slice(), v)).collect();
-        if let Some(result) = reduce(ops, slot, end, stream, &map) {
+        if let Some(file) = link.classes.file(owner)
+            && let Some(result) = reduce(ops, aliases, end, stream, &map, &file)
+        {
             *ops = result;
             return Some(Plan { helper: None });
         }
@@ -341,12 +421,120 @@ pub(super) fn fold<R: Read + Seek>(
     })
 }
 
+fn alias(op: &Op, aliases: &BTreeSet<u16>) -> bool {
+    matches!(op, Op::Load(Value::Ref(_), index) if aliases.contains(index))
+}
+
+// The receiver has already been consumed. Only a successful primitive
+// conversion can replace a lookup; missing keys and errors stay in Java.
+fn read_number(ops: &[Insn], map: &HashMap<&[u16], &Vec<u16>>) -> Option<(Number, usize)> {
+    let (_, Op::String(key)) = ops.first()? else {
+        return None;
+    };
+    let (default, getter, desc) = match ops.get(1)? {
+        (_, Op::String(value)) => (
+            Some(value),
+            2,
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        ),
+        _ => (None, 1, "(Ljava/lang/String;)Ljava/lang/String;"),
+    };
+    if !virtual_call(&ops.get(getter)?.1, PROPERTIES, "getProperty", desc) {
+        return None;
+    }
+    let value = map.get(key.as_slice()).copied().or(default)?;
+    Some((primitive(&ops.get(getter + 1)?.1, value)?, getter + 2))
+}
+
+// Follow private static accessors in the class already being executed.
+// Require a single read or forwarding call and a matching primitive
+// return. Cycles, class initialization edges, monitors, handlers, stores
+// and any observable work keep the original invocation.
+fn accessor(op: &Op, file: &ClassFile, map: &HashMap<&[u16], &Vec<u16>>) -> Option<Number> {
+    use crate::java::classfile::{PRIVATE, STATIC, SYNCHRONIZED};
+    let mut seen = BTreeSet::new();
+    let mut call = op.clone();
+    loop {
+        let Op::Call {
+            kind: CallKind::Static,
+            interface: false,
+            method,
+            ..
+        } = call
+        else {
+            return None;
+        };
+        if method.class != file.name {
+            return None;
+        }
+        let result = match method.descriptor.as_str() {
+            "(Ljava/util/Properties;)I" | "(Ljava/util/Properties;)Z" => Value::Int,
+            "(Ljava/util/Properties;)J" => Value::Long,
+            _ => return None,
+        };
+        let index = file
+            .methods
+            .iter()
+            .position(|m| m.name == method.name && m.descriptor == method.descriptor)?;
+        if !seen.insert(index) {
+            return None;
+        }
+        let target = &file.methods[index];
+        if target.access & (PRIVATE | STATIC | SYNCHRONIZED) != (PRIVATE | STATIC) {
+            return None;
+        }
+        let code = target.code.as_ref()?;
+        if !code.handlers.is_empty() || code.bytes.len() > 24 {
+            return None;
+        }
+        let ops = decode::instructions(file, &code.bytes).ok()?;
+        let [
+            (_, Op::Load(Value::Ref(_), 0)),
+            body @ ..,
+            (_, Op::Return(Some(kind))),
+        ] = ops.as_slice()
+        else {
+            return None;
+        };
+        if *kind != result {
+            return None;
+        }
+        if let [
+            (
+                _,
+                next @ Op::Call {
+                    method: forward, ..
+                },
+            ),
+        ] = body
+        {
+            if forward.descriptor != method.descriptor {
+                return None;
+            }
+            call = next.clone();
+            continue;
+        }
+        let (number, used) = read_number(body, map)?;
+        if used != body.len() {
+            return None;
+        }
+        return match (result, number) {
+            (Value::Int, Number::Int(n)) if method.descriptor.ends_with('Z') => {
+                Some(Number::Int(n & 1))
+            }
+            (Value::Int, Number::Int(_)) | (Value::Long, Number::Long(_)) => Some(number),
+            _ => None,
+        };
+    }
+}
+
 fn reduce(
     ops: &[Insn],
-    slot: u16,
+    mut aliases: BTreeSet<u16>,
     end: usize,
     stream: Option<u16>,
     map: &HashMap<&[u16], &Vec<u16>>,
+    file: &ClassFile,
 ) -> Option<Vec<Insn>> {
     // Build the replacement transactionally. Keep PCs on surviving operations
     // for line numbers, and retain a leader at offset zero. All edges must
@@ -356,25 +544,21 @@ fn reduce(
     let mut used = false;
     loop {
         let (pc, op) = ops.get(i)?;
-        if load(op, slot) {
-            let (_, Op::String(key)) = ops.get(i + 1)? else {
-                return None;
-            };
-            let (default, getter) = match ops.get(i + 2)? {
-                (_, Op::String(value)) => (Some(value), i + 3),
-                _ => (None, i + 2),
-            };
-            let desc = if default.is_some() {
-                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"
-            } else {
-                "(Ljava/lang/String;)Ljava/lang/String;"
-            };
-            if !virtual_call(&ops.get(getter)?.1, PROPERTIES, "getProperty", desc) {
-                return None;
+        if alias(op, &aliases) {
+            let next = &ops.get(i + 1)?.1;
+            if let Op::Store(Value::Ref(_), dest) = next {
+                aliases.insert(*dest);
+                i += 2;
+                continue;
             }
-            let value = map.get(key.as_slice()).copied().or(default)?;
-            let number = primitive(&ops.get(getter + 1)?.1, value)?;
-            i = getter + 2;
+            let number = if matches!(next, Op::Call { .. }) {
+                i += 2;
+                accessor(next, file, map)?
+            } else {
+                let (number, consumed) = read_number(&ops[i + 1..], map)?;
+                i += consumed + 1;
+                number
+            };
             used = true;
             if let Number::Int(n) = number
                 && let Some(next) = selected_branch(ops, i, n)
@@ -389,7 +573,7 @@ fn reduce(
             }
             i = ops.binary_search_by_key(target, |(pos, _)| *pos).ok()?;
         } else {
-            if matches!(op, Op::Load(_,j) | Op::Store(_,j) | Op::Increment(j,_) if *j == slot || Some(*j)==stream)
+            if matches!(op, Op::Load(_,j) | Op::Store(_,j) | Op::Increment(j,_) if aliases.contains(j) || Some(*j)==stream)
             {
                 return None;
             }

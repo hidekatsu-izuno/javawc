@@ -18,6 +18,7 @@ static SIGNATURES: LazyLock<HashMap<Key, Vec<Entry>>> = LazyLock::new(|| {
         .chain(include_str!("../../../runtime_data/field-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/http-signatures.tsv").lines())
         .chain(include_str!("../../../runtime_data/structured-signatures.tsv").lines())
+        .chain(include_str!("../../../runtime_data/model-signatures.tsv").lines())
         .filter(|row| !row.starts_with('#'))
     {
         let [owner, name, descriptor, signature, first, last] =
@@ -55,7 +56,7 @@ pub(super) fn lookup(
 fn registered_signatures_parse_for_each_profile() {
     use crate::java::classfile::signatures;
 
-    for (release, expected) in [(8, 665), (11, 730), (17, 760), (21, 838), (25, 857)] {
+    for (release, expected) in [(8, 883), (11, 997), (17, 1063), (21, 1141), (25, 1177)] {
         let mut collections = 0;
         for &(owner, name, descriptor) in SIGNATURES.keys() {
             let Some(signature) = lookup(owner, name, descriptor, release) else {
@@ -96,6 +97,8 @@ fn generic_hierarchies_match_erased_platform_types() {
             };
             let module = if release == 8 {
                 ""
+            } else if owner.starts_with("javax/lang/model/") {
+                "java.compiler"
             } else if owner.starts_with("java/net/http/") {
                 "java.net.http"
             } else {

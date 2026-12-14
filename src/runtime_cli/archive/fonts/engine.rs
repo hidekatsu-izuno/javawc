@@ -1,0 +1,429 @@
+//! Shared physical font and vector geometry. Text offsets are Java UTF-16
+//! indices; positions are in user space with the baseline at y = 0.
+use harfrust::{Buffer, ClusterLevel, Direction, Feature, Script, ShapeOptions, ShaperFont, Tag};
+use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter};
+use skrifa::{DrawMemory, Font, GlyphId, PathSink, ScalerFont, font::name::NameId};
+use std::ops::Range;
+use unicode_bidi::utf16::BidiInfo;
+
+#[derive(Clone)]
+pub(super) struct Face(Font);
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Glyph {
+    pub(super) id: i32,
+    pub(super) cluster: i32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) advance: f32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shaping {
+    Java8,
+    Java11,
+    Java25,
+}
+
+impl Face {
+    pub(super) fn new(data: Vec<u8>) -> Option<Self> {
+        Self::new_with_format(data, 0)
+    }
+
+    pub(super) fn new_with_format(data: Vec<u8>, format: i32) -> Option<Self> {
+        use skrifa::font::Kind;
+        let font = Font::new(data, 0)?;
+        // TRUETYPE_FONT also covers OpenType/CFF inside an SFNT container.
+        match (format, font.kind()) {
+            (0, Kind::Sfnt(..)) | (1, Kind::Type1(_)) => {}
+            _ => return None,
+        }
+        (font.num_glyphs() > 0 && font.units_per_em() > 0).then_some(Self(font))
+    }
+
+    pub(super) fn name(&self) -> String {
+        let names = self.0.names();
+        [NameId::FULL_NAME, NameId::FAMILY_NAME]
+            .into_iter()
+            .find_map(|id| Some(names.get(id)?.english_or_first()?.name().to_string()))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn glyph(&self, codepoint: u32) -> u32 {
+        self.0
+            .charmap()
+            .map_unicode(codepoint)
+            .unwrap_or_default()
+            .to_u32()
+    }
+
+    pub(super) fn count(&self) -> i32 {
+        self.0.num_glyphs() as i32
+    }
+
+    pub(super) fn advance(&self, glyph: u32, size: f32) -> f32 {
+        self.0.glyph_metrics().h_advance(GlyphId::new(glyph)) * size / self.0.units_per_em() as f32
+    }
+
+    /// The caller supplies the direction for Font.layoutGlyphVector.
+    pub(super) fn shape(
+        &self,
+        text: &[u16],
+        size: f32,
+        rtl: bool,
+        hidden_glyph: bool,
+    ) -> Vec<Glyph> {
+        let profile = if hidden_glyph {
+            Shaping::Java25
+        } else {
+            Shaping::Java11
+        };
+        self.shape_runs(text, size, [(0..text.len(), rtl)], profile)
+    }
+
+    /// Java 8's layout engine kept a zero-width glyph for the low surrogate.
+    /// Its position in visual order precedes the base glyph in RTL runs.
+    pub(super) fn shape_legacy(&self, text: &[u16], size: f32, rtl: bool) -> Vec<Glyph> {
+        let glyphs = self.shape_runs(text, size, [(0..text.len(), rtl)], Shaping::Java8);
+        if !text.iter().any(|c| (0xd800..=0xdbff).contains(c)) {
+            return glyphs;
+        }
+        let mut result = Vec::with_capacity(text.len());
+        let mut previous = None;
+        let mut pen = 0.;
+        for g in glyphs {
+            let i = g.cluster as usize;
+            if previous != Some(i)
+                && matches!(text.get(i..i + 2), Some([0xd800..=0xdbff, 0xdc00..=0xdfff]))
+            {
+                let invisible = Glyph {
+                    id: 0xffff,
+                    cluster: g.cluster + 1,
+                    x: if rtl { pen } else { pen + g.advance },
+                    y: 0.,
+                    advance: 0.,
+                };
+                result.extend(if rtl { [invisible, g] } else { [g, invisible] });
+            } else {
+                result.push(g);
+            }
+            pen += g.advance;
+            previous = Some(i);
+        }
+        result
+    }
+
+    pub(super) fn line_metrics(&self, size: f32) -> [f32; 3] {
+        self.0
+            .metrics()
+            .scaled_f32(size)
+            .h_line()
+            .map_or([0.; 3], |line| {
+                [line.ascender, -line.descender, line.line_gap]
+            })
+    }
+
+    /// Layout for a whole line with direction determined from its text.
+    pub(super) fn layout(&self, text: &[u16], size: f32) -> (Vec<Glyph>, u8, Vec<u8>) {
+        let bidi = BidiInfo::new(text, None);
+        let mut runs = Vec::new();
+        for para in &bidi.paragraphs {
+            if !para.range.is_empty() {
+                let (levels, ranges) = bidi.visual_runs(para, para.range.clone());
+                for range in ranges {
+                    let rtl = levels[range.start].is_rtl();
+                    runs.push((range, rtl));
+                }
+            }
+        }
+        let base = bidi.paragraphs.first().map_or(0, |p| p.level.number());
+        let levels = bidi.levels.iter().map(|level| level.number()).collect();
+        (
+            self.shape_runs(text, size, runs, Shaping::Java25),
+            base,
+            levels,
+        )
+    }
+
+    fn shape_runs(
+        &self,
+        text: &[u16],
+        size: f32,
+        runs: impl IntoIterator<Item = (Range<usize>, bool)>,
+        profile: Shaping,
+    ) -> Vec<Glyph> {
+        let font = ShaperFont::new(&self.0);
+        let scale = size / self.0.units_per_em() as f32;
+        // Java enables optional ligatures and kerning through TextAttribute.
+        // Keep required script features, e.g. Arabic joining, enabled.
+        let features = [
+            Feature::new(Tag::new(b"kern"), 0, ..),
+            Feature::new(Tag::new(b"liga"), 0, ..),
+        ];
+        let mut glyphs = Vec::with_capacity(text.len());
+        let mut position = 0.0;
+        let mut buf = Buffer::new();
+        // A combining mark that survives shaping retains its own Java index.
+        buf.set_cluster_level(ClusterLevel::MonotoneCharacters);
+        if profile == Shaping::Java8 {
+            // Legacy layout retained invisible characters as font-specific glyphs.
+            buf.set_flags(harfrust::BufferFlags::PRESERVE_DEFAULT_IGNORABLES);
+        }
+        if profile == Shaping::Java25 {
+            buf.set_invisible_glyph(Some(GlyphId::new(0xffff)));
+        }
+        // Preserve the base glyph for unsupported variation sequences.
+        // Distinguish the selector from all other invisible glyphs.
+        if profile != Shaping::Java8 {
+            buf.set_not_found_variation_selector_glyph(Some(u32::MAX));
+        }
+        let mut scripts = Vec::new();
+        for (run, rtl) in runs {
+            scripts.clear();
+            script_runs(text, run, &mut scripts);
+            if rtl {
+                scripts.reverse();
+            }
+            for (span, script) in scripts.drain(..) {
+                buf.clear();
+                buf.push_utf16(&text[span.clone()], span.start as u32);
+                buf.set_direction(if rtl {
+                    Direction::RightToLeft
+                } else {
+                    Direction::LeftToRight
+                });
+                buf.set_script(script);
+                buf.guess_segment_properties();
+                if harfrust::shape(&font, &mut buf, ShapeOptions::new().features(&features))
+                    .is_err()
+                {
+                    return Vec::new();
+                }
+                for (info, pos) in buf.glyph_infos().iter().zip(buf.glyph_positions()) {
+                    if info.glyph_id == u32::MAX {
+                        continue;
+                    }
+                    let mut advance = pos.x_advance as f32 * scale;
+                    let mut id = info.glyph_id as i32;
+                    if profile == Shaping::Java8 {
+                        match text.get(info.cluster as usize) {
+                            Some(0x200c | 0x200d) => {
+                                id = 1;
+                                advance = 0.;
+                            }
+                            Some(0x200e | 0x200f | 0x202a..=0x202e) => {
+                                id = 0xffff;
+                                advance = 0.;
+                            }
+                            _ => {}
+                        }
+                    }
+                    glyphs.push(Glyph {
+                        id,
+                        cluster: info.cluster as i32,
+                        x: position + pos.x_offset as f32 * scale,
+                        y: -(pos.y_offset as f32) * scale,
+                        advance,
+                    });
+                    position += advance;
+                }
+            }
+        }
+        glyphs
+    }
+
+    /// Preserve quadratic and cubic segments so a renderer may flatten them
+    /// after applying its own device transform.
+    #[allow(dead_code)]
+    pub(super) fn outline(&self, glyph: u32, size: f32) -> Option<Vec<PathElement>> {
+        let scaler = ScalerFont::unhinted(self.0.clone(), Some(size));
+        let mut path = Outline::default();
+        scaler
+            .outline(GlyphId::new(glyph))?
+            .draw(DrawMemory::Scratch, &mut path)
+            .ok()?;
+        Some(path.0)
+    }
+}
+
+fn script_runs(text: &[u16], run: Range<usize>, out: &mut Vec<(Range<usize>, Option<Script>)>) {
+    let mut start = run.start;
+    let mut script = None;
+    let mut breaks = GraphemeClusterSegmenter::new().segment_utf16(&text[run.clone()]);
+    let mut prev = run.start;
+    for offset in breaks.by_ref().skip(1) {
+        let end = run.start + offset;
+        // Never split a grapheme at a script boundary.
+        let current = char::decode_utf16(text[prev..end].iter().copied())
+            .flatten()
+            .map(|ch| harfrust::unicode::script(ch as u32))
+            .find(|s| !matches!(*s, Script::INHERITED | Script::COMMON | Script::UNKNOWN));
+        if current.is_some() && current != script {
+            if script.is_some() {
+                out.push((start..prev, script));
+                start = prev;
+            }
+            script = current;
+        }
+        prev = end;
+    }
+    if start < run.end {
+        out.push((start..run.end, script));
+    }
+}
+
+#[allow(dead_code)]
+pub(super) fn line_breaks(text: &[u16]) -> impl Iterator<Item = usize> + '_ {
+    LineSegmenter::new_auto(Default::default()).segment_utf16(text)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum PathElement {
+    Move(f32, f32),
+    Line(f32, f32),
+    Quad(f32, f32, f32, f32),
+    Cubic(f32, f32, f32, f32, f32, f32),
+    Close,
+}
+
+#[derive(Default)]
+struct Outline(Vec<PathElement>);
+
+impl PathSink for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(PathElement::Move(x, -y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(PathElement::Line(x, -y));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.0.push(PathElement::Quad(cx, -cy, x, -y));
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        self.0.push(PathElement::Cubic(ax, -ay, bx, -by, x, -y));
+    }
+    fn close(&mut self) {
+        self.0.push(PathElement::Close);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_fonts() {
+        assert!(Face::new(vec![0; 64]).is_none());
+        assert!(Face::new(b"not a font".to_vec()).is_none());
+    }
+
+    #[test]
+    fn boundaries_use_utf16_offsets() {
+        let text: Vec<_> = "A\u{301} 😀\nאב".encode_utf16().collect();
+        assert_eq!(line_breaks(&text).collect::<Vec<_>>(), [0, 3, 6, 8]);
+        let mut scripts = Vec::new();
+        script_runs(&text, 0..text.len(), &mut scripts);
+        assert_eq!(
+            scripts,
+            [(0..6, Some(Script::LATIN)), (6..8, Some(Script::HEBREW))]
+        );
+    }
+
+    #[test]
+    fn path_converts_control_points_and_endpoints_to_y_down() {
+        let mut sink = Outline::default();
+        sink.move_to(0., 1.);
+        sink.quad_to(2., 3., 4., 5.);
+        sink.curve_to(1., 2., 3., 4., 5., 6.);
+        sink.close();
+        assert_eq!(
+            sink.0,
+            [
+                PathElement::Move(0., -1.),
+                PathElement::Quad(2., -3., 4., -5.),
+                PathElement::Cubic(1., -2., 3., -4., 5., -6.),
+                PathElement::Close,
+            ]
+        );
+    }
+
+    #[test]
+    fn type1_outlines_keep_cubic_segments() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/X11/Type1/C059-Roman.pfb") else {
+            return;
+        };
+        assert!(Face::new_with_format(bytes.clone(), 0).is_none());
+        let face = Face::new_with_format(bytes, 1).unwrap();
+        let glyph = face.glyph('S' as u32);
+        assert_ne!(glyph, 0);
+        let path = face.outline(glyph, 16.).unwrap();
+        assert!(
+            path.iter()
+                .any(|item| matches!(item, PathElement::Cubic(..)))
+        );
+    }
+
+    #[test]
+    fn dejavu_layout_and_outline() {
+        let Ok(bytes) = std::fs::read("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf") else {
+            return;
+        };
+        assert!(Face::new_with_format(bytes.clone(), 1).is_none());
+        let face = Face::new(bytes).unwrap();
+        assert_eq!(face.name(), "DejaVu Sans");
+        let [ascent, descent, _] = face.line_metrics(16.);
+        assert!(ascent > descent && descent > 0.);
+        let glyph = face.glyph('O' as u32);
+        assert!(glyph > 0 && glyph < face.count() as u32);
+        let path = face.outline(glyph, 16.).unwrap();
+        assert!(
+            path.iter()
+                .any(|item| matches!(item, PathElement::Quad(_, _, _, y) if *y < 0.))
+        );
+        assert_eq!(
+            path.iter()
+                .filter(|item| **item == PathElement::Close)
+                .count(),
+            2
+        );
+        let shape =
+            |s: &str, rtl| face.shape(&s.encode_utf16().collect::<Vec<_>>(), 16., rtl, true);
+        assert_eq!(shape("a\u{200d}b", false)[1].id, 65535);
+        assert_eq!(shape("😀\u{fe0f}", false).len(), 1);
+        let av = shape("AV", false);
+        assert_eq!(av[1].x, face.advance(av[0].id as u32, 16.));
+        assert_eq!(av[1].y, 0.);
+        assert_eq!(shape("office", false).len(), 6);
+        let supplementary = shape("A😀B", false);
+        assert_eq!(
+            supplementary.iter().map(|g| g.cluster).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
+        let text: Vec<_> = "A😀B".encode_utf16().collect();
+        for rtl in [false, true] {
+            let legacy = face.shape_legacy(&text, 16., rtl);
+            assert_eq!(legacy.len(), 4);
+            let placeholder = legacy[if rtl { 1 } else { 2 }];
+            assert_eq!(
+                (placeholder.id, placeholder.cluster, placeholder.advance),
+                (65535, 2, 0.)
+            );
+            assert_eq!(placeholder.x, legacy[if rtl { 2 } else { 3 }].x);
+        }
+        assert_eq!(shape("x\u{301}", false)[1].cluster, 1);
+        let arabic = shape("مرحبا", true);
+        assert_eq!(
+            arabic.iter().map(|g| g.cluster).collect::<Vec<_>>(),
+            [4, 3, 2, 1, 0]
+        );
+        assert_ne!(arabic[0].id as u32, face.glyph('ا' as u32));
+        assert!(arabic.iter().all(|g| g.advance > 0.));
+        let (mixed, base, levels) = face.layout(&"Aאב".encode_utf16().collect::<Vec<_>>(), 16.);
+        assert_eq!(base, 0);
+        assert_eq!(levels, [0, 1, 1]);
+        assert_eq!(
+            mixed.iter().map(|g| g.cluster).collect::<Vec<_>>(),
+            [0, 2, 1]
+        );
+    }
+}

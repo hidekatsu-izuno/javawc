@@ -70,9 +70,38 @@ public class Utf32XmlProbe {
         }
     }
 
+
+    // Raw fixtures exercise XML decoding independently of Charset support.
+    private static void ebcdic(SAXParser parser, XMLInputFactory factory) throws Exception {
+        String[] inputs = {
+            // <?xml version='1.0'?><r>é[]^!|</r>
+            "4c6fa7949340a58599a28996957e7df14bf07d6f6e4c996e51babbb05a4f4c61996e",
+            // <?xml version='1.0' encoding='CP037'?><r>é[]^!|</r>
+            "4c6fa7949340a58599a28996957e7df14bf07d4085958396848995877e7dc3d7f0f3f77d6f6e4c996e51babbb05a4f4c61996e",
+            // <?xml version='1.0' encoding='IBM500'?><r>é[]^!|</r>
+            "4c6fa7949340a58599a28996957e7df14bf07d4085958396848995877e7dc9c2d4f5f0f07d6f6e4c996e514a5a5f4fbb4c61996e",
+            // <?xml version='1.0' encoding='Cp1047'?><r>é[]^!|</r>
+            "4c6fa7949340a58599a28996957e7df14bf07d4085958396848995877e7dc397f1f0f4f77d6f6e4c996e51adbd5f5a4f4c61996e",
+            // <?xml version='1.0' encoding='BAD'?><r>é[]^!|</r>
+            "4c6fa7949340a58599a28996957e7df14bf07d4085958396848995877e7dc2c1c47d6f6e4c996e51babbb05a4f4c61996e",
+        };
+        for (String hex : inputs) {
+            byte[] data = new byte[hex.length() / 2];
+            for (int i = 0; i < data.length; i++) {
+                data[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+            }
+            for (boolean split : new boolean[]{false, true}) {
+                System.out.println(sax(parser, data, split, null) + "/" + stax(factory, data, split));
+            }
+        }
+        byte[] body = {76, -103, 110, 81, -83, -67, 95, 90, 79, 76, 97, -103, 110};
+        System.out.println(sax(parser, body, true, "IBM1047"));
+    }
+
     public static void main(String[] args) throws Exception {
         SAXParser parser = SAXParserFactory.newInstance().newSAXParser();
         XMLInputFactory factory = XMLInputFactory.newFactory();
+        ebcdic(parser, factory);
         for (String name : new String[]{"UTF-32BE", "UTF-32LE"}) {
             for (String declaration : new String[]{"", "<?xml version='1.0'?>",
                     "<?xml version='1.0' encoding='ISO-10646-UCS-4'?>",

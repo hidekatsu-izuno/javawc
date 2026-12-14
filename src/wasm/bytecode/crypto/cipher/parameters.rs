@@ -90,7 +90,7 @@ impl Op {
                     W::LocalGet(kind),
                     NULL,
                     W::I32Const(0),
-                    W::StructNew(class),
+                    W::StructNew(instance(AlgorithmParameters, linker)),
                 ]);
                 Ok(vec![ValType::I32, ValType::I32])
             }

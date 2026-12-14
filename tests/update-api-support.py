@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Refresh the Java SE inventory and README package counts, preserving runtime notes."""
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -8,8 +10,28 @@ BEGIN = "<!-- api-support:start -->"
 END = "<!-- api-support:end -->"
 
 
-def inventory(script, *args):
-    return subprocess.check_output(["bash", f"tests/{script}.sh", *args], cwd=ROOT, text=True)
+def inventories():
+    # Both reports must describe the same build, even while sources are changing.
+    # Java SE writes module directories and Jakarta writes the jakarta/ package.
+    with TemporaryDirectory() as classes:
+        env = dict(os.environ, JAVAWC_API_OUTPUT=classes)
+        subprocess.run(
+            ["cargo", "test", "--locked", "--lib", "--", "--ignored",
+             "export_java_se_declarations", "export_jakarta_declarations"],
+            cwd=ROOT, env=env, check=True,
+        )
+        return compare(classes)
+
+
+def compare(classes):
+    env = dict(os.environ, JAVAWC_API_CLASSES=classes)
+
+    def inventory(script, *args):
+        return subprocess.check_output(
+            ["bash", f"tests/{script}.sh", *args], cwd=ROOT, env=env, text=True,
+        )
+
+    return inventory("compare-java-se"), inventory("compare-jakarta-api", "--packages")
 
 
 def counts(report):
@@ -77,8 +99,7 @@ def render(readme, se, jakarta):
 
 
 if __name__ == "__main__":
-    java = inventory("compare-java-se")
-    jakarta = inventory("compare-jakarta-api", "--packages")
+    java, jakarta = inventories()
     readme = ROOT / "README.md"
     updated = render(readme.read_text(), counts(java), counts(jakarta))
     (ROOT / "docs/JAVA_SE_25.md").write_text(java)

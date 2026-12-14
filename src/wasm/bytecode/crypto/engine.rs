@@ -42,6 +42,7 @@ const HANDSHAKE_MATCHERS: u32 = 9;
 const MATCH_TASK: u32 = 10;
 const ALPN_SELECTOR: u32 = 11;
 const HANDSHAKE_SELECTOR: u32 = 12;
+const PACKET_SETTINGS: u32 = 16;
 const CERTIFICATES: &str = "()[Ljava/security/cert/Certificate;";
 const PRINCIPAL: &str = "()Ljava/security/Principal;";
 const SESSION_CERTIFICATES: u32 = 4;
@@ -331,6 +332,8 @@ impl Op {
                         W::I32Const(jca::ENGINE_CIPHER_ORDER),
                         W::Call(linker.import(Import::TlsEngineControl)),
                     ]);
+                    field(class, PACKET_SETTINGS, 0, code);
+                    field(class, PACKET_SETTINGS + 1, 0, code);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -395,6 +398,7 @@ impl Op {
                     code.push(W::End);
                     super::sni::copy_requested_names(class, SERVER_NAMES, params, code);
                     super::sni::copy_matchers(class, SNI_MATCHERS, params, code);
+                    super::copy_packet_parameters(class, PACKET_SETTINGS, params, code);
                 } else {
                     code.push(W::I32Const(0));
                     code.extend((0..3).map(|_| W::RefNull(ARRAY.heap_type)));
@@ -622,6 +626,7 @@ fn finish_engine<R: Read + Seek>(
     field(context, jca::SSL_CONTEXT_KEYS, receiver, code);
     code.push(null);
     field(context, jca::SSL_CONTEXT_TRUST, receiver, code);
+    code.extend([W::I32Const(super::DEFAULT_TLS_PACKET_SIZE), W::I32Const(0)]);
     code.push(W::StructNew(instance(SslEngineImpl, linker)));
 }
 

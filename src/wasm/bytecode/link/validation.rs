@@ -55,6 +55,8 @@ fn context<R>(
     if let Some(task) = task {
         let owner = match task {
             Task::Method(method)
+            | Task::ArrayMethod(method, _)
+            | Task::InternalMethod(method, _)
             | Task::MonitorBody(method)
             | Task::VarHandleAccess(method)
             | Task::ProxyInvoke(_, _, method) => Some(method_name(method)),

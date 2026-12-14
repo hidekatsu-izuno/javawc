@@ -47,6 +47,7 @@ const AS_TYPE_CACHE: u32 = 4;
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] =
     &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
 const IDENTITY: i32 = 1;
+pub(in crate::wasm::bytecode) const LAYOUT_BASE: i32 = variable::END;
 pub(super) const SITE_INVOKER: i32 = clauses::KIND_ID + 1;
 pub(super) const UNINITIALIZED: i32 = SITE_INVOKER + 1;
 const ERASED: &str = "([Ljava/lang/Object;)Ljava/lang/Object;";
@@ -76,6 +77,7 @@ pub(in crate::wasm::bytecode) struct Features {
     adapt: bool,
     array: bool,
     array_factories: u8,
+    pub(in crate::wasm::bytecode) layout_handles: u8,
     explicit: bool,
     pub(super) call_site: bool,
 }
@@ -893,6 +895,17 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if features.variable {
         variable::dispatch(class, array, linker, code)?;
+    }
+    if features.layout_handles != 0 {
+        super::super::foreign::handles::dispatch(
+            features.layout_handles,
+            class,
+            KIND,
+            TARGET,
+            &mut locals,
+            linker,
+            code,
+        )?;
     }
     fields::dispatch(class, array, linker, code)?;
     direct::invoke(class, linker, code);

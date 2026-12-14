@@ -1,11 +1,17 @@
 //! AWT graphics environment for deployments without a display backend.
 
+mod affine;
 pub(super) mod color;
 mod color_space;
+pub(super) mod font;
 mod graphics;
 mod image;
+mod image_io;
+mod image_params;
+pub(super) mod jpeg;
 pub(super) mod point;
 pub(super) mod rectangle;
+mod tiff;
 
 use std::io::{Read, Seek};
 
@@ -55,6 +61,21 @@ const IMAGE_FIELDS: &[ValType] = &[
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    Font,
+    FontFormatException,
+    FontRenderContext,
+    GlyphVector,
+    TextHitInfo,
+    TextLayout,
+    GlyphRun,
+    JPEGQTable,
+    JPEGHuffmanTable,
+    RenderingHints,
+    HintKey,
+    SunHintKey,
+    SunHintValue,
+    NoninvertibleTransformException,
+    AffineTransform,
     GraphicsEnvironment,
     HeadlessEnvironment,
     Component,
@@ -69,10 +90,35 @@ pub(super) enum Class {
     Point2DFloat,
     Point2DDouble,
     Rectangle,
+    TiffTag,
+    TiffTagSet,
+    TiffField,
+    BaselineTiffTagSet,
+    ExifGpsTagSet,
+    ExifInteroperabilityTagSet,
+    ExifParentTiffTagSet,
+    ExifTiffTagSet,
+    FaxTiffTagSet,
+    GeoTiffTagSet,
+    TiffReadParam,
+    TiffDirectory,
+    DeviceClip,
+    ClipShape,
     Rectangle2D,
     RectangularShape,
     Shape,
     Image,
+    ImageIo,
+    IIOParam,
+    IIOParamController,
+    ImageReadParam,
+    ImageWriteParam,
+    BMPImageWriteParam,
+    JPEGImageReadParam,
+    JPEGImageWriteParam,
+    ImageTypeSpecifier,
+    Dimension,
+    ImageIoException,
     ImageObserver,
     TileObserver,
     RenderedImage,
@@ -104,6 +150,21 @@ pub(super) enum Class {
 
 impl Class {
     pub const ALL: &'static [Self] = &[
+        Self::Font,
+        Self::FontFormatException,
+        Self::FontRenderContext,
+        Self::GlyphVector,
+        Self::TextHitInfo,
+        Self::TextLayout,
+        Self::GlyphRun,
+        Self::JPEGQTable,
+        Self::JPEGHuffmanTable,
+        Self::RenderingHints,
+        Self::HintKey,
+        Self::SunHintKey,
+        Self::SunHintValue,
+        Self::NoninvertibleTransformException,
+        Self::AffineTransform,
         Self::GraphicsEnvironment,
         Self::HeadlessEnvironment,
         Self::Component,
@@ -118,10 +179,35 @@ impl Class {
         Self::Point2DFloat,
         Self::Point2DDouble,
         Self::Rectangle,
+        Self::TiffTag,
+        Self::TiffTagSet,
+        Self::TiffField,
+        Self::BaselineTiffTagSet,
+        Self::ExifGpsTagSet,
+        Self::ExifInteroperabilityTagSet,
+        Self::ExifParentTiffTagSet,
+        Self::ExifTiffTagSet,
+        Self::FaxTiffTagSet,
+        Self::GeoTiffTagSet,
+        Self::TiffReadParam,
+        Self::TiffDirectory,
+        Self::DeviceClip,
+        Self::ClipShape,
         Self::Rectangle2D,
         Self::RectangularShape,
         Self::Shape,
         Self::Image,
+        Self::ImageIo,
+        Self::IIOParam,
+        Self::IIOParamController,
+        Self::ImageReadParam,
+        Self::ImageWriteParam,
+        Self::BMPImageWriteParam,
+        Self::JPEGImageReadParam,
+        Self::JPEGImageWriteParam,
+        Self::ImageTypeSpecifier,
+        Self::Dimension,
+        Self::ImageIoException,
         Self::ImageObserver,
         Self::TileObserver,
         Self::RenderedImage,
@@ -153,6 +239,23 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Font => "java/awt/Font",
+            Self::FontFormatException => "java/awt/FontFormatException",
+            Self::FontRenderContext => "java/awt/font/FontRenderContext",
+            Self::GlyphVector => "java/awt/font/GlyphVector",
+            Self::TextHitInfo => "java/awt/font/TextHitInfo",
+            Self::TextLayout => "java/awt/font/TextLayout",
+            Self::GlyphRun => "javawc/internal/GlyphRun",
+            Self::JPEGQTable => "javax/imageio/plugins/jpeg/JPEGQTable",
+            Self::JPEGHuffmanTable => "javax/imageio/plugins/jpeg/JPEGHuffmanTable",
+            Self::RenderingHints => "java/awt/RenderingHints",
+            Self::HintKey => "java/awt/RenderingHints$Key",
+            Self::SunHintKey => "sun/awt/SunHints$Key",
+            Self::SunHintValue => "sun/awt/SunHints$Value",
+            Self::NoninvertibleTransformException => {
+                "java/awt/geom/NoninvertibleTransformException"
+            }
+            Self::AffineTransform => "java/awt/geom/AffineTransform",
             Self::GraphicsEnvironment => "java/awt/GraphicsEnvironment",
             Self::HeadlessEnvironment => "sun/java2d/HeadlessGraphicsEnvironment",
             Self::Component => "java/awt/Component",
@@ -167,10 +270,37 @@ impl Class {
             Self::Point2DFloat => "java/awt/geom/Point2D$Float",
             Self::Point2DDouble => "java/awt/geom/Point2D$Double",
             Self::Rectangle => "java/awt/Rectangle",
+            Self::TiffTag => "javax/imageio/plugins/tiff/TIFFTag",
+            Self::TiffTagSet => "javax/imageio/plugins/tiff/TIFFTagSet",
+            Self::TiffField => "javax/imageio/plugins/tiff/TIFFField",
+            Self::BaselineTiffTagSet => "javax/imageio/plugins/tiff/BaselineTIFFTagSet",
+            Self::ExifGpsTagSet => "javax/imageio/plugins/tiff/ExifGPSTagSet",
+            Self::ExifInteroperabilityTagSet => {
+                "javax/imageio/plugins/tiff/ExifInteroperabilityTagSet"
+            }
+            Self::ExifParentTiffTagSet => "javax/imageio/plugins/tiff/ExifParentTIFFTagSet",
+            Self::ExifTiffTagSet => "javax/imageio/plugins/tiff/ExifTIFFTagSet",
+            Self::FaxTiffTagSet => "javax/imageio/plugins/tiff/FaxTIFFTagSet",
+            Self::GeoTiffTagSet => "javax/imageio/plugins/tiff/GeoTIFFTagSet",
+            Self::TiffReadParam => "javax/imageio/plugins/tiff/TIFFImageReadParam",
+            Self::TiffDirectory => "javax/imageio/plugins/tiff/TIFFDirectory",
+            Self::DeviceClip => "javawc/internal/DeviceClip",
+            Self::ClipShape => "javawc/internal/ClipShape",
             Self::Rectangle2D => "java/awt/geom/Rectangle2D",
             Self::RectangularShape => "java/awt/geom/RectangularShape",
             Self::Shape => "java/awt/Shape",
             Self::Image => "java/awt/Image",
+            Self::ImageIo => "javax/imageio/ImageIO",
+            Self::IIOParam => "javax/imageio/IIOParam",
+            Self::IIOParamController => "javax/imageio/IIOParamController",
+            Self::ImageReadParam => "javax/imageio/ImageReadParam",
+            Self::ImageWriteParam => "javax/imageio/ImageWriteParam",
+            Self::BMPImageWriteParam => "javax/imageio/plugins/bmp/BMPImageWriteParam",
+            Self::JPEGImageReadParam => "javax/imageio/plugins/jpeg/JPEGImageReadParam",
+            Self::JPEGImageWriteParam => "javax/imageio/plugins/jpeg/JPEGImageWriteParam",
+            Self::ImageTypeSpecifier => "javax/imageio/ImageTypeSpecifier",
+            Self::Dimension => "java/awt/Dimension",
+            Self::ImageIoException => "javax/imageio/IIOException",
             Self::ImageObserver => "java/awt/image/ImageObserver",
             Self::TileObserver => "java/awt/image/TileObserver",
             Self::RenderedImage => "java/awt/image/RenderedImage",
@@ -203,6 +333,15 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            Self::GlyphRun => Builtin::Desktop(Self::GlyphVector),
+            Self::SunHintKey => Builtin::Desktop(Self::HintKey),
+            Self::NoninvertibleTransformException | Self::FontFormatException => Builtin::Exception,
+            Self::ImageIoException => Builtin::IOException,
+            Self::ImageReadParam | Self::ImageWriteParam => Builtin::Desktop(Self::IIOParam),
+            Self::JPEGImageReadParam => Builtin::Desktop(Self::ImageReadParam),
+            Self::JPEGImageWriteParam | Self::BMPImageWriteParam => {
+                Builtin::Desktop(Self::ImageWriteParam)
+            }
             Self::HeadlessEnvironment => ENVIRONMENT,
             Self::Graphics2D => Builtin::Desktop(Self::Graphics),
             Self::SunGraphics2D => Builtin::Desktop(Self::Graphics2D),
@@ -212,6 +351,15 @@ impl Class {
                 Builtin::Desktop(Self::Point2D)
             }
             Self::Rectangle => Builtin::Desktop(Self::Rectangle2D),
+            Self::BaselineTiffTagSet
+            | Self::ExifGpsTagSet
+            | Self::ExifInteroperabilityTagSet
+            | Self::ExifParentTiffTagSet
+            | Self::ExifTiffTagSet
+            | Self::FaxTiffTagSet
+            | Self::GeoTiffTagSet => Builtin::Desktop(Self::TiffTagSet),
+            Self::TiffReadParam => Builtin::Desktop(Self::ImageReadParam),
+            Self::DeviceClip => Builtin::Desktop(Self::Rectangle),
             Self::Rectangle2D => Builtin::Desktop(Self::RectangularShape),
             Self::BufferedImage => Builtin::Desktop(Self::Image),
             Self::PackedColorModel | Self::ComponentColorModel | Self::IndexColorModel => {
@@ -235,11 +383,55 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::IIOParam => image_params::BASE,
+            Self::ImageReadParam => image_params::READ,
+            Self::ImageWriteParam => image_params::WRITE,
+            Self::JPEGImageReadParam | Self::JPEGImageWriteParam => &[PAYLOAD; 3],
+            Self::Font => font::FONT,
+            Self::RenderingHints => &[PAYLOAD],
+            Self::HintKey => &[ValType::I32],
+            Self::SunHintKey => &[PAYLOAD],
+            Self::SunHintValue => &[ValType::I32, PAYLOAD],
+            Self::FontRenderContext => font::CONTEXT,
+            Self::AffineTransform => affine::FIELDS,
+            Self::TextHitInfo => &[ValType::I32; 2],
+            Self::TextLayout => font::LAYOUT,
+            Self::GlyphRun => font::RUN,
+            Self::JPEGQTable => &[PAYLOAD],
+            Self::JPEGHuffmanTable => &[PAYLOAD, PAYLOAD],
             Self::Raster => RASTER_FIELDS,
             Self::BufferedImage => IMAGE_FIELDS,
             Self::Color => color::FIELDS,
             Self::SunGraphics2D => graphics::FIELDS,
             Self::Rectangle => rectangle::FIELDS,
+            Self::ClipShape => &[
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                ValType::I32,
+            ],
+            Self::TiffField => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+            ],
+            Self::TiffTag => &[
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+            ],
+            Self::TiffTagSet => &[PAYLOAD, PAYLOAD],
+            Self::TiffReadParam => &[PAYLOAD, ValType::I32],
+            Self::TiffDirectory => &[PAYLOAD; 3],
+            Self::DeviceClip => &[ValType::Ref(wasm_encoder::RefType::EXTERNREF), ValType::I32],
             Self::Point => point::FIELDS,
             Self::Point2DFloat => &[ValType::F32; 2],
             Self::Point2DDouble => &[ValType::F64; 2],
@@ -251,7 +443,10 @@ impl Class {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::GraphicsEnvironment
+                Self::IIOParam
+                | Self::HintKey
+                | Self::GlyphVector
+                | Self::GraphicsEnvironment
                 | Self::Component
                 | Self::GraphicsDevice
                 | Self::Graphics
@@ -263,21 +458,45 @@ impl Class {
                 | Self::ColorSpace
                 | Self::PackedColorModel
                 | Self::Image => ABSTRACT,
-                Self::Shape
+                Self::IIOParamController
+                | Self::Shape
                 | Self::ImageObserver
                 | Self::TileObserver
                 | Self::RenderedImage
                 | Self::WritableRenderedImage
                 | Self::Paint
                 | Self::Transparency => ABSTRACT | INTERFACE,
-                Self::HeadlessEnvironment | Self::ImageColors | Self::SunGraphics2D => FINAL,
+                Self::TiffReadParam
+                | Self::TiffField
+                | Self::BaselineTiffTagSet
+                | Self::ExifGpsTagSet
+                | Self::ExifInteroperabilityTagSet
+                | Self::ExifParentTiffTagSet
+                | Self::ExifTiffTagSet
+                | Self::FaxTiffTagSet
+                | Self::GeoTiffTagSet => FINAL,
+                Self::ImageIo
+                | Self::TextHitInfo
+                | Self::TextLayout
+                | Self::HeadlessEnvironment
+                | Self::ImageColors
+                | Self::SunGraphics2D => FINAL,
                 _ => 0,
             }
     }
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Self::Component
+            Self::TiffField | Self::TiffDirectory => &[Builtin::Cloneable],
+            Self::ClipShape => &[Builtin::Desktop(Self::Shape)],
+            Self::RenderingHints => &[
+                Builtin::Collections(super::collections::Class::Map),
+                Builtin::Cloneable,
+            ],
+            Self::TextLayout | Self::GlyphVector => &[Builtin::Cloneable],
+            Self::AffineTransform => &[Builtin::Cloneable, Builtin::Serializable],
+            Self::Font
+            | Self::Component
             | Self::Point
             | Self::Point2DFloat
             | Self::Point2DDouble
@@ -311,6 +530,13 @@ pub(super) enum Method {
     CheckHeadless,
     RequiresDisplay,
     Message,
+    TiffDir(tiff::directory::Method),
+    Tiff(Class, tiff::Method),
+    Affine(affine::Method),
+    FontOp(Class, font::Method),
+    Jpeg(jpeg::Method),
+    ImageIoOp(image_io::Method),
+    Params(image_params::Method),
     Image(image::Method),
     Graphics(graphics::Method),
     Clip(graphics::clip::Method),
@@ -342,6 +568,19 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| {
+                font::Method::operation(class, name, descriptor).map(|m| Self::FontOp(class, m))
+            })
+            .or_else(|| {
+                tiff::Method::operation(class, name, descriptor).map(|m| Self::Tiff(class, m))
+            })
+            .or_else(|| {
+                tiff::directory::Method::operation(class, name, descriptor).map(Self::TiffDir)
+            })
+            .or_else(|| affine::Method::operation(class, name, descriptor).map(Self::Affine))
+            .or_else(|| jpeg::Method::operation(class, name, descriptor).map(Self::Jpeg))
+            .or_else(|| image_params::Method::operation(class, name, descriptor).map(Self::Params))
+            .or_else(|| image_io::Method::operation(class, name, descriptor).map(Self::ImageIoOp))
             .or_else(|| image::Method::operation(class, name, descriptor).map(Self::Image))
             .or_else(|| graphics::Method::operation(class, name, descriptor).map(Self::Graphics))
             .or_else(|| graphics::clip::Method::operation(class, name, descriptor).map(Self::Clip))
@@ -367,6 +606,13 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(affine::Method::operation_signatures(class))
+            .chain(font::Method::operation_signatures(class))
+            .chain(jpeg::Method::operation_signatures(class))
+            .chain(image_params::Method::operation_signatures(class))
+            .chain(image_io::Method::operation_signatures(class))
+            .chain(tiff::directory_signatures(class))
+            .chain(tiff::Method::operation_signatures(class))
             .chain(image::Method::operation_signatures(class))
             .chain(graphics::Method::operation_signatures(class))
             .chain(graphics::clip_signatures(class))
@@ -385,6 +631,12 @@ impl Method {
             Self::CheckHeadless => STATIC,
             Self::Headless(true) | Self::Environment => PUBLIC | STATIC,
             Self::Abstract => PUBLIC | ABSTRACT,
+            Self::TiffDir(m) => m.access(),
+            Self::Tiff(_, m) => m.access(),
+            Self::Affine(m) => m.access(),
+            Self::FontOp(owner, m) => m.access(owner),
+            Self::ImageIoOp(method) => method.access(),
+            Self::Params(m) => m.access(),
             Self::Image(method) => method.access(),
             Self::Graphics(method) => method.access(),
             Self::Clip(method) => method.access(),
@@ -429,6 +681,13 @@ impl Method {
                 Vec::new()
             }
             Self::Message => message(class, linker, &mut code)?,
+            Self::TiffDir(m) => m.emit(class, linker, &mut code)?,
+            Self::Tiff(owner, m) => m.emit(owner, class, linker, &mut code)?,
+            Self::Affine(m) => m.emit(class, linker, &mut code)?,
+            Self::FontOp(owner, m) => m.emit(owner, class, linker, &mut code)?,
+            Self::Jpeg(m) => m.emit(class, linker, &mut code)?,
+            Self::Params(m) => m.emit(class, linker, &mut code)?,
+            Self::ImageIoOp(method) => method.emit(class, linker, &mut code)?,
             Self::Image(method) => method.emit(class, linker, &mut code)?,
             Self::Graphics(method) => method.emit(class, linker, &mut code)?,
             Self::Clip(method) => method.emit(class, linker, &mut code)?,

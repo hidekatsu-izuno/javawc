@@ -4,7 +4,7 @@ mod archive_signers;
 pub(super) use archive_signers::{SignerChains, archive_code_signers, encode_signers};
 pub(super) mod context;
 pub(super) mod manager;
-mod permission;
+pub(super) mod permission;
 mod permissions;
 mod platform_provider;
 pub(super) use platform_provider::default_security_property;

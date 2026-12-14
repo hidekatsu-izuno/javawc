@@ -15,6 +15,23 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// Only entries in the selected release's registry can bypass name lookup.
+    pub fn encoding_kind(&self, name: &str) -> Option<i32> {
+        use super::charset_decoder as id;
+        Some(match self.canonical(name)? {
+            "UTF-8" => id::UTF8,
+            "UTF-16" => id::UTF16,
+            "UTF-16BE" => id::UTF16_BE,
+            "UTF-16LE" => id::UTF16_LE,
+            "US-ASCII" => id::ASCII,
+            "ISO-8859-1" => id::LATIN1,
+            "UTF-32" => id::UTF32,
+            "UTF-32BE" => id::UTF32_BE,
+            "UTF-32LE" => id::UTF32_LE,
+            _ => return None,
+        })
+    }
+
     pub fn canonical(&self, name: &str) -> Option<&'static str> {
         self.names.get(&name.to_ascii_lowercase()).copied()
     }

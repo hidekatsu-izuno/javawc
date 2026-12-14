@@ -249,6 +249,21 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::SystemEnvironmentPresent.name(),
+        move |mut caller: Caller<'_, T>, key: Rooted<ArrayRef>| {
+            let text = units(&mut caller, &key)?;
+            let Ok(name) = String::from_utf16(&text) else {
+                return Ok(None);
+            };
+            // Only nullness is observed. Reuse the key as a non-null token
+            // without copying the value into the guest, even for empty values.
+            let present = guest_environment_name(&name)
+                && runtime(caller.data_mut()).environment.contains_key(&name);
+            Ok(present.then_some(key))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::SystemEnvironmentSnapshot.name(),
         move |mut caller: Caller<'_, T>,
               result: Rooted<ArrayRef>,

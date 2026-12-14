@@ -94,7 +94,7 @@ impl Method {
                     native_seed(class, linker, code)?;
                 }
             }
-            Self::Instance(selection) => return provider::factory(selection, class, linker, code),
+            Self::Instance(selection) => return provider::factory(selection, linker, code),
             Self::Provider => provider::get(class, linker, code)?,
             Self::SpiInit => {}
             Self::SpiAbstract => code.push(W::Unreachable),

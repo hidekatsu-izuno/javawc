@@ -6,6 +6,9 @@ public class Cell {
     private byte small;
     private Cell next;
 
+    public Cell withValue(int n) { value = n; return this; }
+    public Cell withSmall(byte n) { small = n; return this; }
+    public Cell withNext(Cell n) { next = n; return this; }
     public void set(int n) { value = n; }
     public int get() { return value; }
     public long wide() { return wide; }

@@ -13,6 +13,17 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    pub(super) fn fixed_local(day: i64, time: Option<i64>) -> Self {
+        Self {
+            date: Some(day),
+            time,
+            instant: None,
+            offset: None,
+            zone: None,
+            remaining: Vec::new(),
+        }
+    }
+
     pub(in crate::wasm::archive_runtime::zoned_date_time) fn from_iso(
         parsed: IsoParts,
         mode: i32,

@@ -338,32 +338,6 @@ fn legacy_public_key_hash<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
 }
 
-fn wrap<R: Read + Seek>(
-    class: u32,
-    handle: u32,
-    key: Class,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    field(class, KIND, 0, code);
-    let dh = if key == PrivateKeyImpl {
-        DhPrivateImpl
-    } else {
-        DhPublicImpl
-    };
-    code.extend([
-        W::I32Const(sig::DH),
-        W::I32Eq,
-        W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(handle),
-        W::StructNew(instance(dh, linker)),
-        W::Else,
-        W::LocalGet(handle),
-        W::StructNew(instance(key, linker)),
-        W::End,
-    ]);
-}
-
 fn generate<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -379,8 +353,8 @@ fn generate<R: Read + Seek>(
         W::RefIsNull,
     ]);
     fail_if(PROVIDER_ERROR, linker, code);
-    wrap(class, 1, PublicKeyImpl, linker, code);
-    wrap(class, 2, PrivateKeyImpl, linker, code);
+    wrap_key(1, false, linker, code);
+    wrap_key(2, true, linker, code);
     code.push(W::StructNew(instance(KeyPair, linker)));
     Ok(vec![EXTERN, EXTERN])
 }
@@ -453,12 +427,7 @@ fn decode<R: Read + Seek>(
         W::RefIsNull,
     ]);
     fail_if(KEY_SPEC_ERROR, linker, code);
-    let key = if private {
-        PrivateKeyImpl
-    } else {
-        PublicKeyImpl
-    };
-    wrap(class, 2, key, linker, code);
+    wrap_key(2, private, linker, code);
     Ok(vec![EXTERN])
 }
 
@@ -573,7 +542,7 @@ fn key_conversion<R: Read + Seek>(
             );
             code.extend([W::LocalGet(encoded + 3), W::StructNew(spec)]);
         } else {
-            wrap(class, handle, key, linker, code);
+            wrap_key(handle, key == PrivateKeyImpl, linker, code);
         }
     }
     code.push(W::End);

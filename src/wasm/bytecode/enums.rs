@@ -1,3 +1,5 @@
+mod name_index;
+
 use std::{
     collections::BTreeMap,
     io::{Read, Seek},
@@ -52,7 +54,7 @@ impl Lookup {
         }
     }
 
-    pub fn emit(&self, query: Query) -> Body {
+    pub fn emit<R: Read + Seek>(&self, query: Query, linker: &Linker<R>) -> Body {
         let mut code = Vec::new();
         code.push(W::LocalGet(0));
         exceptions::check_nonnull(&mut code, 0, self.null);
@@ -104,17 +106,7 @@ impl Lookup {
             code.push(W::LocalGet(1));
             exceptions::check_nonnull(&mut code, 1, self.null);
             code.push(W::Drop);
-            for &(name, global) in &metadata.constants {
-                code.extend([
-                    W::LocalGet(1),
-                    W::Call(name),
-                    W::Call(self.equals),
-                    W::If(BlockType::Empty),
-                    W::GlobalGet(global),
-                    W::Return,
-                    W::End,
-                ]);
-            }
+            name_index::emit(&metadata.constants, linker, 1, self.equals, &mut code);
             code.extend(exceptions::throw_new(self.missing));
             code.push(W::End);
         }
@@ -166,6 +158,9 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
+        Builtin::RowMeta(super::rowmeta::Class::JdbcType)=>Some(super::rowmeta::JDBC_TYPES),
+        Builtin::Catalog(c) if !c.constants().is_empty() => Some(c.constants()),
         Builtin::Serialization(super::resource::serialization::Class::FilterStatus)
             if release >= 9 =>
         {
@@ -311,21 +306,16 @@ pub(super) fn value_of<R: Read + Seek>(
     exceptions::check_nonnull(code, 0, linker.exception(Builtin::NullPointerException));
     code.push(W::Drop);
     let equals = linker.string_equals();
-    for &name in constants(builtin, linker.classes.target_release()).expect("built-in enum") {
+    let names = constants(builtin, linker.classes.target_release()).expect("built-in enum");
+    let mut entries = Vec::with_capacity(names.len());
+    for &name in names {
         let index = linker.object_constant(builtin, name).index;
         let name = linker
             .string_literal(&name.encode_utf16().collect::<Vec<_>>())
             .1;
-        code.extend([
-            W::LocalGet(0),
-            W::Call(name),
-            W::Call(equals),
-            W::If(BlockType::Empty),
-            W::GlobalGet(index),
-            W::Return,
-            W::End,
-        ]);
+        entries.push((name, index));
     }
+    name_index::emit(&entries, linker, 0, equals, code);
     code.extend(exceptions::throw_new(
         linker.exception(Builtin::IllegalArgumentException),
     ));

@@ -365,7 +365,7 @@ pub(super) fn from_byte_buffer<R: Read + Seek>(
         W::LocalGet(1),
         W::LocalGet(1),
     ];
-    layout.get(0, CONTENT, &mut fields);
+    layout.typed_view_backing(&mut fields);
     layout.position_address(0, &mut fields);
     new_buffer(kind, 2, fields, linker, code);
     vec![ValType::I32; 2]
@@ -579,7 +579,7 @@ impl PackedLocals {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) {
-        layout.get(receiver, CONTENT, code);
+        layout.backing(receiver, code);
         code.push(W::LocalSet(self.array));
         layout.get(receiver, OFFSET, code);
         code.extend([

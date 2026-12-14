@@ -10,9 +10,11 @@ use crate::{
     wasm::{
         archive_runtime::{Import, zip_file as abi},
         bytecode::{
+            boxing::Primitive,
             concat,
             documents::{cast, field, nonnull, throw, virtual_call},
             exceptions::{self, PAYLOAD, TAG, io},
+            instant::static_call,
             link::{Linker, NULL_REF},
             streams, writers,
         },
@@ -50,6 +52,7 @@ pub(in crate::wasm::bytecode) enum Method {
         charset: bool,
     },
     Name,
+    Display,
     Comment,
     Size,
     Entries,
@@ -75,6 +78,7 @@ impl Method {
         (Class::File, "<init>", "(Ljava/io/File;Ljava/nio/charset/Charset;)V") => Self::Init { file: true, mode: false, charset: true },
         (Class::File, "<init>", "(Ljava/io/File;I)V") => Self::Init { file: true, mode: true, charset: false },
         (Class::File, "<init>", "(Ljava/io/File;ILjava/nio/charset/Charset;)V") => Self::Init { file: true, mode: true, charset: true },
+        (Class::File, "toString", "()Ljava/lang/String;") => Self::Display,
         (Class::File, "getName", "()Ljava/lang/String;") => Self::Name,
         (Class::File, "getComment", "()Ljava/lang/String;") => Self::Comment,
         (Class::File, "size", "()I") => Self::Size,
@@ -133,6 +137,30 @@ impl Method {
                 );
             }
             Self::Name => field(class, NAME, 0, code),
+            Self::Display => {
+                // The name remains available after close. Neither getName nor
+                // hashCode is virtual here, even on a JarFile subclass.
+                field(class, NAME, 0, code);
+                code.extend([
+                    W::Call(concat::word("@", linker)),
+                    W::LocalGet(0),
+                    W::Call(static_call(
+                        class,
+                        Builtin::System,
+                        "identityHashCode",
+                        "(Ljava/lang/Object;)I",
+                        linker,
+                    )?),
+                    W::Call(static_call(
+                        class,
+                        Builtin::Wrapper(Primitive::Int),
+                        "toHexString",
+                        "(I)Ljava/lang/String;",
+                        linker,
+                    )?),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+            }
             Self::Comment => {
                 let string = linker.classes.load_builtin(Builtin::String);
                 let chars = linker.classes.load("[C")?;

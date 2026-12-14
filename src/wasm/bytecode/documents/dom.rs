@@ -1,5 +1,7 @@
 //! The Java DOM object model over the runtime's stable node IDs.
 
+mod extensions;
+use extensions::Direction::*;
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -42,6 +44,7 @@ pub(super) enum Query {
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Extension(extensions::Action),
     NewDocument,
     Create(i32),
     Select(i32, Query),
@@ -172,6 +175,137 @@ impl Op {
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "getData", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "setData", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
         (ProcessingInstruction | ProcessingInstructionImpl, "getTarget", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (LSException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
+        (RangeException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
+        (Document | DocumentImpl, "getImplementation", "()Lorg/w3c/dom/DOMImplementation;") => Self::Extension(extensions::Action::Provider),
+        (Builder, "getDOMImplementation", "()Lorg/w3c/dom/DOMImplementation;") => Self::Extension(extensions::Action::Provider),
+        (DOMImplementationLS | DomProvider, "createLSInput", "()Lorg/w3c/dom/ls/LSInput;") => Self::Extension(extensions::Action::New(InputImpl)),
+        (LSInput | InputImpl, "getCharacterStream", "()Ljava/io/Reader;") => Self::Extension(extensions::Action::Get(0)),
+        (LSInput | InputImpl, "setCharacterStream", "(Ljava/io/Reader;)V") => Self::Extension(extensions::Action::Set(0)),
+        (LSInput | InputImpl, "getByteStream", "()Ljava/io/InputStream;") => Self::Extension(extensions::Action::Get(1)),
+        (LSInput | InputImpl, "setByteStream", "(Ljava/io/InputStream;)V") => Self::Extension(extensions::Action::Set(1)),
+        (LSInput | InputImpl, "getStringData", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(2)),
+        (LSInput | InputImpl, "setStringData", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(2)),
+        (LSInput | InputImpl, "getSystemId", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(3)),
+        (LSInput | InputImpl, "setSystemId", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(3)),
+        (LSInput | InputImpl, "getPublicId", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(4)),
+        (LSInput | InputImpl, "setPublicId", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(4)),
+        (LSInput | InputImpl, "getBaseURI", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(5)),
+        (LSInput | InputImpl, "setBaseURI", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(5)),
+        (LSInput | InputImpl, "getEncoding", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(6)),
+        (LSInput | InputImpl, "setEncoding", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(6)),
+        (LSInput | InputImpl, "getCertifiedText", "()Z") => Self::Extension(extensions::Action::Get(7)),
+        (LSInput | InputImpl, "setCertifiedText", "(Z)V") => Self::Extension(extensions::Action::Set(7)),
+        (DOMImplementationLS | DomProvider, "createLSOutput", "()Lorg/w3c/dom/ls/LSOutput;") => Self::Extension(extensions::Action::New(OutputImpl)),
+        (LSOutput | OutputImpl, "getCharacterStream", "()Ljava/io/Writer;") => Self::Extension(extensions::Action::Get(0)),
+        (LSOutput | OutputImpl, "setCharacterStream", "(Ljava/io/Writer;)V") => Self::Extension(extensions::Action::Set(0)),
+        (LSOutput | OutputImpl, "getByteStream", "()Ljava/io/OutputStream;") => Self::Extension(extensions::Action::Get(1)),
+        (LSOutput | OutputImpl, "setByteStream", "(Ljava/io/OutputStream;)V") => Self::Extension(extensions::Action::Set(1)),
+        (LSOutput | OutputImpl, "getSystemId", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(2)),
+        (LSOutput | OutputImpl, "setSystemId", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(2)),
+        (LSOutput | OutputImpl, "getEncoding", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(3)),
+        (LSOutput | OutputImpl, "setEncoding", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(3)),
+        (DocumentView, "getDefaultView", "()Lorg/w3c/dom/views/AbstractView;") => Self::Extension(extensions::Action::Abstract),
+        (AbstractView, "getDocument", "()Lorg/w3c/dom/views/DocumentView;") => Self::Extension(extensions::Action::Abstract),
+        (NodeFilter, "acceptNode", "(Lorg/w3c/dom/Node;)S") => Self::Extension(extensions::Action::Abstract),
+        (DocumentTraversal | DocumentImpl, "createTreeWalker", "(Lorg/w3c/dom/Node;ILorg/w3c/dom/traversal/NodeFilter;Z)Lorg/w3c/dom/traversal/TreeWalker;") => Self::Extension(extensions::Action::Cursor(WalkerImpl)),
+        (DocumentTraversal | DocumentImpl, "createNodeIterator", "(Lorg/w3c/dom/Node;ILorg/w3c/dom/traversal/NodeFilter;Z)Lorg/w3c/dom/traversal/NodeIterator;") => Self::Extension(extensions::Action::Cursor(IteratorImpl)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "getRoot", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Get(0)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "getWhatToShow", "()I") => Self::Extension(extensions::Action::Get(1)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "getFilter", "()Lorg/w3c/dom/traversal/NodeFilter;") => Self::Extension(extensions::Action::Get(2)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "getExpandEntityReferences", "()Z") => Self::Extension(extensions::Action::Get(3)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "nextNode", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(NextNode)),
+        (NodeIterator | TreeWalker | WalkerImpl | IteratorImpl, "previousNode", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(PreviousNode)),
+        (TreeWalker | WalkerImpl, "getCurrentNode", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Get(4)),
+        (TreeWalker | WalkerImpl, "setCurrentNode", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Current),
+        (TreeWalker | WalkerImpl, "parentNode", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(ParentNode)),
+        (TreeWalker | WalkerImpl, "firstChild", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(FirstChild)),
+        (TreeWalker | WalkerImpl, "lastChild", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(LastChild)),
+        (TreeWalker | WalkerImpl, "nextSibling", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(NextSibling)),
+        (TreeWalker | WalkerImpl, "previousSibling", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Move(PreviousSibling)),
+        (NodeIterator | IteratorImpl, "detach", "()V") => Self::Extension(extensions::Action::Detach(6)),
+        (DocumentRange | DocumentImpl, "createRange", "()Lorg/w3c/dom/ranges/Range;") => Self::Extension(extensions::Action::CreateRange),
+        (Range | RangeImpl, "getStartContainer", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Get(1)),
+        (Range | RangeImpl, "getStartOffset", "()I") => Self::Extension(extensions::Action::Get(2)),
+        (Range | RangeImpl, "getEndContainer", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Get(3)),
+        (Range | RangeImpl, "getEndOffset", "()I") => Self::Extension(extensions::Action::Get(4)),
+        (Range | RangeImpl, "getCollapsed", "()Z") => Self::Extension(extensions::Action::Collapsed),
+        (Range | RangeImpl, "collapse", "(Z)V") => Self::Extension(extensions::Action::Collapse),
+        (Range | RangeImpl, "cloneRange", "()Lorg/w3c/dom/ranges/Range;") => Self::Extension(extensions::Action::Clone),
+        (Range | RangeImpl, "detach", "()V") => Self::Extension(extensions::Action::Detach(5)),
+        (Range | RangeImpl, "selectNodeContents", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Contents),
+        (Range | RangeImpl, "getCommonAncestorContainer", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Ancestor),
+        (Range | RangeImpl, "setStart", "(Lorg/w3c/dom/Node;I)V") => Self::Extension(extensions::Action::Boundary(true)),
+        (Range | RangeImpl, "setEnd", "(Lorg/w3c/dom/Node;I)V") => Self::Extension(extensions::Action::Boundary(false)),
+        (Range | RangeImpl, "toString", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Text),
+        (DOMImplementationRegistry, "newInstance", "()Lorg/w3c/dom/bootstrap/DOMImplementationRegistry;") => Self::Extension(extensions::Action::New(DOMImplementationRegistry)),
+        (DOMImplementationRegistry | DOMImplementationSource, "getDOMImplementation", "(Ljava/lang/String;)Lorg/w3c/dom/DOMImplementation;") => Self::Extension(extensions::Action::Registry(false)),
+        (DOMImplementationRegistry | DOMImplementationSource, "getDOMImplementationList", "(Ljava/lang/String;)Lorg/w3c/dom/DOMImplementationList;") => Self::Extension(extensions::Action::Registry(true)),
+        (DOMImplementationRegistry, "addSource", "(Lorg/w3c/dom/DOMImplementationSource;)V") => Self::Extension(extensions::Action::AddSource),
+        (DOMImplementationList | ProviderList, "getLength", "()I") => Self::Extension(extensions::Action::List(false)),
+        (DOMImplementationList | ProviderList, "item", "(I)Lorg/w3c/dom/DOMImplementation;") => Self::Extension(extensions::Action::List(true)),
+        (DOMImplementation | DomProvider, "hasFeature", "(Ljava/lang/String;Ljava/lang/String;)Z") => Self::Extension(extensions::Action::Feature(false)),
+        (DOMImplementation | DomProvider, "getFeature", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;") => Self::Extension(extensions::Action::Feature(true)),
+        (DocumentEvent | DocumentImpl, "createEvent", "(Ljava/lang/String;)Lorg/w3c/dom/events/Event;") => Self::Extension(extensions::Action::MakeEvent),
+        (EventListener, "handleEvent", "(Lorg/w3c/dom/events/Event;)V") => Self::Extension(extensions::Action::Abstract),
+        (EventTarget | NodeImpl, "addEventListener", "(Ljava/lang/String;Lorg/w3c/dom/events/EventListener;Z)V") => Self::Extension(extensions::Action::Listen(true)),
+        (EventTarget | NodeImpl, "removeEventListener", "(Ljava/lang/String;Lorg/w3c/dom/events/EventListener;Z)V") => Self::Extension(extensions::Action::Listen(false)),
+        (EventTarget | NodeImpl, "dispatchEvent", "(Lorg/w3c/dom/events/Event;)Z") => Self::Extension(extensions::Action::Dispatch),
+        (Event | EventImpl, "getType", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(0)),
+        (Event | EventImpl, "getTarget", "()Lorg/w3c/dom/events/EventTarget;") => Self::Extension(extensions::Action::Get(1)),
+        (Event | EventImpl, "getCurrentTarget", "()Lorg/w3c/dom/events/EventTarget;") => Self::Extension(extensions::Action::Get(2)),
+        (Event | EventImpl, "getEventPhase", "()S") => Self::Extension(extensions::Action::Get(3)),
+        (Event | EventImpl, "getBubbles", "()Z") => Self::Extension(extensions::Action::Get(4)),
+        (Event | EventImpl, "getCancelable", "()Z") => Self::Extension(extensions::Action::Get(5)),
+        (Event | EventImpl, "getTimeStamp", "()J") => Self::Extension(extensions::Action::Get(6)),
+        (MutationEvent | MutationImpl, "getRelatedNode", "()Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::Get(10)),
+        (MutationEvent | MutationImpl, "getPrevValue", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(11)),
+        (MutationEvent | MutationImpl, "getNewValue", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(12)),
+        (MutationEvent | MutationImpl, "getAttrName", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(13)),
+        (MutationEvent | MutationImpl, "getAttrChange", "()S") => Self::Extension(extensions::Action::Get(14)),
+        (Event | EventImpl, "initEvent", "(Ljava/lang/String;ZZ)V") => Self::Extension(extensions::Action::Init(false)),
+        (MutationEvent | MutationImpl, "initMutationEvent", "(Ljava/lang/String;ZZLorg/w3c/dom/Node;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;S)V") => Self::Extension(extensions::Action::Init(true)),
+        (Event | EventImpl, "stopPropagation", "()V") => Self::Extension(extensions::Action::Stop(7)),
+        (Event | EventImpl, "preventDefault", "()V") => Self::Extension(extensions::Action::Stop(8)),
+        (UIEvent, "getView", "()Lorg/w3c/dom/views/AbstractView;") => Self::Extension(extensions::Action::Abstract),
+        (UIEvent, "getDetail", "()I") => Self::Extension(extensions::Action::Abstract),
+        (UIEvent, "initUIEvent", "(Ljava/lang/String;ZZLorg/w3c/dom/views/AbstractView;I)V") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getScreenX", "()I") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getScreenY", "()I") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getClientX", "()I") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getClientY", "()I") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getCtrlKey", "()Z") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getAltKey", "()Z") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getShiftKey", "()Z") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getMetaKey", "()Z") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getButton", "()S") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "getRelatedTarget", "()Lorg/w3c/dom/events/EventTarget;") => Self::Extension(extensions::Action::Abstract),
+        (MouseEvent, "initMouseEvent", "(Ljava/lang/String;ZZLorg/w3c/dom/views/AbstractView;IIIIIZZZZSLorg/w3c/dom/events/EventTarget;)V") => Self::Extension(extensions::Action::Abstract),
+        (EventException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
+        (DOMImplementationLS | DomProvider, "createLSParser", "(SLjava/lang/String;)Lorg/w3c/dom/ls/LSParser;") => Self::Extension(extensions::Action::Parser),
+        (DOMImplementationLS | DomProvider, "createLSSerializer", "()Lorg/w3c/dom/ls/LSSerializer;") => Self::Extension(extensions::Action::New(SerializerLSImpl)),
+        (LSParser | ParserLSImpl, "parse", "(Lorg/w3c/dom/ls/LSInput;)Lorg/w3c/dom/Document;") => Self::Extension(extensions::Action::Parse),
+        (LSParser | ParserLSImpl, "getAsync", "()Z") => Self::Extension(extensions::Action::Sync),
+        (LSParser | ParserLSImpl, "getBusy", "()Z") => Self::Extension(extensions::Action::Get(1)),
+        (LSSerializer | SerializerLSImpl, "writeToString", "(Lorg/w3c/dom/Node;)Ljava/lang/String;") => Self::Extension(extensions::Action::Serialize),
+        (LSSerializer | SerializerLSImpl, "getNewLine", "()Ljava/lang/String;") => Self::Extension(extensions::Action::Get(0)),
+        (LSSerializer | SerializerLSImpl, "setNewLine", "(Ljava/lang/String;)V") => Self::Extension(extensions::Action::Set(0)),
+        (LSParserFilter, "getWhatToShow", "()I") => Self::Extension(extensions::Action::Abstract),
+        (LSSerializerFilter, "getWhatToShow", "()I") => Self::Extension(extensions::Action::Abstract),
+        (LSParserFilter, "acceptNode", "(Lorg/w3c/dom/Node;)S") => Self::Extension(extensions::Action::Abstract),
+        (LSParserFilter, "startElement", "(Lorg/w3c/dom/Element;)S") => Self::Extension(extensions::Action::Abstract),
+        (DOMImplementation | DomProvider, "createDocument", "(Ljava/lang/String;Ljava/lang/String;Lorg/w3c/dom/DocumentType;)Lorg/w3c/dom/Document;") => Self::Extension(extensions::Action::Document),
+        (Range | RangeImpl, "selectNode", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(0)),
+        (Range | RangeImpl, "setStartBefore", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(1)),
+        (Range | RangeImpl, "setStartAfter", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(2)),
+        (Range | RangeImpl, "setEndBefore", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(3)),
+        (Range | RangeImpl, "setEndAfter", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(4)),
+        (LSLoadEvent | LSProgressEvent, "getInput", "()Lorg/w3c/dom/ls/LSInput;") => Self::Extension(extensions::Action::Abstract),
+        (LSLoadEvent, "getNewDocument", DOCUMENT) => Self::Extension(extensions::Action::Abstract),
+        (LSProgressEvent, "getPosition", "()I") => Self::Extension(extensions::Action::Abstract),
+        (LSProgressEvent, "getTotalSize", "()I") => Self::Extension(extensions::Action::Abstract),
+        (LSResourceResolver, "resolveResource", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/ls/LSInput;") => Self::Extension(extensions::Action::Abstract),
+        (LSSerializer | SerializerLSImpl, "write", "(Lorg/w3c/dom/Node;Lorg/w3c/dom/ls/LSOutput;)Z") => Self::Extension(extensions::Action::Write),
         (DomException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
     }
 
@@ -188,6 +322,7 @@ impl Op {
     ) -> Result<Vec<ValType>> {
         let mut locals = Vec::new();
         match self {
+            Self::Extension(action) => return action.emit(class, owner, linker, code),
             Self::NewDocument => {
                 code.push(W::Call(linker.import(Import::DomNew)));
                 new_document(linker, code)?;
@@ -827,7 +962,12 @@ pub(super) fn new_document<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let array = linker.classes.load("[Ljava/lang/Object;")?;
-    code.extend([NULL.clone(), W::I32Const(0), W::ArrayNewDefault(array)]);
+    code.extend([
+        NULL.clone(),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        NULL,
+    ]);
     code.push(W::StructNew(instance(DocumentImpl, linker)));
     Ok(())
 }
@@ -948,9 +1088,7 @@ pub(in crate::wasm::bytecode) fn node_wrapper<R: Read + Seek>(
             W::LocalGet(HANDLE),
             W::LocalGet(DOCUMENT),
         ]);
-        if class == ElementImpl {
-            code.push(NULL.clone());
-        }
+        code.extend([NULL, NULL]);
         code.extend([W::StructNew(instance(class, linker)), W::Br(1), W::End]);
     }
     code.extend([
@@ -969,4 +1107,22 @@ pub(in crate::wasm::bytecode) fn node_wrapper<R: Read + Seek>(
         signature,
         Body::new([PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, EXTERN], code),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasm::bytecode::{declarations, reflection::Kind};
+
+    #[test]
+    fn dom_exception_constructors_include_the_short_code() {
+        for class in [DomException, EventException, LSException, RangeException] {
+            for release in [8, 11, 17, 21, 25] {
+                let constructors =
+                    declarations::members(Builtin::Document(class), Kind::Constructor, release);
+                assert_eq!(constructors.len(), 1, "{}", class.name());
+                assert_eq!(constructors[0].1.descriptor, "(SLjava/lang/String;)V");
+            }
+        }
+    }
 }

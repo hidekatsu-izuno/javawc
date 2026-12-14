@@ -14,6 +14,8 @@ pub(super) mod assertions;
 mod base64;
 mod big_decimal;
 mod big_integer;
+#[cfg(test)]
+mod bytecode_tests;
 mod break_iterator;
 mod calendar;
 mod chrono;
@@ -48,6 +50,7 @@ pub(super) mod object;
 pub(super) mod process;
 mod properties;
 mod serial_filter;
+mod credential_permission;
 mod property_permission;
 mod references;
 mod regex;
@@ -62,7 +65,12 @@ mod string_intern;
 mod string_replace;
 mod string_text;
 mod string_tokenizer;
+mod kerberos;
+mod catalog;
+mod sasl;
 mod structured;
+mod fonts;
+mod image_io;
 mod uri;
 mod url;
 mod uuid;
@@ -108,6 +116,7 @@ pub(super) struct Runtime {
     nio_sockets: super::datagrams::Datagrams,
     pub(super) finalizers: super::finalization::Finalizers,
     high_surrogate: [Option<u16>; 2],
+    hint_keys: fonts::HintKeys,
     class_mirrors: array_classes::ClassMirrors,
     defined_classes: dynamic_classes::DefinedClasses,
     pub(super) archive_class_resolver: Option<Func>,
@@ -368,6 +377,7 @@ pub(super) fn link<T: 'static>(
     http::link(linker, runtime)?;
     servlet_cookie::link(linker)?;
     language::link(linker, runtime)?;
+    credential_permission::link(linker)?;
     property_permission::link(linker)?;
     management::link(linker, runtime)?;
     super::finalization::link_archive(linker, runtime)?;
@@ -417,7 +427,13 @@ pub(super) fn link<T: 'static>(
     integer_parse::link(linker)?;
     stages::link(linker, runtime)?;
     base64::link(linker)?;
+    kerberos::link(linker)?;
+    catalog::link(linker)?;
+    sasl::link(linker)?;
     structured::link(linker, runtime)?;
+    fonts::link_hints(linker, runtime)?;
+    fonts::link(linker)?;
+    image_io::link(linker)?;
     big_decimal::link(linker)?;
     big_integer::link(linker)?;
     crypto::link(linker, runtime)?;

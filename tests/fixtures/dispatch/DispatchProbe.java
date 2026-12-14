@@ -21,15 +21,27 @@ public class DispatchProbe {
         public int read(int x) { return x & 255; }
         public int mix(int x) { return (value ^ x) * 37; }
         public int get() { return super.get() + 1; }
+        public Cell withValue(int n) { value = n; return new Cell(); }
         public void set(int n) { super.set(n * 3); }
     }
 
     static class Observed extends Cell {
         public int mix(int x) { effects++; return (value ^ x) * 31; }
+        public synchronized Cell withValue(int n) { effects++; value = n; return this; }
         public synchronized int get() { effects++; return value; }
     }
 
     static int rhs(int n) { effects++; return n - 1; }
+
+    static int chain(Cell cell, int x) {
+        try {
+            Cell result = cell.withValue(rhs(x)).withNext(cell).withSmall((byte)x);
+            return result.get() + result.small() + (result == cell ? 7 : 13)
+                    + (result.next() == cell ? 17 : 23);
+        } catch (NullPointerException expected) {
+            return 29;
+        }
+    }
 
     static int update(Cell cell, int x) {
         cell.set(rhs(x));
@@ -219,6 +231,7 @@ public class DispatchProbe {
         } catch (NullPointerException expected) {
             result += 79;
         }
+        result += chain(s, x) + chain(u, x) + chain(new Observed(), x) + chain(null, x);
         return result + nullChecks(x) + 1009 * effects;
     }
 

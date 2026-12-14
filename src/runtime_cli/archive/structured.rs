@@ -6,6 +6,7 @@ mod output;
 mod property_xml;
 mod sax;
 mod stax;
+mod validation;
 mod xml_input;
 pub(in crate::runtime_cli) use output::Encoding;
 
@@ -84,6 +85,26 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlDatatype.name(),
+        |mut caller: Caller<'_, T>,
+         template: GuestArray,
+         op: i32,
+         a: GuestArray,
+         b: GuestArray,
+         arg: i64| {
+            let a = string(&mut caller, &a)?;
+            let b = string(&mut caller, &b)?;
+            let (value, status) = javawc::wasm::xml_datatype_host(op, &a, &b, arg);
+            Ok((
+                value
+                    .map(|s| char_array(&mut caller, &template, s.encode_utf16()))
+                    .transpose()?,
+                status,
+            ))
+        },
+    )?;
     property_xml::link(linker)?;
     sax::link(linker)?;
     stax::link(linker)?;
@@ -143,6 +164,7 @@ pub(super) fn link<T: 'static>(
             result(&mut caller, node)
         },
     )?;
+    validation::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::XmlParseInput.name(),

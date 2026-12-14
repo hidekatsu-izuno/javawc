@@ -553,7 +553,7 @@ compare_probe() {
         echo 'value=modern file' >"$dir/classes/BundleLanguageProbe\$Words_he_IL.properties"
         echo 'value=legacy file' >"$dir/classes/BundleLanguageProbe\$Words_in.properties"
     fi
-    if [[ $name == FixedPropertiesProbe || $name == MutablePropertiesProbe || $name == IndexedPropertiesProbe || $name == PreparedPropertiesProbe ]]; then
+    if [[ $name == FixedPropertiesProbe || $name == MutablePropertiesProbe || $name == IndexedPropertiesProbe || $name == PreparedPropertiesProbe || $name == SharedPropertiesProbe ]]; then
         cat >"$dir/classes/settings.properties" <<'PROPERTIES'
 # fixed-properties-marker
 limit=3
@@ -687,6 +687,14 @@ PYZIP
     fi
     "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
+    case "$name" in
+        IntFrequencyProbe)
+            grep -aq 'max-int-frequency' "$dir/app.wasm"
+            grep -aq 'int-set-scan' "$dir/app.wasm"
+            ;;
+        FixedRegexProbe) grep -aq 'regex-compact-match' "$dir/app.wasm" ;;
+        DatePresetProbe) grep -aq 'zoned-pattern-preset' "$dir/app.wasm" ;;
+    esac
     if [[ $name == FloatingRemainderProbe ]] &&
             LC_ALL=C grep -aEq 'float-remainder|double-remainder' "$dir/app.wasm"; then
         echo "Floating-point remainder still needs a host call" >&2
@@ -708,6 +716,9 @@ PYZIP
             echo "Changed property did not change the output" >&2
             return 1
         fi
+    elif [[ $name == SharedPropertiesProbe ]]; then
+        grep -aq 'packed-bundle-entries' "$dir/app.wasm"
+        grep -aq 'property-load-chunk' "$dir/app.wasm"
     elif [[ $name == PreparedPropertiesProbe ]]; then
         grep -aq 'packed-bundle-entries' "$dir/app.wasm"
         if grep -aq 'property-load-chunk' "$dir/app.wasm"; then
@@ -846,6 +857,7 @@ if [[ ${1:-} == --properties-load ]]; then
     release=8 compare_probe MutablePropertiesProbe
     release=8 compare_probe IndexedPropertiesProbe
     release=8 compare_probe PreparedPropertiesProbe
+    release=8 compare_probe SharedPropertiesProbe
     exit 0
 fi
 
@@ -924,6 +936,22 @@ if [[ ${1:-} == --lambda-metadata ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --enum-values ]]; then
+    release=8 compare_probe EnumValuesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --enum-name-index ]]; then
+    release=8 compare_probe EnumNameIndexProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --constant-division ]]; then
+    release=8 compare_probe ConstantDivisionProbe
+    release=8 compare_probe GuardedDivisionProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --sparse-switch ]]; then
     release=8 compare_probe SparseSwitchProbe
     exit 0
@@ -931,6 +959,17 @@ fi
 
 if [[ ${1:-} == --builder-join ]]; then
     release=8 compare_probe BuilderJoinProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --iterator-step ]]; then
+    release=8 compare_probe IteratorStepProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --value-array ]]; then
+    release=8 compare_probe ValueArrayProbe
+    release=8 compare_probe EnumArrayProbe
     exit 0
 fi
 
@@ -1780,15 +1819,36 @@ if [[ ${1:-} == --repeated-work ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --loop-field ]]; then
+    release=8 compare_probe LoopFieldProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --catch-edges ]]; then
+    release=8 compare_probe CatchEdgesProbe
+    release=8 compare_probe CatchTypesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --internal-signature ]]; then
+    release=8 compare_probe InternalSignatureProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --array-update ]]; then
     release=8 compare_probe ArrayLoopProbe
     release=8 compare_probe ArrayDimensionsProbe
+    release=8 compare_probe ScalarArrayProbe
+    release=8 compare_probe IndexedHelperProbe
+    release=8 compare_probe ArrayStoreProofProbe
+    release=8 compare_probe ArrayHelperReflectionProbe
     release=8 compare_probe ArrayUpdateProbe
     exit 0
 fi
 
 if [[ ${1:-} == --local-slots ]]; then
     release=8 compare_probe LocalSlotsProbe
+    release=8 compare_probe ScalarPairProbe
     exit 0
 fi
 
@@ -2187,6 +2247,12 @@ if [[ ${1:-} == --method-handle ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --decimal-sum ]]; then
+    release=8
+    compare_probe DecimalSumProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --decimal-pow ]]; then
     release=8
     compare_probe BigDecimalPowProbe
@@ -2342,6 +2408,23 @@ fi
 if [[ ${1:-} == --local-zone-composition ]]; then
     release=8
     compare_probe LocalZoneCompositionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --int-frequency ]]; then
+    release=8 compare_probe IntFrequencyProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --fixed-regex ]]; then
+    release=8
+    compare_probe FixedRegexProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --date-presets ]]; then
+    release=8
+    compare_probe DatePresetProbe
     exit 0
 fi
 

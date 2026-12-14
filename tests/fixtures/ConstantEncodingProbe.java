@@ -18,6 +18,19 @@ public class ConstantEncodingProbe {
             System.out.println(Arrays.hashCode(text.getBytes("utf-16le")));
             System.out.println(Arrays.hashCode(text.getBytes("US-ASCII")));
             System.out.println(Arrays.hashCode(text.getBytes("ISO-8859-1")));
+            System.out.println(Arrays.hashCode(text.getBytes("UnicodeBig")));
+            System.out.println(Arrays.hashCode(text.getBytes("UnicodeBigUnmarked")));
+            System.out.println(Arrays.hashCode(text.getBytes("UnicodeLittleUnmarked")));
+            System.out.println(Arrays.hashCode(text.getBytes("646")));
+            System.out.println(Arrays.hashCode(text.getBytes("latin1")));
+            System.out.println(Arrays.hashCode(text.getBytes("UTF32")));
+            System.out.println(Arrays.hashCode(text.getBytes("X-UTF-32BE")));
+            System.out.println(Arrays.hashCode(text.getBytes("UTF_32LE")));
+        }
+        try {
+            System.out.println(Arrays.hashCode("Å".getBytes("default")));
+        } catch (java.io.UnsupportedEncodingException expected) {
+            System.out.println("unsupported default");
         }
         try {
             String charset = args.length == 0 ? null : "UTF-8";

@@ -1,0 +1,177 @@
+# OpenJDK 25 TIFF tag set	number	name	type mask	count	target set	value=name ...
+BaselineTIFFTagSet	254	NewSubfileType	16	1	-	0=Default	1=ReducedResolution	2=SinglePage	3=SinglePage+ReducedResolution	4=Transparency	5=Transparency+ReducedResolution	6=Transparency+SinglePage	7=Transparency+SinglePage+ReducedResolution
+BaselineTIFFTagSet	255	SubfileType	8	1	-	1=FullResolution	2=ReducedResolution	3=SinglePage
+BaselineTIFFTagSet	256	ImageWidth	24	1	-
+BaselineTIFFTagSet	257	ImageLength	24	1	-
+BaselineTIFFTagSet	258	BitsPerSample	8	-1	-
+BaselineTIFFTagSet	259	Compression	8	1	-	1=Uncompressed	2=CCITT RLE	3=CCITT T.4	4=CCITT T.6	5=LZW	6=Old JPEG	7=JPEG	8=ZLib	32773=PackBits	32946=Deflate
+BaselineTIFFTagSet	262	PhotometricInterpretation	8	1	-	0=WhiteIsZero	1=BlackIsZero	2=RGB	3=Palette Color	4=Transparency Mask	5=CMYK	6=YCbCr	8=CIELAB	9=ICCLAB
+BaselineTIFFTagSet	263	Threshholding	8	1	-	1=None	2=OrderedDither	3=RandomizedDither
+BaselineTIFFTagSet	264	CellWidth	8	1	-
+BaselineTIFFTagSet	265	CellLength	8	1	-
+BaselineTIFFTagSet	266	FillOrder	8	1	-	1=LeftToRight	2=RightToLeft
+BaselineTIFFTagSet	269	DocumentName	4	-1	-
+BaselineTIFFTagSet	270	ImageDescription	4	-1	-
+BaselineTIFFTagSet	271	Make	4	-1	-
+BaselineTIFFTagSet	272	Model	4	-1	-
+BaselineTIFFTagSet	273	StripOffsets	24	-1	-
+BaselineTIFFTagSet	274	Orientation	8	1	-	1=Row 0=Top, Column 0=Left	2=Row 0=Top, Column 0=Right	3=Row 0=Bottom, Column 0=Right	4=Row 0=Bottom, Column 0=Left	5=Row 0=Left, Column 0=Top	6=Row 0=Right, Column 0=Top	7=Row 0=Right, Column 0=Bottom
+BaselineTIFFTagSet	277	SamplesPerPixel	8	1	-
+BaselineTIFFTagSet	278	RowsPerStrip	24	1	-
+BaselineTIFFTagSet	279	StripByteCounts	24	-1	-
+BaselineTIFFTagSet	280	MinSampleValue	8	-1	-
+BaselineTIFFTagSet	281	MaxSampleValue	8	-1	-
+BaselineTIFFTagSet	282	XResolution	32	1	-
+BaselineTIFFTagSet	283	YResolution	32	1	-
+BaselineTIFFTagSet	284	PlanarConfiguration	8	1	-	1=Chunky	2=Planar
+BaselineTIFFTagSet	285	PageName	4	-1	-
+BaselineTIFFTagSet	286	XPosition	32	1	-
+BaselineTIFFTagSet	287	YPosition	32	1	-
+BaselineTIFFTagSet	288	FreeOffsets	16	-1	-
+BaselineTIFFTagSet	289	FreeByteCounts	16	-1	-
+BaselineTIFFTagSet	290	GrayResponseUnit	8	1	-	1=Tenths	2=Hundredths	3=Thousandths	4=Ten-Thousandths	5=Hundred-Thousandths
+BaselineTIFFTagSet	291	GrayResponseCurve	8	-1	-
+BaselineTIFFTagSet	292	T4Options	16	1	-	0=Default 1DCoding	1=2DCoding	2=Uncompressed	3=2DCoding+Uncompressed	4=EOLByteAligned	5=2DCoding+EOLByteAligned	6=Uncompressed+EOLByteAligned	7=2DCoding+Uncompressed+EOLByteAligned
+BaselineTIFFTagSet	293	T6Options	16	1	-	0=Default	2=Uncompressed
+BaselineTIFFTagSet	296	ResolutionUnit	8	1	-	1=None	2=Inch	3=Centimeter
+BaselineTIFFTagSet	297	PageNumber	8	-1	-
+BaselineTIFFTagSet	301	TransferFunction	8	-1	-
+BaselineTIFFTagSet	305	Software	4	-1	-
+BaselineTIFFTagSet	306	DateTime	4	20	-
+BaselineTIFFTagSet	315	Artist	4	-1	-
+BaselineTIFFTagSet	316	HostComputer	4	-1	-
+BaselineTIFFTagSet	317	Predictor	8	1	-	1=None	2=Horizontal Differencing
+BaselineTIFFTagSet	318	WhitePoint	32	2	-
+BaselineTIFFTagSet	319	PrimaryChromaticities	32	6	-
+BaselineTIFFTagSet	320	ColorMap	8	-1	-
+BaselineTIFFTagSet	321	HalftoneHints	8	2	-
+BaselineTIFFTagSet	322	TileWidth	24	1	-
+BaselineTIFFTagSet	323	TileLength	24	1	-
+BaselineTIFFTagSet	324	TileOffsets	16	-1	-
+BaselineTIFFTagSet	325	TileByteCounts	24	-1	-
+BaselineTIFFTagSet	332	InkSet	8	1	-	1=CMYK	2=Not CMYK
+BaselineTIFFTagSet	333	InkNames	4	-1	-
+BaselineTIFFTagSet	334	NumberOfInks	8	1	-
+BaselineTIFFTagSet	336	DotRange	10	-1	-
+BaselineTIFFTagSet	337	TargetPrinter	4	-1	-
+BaselineTIFFTagSet	338	ExtraSamples	8	-1	-	0=Unspecified	1=Associated Alpha	2=Unassociated Alpha
+BaselineTIFFTagSet	339	SampleFormat	8	-1	-	1=Unsigned Integer	2=Signed Integer	3=Floating Point	4=Undefined
+BaselineTIFFTagSet	340	SMinSampleValue	8058	-1	-
+BaselineTIFFTagSet	341	SMaxSampleValue	8058	-1	-
+BaselineTIFFTagSet	342	TransferRange	8	6	-
+BaselineTIFFTagSet	347	JPEGTables	128	-1	-
+BaselineTIFFTagSet	512	JPEGProc	8	1	-	1=Baseline sequential process	14=Lossless process with Huffman coding
+BaselineTIFFTagSet	513	JPEGInterchangeFormat	16	1	-
+BaselineTIFFTagSet	514	JPEGInterchangeFormatLength	16	1	-
+BaselineTIFFTagSet	515	JPEGRestartInterval	8	1	-
+BaselineTIFFTagSet	517	JPEGLosslessPredictors	8	-1	-	1=A	2=B	3=C	4=A+B-C	5=A+((B-C)/2)	6=B+((A-C)/2)	7=(A+B)/2
+BaselineTIFFTagSet	518	JPEGPointTransforms	8	-1	-
+BaselineTIFFTagSet	519	JPEGQTables	16	-1	-
+BaselineTIFFTagSet	520	JPEGDCTables	16	-1	-
+BaselineTIFFTagSet	521	JPEGACTables	16	-1	-
+BaselineTIFFTagSet	529	YCbCrCoefficients	32	3	-
+BaselineTIFFTagSet	530	YCbCrSubSampling	8	2	-
+BaselineTIFFTagSet	531	YCbCrPositioning	8	1	-	1=Centered	2=Cosited
+BaselineTIFFTagSet	532	ReferenceBlackWhite	32	-1	-
+BaselineTIFFTagSet	33432	Copyright	4	-1	-
+BaselineTIFFTagSet	34675	ICC Profile	128	-1	-
+ExifGPSTagSet	0	GPSVersionID	2	-1	-
+ExifGPSTagSet	1	GPSLatitudeRef	4	-1	-
+ExifGPSTagSet	2	GPSLatitude	32	-1	-
+ExifGPSTagSet	3	GPSLongitudeRef	4	-1	-
+ExifGPSTagSet	4	GPSLongitude	32	-1	-
+ExifGPSTagSet	5	GPSAltitudeRef	2	-1	-	0=Sea level	1=Sea level reference (negative value)
+ExifGPSTagSet	6	GPSAltitude	32	-1	-
+ExifGPSTagSet	7	GPSTimeStamp	32	-1	-
+ExifGPSTagSet	8	GPSSatellites	4	-1	-
+ExifGPSTagSet	9	GPSStatus	4	-1	-
+ExifGPSTagSet	10	GPSMeasureMode	4	-1	-
+ExifGPSTagSet	11	GPSDOP	32	-1	-
+ExifGPSTagSet	12	GPSSpeedRef	4	-1	-
+ExifGPSTagSet	13	GPSSpeed	32	-1	-
+ExifGPSTagSet	14	GPSTrackRef	4	-1	-
+ExifGPSTagSet	15	GPSTrack	32	-1	-
+ExifGPSTagSet	16	GPSImgDirectionRef	4	-1	-
+ExifGPSTagSet	17	GPSImgDirection	32	-1	-
+ExifGPSTagSet	18	GPSMapDatum	4	-1	-
+ExifGPSTagSet	19	GPSDestLatitudeRef	4	-1	-
+ExifGPSTagSet	20	GPSDestLatitude	32	-1	-
+ExifGPSTagSet	21	GPSDestLongitudeRef	4	-1	-
+ExifGPSTagSet	22	GPSDestLongitude	32	-1	-
+ExifGPSTagSet	23	GPSDestBearingRef	4	-1	-
+ExifGPSTagSet	24	GPSDestBearing	32	-1	-
+ExifGPSTagSet	25	GPSDestDistanceRef	4	-1	-
+ExifGPSTagSet	26	GPSDestDistance	32	-1	-
+ExifGPSTagSet	27	GPSProcessingMethod	128	-1	-
+ExifGPSTagSet	28	GPSAreaInformation	128	-1	-
+ExifGPSTagSet	29	GPSDateStamp	4	-1	-
+ExifGPSTagSet	30	GPSDifferential	8	-1	-	0=Measurement without differential correction	1=Differential correction applied
+ExifInteroperabilityTagSet	1	InteroperabilityIndex	4	-1	-
+ExifParentTIFFTagSet	34665	ExifIFDPointer	8208	1	ExifTIFFTagSet
+ExifParentTIFFTagSet	34853	GPSInfoIFDPointer	8208	1	ExifGPSTagSet
+ExifTIFFTagSet	33434	ExposureTime	32	1	-
+ExifTIFFTagSet	33437	FNumber	32	1	-
+ExifTIFFTagSet	34850	ExposureProgram	8	1	-	0=Not Defined	1=Manual	2=Normal Program	3=Aperture Priority	4=Shutter Priority	5=Creative Program	6=Action Program	7=Portrait Mode	8=Landscape Mode
+ExifTIFFTagSet	34852	SpectralSensitivity	4	-1	-
+ExifTIFFTagSet	34855	ISOSpeedRatings	8	-1	-
+ExifTIFFTagSet	34856	OECF	128	-1	-
+ExifTIFFTagSet	36864	ExifVersion	128	4	-
+ExifTIFFTagSet	36867	DateTimeOriginal	4	20	-
+ExifTIFFTagSet	36868	DateTimeDigitized	4	20	-
+ExifTIFFTagSet	37121	ComponentsConfiguration	128	4	-	0=DoesNotExist	1=Y	2=Cb	3=Cr	4=R	5=G	6=B
+ExifTIFFTagSet	37122	CompressedBitsPerPixel	32	1	-
+ExifTIFFTagSet	37377	ShutterSpeedValue	1024	1	-
+ExifTIFFTagSet	37378	ApertureValue	32	1	-
+ExifTIFFTagSet	37379	BrightnessValue	1024	1	-
+ExifTIFFTagSet	37380	ExposureBiasValue	1024	1	-
+ExifTIFFTagSet	37381	MaxApertureValue	32	1	-
+ExifTIFFTagSet	37382	SubjectDistance	32	1	-
+ExifTIFFTagSet	37383	MeteringMode	8	1	-	0=Unknown	1=Average	2=CenterWeightedAverage	3=Spot	4=MultiSpot	5=Pattern	6=Partial	255=Other
+ExifTIFFTagSet	37384	LightSource	8	1	-	0=Unknown	1=Daylight	2=Fluorescent	3=Tungsten	17=Standard Light A	18=Standard Light B	19=Standard Light C	20=D55	21=D65	22=D75	255=Other
+ExifTIFFTagSet	37385	Flash	8	1	-	0=Flash Did Not Fire	1=Flash Fired	5=Strobe Return Light Not Detected	7=Strobe Return Light Detected
+ExifTIFFTagSet	37386	FocalLength	32	1	-
+ExifTIFFTagSet	37396	SubjectArea	8	-1	-
+ExifTIFFTagSet	37500	MakerNote	128	-1	-
+ExifTIFFTagSet	37510	UserComment	128	-1	-
+ExifTIFFTagSet	37520	SubSecTime	4	-1	-
+ExifTIFFTagSet	37521	SubSecTimeOriginal	4	-1	-
+ExifTIFFTagSet	37522	SubSecTimeDigitized	4	-1	-
+ExifTIFFTagSet	40960	FlashPixVersion	128	4	-
+ExifTIFFTagSet	40961	ColorSpace	8	1	-	1=sRGB	65535=Uncalibrated
+ExifTIFFTagSet	40962	PixelXDimension	24	1	-
+ExifTIFFTagSet	40963	PixelYDimension	24	1	-
+ExifTIFFTagSet	40964	RelatedSoundFile	4	13	-
+ExifTIFFTagSet	40965	InteroperabilityIFD	8208	1	ExifInteroperabilityTagSet
+ExifTIFFTagSet	41483	FlashEnergy	32	1	-
+ExifTIFFTagSet	41484	SpatialFrequencyResponse	128	-1	-
+ExifTIFFTagSet	41486	FocalPlaneXResolution	32	1	-
+ExifTIFFTagSet	41487	FocalPlaneYResolution	32	1	-
+ExifTIFFTagSet	41488	FocalPlaneResolutionUnit	8	1	-	1=None	2=Inch	3=Centimeter
+ExifTIFFTagSet	41492	SubjectLocation	8	2	-
+ExifTIFFTagSet	41493	ExposureIndex	32	1	-
+ExifTIFFTagSet	41495	SensingMethod	8	1	-	1=Not Defined	2=One-chip color area sensor	3=Two-chip color area sensor	4=Three-chip color area sensor	5=Color sequential area sensor	7=Trilinear sensor	8=Color sequential linear sensor
+ExifTIFFTagSet	41728	FileSource	128	1	-	3=DSC
+ExifTIFFTagSet	41729	SceneType	128	1	-	1=A directly photographed image
+ExifTIFFTagSet	41730	CFAPattern	128	-1	-
+ExifTIFFTagSet	41985	CustomRendered	8	1	-	0=Normal process	1=Custom process
+ExifTIFFTagSet	41986	ExposureMode	8	1	-	0=Auto exposure	1=Manual exposure	2=Auto bracket
+ExifTIFFTagSet	41987	WhiteBalance	8	1	-	0=Auto white balance	1=Manual white balance
+ExifTIFFTagSet	41988	DigitalZoomRatio	32	1	-
+ExifTIFFTagSet	41989	FocalLengthIn35mmFilm	8	1	-
+ExifTIFFTagSet	41990	SceneCaptureType	8	1	-	0=Standard	1=Landscape	2=Portrait	3=Night scene
+ExifTIFFTagSet	41991	GainControl	8	1	-	0=None	1=Low gain up	2=High gain up	3=Low gain down	4=High gain down
+ExifTIFFTagSet	41992	Contrast	8	1	-	0=Normal	1=Soft	2=Hard
+ExifTIFFTagSet	41993	Saturation	8	1	-	0=Normal	1=Low saturation	2=High saturation
+ExifTIFFTagSet	41994	Sharpness	8	1	-	0=Normal	1=Soft	2=Hard
+ExifTIFFTagSet	41995	DeviceSettingDescription	128	-1	-
+ExifTIFFTagSet	41996	SubjectDistanceRange	8	1	-	0=unknown	1=Macro	2=Close view	3=Distant view
+ExifTIFFTagSet	42016	ImageUniqueID	4	33	-
+FaxTIFFTagSet	326	BadFaxLines	24	1	-
+FaxTIFFTagSet	327	CleanFaxData	8	1	-	0=No errors	1=Errors corrected	2=Errors uncorrected
+FaxTIFFTagSet	328	ConsecutiveBadFaxLines	24	1	-
+GeoTIFFTagSet	33550	ModelPixelScaleTag	4096	-1	-
+GeoTIFFTagSet	33922	ModelTiepointTag	4096	-1	-
+GeoTIFFTagSet	34264	ModelTransformationTag	4096	-1	-
+GeoTIFFTagSet	34735	GeoKeyDirectoryTag	8	-1	-
+GeoTIFFTagSet	34736	GeoDoubleParamsTag	4096	-1	-
+GeoTIFFTagSet	34737	GeoAsciiParamsTag	4	-1	-

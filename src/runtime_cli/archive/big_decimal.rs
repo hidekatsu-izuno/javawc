@@ -412,15 +412,27 @@ fn binary(
         ));
     }
     let scale = ls.max(rs);
-    let left = scale_up(left, i64::from(scale) - i64::from(ls))?;
-    let right = scale_up(right, i64::from(scale) - i64::from(rs))?;
+    // Addition and subtraction borrow both coefficients. At most one
+    // needs rescaling, and zero has the same coefficient at every scale.
+    let scaled;
+    let (left, right): (&BigNumRef, &BigNumRef) = match ls.cmp(&rs) {
+        Ordering::Less if !zero(left) => {
+            scaled = scale_up(left, i64::from(rs) - i64::from(ls))?;
+            (&scaled, right)
+        }
+        Ordering::Greater if !zero(right) => {
+            scaled = scale_up(right, i64::from(ls) - i64::from(rs))?;
+            (left, &scaled)
+        }
+        _ => (left, right),
+    };
     let operation = if operation == op::ADD {
         int::ADD
     } else {
         int::SUBTRACT
     };
     Ok((
-        integer::binary(&left, &right, operation).ok_or(op::RANGE)?,
+        integer::binary(left, right, operation).ok_or(op::RANGE)?,
         scale,
     ))
 }
@@ -674,6 +686,9 @@ fn parse_context(input: &[u16], release: i32) -> Option<(i32, i32)> {
 }
 
 fn compare(left: &BigNumRef, ls: i32, right: &BigNumRef, rs: i32) -> Arithmetic<Ordering> {
+    if ls == rs {
+        return Ok(left.cmp(right));
+    }
     let sign = |value: &BigNumRef| integer::read(value, int::SIGN, 0).expect("BigInteger sign");
     let (a, b) = (sign(left), sign(right));
     if a != b || a == 0 {

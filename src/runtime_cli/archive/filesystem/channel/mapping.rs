@@ -125,7 +125,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::NioMappedControl.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, offset: i32, length: i32| {
-            let mapping = region(&caller, &handle)?.lock().unwrap();
+            let mut mapping = region(&caller, &handle)?.lock().unwrap();
+            if operation == abi::RELEASE {
+                mapping.take();
+                return Ok(0);
+            }
             let Some(mapping) = mapping.as_ref() else {
                 return Ok(i32::from(operation == abi::IS_LOADED));
             };
@@ -133,6 +137,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let state = match operation {
                 abi::IS_LOADED => mapping.is_loaded(range).map(i32::from),
                 abi::LOAD => mapping.load(range).map(|()| 0),
+                abi::UNLOAD => mapping.unload(range).map(|()| 0),
                 abi::FORCE if range.is_empty() => Ok(0),
                 abi::FORCE => mapping.force().map(|()| 0),
                 _ => wasmtime::bail!("invalid mapped byte buffer operation {operation}"),

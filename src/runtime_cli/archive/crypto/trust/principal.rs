@@ -1,5 +1,8 @@
 mod dn;
 
+type Aliases = std::collections::HashMap<String, String>;
+type AliasTable = std::sync::Mutex<Aliases>;
+
 use std::{
     ffi::c_char,
     fmt::Write,
@@ -100,6 +103,9 @@ impl Name {
     }
 
     fn text(&self, format: Format) -> String {
+        self.text_mapped(format, &Aliases::default())
+    }
+    fn text_mapped(&self, format: Format, aliases: &Aliases) -> String {
         let compact = matches!(format, Format::Rfc2253 | Format::Canonical);
         let mut text = String::new();
         for rdn in self.rdns.iter().rev() {
@@ -108,7 +114,7 @@ impl Name {
             }
             let mut attributes = rdn
                 .iter()
-                .map(|attribute| attribute.text(format))
+                .map(|attribute| attribute.text(format, aliases))
                 .collect::<Vec<_>>();
             if format == Format::Canonical {
                 // Java orders standard keywords before OIDs in a multi-valued RDN.
@@ -127,7 +133,7 @@ impl Name {
 }
 
 impl Attribute {
-    fn text(&self, format: Format) -> String {
+    fn text(&self, format: Format, aliases: &Aliases) -> String {
         let keyword = match self.oid.as_str() {
             "2.5.4.3" => "CN",
             "2.5.4.6" => "C",
@@ -149,6 +155,7 @@ impl Attribute {
             _ => "",
         };
         let mut text = String::new();
+        let keyword = aliases.get(&self.oid).map(|s| s.trim()).unwrap_or(keyword);
         if keyword.is_empty() {
             if !matches!(format, Format::Rfc2253 | Format::Canonical) {
                 text.push_str("OID.");
@@ -354,6 +361,82 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .and_then(|name| Name::new(&name).ok());
             name.map(|name| ExternRef::new(&mut caller, name))
                 .transpose()
+        },
+    )?;
+    // Copy only the keyword/OID pairs across the host boundary. The table
+    // lives for the duration of one parse or one formatting operation.
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500Aliases.name(),
+        |mut caller: Caller<'_, T>, table: Option<Handle>, key: GuestArray, value: GuestArray| {
+            let key = string(&mut caller, &key)?;
+            let value = string(&mut caller, &value)?;
+            let table = match table {
+                Some(handle) => handle,
+                None => ExternRef::new(&mut caller, AliasTable::default())?,
+            };
+            object::<AliasTable, _>(&caller, &table)?
+                .lock()
+                .expect("X500 aliases")
+                .insert(key, value);
+            Ok(table)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500ParseMapped.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, map: Option<Handle>| {
+            let input = string(&mut caller, &input)?;
+            let aliases = map
+                .as_ref()
+                .map(|handle| object::<AliasTable, _>(&caller, handle))
+                .transpose()?;
+            let name = if let Some(aliases) = aliases {
+                dn::read_mapped(&input, &aliases.lock().expect("X500 aliases"))
+            } else {
+                dn::read(&input)
+            };
+            name.and_then(|n| Name::new(&n).ok())
+                .map(|name| ExternRef::new(&mut caller, name))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::X500NameMapped.name(),
+        |mut caller: Caller<'_, T>,
+         principal: Handle,
+         format: Option<GuestArray>,
+         template: GuestArray,
+         map: Option<Handle>| {
+            let Some(format) = format else {
+                return Ok(None);
+            };
+            let selected = match string(&mut caller, &format)?.to_ascii_uppercase().as_str() {
+                "RFC2253" => Format::Rfc2253,
+                "RFC1779" => Format::Rfc1779,
+                _ => return Ok(None),
+            };
+            let name = object::<Name, _>(&caller, &principal)?;
+            let result = if let Some(map) = map {
+                let aliases = object::<AliasTable, _>(&caller, &map)?
+                    .lock()
+                    .expect("X500 aliases");
+                for attr in name.rdns.iter().flatten() {
+                    if let Some(keyword) = aliases.get(&attr.oid) {
+                        let key = keyword.trim();
+                        if !key.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            return Ok(None);
+                        }
+                    }
+                }
+                name.text_mapped(selected, &aliases)
+            } else {
+                name.text(selected)
+            };
+            char_array(&mut caller, &template, result.encode_utf16()).map(Some)
         },
     )?;
     linker.func_wrap(

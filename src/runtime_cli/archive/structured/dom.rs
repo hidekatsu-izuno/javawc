@@ -15,8 +15,10 @@ mod adopt;
 mod attributes;
 mod copy;
 mod navigation;
+mod range;
 mod signature;
 mod transform;
+mod xpath;
 use attributes::Attribute;
 
 type Id = usize;
@@ -49,6 +51,7 @@ struct CachedItems {
 }
 
 enum Selector {
+    Snapshot(Vec<Xml>),
     Children,
     Tag(String),
     Namespace(Option<String>, String),
@@ -586,6 +589,9 @@ pub(super) fn parse_xml(bytes: &[u8], flags: i32, byte_input: bool) -> Option<Xm
     let aware = flags & doc::PARSE_NAMESPACES != 0;
     let coalesce = flags & doc::PARSE_COALESCE != 0;
     let mut tree = Tree::new();
+    if !byte_input && flags & doc::PARSE_LS != 0 {
+        tree.metadata.input_encoding = Some("UTF-16".to_owned());
+    }
     if byte_input {
         let encoding = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"<\0") {
             "UTF-16LE"
@@ -1141,7 +1147,9 @@ impl List {
                                 || namespace.as_deref() == name.namespace.as_deref())
                                 && (local == "*" || name.local() == Some(local))
                         }
-                        Selector::Children => unreachable!("child selection"),
+                        Selector::Snapshot(_) | Selector::Children => {
+                            unreachable!("child selection")
+                        }
                     }
                 })
                 .collect(),
@@ -1157,6 +1165,9 @@ impl List {
 
     pub(super) fn item(&self, index: i32) -> Option<Node> {
         let index = usize::try_from(index).ok()?;
+        if let Selector::Snapshot(nodes) = &self.selector {
+            return nodes.get(index).cloned().map(Node::Xml);
+        }
         self.root.with_tree(|at, tree| {
             let id = self.with_items(at, tree, |items| items.get(index).copied())?;
             Some(Node::Xml(tree.handle(&at.tree, id)))
@@ -1164,6 +1175,9 @@ impl List {
     }
 
     pub(super) fn len(&self) -> i32 {
+        if let Selector::Snapshot(nodes) = &self.selector {
+            return nodes.len() as i32;
+        }
         self.root.with_tree(|at, tree| {
             if matches!(self.selector, Selector::Children) {
                 tree.nodes[at.id].count as i32
@@ -1186,6 +1200,25 @@ fn input<T>(caller: &mut Caller<'_, T>, value: Option<GuestArray>) -> Result<Opt
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    xpath::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DomFeatures.name(),
+        |mut caller: Caller<'_, T>,
+         features: Option<GuestArray>,
+         version: Option<GuestArray>,
+         multiple: i32|
+         -> Result<i32> {
+            let features = input(&mut caller, features)?
+                .map(|v| String::from_utf16_lossy(&v))
+                .unwrap_or_default();
+            let version = input(&mut caller, version)?
+                .map(|v| String::from_utf16_lossy(&v))
+                .unwrap_or_default();
+            Ok(features_mask(&features, &version, multiple != 0))
+        },
+    )?;
+    range::link(linker)?;
     adopt::link(linker)?;
     signature::link(linker)?;
     transform::link(linker)?;
@@ -1409,9 +1442,47 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+// Bit order follows the built-in Xerces source order (core, DOM, PSVI, XS).
+fn features_mask(features: &str, version: &str, multiple: bool) -> i32 {
+    fn supported(name: &str, version: &str) -> i32 {
+        let name = name.strip_prefix('+').unwrap_or(name);
+        match name.to_ascii_lowercase().as_str() {
+            "core" | "xml" if matches!(version, "" | "1.0" | "2.0" | "3.0") => 15,
+            "ls" if matches!(version, "" | "3.0") => 15,
+            "events" | "mutationevents" | "traversal" | "range"
+                if matches!(version, "" | "2.0") =>
+            {
+                6
+            }
+            _ => 0,
+        }
+    }
+    if !multiple {
+        return supported(features, version);
+    }
+    let mut tokens = features.split_ascii_whitespace().peekable();
+    let mut mask = 15;
+    while let Some(feature) = tokens.next() {
+        let version = tokens
+            .next_if(|s| s.as_bytes()[0].is_ascii_digit())
+            .unwrap_or("");
+        mask &= supported(feature, version);
+    }
+    mask
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_intersects_features_and_versions() {
+        assert_eq!(features_mask("XML 3.0 +LS 3.0", "", true), 15);
+        assert_eq!(features_mask("Events 2.0 XML 3.0", "", true), 6);
+        assert_eq!(features_mask("Range 3.0", "", true), 0);
+        assert_eq!(features_mask("ls", "2.0", false), 0);
+        assert_eq!(features_mask("Views", "", false), 0);
+    }
 
     #[test]
     fn an_import_copies_materialized_attribute_children_and_only_changes_the_target() {

@@ -1,6 +1,8 @@
 //! Clipped rectangular painting into a headless image surface.
 
+use super::super::graphics::clip::{COMPLEX, HANDLE};
 use super::*;
+use crate::wasm::archive_runtime::Import;
 
 pub(super) const DRAW: &str = "paintRectangle";
 pub(super) const ARGS: &str = "(Ljava/awt/image/BufferedImage;IIIIIZLjava/awt/Rectangle;)V";
@@ -26,6 +28,9 @@ const ALPHA: u32 = 18;
 const TEMPORARY: u32 = 19;
 const SOURCE_ALPHA: u32 = 20;
 const TRANSLUCENT: u32 = 21;
+const FIRST: u32 = 22;
+const LAST: u32 = 23;
+const REGION: u32 = 24;
 const OPAQUE: i32 = 0xff00_0000u32 as i32;
 
 pub(super) fn emit<R: Read + Seek>(
@@ -68,7 +73,25 @@ pub(super) fn emit<R: Read + Seek>(
     let rect = linker.classes.load_builtin(rectangle::OWNER);
     intersect_clip(rect, rectangle::X, rectangle::WIDTH, LEFT, RIGHT, code);
     intersect_clip(rect, rectangle::Y, rectangle::HEIGHT, TOP, BOTTOM, code);
-    code.push(W::End);
+    let region = linker.classes.load_builtin(Builtin::Desktop(DeviceClip));
+    code.extend([
+        W::LocalGet(CLIP),
+        W::RefTestNonNull(HeapType::Concrete(region)),
+        W::If(BlockType::Empty),
+    ]);
+    rectangle::get(region, CLIP, COMPLEX, code);
+    code.extend([W::If(BlockType::Empty)]);
+    rectangle::get(region, CLIP, HANDLE, code);
+    code.extend([
+        W::LocalSet(REGION),
+        W::End,
+        W::End,
+        W::End,
+        W::LocalGet(LEFT),
+        W::LocalSet(FIRST),
+        W::LocalGet(RIGHT),
+        W::LocalSet(LAST),
+    ]);
     channel(COLOR, 24, code);
     code.extend([
         W::LocalTee(SOURCE_ALPHA),
@@ -98,6 +121,19 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(BOTTOM),
         W::I32GeS,
         W::BrIf(1),
+        W::LocalGet(REGION),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(REGION),
+        W::RefAsNonNull,
+        W::LocalGet(ROW),
+        W::LocalGet(FIRST),
+        W::LocalGet(LAST),
+        W::Call(linker.import(Import::GraphicsClipSpan)),
+        W::LocalSet(RIGHT),
+        W::LocalSet(LEFT),
+        W::End,
         W::LocalGet(TRANSLUCENT),
         W::I32Eqz,
         W::If(BlockType::Empty),
@@ -143,7 +179,9 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     advance_row(code);
     code.extend([W::Br(0), W::End, W::End]);
-    Ok(vec![ValType::I32; (TRANSLUCENT + 1 - KIND_LOCAL) as usize])
+    let mut locals = vec![ValType::I32; (REGION - KIND_LOCAL) as usize];
+    locals.push(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
+    Ok(locals)
 }
 
 fn advance_row(code: &mut Vec<W<'static>>) {

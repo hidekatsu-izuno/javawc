@@ -86,27 +86,44 @@ pub(super) fn resolver<R: Read + Seek>(
     }
 }
 
-pub(super) fn of_pattern<R: Read + Seek>(
+/// Keep the normal Java signature and checks even when a constant reaches
+/// this call through a local. Each invocation builds a fresh formatter.
+pub(in crate::wasm::bytecode) fn preset<R: Read + Seek>(
+    id: i32,
+    with_locale: bool,
+    linker: &mut Linker<R>,
+) -> (u32, Body) {
+    let class = linker.builtin_instance(Formatter.builtin());
+    let mut code = Vec::new();
+    let mut locals = Vec::new();
+    let locale = pattern_locale(with_locale, linker, &mut locals, &mut code);
+    code.extend([W::I32Const(abi::ISO_LOCAL), W::I32Const(id)]);
+    locale_arguments(locale, linker, &mut code);
+    code.push(W::Call(linker.import(Import::ZonedPatternPreset)));
+    finish_pattern(locale, linker, &mut code);
+    code.push(W::End);
+    (class, Body::new(locals, code))
+}
+
+fn pattern_locale<R: Read + Seek>(
     with_locale: bool,
     linker: &mut Linker<R>,
     locals: &mut Vec<ValType>,
     code: &mut Vec<W<'static>>,
-) -> Result<()> {
+) -> u32 {
     require_nonnull(0, "pattern", linker, code);
-    let locale = if with_locale { 1 } else { 2 };
-    let program = if with_locale { 2 } else { 1 };
-    let error = 3;
-    locals.push(EXTERN);
     if with_locale {
         require_nonnull(1, "locale", linker, code);
+        1
     } else {
+        let slot = 1 + locals.len() as u32;
         locals.push(PAYLOAD);
-        code.extend([W::Call(linker.format_locale()), W::LocalSet(locale)]);
+        code.extend([W::Call(linker.format_locale()), W::LocalSet(slot)]);
+        slot
     }
-    locals.push(PAYLOAD);
-    let string = linker.runtime_string();
-    let chars = linker.classes.load("[C")?;
-    code.extend(super::super::standard::text(0, string, chars));
+}
+
+fn locale_arguments<R: Read + Seek>(locale: u32, linker: &Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::LocalGet(locale),
         W::RefCastNonNull(HeapType::Abstract {
@@ -114,6 +131,35 @@ pub(super) fn of_pattern<R: Read + Seek>(
             ty: AbstractHeapType::Struct,
         }),
         W::I32Const(i32::from(linker.classes.target_release())),
+    ]);
+}
+
+fn finish_pattern<R: Read + Seek>(locale: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(locale),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+    ]);
+    push_resolver("SMART", linker, code);
+    code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
+}
+
+pub(super) fn of_pattern<R: Read + Seek>(
+    with_locale: bool,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let program = if with_locale { 2 } else { 1 };
+    let error = 3;
+    locals.push(EXTERN);
+    let locale = pattern_locale(with_locale, linker, locals, code);
+    locals.push(PAYLOAD);
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend(super::super::standard::text(0, string, chars));
+    locale_arguments(locale, linker, code);
+    code.extend([
         W::Call(linker.import(Import::ZonedPatternCompile)),
         W::LocalSet(error),
         W::LocalTee(program),
@@ -134,12 +180,8 @@ pub(super) fn of_pattern<R: Read + Seek>(
         W::End,
         W::I32Const(abi::ISO_LOCAL),
         W::LocalGet(program),
-        W::LocalGet(locale),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
     ]);
-    push_resolver("SMART", linker, code);
-    code.extend([W::StructNew(linker.builtin_instance(Formatter.builtin()))]);
+    finish_pattern(locale, linker, code);
     Ok(())
 }
 

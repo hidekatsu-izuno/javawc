@@ -6,6 +6,12 @@ use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, StorageType, ValType, bail, ensure};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::IntSetScan.name(), int_set_scan::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::MaxIntFrequency.name(),
+        max_int_frequency::<T>,
+    )?;
     linker.func_wrap(
         MODULE,
         Import::SortLongArray.name(),
@@ -28,6 +34,55 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn int_set_scan<T>(
+    mut caller: Caller<'_, T>,
+    array: Rooted<ArrayRef>,
+    duplicates: i32,
+) -> Result<i32> {
+    let len = array.len(&caller)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut buffer = [0; 256];
+    for offset in (0..len).step_by(buffer.len()) {
+        let n = buffer.len().min((len - offset) as usize);
+        array.copy_i32_range_to_slice(&mut caller, offset, &mut buffer[..n])?;
+        for &key in &buffer[..n] {
+            if seen.len() == seen.capacity() && seen.try_reserve(1).is_err() {
+                return Ok(-1);
+            }
+            if !seen.insert(key) && duplicates != 0 {
+                return Ok(1);
+            }
+        }
+    }
+    Ok(if duplicates == 0 {
+        seen.len() as i32
+    } else {
+        0
+    })
+}
+
+// The array cannot hold more than i32::MAX entries. No counter can
+// overflow. Drop the local table on both normal and exceptional returns.
+fn max_int_frequency<T>(mut caller: Caller<'_, T>, array: Rooted<ArrayRef>) -> Result<i32> {
+    let len = array.len(&caller)?;
+    let mut counts = std::collections::HashMap::<i32, i32>::new();
+    let mut best = 0;
+    let mut buffer = [0; 256];
+    for offset in (0..len).step_by(buffer.len()) {
+        let n = buffer.len().min((len - offset) as usize);
+        array.copy_i32_range_to_slice(&mut caller, offset, &mut buffer[..n])?;
+        for &key in &buffer[..n] {
+            if counts.len() == counts.capacity() && counts.try_reserve(1).is_err() {
+                return Ok(-1);
+            }
+            let count = counts.entry(key).or_default();
+            *count += 1;
+            best = best.max(*count);
+        }
+    }
+    Ok(best)
 }
 
 fn sort_range<T>(

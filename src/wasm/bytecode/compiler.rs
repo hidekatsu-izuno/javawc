@@ -5,6 +5,8 @@ mod file_objects;
 mod manager;
 mod task;
 mod tool;
+mod util;
+mod visitors;
 
 use manager::{FILE_OBJECTS, GET_STANDARD_MANAGER, LOCATION, SET_FILE_LOCATION, SET_PATH_LOCATION};
 use task::{FILE_FOR_OUTPUT, GET_TASK};
@@ -37,6 +39,110 @@ use super::{
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     SourceVersion,
+    ElementFilter,
+    ElementKindVisitor14,
+    ElementKindVisitor6,
+    ElementKindVisitor7,
+    ElementKindVisitor8,
+    ElementKindVisitor9,
+    ElementKindVisitorPreview,
+    ElementScanner14,
+    ElementScanner6,
+    ElementScanner7,
+    ElementScanner8,
+    ElementScanner9,
+    ElementScannerPreview,
+    TypeKindVisitor14,
+    TypeKindVisitor6,
+    TypeKindVisitor7,
+    TypeKindVisitor8,
+    TypeKindVisitor9,
+    TypeKindVisitorPreview,
+    AbstractAnnotationValueVisitor14,
+    AbstractAnnotationValueVisitor6,
+    AbstractAnnotationValueVisitor7,
+    AbstractAnnotationValueVisitor8,
+    AbstractAnnotationValueVisitor9,
+    AbstractAnnotationValueVisitorPreview,
+    AbstractElementVisitor14,
+    AbstractElementVisitor6,
+    AbstractElementVisitor7,
+    AbstractElementVisitor8,
+    AbstractElementVisitor9,
+    AbstractElementVisitorPreview,
+    AbstractTypeVisitor14,
+    AbstractTypeVisitor6,
+    AbstractTypeVisitor7,
+    AbstractTypeVisitor8,
+    AbstractTypeVisitor9,
+    AbstractTypeVisitorPreview,
+    SimpleAnnotationValueVisitor14,
+    SimpleAnnotationValueVisitor6,
+    SimpleAnnotationValueVisitor7,
+    SimpleAnnotationValueVisitor8,
+    SimpleAnnotationValueVisitor9,
+    SimpleAnnotationValueVisitorPreview,
+    SimpleElementVisitor14,
+    SimpleElementVisitor6,
+    SimpleElementVisitor7,
+    SimpleElementVisitor8,
+    SimpleElementVisitor9,
+    SimpleElementVisitorPreview,
+    SimpleTypeVisitor14,
+    SimpleTypeVisitor6,
+    SimpleTypeVisitor7,
+    SimpleTypeVisitor8,
+    SimpleTypeVisitor9,
+    SimpleTypeVisitorPreview,
+    UnknownEntityException,
+    AnnotatedConstruct,
+    Element,
+    ElementVisitor,
+    AnnotationValue,
+    AnnotationValueVisitor,
+    UnknownElementException,
+    UnknownAnnotationValueException,
+    AnnotationMirror,
+    PackageElement,
+    TypeElement,
+    VariableElement,
+    ExecutableElement,
+    TypeParameterElement,
+    ModuleElement,
+    RecordComponentElement,
+    Parameterizable,
+    Name,
+    QualifiedNameable,
+    TypeMirror,
+    TypeVisitor,
+    MirroredTypeException,
+    MirroredTypesException,
+    UnknownTypeException,
+    PrimitiveType,
+    NullType,
+    ArrayType,
+    DeclaredType,
+    ErrorType,
+    TypeVariable,
+    WildcardType,
+    ExecutableType,
+    NoType,
+    UnionType,
+    IntersectionType,
+    ReferenceType,
+    Elements,
+    Types,
+    Origin,
+    DocCommentKind,
+    Directive,
+    DirectiveKind,
+    DirectiveVisitor,
+    ExportsDirective,
+    OpensDirective,
+    ProvidesDirective,
+    RequiresDirective,
+    UsesDirective,
+    UnknownDirectiveException,
     ElementKind,
     TypeKind,
     DiagnosticKind,
@@ -154,8 +260,112 @@ const TYPE_KINDS: &[&str] = &[
 const DIAGNOSTIC_KINDS: &[&str] = &["ERROR", "WARNING", "MANDATORY_WARNING", "NOTE", "OTHER"];
 
 impl Class {
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 137] = [
         SourceVersion,
+        ElementFilter,
+        ElementKindVisitor14,
+        ElementKindVisitor6,
+        ElementKindVisitor7,
+        ElementKindVisitor8,
+        ElementKindVisitor9,
+        ElementKindVisitorPreview,
+        ElementScanner14,
+        ElementScanner6,
+        ElementScanner7,
+        ElementScanner8,
+        ElementScanner9,
+        ElementScannerPreview,
+        TypeKindVisitor14,
+        TypeKindVisitor6,
+        TypeKindVisitor7,
+        TypeKindVisitor8,
+        TypeKindVisitor9,
+        TypeKindVisitorPreview,
+        AbstractAnnotationValueVisitor14,
+        AbstractAnnotationValueVisitor6,
+        AbstractAnnotationValueVisitor7,
+        AbstractAnnotationValueVisitor8,
+        AbstractAnnotationValueVisitor9,
+        AbstractAnnotationValueVisitorPreview,
+        AbstractElementVisitor14,
+        AbstractElementVisitor6,
+        AbstractElementVisitor7,
+        AbstractElementVisitor8,
+        AbstractElementVisitor9,
+        AbstractElementVisitorPreview,
+        AbstractTypeVisitor14,
+        AbstractTypeVisitor6,
+        AbstractTypeVisitor7,
+        AbstractTypeVisitor8,
+        AbstractTypeVisitor9,
+        AbstractTypeVisitorPreview,
+        SimpleAnnotationValueVisitor14,
+        SimpleAnnotationValueVisitor6,
+        SimpleAnnotationValueVisitor7,
+        SimpleAnnotationValueVisitor8,
+        SimpleAnnotationValueVisitor9,
+        SimpleAnnotationValueVisitorPreview,
+        SimpleElementVisitor14,
+        SimpleElementVisitor6,
+        SimpleElementVisitor7,
+        SimpleElementVisitor8,
+        SimpleElementVisitor9,
+        SimpleElementVisitorPreview,
+        SimpleTypeVisitor14,
+        SimpleTypeVisitor6,
+        SimpleTypeVisitor7,
+        SimpleTypeVisitor8,
+        SimpleTypeVisitor9,
+        SimpleTypeVisitorPreview,
+        UnknownEntityException,
+        AnnotatedConstruct,
+        Element,
+        ElementVisitor,
+        AnnotationValue,
+        AnnotationValueVisitor,
+        UnknownElementException,
+        UnknownAnnotationValueException,
+        AnnotationMirror,
+        PackageElement,
+        TypeElement,
+        VariableElement,
+        ExecutableElement,
+        TypeParameterElement,
+        ModuleElement,
+        RecordComponentElement,
+        Parameterizable,
+        Name,
+        QualifiedNameable,
+        TypeMirror,
+        TypeVisitor,
+        MirroredTypeException,
+        MirroredTypesException,
+        UnknownTypeException,
+        PrimitiveType,
+        NullType,
+        ArrayType,
+        DeclaredType,
+        ErrorType,
+        TypeVariable,
+        WildcardType,
+        ExecutableType,
+        NoType,
+        UnionType,
+        IntersectionType,
+        ReferenceType,
+        Elements,
+        Types,
+        Origin,
+        DocCommentKind,
+        Directive,
+        DirectiveKind,
+        DirectiveVisitor,
+        ExportsDirective,
+        OpensDirective,
+        ProvidesDirective,
+        RequiresDirective,
+        UsesDirective,
+        UnknownDirectiveException,
         ElementKind,
         TypeKind,
         DiagnosticKind,
@@ -192,7 +402,129 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            AbstractAnnotationValueVisitor14 => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitor14"
+            }
+            AbstractAnnotationValueVisitor6 => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitor6"
+            }
+            AbstractAnnotationValueVisitor7 => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitor7"
+            }
+            AbstractAnnotationValueVisitor8 => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitor8"
+            }
+            AbstractAnnotationValueVisitor9 => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitor9"
+            }
+            AbstractAnnotationValueVisitorPreview => {
+                "javax/lang/model/util/AbstractAnnotationValueVisitorPreview"
+            }
+            AbstractElementVisitor14 => "javax/lang/model/util/AbstractElementVisitor14",
+            AbstractElementVisitor6 => "javax/lang/model/util/AbstractElementVisitor6",
+            AbstractElementVisitor7 => "javax/lang/model/util/AbstractElementVisitor7",
+            AbstractElementVisitor8 => "javax/lang/model/util/AbstractElementVisitor8",
+            AbstractElementVisitor9 => "javax/lang/model/util/AbstractElementVisitor9",
+            AbstractElementVisitorPreview => "javax/lang/model/util/AbstractElementVisitorPreview",
+            AbstractTypeVisitor14 => "javax/lang/model/util/AbstractTypeVisitor14",
+            AbstractTypeVisitor6 => "javax/lang/model/util/AbstractTypeVisitor6",
+            AbstractTypeVisitor7 => "javax/lang/model/util/AbstractTypeVisitor7",
+            AbstractTypeVisitor8 => "javax/lang/model/util/AbstractTypeVisitor8",
+            AbstractTypeVisitor9 => "javax/lang/model/util/AbstractTypeVisitor9",
+            AbstractTypeVisitorPreview => "javax/lang/model/util/AbstractTypeVisitorPreview",
+            SimpleAnnotationValueVisitor14 => {
+                "javax/lang/model/util/SimpleAnnotationValueVisitor14"
+            }
+            SimpleAnnotationValueVisitor6 => "javax/lang/model/util/SimpleAnnotationValueVisitor6",
+            SimpleAnnotationValueVisitor7 => "javax/lang/model/util/SimpleAnnotationValueVisitor7",
+            SimpleAnnotationValueVisitor8 => "javax/lang/model/util/SimpleAnnotationValueVisitor8",
+            SimpleAnnotationValueVisitor9 => "javax/lang/model/util/SimpleAnnotationValueVisitor9",
+            SimpleAnnotationValueVisitorPreview => {
+                "javax/lang/model/util/SimpleAnnotationValueVisitorPreview"
+            }
+            SimpleElementVisitor14 => "javax/lang/model/util/SimpleElementVisitor14",
+            SimpleElementVisitor6 => "javax/lang/model/util/SimpleElementVisitor6",
+            SimpleElementVisitor7 => "javax/lang/model/util/SimpleElementVisitor7",
+            SimpleElementVisitor8 => "javax/lang/model/util/SimpleElementVisitor8",
+            SimpleElementVisitor9 => "javax/lang/model/util/SimpleElementVisitor9",
+            SimpleElementVisitorPreview => "javax/lang/model/util/SimpleElementVisitorPreview",
+            SimpleTypeVisitor14 => "javax/lang/model/util/SimpleTypeVisitor14",
+            SimpleTypeVisitor6 => "javax/lang/model/util/SimpleTypeVisitor6",
+            SimpleTypeVisitor7 => "javax/lang/model/util/SimpleTypeVisitor7",
+            SimpleTypeVisitor8 => "javax/lang/model/util/SimpleTypeVisitor8",
+            SimpleTypeVisitor9 => "javax/lang/model/util/SimpleTypeVisitor9",
+            SimpleTypeVisitorPreview => "javax/lang/model/util/SimpleTypeVisitorPreview",
+            UnknownEntityException => "javax/lang/model/UnknownEntityException",
+            AnnotatedConstruct => "javax/lang/model/AnnotatedConstruct",
+            Element => "javax/lang/model/element/Element",
+            ElementVisitor => "javax/lang/model/element/ElementVisitor",
+            AnnotationValue => "javax/lang/model/element/AnnotationValue",
+            AnnotationValueVisitor => "javax/lang/model/element/AnnotationValueVisitor",
+            UnknownElementException => "javax/lang/model/element/UnknownElementException",
+            UnknownAnnotationValueException => {
+                "javax/lang/model/element/UnknownAnnotationValueException"
+            }
+            AnnotationMirror => "javax/lang/model/element/AnnotationMirror",
+            PackageElement => "javax/lang/model/element/PackageElement",
+            TypeElement => "javax/lang/model/element/TypeElement",
+            VariableElement => "javax/lang/model/element/VariableElement",
+            ExecutableElement => "javax/lang/model/element/ExecutableElement",
+            TypeParameterElement => "javax/lang/model/element/TypeParameterElement",
+            ModuleElement => "javax/lang/model/element/ModuleElement",
+            RecordComponentElement => "javax/lang/model/element/RecordComponentElement",
+            Parameterizable => "javax/lang/model/element/Parameterizable",
+            Name => "javax/lang/model/element/Name",
+            QualifiedNameable => "javax/lang/model/element/QualifiedNameable",
+            TypeMirror => "javax/lang/model/type/TypeMirror",
+            TypeVisitor => "javax/lang/model/type/TypeVisitor",
+            MirroredTypeException => "javax/lang/model/type/MirroredTypeException",
+            MirroredTypesException => "javax/lang/model/type/MirroredTypesException",
+            UnknownTypeException => "javax/lang/model/type/UnknownTypeException",
+            PrimitiveType => "javax/lang/model/type/PrimitiveType",
+            NullType => "javax/lang/model/type/NullType",
+            ArrayType => "javax/lang/model/type/ArrayType",
+            DeclaredType => "javax/lang/model/type/DeclaredType",
+            ErrorType => "javax/lang/model/type/ErrorType",
+            TypeVariable => "javax/lang/model/type/TypeVariable",
+            WildcardType => "javax/lang/model/type/WildcardType",
+            ExecutableType => "javax/lang/model/type/ExecutableType",
+            NoType => "javax/lang/model/type/NoType",
+            UnionType => "javax/lang/model/type/UnionType",
+            IntersectionType => "javax/lang/model/type/IntersectionType",
+            ReferenceType => "javax/lang/model/type/ReferenceType",
+            ElementKindVisitor14 => "javax/lang/model/util/ElementKindVisitor14",
+            ElementKindVisitor6 => "javax/lang/model/util/ElementKindVisitor6",
+            ElementKindVisitor7 => "javax/lang/model/util/ElementKindVisitor7",
+            ElementKindVisitor8 => "javax/lang/model/util/ElementKindVisitor8",
+            ElementKindVisitor9 => "javax/lang/model/util/ElementKindVisitor9",
+            ElementKindVisitorPreview => "javax/lang/model/util/ElementKindVisitorPreview",
+            ElementScanner14 => "javax/lang/model/util/ElementScanner14",
+            ElementScanner6 => "javax/lang/model/util/ElementScanner6",
+            ElementScanner7 => "javax/lang/model/util/ElementScanner7",
+            ElementScanner8 => "javax/lang/model/util/ElementScanner8",
+            ElementScanner9 => "javax/lang/model/util/ElementScanner9",
+            ElementScannerPreview => "javax/lang/model/util/ElementScannerPreview",
+            TypeKindVisitor14 => "javax/lang/model/util/TypeKindVisitor14",
+            TypeKindVisitor6 => "javax/lang/model/util/TypeKindVisitor6",
+            TypeKindVisitor7 => "javax/lang/model/util/TypeKindVisitor7",
+            TypeKindVisitor8 => "javax/lang/model/util/TypeKindVisitor8",
+            TypeKindVisitor9 => "javax/lang/model/util/TypeKindVisitor9",
+            TypeKindVisitorPreview => "javax/lang/model/util/TypeKindVisitorPreview",
+            ElementFilter => "javax/lang/model/util/ElementFilter",
             SourceVersion => "javax/lang/model/SourceVersion",
+            Elements => "javax/lang/model/util/Elements",
+            Types => "javax/lang/model/util/Types",
+            Origin => "javax/lang/model/util/Elements$Origin",
+            DocCommentKind => "javax/lang/model/util/Elements$DocCommentKind",
+            DirectiveKind => "javax/lang/model/element/ModuleElement$DirectiveKind",
+            DirectiveVisitor => "javax/lang/model/element/ModuleElement$DirectiveVisitor",
+            ExportsDirective => "javax/lang/model/element/ModuleElement$ExportsDirective",
+            OpensDirective => "javax/lang/model/element/ModuleElement$OpensDirective",
+            ProvidesDirective => "javax/lang/model/element/ModuleElement$ProvidesDirective",
+            RequiresDirective => "javax/lang/model/element/ModuleElement$RequiresDirective",
+            UsesDirective => "javax/lang/model/element/ModuleElement$UsesDirective",
+            UnknownDirectiveException => "javax/lang/model/element/UnknownDirectiveException",
+            Directive => "javax/lang/model/element/ModuleElement$Directive",
             ElementKind => "javax/lang/model/element/ElementKind",
             TypeKind => "javax/lang/model/type/TypeKind",
             DiagnosticKind => "javax/tools/Diagnostic$Kind",
@@ -237,15 +569,235 @@ impl Class {
                 SourceFileObject | PathFileObject | ArchiveFileObject => {
                     Builtin::Compiler(SimpleJavaFileObject)
                 }
+                AbstractAnnotationValueVisitor14 => {
+                    Builtin::Compiler(AbstractAnnotationValueVisitor9)
+                }
+                AbstractAnnotationValueVisitor7 | SimpleAnnotationValueVisitor6 => {
+                    Builtin::Compiler(AbstractAnnotationValueVisitor6)
+                }
+                AbstractAnnotationValueVisitor8 => {
+                    Builtin::Compiler(AbstractAnnotationValueVisitor7)
+                }
+                AbstractAnnotationValueVisitor9 => {
+                    Builtin::Compiler(AbstractAnnotationValueVisitor8)
+                }
+                AbstractAnnotationValueVisitorPreview => {
+                    Builtin::Compiler(AbstractAnnotationValueVisitor14)
+                }
+                AbstractElementVisitor14 => Builtin::Compiler(AbstractElementVisitor9),
+                AbstractElementVisitor7 | SimpleElementVisitor6 => {
+                    Builtin::Compiler(AbstractElementVisitor6)
+                }
+                AbstractElementVisitor8 => Builtin::Compiler(AbstractElementVisitor7),
+                AbstractElementVisitor9 => Builtin::Compiler(AbstractElementVisitor8),
+                AbstractElementVisitorPreview => Builtin::Compiler(AbstractElementVisitor14),
+                AbstractTypeVisitor14 => Builtin::Compiler(AbstractTypeVisitor9),
+                AbstractTypeVisitor7 | SimpleTypeVisitor6 => {
+                    Builtin::Compiler(AbstractTypeVisitor6)
+                }
+                AbstractTypeVisitor8 => Builtin::Compiler(AbstractTypeVisitor7),
+                AbstractTypeVisitor9 => Builtin::Compiler(AbstractTypeVisitor8),
+                AbstractTypeVisitorPreview => Builtin::Compiler(AbstractTypeVisitor14),
+                SimpleAnnotationValueVisitor14 => Builtin::Compiler(SimpleAnnotationValueVisitor9),
+                SimpleAnnotationValueVisitor7 => Builtin::Compiler(SimpleAnnotationValueVisitor6),
+                SimpleAnnotationValueVisitor8 => Builtin::Compiler(SimpleAnnotationValueVisitor7),
+                SimpleAnnotationValueVisitor9 => Builtin::Compiler(SimpleAnnotationValueVisitor8),
+                SimpleAnnotationValueVisitorPreview => {
+                    Builtin::Compiler(SimpleAnnotationValueVisitor14)
+                }
+                SimpleElementVisitor14 => Builtin::Compiler(SimpleElementVisitor9),
+                SimpleElementVisitor7 => Builtin::Compiler(SimpleElementVisitor6),
+                SimpleElementVisitor8 => Builtin::Compiler(SimpleElementVisitor7),
+                SimpleElementVisitor9 => Builtin::Compiler(SimpleElementVisitor8),
+                SimpleElementVisitorPreview => Builtin::Compiler(SimpleElementVisitor14),
+                SimpleTypeVisitor14 => Builtin::Compiler(SimpleTypeVisitor9),
+                SimpleTypeVisitor7 => Builtin::Compiler(SimpleTypeVisitor6),
+                SimpleTypeVisitor8 => Builtin::Compiler(SimpleTypeVisitor7),
+                SimpleTypeVisitor9 => Builtin::Compiler(SimpleTypeVisitor8),
+                SimpleTypeVisitorPreview => Builtin::Compiler(SimpleTypeVisitor14),
+                ElementKindVisitor14 => Builtin::Compiler(ElementKindVisitor9),
+                ElementKindVisitor6 => Builtin::Compiler(SimpleElementVisitor6),
+                ElementKindVisitor7 => Builtin::Compiler(ElementKindVisitor6),
+                ElementKindVisitor8 => Builtin::Compiler(ElementKindVisitor7),
+                ElementKindVisitor9 => Builtin::Compiler(ElementKindVisitor8),
+                ElementKindVisitorPreview => Builtin::Compiler(ElementKindVisitor14),
+                ElementScanner14 => Builtin::Compiler(ElementScanner9),
+                ElementScanner6 => Builtin::Compiler(AbstractElementVisitor6),
+                ElementScanner7 => Builtin::Compiler(ElementScanner6),
+                ElementScanner8 => Builtin::Compiler(ElementScanner7),
+                ElementScanner9 => Builtin::Compiler(ElementScanner8),
+                ElementScannerPreview => Builtin::Compiler(ElementScanner14),
+                TypeKindVisitor14 => Builtin::Compiler(TypeKindVisitor9),
+                TypeKindVisitor6 => Builtin::Compiler(SimpleTypeVisitor6),
+                TypeKindVisitor7 => Builtin::Compiler(TypeKindVisitor6),
+                TypeKindVisitor8 => Builtin::Compiler(TypeKindVisitor7),
+                TypeKindVisitor9 => Builtin::Compiler(TypeKindVisitor8),
+                TypeKindVisitorPreview => Builtin::Compiler(TypeKindVisitor14),
+                MirroredTypeException => Builtin::Compiler(MirroredTypesException),
+                MirroredTypesException | UnknownEntityException => Builtin::RuntimeException,
+                UnknownElementException
+                | UnknownAnnotationValueException
+                | UnknownDirectiveException
+                | UnknownTypeException => Builtin::Compiler(UnknownEntityException),
                 _ => Builtin::Object,
             }
         }
     }
 
+    pub fn since(self) -> u16 {
+        match self {
+            Origin
+            | Directive
+            | DirectiveKind
+            | DirectiveVisitor
+            | ExportsDirective
+            | OpensDirective
+            | ProvidesDirective
+            | RequiresDirective
+            | UsesDirective
+            | UnknownDirectiveException => 9,
+            DocCommentKind => 23,
+            ElementKindVisitor14
+            | ElementScanner14
+            | TypeKindVisitor14
+            | AbstractAnnotationValueVisitor14
+            | AbstractElementVisitor14
+            | AbstractTypeVisitor14
+            | SimpleAnnotationValueVisitor14
+            | SimpleElementVisitor14
+            | SimpleTypeVisitor14
+            | RecordComponentElement => 16,
+            ElementKindVisitor9
+            | ElementScanner9
+            | TypeKindVisitor9
+            | AbstractAnnotationValueVisitor9
+            | AbstractElementVisitor9
+            | AbstractTypeVisitor9
+            | SimpleAnnotationValueVisitor9
+            | SimpleElementVisitor9
+            | SimpleTypeVisitor9
+            | ModuleElement => 9,
+            ElementKindVisitorPreview
+            | ElementScannerPreview
+            | TypeKindVisitorPreview
+            | AbstractAnnotationValueVisitorPreview
+            | AbstractElementVisitorPreview
+            | AbstractTypeVisitorPreview
+            | SimpleAnnotationValueVisitorPreview
+            | SimpleElementVisitorPreview
+            | SimpleTypeVisitorPreview => 25,
+            _ => 8,
+        }
+    }
+
     pub fn access(self) -> u16 {
         match self {
-            SourceVersion | ElementKind | TypeKind | DiagnosticKind | JavaFileKind
-            | NestingKind | StandardLocation => PUBLIC | FINAL | ENUM,
+            AbstractAnnotationValueVisitor14
+            | AbstractAnnotationValueVisitor6
+            | AbstractAnnotationValueVisitor7
+            | AbstractAnnotationValueVisitor8
+            | AbstractAnnotationValueVisitor9
+            | AbstractAnnotationValueVisitorPreview
+            | AbstractElementVisitor14
+            | AbstractElementVisitor6
+            | AbstractElementVisitor7
+            | AbstractElementVisitor8
+            | AbstractElementVisitor9
+            | AbstractElementVisitorPreview
+            | AbstractTypeVisitor14
+            | AbstractTypeVisitor6
+            | AbstractTypeVisitor7
+            | AbstractTypeVisitor8
+            | AbstractTypeVisitor9
+            | AbstractTypeVisitorPreview => PUBLIC | ABSTRACT,
+            SimpleAnnotationValueVisitor14
+            | SimpleAnnotationValueVisitor6
+            | SimpleAnnotationValueVisitor7
+            | SimpleAnnotationValueVisitor8
+            | SimpleAnnotationValueVisitor9
+            | SimpleAnnotationValueVisitorPreview
+            | SimpleElementVisitor14
+            | SimpleElementVisitor6
+            | SimpleElementVisitor7
+            | SimpleElementVisitor8
+            | SimpleElementVisitor9
+            | SimpleElementVisitorPreview
+            | SimpleTypeVisitor14
+            | SimpleTypeVisitor6
+            | SimpleTypeVisitor7
+            | SimpleTypeVisitor8
+            | SimpleTypeVisitor9
+            | SimpleTypeVisitorPreview
+            | MirroredTypeException
+            | MirroredTypesException
+            | UnknownEntityException
+            | UnknownElementException
+            | UnknownAnnotationValueException
+            | UnknownTypeException
+            | ElementKindVisitor14
+            | ElementKindVisitor6
+            | ElementKindVisitor7
+            | ElementKindVisitor8
+            | ElementKindVisitor9
+            | ElementKindVisitorPreview
+            | ElementScanner14
+            | ElementScanner6
+            | ElementScanner7
+            | ElementScanner8
+            | ElementScanner9
+            | ElementScannerPreview
+            | TypeKindVisitor14
+            | TypeKindVisitor6
+            | TypeKindVisitor7
+            | TypeKindVisitor8
+            | TypeKindVisitor9
+            | TypeKindVisitorPreview
+            | ElementFilter
+            | UnknownDirectiveException => PUBLIC,
+            Elements
+            | Types
+            | Directive
+            | DirectiveVisitor
+            | ExportsDirective
+            | OpensDirective
+            | ProvidesDirective
+            | RequiresDirective
+            | UsesDirective
+            | AnnotatedConstruct
+            | Element
+            | ElementVisitor
+            | AnnotationValue
+            | AnnotationValueVisitor
+            | AnnotationMirror
+            | PackageElement
+            | TypeElement
+            | VariableElement
+            | ExecutableElement
+            | TypeParameterElement
+            | ModuleElement
+            | RecordComponentElement
+            | Parameterizable
+            | Name
+            | QualifiedNameable
+            | TypeMirror
+            | TypeVisitor
+            | PrimitiveType
+            | NullType
+            | ArrayType
+            | DeclaredType
+            | ErrorType
+            | TypeVariable
+            | WildcardType
+            | ExecutableType
+            | NoType
+            | UnionType
+            | IntersectionType
+            | ReferenceType => PUBLIC | ABSTRACT | INTERFACE,
+
+            SourceVersion | Origin | DirectiveKind | DocCommentKind | ElementKind | TypeKind
+            | DiagnosticKind | JavaFileKind | NestingKind | StandardLocation => {
+                PUBLIC | FINAL | ENUM
+            }
             Modifier => PUBLIC | ENUM,
             Completion
             | FileObject
@@ -269,6 +821,37 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            ExportsDirective | OpensDirective | ProvidesDirective | RequiresDirective
+            | UsesDirective => &[Builtin::Compiler(Directive)],
+            AbstractAnnotationValueVisitor6 => &[Builtin::Compiler(AnnotationValueVisitor)],
+            AbstractElementVisitor6 => &[Builtin::Compiler(ElementVisitor)],
+            AbstractTypeVisitor6 => &[Builtin::Compiler(TypeVisitor)],
+            Element | TypeMirror => &[Builtin::Compiler(AnnotatedConstruct)],
+            PackageElement | ModuleElement => &[
+                Builtin::Compiler(Element),
+                Builtin::Compiler(QualifiedNameable),
+            ],
+            TypeElement => &[
+                Builtin::Compiler(Element),
+                Builtin::Compiler(Parameterizable),
+                Builtin::Compiler(QualifiedNameable),
+            ],
+            VariableElement
+            | TypeParameterElement
+            | RecordComponentElement
+            | Parameterizable
+            | QualifiedNameable => &[Builtin::Compiler(Element)],
+            ExecutableElement => &[
+                Builtin::Compiler(Element),
+                Builtin::Compiler(Parameterizable),
+            ],
+            Name => &[Builtin::Language(super::language::Class::CharSequence)],
+            PrimitiveType | WildcardType | ExecutableType | NoType | UnionType
+            | IntersectionType | ReferenceType => &[Builtin::Compiler(TypeMirror)],
+            NullType | ArrayType | DeclaredType | TypeVariable => {
+                &[Builtin::Compiler(ReferenceType)]
+            }
+            ErrorType => &[Builtin::Compiler(DeclaredType)],
             SimpleCompletion => &[Builtin::Compiler(Completion)],
             JavaFileObject => &[Builtin::Compiler(FileObject)],
             SimpleJavaFileObject => &[Builtin::Compiler(JavaFileObject)],
@@ -293,6 +876,15 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            SimpleAnnotationValueVisitor6
+            | SimpleTypeVisitor6
+            | SimpleElementVisitor6
+            | ElementScanner6 => &[PAYLOAD],
+            MirroredTypesException | MirroredTypeException => &[PAYLOAD],
+            UnknownElementException
+            | UnknownAnnotationValueException
+            | UnknownDirectiveException
+            | UnknownTypeException => &[PAYLOAD; 2],
             SimpleCompletion | SimpleJavaFileObject => &[PAYLOAD; 2],
             JavaFileKind | SourceFileObject => &[PAYLOAD],
             TaskImpl => task::FIELDS,
@@ -309,6 +901,10 @@ impl Class {
     pub fn instance_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
         use file_objects::{FILE_KIND, JAVA_FILE_EXTENSION, JAVA_FILE_KIND, JAVA_FILE_URI};
         match self {
+            SimpleAnnotationValueVisitor6
+            | SimpleTypeVisitor6
+            | SimpleElementVisitor6
+            | ElementScanner6 => &[(0, PROTECTED | FINAL, "DEFAULT_VALUE", "Ljava/lang/Object;")],
             SimpleJavaFileObject => &[
                 (JAVA_FILE_URI, PROTECTED | FINAL, "uri", "Ljava/net/URI;"),
                 (JAVA_FILE_KIND, PROTECTED | FINAL, "kind", FILE_KIND),
@@ -326,6 +922,9 @@ impl Class {
     pub fn constants(self, release: u16) -> Option<&'static [&'static str]> {
         Some(match self {
             SourceVersion => &RELEASES[..=usize::from(release)],
+            DirectiveKind => &["REQUIRES", "EXPORTS", "OPENS", "USES", "PROVIDES"],
+            Origin => &["EXPLICIT", "MANDATED", "SYNTHETIC"],
+            DocCommentKind => &["END_OF_LINE", "TRADITIONAL"],
             ElementKind if release >= 16 => ELEMENT_KINDS,
             ElementKind if release >= 9 => &ELEMENT_KINDS[..18],
             ElementKind => &ELEMENT_KINDS[..17],
@@ -369,6 +968,8 @@ pub(super) enum Method {
     Task(task::Method),
     Diagnostic(diagnostic::Method),
     Manager(manager::Method),
+    Visitor(visitors::Method),
+    Util(util::Method),
 }
 
 impl Method {
@@ -384,6 +985,13 @@ impl Method {
             Self::Query(NameQuery::Qualified, descriptor == QUERY_VERSION),
         (SourceVersion, "runtimeVersion", "()Ljava/lang/Runtime$Version;") => Self::ToRuntime,
         (SourceVersion, "valueOf", "(Ljava/lang/Runtime$Version;)Ljavax/lang/model/SourceVersion;") => Self::FromRuntime,
+        (DirectiveKind, "values", "()[Ljavax/lang/model/element/ModuleElement$DirectiveKind;") => Self::Values,
+        (DirectiveKind, "valueOf", "(Ljava/lang/String;)Ljavax/lang/model/element/ModuleElement$DirectiveKind;") => Self::ValueOf,
+        (Origin, "values", "()[Ljavax/lang/model/util/Elements$Origin;") => Self::Values,
+        (Origin, "valueOf", "(Ljava/lang/String;)Ljavax/lang/model/util/Elements$Origin;") => Self::ValueOf,
+        (Origin, "isDeclared", "()Z") => Self::Kind(&["EXPLICIT","MANDATED"], 9),
+        (DocCommentKind, "values", "()[Ljavax/lang/model/util/Elements$DocCommentKind;") => Self::Values,
+        (DocCommentKind, "valueOf", "(Ljava/lang/String;)Ljavax/lang/model/util/Elements$DocCommentKind;") => Self::ValueOf,
         (ElementKind, "values", "()[Ljavax/lang/model/element/ElementKind;") => Self::Values,
         (ElementKind, "valueOf", "(Ljava/lang/String;)Ljavax/lang/model/element/ElementKind;") => Self::ValueOf,
         (ElementKind, "isClass", "()Z") => Self::Kind(&["CLASS", "ENUM", "RECORD"], 8),
@@ -551,7 +1159,23 @@ impl Method {
         (SourceFileObject, "getCharContent", "(Z)Ljava/lang/CharSequence;") => Self::FileObject(file_objects::Method::Content),
     }
 
-    pub fn access(self, class: Class) -> u16 {
+    pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        Self::operation(class, name, descriptor)
+            .or_else(|| util::Method::operation(class, name, descriptor).map(Self::Util))
+            .or_else(|| visitors::Method::operation(class, name, descriptor).map(Self::Visitor))
+    }
+    pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::operation_signatures(class)
+            .chain(util::Method::operation_signatures(class))
+            .chain(visitors::Method::operation_signatures(class))
+    }
+    pub fn access(self, class: Class, release: u16) -> u16 {
+        if let Self::Util(method) = self {
+            return method.access();
+        }
+        if let Self::Visitor(method) = self {
+            return method.access(class, release);
+        }
         if let Self::Tool(method) = self {
             return method.access(class);
         }
@@ -587,6 +1211,8 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::Util(method) => method.since(),
+            Self::Visitor(method) => method.since(),
             Self::Query(_, true) => 9,
             Self::ToRuntime | Self::FromRuntime => 18,
             Self::Kind(_, since) => since,
@@ -742,6 +1368,8 @@ impl Method {
             Self::Task(method) => method.emit(class, linker, &mut code)?,
             Self::Diagnostic(method) => method.emit(class, linker, &mut code)?,
             Self::Manager(method) => method.emit(class, linker, &mut code)?,
+            Self::Util(method) => method.emit(linker, &mut code)?,
+            Self::Visitor(method) => method.emit(class, linker, &mut code)?,
         };
         code.push(W::End);
         Ok(Body::new(locals, code))

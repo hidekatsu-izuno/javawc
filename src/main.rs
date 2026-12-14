@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
@@ -52,6 +52,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut output = None;
     let mut specs = Vec::new();
     let mut report = None;
+    let mut lifetime_path = None;
     let mut binary_entry = None;
     let mut module_path = None;
     let mut module_options = ModuleOptions::default();
@@ -80,6 +81,11 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                     .and_then(|s| s.into_string().ok())
                     .ok_or("--split-jar requires [NAME=]PATTERN")?,
             ),
+            (true, Some("--lifetime-report")) if lifetime_path.is_none() => {
+                lifetime_path = Some(PathBuf::from(
+                    args.next().ok_or("--lifetime-report requires a path")?,
+                ))
+            }
             (true, Some("--split-report")) if report.is_none() => {
                 report = Some(PathBuf::from(
                     args.next().ok_or("--split-report requires a path")?,
@@ -201,6 +207,32 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
             compile_binary_command_with_namespace(archive, version, preview, remap_javax)
         }
     };
+    if let Some(file) = &lifetime_path {
+        let resolve = |p: &Path| -> Result<PathBuf, String> {
+            let path = std::path::absolute(p).map_err(|e| context(e.into()))?;
+            if let Ok(full) = fs::canonicalize(&path) {
+                return Ok(full);
+            }
+            let directory = path.parent().ok_or("missing output directory")?;
+            Ok(fs::canonicalize(directory)
+                .map_err(|e| format!("{}: {e}", directory.display()))?
+                .join(path.file_name().ok_or("missing output filename")?))
+        };
+        let key = resolve(file)?;
+        if file.is_dir() || key == resolve(&path)? || key == resolve(&output)? {
+            return Err("--lifetime-report must differ from the archive and Wasm output".into());
+        }
+    }
+    let mut lifetime_data = None;
+    let compile = || {
+        if lifetime_path.is_some() {
+            let (result, data) = javawc::wasm::lifetime::collect(compile);
+            lifetime_data = Some(data);
+            result
+        } else {
+            compile()
+        }
+    };
     let mut wasm = if let Some(plan) = plan {
         let result = plan.compile(compile).map_err(context)?;
         let directory = output.with_extension("libs");
@@ -217,7 +249,12 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         // Resolve parent aliases before writing any file, including a report
         // that may refer to the input via a different relative path.
         let mut destinations = std::collections::HashSet::new();
-        for file in [&path, &output].into_iter().chain(&files).chain(&report) {
+        for file in [&path, &output]
+            .into_iter()
+            .chain(&files)
+            .chain(&report)
+            .chain(&lifetime_path)
+        {
             let absolute = std::path::absolute(file).map_err(|e| context(e.into()))?;
             let parent = absolute.parent().ok_or("missing output directory")?;
             let key = fs::canonicalize(parent)
@@ -244,6 +281,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     };
     if wasi_http_component {
         wasm = binary_servlet_component(&wasm).map_err(|error| context(error.into()))?;
+    }
+    if let (Some(file), Some(data)) = (lifetime_path, lifetime_data) {
+        let json = serde_json::to_vec_pretty(&data).map_err(|e| context(e.into()))?;
+        write_wasm(&file, &json).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     write_wasm(&output, &wasm).map_err(|error| format!("{}: {error}", output.display()))?;
     Ok(ExitCode::SUCCESS)

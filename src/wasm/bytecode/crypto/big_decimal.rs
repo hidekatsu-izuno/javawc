@@ -154,7 +154,7 @@ impl Op {
         match self {
             Self::Init(source) => return init(source, class, linker, code),
             Self::Value { scaled } => value(scaled, class, linker, code),
-            Self::ValueDouble => return value_double(class, linker, code),
+            Self::ValueDouble => return value_double(linker, code),
             Self::Scale => field(class, 1, 0, code),
             Self::Sign => {
                 read_integer(class, int::SIGN, linker, code);
@@ -622,7 +622,6 @@ fn value<R: Read + Seek>(
 }
 
 fn value_double<R: Read + Seek>(
-    class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -658,7 +657,11 @@ fn value_double<R: Read + Seek>(
         cast(chars),
     ]);
     parse(false, 1, linker, code);
-    code.extend([W::LocalGet(1), W::LocalGet(2), W::StructNew(class)]);
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::StructNew(instance(BigDecimal, linker)),
+    ]);
     Ok(parse_locals(chars))
 }
 
@@ -773,6 +776,40 @@ fn read<R: Read + Seek>(
         W::Call(linker.import(Import::BigDecimalRead)),
         W::LocalSet(2),
     ]);
+    if operation == op::EXACT_LONG && bits == 63 {
+        // Only inspect the digit count after failure. The existing import
+        // preserves the original numeric ABI and leaves success allocation-free.
+        code.extend([
+            W::LocalTee(1),
+            W::I32Const(op::OVERFLOW),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        operand(class, 0, code);
+        code.extend([
+            W::I32Const(op::PRECISION),
+            W::I32Const(0),
+            W::Call(linker.import(Import::BigDecimalRead)),
+            W::LocalSet(2),
+            W::Drop,
+            W::LocalGet(2),
+        ]);
+        field(class, 1, 0, code);
+        code.extend([
+            W::I64ExtendI32S,
+            W::I64Sub,
+            W::I64Const(19),
+            W::I64Eq,
+            W::If(BlockType::Empty),
+            W::Call(linker.decimal_overflow(true)),
+            W::Else,
+            W::Call(linker.decimal_overflow(false)),
+            W::End,
+            W::Unreachable,
+            W::End,
+            W::LocalGet(1),
+        ]);
+    }
     check_status(1, linker, code);
     code.push(W::LocalGet(2));
     match operation {

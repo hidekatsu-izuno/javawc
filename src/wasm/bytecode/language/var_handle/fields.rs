@@ -362,7 +362,12 @@ pub(super) fn field_metadata<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    for (kind, variable) in [(ARRAY, ARRAY_VARIABLE), (FIELD_HANDLE, VARIABLE)] {
+    let segment =
+        (linker.classes.target_release() >= 22).then_some((SEGMENT_HANDLE, SEGMENT_VARIABLE));
+    for (kind, variable) in [(ARRAY, ARRAY_VARIABLE), (FIELD_HANDLE, VARIABLE)]
+        .into_iter()
+        .chain(segment)
+    {
         let implementation = linker.classes.load_builtin(kind);
         code.extend([
             W::LocalGet(0),
@@ -400,6 +405,16 @@ fn coordinates<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if kind == SEGMENT_HANDLE {
+        let list = MethodRef {
+            class: HANDLE_LIST.name().into(),
+            name: "of".into(),
+            descriptor: "([Ljava/lang/Object;)Ljava/util/List;".into(),
+        };
+        field(implementation, SEGMENT_COORDINATES, 0, code);
+        code.push(W::Call(linker.call(class, &list, true)?));
+        return Ok(());
+    }
     if kind == ARRAY {
         let pair = MethodRef {
             class: HANDLE_LIST.name().into(),

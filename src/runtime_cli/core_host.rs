@@ -87,6 +87,41 @@ pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
                 }))
 }
 
+// Keep successful launch probes only when we already know the embedded
+// loader will need the bytes. External execution still streams one at a time.
+pub(super) struct Preloads<'a> {
+    paths: &'a [(String, PathBuf, OsString)],
+    inspected: HashMap<&'a str, Vec<u8>>,
+}
+
+impl<'a> Preloads<'a> {
+    pub fn new(paths: &'a [(String, PathBuf, OsString)]) -> Self {
+        Self {
+            paths,
+            inspected: HashMap::new(),
+        }
+    }
+
+    pub fn inspect(&mut self, core: &[u8]) -> (bool, bool) {
+        let mut runtime = requires_runtime(core);
+        let mut properties = javawc::wasm::uses_vm_launch_properties(core);
+        for (name, path, _) in self.paths {
+            if runtime && properties {
+                break;
+            }
+            // Leave read errors to the loader with its original context.
+            if let Ok(bytes) = std::fs::read(path) {
+                runtime = runtime || requires_runtime(&bytes);
+                properties = properties || javawc::wasm::uses_vm_launch_properties(&bytes);
+                if runtime {
+                    self.inspected.insert(name, bytes);
+                }
+            }
+        }
+        (runtime, properties)
+    }
+}
+
 pub(super) fn run(
     bytes: &[u8],
     path: &Path,
@@ -95,16 +130,24 @@ pub(super) fn run(
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     processes: &super::archive::process::Capabilities,
-    preloads: &[(String, PathBuf, OsString)],
+    mut inputs: Preloads<'_>,
     cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
-    let libraries = super::split::Libraries::open(bytes, path, preloads)?;
-    let preloads = if libraries.is_empty() { preloads } else { &[] };
+    let libraries =
+        super::split::Libraries::open_inspected(bytes, path, inputs.paths, &mut inputs.inspected)?;
+    let preloads = if libraries.is_empty() {
+        inputs.paths
+    } else {
+        &[]
+    };
     let preloads = preloads
         .iter()
         .map(|(name, path, _)| {
-            let bytes = std::fs::read(path)
-                .with_context(|| format!("reading Wasm module {}", path.display()))?;
+            let bytes = match inputs.inspected.remove(name.as_str()) {
+                Some(bytes) => bytes,
+                None => std::fs::read(path)
+                    .with_context(|| format!("reading Wasm module {}", path.display()))?,
+            };
             Ok((name, bytes))
         })
         .collect::<Result<Vec<_>>>()?;

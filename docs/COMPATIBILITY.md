@@ -5,6 +5,189 @@ The examples below use paths relative to the repository root.
 
 ## API inventories
 
+Preview APIs are outside the compatibility target while they are in preview.
+The inventory checks the reference JDK's `PreviewFeature` metadata. Java 25
+includes the final `java.lang.foreign` API, the `FileChannel.map` overload
+using an arena, and `ScopedValue`. This policy does not change the compiler's
+preview language options or the platform module descriptors.
+
+The Java 25 profile shares WasmGC arrays with `MemorySegment.ofArray`
+for byte, char, short, int, float, long and double. The segment and Java
+array see each other's writes immediately. Heap alignment is limited by
+the array element width and the byte offset of the view. Only byte arrays
+can produce a heap `ByteBuffer` through `asByteBuffer`.
+`MemorySegment.ofBuffer` accepts buffers backed by those same seven
+array types. It also captures the remaining window of a heap
+or direct `ByteBuffer`, including slices and read-only buffers. Its char,
+short, int, long, float and double views use byte offsets and scale the
+remaining element count by the element width. Changes to the buffer
+position after conversion leave the window unchanged. A slice retains its
+original scope. Separate segments over the same array have distinct but
+equal scopes. Read-only views hide the array and reject writes.
+
+All eight primitive value layouts support indexed and byte-offset access,
+byte order, alignment and carrier queries. The default order is little-endian
+on Wasm. For wider values on a byte array, use an unaligned layout such as
+`JAVA_INT_UNALIGNED` or set `withByteAlignment(1)`. An aligned layout can
+fail even at offset zero because a byte array guarantees only byte alignment.
+`toArray` copies values into a new array. Bulk copies between segments can
+swap byte order, including when source and destination overlap. Array
+copies support byte, short, char, int, float, long and double carriers.
+Boolean values are available through individual reads and writes.
+
+`getString`, `setString` and `allocateFrom(String)` default to UTF-8.
+The charset overloads also accept US-ASCII, ISO-8859-1, UTF-16 and UTF-32
+including their explicit byte orders. The terminator is a zero code unit
+of the selected width. If the text fits but its terminator does not,
+`setString` can leave the text in the segment before raising an exception.
+
+`SegmentAllocator.slicingAllocator` advances a cursor after each successful
+allocation, including any required padding. `prefixAllocator` starts each
+allocation at the same offset and returns the original writable segment
+as its allocator. Both retain the original segment's scope.
+
+Value, padding, sequence, struct and union layouts carry optional names
+and alignment.
+Value layout equality includes the name, carrier, byte order and alignment.
+`scale` checks negative offsets and indices and reports arithmetic overflow.
+Sequences can be resized, flattened and reshaped. Zero-length sequences have
+zero byte size, including when used as an element in another sequence.
+
+Struct layouts require explicit padding before misaligned members. They
+use the sum of member sizes without rounding up the end of the struct.
+Union members share offset zero and the largest member determines the size.
+Both retain an immutable snapshot of the member list. The minimum alignment
+is the largest member alignment. Repeated allocation requires a stride
+that preserves alignment, even for a count of zero or one.
+
+`MemoryLayout.byteOffset` follows groups by name or index and sequences by
+fixed index. `select` follows groups and open sequence elements. Range and
+dereference elements can be constructed, but neither operation accepts
+them. Layout hash values may differ across runtimes. Equal layouts have
+equal hashes within one runtime.
+
+`MemoryLayout.scaleHandle` delegates to `scale`. The offset and slice
+handles snapshot the path when constructed. Each open sequence or range
+adds one long argument, ordered from the outermost sequence inward.
+`byteOffsetHandle` checks each coordinate against its range before adding
+the final displacement to the base with overflow checking. `sliceHandle`
+checks the size and alignment of the entire enclosing layout first and
+returns a shared slice of the selected layout. OpenJDK 25 accepts up to
+125 dynamic coordinates for an offset handle and 124 for a slice handle.
+Neither handle accepts a dereference step.
+
+`MemorySegment.spliterator` and `elements` validate element size, alignment
+and exact divisibility before traversal. Each element is a slice of the
+original segment. Writes through an element update the original storage
+and read-only status and scope are preserved. Before traversal, a split
+returns the first half and retains the larger half for odd counts. As on
+OpenJDK 25, the size estimate stays at the partition count after elements
+are consumed. A failing `tryAdvance` consumes one element. A failing
+`forEachRemaining` exhausts the partition.
+
+The four-argument `FileChannel.map` binds a file region to the supplied
+arena. A segment, its slices and their byte buffers share the NIO mapping.
+Closing the channel leaves the mapping usable. Explicit arena close invalidates
+access through those views and releases the file region during cleanup.
+Automatic arenas rely on garbage collection. The existing NIO limit of
+`Integer.MAX_VALUE` bytes applies to each mapping.
+`MemorySegment.ofBuffer` also accepts a mapped byte buffer and uses its
+current position and limit. As on OpenJDK 25, passing a typed view of a
+mapped byte buffer preserves the storage and scope but yields a native
+segment whose `isMapped()` returns false. File controls on that segment
+throw `UnsupportedOperationException`. Run `tests/compare-foreign-mapping.sh` to
+compare the Java 25 output and the resulting file bytes.
+
+For unmapped segments, `isLoaded`, `load`, `unload` and `force` throw
+`UnsupportedOperationException` even if the segment's scope is closed.
+
+`FunctionDescriptor` takes an immutable snapshot of the argument layouts.
+Inserting arguments or changing the return layout produces a new descriptor.
+Top-level padding is rejected, including for the return value. Padding
+inside a struct or sequence is allowed. `toMethodType` maps value layouts
+to their carriers, groups and sequences to `MemorySegment`, and an
+absent return layout to `void`. The 255-slot JVM parameter limit applies
+during conversion. A descriptor does not grant access to native symbols.
+
+`ValueLayout.ADDRESS` and `ADDRESS_UNALIGNED` encode 64-bit guest addresses.
+`MemorySegment.ofAddress` produces a zero-length segment. A load without a
+target layout also has length zero. With a target layout, the runtime checks
+alignment on load and uses the declared size for the view. The storing
+scope retains references to allocations written through its address setters.
+Slices and buffers sharing that scope can resolve offsets into those
+allocations. Copying the numeric bytes to an unrelated scope does not
+transfer the reference. An ordinary address load only resolves targets
+retained by that scope.
+
+Address views report the global scope. JavaWC additionally checks the
+lifetime and thread of the original allocation on access. Unmapped targets
+(including null pointers) can report a length but reject data access.
+Target views are limited to the signed 32-bit WasmGC array size range.
+The address probe checks these extra guards only inside JavaWC.
+
+`MemorySegment.reinterpret` changes a view's size or assigns it to another
+arena. A slice can grow up to the end of the underlying allocation. The new
+view preserves read-only status. Access checks cover both the original
+allocation and the new scope. A raw guest address can be reinterpreted
+within live allocations from confined, shared and global arenas. Closing an
+arena removes its allocations from this lookup. Automatic arenas and direct
+buffers are excluded from numeric lookup to avoid keeping them alive.
+Existing views of their backing arrays can still be resized.
+
+Explicit close runs registered cleanup callbacks with a writable global
+view. A confined arena releases its first resource before the remaining
+stack. A shared arena drains its entire stack in reverse order. Later
+runtime exceptions are suppressed on the first failure. Automatic arenas
+do not run cleanup callbacks at garbage collection time.
+
+`Arena` allocates zeroed WasmGC byte arrays with distinct, aligned guest
+addresses. A direct buffer and its segment views share those bytes, the
+address and the scope. The runtime checks the owner of confined arenas and
+rejects data access after close. Closing a scope invalidates its views.
+WasmGC reclaims the storage when references become unreachable. Allocations
+are limited by WasmGC array sizes and the runtime heap. Guest addresses
+cannot be passed to a host native library as pointers.
+Layout variable handles and foreign calls remain unsupported in this path.
+
+Run `tests/compare-foreign-segment.sh` on JDK 25 for the segment, range,
+buffer and layout comparisons. The `--profiles` option checks class
+availability across all five targets. `tests/compare-foreign-archives.sh`
+checks a binary resource read through an application-defined decoder.
+Passing a Spring Boot loader JAR adds executable JAR and WAR tests with
+the decoder and data in a nested dependency. The resource starts with a
+count followed by a sequence of records. Each record contains a union of a
+big-endian integer and four bytes. The decoder uses `select` and `byteOffset`
+to find the field and checks its position against `scale`. The comparison
+also reads each record through a slice handle, checking both the record
+index and the nested byte index against offset handles. The application
+converts a `FunctionDescriptor` to a method type for `Lookup.findVirtual`
+and compares `invokeExact` with an ordinary interface call. It also sums
+the records through `elements` and compares the total with the individual
+decoder calls. It copies the
+records into an integer array through a slicing allocator and reads back
+a UTF-8 label from the same arena. The test moves the source
+archive away before launching the generated Wasm. The application copies
+the records into a confined arena, reloads the data through a typed address
+and borrows the same storage for a shorter-lived request. Its cleanup
+callback reads the updated first record while the owner is still open. The
+test checks both buffer views after their respective scopes close.
+
+Run `tests/compare-foreign-archives.sh --multi-release` to package a Java 8
+stream decoder and the Java 25 layout decoder in one JAR. By default the
+reference JVM selects the JAR view via `jdk.util.jar.version`. Pass five
+Java executable paths after the option, in order from 8 through 11, 17, 21
+and 25, to compare each Wasm target with the corresponding JVM.
+
+`tests/compare-http-arena-buffers.sh` uses a loopback server to compare
+synchronous and asynchronous HTTP requests sourced from a read-only
+direct buffer in a shared arena. It mutates the original segment between
+requests to check that both sides see the same storage. A second shared
+arena owns a reinterpreted view during an asynchronous POST. Its cleanup
+reads the payload, and closing the view leaves the original buffer usable.
+Another asynchronous POST uses four-byte slices from `elements`. The first
+boundary crosses a UTF-8 character, and a write to the source after request
+construction is visible in the transmitted body.
+
 With JDK 25, run `bash tests/compare-java-se.sh missing.tsv` to print the
 [Java SE declaration inventory](JAVA_SE_25.md) and save missing declarations.
 Run `bash tests/compare-jakarta-api.sh` with the API JARs listed in
@@ -65,7 +248,61 @@ color conversions and buffered images with OpenJDK.
 
 Headless AWT applications can query the graphics environment and its
 headless status. Display-dependent screen and window bounds queries raise
-`HeadlessException` with the selected Java release's message. Headless
+`HeadlessException` with the selected Java release's message.
+
+`ImageIO` reads PNG, JPEG, BMP, WBMP and the first GIF image with
+`skia-rs-codec`. It writes PNG, opaque JPEG, 24-bit BMP and binary WBMP
+from `BufferedImage`, including subimages. The Java 11, 17, 21 and 25 profiles
+also support classic TIFF through a Rust adapter over Skia raster images.
+It reads the first image in a strip-based file with 8-bit grayscale, RGB or
+RGBA samples, including PackBits and Deflate strips. Output uses a single
+uncompressed RGB or RGBA strip. Tiled images, LZW, BigTIFF and metadata
+round trips are outside this path. Run `tests/compare-image-tiff.sh` to
+exchange images with OpenJDK. The parameter and table APIs are separate
+from the default encoders used by `ImageIO.write`.
+The format name, MIME type
+and suffix lists reflect the codecs available for each direction.
+The stream overloads leave caller-owned streams open. Cache use defaults to
+enabled. With an explicit `ImageIO.setCacheDirectory`, stream operations
+stage encoded bytes in temporary files under a preopened directory. Disabling
+the cache or leaving the directory unset keeps those bytes in memory.
+The file overloads use the runtime's preopened directories directly.
+The URL overload reads through Java
+`URL.openStream()`, so it also accepts resources bundled inside an archive.
+The adapter buffers the complete input, limits decoded images to 67,108,864
+pixels and stores WBMP as a binary raster and other formats as 8-bit RGB or RGBA. Indexed palettes,
+higher bit depths and metadata do not survive normalization. GIF encoding,
+third-party codecs and other `RenderedImage` implementations remain in progress.
+[Stream and file comparison](../tests/compare-image-io.sh)
+· [Archive resource comparison](../tests/fixtures/ImageIoResourceProbe.java)
+· [BMP and WBMP comparison](../tests/fixtures/ImageIoBitmapProbe.java)
+· [Cache settings and cleanup](../tests/fixtures/ImageIoCacheProbe.java)
+
+`IIOParam`, `ImageReadParam` and `ImageWriteParam` store and validate
+regions, subsampling, band selections, destinations and compression options
+in WasmGC. The BMP and JPEG subclasses expose top-down output, progressive
+mode, quality settings and JPEG tables as applicable. The
+[parameter comparison](../tests/compare-image-params.sh) checks defensive
+copies and invalid combinations. These objects are independent of the
+`ImageIO.read` and `ImageIO.write` convenience methods. Integration with
+configurable `ImageReader` and `ImageWriter` instances remains open.
+
+The Java 11, 17, 21 and 25 profiles provide all seven standard TIFF tag sets.
+The compiler uses [176 tag definitions](../src/runtime_data/tiff-tags.tsv)
+from OpenJDK 25 and emits the sets referenced by the application.
+[`tests/compare-tiff.sh`](../tests/compare-tiff.sh) checks the tag definitions,
+custom sets, value names, and numeric and string conversions for all 13
+`TIFFField` data types. `TIFFImageReadParam` stores the allowed sets and the
+unknown-tag policy. `TIFFDirectory` indexes fields by tag number and supports
+nested directories. Run `tests/compare-tiff.sh --directory` to check the
+[read parameters and directory operations](../tests/fixtures/TiffDirectoryProbe.java),
+including replacement, ordering, removal and cloning. Both probes match
+OpenJDK 11, 17, 21 and 25.
+Four conversions remain open. `TIFFDirectory` lacks
+`createFromMetadata` and `getAsMetadata` for `IIOMetadata`. `TIFFField` lacks
+`createFromMetadataNode` and `getAsNativeNode` for DOM nodes. The TIFF
+codec does not yet apply these settings.
+
 `BufferedImage` supports pixel and rectangular RGB reads and writes in the
 13 predefined image formats, including packed, grayscale, and indexed images.
 The image's writable raster exposes the stored band samples and is also
@@ -97,6 +334,68 @@ limit drawing and remain in device coordinates when the context is translated.
 · [Headless graphics comparison](../tests/fixtures/HeadlessGraphicsProbe.java)
 · [Graphics clip comparison](../tests/fixtures/HeadlessClipProbe.java)
 · [Graphics stroke comparison](../tests/fixtures/HeadlessStrokeProbe.java)
+
+### Fonts and Java2D
+
+`Font.createFont` accepts TrueType, OpenType and Type 1 font streams.
+For repeatable rendering, bundle a physical font in the archive and pass
+the resource stream to the factory. Logical names currently map to the
+DejaVu families in `/usr/share/fonts/truetype/dejavu`. Font discovery on
+other platforms, font fallback and transformed glyph rendering are incomplete.
+
+`AffineTransform` keeps six double-precision coefficients in WasmGC.
+The Rust runtime composes and inverts matrices. Point and primitive array
+operations run in Wasm and handle overlapping source and destination ranges.
+`FontRenderContext` copies its transform and preserves the rendering hints.
+`Graphics2D.create()` shares immutable transform and hint snapshots until
+either context changes them. The device transform applies to shape masks,
+glyph outlines and image sampling. The font context uses only the linear
+part. Integer translations retain the original pixel loops. The runtime stores
+transformed rectangle clips as convex polygons in device space. It
+intersects the polygons before deriving each row’s visible pixel span.
+The same clip applies to images, text and primitives. `getClip()` and
+`AffineTransform.createTransformedShape` can return an internal shape
+that preserves the polygon for reuse. It supports bounds, point containment,
+drawing, filling and clipping. General user-defined shapes, curves as clips,
+and exact fractional `getBounds2D()` results remain in progress.
+`RenderingHints` validates keys and supports map operations. A weak registry
+rejects duplicate live key IDs within a subclass and permits reuse after GC.
+[Matrix comparison](../tests/compare-affine.sh)
+· [Rendering context comparison](../tests/compare-font-render-context.sh)
+· [Hint comparison](../tests/compare-rendering-hints.sh)
+· [Hint maps](../tests/compare-rendering-hints-map.sh)
+· [Graphics transforms](../tests/compare-graphics-transform.sh)
+· [Graphics settings](../tests/compare-graphics-hints.sh)
+· [Transformed clipping and strokes](../tests/compare-graphics-clips.sh)
+
+`skrifa` provides font metrics, character mapping and quadratic or cubic
+outlines. `harfrust` shapes glyph runs and `unicode-bidi` orders runs in
+`TextLayout`. Character offsets are UTF-16 indices. `icu_segmenter` provides
+grapheme and line boundaries. The Java 8 layout path preserves the invisible
+low-surrogate glyph. The Java 25 path uses the newer invisible glyph code
+for join controls. The comparison programs cover [font formats](../tests/compare-font-formats.sh),
+[glyph runs](../tests/compare-font-glyphs.sh) and [mixed-direction text](../tests/compare-font-layout.sh).
+
+The CPU rasterizer uses `skia-rs` for text outlines, ovals, arcs, rounded
+rectangles and polygon paths.
+The image shader supports nearest-neighbor and bilinear scaling, including
+negative destination dimensions. Bicubic filtering combines a 4×4 grid of
+premultiplied shader samples. Edge coverage, interpolation rounding and
+text antialiasing can differ from the JDK. For unscaled copies within the same raster, the
+packed ARGB path reads each source pixel in draw order, and RGB, BGR and
+three-byte BGR read one row at a time. The byte ABGR and scaled paths use
+a snapshot of the source. The runtime passes runs of equal coverage
+or color to the image compositor. Existing WasmGC
+operations handle rectangular fills, single-pixel lines, clipping, alpha
+composition and color conversion. Skia masks are limited to 64 megapixels
+per surface. Unhinted text can differ from the JDK's rasterizer at individual
+pixels. The [oval sweep](../tests/compare-graphics-ovals.sh) compares
+every pixel for integer widths and heights from 1 through 40. When either
+dimension exceeds 512, Skia's native oval stroke can differ at the edges.
+The [graphics probe](../tests/compare-headless-skia.sh) checks
+translated subimage drawing, clipping, alpha, image scaling and reflection,
+overlapping copies, polygons, arcs, rounded rectangles and agreement between
+text and glyph-vector drawing.
 
 ## Inspect a JAR or WAR
 
@@ -1853,6 +2152,46 @@ kinds of thread support per-thread and default uncaught exception handlers.
 collector and its heap. The bean reports completed collections and time spent
 doing GC work, including collections triggered by guest allocations.
 [Garbage collector comparison](../tests/fixtures/GarbageCollectorProbe.java)
+
+<a id="allocation-decisions"></a>
+**Allocation decisions.** `compile --lifetime-report FILE` writes a separate
+version 1 JSON file. Each entry in `methods` identifies a class, method,
+JVM descriptor and optional source file. Its `sites` map uses decimal bytecode
+offsets as keys. It covers `new`, `newarray` and `anewarray` instructions
+seen by the lifetime pass after earlier bytecode rewrites. Legacy subroutine
+expansion, library-internal allocations and runtime-generated classes are outside
+this report. Counts refer to allocation sites, not actual execution frequencies.
+
+- `scalar_object` and `scalar_array` replace storage with locals or constants.
+  `fields` follows constructor argument order. `indices` lists array positions.
+- `conditional_object` gives the bytecode offset of the first instruction on
+  the path that needs an object in `materialize_at`. `reference_uses` lists
+  the subsequent reference loads. `last_scalar_use` is the last operation
+  using the simplified representation.
+- `array_length` and `initial_element` eliminate a single-use array.
+  `guarded_length` and `guarded_element` keep a runtime fallback.
+- `wasm_gc` means storage remains managed by Wasm GC. For
+  [private value arrays](../tests/check-value-arrays.sh), `reason` identifies
+  a primitive array with a local presence mask, a primitive array with a
+  separate presence bitmap, or a byte array of enum argument indices.
+  Other reasons describe the check that prevented substitution or the missing
+  proof. `max_live_objects` is null when the bound is unknown. It excludes
+  objects referenced by the fields.
+
+The [report comparison](../tests/check-lifetime-report.sh) checks that the
+option leaves Wasm bytes unchanged and rejects conflicting output paths.
+
+To compare allocation lifetimes, set `JAVAWC_CLI` to the runtime under test and
+run `bash tests/measure-lifetimes.sh /path/to/baseline /path/to/candidate`.
+The [probe](../tests/fixtures/AllocationLifetimeMeasure.java) measures changes
+in used heap bytes and collection counts after warmup and an explicit GC.
+A nonnegative mask selects how often a two-field object is published. A mask
+of -1 selects an 8 KiB scratch array. Each case starts a fresh instance and
+checks its result against Java. Use the zero-iteration row to estimate the
+overhead of the queries. Collections during the loop can reclaim earlier
+allocations, so the change in used heap can be smaller than total allocations.
+For semantic comparisons, run `bash tests/compare-runtime.sh --local-slots`
+and `bash tests/compare-runtime.sh --array-update`.
 
 `NotificationBroadcasterSupport` delivers JMX notifications over a snapshot
 of its registrations. It supports filters, listener removal by identity, and
@@ -4123,10 +4462,16 @@ Java source compiler is required on the server. Rebuild the WAR to update a
 page. The original resources remain available through `ServletContext`.
 
 Supported inputs include template text, page and static include directives,
-JSP comments, simple `param`, `header` and `requestScope` properties,
+JSP comments, simple `param`, `header`, `requestScope`, `applicationScope`
+and `initParam` properties, selected `pageContext.request` properties,
 self-closing `jsp:include` and `jsp:forward` actions, and XML pages using
 `jsp:root` and `jsp:text`. Deployment supports `<jsp-file>`, property group
-patterns, preludes and codas. Static includes are limited to 64 nested files
+patterns, preludes and codas. EL supports null, boolean, signed 64-bit integer
+and simple quoted string literals. The `empty` operator accepts literals and
+string-valued properties such as `${empty param.name}`. Both `${not empty param.name}`
+and `${!empty param.name}` negate the result. Object-valued request and application
+attributes are excluded because an empty collection requires a different test.
+Static includes are limited to 64 nested files
 and 16 MiB of expanded input per page. Scriptlets, tag libraries, general
 EL, full JSP buffering and the complete Pages API remain unsupported.
 
@@ -4336,8 +4681,10 @@ body. Tomcat 11 kept the connection open for the full 1.5-second probe.
 
 Run `bash tests/compare-servlet.sh --session-cookie-order` or
 `--legacy-session-cookie-order` to compare the order of generated and
-application cookies. The container replaces matching session cookies in
-place. An existing session can change its ID after commit without sending
+application cookies. For repeated session cookies in a request the runtime
+selects the first ID of a live session. When every ID is stale,
+`getRequestedSessionId()` exposes the last one. The container replaces
+matching response session cookies in place. An existing session can change its ID after commit without sending
 another cookie.
 
 Run `bash tests/compare-servlet.sh --writer-surrogates` or
@@ -6064,11 +6411,49 @@ their ID attribute types, and ID lookup registrations belong to the
 document that registered them. DTD and schema attribute defaults and types,
 DOM user-data callbacks, and the remaining JAXP factories and configuration
 are in progress.
+
+The [DOM extension probes](../tests/compare-dom-extensions.sh) compare these
+operations against the target JDK.
+
+- `DocumentTraversal` supplies bidirectional node iterators and tree walkers
+  over the existing document. The type mask runs before the Java filter.
+  Rejecting a node prunes its subtree for a walker. An iterator still visits
+  its descendants. Automatic cursor repair after node removal is incomplete.
+- `DocumentRange` supports selection, boundary offsets, positions before and
+  after siblings, common ancestors, collapse, cloning, detachment and text
+  across nodes. Character offsets count UTF-16 units. Live adjustment during
+  edits, content extraction, deletion and insertion remain incomplete.
+- `DOMImplementationRegistry` supports built-in XML, Core, LS, Events,
+  MutationEvents, Traversal and Range feature queries and explicitly added
+  sources. It does not discover providers from the system property or service
+  descriptors. Provider objects share the runtime DOM implementation.
+- `DOMImplementationLS` supplies input and output objects, synchronous parsing
+  from a reader, byte stream or string, and serialization to a string, writer
+  or byte stream. URI access, asynchronous loading, schema validation,
+  filtering and configuration are incomplete.
+- `DocumentEvent` creates generic and mutation events. Explicit dispatch
+  supports capture, target and bubble phases, cancellation and listener
+  removal. Tree edits do not yet generate mutation events automatically.
+- Applications can implement `DocumentView` and `AbstractView`. Ordinary XML
+  documents do not implement `DocumentView`, consistent with the JDK XML
+  builder. UI and mouse event interfaces are available for application
+  implementations. The XML builder rejects these event families.
+
 [JAXP DocumentBuilderFactory](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/parsers/DocumentBuilderFactory.html)
 · [Java DOM Node](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/w3c/dom/Node.html)
 · [Java DOM NamedNodeMap](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/w3c/dom/NamedNodeMap.html)
 · [Java DOM Document](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/w3c/dom/Document.html#adoptNode(org.w3c.dom.Node))
 · [fastxml](https://docs.rs/fastxml/0.12.1/fastxml/)
+
+`javax.xml.validation.SchemaFactory` compiles a single local XML Schema
+from a `StreamSource` or a one-entry `Source[]`. The Rust host shares
+the compiled fastxml schema among validators. Each validator owns its
+error handler and accepts a byte stream or character reader with no
+output result. The runtime buffers input and reports the first error.
+Diagnostic text and locations differ from OpenJDK. External schema
+retrieval, imports, includes, multiple schemas, `ValidatorHandler`, and
+validation during DOM or SAX parsing remain unsupported.
+[Local schema comparison](../tests/compare-xml-validation.sh)
 
 `SAXParserFactory` creates SAX parsers that read a Java `Reader` or
 `InputStream` and deliver fastxml events to Java handlers as parsing proceeds.
@@ -6100,7 +6485,13 @@ in SAX. StAX rejects that declaration during autodetection.
 Run `bash tests/compare-runtime.sh --utf32` for [XML encoding cases](../tests/fixtures/Utf32XmlProbe.java)
 and `bash tests/compare-runtime.sh --xml-streams` for SAX, StAX and properties XML streams.
 
-EBCDIC autodetection, DTD and entity callbacks, external entity
+SAX and StAX recognize the EBCDIC XML signature `4C 6F A7 94`, even when
+the stream returns one byte per read. They read the declaration as CP037
+and select CP037, CP500 or CP1047 for the document. Without an encoding
+declaration they keep CP037. An explicit SAX InputSource encoding takes
+precedence. This support is local to XML byte input.
+
+DTD and entity callbacks, external entity
 resolution, and other feature and property configuration are in progress.
 [Java InputSource](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/xml/sax/InputSource.html)
 · [XML encoding detection](https://www.w3.org/TR/xml/#sec-guessing)
@@ -6159,6 +6550,23 @@ solely by a system ID are in progress.
 · [JAXP OutputKeys](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/transform/OutputKeys.html)
 
 ## Cryptography and TLS in binary archives
+
+The runtime supplies `DHKey`, `DHPrivateKey`, `DHPublicKey` and `PBEKey`
+for both archive-defined keys and runtime-generated keys. Java 25 routes
+`AsymmetricKey.getParams()` through the DH interface's covariant bridge.
+An implementation that omits its own parameter accessor inherits the
+Java 25 default returning `null`. Earlier targets keep the abstract DH
+accessor and the older public and private key hierarchy.
+[Key interface comparison](../tests/compare-crypto-interfaces.sh)
+
+`KeyPairGenerator` creates DH keys using OpenSSL groups selected by size.
+`KeyFactory` reads DH key specifications and encoded keys.
+`SecretKeyFactory` uses OpenSSL for PBKDF2 with HMAC-SHA1, SHA224, SHA256,
+SHA384 and SHA512. Applications can retrieve the password, salt and
+iteration count from the resulting `PBEKey`. Explicit DH parameter sets
+for key generation, the reported private exponent length and other
+secret key factory algorithms remain in progress.
+[Key factory comparison](../tests/compare-crypto-key-factory.sh)
 
 The RMI client and server socket factories use the runtime's OpenSSL
 sockets. The listener is an `SSLServerSocket`. Client sockets default to
@@ -6465,7 +6873,11 @@ for custom socket transports are in progress.
 The binary `HttpClient` captures the current default `SSLContext` at build
 time and accepts an explicit context with `HttpClient.Builder.sslContext()`.
 `sslParameters()` copies the supplied configuration and can restrict the
-enabled TLS versions and cipher suites. Both `send()` and `sendAsync()` use
+enabled TLS versions and cipher suites. The HTTP client, TLS engine and TLS
+sockets retain the maximum packet size and retransmission preference in
+their [parameter snapshots](../tests/compare-http-client-packet.sh).
+These two settings do not currently change OpenSSL's record sizing or
+retransmission behavior. Both `send()` and `sendAsync()` use
 OpenSSL. The TLS transport dispatches Java trust and key managers on the
 store that owns them. Extended managers receive the same `SSLEngine` for a
 connection and can inspect the handshake session. A Java trust rejection
@@ -7260,6 +7672,25 @@ constants and Unicode identifier properties. On Java 11 and later, these
 types belong to the `java.compiler` module.
 [Java compiler API](https://docs.oracle.com/en/java/javase/25/docs/api/java.compiler/module-summary.html)
 
+The language model visitors dispatch to application-provided
+`Element`, `TypeMirror`, and `AnnotationValue` implementations through
+`accept`. The Rust implementation handles default actions, primitive
+boxing, unknown-entity exceptions, and the release-specific visitor
+hierarchies. `ElementScanner` walks model children, and `ElementFilter`
+preserves encounter order for element lists and sets. On Java 11 and
+later, module directives support visitor dispatch and filtering by kind.
+Integration of these model objects into annotation processing remains in
+progress.
+[Visitor comparison](../tests/compare-model-visitors.sh)
+· [Scanner and kind visitor comparison](../tests/compare-model-scanner.sh)
+· [Module directive comparison](../tests/compare-model-directives.sh)
+
+The `MirroredTypeException` and `MirroredTypesException` constructors
+retain the original type mirror identities in a read-only list. Later
+changes to the caller's list do not change the exception. Type mirror
+methods expose the generic visitor and list signatures through reflection.
+[Mirrored type exception comparison](../tests/compare-mirrored-types.sh)
+
 `ToolProvider.getSystemJavaCompiler()` supplies JavaWC's Rust reimplementation
 of the compiler to Java applications. Both `run` and `getTask` compile source
 in-process in `javawc-cli`'s embedded Wasmtime host and produce JVM classfiles.
@@ -7837,19 +8268,32 @@ returns the supplied fallback, including null. A null name still throws
 to compare charset lookup and Java 25 stream handling with OpenJDK.
 [Java 25 `IO`](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/IO.html)
 
+Archive classes can extend all six `java.text.spi` providers. Their inherited
+`LocaleServiceProvider.isSupportedLocale` removes extensions from both the
+requested locale and each entry returned by the provider. A number provider
+that omits compact formatting inherits the JDK's unsupported-operation error.
+[Provider comparison](../tests/compare-text-spi.sh)
+
+On Java 11 and later, a leading `SPI` in `java.locale.providers` lets text
+factories consult providers declared by the deployment through `ServiceLoader`.
+The requested locale goes to the first supporting provider that returns a
+result. The built-in factory handles the fallback. Java 8 keeps application
+class path providers out of this lookup. Provider priorities after CLDR,
+parent-locale lookup and combined available-locale lists remain in progress.
+[Factory selection comparison](../tests/compare-text-spi-selection.sh)
+
 The Rust runtime computes `BreakIterator` character, word, line, and sentence
 boundaries using the selected OpenJDK release's tables and Thai dictionary.
 Java 21 and 25 use their respective extended grapheme cluster rules.
 `StringCharacterIterator` and custom `CharacterIterator` ranges keep Java's
-UTF-16 offsets. Loading third-party `BreakIteratorProvider` implementations
-and OpenJDK's fallback for iterators that reject their end index remain in progress.
+UTF-16 offsets. OpenJDK's fallback for iterators that reject their end index
+remains in progress.
 [BreakIterator](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/text/BreakIterator.html)
 
 `Collator.getInstance()` and `getInstance(Locale)` use the selected OpenJDK
 release's locale rules and weights. The Rust runtime implements comparison
 strengths, Unicode decomposition, and collation keys with Java's byte order.
-Custom rule strings, element iterators, and third-party collation providers
-remain in progress.
+Custom rule strings and element iterators remain in progress.
 [Collator](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/text/Collator.html)
 
 The runtime implements `MessageFormat` for positional substitution, quoted

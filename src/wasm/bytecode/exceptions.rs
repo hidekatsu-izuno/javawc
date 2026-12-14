@@ -11,6 +11,7 @@ use std::{borrow::Cow, collections::HashMap, fmt, sync::LazyLock};
 
 use wasm_encoder::{BlockType, Catch, HeapType, Instruction as W, RefType, ValType};
 
+use super::foreign;
 use super::{
     prefs,
     annotation, base64, beans,
@@ -56,6 +57,20 @@ pub(super) enum Builtin {
     Beans(beans::Class),
     Naming(naming::Class),
     Sql(sql::Class),
+    Jgss(super::jgss::Class),
+    Catalog(super::catalog::Class),
+    Datatype(super::datatype::Class),
+    Xpath(super::xpath::Class),
+    Auth(super::auth::Class),
+    Login(super::login::Class),
+    Sasl(super::sasl::Class),
+    Kerberos(super::kerberos::Class),
+    LegacyCert(super::legacycert::Class),
+    RowMeta(super::rowmeta::Class),
+    RowBase(super::rowbase::Class),
+    RowSerial(super::rowserial::Class),
+    RowSet(super::rowset::Class),
+    Foreign(foreign::Class),
     Desktop(desktop::Class),
     ZipReader(super::zip_reader::Class),
     Crypto(super::crypto::Class),
@@ -305,6 +320,20 @@ impl Builtin {
             Self::Prefs(class) => class.name(),
             Self::Beans(class) => class.name(),
             Self::Sql(class) => class.name(),
+            Self::Jgss(class) => class.name(),
+            Self::Catalog(class) => class.name(),
+            Self::Datatype(class) => class.name(),
+            Self::Xpath(class) => class.name(),
+            Self::Auth(class) => class.name(),
+            Self::Login(class) => class.name(),
+            Self::Sasl(class) => class.name(),
+            Self::Kerberos(class) => class.name(),
+            Self::LegacyCert(class) => class.name(),
+            Self::RowMeta(class) => class.name(),
+            Self::RowBase(class) => class.name(),
+            Self::RowSerial(class) => class.name(),
+            Self::RowSet(class) => class.name(),
+            Self::Foreign(class) => class.name(),
             Self::Desktop(class) => class.name(),
             Self::ZipReader(class) => class.name(),
             Self::Crypto(class) => class.name(),
@@ -844,6 +873,20 @@ impl Builtin {
             .chain(prefs::Class::ALL.iter().copied().map(Self::Prefs))
             .chain(beans::Class::ALL.iter().copied().map(Self::Beans))
             .chain(sql::Class::ALL.iter().copied().map(Self::Sql))
+            .chain(super::jgss::Class::ALL.iter().copied().map(Self::Jgss))
+            .chain(super::catalog::Class::ALL.iter().copied().map(Self::Catalog))
+            .chain(super::datatype::Class::ALL.iter().copied().map(Self::Datatype))
+            .chain(super::xpath::Class::ALL.iter().copied().map(Self::Xpath))
+            .chain(super::auth::Class::ALL.iter().copied().map(Self::Auth))
+            .chain(super::login::Class::ALL.iter().copied().map(Self::Login))
+            .chain(super::sasl::Class::ALL.iter().copied().map(Self::Sasl))
+            .chain(super::kerberos::Class::ALL.iter().copied().map(Self::Kerberos))
+            .chain(super::legacycert::Class::ALL.iter().copied().map(Self::LegacyCert))
+            .chain(super::rowmeta::Class::ALL.iter().copied().map(Self::RowMeta))
+            .chain(super::rowbase::Class::ALL.iter().copied().map(Self::RowBase))
+            .chain(super::rowserial::Class::ALL.iter().copied().map(Self::RowSerial))
+            .chain(super::rowset::Class::ALL.iter().copied().map(Self::RowSet))
+            .chain(foreign::Class::ALL.iter().copied().map(Self::Foreign))
             .chain(desktop::Class::ALL.iter().copied().map(Self::Desktop))
             .chain(sql::jdbc::Contract::builtins())
             .chain(
@@ -892,7 +935,28 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        use super::crypto::Class as CryptoClass;
         match self {
+            Self::Crypto(CryptoClass::XecKey | CryptoClass::XecPrivateKey | CryptoClass::XecPublicKey
+                | CryptoClass::XecPrivateImpl | CryptoClass::XecPublicImpl) => return 11,
+            Self::Crypto(CryptoClass::EdEcKey | CryptoClass::EdEcPrivateKey | CryptoClass::EdEcPublicKey
+                | CryptoClass::EdEcPrivateImpl | CryptoClass::EdEcPublicImpl | CryptoClass::EdEcPoint) => return 15,
+            Self::Jgss(class) => return class.since(),
+            Self::Catalog(class) => return class.since(),
+            Self::Datatype(class) => return class.since(),
+            Self::Xpath(class) => return class.since(),
+            Self::Auth(class) => return class.since(),
+            Self::Login(class) => return class.since(),
+            Self::Sasl(class) => return class.since(),
+            Self::Kerberos(class) => return class.since(),
+            Self::LegacyCert(class) => return class.since(),
+            Self::RowMeta(class) => return class.since(),
+            Self::RowBase(class) => return class.since(),
+            Self::RowSerial(class) => return class.since(),
+            Self::RowSet(class) => return class.since(),
+            Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle) => return 22,
+            Self::Compiler(class) => return class.since(),
+            Self::Desktop(class) if class.name().starts_with("javax/imageio/plugins/tiff/") => return 9,
             Self::Http(http::Class::UrlHandlerProvider) => return 9,
             Self::Http(http::Class::Resolver | http::Class::LookupPolicy | http::Class::ResolverProvider
                 | http::Class::ResolverConfig | http::Class::BuiltinResolver | http::Class::ResolverConfigImpl) => return 18,
@@ -1108,7 +1172,7 @@ impl Builtin {
                 language::Class::ArrayVarHandle
                 | language::Class::ByteBufferVarHandle
                 | language::Class::ByteArrayVarHandle
-                | language::Class::FieldVarHandle,
+                | language::Class::FieldVarHandle | language::Class::SegmentVarHandle,
             ) => Some(Self::Language(language::Class::VarHandle)),
             Self::Language(language::Class::Access(_)) => Some(Self::Enum),
             language::comparator::order::NATURAL => Some(Self::Enum),
@@ -1149,6 +1213,20 @@ impl Builtin {
             Self::Prefs(class) => Some(class.parent()),
             Self::Beans(class) => Some(class.parent()),
             Self::Sql(class) => Some(class.parent()),
+            Self::Jgss(class) => Some(class.parent()),
+            Self::Catalog(class) => Some(class.parent()),
+            Self::Datatype(class) => Some(class.parent()),
+            Self::Xpath(class) => Some(class.parent()),
+            Self::Auth(class) => Some(class.parent()),
+            Self::Login(class) => Some(class.parent()),
+            Self::Sasl(class) => Some(class.parent()),
+            Self::Kerberos(class) => Some(class.parent()),
+            Self::LegacyCert(class) => Some(class.parent()),
+            Self::RowMeta(class) => Some(class.parent()),
+            Self::RowBase(class) => Some(class.parent()),
+            Self::RowSerial(class) => Some(class.parent()),
+            Self::RowSet(class) => Some(class.parent()),
+            Self::Foreign(_) => Some(Self::Object),
             Self::Desktop(class) => Some(class.parent()),
             Self::ZipReader(class) => Some(class.parent()),
             Self::Crypto(class) => Some(class.parent()),
@@ -1636,6 +1714,52 @@ impl Builtin {
         if let Self::Sql(class) = self {
             return sql::Method::find(class, name, descriptor).map(BuiltinMethod::Sql);
         }
+        if let Self::Jgss(class) = self {
+            return super::jgss::Method::find(class, name, descriptor).map(BuiltinMethod::Jgss);
+        }
+        if let Self::Catalog(class) = self {
+            return super::catalog::Method::find(class, name, descriptor).map(BuiltinMethod::Catalog);
+        }
+        if let Self::Datatype(class) = self
+            && let Some(method) = super::datatype::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::Datatype(method));
+        }
+        if let Self::Xpath(class) = self
+            && let Some(method) = super::xpath::Method::find(class, name, descriptor)
+        {
+            return Some(BuiltinMethod::Xpath(method));
+        }
+        if let Self::Auth(class) = self && let Some(method) = super::auth::Method::find(class, name, descriptor) {
+            return Some(BuiltinMethod::Auth(method));
+        }
+        if let Self::Login(class) = self && let Some(method) = super::login::Method::find(class, name, descriptor) {
+            return Some(BuiltinMethod::Login(method));
+        }
+        if let Self::Sasl(class) = self && let Some(method) = super::sasl::Method::find(class, name, descriptor) {
+            return Some(BuiltinMethod::Sasl(method));
+        }
+        if let Self::Kerberos(class) = self && let Some(method) = super::kerberos::Method::find(class, name, descriptor) {
+            return Some(BuiltinMethod::Kerberos(method));
+        }
+        if let Self::LegacyCert(class) = self && let Some(method) = super::legacycert::Method::find(class, name, descriptor) {
+            return Some(BuiltinMethod::LegacyCert(method));
+        }
+        if let Self::RowMeta(class) = self {
+            return super::rowmeta::Method::find(class, name, descriptor).map(BuiltinMethod::RowMeta);
+        }
+        if let Self::RowBase(class) = self {
+            return super::rowbase::Method::find(class, name, descriptor).map(BuiltinMethod::RowBase);
+        }
+        if let Self::RowSerial(class) = self {
+            return super::rowserial::Method::find(class, name, descriptor).map(BuiltinMethod::RowSerial);
+        }
+        if let Self::RowSet(class) = self {
+            return super::rowset::Method::find(class, name, descriptor).map(BuiltinMethod::RowSet);
+        }
+        if let Self::Foreign(class) = self {
+            return foreign::Method::find(class, name, descriptor).map(BuiltinMethod::Foreign);
+        }
         if let Self::Desktop(class) = self
             && let Some(method) = desktop::Method::find(class, name, descriptor)
         {
@@ -1658,7 +1782,7 @@ impl Builtin {
                 return streams::Method::find(class, name, descriptor).map(BuiltinMethod::Streams);
             }
             Self::Compiler(class) => {
-                return compiler::Method::operation(class, name, descriptor)
+                return compiler::Method::find(class, name, descriptor)
                     .map(|method| BuiltinMethod::Compiler(class, method));
             }
             Self::Annotation(class) => {
@@ -2005,6 +2129,20 @@ impl Builtin {
                     | Self::ZipReader(super::zip_reader::Class::Checksum)
             )
             || matches!(self, Self::Collections(class) if class.is_interface())
+            || matches!(self, Self::Jgss(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Catalog(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Datatype(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Xpath(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Auth(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Login(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Sasl(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Kerberos(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::LegacyCert(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::RowMeta(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::RowBase(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::RowSerial(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::RowSet(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Foreign(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Desktop(class) if class.is_interface())
             || matches!(self, Self::ThreadBuilder(class) if class.is_interface())
             || matches!(
@@ -2249,6 +2387,20 @@ pub(super) enum BuiltinMethod {
     Prefs(prefs::Method),
     Beans(beans::Method),
     Sql(sql::Method),
+    Jgss(super::jgss::Method),
+    Catalog(super::catalog::Method),
+    Datatype(super::datatype::Method),
+    Xpath(super::xpath::Method),
+    Auth(super::auth::Method),
+    Login(super::login::Method),
+    Sasl(super::sasl::Method),
+    Kerberos(super::kerberos::Method),
+    LegacyCert(super::legacycert::Method),
+    RowMeta(super::rowmeta::Method),
+    RowBase(super::rowbase::Method),
+    RowSerial(super::rowserial::Method),
+    RowSet(super::rowset::Method),
+    Foreign(foreign::Method),
     Desktop(desktop::Method),
     ZipReader(super::zip_reader::Method),
     Crypto(super::crypto::Class, super::crypto::Method),
@@ -2298,6 +2450,20 @@ impl BuiltinMethod {
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::Jgss(method) => method.since(),
+            Self::Catalog(method) => method.since(),
+            Self::Datatype(method) => method.since(),
+            Self::Xpath(method) => method.since(),
+            Self::Auth(method) => method.since(),
+            Self::Login(method) => method.since(),
+            Self::Sasl(method) => method.since(),
+            Self::Kerberos(method) => method.since(),
+            Self::LegacyCert(method) => method.since(),
+            Self::RowMeta(method) => method.since(),
+            Self::RowBase(method) => method.since(),
+            Self::RowSerial(method) => method.since(),
+            Self::RowSet(method) => method.since(),
+            Self::Foreign(_) => 22,
             Self::ObjectInput(
                 super::resource::object_input::Method::GetFilter
                 | super::resource::object_input::Method::SetFilter,
@@ -2604,7 +2770,7 @@ impl BuiltinMethod {
             return method.access(release);
         }
         if let Self::Compiler(class, method) = self {
-            return method.access(*class);
+            return method.access(*class, release);
         }
         if let Self::Annotation(_, method) = self {
             return method.access();
@@ -2663,6 +2829,48 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::Sql(method) = self {
+            return method.access();
+        }
+        if let Self::Jgss(method) = self {
+            return method.access();
+        }
+        if let Self::Catalog(method) = self {
+            return method.access();
+        }
+        if let Self::Datatype(method) = self {
+            return method.access();
+        }
+        if let Self::Xpath(method) = self {
+            return method.access();
+        }
+        if let Self::Auth(method) = self {
+            return method.access();
+        }
+        if let Self::Login(method) = self {
+            return method.access();
+        }
+        if let Self::Sasl(method) = self {
+            return method.access();
+        }
+        if let Self::Kerberos(method) = self {
+            return method.access();
+        }
+        if let Self::LegacyCert(method) = self {
+            return method.access();
+        }
+        if let Self::RowMeta(method) = self {
+            return method.access();
+        }
+        if let Self::RowBase(method) = self {
+            return method.access();
+        }
+        if let Self::RowSerial(method) = self {
+            return method.access();
+        }
+        if let Self::RowSet(method) = self {
+            return method.access();
+        }
+        if let Self::Foreign(method) = self {
             return method.access();
         }
         if let Self::Desktop(method) = self {

@@ -178,7 +178,7 @@ fn reject_different_class<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec
     ]);
 }
 
-fn initialize_basic<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn initialize_basic<R: Read + Seek>(
     class: u32,
     actions: bool,
     linker: &mut Linker<R>,

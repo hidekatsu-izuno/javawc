@@ -151,9 +151,12 @@ impl Mapping {
     }
 
     pub(in crate::runtime_cli) fn is_loaded(&self, range: Range<usize>) -> io::Result<bool> {
-        if range.is_empty()
-            || matches!(&self.mode, Mode::Private(pages)
-                if pages.borrow().range(range.clone()).count() == range.len().div_ceil(PAGE_SIZE))
+        if range.is_empty() {
+            return Ok(true);
+        }
+        let pages_range = (range.start & !(PAGE_SIZE - 1))..range.end;
+        if matches!(&self.mode, Mode::Private(pages)
+            if pages.borrow().range(pages_range.clone()).count() == pages_range.len().div_ceil(PAGE_SIZE))
         {
             return Ok(true);
         }
@@ -177,6 +180,12 @@ impl Mapping {
     }
 
     pub(in crate::runtime_cli) fn unload(&self, range: Range<usize>) -> io::Result<()> {
+        if range.is_empty() {
+            return Ok(());
+        }
+        // Unloading affects entire pages. A partial first page may have a
+        // private copy beginning before the requested slice.
+        let range = (range.start & !(PAGE_SIZE - 1))..range.end;
         if let Mode::Private(pages) = &self.mode {
             pages
                 .borrow_mut()

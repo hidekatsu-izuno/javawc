@@ -8,6 +8,7 @@ pub(super) mod checked;
 mod copies;
 mod defaults;
 mod iterator;
+pub use iterator::compile_array_list_step;
 pub(super) mod linked;
 pub(super) mod reverse;
 mod spliterator;

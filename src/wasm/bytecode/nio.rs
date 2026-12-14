@@ -31,10 +31,14 @@ const CAPACITY: u32 = 3;
 const CONTENT: u32 = 4;
 pub(super) const OFFSET: u32 = 5;
 const FLAGS: u32 = 6;
-const READ_ONLY: i32 = 1;
+// Only DirectByteBuffer and its read-only subclass carry foreign memory state.
+const DIRECT_SCOPE: u32 = 7;
+const DIRECT_BASE: u32 = 8;
+pub(super) const READ_ONLY: i32 = 1;
 pub(super) const DIRECT: i32 = 2;
 const LITTLE_ENDIAN: i32 = 4;
-const SEQUENCE: i32 = 8;
+pub(super) const SEQUENCE: i32 = 8;
+pub(super) const BYTE_BACKED: i32 = integral_buffer::BYTE_BACKED;
 pub(super) const BYTE_ORDERS: &[&str] = &["BIG_ENDIAN", "LITTLE_ENDIAN"];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -437,6 +441,7 @@ impl Class {
             ByteBuffer | CharBuffer | ShortBuffer | IntBuffer | LongBuffer | FloatBuffer
             | DoubleBuffer => &[PAYLOAD, ValType::I32, ValType::I32],
             ByteOrder => &[PAYLOAD, ValType::I32],
+            DirectByteBuffer => &[PAYLOAD, ValType::I64],
             MappedStorage => mapping::STORAGE_FIELDS,
             Decoder(class) => class.fields(),
             Encoder(class) => class.fields(),
@@ -867,6 +872,43 @@ impl Method {
     }
 }
 
+// Initialize an ordinary direct buffer on its first conversion or view.
+// Slices and duplicates inherit the identity of the original allocation,
+// with their individual byte offsets kept in OFFSET.
+pub(super) fn direct_identity<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    if linker.classes.target_release() < 22 {
+        code.extend([W::RefNull(super::link::NULL_REF), W::I64Const(0)]);
+        return;
+    }
+    let direct = linker.classes.load_builtin(Builtin::Nio(DirectByteBuffer));
+    super::documents::field(direct, DIRECT_SCOPE, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(direct),
+    ]);
+    super::foreign::direct_base(linker, code);
+    code.extend([
+        W::StructSet {
+            struct_type_index: direct,
+            field_index: DIRECT_BASE,
+        },
+        W::LocalGet(0),
+        cast(direct),
+    ]);
+    super::foreign::direct_scope(linker, code);
+    code.extend([
+        W::StructSet {
+            struct_type_index: direct,
+            field_index: DIRECT_SCOPE,
+        },
+        W::End,
+    ]);
+    super::documents::field(direct, DIRECT_SCOPE, 0, code);
+    super::documents::field(direct, DIRECT_BASE, 0, code);
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     buffer: u32,
@@ -874,6 +916,7 @@ pub(super) struct Layout {
     pub(super) array: u32,
     mapped_type: u32,
     unsupported_mapped: u32,
+    direct_check: Option<(u32, u32)>,
     character: bool,
     integral: Option<integral_buffer::Kind>,
 }
@@ -883,7 +926,10 @@ impl Layout {
         Self::for_storage(ByteBuffer, linker)
     }
 
-    fn for_storage<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> Result<Self> {
+    pub(super) fn for_storage<R: Read + Seek>(
+        class: Class,
+        linker: &mut Linker<R>,
+    ) -> Result<Self> {
         let (storage, array) = match class {
             CharBuffer => (CharBuffer, "[C"),
             ShortBuffer => (ShortBuffer, "[S"),
@@ -899,6 +945,14 @@ impl Layout {
             array: linker.classes.load(array)?,
             mapped_type: linker.classes.load_builtin(Builtin::Nio(MappedStorage)),
             unsupported_mapped: linker.exception(Builtin::UnsupportedOperationException),
+            direct_check: if linker.classes.target_release() >= 22 {
+                Some((
+                    linker.classes.load_builtin(Builtin::Nio(DirectByteBuffer)),
+                    super::foreign::scope_check_function(linker)?,
+                ))
+            } else {
+                None
+            },
             character: class == CharBuffer,
             integral: match class {
                 ShortBuffer => Some(integral_buffer::Kind::Short),
@@ -980,8 +1034,67 @@ impl Layout {
         code.push(cast(self.array));
     }
 
-    pub(super) fn backing(self, object: u32, code: &mut Vec<W<'static>>) {
+    // Creating a view does not access any bytes. Defer lifetime and thread
+    // checks until the actual load, store, or transfer.
+    pub(super) fn view_backing(self, object: u32, code: &mut Vec<W<'static>>) {
         self.get(object, CONTENT, code);
+    }
+
+    // A typed direct view keeps its owning ByteBuffer in CONTENT rather
+    // than copying its scope and address fields to every primitive subtype.
+    // This also preserves the scope of typed views into mapped segments.
+    fn typed_view_backing(self, code: &mut Vec<W<'static>>) {
+        if self.direct_check.is_some() {
+            self.flag(0, DIRECT, code);
+            code.extend([W::I32Eqz, W::If(BlockType::Result(PAYLOAD))]);
+            self.view_backing(0, code);
+            code.extend([W::Else, W::LocalGet(0), W::End]);
+        } else {
+            self.view_backing(0, code);
+        }
+    }
+
+    pub(super) fn backing(self, object: u32, code: &mut Vec<W<'static>>) {
+        let Some((direct, check)) = self.direct_check else {
+            self.view_backing(object, code);
+            return;
+        };
+        if self.character || self.integral.is_some() {
+            self.view_backing(object, code);
+            code.extend([
+                W::RefTestNonNull(HeapType::Concrete(direct)),
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            self.view_backing(object, code);
+            code.extend([
+                cast(direct),
+                W::StructGet {
+                    struct_type_index: direct,
+                    field_index: DIRECT_SCOPE,
+                },
+                W::Call(check),
+            ]);
+            self.view_backing(object, code);
+            code.extend([
+                cast(direct),
+                W::StructGet {
+                    struct_type_index: direct,
+                    field_index: CONTENT,
+                },
+                W::Else,
+            ]);
+            self.view_backing(object, code);
+            code.push(W::End);
+        } else {
+            code.extend([
+                W::LocalGet(object),
+                W::RefTestNonNull(HeapType::Concrete(direct)),
+                W::If(BlockType::Empty),
+            ]);
+            super::documents::field(direct, DIRECT_SCOPE, object, code);
+            code.extend([W::Call(check), W::End]);
+            self.view_backing(object, code);
+        }
     }
 
     pub(super) fn positioned_backing(self, object: u32, code: &mut Vec<W<'static>>) {
@@ -1110,8 +1223,11 @@ impl Layout {
             W::ArrayNewDefault(self.array),
             W::I32Const(0),
             W::I32Const(if direct { DIRECT } else { self.heap_flags() }),
-            W::StructNew(linker.builtin_instance(Builtin::Nio(class))),
         ]);
+        if direct {
+            code.extend([W::RefNull(super::link::NULL_REF), W::I64Const(0)]);
+        }
+        code.push(W::StructNew(linker.builtin_instance(Builtin::Nio(class))));
         Vec::new()
     }
 
@@ -1292,12 +1408,18 @@ impl Layout {
                 W::If(BlockType::Result(PAYLOAD)),
             ]);
             code.extend(fields.iter().cloned());
+            if class == DirectByteBuffer {
+                direct_identity(linker, code);
+            }
             code.extend([
                 W::StructNew(linker.builtin_instance(Builtin::Nio(class))),
                 W::Else,
             ]);
         }
         code.extend(fields);
+        if otherwise == DirectByteBufferR {
+            direct_identity(linker, code);
+        }
         code.push(W::StructNew(
             linker.builtin_instance(Builtin::Nio(otherwise)),
         ));

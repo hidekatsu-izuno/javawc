@@ -128,17 +128,37 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          mode: i32,
          template: GuestArray| {
             let options = data::<Settings, _>(&caller, &options)?.clone();
-            let options = options.lock().expect("XML output properties");
+            let mut options = options.lock().expect("XML output properties");
             let dom_source = mode & 2 != 0;
             let result = if let Some(source) = source {
-                xml(&caller, &source)?
-                    .with_tree(|at, tree| serializer::serialize(tree, at.id, dom_source, &options))
+                xml(&caller, &source)?.with_tree(|at, tree| {
+                    // Each LS call owns its options. An explicit destination
+                    // encoding takes precedence over the source document.
+                    if mode & doc::WRITE_LS != 0
+                        && options.explicit("encoding").is_none()
+                        && let Some(label) = tree
+                            .metadata
+                            .input_encoding
+                            .as_ref()
+                            .or(tree.metadata.encoding.as_ref())
+                    {
+                        options.set("encoding".to_owned(), label.clone());
+                    }
+                    serializer::serialize(tree, at.id, dom_source, &options)
+                })
             } else {
                 serializer::serialize(&Tree::new(), 0, dom_source, &options)
             };
-            let Some((text, encoding)) = result else {
+            let Some((mut text, encoding)) = result else {
                 return Ok(None);
             };
+            // Java 8 LS separates the XML declaration from the document.
+            if mode & doc::WRITE_LS_NEWLINE != 0
+                && text.starts_with("<?xml ")
+                && let Some(end) = text.find("?>")
+            {
+                text.insert(end + 2, '\n');
+            }
             if mode & 1 != 0 {
                 char_array(&mut caller, &template, text.encode_utf16()).map(Some)
             } else {

@@ -15,6 +15,7 @@ pub(crate) enum Part {
 
 pub(crate) enum Value {
     Literal(String),
+    EmptyString { value: Box<Value>, negate: bool },
     Parameter(String),
     Header(String),
     Attribute(String),
@@ -205,6 +206,26 @@ pub(crate) fn servlet(
 
 impl Value {
     fn emit(&self, pool: &mut Pool, code: &mut Code) -> Result<()> {
+        if let Self::EmptyString { value, negate } = self {
+            // String-valued properties already map a missing value to "".
+            value.emit(pool, code)?;
+            code.indexed(
+                0xb6,
+                pool.member(10, "java/lang/String", "isEmpty", "()Z")?,
+                1,
+                1,
+            )?;
+            if *negate {
+                code.op(&[0x04], 0, 1)?; // iconst_1
+                code.op(&[0x82], 2, 1)?; // ixor
+            }
+            return code.indexed(
+                0xb8,
+                pool.member(10, "java/lang/Boolean", "toString", "(Z)Ljava/lang/String;")?,
+                1,
+                1,
+            );
+        }
         if let Self::Literal(text) = self {
             return literal(pool, code, text);
         }
@@ -225,7 +246,9 @@ impl Value {
                 Self::Attribute(key) => (REQ, key, "getAttribute", OBJECT),
                 Self::ApplicationAttribute(key) => (CONTEXT, key, "getAttribute", OBJECT),
                 Self::InitParameter(key) => (CONTEXT, key, "getInitParameter", STRING),
-                Self::Literal(_) | Self::RequestProperty(_) => unreachable!(),
+                Self::Literal(_) | Self::EmptyString { .. } | Self::RequestProperty(_) => {
+                    unreachable!()
+                }
             };
             if owner == CONTEXT {
                 interface(

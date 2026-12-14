@@ -72,8 +72,18 @@ public class JavaSeDeclarations {
         return (flags & (PUBLIC | PROTECTED)) != 0 && (flags & SYNTHETIC) == 0;
     }
 
-    static Type read(Path path) throws IOException {
+    // PreviewFeature has CLASS retention. Reflection omits it, so inspect
+    // the reference classfile for the selected release, including members
+    // of otherwise stable classes.
+    static boolean preview(AttributedElement element) {
+        return element.findAttribute(Attributes.runtimeInvisibleAnnotations())
+                .stream().flatMap(a -> a.annotations().stream())
+                .anyMatch(a -> a.className().equalsString("Ljdk/internal/javac/PreviewFeature;"));
+    }
+
+    static Type read(Path path, boolean platformReference) throws IOException {
         var model = parser.parse(path);
+        if (platformReference && preview(model)) return null;
         int flags = model.flags().flagsMask();
         String owner = null;
         var table = model.findAttribute(Attributes.innerClasses());
@@ -91,12 +101,14 @@ public class JavaSeDeclarations {
         for (var method : model.methods()) {
             int f = method.flags().flagsMask();
             String name = method.methodName().stringValue();
+            if (platformReference && preview(method)) continue;
             if (visible(f) && (f & ClassFile.ACC_BRIDGE) == 0 && memberInScope(declaringClass, name))
                 members.put("M " + name + method.methodType().stringValue(), f);
         }
         for (var field : model.fields()) {
             int f = field.flags().flagsMask();
             String name = field.fieldName().stringValue();
+            if (platformReference && preview(field)) continue;
             if (visible(f) && memberInScope(declaringClass, name))
                 members.put("F " + name + " " + field.fieldType().stringValue(), f);
         }
@@ -144,9 +156,11 @@ public class JavaSeDeclarations {
             for (Path file : files) {
                 String name = prefix + file.getFileName().toString().replaceFirst("[.]class$", "");
                 if (!inScope(pkg, name.substring(prefix.length()))) continue;
-                reference.put(name, read(file));
+                Type type = read(file, root.getFileSystem() == modules.getFileSystem());
+                if (type == null) continue;
+                reference.put(name, type);
                 var candidate = runtime.resolve(name + ".class");
-                if (Files.exists(candidate)) actual.put(name, read(candidate));
+                if (Files.exists(candidate)) actual.put(name, read(candidate, false));
             }
         }
         Counts counts = new Counts();
@@ -195,7 +209,10 @@ public class JavaSeDeclarations {
 
             Each cell shows matching javawc declarations divided by OpenJDK declarations.
             The reference covers unqualified exports of the modules required by `java.se`.
-            The counts and missing-declaration TSV exclude `java.applet`, `javax.swing`,
+            The counts and missing-declaration TSV omit preview types and members,
+            including nested types of preview classes. Final APIs such as `java.lang.foreign`
+            and `ScopedValue` are included for Java 25.
+            Other exclusions include `java.applet`, `javax.swing`,
             `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
             `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
             server-side types and their nested types. It also omits `java.awt.image.BufferStrategy`.
@@ -222,7 +239,10 @@ public class JavaSeDeclarations {
                 for (String pkg : exports.stream().filter(e -> !e.isQualified())
                         .map(e -> e.source()).sorted().toList()) {
                     if (!inScope(pkg)) continue;
-                    rows.put(pkg, compare(runtime, module, pkg, missing));
+                    Path info = modules.resolve(module).resolve(pkg.replace('.', '/')).resolve("package-info.class");
+                    if (Files.exists(info) && preview(parser.parse(info))) continue;
+                    Counts declarations = compare(runtime, module, pkg, missing);
+                    if (declarations.types != 0) rows.put(pkg, declarations);
                 }
                 if (!rows.isEmpty()) packages.put(module, rows);
             }

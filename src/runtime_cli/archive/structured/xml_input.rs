@@ -13,6 +13,8 @@ use crate::runtime_cli::{
     http_io::GuestBytes,
 };
 
+mod ebcdic;
+
 type GuestRef = Option<Rooted<EqRef>>;
 pub(super) type ReadGuest = TypedFunc<(GuestRef, GuestRef, i32), GuestRef>;
 
@@ -60,6 +62,28 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
             }
             Ok(!eof)
         };
+        if !characters && mode != Mode::Properties {
+            let page = if let Some(label) = label {
+                ebcdic::lookup(label)
+            } else {
+                while raw.len() < 4 && read_more(&mut raw)? {}
+                if raw.starts_with(&[0x4c, 0x6f, 0xa7, 0x94]) {
+                    let declared = encoded_declaration(&mut raw, &mut read_more, |[b]| {
+                        Some(ebcdic::CP037[b as usize])
+                    })?;
+                    Some(match declared {
+                        None => &ebcdic::CP037,
+                        Some(name) => ebcdic::lookup(&name)
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, name))?,
+                    })
+                } else {
+                    None
+                }
+            };
+            if let Some(page) = page {
+                return Self::start(read_chunk, "CP037", Decoder::Ebcdic(page), raw, eof);
+            }
+        }
         let mut ucs4 = false;
         let encoding = match (characters, label) {
             (true, _) => Encoding::Utf16Le,
@@ -94,7 +118,9 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
                             ),
                         });
                     }
-                    let declared = ucs4_declaration(order, &mut raw, read_more)?;
+                    let declared = encoded_declaration(&mut raw, read_more, |word| {
+                        u8::try_from(order.read(word)).ok()
+                    })?;
                     match declared.filter(|name| !name.eq_ignore_ascii_case("ISO-10646-UCS-4")) {
                         None => {
                             ucs4 = true;
@@ -127,14 +153,25 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
                 }
             }
         };
+        let name = if ucs4 {
+            "ISO-10646-UCS-4"
+        } else {
+            encoding.name()
+        };
+        Self::start(read_chunk, name, Decoder::new(encoding, ucs4), raw, eof)
+    }
+
+    fn start(
+        read_chunk: F,
+        encoding: &'static str,
+        decoder: Decoder,
+        raw: Vec<u8>,
+        eof: bool,
+    ) -> io::Result<Self> {
         let mut input = Self {
             read_chunk,
-            encoding: if ucs4 {
-                "ISO-10646-UCS-4"
-            } else {
-                encoding.name()
-            },
-            decoder: Decoder::new(encoding, ucs4),
+            encoding,
+            decoder,
             output: Vec::new(),
             position: 0,
             eof,
@@ -206,23 +243,23 @@ fn detect_encoding(
 
 // Inspect only the XML declaration. Leave all bytes available for fastxml
 // so the declaration event and source positions are preserved.
-fn ucs4_declaration(
-    order: Utf32,
+fn encoded_declaration<const N: usize>(
     raw: &mut Vec<u8>,
     mut read_more: impl FnMut(&mut Vec<u8>) -> io::Result<bool>,
+    decode: impl Fn([u8; N]) -> Option<u8>,
 ) -> io::Result<Option<String>> {
     let mut declaration = Vec::new();
     let mut offset = 0;
     const PREFIX: &[u8] = b"<?xml";
     loop {
-        while raw.len() - offset < 4 {
+        while raw.len() - offset < N {
             if !read_more(raw)? {
                 return Ok(None);
             }
         }
-        let word = raw[offset..offset + 4].try_into().unwrap();
-        offset += 4;
-        let Ok(byte) = u8::try_from(order.read(word)) else {
+        let word = raw[offset..offset + N].try_into().unwrap();
+        offset += N;
+        let Some(byte) = decode(word) else {
             return Ok(None);
         };
         let index = declaration.len();
@@ -263,6 +300,7 @@ enum Decoder {
         ucs4: bool,
         pending: Vec<u8>,
     },
+    Ebcdic(ebcdic::Table),
     SingleByte(Encoding),
     Multibyte(encoding_rs::Decoder),
 }
@@ -321,6 +359,14 @@ impl Decoder {
                     return Err(malformed());
                 }
                 pending.drain(..pending.len() - tail.len());
+            }
+            Self::Ebcdic(table) => {
+                output.clear();
+                output.reserve(raw.len());
+                for &byte in raw {
+                    let scalar = char::from(table[byte as usize]);
+                    output.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+                }
             }
             Self::SingleByte(encoding) => {
                 let text = encoding.decode_strict(raw).ok_or_else(malformed)?;

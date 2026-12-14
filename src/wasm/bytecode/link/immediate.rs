@@ -1,13 +1,18 @@
 //! Elide built-in factories only when the next operation consumes the entire
-//! result as a primitive. The intermediate reference has no other observer.
+//! result without retaining it. The intermediate reference has no other observer.
 use super::*;
 use crate::wasm::bytecode::{boxing::Method as Boxing, standard::StringMethod};
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Temporary {
     Boxed(Primitive),
+    Decimal { owner: u32, scaled: bool },
     CharacterString,
     CharacterStringAtZero,
+    EnumValues(u32),
+    EnumElement(u32, i32),
+    NewArray,
+    InitialElement(i32),
 }
 
 impl<R: Read + Seek> Linker<R> {
@@ -17,10 +22,36 @@ impl<R: Read + Seek> Linker<R> {
         let Task::Method(factory) = &self.queue[function as usize] else {
             return None;
         };
+        if factory.name == "values" {
+            let owner = self.classes.loaded(&factory.class)?;
+            let builtin = self.classes.builtin(owner)?;
+            enums::constants(builtin, self.classes.target_release())?;
+            if factory.descriptor == format!("()[L{};", builtin.name()) {
+                self.classes
+                    .builtin_method(owner, "values", &factory.descriptor)?;
+                return Some(Temporary::EnumValues(owner));
+            }
+            return None;
+        }
         if !matches!(factory.name.as_str(), "valueOf" | "toString") {
             return None;
         }
         let owner = self.classes.loaded(&factory.class)?;
+        if factory.name == "valueOf"
+            && self.classes.builtin(owner)
+                == Some(Builtin::Crypto(
+                    crate::wasm::bytecode::crypto::Class::BigDecimal,
+                ))
+        {
+            let scaled = match factory.descriptor.as_str() {
+                "(J)Ljava/math/BigDecimal;" => false,
+                "(JI)Ljava/math/BigDecimal;" => true,
+                _ => return None,
+            };
+            self.classes
+                .builtin_method(owner, &factory.name, &factory.descriptor)?;
+            return Some(Temporary::Decimal { owner, scaled });
+        }
         match self
             .classes
             .builtin_method(owner, &factory.name, &factory.descriptor)?
@@ -36,11 +67,70 @@ impl<R: Read + Seek> Linker<R> {
         }
     }
 
-    pub(in crate::wasm::bytecode) fn consume_temporary(
+    // As in enums::values, initialize the owner before reading its fields.
+    // A dynamic or out-of-bounds index retains the original array and checks.
+    pub(in crate::wasm::bytecode) fn consume_enum_values(
+        &mut self,
+        owner: u32,
+        index: Option<i32>,
+        code: &mut [W<'static>],
+    ) {
+        let builtin = self.classes.builtin(owner).unwrap();
+        let names = enums::constants(builtin, self.classes.target_release()).unwrap();
+        let result = if let Some(index) = index {
+            let Some(name) = names.get(index as usize) else {
+                return;
+            };
+            W::GlobalGet(self.object_constant(builtin, name).index)
+        } else {
+            W::I32Const(names.len() as i32)
+        };
+        code.fill(W::Nop);
+        code[0] = W::Call(self.initialize(owner));
+        *code.last_mut().unwrap() = result;
+    }
+
+    pub(in crate::wasm::bytecode) fn value_array_read(
         &self,
+        function: u32,
+        source: Primitive,
+        string: bool,
+        at_zero: bool,
+    ) -> Option<bool> {
+        let Task::Virtual(call) = &self.queue[function as usize] else {
+            return None;
+        };
+        let method = self.classes.builtin_method(
+            call.receiver,
+            &call.method.name,
+            &call.method.descriptor,
+        )?;
+        match (self.classes.builtin(call.receiver)?, method) {
+            (
+                Builtin::Wrapper(kind),
+                BuiltinMethod::Boxing(Boxing::Value {
+                    source: from,
+                    target,
+                }),
+            ) if !string && !at_zero && kind == source && from == source && target == source => {
+                Some(false)
+            }
+            (Builtin::String, BuiltinMethod::String(method)) if string => match (at_zero, method) {
+                (false, StringMethod::Length) => Some(true),
+                (false, StringMethod::HashCode)
+                | (true, StringMethod::CharAt | StringMethod::CodePointAt) => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(in crate::wasm::bytecode) fn consume_temporary(
+        &mut self,
         value: Temporary,
         start: usize,
         function: u32,
+        scratch: impl FnOnce(Value) -> u32,
         code: &mut Vec<W<'static>>,
     ) {
         let Task::Virtual(call) = &self.queue[function as usize] else {
@@ -54,6 +144,47 @@ impl<R: Read + Seek> Linker<R> {
         };
         // Retain one slot per preceding instruction for the line table.
         let end = code.len();
+        if let Temporary::Decimal { owner, scaled } = value {
+            if call.receiver != owner {
+                return;
+            }
+            // Keep both argument evaluations and class initialization. Only
+            // a zero scale makes the coefficient itself an exact long.
+            let conversion = match (call.method.name.as_str(), call.method.descriptor.as_str()) {
+                ("scale", "()I") => {
+                    if scaled {
+                        let slot = scratch(Value::Int);
+                        vec![W::LocalSet(slot), W::Drop, W::LocalGet(slot)]
+                    } else {
+                        vec![W::Drop, W::I32Const(0)]
+                    }
+                }
+                ("signum", "()I") => {
+                    let slot = scratch(Value::Long);
+                    let mut ops = Vec::new();
+                    if scaled {
+                        ops.push(W::Drop);
+                    }
+                    ops.extend([
+                        W::LocalTee(slot),
+                        W::I64Const(0),
+                        W::I64GtS,
+                        W::LocalGet(slot),
+                        W::I64Const(0),
+                        W::I64LtS,
+                        W::I32Sub,
+                    ]);
+                    ops
+                }
+                ("longValue" | "longValueExact", "()J") if !scaled => vec![],
+                ("intValue", "()I") if !scaled => vec![W::I32WrapI64],
+                _ => return,
+            };
+            code[start..].fill(W::Nop);
+            code[start] = W::Call(self.initialize(owner));
+            code.extend(conversion);
+            return;
+        }
         match (value, method) {
             (Temporary::Boxed(boxed), BuiltinMethod::Boxing(Boxing::Value { source, target }))
                 if source == boxed

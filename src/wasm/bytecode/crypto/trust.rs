@@ -11,6 +11,7 @@ mod key_store;
 pub(super) mod password_protection;
 mod path_parameters;
 mod pkix_manager;
+mod principal;
 
 use std::io::{Read, Seek};
 
@@ -112,6 +113,8 @@ pub(super) enum Op {
     CertificateHash,
     CertificatePrincipal(bool),
     BasicConstraints,
+    X500Stream,
+    X500Mapped(bool),
     X500Read(bool),
     X500Name(i32),
     TrustInit,
@@ -123,6 +126,7 @@ pub(super) enum Op {
     Verify(bool, Option<Connection>),
     PkixIssuers,
     PkixVerify(bool, Option<Connection>),
+    PrincipalImplies,
     Abstract,
 }
 
@@ -179,7 +183,11 @@ impl Op {
         (CertificateImpl, "getBasicConstraints", "()I") => Self::BasicConstraints,
         (CertificateImpl, "getSubjectX500Principal", "()Ljavax/security/auth/x500/X500Principal;") => Self::CertificatePrincipal(false),
         (CertificateImpl, "getIssuerX500Principal", "()Ljavax/security/auth/x500/X500Principal;") => Self::CertificatePrincipal(true),
+        (Principal,"implies","(Ljavax/security/auth/Subject;)Z")=>Self::PrincipalImplies,
         (Principal, "getName", STRING) => Self::Abstract,
+        (X500Principal, "<init>", "(Ljava/io/InputStream;)V") => Self::X500Stream,
+        (X500Principal, "<init>", "(Ljava/lang/String;Ljava/util/Map;)V") => Self::X500Mapped(true),
+        (X500Principal, "getName", "(Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;") => Self::X500Mapped(false),
         (X500Principal, "<init>", "([B)V") => Self::X500Read(false),
         (X500Principal, "<init>", "(Ljava/lang/String;)V") => Self::X500Read(true),
         (X500Principal, "getName", STRING) => Self::X500Name(0),
@@ -740,6 +748,8 @@ impl Op {
                 native(class, code);
                 code.push(W::Call(linker.import(Import::CertificateBasicConstraints)));
             }
+            Self::X500Stream => return principal::stream(class, linker, code),
+            Self::X500Mapped(construct) => return principal::mapped(construct, class, linker, code),
             Self::X500Read(from_text) => {
                 locals.push(EXTERN);
                 if from_text {
@@ -891,6 +901,31 @@ impl Op {
                     )?;
                 }
             }
+            Self::PrincipalImplies => {
+                use crate::wasm::bytecode::{auth, collections, documents::virtual_call};
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Auth(auth::Class::Subject),
+                        "getPrincipals",
+                        "()Ljava/util/Set;",
+                        linker,
+                    )?),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        Builtin::Collections(collections::Class::Set),
+                        "contains",
+                        "(Ljava/lang/Object;)Z",
+                        linker,
+                    )?),
+                ]);
+            }
             Self::Abstract => code.push(W::Unreachable),
         }
         Ok(locals)
@@ -933,10 +968,13 @@ fn nullable_wrapper<R: Read + Seek>(
         W::If(BlockType::Result(PAYLOAD)),
         NULL.clone(),
         W::Else,
-        W::LocalGet(local),
-        W::StructNew(instance(class, linker)),
-        W::End,
     ]);
+    if class == PrivateKeyImpl {
+        super::signature::wrap_key(local, true, linker, code);
+    } else {
+        code.extend([W::LocalGet(local), W::StructNew(instance(class, linker))]);
+    }
+    code.push(W::End);
 }
 
 fn store<R: Read + Seek>(

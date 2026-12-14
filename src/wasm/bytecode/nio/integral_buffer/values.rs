@@ -403,8 +403,8 @@ fn buffer<R: Read + Seek>(
 
     // For different formats, copy logical values. An overlapping target at a higher
     // byte address needs backwards iteration even if the views are unaligned.
-    layout.get(0, CONTENT, code);
-    layout.get(source, CONTENT, code);
+    layout.backing(0, code);
+    layout.backing(source, code);
     code.extend([W::RefEq, W::If(BlockType::Empty)]);
     byte_address(kind, layout, 0, target_index, code);
     byte_address(kind, layout, source, source_index, code);

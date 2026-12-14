@@ -25,7 +25,7 @@ public class HttpMappedBuffersProbe {
         public void onComplete() { System.out.println("end"); }
     }
 
-    private static HttpRequest.BodyPublisher publisher(ByteBuffer... sources) {
+    static HttpRequest.BodyPublisher publisher(ByteBuffer... sources) {
         long length = 0;
         for (ByteBuffer source : sources) length += source.remaining();
         return HttpRequest.BodyPublishers.fromPublisher(subscriber -> {
@@ -45,7 +45,7 @@ public class HttpMappedBuffersProbe {
         }, length);
     }
 
-    private static void receive(ByteBuffer source) throws Exception {
+    static void receive(ByteBuffer source) throws Exception {
         var consumer = BodySubscribers.ofByteArrayConsumer(data ->
                 System.out.println(data.isPresent() ? Arrays.toString(data.get()) : "done"));
         consumer.onSubscribe(new Subscription());

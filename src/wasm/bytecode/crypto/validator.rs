@@ -487,8 +487,9 @@ fn validate<R: Read + Seek>(
         W::LocalGet(ANCHOR_INDEX),
         W::ArrayGet(anchor_type),
         W::LocalGet(policy_tree::RESULT),
-        W::LocalGet(PUBLIC_KEY),
-        W::StructNew(instance(Class::PublicKeyImpl, linker)),
+    ]);
+    super::signature::wrap_key(PUBLIC_KEY,false,linker,code);
+    code.extend([
         W::StructNew(instance(Class::PkixValidatorResult, linker)),
     ]);
     let mut locals = vec![

@@ -13,6 +13,14 @@ public class ServletSessionCookieOrderProbe extends HttpServlet {
         response.setHeader("X-Before", "present");
         String id;
         switch (mode) {
+        case "/duplicates":
+        case "/stale":
+            String requested = request.getRequestedSessionId();
+            var session = request.getSession(false);
+            boolean live = session != null && session.getId().equals(requested);
+            response.getWriter().write((live ? "live" : requested) + ":"
+                    + request.isRequestedSessionIdValid() + ":" + request.isRequestedSessionIdFromCookie());
+            return;
         case "/sequence":
             response.addCookie(new Cookie("pref", "before"));
             id = request.getSession().getId();

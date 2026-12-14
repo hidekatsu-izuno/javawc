@@ -219,9 +219,10 @@ impl Op {
                 native(class, code);
                 code.extend([
                     W::Call(linker.import(Import::XmlDsigPublicKey)),
-                    W::StructNew(instance(PublicKeyImpl, linker)),
+                    W::LocalSet(1),
                 ]);
-                Ok(vec![])
+                super::signature::wrap_key(1,false,linker,code);
+                Ok(vec![EXTERN])
             }
             Self::SelectorInit => Ok(vec![]),
             Self::MakeSelector => {

@@ -291,6 +291,8 @@ pub mod mapping {
     pub const IS_LOADED: i32 = 0;
     pub const LOAD: i32 = 1;
     pub const FORCE: i32 = 2;
+    pub const UNLOAD: i32 = 3;
+    pub const RELEASE: i32 = 4;
     pub const CANNOT_EXTEND: i32 = -8;
 }
 

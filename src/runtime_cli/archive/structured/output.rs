@@ -555,6 +555,24 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::TextEncodeKnown.name(),
+        |mut caller: Caller<'_, T>, chars: GuestArray, kind: i32, template: GuestArray| {
+            use abi::charset_decoder as id;
+            let encoding = match kind {
+                id::UTF8 => Encoding::Utf8,
+                id::UTF16 => Encoding::Utf16,
+                id::UTF16_BE => Encoding::Utf16Be,
+                id::UTF16_LE => Encoding::Utf16Le,
+                id::ASCII => Encoding::Ascii,
+                id::LATIN1 => Encoding::Latin1,
+                _ => Encoding::Utf32(Utf32::from_kind(kind).context("invalid text encoding ID")?),
+            };
+            let bytes = encoding.encode_string(&units(&mut caller, &chars)?);
+            bytes_array(&mut caller, &template, &bytes)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::TextEncode.name(),
         |mut caller: Caller<'_, T>,
          chars: GuestArray,

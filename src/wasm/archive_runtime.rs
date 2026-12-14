@@ -294,6 +294,9 @@ pub mod document {
     pub const PARSE_NAMESPACES: i32 = 1;
     pub const PARSE_COALESCE: i32 = 2;
     pub const PARSE_SKIP_COMMENTS: i32 = 4;
+    pub const PARSE_LS: i32 = 8;
+    pub const WRITE_LS_NEWLINE: i32 = 4;
+    pub const WRITE_LS: i32 = 8;
 
     pub const OBJECT: i32 = 1;
     pub const ARRAY: i32 = 2;
@@ -897,6 +900,8 @@ pub mod crypto {
     pub const PARAMETERS_SERVER_NAMES: usize = 5;
     pub const PARAMETERS_SNI_MATCHERS: usize = 6;
     pub const PARAMETERS_CIPHER_ORDER: usize = 7;
+    pub const PARAMETERS_PACKET_SIZE: usize = 8;
+    pub const PARAMETERS_RETRANSMISSIONS: usize = 9;
     pub const CIPHERS_CONTEXT_DEFAULT: i32 = 0;
     pub const CIPHERS_CONTEXT_SUPPORTED: i32 = 1;
     pub const CIPHERS_ENGINE_ENABLED: i32 = 2;
@@ -1254,6 +1259,7 @@ pub mod assertions {
 }
 
 pub mod regex {
+    pub mod compact;
     // ScannerScan accepts flags in its original legacy-mode argument.
     pub const SCANNER_LEGACY: i32 = 1;
     pub const SCANNER_OPEN: i32 = 2;
@@ -1376,6 +1382,7 @@ pub enum Import {
     StringIntern,
     SystemInputRead,
     SystemInputClose,
+    ArrayListStep,
     WeakQueue,
     WeakReference,
     SoftReference,
@@ -1394,6 +1401,7 @@ pub enum Import {
     DesiredAssertionStatus,
     UpdateAssertionStatus,
     RegexCompile,
+    RegexCompactMatch,
     RegexState,
     RegexSnapshot,
     RegexStep,
@@ -1584,6 +1592,7 @@ pub enum Import {
     ZonedLocalizedPattern,
     ZonedPatternLocale,
     ZonedPatternCompile,
+    ZonedPatternPreset,
     ZonedBuilderNew,
     ZonedBuilderOptional,
     ZonedBuilderCase,
@@ -1728,6 +1737,9 @@ pub enum Import {
     TextDecoderDiscardLine,
     FilePathText,
     CompareFilePaths,
+    CredentialPermissionOpen,
+    CredentialPermissionPart,
+    CredentialPermissionImplies,
     PropertyPermissionActions,
     FilePermissionActions,
     FilePermissionPath,
@@ -1830,6 +1842,7 @@ pub enum Import {
     SystemPropertiesMap,
     SystemPropertiesSnapshot,
     SystemEnvironment,
+    SystemEnvironmentPresent,
     SystemEnvironmentSnapshot,
     LocaleInitialize,
     LocaleText,
@@ -1933,6 +1946,8 @@ pub enum Import {
     FutureEvents,
     FutureCancelSource,
     FirstHttpHeader,
+    IntSetScan,
+    MaxIntFrequency,
     SortLongArray,
     SortPrimitiveArray,
     EncodeObjectArrayBlock,
@@ -1961,6 +1976,7 @@ pub enum Import {
     TextDefaultCharset,
     TextDecode,
     TextEncode,
+    TextEncodeKnown,
     StreamWriterOpen,
     StreamWriterOpenStrict,
     StreamWriterEncoding,
@@ -1975,6 +1991,8 @@ pub enum Import {
     XmlOptionsSet,
     XmlOptionsGet,
     XmlWrite,
+    XmlSchemaCompile,
+    XmlSchemaValidate,
     XmlParseInput,
     SaxParse,
     StaxOpen,
@@ -1999,6 +2017,8 @@ pub enum Import {
     DocumentInt,
     DocumentSerialize,
     DocumentNumber,
+    DomRangeText,
+    DomFeatures,
     DomNew,
     DomCreate,
     DomSelect,
@@ -2071,6 +2091,9 @@ pub enum Import {
     CrlEncode,
     CrlRevoked,
     CrlIssuer,
+    X500Aliases,
+    X500ParseMapped,
+    X500NameMapped,
     X500Parse,
     XmlDsigKeyName,
     XmlDsigX509Data,
@@ -2098,6 +2121,49 @@ pub enum Import {
     SignatureState,
     SignatureUpdate,
     SignatureFinish,
+    TextLayout,
+    TextMeasure,
+    TextLevel,
+    GraphicsTransform,
+    GraphicsClipPath,
+    GraphicsContains,
+    GraphicsPath,
+    GraphicsClip,
+    GraphicsClipBounds,
+    GraphicsClipSpan,
+    GraphicsBounds,
+    GraphicsPolygon,
+    GraphicsCurve,
+    GraphicsShape,
+    GraphicsGlyphs,
+    GraphicsSpan,
+    GraphicsImage,
+    GraphicsImageSpan,
+    Affine,
+    AffineInfo,
+    FontRegisterHint,
+    FontOpen,
+    FontLoad,
+    FontName,
+    FontGlyph,
+    FontShape,
+    GlyphInfo,
+    GlyphPosition,
+    ImageDecode,
+    ImageEncode,
+    CatalogOpen,
+    CatalogQuery,
+    XmlDatatype,
+    GssOid,
+    XPathCompile,
+    XPathEvaluate,
+    SaslExchange,
+    XPathNamespace,
+    KerberosText,
+    KerberosDerive,
+    SecurityKeyKind,
+    SecurityKeyComponent,
+    SecurityKeyBytes,
     DhComponent,
     DhImport,
     PbkdfOpen,
@@ -2541,6 +2607,7 @@ impl Import {
             Self::ProcessAvailable => "process-available",
             Self::ProcessRead => "process-read",
             Self::ProcessWrite => "process-write",
+            Self::ArrayListStep => "array-list-step",
             Self::WeakQueue => "weak-queue",
             Self::WeakReference => "weak-reference",
             Self::SoftReference => "soft-reference",
@@ -2559,6 +2626,7 @@ impl Import {
             Self::DesiredAssertionStatus => "desired-assertion-status",
             Self::UpdateAssertionStatus => "update-assertion-status",
             Self::RegexCompile => "regex-compile",
+            Self::RegexCompactMatch => "regex-compact-match",
             Self::RegexState => "regex-state",
             Self::RegexSnapshot => "regex-snapshot",
             Self::RegexStep => "regex-step",
@@ -2751,6 +2819,7 @@ impl Import {
             Self::ZonedLocalizedPattern => "zoned-localized-pattern",
             Self::ZonedPatternLocale => "zoned-pattern-locale",
             Self::ZonedPatternCompile => "zoned-pattern-compile",
+            Self::ZonedPatternPreset => "zoned-pattern-preset",
             Self::ZonedBuilderNew => "zoned-builder-new",
             Self::ZonedBuilderOptional => "zoned-builder-optional",
             Self::ZonedBuilderCase => "zoned-builder-case",
@@ -2895,6 +2964,9 @@ impl Import {
             Self::TextDecoderDiscardLine => "text-decoder-discard-line",
             Self::FilePathText => "file-path-text",
             Self::CompareFilePaths => "compare-file-paths",
+            Self::CredentialPermissionOpen => "credential-permission-open",
+            Self::CredentialPermissionPart => "credential-permission-part",
+            Self::CredentialPermissionImplies => "credential-permission-implies",
             Self::PropertyPermissionActions => "property-permission-actions",
             Self::FilePermissionActions => "file-permission-actions",
             Self::FilePermissionPath => "file-permission-path",
@@ -3008,6 +3080,7 @@ impl Import {
             Self::SystemPropertiesMap => "system-properties-map",
             Self::SystemPropertiesSnapshot => "system-properties-snapshot",
             Self::SystemEnvironment => "system-environment",
+            Self::SystemEnvironmentPresent => "system-environment-present",
             Self::SystemEnvironmentSnapshot => "system-environment-snapshot",
             Self::LocaleInitialize => "locale-initialize",
             Self::LocaleText => "locale-text",
@@ -3111,6 +3184,8 @@ impl Import {
             Self::FutureEvents => "future-events",
             Self::FutureCancelSource => "future-cancel-source",
             Self::FirstHttpHeader => "first-http-header",
+            Self::IntSetScan => "int-set-scan",
+            Self::MaxIntFrequency => "max-int-frequency",
             Self::SortLongArray => "sort-long-array",
             Self::SortPrimitiveArray => "sort-primitive-array",
             Self::EncodeObjectArrayBlock => "encode-object-array-block",
@@ -3139,6 +3214,7 @@ impl Import {
             Self::TextDefaultCharset => "text-default-charset",
             Self::TextDecode => "text-decode",
             Self::TextEncode => "text-encode",
+            Self::TextEncodeKnown => "text-encode-known",
             Self::StringIndent => "string-indent",
             Self::StringEscapes => "string-escapes",
             Self::StringLines => "string-lines",
@@ -3160,6 +3236,8 @@ impl Import {
             Self::XmlOptionsSet => "xml-options-set",
             Self::XmlOptionsGet => "xml-options-get",
             Self::XmlWrite => "xml-write",
+            Self::XmlSchemaCompile => "xml-schema-compile",
+            Self::XmlSchemaValidate => "xml-schema-validate",
             Self::XmlParseInput => "xml-parse-input",
             Self::SaxParse => "sax-parse",
             Self::StaxOpen => "stax-open",
@@ -3184,6 +3262,8 @@ impl Import {
             Self::DocumentInt => "document-int",
             Self::DocumentSerialize => "document-serialize",
             Self::DocumentNumber => "document-number",
+            Self::DomRangeText => "dom-range-text",
+            Self::DomFeatures => "dom-features",
             Self::DomNew => "dom-new",
             Self::DomCreate => "dom-create",
             Self::DomSelect => "dom-select",
@@ -3256,6 +3336,9 @@ impl Import {
             Self::CrlEncode => "crl-encode",
             Self::CrlRevoked => "crl-revoked",
             Self::CrlIssuer => "crl-issuer",
+            Self::X500Aliases => "x500-aliases",
+            Self::X500ParseMapped => "x500-parse-mapped",
+            Self::X500NameMapped => "x500-name-mapped",
             Self::X500Parse => "x500-parse",
             Self::XmlDsigKeyName => "xml-dsig-key-name",
             Self::XmlDsigX509Data => "xml-dsig-x509-data",
@@ -3283,6 +3366,49 @@ impl Import {
             Self::SignatureState => "signature-state",
             Self::SignatureUpdate => "signature-update",
             Self::SignatureFinish => "signature-finish",
+            Self::TextLayout => "text-layout",
+            Self::TextMeasure => "text-measure",
+            Self::TextLevel => "text-level",
+            Self::GraphicsTransform => "graphics-transform",
+            Self::GraphicsClipPath => "graphics-clip-path",
+            Self::GraphicsContains => "graphics-contains",
+            Self::GraphicsPath => "graphics-path",
+            Self::GraphicsClip => "graphics-clip",
+            Self::GraphicsClipBounds => "graphics-clip-bounds",
+            Self::GraphicsClipSpan => "graphics-clip-span",
+            Self::GraphicsBounds => "graphics-bounds",
+            Self::GraphicsPolygon => "graphics-polygon",
+            Self::GraphicsCurve => "graphics-curve",
+            Self::GraphicsShape => "graphics-shape",
+            Self::GraphicsGlyphs => "graphics-glyphs",
+            Self::GraphicsSpan => "graphics-span",
+            Self::GraphicsImage => "graphics-image",
+            Self::GraphicsImageSpan => "graphics-image-span",
+            Self::Affine => "affine",
+            Self::AffineInfo => "affine-info",
+            Self::FontRegisterHint => "font-register-hint",
+            Self::FontOpen => "font-open",
+            Self::FontLoad => "font-load",
+            Self::FontName => "font-name",
+            Self::FontGlyph => "font-glyph",
+            Self::FontShape => "font-shape",
+            Self::GlyphInfo => "glyph-info",
+            Self::GlyphPosition => "glyph-position",
+            Self::ImageDecode => "image-decode",
+            Self::ImageEncode => "image-encode",
+            Self::CatalogOpen => "catalog-open",
+            Self::CatalogQuery => "catalog-query",
+            Self::XmlDatatype => "xml-datatype",
+            Self::GssOid => "gss-oid",
+            Self::XPathCompile => "xpath-compile",
+            Self::XPathEvaluate => "xpath-evaluate",
+            Self::SaslExchange => "sasl-exchange",
+            Self::XPathNamespace => "xpath-namespace",
+            Self::KerberosText => "kerberos-text",
+            Self::KerberosDerive => "kerberos-derive",
+            Self::SecurityKeyKind => "security-key-kind",
+            Self::SecurityKeyComponent => "security-key-component",
+            Self::SecurityKeyBytes => "security-key-bytes",
             Self::DhComponent => "dh-component",
             Self::DhImport => "dh-import",
             Self::PbkdfOpen => "pbkdf-open",
@@ -3734,6 +3860,7 @@ impl Import {
             heap_type: RefType::EXTERNREF.heap_type,
         });
         match self {
+            Self::ArrayListStep => (&[EQ], &[EQ, I32]),
             Self::WeakQueue => (&[], &[EXTERN_REF]),
             Self::ProcessEnvironment => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::ProcessStart => (
@@ -3774,6 +3901,7 @@ impl Import {
             Self::ReadArgument => (&[I32, ARRAY_REF], &[]),
             Self::DesiredAssertionStatus => (&[EXTERN, ARRAY_REF, I32], &[I32]),
             Self::UpdateAssertionStatus => (&[EXTERN, NULLABLE_ARRAY, I32, I32], &[EXTERN_REF]),
+            Self::RegexCompactMatch => (&[ARRAY_REF, I64, I64, I64], &[I32]),
             Self::RegexCompile => (&[ARRAY_REF, I32, I32], &[EXTERN, NULLABLE_ARRAY, I32, I32]),
             Self::RegexState => (&[I32], &[EXTERN_REF]),
             Self::RegexSnapshot => (&[EXTERN_REF], &[EXTERN_REF]),
@@ -4185,9 +4313,11 @@ impl Import {
             Self::DatesUntil => (&[I64, I64, I64, I64, ARRAY_REF], &[I64, NULLABLE_ARRAY]),
             Self::PeriodBetween => (&[I64, I64], &[I32, I32, I32]),
             Self::LocalDateMessage => (&[I32, I32, I64, I64, I64, ARRAY_REF], &[ARRAY_REF]),
-            Self::StrictYearParse | Self::YearParse | Self::MonthDayParse | Self::YearMonthParse | Self::LocalDateParse => {
-                (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY])
-            }
+            Self::StrictYearParse
+            | Self::YearParse
+            | Self::MonthDayParse
+            | Self::YearMonthParse
+            | Self::LocalDateParse => (&[ARRAY_REF], &[I64, I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
             Self::YearFormat
             | Self::MonthDayFormat
             | Self::YearMonthFormat
@@ -4211,6 +4341,7 @@ impl Import {
             Self::ZonedLocalized => (&[STRUCT_REF, I32, I32], &[EXTERN_REF]),
             Self::ZonedLocalizedPattern => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
             Self::ZonedPatternLocale => (&[EXTERN, STRUCT_REF], &[EXTERN]),
+            Self::ZonedPatternPreset => (&[I32, STRUCT_REF, I32], &[EXTERN_REF]),
             Self::ZonedPatternCompile => (&[ARRAY_REF, STRUCT_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
             Self::ZonedBuilderNew => (&[], &[EXTERN_REF]),
             Self::ZonedBuilderOptional => (&[EXTERN_REF, I32], &[I32]),
@@ -4397,7 +4528,9 @@ impl Import {
             Self::SystemPropertiesSnapshot => {
                 (&[ARRAY_REF, ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF])
             }
-            Self::SystemEnvironment => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::SystemEnvironment | Self::SystemEnvironmentPresent => {
+                (&[ARRAY_REF], &[NULLABLE_ARRAY])
+            }
             Self::SystemEnvironmentSnapshot => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::LocaleInitialize => (
                 &[
@@ -4434,14 +4567,21 @@ impl Import {
             Self::StartupSerialFilter => (&[STRUCT_REF, I32], &[NULLABLE_STRUCT, EXTERN]),
             Self::ParseSerialFilter => (&[STRUCT_REF, I32], &[EXTERN, NULLABLE_STRUCT, I32]),
             Self::CheckSerialFilter => (
-                &[EXTERN_REF, NULLABLE_STRUCT, NULLABLE_STRUCT, I64, I64, I64, I64],
+                &[
+                    EXTERN_REF,
+                    NULLABLE_STRUCT,
+                    NULLABLE_STRUCT,
+                    I64,
+                    I64,
+                    I64,
+                    I64,
+                ],
                 &[I32],
             ),
             Self::PropertyLookup => (&[ARRAY_REF, STRUCT_REF], &[NULLABLE_STRUCT]),
-            Self::PackedBundleEntries => (
-                &[ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF],
-                &[ARRAY_REF],
-            ),
+            Self::PackedBundleEntries => {
+                (&[ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[ARRAY_REF])
+            }
             Self::PropertyBundleEntries => (
                 &[EXTERN_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF, I32, I32],
                 &[I32, NULLABLE_ARRAY],
@@ -4622,6 +4762,9 @@ impl Import {
             Self::TextDecoderDiscardLine => (&[EXTERN_REF], &[]),
             Self::FilePathText => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[NULLABLE_ARRAY]),
             Self::CompareFilePaths => (&[ARRAY_REF, ARRAY_REF], &[I32]),
+            Self::CredentialPermissionOpen => (&[ARRAY_REF], &[EXTERN, I32]),
+            Self::CredentialPermissionPart => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CredentialPermissionImplies => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
             Self::PropertyPermissionActions => (&[ARRAY_REF], &[I32]),
             Self::FilePermissionActions => (&[ARRAY_REF, I32], &[I32]),
             Self::FilePermissionPath => (&[ARRAY_REF, I32], &[I32, I32, ARRAY_REF]),
@@ -4996,6 +5139,8 @@ impl Import {
             Self::FutureWatch => (&[STRUCT_REF, EXTERN, I32], &[]),
             Self::FutureEvents => (&[I64], &[I32]),
             Self::FirstHttpHeader => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::IntSetScan => (&[ARRAY_REF, I32], &[I32]),
+            Self::MaxIntFrequency => (&[ARRAY_REF], &[I32]),
             Self::SortLongArray => (&[ARRAY_REF], &[]),
             Self::SortPrimitiveArray => (&[ARRAY_REF, I32, I32, I32], &[]),
             Self::EncodeObjectArrayBlock | Self::DecodeObjectArrayBlock => {
@@ -5036,6 +5181,7 @@ impl Import {
                 &[NULLABLE_ARRAY],
             ),
             Self::TextEncode => (&[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::TextEncodeKnown => (&[ARRAY_REF, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::StringIndent => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
             Self::StringEscapes => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::StringLines => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
@@ -5077,6 +5223,8 @@ impl Import {
             Self::XmlOptionsNew => (&[], &[EXTERN_REF]),
             Self::XmlOptionsSet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32]),
             Self::XmlOptionsGet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::XmlSchemaCompile => (&[EXTERN_REF], &[EXTERN]),
+            Self::XmlSchemaValidate => (&[EXTERN_REF, EXTERN_REF], &[I32]),
             Self::XmlParseInput => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
                 &[I32, EXTERN],
@@ -5143,6 +5291,8 @@ impl Import {
             Self::DocumentInt => (&[EXTERN_REF, I32], &[I32]),
             Self::DocumentSerialize => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::DocumentNumber => (&[EXTERN_REF, I32], &[I64, I32]),
+            Self::DomRangeText => (&[EXTERN_REF, I32, EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::DomFeatures => (&[NULLABLE_ARRAY, NULLABLE_ARRAY, I32], &[I32]),
             Self::DomNew => (&[], &[EXTERN_REF]),
             Self::DomCreate => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
@@ -5243,6 +5393,9 @@ impl Import {
             Self::CrlEncode => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::CrlRevoked => (&[EXTERN_REF, EXTERN_REF], &[I32]),
             Self::CrlIssuer => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::X500Aliases => (&[EXTERN, ARRAY_REF, ARRAY_REF], &[EXTERN_REF]),
+            Self::X500ParseMapped => (&[ARRAY_REF, EXTERN], &[EXTERN]),
+            Self::X500NameMapped => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF, EXTERN], &[NULLABLE_ARRAY]),
             Self::X500Parse => (&[ARRAY_REF], &[EXTERN]),
             Self::XmlDsigKeyName => (&[ARRAY_REF], &[EXTERN_REF]),
             Self::XmlDsigX509Data => (&[ARRAY_REF], &[I32, EXTERN]),
@@ -5309,10 +5462,106 @@ impl Import {
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32, ARRAY_REF],
                 &[I32, I32, NULLABLE_ARRAY],
             ),
+            Self::TextLayout => (&[EXTERN_REF, ARRAY_REF, F32, I32], &[EXTERN_REF]),
+            Self::TextMeasure => (&[EXTERN_REF, I32], &[F32]),
+            Self::TextLevel => (&[EXTERN_REF, I32], &[I32]),
+            Self::GraphicsTransform => (&[F64, F64, F64, F64, F64, F64], &[EXTERN, I32, I32]),
+            Self::GraphicsClipPath => (
+                &[EXTERN, EXTERN_REF, EXTERN, I32, I32, I32],
+                &[I32, I32, I32, I32, EXTERN_REF, I32],
+            ),
+            Self::GraphicsContains => (&[EXTERN_REF, F64, F64], &[I32]),
+            Self::GraphicsPath => (
+                &[I32, I32, EXTERN, I32, EXTERN_REF, I32, I32, I32],
+                &[EXTERN],
+            ),
+            Self::GraphicsClip => (
+                &[EXTERN, EXTERN, I32, I32, I32, I32, I32, I32],
+                &[I32, I32, I32, I32, EXTERN_REF, I32],
+            ),
+            Self::GraphicsClipBounds => (&[EXTERN_REF, EXTERN, I32, I32], &[I32, I32, I32, I32]),
+            Self::GraphicsClipSpan => (&[EXTERN_REF, I32, I32, I32], &[I32, I32]),
+            Self::GraphicsBounds => (
+                &[EXTERN_REF, I32, I32, I32, I32, I32],
+                &[I32, I32, I32, I32],
+            ),
+            Self::GraphicsPolygon => (
+                &[
+                    I32, I32, EXTERN, I32, I32, ARRAY_REF, ARRAY_REF, I32, I32, I32,
+                ],
+                &[EXTERN],
+            ),
+            Self::GraphicsCurve => (
+                &[I32, I32, EXTERN, I32, I32, I32, I32, I32, I32, I32, I32],
+                &[EXTERN],
+            ),
+            Self::GraphicsShape => (&[I32, I32, EXTERN, I32, I32, I32, I32, I32, I32], &[EXTERN]),
+            Self::GraphicsGlyphs => (
+                &[
+                    I32,
+                    I32,
+                    EXTERN,
+                    I32,
+                    EXTERN_REF,
+                    F32,
+                    EXTERN,
+                    NULLABLE_ARRAY,
+                    F32,
+                    F32,
+                ],
+                &[EXTERN],
+            ),
+            Self::GraphicsSpan => (&[EXTERN_REF, I32], &[I32, I32, I32, I32, I32]),
+            Self::GraphicsImage => (
+                &[
+                    I32, I32, EXTERN, I32, ARRAY_REF, I32, I32, I32, I32, I32, I32,
+                ],
+                &[EXTERN],
+            ),
+            Self::GraphicsImageSpan => (&[EXTERN_REF, I32], &[I32, I32, I32, I32, I32]),
+            Self::Affine => (
+                &[
+                    I32, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64, F64,
+                ],
+                &[F64, F64, F64, F64, F64, F64, I32],
+            ),
+            Self::AffineInfo => (&[I32, F64, F64, F64, F64, F64, F64], &[I32]),
+            Self::FontRegisterHint => (&[EQ, EQ, I32], &[I32]),
+            Self::FontOpen => (&[ARRAY_REF, I32], &[EXTERN]),
+            Self::FontLoad => (&[EXTERN_REF, I32], &[EXTERN]),
+            Self::FontName => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::FontGlyph => (&[EXTERN_REF, I32], &[I32]),
+            Self::FontShape => (
+                &[EXTERN_REF, ARRAY_REF, I32, I32, F32, I32, I32],
+                &[EXTERN_REF],
+            ),
+            Self::GlyphInfo => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::GlyphPosition => (&[EXTERN_REF, I32], &[F32, F32]),
+            Self::ImageDecode => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32, I32, I32]),
+            Self::ImageEncode => (
+                &[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, ARRAY_REF],
+                &[ARRAY_REF, I32],
+            ),
+            Self::CatalogOpen => (&[ARRAY_REF, ARRAY_REF, I32], &[EXTERN]),
+            Self::CatalogQuery => (&[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XmlDatatype => (&[ARRAY_REF, I32, ARRAY_REF, ARRAY_REF, I64], &[NULLABLE_ARRAY, I32]),
+            Self::GssOid => (&[I32, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XPathCompile => (&[ARRAY_REF, I32, I32], &[EXTERN]),
+            Self::XPathEvaluate => (&[EXTERN_REF, EXTERN, ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY, F64, I32]),
+            Self::SaslExchange => (&[I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY], &[NULLABLE_ARRAY]),
+            Self::XPathNamespace => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY], &[NULLABLE_ARRAY]),
+            Self::KerberosText => (&[I32, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::KerberosDerive => (&[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::SecurityKeyKind => (&[EXTERN_REF, I32], &[I32]),
+            Self::SecurityKeyBytes => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::SecurityKeyComponent => (&[EXTERN_REF, I32, I32], &[EXTERN]),
             Self::DhComponent => (&[EXTERN_REF, I32, I32], &[EXTERN_REF]),
             Self::DhImport => (&[I32, EXTERN_REF, EXTERN_REF, EXTERN_REF], &[EXTERN]),
             Self::PbkdfOpen => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
-            Self::PbkdfDerive => (&[I32, ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::PbkdfDerive => (
+                &[I32, ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
             Self::AsymmetricOpen => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
             Self::AsymmetricParams => (&[I32, I32, NULLABLE_ARRAY, I32], &[I32]),
             Self::AsymmetricGenerate => (&[I32, I32, I32], &[EXTERN, EXTERN]),
@@ -6955,3 +7204,19 @@ pub const SESSION_FINISH_INVALIDATE: i32 = 10;
 pub const SESSION_REQUESTED_URL: i32 = 11;
 pub const SESSION_ACCESSIBLE: i32 = 12;
 pub const SESSION_INVALID: i64 = i64::MIN;
+
+pub mod affine {
+    pub const COPY: i32 = 0;
+    pub const TRANSLATE: i32 = 1;
+    pub const SCALE: i32 = 2;
+    pub const SHEAR: i32 = 3;
+    pub const ROTATE: i32 = 4;
+    pub const VECTOR: i32 = 5;
+    pub const QUADRANT: i32 = 6;
+    pub const CONCAT: i32 = 7;
+    pub const PRE: i32 = 8;
+    pub const INVERSE: i32 = 9;
+    pub const TYPE: i32 = 0;
+    pub const HASH: i32 = 1;
+    pub const HASH_SIGNED_ZERO: i32 = 2;
+}

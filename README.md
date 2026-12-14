@@ -104,6 +104,14 @@ preserves assertions. A Wasm file marked as stripped must be recompiled
 before assertions can be enabled. In `jwc.config.json`, add
 `"--keep-assertions"` to the `compile` or `run` argument array.
 
+### Inspect allocation decisions
+
+Use `javawc-cli compile --lifetime-report allocations.json app.jar -o app.wasm`
+to record how the compiler handles temporary objects and arrays. The optional
+[JSON report](docs/COMPATIBILITY.md#allocation-decisions) contains bytecode
+offsets and source lines where available. In `jwc.config.json`, add
+`"--lifetime-report", "allocations.json"` to the `compile` array.
+
 ### Serve a WAR
 
 ```sh
@@ -193,6 +201,11 @@ runtime's virtual classfiles. A dash means the reference declares no members
 in that category. Matching all declarations does not guarantee matching behavior.
 See the [comparison tests and known limits](docs/COMPATIBILITY.md).
 
+**Preview APIs** are outside the compatibility target for releases where
+they are in preview. The Java 25 inventory includes the final versions of
+`java.lang.foreign` and `java.lang.ScopedValue`. This policy leaves the
+existing language preview switches unchanged.
+
 **Current exclusions on all Java targets** include `java.applet`, `javax.swing`,
 `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
 `java.awt.im` and all their subpackages. The Java SE counts exclude these
@@ -218,11 +231,12 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 1,458/3,137 | 13,337/27,601 | 1,343/5,432 | 84/157 packages have at least one matching type. |
-| **Jakarta total** | 157/318 | 1,022/1,756 | 131/181 | 14/24 packages have at least one matching type. |
+| **Java SE 25 total** | 1,773/3,115 | 15,303/27,521 | 2,035/5,429 | 114/157 packages have at least one matching type. |
+| **Jakarta total** | 159/318 | 1,022/1,756 | 131/181 | 15/24 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
+| `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Supports priority and beans.xml ordering. |
 | `jakarta.enterprise.context` | 9/22 | 17/38 | 0/17 | Partial CDI scope support in the WAR runtime. |
 | `jakarta.enterprise.inject` | 11/29 | 9/52 | 0/7 | Bean discovery runs at compile time. CDI lifecycle support is partial. |
 | `jakarta.enterprise.util` | 1/4 | 0/12 | 0/1 |  |
@@ -234,18 +248,20 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
 | `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
 | `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. |
-| `java.awt` | 13/54 | 95/586 | 35/385 | Server-side types only. No desktop UI or input handling. |
+| `java.awt` | 18/54 | 177/586 | 99/385 | Headless only. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Rotated rectangle clips use per-row polygon coverage. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
-| `java.awt.geom` | 5/36 | 36/602 | 4/106 |  |
+| `java.awt.font` | 4/20 | 42/216 | 5/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
+| `java.awt.geom` | 7/36 | 101/602 | 14/106 | WasmGC stores double-precision transforms. Coordinate arrays are processed in place. |
 | `java.awt.image` | 13/54 | 122/774 | 22/86 | In-memory raster operations only. |
 | `java.beans` | 20/41 | 128/274 | 3/8 |  |
 | `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
-| `java.lang` | 113/129 | 1,208/1,553 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
+| `java.lang` | 113/128 | 1,208/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
 | `java.lang.annotation` | 11/12 | 14/20 | 15/15 |  |
 | `java.lang.classfile` | 34/102 | 111/674 | 0/429 | The runtime uses JavaWC's Rust classfile implementation. |
 | `java.lang.classfile.attribute` | 38/55 | 17/246 | 0/16 |  |
 | `java.lang.classfile.constantpool` | 5/26 | 5/111 | 0/17 |  |
 | `java.lang.constant` | 5/12 | 36/91 | 50/77 | WasmGC stores shared descriptor constants and caches parsed class descriptors. Bootstrap handle constants are missing. |
+| `java.lang.foreign` | 22/25 | 228/244 | 17/17 | WasmGC shares seven primitive array types with heap segments and backs direct buffers and arenas. File-backed segments share NIO mappings up to `Integer.MAX_VALUE` bytes. Address loads use the storing scope. `reinterpret` can resolve live explicit and global arena allocations by guest address. Layout VarHandles use the same guest bounds and scope checks. Native calls and GC-triggered cleanup remain unsupported. |
 | `java.lang.instrument` | 6/6 | 28/28 | — |  |
 | `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. |
 | `java.lang.management` | 16/20 | 135/159 | 9/13 | Compilation counters include Wasmtime compilation. |
@@ -256,75 +272,102 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.math` | 4/4 | 121/147 | 28/28 | The Rust host uses OpenSSL BIGNUM for big-number arithmetic. |
 | `java.net` | 47/66 | 421/667 | 25/98 | Host sockets and WASI HTTP. |
 | `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. |
+| `java.net.spi` | 5/5 | 10/10 | 4/4 | Service providers are loaded from the application archive. |
 | `java.nio` | 14/14 | 359/362 | 2/2 | `ByteBuffer.allocateDirect` uses a WasmGC array. |
-| `java.nio.channels` | 49/56 | 206/269 | 3/7 |  |
+| `java.nio.channels` | 49/56 | 207/269 | 3/7 |  |
 | `java.nio.channels.spi` | 4/6 | 14/47 | — |  |
 | `java.nio.charset` | 12/12 | 84/92 | 14/14 | Selected codecs use `encoding_rs`. |
 | `java.nio.charset.spi` | 1/1 | 3/3 | — |  |
 | `java.nio.file` | 44/47 | 216/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
-| `java.security` | 64/98 | 325/634 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
+| `java.rmi.server` | 2/27 | 2/114 | 0/12 | Socket factory interfaces only. |
+| `java.security` | 65/94 | 326/615 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
-| `java.security.spec` | 11/35 | 22/146 | 17/26 |  |
+| `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
+| `java.security.spec` | 19/35 | 57/146 | 18/26 |  |
 | `java.sql` | 45/55 | 1,004/1,055 | 93/189 | JDBC drivers must be supplied separately. Database access is partial. |
 | `java.text` | 22/35 | 284/471 | 49/88 |  |
+| `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
 | `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
 | `java.time.format` | 6/8 | 49/107 | 24/34 |  |
 | `java.time.temporal` | 15/16 | 111/115 | 51/58 |  |
 | `java.time.zone` | 3/6 | 28/62 | 0/3 | The Rust host uses `jiff` with bundled time zone data. |
-| `java.util` | 118/134 | 1,805/2,108 | 103/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
-| `java.util.concurrent` | 76/81 | 931/1,183 | 15/15 | Tasks share the cooperative Java scheduler. |
+| `java.util` | 118/134 | 1,806/2,108 | 103/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
+| `java.util.concurrent` | 68/73 | 905/1,157 | 12/12 | Tasks share the cooperative Java scheduler. |
 | `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
 | `java.util.concurrent.locks` | 11/14 | 114/201 | — |  |
 | `java.util.function` | 43/43 | 79/79 | — |  |
 | `java.util.jar` | 7/8 | 71/73 | 19/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
 | `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
-| `java.util.random` | 4/7 | 61/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
+| `java.util.prefs` | 8/9 | 54/104 | 3/5 | Per-application memory trees. Listener callbacks are synchronous. No persistent store or XML import/export. |
+| `java.util.random` | 7/7 | 86/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
 | `java.util.regex` | 4/4 | 72/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
-| `java.util.spi` | 3/10 | 6/33 | — |  |
+| `java.util.spi` | 4/10 | 9/33 | — |  |
 | `java.util.stream` | 16/21 | 269/297 | 3/3 | Parallel execution is partial. |
 | `java.util.zip` | 20/21 | 203/210 | 25/30 | DEFLATE uses `zlib-rs`. |
 | `javax.annotation.processing` | 2/13 | 4/54 | 0/1 |  |
-| `javax.crypto` | 8/35 | 53/258 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
-| `javax.crypto.spec` | 3/22 | 12/97 | 0/4 |  |
-| `javax.lang.model` | 1/3 | 11/15 | 26/26 |  |
-| `javax.lang.model.element` | 3/29 | 15/143 | 39/44 |  |
-| `javax.lang.model.type` | 1/18 | 3/48 | 22/22 |  |
+| `javax.crypto` | 9/35 | 58/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
+| `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
+| `javax.crypto.spec` | 9/22 | 41/97 | 0/4 |  |
+| `javax.imageio` | 7/11 | 81/273 | 4/61 | `skia-rs-codec` provides PNG, JPEG, BMP and WBMP read/write and GIF decoding. A Rust adapter handles classic TIFF on Java 11 and later profiles. Explicit cache directories must be preopened. |
+| `javax.imageio.plugins.bmp` | 1/1 | 4/4 | — | BMP write parameters are stored in WasmGC. The default writer uses the 24-bit skia-rs-codec path. |
+| `javax.imageio.plugins.jpeg` | 4/4 | 28/28 | 8/8 | JPEG tables and parameters live in WasmGC. The default skia-rs-codec encoder does not consume custom tables. |
+| `javax.imageio.plugins.tiff` | 12/12 | 80/84 | 392/392 | Rust handles classic TIFF strips on Skia raster images. The metadata API is separate from pixel decoding. |
+| `javax.lang.model` | 3/3 | 15/15 | 26/26 |  |
+| `javax.lang.model.element` | 29/29 | 143/143 | 44/44 |  |
+| `javax.lang.model.type` | 18/18 | 48/48 | 22/22 |  |
+| `javax.lang.model.util` | 50/50 | 262/262 | 9/9 | Visitors dispatch to archive-defined methods through the runtime language model. |
 | `javax.management` | 44/73 | 197/477 | 5/31 |  |
 | `javax.naming` | 13/41 | 105/273 | 24/36 | Provider lookup is partial. |
 | `javax.naming.spi` | 1/12 | 1/32 | 0/3 |  |
 | `javax.net` | 2/2 | 6/13 | — |  |
-| `javax.net.ssl` | 30/43 | 214/313 | 0/12 | TLS uses platform OpenSSL through `openssl` and `tokio-openssl`. |
+| `javax.net.ssl` | 30/43 | 218/313 | 0/12 | TLS uses platform OpenSSL through `openssl` and `tokio-openssl`. |
+| `javax.rmi.ssl` | 2/2 | 13/13 | — | Uses OpenSSL-backed TLS sockets. The listener is an SSLServerSocket. |
 | `javax.security.auth` | 2/8 | 4/41 | — |  |
 | `javax.security.auth.x500` | 1/2 | 8/18 | 3/3 |  |
 | `javax.sql` | 12/19 | 55/198 | — |  |
 | `javax.tools` | 17/24 | 95/150 | 26/32 | The built-in compiler is a partial Rust implementation. No linked javac. |
 | `javax.transaction.xa` | 2/3 | 13/16 | 13/39 |  |
+| `javax.xml` | 1/1 | — | 16/16 |  |
+| `javax.xml.catalog` | 8/8 | 26/26 | 7/7 | Uses `fastxml` for OASIS catalogs. File access follows the guest directory grants. Catalog chains are limited to 64 levels. |
 | `javax.xml.crypto` | 10/15 | 24/65 | 4/4 |  |
 | `javax.xml.crypto.dom` | 2/3 | 8/22 | — |  |
 | `javax.xml.crypto.dsig` | 12/18 | 44/98 | 55/58 | The Rust host uses OpenSSL for XML signatures. |
 | `javax.xml.crypto.dsig.dom` | 2/2 | 12/12 | — |  |
 | `javax.xml.crypto.dsig.keyinfo` | 6/8 | 18/35 | 5/6 |  |
 | `javax.xml.crypto.dsig.spec` | 4/12 | 0/21 | 0/4 |  |
+| `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
-| `javax.xml.parsers` | 4/6 | 34/90 | — | The Rust host builds DOM trees and drives SAX callbacks from `fastxml` events. |
-| `javax.xml.stream` | 5/15 | 66/197 | 0/27 | The input cursor and event reader use `fastxml`. |
-| `javax.xml.transform` | 11/12 | 37/73 | 12/12 | XSLT stylesheets are unsupported. |
-| `javax.xml.transform.dom` | 2/3 | 18/20 | 2/2 |  |
-| `javax.xml.transform.stream` | 2/2 | 24/29 | 2/2 |  |
-| `org.w3c.dom` | 13/29 | 96/177 | 36/48 | The runtime stores a mutable tree in a Rust arena populated by `fastxml`. |
-| `org.xml.sax` | 12/17 | 79/122 | — | The runtime streams `fastxml` events to Java handlers. |
+| `javax.xml.parsers` | 6/6 | 48/90 | — | The Rust host builds DOM trees and drives SAX callbacks from `fastxml` events. |
+| `javax.xml.stream` | 9/15 | 121/197 | 0/27 | The input cursor and event reader use `fastxml`. |
+| `javax.xml.stream.events` | 14/14 | 59/59 | — | Snapshots from the `fastxml` cursor. |
+| `javax.xml.stream.util` | 1/4 | 1/66 | — |  |
+| `javax.xml.transform` | 12/12 | 67/73 | 12/12 | XSLT stylesheets are unsupported. |
+| `javax.xml.transform.dom` | 3/3 | 20/20 | 2/2 |  |
+| `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
+| `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
+| `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
+| `javax.xml.validation` | 3/7 | 16/56 | — | Validators share a local XSD compiled by `fastxml`. Inputs are buffered. No external schema retrieval. |
+| `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Custom variables and extension functions are pending. Operator limits approximate JDK counting. |
+| `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
+| `org.w3c.dom` | 18/29 | 122/177 | 36/48 | The runtime stores a mutable tree in a Rust arena populated by `fastxml`. |
+| `org.w3c.dom.bootstrap` | 1/1 | 4/4 | 1/1 | Built-in feature lookup and explicitly registered sources. |
+| `org.w3c.dom.events` | 8/8 | 36/36 | 8/8 | Explicit event dispatch with capture, target and bubble phases. Automatic mutation notifications are pending. |
+| `org.w3c.dom.ls` | 11/11 | 46/56 | 14/14 | Synchronous parsing and serialization through strings, readers, writers and byte streams. |
+| `org.w3c.dom.ranges` | 3/3 | 20/26 | 7/7 | Selection, boundaries, cloning and text. Live updates during edits are incomplete. |
+| `org.w3c.dom.traversal` | 4/4 | 23/23 | 16/16 | Iterators and tree walkers support Java filters. Cursor repair after removal is incomplete. |
+| `org.w3c.dom.views` | 2/2 | 2/2 | — | Applications can implement both view interfaces. |
+| `org.xml.sax` | 13/17 | 82/122 | — | The runtime streams `fastxml` events to Java handlers. |
 | `org.xml.sax.ext` | 4/8 | 28/55 | — |  |
 | `org.xml.sax.helpers` | 1/10 | 18/160 | 0/2 |  |
 
 <details>
-<summary>Packages with no matching declarations (83)</summary>
+<summary>Packages with no matching declarations (52)</summary>
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `jakarta.decorator` | 0/2 | — | — | Concrete decorators on CDI interface injection sites. Supports priority and beans.xml ordering. |
 | `jakarta.enterprise.context.control` | 0/2 | 0/2 | — |  |
 | `jakarta.enterprise.context.spi` | 0/4 | 0/9 | — |  |
 | `jakarta.enterprise.event` | 0/10 | 0/27 | 0/7 |  |
@@ -334,31 +377,18 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.enterprise.inject.spi` | 0/54 | 0/213 | 0/14 |  |
 | `jakarta.enterprise.inject.spi.configurator` | 0/11 | 0/106 | — |  |
 | `jakarta.enterprise.invoke` | 0/2 | 0/4 | — |  |
-| `java.awt.font` | 0/20 | 0/216 | 0/199 |  |
 | `java.awt.image.renderable` | 0/7 | 0/98 | 0/3 |  |
 | `java.awt.print` | 0/10 | 0/68 | 0/6 |  |
 | `java.beans.beancontext` | 0/23 | 0/168 | 0/20 |  |
 | `java.lang.classfile.instruction` | 0/37 | 0/125 | 0/9 |  |
-| `java.lang.foreign` | 0/25 | 0/244 | 0/17 |  |
-| `java.net.spi` | 0/5 | 0/10 | 0/4 | Service providers are loaded from the application archive. |
 | `java.rmi` | 0/20 | 0/42 | 0/1 |  |
 | `java.rmi.dgc` | 0/3 | 0/10 | — |  |
 | `java.rmi.registry` | 0/3 | 0/14 | 0/1 |  |
-| `java.rmi.server` | 0/27 | 0/114 | 0/12 | Socket factory interfaces only. |
-| `java.security.interfaces` | 0/19 | 0/44 | 0/8 |  |
-| `java.text.spi` | 0/6 | 0/21 | — |  |
-| `java.util.prefs` | 0/9 | 0/104 | 0/5 | Per-application memory trees. Listener callbacks are synchronous. No persistent store or XML import/export. |
 | `javax.accessibility` | 0/28 | 0/186 | 0/163 |  |
-| `javax.crypto.interfaces` | 0/4 | 0/8 | 0/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
-| `javax.imageio` | 0/11 | 0/273 | 0/61 |  |
 | `javax.imageio.event` | 0/5 | 0/24 | — |  |
 | `javax.imageio.metadata` | 0/6 | 0/165 | 0/31 |  |
-| `javax.imageio.plugins.bmp` | 0/1 | 0/4 | — |  |
-| `javax.imageio.plugins.jpeg` | 0/4 | 0/28 | 0/8 |  |
-| `javax.imageio.plugins.tiff` | 0/12 | 0/84 | 0/392 |  |
 | `javax.imageio.spi` | 0/11 | 0/81 | 0/24 |  |
 | `javax.imageio.stream` | 0/11 | 0/205 | 0/4 |  |
-| `javax.lang.model.util` | 0/59 | 0/277 | 0/9 |  |
 | `javax.management.loading` | 0/3 | 0/6 | — |  |
 | `javax.management.modelmbean` | 0/12 | 0/125 | — |  |
 | `javax.management.monitor` | 0/10 | 0/129 | 0/21 |  |
@@ -375,7 +405,6 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.print.attribute` | 0/26 | 0/139 | 0/4 |  |
 | `javax.print.attribute.standard` | 0/77 | 0/338 | 0/339 |  |
 | `javax.print.event` | 0/8 | 0/26 | 0/6 |  |
-| `javax.rmi.ssl` | 0/2 | 0/13 | — | Uses OpenSSL-backed TLS sockets. The listener is an SSLServerSocket. |
 | `javax.script` | 0/12 | 0/119 | 0/15 |  |
 | `javax.security.auth.callback` | 0/10 | 0/47 | 0/14 |  |
 | `javax.security.auth.kerberos` | 0/8 | 0/91 | 0/7 |  |
@@ -391,22 +420,6 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.sql.rowset` | 0/12 | 0/270 | 0/15 |  |
 | `javax.sql.rowset.serial` | 0/10 | 0/135 | — |  |
 | `javax.sql.rowset.spi` | 0/8 | 0/38 | 0/18 |  |
-| `javax.xml` | 0/1 | — | 0/16 |  |
-| `javax.xml.catalog` | 0/8 | 0/26 | 0/7 |  |
-| `javax.xml.datatype` | 0/6 | 0/98 | 0/38 |  |
-| `javax.xml.stream.events` | 0/14 | 0/59 | — | Snapshots from the `fastxml` cursor. |
-| `javax.xml.stream.util` | 0/4 | 0/66 | — |  |
-| `javax.xml.transform.sax` | 0/5 | 0/33 | 0/4 |  |
-| `javax.xml.transform.stax` | 0/2 | 0/13 | 0/2 |  |
-| `javax.xml.validation` | 0/7 | 0/56 | — |  |
-| `javax.xml.xpath` | 0/14 | 0/60 | 0/14 |  |
-| `org.ietf.jgss` | 0/8 | 0/115 | 0/35 |  |
-| `org.w3c.dom.bootstrap` | 0/1 | 0/4 | 0/1 |  |
-| `org.w3c.dom.events` | 0/8 | 0/36 | 0/8 |  |
-| `org.w3c.dom.ls` | 0/11 | 0/56 | 0/14 |  |
-| `org.w3c.dom.ranges` | 0/3 | 0/26 | 0/7 |  |
-| `org.w3c.dom.traversal` | 0/4 | 0/23 | 0/16 |  |
-| `org.w3c.dom.views` | 0/2 | 0/2 | — |  |
 
 </details>
 

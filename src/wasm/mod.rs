@@ -3,6 +3,8 @@
 mod archive;
 pub mod archive_runtime;
 mod bytecode;
+pub use bytecode::compile_array_list_step;
+pub use bytecode::datatype::host as xml_datatype_host;
 mod checksum;
 mod component;
 mod console;
@@ -36,6 +38,7 @@ pub(crate) use bytecode::declarations::{
     platform_classes, platform_field_signature, platform_method_exceptions,
     platform_method_signature, platform_resource_names, runtime_jakarta_alias,
 };
+pub use bytecode::lifetime;
 pub use bytecode::{
     compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,

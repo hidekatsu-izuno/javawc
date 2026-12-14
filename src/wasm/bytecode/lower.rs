@@ -1,16 +1,28 @@
 mod array_loop;
+mod array_temporary;
+mod value_array;
 mod assertions;
+mod decimal_sum;
 mod empty_close;
 pub(super) mod fixed_properties;
+mod frequency;
+mod indexed_helper;
+mod internal;
+pub(super) use internal::Reduction;
 mod legacy_frames;
+pub mod lifetime;
 mod literal_arrays;
 mod local_slots;
+pub(super) use local_slots::remove_nops;
+mod loop_field;
 mod minimum;
 mod non_null;
 mod null_detail;
+mod scalar_pair;
 mod subroutines;
 mod verification;
 
+pub(super) use indexed_helper::needs_array_entry;
 pub(in crate::wasm) use verification::verify_class;
 
 use std::{
@@ -21,7 +33,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use non_null::{NullFacts, Origin};
+use non_null::{FlowFacts, Origin};
 use null_detail::Source;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
@@ -61,8 +73,18 @@ impl fmt::Display for MissingVerificationClass {
 
 impl std::error::Error for MissingVerificationClass {}
 
+// Each specialized entry is shared across callers. No caller-specific type
+// or value is embedded in the body, only the property it has proved.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum ArrayProof {
+    InBounds,
+    Assignable,
+}
+
 pub(super) enum MethodEntry {
     Static(Option<u32>),
+    Array(Option<u32>, ArrayProof),
+    Internal(Option<u32>, Reduction),
     Instance,
 }
 
@@ -275,7 +297,13 @@ pub(super) fn compile<R: Read + Seek>(
     let mut locals = Locals::new(signature);
     let mut code = Vec::new();
     match entry {
-        MethodEntry::Static(initializer) => code.extend(initializer.map(W::Call)),
+        MethodEntry::Internal(initializer, reduction) => {
+            reduction.remap(&mut locals);
+            code.extend(initializer.map(W::Call));
+        }
+        MethodEntry::Static(initializer) | MethodEntry::Array(initializer, _) => {
+            code.extend(initializer.map(W::Call))
+        }
         MethodEntry::Instance if current.name != CONSTRUCTOR => {
             code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
             code.extend(exceptions::throw_new(
@@ -291,15 +319,23 @@ pub(super) fn compile<R: Read + Seek>(
             .iter()
             .any(|(_, operation)| operation.targets().next().is_some());
     let mut loop_entries = Vec::new();
+    let mut catches = Vec::new();
     if matches!(entry, MethodEntry::Static(_))
         && method.handlers.is_empty()
         && expanded.is_none()
-        && let [Value::Ref(array), Value::Ref(_), Value::Int] = signature.params.as_slice()
     {
+        if matches!(instructions.len(), 28 | 29 | 47)
+            && link.classes.defined_identity(owner).is_none()
+        {
+            frequency::emit(instructions, signature, &mut locals, link, &mut code);
+        }
+        if class.version.major >= 51 && current.descriptor == "(Ljava/util/Properties;)V" {
+            fixed_properties::shared(owner, instructions, link, &mut code);
+        }
         array_loop::emit(
             instructions,
             signature,
-            link.classes.component(*array),
+            link,
             &mut locals,
             &mut loop_entries,
             &mut code,
@@ -312,6 +348,23 @@ pub(super) fn compile<R: Read + Seek>(
     {
         minimum::emit(instructions, signature, &mut locals, link, &mut code);
     }
+    let mut sum = if matches!(entry, MethodEntry::Static(_))
+        && method.handlers.is_empty()
+        && expanded.is_none()
+        && matches!(instructions.len(), 25 | 26 | 33)
+    {
+        decimal_sum::Sum::recognize(instructions, signature, link)
+    } else {
+        None
+    };
+    let array_proof = match entry {
+        MethodEntry::Array(_, proof)
+            if expanded.is_none() && indexed_helper::stable_parameters(instructions, proof) =>
+        {
+            Some(proof)
+        }
+        _ => None,
+    };
     let pc = dispatch.then(|| locals.index(Location::ProgramCounter, Value::Int));
     if let Some(pc) = pc {
         code.push(W::Loop(BlockType::Empty));
@@ -325,13 +378,32 @@ pub(super) fn compile<R: Read + Seek>(
             ),
         ]);
     }
+    // Exception edges and subroutines require separate predecessor models.
+    let mut loops = (!loop_headers.is_empty() && handlers.is_empty() && expanded.is_none())
+        .then(|| non_null::Loops::new(instructions, &starts, &labels));
     let mut incoming_facts = BTreeMap::new();
     let mut incoming_hints = BTreeMap::<usize, IncomingHints>::new();
     let mut lines = Vec::new();
     let mut line_entries = method.lines.iter().peekable();
     let mut line = -1;
     let mut mapped_line = -1;
+    let scratch_arrays = expanded.is_none()
+        && method.handlers.is_empty()
+        && (1..=16).contains(
+            &instructions
+                .iter()
+                .filter(|(_, op)| matches!(op, Op::NewArray(_)))
+                .take(17)
+                .count(),
+        );
+    let mut values = if !legacy && method.handlers.is_empty() && !crate::wasm::split::enabled() {
+        value_array::Plan::analyze(instructions, &starts, signature, link)
+    } else {
+        None
+    };
+    let mut analysis = lifetime::Analysis::start(method, instructions, expanded.is_some());
     let mut reference_reads = None;
+    let mut materialize = Vec::<scalar_pair::Materialize>::new();
     for (block, &start) in starts.iter().enumerate() {
         let offset = leaders[block];
         if inferred && !frames.contains_key(&offset) {
@@ -364,6 +436,11 @@ pub(super) fn compile<R: Read + Seek>(
             frame.local_hints = incoming.locals;
         }
         frame.facts = incoming_facts.remove(&offset).unwrap_or_default();
+        if loop_headers.contains(&offset)
+            && let Some(loops) = &mut loops
+        {
+            loops.enter(block, &mut frame.facts, instructions, &starts);
+        }
         let mut guard = None;
         if diagnostics {
             frame.operands = incoming_operands.remove(&offset).unwrap_or_default();
@@ -378,6 +455,7 @@ pub(super) fn compile<R: Read + Seek>(
         if pc.is_some() {
             code.push(W::End);
             if protected {
+                catches.push(code.len());
                 exceptions::open_catch(&mut code);
             }
             if loop_headers.contains(&offset) {
@@ -387,16 +465,47 @@ pub(super) fn compile<R: Read + Seek>(
                 code.push(W::LocalGet(locals.index(Location::Operand(depth), ty)));
             }
         }
+        for plan in materialize.drain(..) {
+            plan.emit(&mut code);
+        }
         let end = starts.get(block + 1).copied().unwrap_or(instructions.len());
+        let indexed = loops
+            .as_ref()
+            .and_then(|cfg| indexed_helper::Index::recognize(instructions, &starts, block, cfg));
+        let loop_read = indexed
+            .as_ref()
+            .filter(|_| {
+                !crate::wasm::split::enabled() && !link.verifies_references_at_runtime(owner)
+            })
+            .and_then(|pair| {
+                loop_field::Invariant::recognize(class, &instructions[start..end], pair.index)
+            });
         let mut flow = Flow::Next;
         // Only trust normal fallthrough within this basic block. A handler
         // or branch target may have a different pair at the same depth.
         frame.checked_index = None;
+        let track_pairs = expanded.is_none()
+            && method.handlers.is_empty()
+            && (1..=16).contains(&allocations.len())
+            && !crate::wasm::split::enabled()
+            && instructions[start..end].iter().any(|(_, op)| {
+                matches!(op,
+                Op::Call { method, .. } if method.name == CONSTRUCTOR && method.descriptor != "()V")
+            })
+            && !instructions[start..end]
+                .iter()
+                .any(|(_, op)| matches!(op, Op::NewArray(_) | Op::NewReferenceArray { .. }));
+        let track_arrays = scratch_arrays && array_temporary::track(&instructions[start..end]);
+        let mut op_offsets = Vec::new();
         let mut duplicated_pair = false;
+        let mut array_site = 0;
         let mut temporary = None;
         let mut stored = None;
         let mut join = Join::default();
-        for (offset, operation) in &instructions[start..end] {
+        for (position, (offset, operation)) in instructions[start..end].iter().enumerate() {
+            if track_pairs || track_arrays {
+                op_offsets.push(code.len());
+            }
             let origin = if let Some(expanded) = &expanded {
                 let origin = expanded.origins[*offset];
                 let index = method.lines.partition_point(|&(start, _)| start <= origin);
@@ -440,7 +549,9 @@ pub(super) fn compile<R: Read + Seek>(
                     beneath: 0
                 }
             );
-            if let Some((pc, action)) = &property_helper && *pc == origin {
+            if let Some((pc, action)) = &property_helper
+                && *pc == origin
+            {
                 join = Join::default();
                 match action {
                     fixed_properties::Action::Lookup(function) => {
@@ -459,9 +570,38 @@ pub(super) fn compile<R: Read + Seek>(
                 }
                 continue;
             }
+            // Only adjacent loads within this block prove the identity of both
+            // operands. A branch into the sequence can supply another pair.
+            let proof = if matches!(
+                operation,
+                Op::Call {
+                    kind: CallKind::Static,
+                    interface: false,
+                    ..
+                }
+            ) && indexed
+                .as_ref()
+                .is_some_and(|pair| pair.matches(&instructions[start..start + position]))
+            {
+                Some(ArrayProof::InBounds)
+            } else {
+                array_proof.filter(|&p| {
+                    indexed_helper::uses_arguments(&instructions[start..=start + position], p)
+                })
+            };
+            let drop_width = match instructions[start + position + 1..end].first() {
+                Some((_, Op::Drop(width))) => *width,
+                _ => 0,
+            };
             link.begin_module_operand(owner, operation);
             let emitted = emit(
-                (origin, operation, literal_proxies.contains(offset)),
+                (
+                    origin,
+                    operation,
+                    literal_proxies.contains(offset),
+                    proof,
+                    drop_width,
+                ),
                 &mut frame,
                 &mut locals,
                 (owner, current, signature, link),
@@ -471,7 +611,33 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
+            if guard.is_empty()
+                && let Some(read) = &loop_read
+                && position == read.position
+            {
+                read.emit(before, &mut locals, link, &mut code);
+            }
+            // Verification still observes the original Java return and pop.
+            // Wasm return discards the remaining stack for a void signature.
+            if matches!(operation, Op::Return(Some(_)))
+                && matches!(entry, MethodEntry::Internal(_, r) if r.discard)
+                && before > 0
+                && internal::pure(&code[before - 1])
+            {
+                code[before - 1] = W::Nop;
+            }
+            if matches!(operation, Op::Drop(_))
+                && position != 0
+                && matches!(instructions[start + position - 1].1, Op::Call { .. })
+                && let [.., W::Call(target), W::Drop] = code.as_slice()
+                && link.reduction(*target).is_some_and(|r| r.discard)
+            {
+                code[before] = W::Nop;
+            }
             if guard.is_empty() {
+                if let Some(candidate) = &mut sum {
+                    candidate.observe(operation, &code[before..], link);
+                }
                 join.observe(operation, before, &mut code, link);
             } else {
                 join = Join::default();
@@ -480,17 +646,88 @@ pub(super) fn compile<R: Read + Seek>(
             // this sequence or observe a store before the adjacent load.
             if guard.is_empty() {
                 match (operation, &code[before..]) {
+                    // Only a literal followed immediately by ifnull/ifnonnull
+                    // in this block. The result cannot escape as a String.
                     (
                         Op::Call {
                             kind: CallKind::Static,
                             interface: false,
+                            method: target,
+                            ..
+                        },
+                        [W::Call(_)],
+                    ) if target.class == "java/lang/System"
+                        && target.name == "getenv"
+                        && target.descriptor == "(Ljava/lang/String;)Ljava/lang/String;"
+                        && position > 0
+                        && matches!(instructions[start + position - 1].1, Op::String(_))
+                        && matches!(
+                            &instructions[start + position + 1..end],
+                            [
+                                (
+                                    _,
+                                    Op::Branch {
+                                        comparison: Comparison::Reference { unary: true, .. },
+                                        ..
+                                    }
+                                ),
+                                ..
+                            ]
+                        ) =>
+                    {
+                        let string = link.runtime_string();
+                        let chars = link.classes.load("[C")?;
+                        code.truncate(before);
+                        code.extend(super::standard::backing(string, chars));
+                        code.push(W::Call(link.import(Import::SystemEnvironmentPresent)));
+                    }
+                    (
+                        Op::Call {
+                            kind: CallKind::Static,
+                            interface: false,
+                            method,
                             ..
                         },
                         [W::Call(function)],
                     ) => {
-                        temporary = link.temporary_result(*function).map(|t| (t, before));
+                        let function = *function;
+                        temporary = if proof == Some(ArrayProof::InBounds)
+                            && indexed_helper::inline(
+                                method,
+                                function,
+                                link,
+                                &mut locals,
+                                &mut code,
+                            )
+                            .is_some()
+                        {
+                            None
+                        } else {
+                            link.temporary_result(function).map(|t| (t, before))
+                        };
                         if temporary.is_some() {
                             frame.mark_nonnull();
+                        } else if matches!(
+                            &instructions[start + position + 1..end],
+                            [(_, Op::ArrayLength), ..]
+                                | [
+                                    (
+                                        _,
+                                        Op::Constant(crate::java::classfile::Number::Int(_))
+                                            | Op::Load(Value::Int, _)
+                                    ),
+                                    (
+                                        _,
+                                        Op::ArrayAccess {
+                                            element: Element::Reference,
+                                            write: false
+                                        }
+                                    ),
+                                    ..
+                                ]
+                        ) && let Some(view) = link.enum_view(function)
+                        {
+                            code[before] = W::Call(view);
                         }
                     }
                     (Op::Store(Value::Ref(_), slot), [W::LocalSet(local)]) => {
@@ -523,11 +760,70 @@ pub(super) fn compile<R: Read + Seek>(
                             }
                         }
                     }
-                    (Op::Constant(_), [W::I32Const(0)]) => {
-                        if let Some((Temporary::CharacterString, start)) = previous {
-                            temporary = Some((Temporary::CharacterStringAtZero, start));
-                        }
+                    (
+                        Op::NewArray(_) | Op::NewReferenceArray { .. },
+                        [.., W::ArrayNewDefault(_)],
+                    ) => {
+                        array_site = origin;
+                        temporary = Some((Temporary::NewArray, code.len() - 1));
                     }
+                    (Op::Constant(_), [W::I32Const(index)]) => {
+                        temporary = match previous {
+                            Some((Temporary::CharacterString, start)) if *index == 0 => {
+                                Some((Temporary::CharacterStringAtZero, start))
+                            }
+                            Some((Temporary::NewArray, start)) => {
+                                Some((Temporary::InitialElement(*index), start))
+                            }
+                            Some((Temporary::EnumValues(owner), start)) => {
+                                Some((Temporary::EnumElement(owner, *index), start))
+                            }
+                            _ => None,
+                        };
+                    }
+                    (Op::ArrayLength, _) => match previous {
+                        Some((Temporary::EnumValues(owner), start)) => {
+                            link.consume_enum_values(owner, None, &mut code[start..]);
+                        }
+                        Some((Temporary::NewArray, start)) => {
+                            array_temporary::length(start, &mut code);
+                            if !matches!(code[start], W::ArrayNewDefault(_))
+                                && let Some(site) = analysis.get(array_site)
+                            {
+                                site.scalar("array_length", origin);
+                                if !matches!(code[start - 1], W::I32Const(_)) {
+                                    site.max_live_objects = Some(1);
+                                    site.decision = "guarded_length";
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
+                    (Op::ArrayAccess { write: false, .. }, _) => match previous {
+                        Some((Temporary::EnumElement(owner, index), start)) => {
+                            link.consume_enum_values(owner, Some(index), &mut code[start..]);
+                        }
+                        Some((Temporary::InitialElement(index), start)) => {
+                            array_temporary::element(
+                                start,
+                                index,
+                                *frame.stack.last().unwrap(),
+                                &mut code,
+                                &mut lines,
+                            );
+                            if !matches!(code[start], W::ArrayNewDefault(_))
+                                && let Some(site) = analysis.get(array_site)
+                            {
+                                site.scalar("initial_element", origin);
+                                site.indices.insert(index);
+                                if !matches!(code[start - 1], W::I32Const(_)) {
+                                    site.max_live_objects = Some(1);
+                                    site.decision = "guarded_element";
+                                }
+                            }
+                        }
+                        _ => {}
+                    },
                     (
                         Op::Call {
                             kind: CallKind::Virtual,
@@ -537,7 +833,13 @@ pub(super) fn compile<R: Read + Seek>(
                         [W::Call(function)],
                     ) => {
                         if let Some((value, start)) = previous {
-                            link.consume_temporary(value, start, *function, &mut code);
+                            link.consume_temporary(
+                                value,
+                                start,
+                                *function,
+                                |kind| locals.index(Location::Temporary(0), kind),
+                                &mut code,
+                            );
                         }
                     }
                     _ => {}
@@ -548,6 +850,11 @@ pub(super) fn compile<R: Read + Seek>(
                 // and index are the ones just checked, even if the RHS
                 // subsequently changes their source locals or array contents.
                 frame.checked_index = Some(frame.stack.len() - 1);
+            }
+            if guard.is_empty()
+                && let Some(plan) = &mut values
+            {
+                plan.record(start + position, before..code.len());
             }
             for check in guard.into_iter().rev() {
                 if matches!(operation, Op::Cast { .. }) {
@@ -582,8 +889,33 @@ pub(super) fn compile<R: Read + Seek>(
                 frame.set_top_hint(hint);
             }
         }
+        if track_pairs || track_arrays {
+            op_offsets.push(code.len());
+        }
+        if track_arrays {
+            array_temporary::replace(
+                instructions,
+                start,
+                &op_offsets,
+                &mut locals,
+                &mut code,
+                &mut analysis,
+            );
+        }
+        if track_pairs {
+            materialize = scalar_pair::replace(
+                instructions,
+                start,
+                &op_offsets,
+                &mut analysis,
+                link,
+                &mut locals,
+                &mut code,
+            );
+        }
         if matches!(flow, Flow::Return) {
             if protected {
+                catches.push(code.len());
                 catch_block(
                     &active,
                     &labels,
@@ -593,6 +925,7 @@ pub(super) fn compile<R: Read + Seek>(
                     link,
                     &mut code,
                 );
+                catches.push(code.len());
             }
             continue;
         }
@@ -636,7 +969,9 @@ pub(super) fn compile<R: Read + Seek>(
                 W::LocalGet(selector.unwrap()),
                 W::Select,
             ]),
-            Flow::Switch(switch) => lower_switch(switch, selector.unwrap(), branch, link, &mut code)?,
+            Flow::Switch(switch) => {
+                lower_switch(switch, selector.unwrap(), branch, link, &mut code)?
+            }
             Flow::Return => unreachable!("return handled before dispatch"),
         }
         code.extend([
@@ -654,11 +989,14 @@ pub(super) fn compile<R: Read + Seek>(
                 if target <= offset || handlers.iter().any(|handler| handler.target == target) {
                     continue;
                 }
-                if !loop_headers.contains(&target) {
+                if loops.is_some() || !loop_headers.contains(&target) {
                     let extra = guard
                         .filter(|&(outcome, _)| outcome == branch)
                         .map(|(_, slot)| slot);
-                    frame.facts.propagate(&mut incoming_facts, target, extra);
+                    let divisor = FlowFacts::divisor_guard(&instructions[start..end], branch);
+                    frame
+                        .facts
+                        .propagate(&mut incoming_facts, target, extra, divisor);
                 }
                 if diagnostics {
                     incoming_operands
@@ -691,21 +1029,50 @@ pub(super) fn compile<R: Read + Seek>(
             next_frame = Some(frame);
         }
         if protected {
+            catches.push(code.len());
             catch_block(&active, &labels, &mut locals, pc, depth, link, &mut code);
+            catches.push(code.len());
         }
     }
     if pc.is_some() {
         code.extend([W::End, W::Unreachable, W::End]);
     }
     code.extend([W::Unreachable, W::End]);
+    if let Some(plan) = values {
+        plan.apply(
+            link,
+            &mut locals,
+            &mut code,
+            &mut lines,
+            &mut loop_entries,
+            |index, reason| {
+                if let Some(site) = analysis.get(instructions[index].0) {
+                    // Element references disappear, but storage is still GC-managed.
+                    site.reason = Some(reason);
+                }
+            },
+        )?;
+    }
+    if let Some(sum) = sum {
+        let prefix = sum.emit(&mut locals, link, &labels);
+        for offset in &mut loop_entries {
+            *offset += prefix.len();
+        }
+        for (offset, _) in &mut lines {
+            *offset += prefix.len();
+        }
+        code.splice(trace_entry..trace_entry, prefix);
+    }
     local_slots::optimize(
         &mut locals,
         &mut code,
         &mut trace_entry,
         &mut loop_entries,
         &mut lines,
+        &mut catches,
     );
     let mut body = Body::new(locals.extra, code);
+    body.defer_catches(catches);
     body.loop_entries = loop_entries;
     body.trace = Some(TraceFrame {
         class: class.name.replace('/', "."),
@@ -719,6 +1086,7 @@ pub(super) fn compile<R: Read + Seek>(
                 .any(|class| link.classes.builtin(class) == Some(Builtin::Throwable)),
         lines,
     });
+    analysis.finish(class, current);
     Ok(body)
 }
 
@@ -929,7 +1297,13 @@ fn emit_linkage_throw<R: Read + Seek>(
 }
 
 fn emit<'a, R: Read + Seek>(
-    (offset, operation, literal_proxy): (usize, &'a Op, bool),
+    (offset, operation, literal_proxy, proof, drop_width): (
+        usize,
+        &'a Op,
+        bool,
+        Option<ArrayProof>,
+        usize,
+    ),
     frame: &mut Frame,
     locals: &mut Locals,
     (owner, current, signature, link): (u32, &MethodRef, &Signature, &mut Linker<R>),
@@ -973,20 +1347,24 @@ fn emit<'a, R: Read + Seek>(
         }
         Op::NewArray(descriptor) => {
             frame.pop(Int)?;
-            frame.push(new_array(owner, descriptor, None, locals, link, code)?)?;
+            frame.push(new_array(owner, descriptor, None, locals, link, code)?.0)?;
             frame.mark_nonnull();
         }
         Op::NewReferenceArray { component, index } => {
             let descriptor = arrays::reference_descriptor(component);
             frame.pop(Int)?;
-            frame.push(new_array(
+            let (array, exact) = new_array(
                 owner,
                 &descriptor,
                 Some((component, *index)),
                 locals,
                 link,
                 code,
-            )?)?;
+            )?;
+            frame.push(array)?;
+            if let (Value::Ref(class), true) = (array, exact) {
+                frame.set_top_hint(Hint::ExactArray(class));
+            }
             frame.mark_nonnull();
         }
         Op::MultiArray {
@@ -1020,7 +1398,10 @@ fn emit<'a, R: Read + Seek>(
                     return Ok(Flow::Next);
                 }
             };
-            let constant_sizes = code.iter().rev().take(usize::from(*dimensions))
+            let constant_sizes = code
+                .iter()
+                .rev()
+                .take(usize::from(*dimensions))
                 .take_while(|op| matches!(op, W::I32Const(n) if *n >= 0))
                 .count();
             if runtime.is_none() && constant_sizes == usize::from(*dimensions) {
@@ -1083,7 +1464,7 @@ fn emit<'a, R: Read + Seek>(
             code.extend([W::RefCastNonNull(ARRAY_HEAP), W::ArrayLen]);
         }
         Op::ArrayAccess { element, write } => {
-            array_access(owner, *element, *write, frame, locals, link, code)?
+            array_access(owner, *element, (*write, proof), frame, locals, link, code)?
         }
         Op::Constant(number) => {
             let (kind, instruction) = Value::literal(*number);
@@ -1190,6 +1571,7 @@ fn emit<'a, R: Read + Seek>(
         Op::Increment(slot, increment) => {
             ensure!(frame.local(*slot)? == Int, "iinc requires an int local");
             frame.local_hints.remove(slot);
+            frame.facts.invalidate(*slot);
             let local = locals.index(Location::Java(*slot), Int);
             code.extend([
                 W::LocalGet(local),
@@ -1241,6 +1623,18 @@ fn emit<'a, R: Read + Seek>(
             frame.push(*value)?;
             match value {
                 Value::Float | Value::Double => code.push(W::Call(link.floating_remainder(*value))),
+                _ if divide_by_constant(*value, *remainder, code) => {}
+                _ if frame
+                    .facts
+                    .safe_divisor(code.last(), locals, *value, *remainder) =>
+                {
+                    code.push(match (*value == Value::Long, *remainder) {
+                        (true, true) => W::I64RemS,
+                        (true, false) => W::I64DivS,
+                        (false, true) => W::I32RemS,
+                        (false, false) => W::I32DivS,
+                    });
+                }
                 _ => divide(
                     *value,
                     *remainder,
@@ -1298,6 +1692,37 @@ fn emit<'a, R: Read + Seek>(
             let result_origin =
                 if matches!(kind, CallKind::Static) && method.class == "java/util/Objects" {
                     frame.facts.objects_call(method, frame.stack.len())
+                } else {
+                    None
+                };
+            let call_proof = if matches!(kind, CallKind::Static)
+                && !*interface
+                && method.descriptor.starts_with("([")
+            {
+                match (call.params.as_slice(), frame.stack.as_slice()) {
+                    ([Value::Ref(_), Int], _) => proof,
+                    ([Value::Ref(_), Int, Value::Ref(_)], [.., Value::Ref(array), Int, value])
+                        if link.classes.component(*array).is_some_and(|component| {
+                            matches!(component, Component::Reference(_))
+                                && store_proven(
+                                    owner,
+                                    component,
+                                    Some(*value),
+                                    frame.hint_from_top(3),
+                                    link,
+                                )
+                        }) =>
+                    {
+                        Some(ArrayProof::Assignable)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let reduction =
+                if matches!(kind, CallKind::Static) && !*interface && call_proof.is_none() {
+                    Reduction::analyze(owner, method, &call, drop_width, link)
                 } else {
                     None
                 };
@@ -1378,13 +1803,13 @@ fn emit<'a, R: Read + Seek>(
             }
             let target = match kind {
                 CallKind::Static => link
-                    .call_with_hint(
+                    .call_with_proof(
                         owner,
                         method,
                         *interface,
-                        first_argument,
-                        second_argument,
+                        [first_argument, second_argument],
                         literal_proxy,
+                        (call_proof, reduction),
                     )
                     .map(|function| {
                         result_hint = link.get_class_hint(function, None);
@@ -1484,6 +1909,18 @@ fn emit<'a, R: Read + Seek>(
             }
             match target {
                 Ok(Some(function)) => {
+                    if let Some(reduction) = link.reduction(function) {
+                        reduction.arguments(&call.params, locals, code);
+                        code.push(W::Call(function));
+                        return Ok(Flow::Next);
+                    }
+                    if matches!(kind, CallKind::Static)
+                        && frame
+                            .facts
+                            .division_helper(method, function, locals, link, code)
+                    {
+                        return Ok(Flow::Next);
+                    }
                     if !hash_receiver.is_some_and(|hint| link.literal_hash(hint, function, code)) {
                         code.push(W::Call(function));
                     }
@@ -1865,7 +2302,7 @@ fn new_array<R: Read + Seek>(
     locals: &mut Locals,
     link: &mut Linker<R>,
     code: &mut Instructions,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     let (class, resolution) = type_operand(owner, descriptor, component, link)?;
     let result = Value::Ref(class);
     // A trailing literal is the actual operand on every incoming path.
@@ -1883,9 +2320,10 @@ fn new_array<R: Read + Seek>(
             W::LocalGet(length),
             W::Call(link.array_helper(ArrayHelper::NewByClass)),
         ]);
-        return Ok(result);
+        return Ok((result, false));
     }
 
+    let exact = matches!(resolution, TypeResolution::Direct);
     if let TypeResolution::Failed(error) = resolution {
         let symbol = component.map_or(&descriptor[1..], |(name, _)| name);
         emit_linkage_throw(link, error, Some((owner, symbol)), 1, Some(result), code)?;
@@ -1897,7 +2335,7 @@ fn new_array<R: Read + Seek>(
         arrays::check_length(length, link.throw_negative_array_size(), code);
         code.extend([W::LocalGet(length), link.new_array(class)]);
     }
-    Ok(result)
+    Ok((result, exact))
 }
 
 enum TypeResolution {
@@ -1936,52 +2374,99 @@ fn type_operand<R: Read + Seek>(
 }
 
 fn lookup_switch(pairs: &[(i32, i32)], selector: u32, default: i32, code: &mut Instructions) {
-    // Keys are strictly increasing. Test only the split point at each
-    // level, then choose between constant labels without branching.
-    if pairs.len() <= 4 {
-        code.push(W::I32Const(default));
-        for &(key, label) in pairs {
-            code.extend([
-                W::I32Const(label),
-                W::LocalGet(selector),
-                W::I32Const(key),
-                W::I32Ne,
-                W::Select,
-            ]);
-        }
-        return;
-    }
     let (before, after) = pairs.split_at(pairs.len() / 2);
+    let Some((&(key, label), after)) = after.split_first() else {
+        code.push(W::I32Const(default));
+        return;
+    };
     code.extend([
         W::LocalGet(selector),
-        W::I32Const(after[0].0),
-        W::I32LtS,
+        W::I32Const(key),
+        W::I32Eq,
         W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(label),
+        W::Else,
     ]);
-    lookup_switch(before, selector, default, code);
-    code.push(W::Else);
-    lookup_switch(after, selector, default, code);
+    if before.is_empty() || after.is_empty() {
+        lookup_switch(
+            if before.is_empty() { after } else { before },
+            selector,
+            default,
+            code,
+        );
+    } else {
+        code.extend([
+            W::LocalGet(selector),
+            W::I32Const(key),
+            W::I32LtS,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        lookup_switch(before, selector, default, code);
+        code.push(W::Else);
+        lookup_switch(after, selector, default, code);
+        code.push(W::End);
+    }
     code.push(W::End);
+}
+
+// The verifier accepts covariant arrays. Only an allocation with known
+// identity or a non-array final component rules out a narrower runtime type.
+fn store_proven<R: Read + Seek>(
+    owner: u32,
+    component: Component,
+    stored: Option<Value>,
+    hint: Option<Hint>,
+    link: &Linker<R>,
+) -> bool {
+    if stored == Some(Value::Null) {
+        return true;
+    }
+    let (Component::Reference(declared), Some(Value::Ref(value))) = (component, stored) else {
+        return false;
+    };
+    if crate::wasm::split::enabled() || link.verifies_references_at_runtime(owner) {
+        return false;
+    }
+    let classes = &link.classes;
+    let target = match hint {
+        Some(Hint::ExactArray(array)) => match classes.component(array) {
+            Some(Component::Reference(actual)) => actual,
+            _ => return false,
+        },
+        _ if classes.access(declared) & crate::java::classfile::FINAL != 0 => declared,
+        _ => return false,
+    };
+    // An interface verification type alone does not prove implementation.
+    classes.component(target).is_none()
+        && !classes.is_interface(target)
+        && [target, value].into_iter().all(|class| {
+            classes.defined_identity(class).is_none()
+                && classes.missing_verification_dependency(class).is_none()
+        })
+        && classes.is_assignable(value, target)
 }
 
 fn array_access<R: Read + Seek>(
     owner: u32,
     element: Element,
-    write: bool,
+    (write, proof): (bool, Option<ArrayProof>),
     frame: &mut Frame,
     locals: &mut Locals,
     link: &mut Linker<R>,
     code: &mut Instructions,
 ) -> Result<()> {
     use Value::{Int, Null, Ref};
+    let stored = frame.stack.last().copied();
     if write {
         let operand = element.null_component().kind();
         frame.pop_verified(owner, operand, link)?;
     }
-    let checked = write && frame.checked_index == Some(frame.stack.len());
+    let checked = proof == Some(ArrayProof::InBounds)
+        || write && frame.checked_index == Some(frame.stack.len());
     let subscript = frame.source();
     frame.pop(Int)?;
     let source = frame.source();
+    let array_hint = frame.hint_from_top(1);
     let known = frame.dereference_top();
     let receiver = frame.pop_top()?;
     let (class, component) = match receiver {
@@ -2046,7 +2531,11 @@ fn array_access<R: Read + Seek>(
             code,
         );
     }
-    if write && reference {
+    if write
+        && reference
+        && proof != Some(ArrayProof::Assignable)
+        && !store_proven(owner, component, stored, array_hint, link)
+    {
         code.extend([
             W::LocalGet(array),
             W::LocalGet(value),
@@ -2076,6 +2565,30 @@ fn array_access<R: Read + Seek>(
         code.push(component.get(heap));
     }
     Ok(())
+}
+
+// The last Wasm instruction, if a literal, is the divisor on every path.
+// Keep the dividend evaluation even when the result is always zero.
+fn divide_by_constant(kind: Value, remainder: bool, code: &mut Instructions) -> bool {
+    let divisor = match (kind, code.last()) {
+        (Value::Int, Some(W::I32Const(n))) => i64::from(*n),
+        (Value::Long, Some(W::I64Const(n))) => *n,
+        _ => return false,
+    };
+    let long = kind == Value::Long;
+    match (divisor, remainder) {
+        (0, _) => return false,
+        (1, false) => *code.last_mut().unwrap() = W::Nop,
+        (-1 | 1, true) => {
+            *code.last_mut().unwrap() = W::Drop;
+            code.push(if long { W::I64Const(0) } else { W::I32Const(0) });
+        }
+        // Wasm div_s traps on MIN / -1. Multiplication wraps as Java requires.
+        (-1, false) => code.push(if long { W::I64Mul } else { W::I32Mul }),
+        (_, true) => code.push(if long { W::I64RemS } else { W::I32RemS }),
+        (_, false) => code.push(if long { W::I64DivS } else { W::I32DivS }),
+    }
+    true
 }
 
 fn divide(
@@ -2155,7 +2668,13 @@ fn rearrange(
 ) -> Result<()> {
     let height = frame.stack.len();
     let sources: Vec<_> = (height.saturating_sub(width + beneath) + 1..=height)
-        .map(|i| (frame.operands.get(i), frame.facts.stack.get(&i).copied()))
+        .map(|i| {
+            (
+                frame.operands.get(i),
+                frame.facts.stack.get(&i).copied(),
+                frame.hints.get(&(i - 1)).copied(),
+            )
+        })
         .collect();
     let top = frame.take_slots(width)?;
     // In postfix expressions dup_x2 / dup2_x2 inserts a copy of the
@@ -2179,7 +2698,11 @@ fn rearrange(
     let repeat = duplicate.then_some(upper.clone()).into_iter().flatten();
     for (temporary, kind) in upper.chain(lower).chain(repeat) {
         frame.push(kind)?;
-        let (source, origin) = &sources[first + temporary];
+        let (source, origin, hint) = &sources[first + temporary];
+        // javac duplicates the array reference for each initializer store.
+        if let Some(hint @ Hint::ExactArray(_)) = hint {
+            frame.set_top_hint(*hint);
+        }
         if let Some(source) = source {
             frame.describe(source.clone());
         }
@@ -2262,7 +2785,7 @@ impl IncomingHints {
 struct Frame {
     operands: null_detail::Operands,
     producer: Option<usize>,
-    facts: NullFacts,
+    facts: FlowFacts,
     // Value stack height through the index of a successfully read pair.
     checked_index: Option<usize>,
     locals: Vec<Option<Value>>,
@@ -2319,7 +2842,7 @@ impl Frame {
         Ok(Self {
             operands: null_detail::Operands::default(),
             producer: None,
-            facts: NullFacts::default(),
+            facts: FlowFacts::default(),
             checked_index: None,
             locals: slots,
             stack,
@@ -2624,6 +3147,9 @@ enum Location {
     Java(u16),
     Operand(usize),
     Temporary(usize),
+    LoopField,
+    Presence(u16),
+    IteratorStep,
     ProgramCounter,
     Condition,
     CaughtException,

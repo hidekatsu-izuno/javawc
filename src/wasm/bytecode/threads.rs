@@ -51,6 +51,7 @@ pub(super) const RANDOM_INITIALIZED: u32 = 21;
 const STOP_REQUEST: u32 = 22;
 pub(super) const SCOPED_BINDINGS: u32 = 30;
 pub(super) const SCOPES: u32 = 31;
+pub(super) const SUBJECT: u32 = 32;
 
 pub(super) const NEW: i32 = 0;
 pub(super) const RUNNABLE: i32 = 1;
@@ -106,6 +107,7 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I64,
     ValType::I64,
+    PAYLOAD,
     PAYLOAD,
     PAYLOAD,
 ];
@@ -985,6 +987,7 @@ fn initial_fields(
         W::I64Const(0),
         W::I64Const(0),
         W::I64Const(0),
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
     ]

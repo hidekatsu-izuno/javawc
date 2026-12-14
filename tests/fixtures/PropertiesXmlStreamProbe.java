@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
+import javax.xml.transform.TransformerException;
 
 public final class PropertiesXmlStreamProbe {
     private static final String XML = "<!DOCTYPE properties SYSTEM 'http://java.sun.com/dtd/properties.dtd'>"
@@ -61,6 +62,10 @@ public final class PropertiesXmlStreamProbe {
         } catch (Exception error) {
             for (Throwable cause = error; cause != null; cause = cause.getCause()) {
                 System.out.println(cause.getClass().getName() + " " + (cause == output.original));
+                if (cause instanceof TransformerException) {
+                    TransformerException wrapped = (TransformerException) cause;
+                    System.out.println("no locator: " + (wrapped.getLocator() == null));
+                }
             }
         }
         System.out.println(output.trace.toString() + " bytes=" + output.bytes + " singles=" + output.singles);

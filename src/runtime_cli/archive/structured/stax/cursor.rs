@@ -409,7 +409,10 @@ impl Cursor {
                 }
                 _ => return Err(abi::ILLEGAL_STATE),
             },
-            abi::ENCODING => self.document.as_ref().and_then(|doc| doc.encoding),
+            abi::ENCODING => self.document.as_ref().and_then(|doc| match doc.encoding {
+                Some("CP037") => doc.scheme.as_deref().or(doc.encoding),
+                other => other,
+            }),
             abi::ENCODING_SCHEME => self.document.as_ref().and_then(|doc| doc.scheme.as_deref()),
             abi::VERSION => self
                 .document

@@ -22,6 +22,57 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
+        Import::GssOid.name(),
+        |mut caller: Caller<'_, T>, op: i32, data: GuestArray, template: GuestArray| {
+            // RFC 2743 section 3.2 exported name token for Kerberos V5.
+            const HEADER: &[u8] = &[4, 1, 0, 11, 6, 9, 42, 134, 72, 134, 247, 18, 1, 2, 2];
+            if op == 0 || op == 2 {
+                let Ok(text) = String::from_utf16(&units(&mut caller, &data)?) else {
+                    return Ok(None);
+                };
+                let encoded = if op == 0 {
+                    let Some(body) = oid_bytes(&text) else {
+                        return Ok(None);
+                    };
+                    der(6, &body)
+                } else {
+                    let mut token = HEADER.to_vec();
+                    token.extend_from_slice(&u32::try_from(text.len())?.to_be_bytes());
+                    token.extend_from_slice(text.as_bytes());
+                    token
+                };
+                return Ok(Some(bytes_array(&mut caller, &template, &encoded)?));
+            }
+            let length = i32::try_from(data.len(&caller)?)?;
+            let bytes = super::super::read_bytes(&mut caller, &data, 0, length)?;
+            let text = (|| match op {
+                1 => {
+                    let mut tail = bytes.as_slice();
+                    let (6, body) = next_element(&mut tail)? else {
+                        return None;
+                    };
+                    if !tail.is_empty() {
+                        return None;
+                    }
+                    decode_oid(body)
+                }
+                3 => {
+                    let rest = bytes.strip_prefix(HEADER)?;
+                    let (len, rest) = rest.split_at_checked(4)?;
+                    if u32::from_be_bytes(len.try_into().ok()?) as usize != rest.len() {
+                        return None;
+                    }
+                    String::from_utf8(rest.to_vec()).ok()
+                }
+                4 => std::str::from_utf8(&bytes).ok().map(str::to_owned),
+                _ => None,
+            })();
+            text.map(|s| char_array(&mut caller, &template, s.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::Pkcs12AttributeEncode.name(),
         |mut caller: Caller<'_, T>, name: GuestArray, value: GuestArray, template: GuestArray| {
             let name = String::from_utf16_lossy(&units(&mut caller, &name)?);

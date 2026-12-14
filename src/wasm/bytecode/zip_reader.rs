@@ -22,7 +22,7 @@ use wasm_encoder::{Instruction as W, ValType};
 
 use crate::java::classfile::{PROTECTED, PUBLIC};
 
-use super::{Body, exceptions::Builtin, link::Linker};
+use super::{Body, exceptions::Builtin, link::Linker, resource::StreamMethod};
 
 pub(super) use file::STREAM_OWNER;
 
@@ -43,6 +43,8 @@ pub(super) enum Class {
     JarEntries,
     VersionedEntries,
     Error,
+    JarException,
+    ZipError,
     Inflater,
     Deflater,
     Deflating,
@@ -62,7 +64,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 33] = [
         Self::Inflating,
         Self::DeflaterInput,
         Self::InflaterOutput,
@@ -78,6 +80,8 @@ impl Class {
         Self::JarEntries,
         Self::VersionedEntries,
         Self::Error,
+        Self::JarException,
+        Self::ZipError,
         Self::Inflater,
         Self::Deflater,
         Self::Deflating,
@@ -113,6 +117,8 @@ impl Class {
             Self::VersionedEntries => "javawc/internal/VersionedJarIterator",
             Self::JarEntries => "javawc/internal/JarFileEntryIterator",
             Self::Error => "java/util/zip/ZipException",
+            Self::JarException => "java/util/jar/JarException",
+            Self::ZipError => "java/util/zip/ZipError",
             Self::Inflater => "java/util/zip/Inflater",
             Self::Deflater => "java/util/zip/Deflater",
             Self::Deflating => "java/util/zip/DeflaterOutputStream",
@@ -160,6 +166,8 @@ impl Class {
             Self::Manifest | Self::Attributes | Self::AttributeName => Builtin::Object,
             Self::FileInput => Builtin::InputStream,
             Self::Error => Builtin::IOException,
+            Self::JarException => Builtin::ZipReader(Self::Error),
+            Self::ZipError => Builtin::InternalError,
             Self::DataFormat => Builtin::Exception,
         }
     }
@@ -186,7 +194,7 @@ impl Class {
             Self::Crc | Self::Crc32c | Self::Adler => checksum::FIELDS,
             Self::CheckedInput | Self::CheckedOutput => &[super::exceptions::PAYLOAD],
             Self::Checksum => &[],
-            Self::Error | Self::DataFormat => &[],
+            Self::Error | Self::DataFormat | Self::JarException | Self::ZipError => &[],
             Self::Manifest => manifest::FIELDS,
             Self::Attributes => manifest::attributes::FIELDS,
             Self::AttributeName => manifest::attributes::NAME_FIELDS,
@@ -197,6 +205,7 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Input(input::Method),
+    Bulk(StreamMethod),
     Inflating(inflating::Method),
     Reverse(reverse::Method),
     GzipInput(gzip_input::Method),
@@ -214,9 +223,22 @@ pub(super) enum Method {
 }
 
 impl Method {
+    // Since JDK 20 these declarations explicitly describe the entry boundary.
+    // Use InputStream's loops so that overridden read and skip methods still run.
+    runtime_methods! {
+        [fn] class, name, descriptor => Self;
+        (Class::Input, "readAllBytes", "()[B") => Self::Bulk(StreamMethod::ReadAll),
+        (Class::Input, "readNBytes", "(I)[B") => Self::Bulk(StreamMethod::ReadN),
+        (Class::Input, "readNBytes", "([BII)I") => Self::Bulk(StreamMethod::ReadNInto),
+        (Class::Input, "skipNBytes", "(J)V") => Self::Bulk(StreamMethod::SkipN),
+        (Class::Input, "transferTo", "(Ljava/io/OutputStream;)J") => Self::Bulk(StreamMethod::TransferTo),
+    }
+
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         match class {
-            Class::Input => input::Method::operation(class, name, descriptor).map(Self::Input),
+            Class::Input => input::Method::operation(class, name, descriptor)
+                .map(Self::Input)
+                .or_else(|| Self::operation(class, name, descriptor)),
             Class::DeflaterInput | Class::InflaterOutput => {
                 reverse::Method::operation(class, name, descriptor).map(Self::Reverse)
             }
@@ -261,7 +283,7 @@ impl Method {
             | Class::CheckedOutput => {
                 checksum::Method::operation(class, name, descriptor).map(Self::Checksum)
             }
-            Class::Error | Class::DataFormat => None,
+            Class::Error | Class::DataFormat | Class::JarException | Class::ZipError => None,
             Class::Manifest => {
                 manifest::Method::operation(class, name, descriptor).map(Self::Manifest)
             }
@@ -274,6 +296,7 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         input::Method::operation_signatures(class)
+            .chain(Self::operation_signatures(class))
             .chain(inflating::Method::operation_signatures(class))
             .chain(reverse::Method::operation_signatures(class))
             .chain(gzip_input::Method::operation_signatures(class))
@@ -294,6 +317,8 @@ impl Method {
         match self {
             Self::Entry(entry::Method::GetLocal | entry::Method::SetLocal) => 9,
             Self::File(file::Method::VersionedStream) => 10,
+            Self::File(file::Method::Display) => 23,
+            Self::Bulk(_) => 20,
             Self::Codec(method, _) => method.since(),
             Self::Checksum(method) => method.since(),
             Self::JarVersion(method) => method.since(),
@@ -323,6 +348,7 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Bulk(method) => return method.emit(Builtin::InputStream, class, linker, code),
             Self::Input(method) => method.emit(class, linker, &mut code)?,
             Self::Reverse(method) => method.emit(class, linker, &mut code)?,
             Self::Inflating(method) => method.emit(class, linker, &mut code)?,
@@ -399,6 +425,7 @@ pub(super) fn checked_exceptions(
             | input::Method::Skip
             | input::Method::Close,
         ) => Some(&["java/io/IOException"]),
+        Method::Bulk(_) => Some(&["java/io/IOException"]),
         Method::Reverse(method) if method.throws_io() => Some(&["java/io/IOException"]),
         Method::Inflating(method) if method.throws_io() => Some(&["java/io/IOException"]),
         Method::GzipInput(_) => Some(&["java/io/IOException"]),

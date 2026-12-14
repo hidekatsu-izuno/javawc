@@ -1,0 +1,151 @@
+use super::{Class, Class::*};
+pub(super) fn entries(kind: Class) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        CallbackHandler => &[("handle", "([Ljavax/security/auth/callback/Callback;)V")],
+        UnsupportedCallbackException => &[
+            ("<init>", "(Ljavax/security/auth/callback/Callback;)V"),
+            (
+                "<init>",
+                "(Ljavax/security/auth/callback/Callback;Ljava/lang/String;)V",
+            ),
+            ("getCallback", "()Ljavax/security/auth/callback/Callback;"),
+        ],
+        NameCallback => &[
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            ("getPrompt", "()Ljava/lang/String;"),
+            ("getDefaultName", "()Ljava/lang/String;"),
+            ("setName", "(Ljava/lang/String;)V"),
+            ("getName", "()Ljava/lang/String;"),
+        ],
+        LanguageCallback => &[
+            ("<init>", "()V"),
+            ("setLocale", "(Ljava/util/Locale;)V"),
+            ("getLocale", "()Ljava/util/Locale;"),
+        ],
+        ChoiceCallback => &[
+            ("<init>", "(Ljava/lang/String;[Ljava/lang/String;IZ)V"),
+            ("getPrompt", "()Ljava/lang/String;"),
+            ("getChoices", "()[Ljava/lang/String;"),
+            ("getDefaultChoice", "()I"),
+            ("allowMultipleSelections", "()Z"),
+            ("setSelectedIndex", "(I)V"),
+            ("setSelectedIndexes", "([I)V"),
+            ("getSelectedIndexes", "()[I"),
+        ],
+        TextInputCallback => &[
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            ("getPrompt", "()Ljava/lang/String;"),
+            ("getDefaultText", "()Ljava/lang/String;"),
+            ("setText", "(Ljava/lang/String;)V"),
+            ("getText", "()Ljava/lang/String;"),
+        ],
+        PasswordCallback => &[
+            ("<init>", "(Ljava/lang/String;Z)V"),
+            ("getPrompt", "()Ljava/lang/String;"),
+            ("isEchoOn", "()Z"),
+            ("setPassword", "([C)V"),
+            ("getPassword", "()[C"),
+            ("clearPassword", "()V"),
+        ],
+        ConfirmationCallback => &[
+            ("<init>", "(III)V"),
+            ("<init>", "(I[Ljava/lang/String;I)V"),
+            ("<init>", "(Ljava/lang/String;III)V"),
+            ("<init>", "(Ljava/lang/String;I[Ljava/lang/String;I)V"),
+            ("getPrompt", "()Ljava/lang/String;"),
+            ("getMessageType", "()I"),
+            ("getOptionType", "()I"),
+            ("getOptions", "()[Ljava/lang/String;"),
+            ("getDefaultOption", "()I"),
+            ("setSelectedIndex", "(I)V"),
+            ("getSelectedIndex", "()I"),
+        ],
+        TextOutputCallback => &[
+            ("<init>", "(ILjava/lang/String;)V"),
+            ("getMessageType", "()I"),
+            ("getMessage", "()Ljava/lang/String;"),
+        ],
+        Callback => &[],
+        SaslClient | ClientImpl => &[
+            ("getMechanismName", "()Ljava/lang/String;"),
+            ("hasInitialResponse", "()Z"),
+            ("evaluateChallenge", "([B)[B"),
+            ("isComplete", "()Z"),
+            ("unwrap", "([BII)[B"),
+            ("wrap", "([BII)[B"),
+            (
+                "getNegotiatedProperty",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+            ),
+            ("dispose", "()V"),
+        ],
+        RealmCallback => &[
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/String;)V"),
+        ],
+        AuthenticationException => &[
+            ("<init>", "()V"),
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V"),
+        ],
+        SaslServerFactory | ServerFactoryImpl => &[
+            (
+                "createSaslServer",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljavax/security/auth/callback/CallbackHandler;)Ljavax/security/sasl/SaslServer;",
+            ),
+            ("getMechanismNames", "(Ljava/util/Map;)[Ljava/lang/String;"),
+        ],
+        SaslException => &[
+            ("<init>", "()V"),
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V"),
+            ("getCause", "()Ljava/lang/Throwable;"),
+            ("initCause", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;"),
+            ("toString", "()Ljava/lang/String;"),
+        ],
+        SaslClientFactory | FactoryImpl => &[
+            (
+                "createSaslClient",
+                "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljavax/security/auth/callback/CallbackHandler;)Ljavax/security/sasl/SaslClient;",
+            ),
+            ("getMechanismNames", "(Ljava/util/Map;)[Ljava/lang/String;"),
+        ],
+        SaslServer | ServerImpl => &[
+            ("getMechanismName", "()Ljava/lang/String;"),
+            ("evaluateResponse", "([B)[B"),
+            ("isComplete", "()Z"),
+            ("getAuthorizationID", "()Ljava/lang/String;"),
+            ("unwrap", "([BII)[B"),
+            ("wrap", "([BII)[B"),
+            (
+                "getNegotiatedProperty",
+                "(Ljava/lang/String;)Ljava/lang/Object;",
+            ),
+            ("dispose", "()V"),
+        ],
+        RealmChoiceCallback => &[("<init>", "(Ljava/lang/String;[Ljava/lang/String;IZ)V")],
+        Sasl => &[
+            (
+                "createSaslClient",
+                "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljavax/security/auth/callback/CallbackHandler;)Ljavax/security/sasl/SaslClient;",
+            ),
+            (
+                "createSaslServer",
+                "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljavax/security/auth/callback/CallbackHandler;)Ljavax/security/sasl/SaslServer;",
+            ),
+            ("getSaslClientFactories", "()Ljava/util/Enumeration;"),
+            ("getSaslServerFactories", "()Ljava/util/Enumeration;"),
+        ],
+        AuthorizeCallback => &[
+            ("<init>", "(Ljava/lang/String;Ljava/lang/String;)V"),
+            ("getAuthenticationID", "()Ljava/lang/String;"),
+            ("getAuthorizationID", "()Ljava/lang/String;"),
+            ("isAuthorized", "()Z"),
+            ("setAuthorized", "(Z)V"),
+            ("getAuthorizedID", "()Ljava/lang/String;"),
+            ("setAuthorizedID", "(Ljava/lang/String;)V"),
+        ],
+    }
+}

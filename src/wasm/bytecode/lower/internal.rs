@@ -1,0 +1,250 @@
+//! Narrow only the direct Wasm entry. The JVM descriptor continues to drive
+//! verification, stack maps, diagnostics and ordinary/reflective invocation.
+use super::*;
+use crate::java::classfile::{NATIVE, PRIVATE, STATIC, SYNCHRONIZED};
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(in crate::wasm::bytecode) struct Reduction {
+    unused: u32,
+    pub(in crate::wasm::bytecode) discard: bool,
+}
+
+impl Reduction {
+    pub(super) fn analyze<R: Read + Seek>(
+        owner: u32,
+        method: &MethodRef,
+        signature: &Signature,
+        drop_width: usize,
+        link: &mut Linker<R>,
+    ) -> Option<Self> {
+        if signature.params.len() > 32
+            || (signature.params.is_empty() && drop_width == 0)
+            || method.class != link.classes.name(owner)
+            || link.verifies_references_at_runtime(owner)
+            || crate::wasm::split::enabled()
+        {
+            return None;
+        }
+        let file = link.classes.file(owner)?;
+        let helper = file
+            .methods
+            .iter()
+            .find(|m| m.name == method.name && m.descriptor == method.descriptor)?;
+        if helper.access & (PRIVATE | STATIC | NATIVE | SYNCHRONIZED) != PRIVATE | STATIC {
+            return None;
+        }
+        let body = helper.code.as_ref()?;
+        if body.bytes.len() > 512 {
+            return None;
+        }
+        let ops = decode::instructions(&file, &body.bytes).ok()?;
+        let mut reduction = Self::from_ops(signature, drop_width, &ops)?;
+        // Avoid duplicating a method just because some direct callers pop
+        // its result. Decode each declaring class at most once for this test.
+        if reduction.discard {
+            let consumed = link
+                .consumed_results
+                .entry(owner)
+                .or_insert_with(|| consumed_results(&file));
+            if consumed.as_ref().is_none_or(|used| used.contains(method)) {
+                reduction.discard = false;
+            }
+        }
+        (reduction.unused != 0 || reduction.discard).then_some(reduction)
+    }
+
+    fn from_ops(signature: &Signature, drop_width: usize, ops: &[(usize, Op)]) -> Option<Self> {
+        // Account for both JVM slots of long/double, including a later store
+        // reusing the second half or overwriting it from a preceding slot.
+        let mut touched = 0u64;
+        for (_, op) in ops {
+            let (slot, width) = match op {
+                Op::Load(kind, slot) | Op::Store(kind, slot) => (*slot, kind.slots()),
+                Op::Increment(slot, _) => (*slot, 1),
+                Op::Jsr { .. } | Op::Ret(_) => return None,
+                _ => continue,
+            };
+            if slot < 64 {
+                touched |= ((1u64 << width) - 1) << slot;
+            }
+        }
+        let mut unused = 0;
+        let mut slot = 0;
+        for (i, kind) in signature.params.iter().enumerate() {
+            let bits = ((1u64 << kind.slots()) - 1) << slot;
+            if touched & bits == 0 {
+                unused |= 1 << i;
+            }
+            slot += kind.slots();
+        }
+        let discard = signature.result.is_some_and(|v| v.slots() == drop_width);
+        (unused != 0 || discard).then_some(Self { unused, discard })
+    }
+
+    pub(in crate::wasm::bytecode) fn apply(self, signature: &mut Signature) {
+        let mut index = 0;
+        signature.params.retain(|_| {
+            let keep = self.unused & (1 << index) == 0;
+            index += 1;
+            keep
+        });
+        if self.discard {
+            signature.result = None;
+        }
+    }
+
+    pub(super) fn remap(self, locals: &mut Locals) {
+        locals.indices.retain(|_, index| {
+            let bit = 1u32 << *index;
+            if self.unused & bit != 0 {
+                return false;
+            }
+            *index -= (self.unused & (bit - 1)).count_ones();
+            true
+        });
+        locals.params -= self.unused.count_ones();
+    }
+
+    pub(super) fn arguments(self, params: &[Value], locals: &mut Locals, code: &mut Instructions) {
+        if self.unused == 0 {
+            return;
+        }
+        let first = self.unused.trailing_zeros() as usize;
+        // Simple producers can disappear without changing instruction offsets.
+        // A single Java argument can also be a call or a throwing expression.
+        if let Some(start) = code.len().checked_sub(params.len() - first)
+            && code[start..].iter().all(pure)
+        {
+            for (i, op) in code[start..].iter_mut().enumerate() {
+                if self.unused & (1 << (first + i)) != 0 {
+                    *op = W::Nop;
+                }
+            }
+            return;
+        }
+        // Save live arguments above the first hole. Everything has already
+        // run left to right, including discarded expressions.
+        for (i, &kind) in params.iter().enumerate().skip(first).rev() {
+            if self.unused & (1 << i) == 0 {
+                code.push(W::LocalSet(locals.index(Location::Temporary(i), kind)));
+            } else {
+                code.push(W::Drop);
+            }
+        }
+        for (i, &kind) in params.iter().enumerate().skip(first) {
+            if self.unused & (1 << i) == 0 {
+                code.push(W::LocalGet(locals.index(Location::Temporary(i), kind)));
+            }
+        }
+    }
+}
+
+fn consumed_results(file: &ClassFile) -> Option<HashSet<MethodRef>> {
+    let mut used = HashSet::new();
+    for method in &file.methods {
+        let Some(body) = &method.code else { continue };
+        let ops = decode::instructions(file, &body.bytes).ok()?;
+        for (pos, (_, op)) in ops.iter().enumerate() {
+            let Op::Call {
+                kind: CallKind::Static,
+                method: callee,
+                ..
+            } = op
+            else {
+                continue;
+            };
+            if callee.class != file.name || callee.descriptor.ends_with(")V") {
+                continue;
+            }
+            let width = if callee.descriptor.ends_with(")J") || callee.descriptor.ends_with(")D") {
+                2
+            } else {
+                1
+            };
+            if !matches!(ops.get(pos + 1), Some((_, Op::Drop(n))) if *n == width) {
+                used.insert(callee.clone());
+            }
+        }
+    }
+    Some(used)
+}
+
+pub(super) fn pure(op: &W<'_>) -> bool {
+    matches!(
+        op,
+        W::LocalGet(_)
+            | W::I32Const(_)
+            | W::I64Const(_)
+            | W::F32Const(_)
+            | W::F64Const(_)
+            | W::RefNull(_)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Value::{Double, Int, Long};
+
+    #[test]
+    fn parameters_follow_java_slots_but_wasm_indices_are_dense() {
+        let mut sig = Signature {
+            params: vec![Long, Double, Int, Int],
+            result: Some(Long),
+        };
+        let ops = [(0, Op::Load(Int, 4)), (1, Op::Increment(5, 1))];
+        let mut locals = Locals::new(&sig);
+        let r = Reduction::from_ops(&sig, 2, &ops).unwrap();
+        r.remap(&mut locals);
+        r.apply(&mut sig);
+        assert_eq!(sig.params, [Int, Int]);
+        assert_eq!(sig.result, None);
+        assert_eq!(locals.index(Location::Java(4), Int), 0);
+        assert_eq!(locals.index(Location::Java(5), Int), 1);
+        assert_eq!(locals.index(Location::Java(6), Long), 2);
+        assert_eq!(locals.params, 2);
+    }
+
+    #[test]
+    fn overlapping_store_and_wrong_pop_width_cannot_remove_values() {
+        let sig = Signature {
+            params: vec![Long, Double],
+            result: Some(Int),
+        };
+        assert!(Reduction::from_ops(&sig, 2, &[(0, Op::Store(Long, 1))]).is_none());
+        assert!(Reduction::from_ops(&sig, 1, &[(0, Op::Ret(2))]).is_none());
+    }
+
+    #[test]
+    fn unused_middle_argument_preserves_calls_and_later_operands() {
+        let sig = Signature {
+            params: vec![Int, Long, Int],
+            result: None,
+        };
+        let r = Reduction {
+            unused: 2,
+            discard: false,
+        };
+        let mut locals = Locals::new(&sig);
+        let mut code = vec![W::Call(0), W::Call(1), W::LocalGet(2)];
+        r.arguments(&sig.params, &mut locals, &mut code);
+        assert!(matches!(
+            code.as_slice(),
+            [
+                W::Call(0),
+                W::Call(1),
+                W::LocalGet(2),
+                W::LocalSet(3),
+                W::Drop,
+                W::LocalGet(3)
+            ]
+        ));
+        let mut code = vec![W::Call(0), W::I64Const(3), W::LocalGet(2)];
+        r.arguments(&sig.params, &mut locals, &mut code);
+        assert!(matches!(
+            code.as_slice(),
+            [W::Call(0), W::Nop, W::LocalGet(2)]
+        ));
+    }
+}

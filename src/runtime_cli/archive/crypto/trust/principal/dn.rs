@@ -5,6 +5,10 @@ use openssl::{asn1::Asn1Object, x509::X509Name};
 use super::tlv;
 
 pub(super) fn read(text: &str) -> Option<X509Name> {
+    read_mapped(text, &super::Aliases::default())
+}
+
+pub(super) fn read_mapped(text: &str, aliases: &super::Aliases) -> Option<X509Name> {
     let mut input = text.trim_start_matches([' ', '\n']);
     let mut rdns = Vec::new();
     while !input.is_empty() {
@@ -12,7 +16,14 @@ pub(super) fn read(text: &str) -> Option<X509Name> {
         loop {
             let equals = input.find('=')?;
             let keyword = input[..equals].trim().to_ascii_uppercase();
-            let identifier = oid(&keyword)?;
+            let identifier = if let Some(mapped) = aliases.get(&keyword) {
+                if !mapped.as_bytes().first()?.is_ascii_digit() {
+                    return None;
+                }
+                oid(mapped)?
+            } else {
+                oid(&keyword)?
+            };
             let value_start = input[equals + 1..].trim_start_matches([' ', '\n']);
             let (value, remaining) = split_value(value_start)?;
             let mut attribute = Vec::new();

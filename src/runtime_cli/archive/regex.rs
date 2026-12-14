@@ -295,6 +295,33 @@ impl Matcher {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::RegexCompactMatch.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, a: i64, b: i64, c: i64| -> Result<i32> {
+            let len = input.len(&caller)? as usize;
+            if len > abi::compact::LIMIT && !abi::compact::variable(a) {
+                return Ok(0);
+            }
+            let mut buffer = [0; abi::compact::LIMIT];
+            let mut offset = 0;
+            while offset < len {
+                let count = (len - offset).min(buffer.len());
+                let text = &mut buffer[..count];
+                input.copy_i16_range_to_slice(&mut caller, offset as u32, text)?;
+                let matched = if offset == 0 {
+                    abi::compact::matches([a, b, c], text)
+                } else {
+                    abi::compact::matches_tail(a, text)
+                };
+                if !matched {
+                    return Ok(0);
+                }
+                offset += count;
+            }
+            Ok(i32::from(len != 0))
+        },
+    )?;
     linker.func_wrap(MODULE, Import::RegexCompile.name(), compile::<T>)?;
     linker.func_wrap(
         MODULE,
