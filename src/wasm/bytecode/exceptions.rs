@@ -12,6 +12,7 @@ use std::{borrow::Cow, collections::HashMap, fmt, sync::LazyLock};
 use wasm_encoder::{BlockType, Catch, HeapType, Instruction as W, RefType, ValType};
 
 use super::{
+    prefs,
     annotation, base64, beans,
     boxing::{self, Primitive},
     builder, collections, compiler, concurrent, desktop,
@@ -51,6 +52,7 @@ pub(super) enum Builtin {
     Document(super::documents::Class),
     Writer(super::writers::Class),
     Base64(base64::Class),
+    Prefs(prefs::Class),
     Beans(beans::Class),
     Naming(naming::Class),
     Sql(sql::Class),
@@ -300,6 +302,7 @@ impl Builtin {
             Self::Writer(class) => class.name(),
             Self::Base64(class) => class.name(),
             Self::Naming(class) => class.name(),
+            Self::Prefs(class) => class.name(),
             Self::Beans(class) => class.name(),
             Self::Sql(class) => class.name(),
             Self::Desktop(class) => class.name(),
@@ -838,6 +841,7 @@ impl Builtin {
             .chain(super::writers::Class::ALL.into_iter().map(Self::Writer))
             .chain(base64::Class::ALL.iter().copied().map(Self::Base64))
             .chain(naming::Class::ALL.iter().copied().map(Self::Naming))
+            .chain(prefs::Class::ALL.iter().copied().map(Self::Prefs))
             .chain(beans::Class::ALL.iter().copied().map(Self::Beans))
             .chain(sql::Class::ALL.iter().copied().map(Self::Sql))
             .chain(desktop::Class::ALL.iter().copied().map(Self::Desktop))
@@ -888,6 +892,12 @@ impl Builtin {
         )
     }
     pub fn since(self) -> u16 {
+        match self {
+            Self::Http(http::Class::UrlHandlerProvider) => return 9,
+            Self::Http(http::Class::Resolver | http::Class::LookupPolicy | http::Class::ResolverProvider
+                | http::Class::ResolverConfig | http::Class::BuiltinResolver | http::Class::ResolverConfigImpl) => return 18,
+            _ => {}
+        }
         if matches!(self, Self::Text(super::text::Class::CompactNumberFormat | super::text::Class::NumberStyle)) {
             return 12;
         }
@@ -960,6 +970,9 @@ impl Builtin {
             return class.since();
         }
         if matches!(self, Self::SystemLogging(_)) {
+            return 9;
+        }
+        if self == Self::Document(super::documents::Class::ElementTraversal) {
             return 9;
         }
         if self == Self::Document(super::documents::Class::NullReader) {
@@ -1042,6 +1055,12 @@ impl Builtin {
                 | Self::InvalidModuleDescriptorException
         ) {
             return 9;
+        }
+        if matches!(
+            self,
+            Self::Crypto(super::crypto::Class::AsymmetricKey | super::crypto::Class::DerEncodable)
+        ) {
+            return 25;
         }
         if self == Self::Crypto(super::crypto::Class::SecureRandomParameters) {
             9
@@ -1127,6 +1146,7 @@ impl Builtin {
             Self::Writer(class) => Some(class.parent()),
             Self::Base64(class) => Some(class.parent()),
             Self::Naming(class) => Some(class.parent()),
+            Self::Prefs(class) => Some(class.parent()),
             Self::Beans(class) => Some(class.parent()),
             Self::Sql(class) => Some(class.parent()),
             Self::Desktop(class) => Some(class.parent()),
@@ -1607,6 +1627,9 @@ impl Builtin {
             return naming::Method::operation(class, name, descriptor)
                 .map(|method| BuiltinMethod::Naming(class, method));
         }
+        if let Self::Prefs(class) = self {
+            return prefs::Method::find(class, name, descriptor).map(BuiltinMethod::Prefs);
+        }
         if let Self::Beans(class) = self {
             return beans::Method::find(class, name, descriptor).map(BuiltinMethod::Beans);
         }
@@ -2021,6 +2044,7 @@ impl Builtin {
                 Self::SystemLogging(super::logging::system::Class::Logger)
             )
             || matches!(self, Self::Naming(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Prefs(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Beans(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Http(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Concurrent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2222,6 +2246,7 @@ pub(super) enum BuiltinMethod {
     Writer(super::writers::Method),
     Base64(base64::Class, base64::Method),
     Naming(naming::Class, naming::Method),
+    Prefs(prefs::Method),
     Beans(beans::Method),
     Sql(sql::Method),
     Desktop(desktop::Method),
@@ -2629,6 +2654,9 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::Naming(_, method) = self {
+            return method.access();
+        }
+        if let Self::Prefs(method) = self {
             return method.access();
         }
         if let Self::Beans(method) = self {

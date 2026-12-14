@@ -347,15 +347,19 @@ impl UrlMethod {
                     class,
                 )?
                 .expect("context URL constructor");
+            if !factory::discovery(linker) {
+                code.extend([
+                    W::GlobalGet(factory::installed(linker)),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(linker.native_url_constructor()),
+                    W::Return,
+                    W::End,
+                ]);
+            }
             code.extend([
-                W::GlobalGet(factory::installed(linker)),
-                W::RefIsNull,
-                W::If(BlockType::Empty),
-                W::LocalGet(0),
-                W::LocalGet(1),
-                W::Call(linker.native_url_constructor()),
-                W::Return,
-                W::End,
                 W::LocalGet(0),
                 W::RefNull(NULL_REF),
                 W::LocalGet(1),

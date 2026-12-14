@@ -240,16 +240,17 @@ pub(super) fn seed_bytes(
         W::LocalSet(fill),
     ]);
     repair(fill, 2 + xor_start, words, true, tmp, code);
-    let low = state_words - 1;
-    store(
-        class,
-        low,
-        [W::LocalGet(2 + low), W::I64Const(1), W::I64Or],
-        code,
-    );
+    // A pure xor generator has no LCG prefix and must preserve every seed bit.
     let slots = if ring.is_some() { xor_start } else { count };
     for slot in 0..slots {
-        if slot != low {
+        if slot + 1 == state_words {
+            store(
+                class,
+                slot,
+                [W::LocalGet(slot + 2), W::I64Const(1), W::I64Or],
+                code,
+            );
+        } else {
             store(class, slot, [W::LocalGet(slot + 2)], code);
         }
     }
@@ -445,7 +446,7 @@ fn xoroshiro128(class: u32, base: u32, code: &mut Vec<W<'static>>) {
     );
 }
 
-fn xoshiro256(class: u32, base: u32, code: &mut Vec<W<'static>>) {
+pub(super) fn xoshiro256(class: u32, base: u32, code: &mut Vec<W<'static>>) {
     // Compute every new word from a snapshot, keeping x1 for the shift.
     let (x0, x1, x2, x3) = (1, 2, 3, 4);
     for i in 0..4 {

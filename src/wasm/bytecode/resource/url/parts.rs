@@ -41,13 +41,16 @@ pub(super) fn construct<R: Read + Seek>(
     if explicit_handler {
         code.extend([W::LocalGet(5), W::LocalSet(handler)]);
     }
+    code.extend([W::LocalGet(handler), W::RefIsNull]);
+    if !factory::discovery(linker) {
+        code.extend([
+            W::GlobalGet(factory::installed(linker)),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32And,
+        ]);
+    }
     code.extend([
-        W::LocalGet(handler),
-        W::RefIsNull,
-        W::GlobalGet(factory::installed(linker)),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::I32And,
         W::LocalGet(1),
         W::RefIsNull,
         W::I32Eqz,

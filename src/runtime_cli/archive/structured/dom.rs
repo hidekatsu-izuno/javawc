@@ -14,6 +14,7 @@ use super::{GuestArray, Handle, Node, char_array, data, units};
 mod adopt;
 mod attributes;
 mod copy;
+mod navigation;
 mod signature;
 mod transform;
 use attributes::Attribute;
@@ -566,18 +567,24 @@ impl Tree {
 }
 
 pub(super) fn parse(bytes: &[u8], aware: bool) -> Option<Xml> {
-    parse_xml(bytes, aware, true)
+    parse_xml(bytes, i32::from(aware), true)
 }
 
 pub(super) fn parse_characters(text: &str, aware: bool) -> Option<Xml> {
+    parse_text(text, i32::from(aware))
+}
+
+pub(super) fn parse_text(text: &str, flags: i32) -> Option<Xml> {
     // The reader has already decoded the input, irrespective of the declaration.
     let mut bytes = Vec::with_capacity(text.len() + 3);
     bytes.extend_from_slice(b"\xef\xbb\xbf");
     bytes.extend_from_slice(text.as_bytes());
-    parse_xml(&bytes, aware, false)
+    parse_xml(&bytes, flags, false)
 }
 
-fn parse_xml(bytes: &[u8], aware: bool, byte_input: bool) -> Option<Xml> {
+pub(super) fn parse_xml(bytes: &[u8], flags: i32, byte_input: bool) -> Option<Xml> {
+    let aware = flags & doc::PARSE_NAMESPACES != 0;
+    let coalesce = flags & doc::PARSE_COALESCE != 0;
     let mut tree = Tree::new();
     if byte_input {
         let encoding = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"<\0") {
@@ -671,7 +678,13 @@ fn parse_xml(bytes: &[u8], aware: bool, byte_input: bool) -> Option<Xml> {
                         }
                     }
                 }
-                XmlEvent::Text(text) if parent != 0 && !text.is_empty() => {
+                XmlEvent::Comment(_) if flags & doc::PARSE_SKIP_COMMENTS != 0 => {}
+                XmlEvent::Text(text) | XmlEvent::CData(text)
+                    if parent != 0 && (coalesce || matches!(event, XmlEvent::Text(_))) =>
+                {
+                    if text.is_empty() {
+                        return Ok(());
+                    }
                     let last = tree.nodes[parent].last;
                     if let Some(last) = last
                         && let Kind::Characters(doc::XML_TEXT_NODE, previous) =
@@ -803,6 +816,10 @@ impl Xml {
             let entry = &tree.nodes[at.id];
             let id = match op {
                 doc::ROOT => tree.root(at.id),
+                doc::FIRST_ELEMENT_CHILD => tree.element_from(entry.first, false),
+                doc::LAST_ELEMENT_CHILD => tree.element_from(entry.last, true),
+                doc::PREVIOUS_ELEMENT_SIBLING => tree.element_from(entry.previous, true),
+                doc::NEXT_ELEMENT_SIBLING => tree.element_from(entry.next, false),
                 doc::FIRST_CHILD => entry.first,
                 doc::LAST_CHILD => entry.last,
                 doc::PARENT => entry.parent,
@@ -867,6 +884,18 @@ impl Xml {
                 doc::LOCAL_NAME => name_data?.local()?,
                 doc::PREFIX => name_data?.prefix()?,
                 doc::NAMESPACE => name_data?.namespace.as_deref()?,
+                doc::LOOKUP_NAMESPACE => return tree.namespace_for(at.id, name),
+                doc::LOOKUP_PREFIX => return tree.prefix_for(at.id, name?),
+                doc::WHOLE_TEXT => {
+                    return Some(
+                        tree.text_run(at.id)
+                            .into_iter()
+                            .filter_map(|id| tree.nodes[id].value())
+                            .flatten()
+                            .copied()
+                            .collect(),
+                    );
+                }
                 doc::NODE_VALUE if entry.attribute().is_some() => {
                     return Some(tree.attribute_value(at.id));
                 }
@@ -893,6 +922,9 @@ impl Xml {
         let entry = &tree.nodes[at.id];
         match op {
             doc::NODE_TYPE => entry.node_type(),
+            doc::CHILD_ELEMENT_COUNT => tree.children(at.id)
+                .filter(|&id| tree.nodes[id].code() == doc::ELEMENT).count() as i32,
+            doc::STRICT_ERROR_CHECKING => i32::from(tree.metadata.strict),
             doc::HAS_CHILDREN => i32::from(
                 entry.count != 0 || entry.attribute().is_some_and(Attribute::has_inline_value),
             ),
@@ -987,6 +1019,21 @@ impl Xml {
         value: Option<Vec<u16>>,
     ) -> DomResult<i32> {
         self.with_tree(|at, tree| {
+            if op == doc::DOM_SET_PREFIX {
+                tree.set_prefix(at.id, name)?;
+                return Ok(0);
+            }
+            if op == doc::DOM_IS_DEFAULT_NAMESPACE {
+                let ns = name.map(|uri| uri.encode_utf16().collect::<Vec<_>>());
+                return Ok(i32::from(tree.namespace_for(at.id, None) == ns));
+            }
+            if op == doc::DOM_REPLACE_WHOLE {
+                return Ok(tree.replace_whole(at.id, value));
+            }
+            if matches!(op, doc::DOM_STRICT_ON | doc::DOM_STRICT_OFF) {
+                tree.metadata.strict = op == doc::DOM_STRICT_ON;
+                return Ok(0);
+            }
             if op == doc::DOM_NORMALIZE {
                 tree.normalize(at.id);
                 return Ok(0);
@@ -1222,6 +1269,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Ok(Node::Xml(tree.handle(&at.tree, id)))
             })?;
             ExternRef::new(&mut caller, node)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DomCompare.name(),
+        |caller: Caller<'_, T>, left: Handle, right: Handle, position: i32| -> Result<i32> {
+            Ok(xml(&caller, &left)?.compare(xml(&caller, &right)?, position != 0))
         },
     )?;
     linker.func_wrap(

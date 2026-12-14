@@ -379,6 +379,9 @@ pub(crate) fn platform_method_signature(
         ) => {
             return Some("()Ljava/util/Enumeration<Ljava/net/NetworkInterface;>;");
         }
+        ("java/net/spi/InetAddressResolver", "lookupByName", _) => {
+            return Some("(Ljava/lang/String;Ljava/net/spi/InetAddressResolver$LookupPolicy;)Ljava/util/stream/Stream<Ljava/net/InetAddress;>;");
+        }
         ("java/net/NetworkInterface", "getInetAddresses", "()Ljava/util/Enumeration;") => {
             return Some("()Ljava/util/Enumeration<Ljava/net/InetAddress;>;");
         }
@@ -1012,6 +1015,11 @@ pub(crate) fn platform_method_signature(
     }
     super::security_domain::privileged::method_signature(owner, name, descriptor)
         .or_else(|| super::naming::signature(owner, name, descriptor))
+        .or_else(|| {
+            (owner == "java/util/prefs/Preferences"
+                && matches!(name, "userNodeForPackage" | "systemNodeForPackage"))
+                .then_some("(Ljava/lang/Class<*>;)Ljava/util/prefs/Preferences;")
+        })
         .or_else(|| super::beans::signature(owner, name, descriptor))
         .or_else(|| super::language::predicate::signature(owner, name, descriptor))
         .or_else(|| super::sql::jdbc::signature(owner, name, descriptor))
@@ -1283,6 +1291,15 @@ pub(crate) fn platform_method_exceptions(
     {
         return exceptions;
     }
+    if matches!(
+        owner,
+        "java/util/prefs/Preferences" | "javawc/internal/MemoryPreferences"
+    ) && matches!(
+        name,
+        "clear" | "keys" | "childrenNames" | "nodeExists" | "removeNode" | "flush" | "sync"
+    ) {
+        return &["java/util/prefs/BackingStoreException"];
+    }
     if let Some(exceptions) = super::beans::checked_exceptions(owner, name, descriptor) {
         return exceptions;
     }
@@ -1349,6 +1366,7 @@ pub(crate) fn platform_method_exceptions(
         ("java/net/HttpURLConnection", "setRequestMethod", "(Ljava/lang/String;)V") => {
             &["java/net/ProtocolException"]
         }
+        ("java/net/spi/InetAddressResolver", "lookupByName" | "lookupByAddress", _) => &["java/net/UnknownHostException"],
         ("java/net/HttpURLConnection", "getResponseCode", "()I") => IO,
         ("java/net/HttpURLConnection", "getResponseMessage", "()Ljava/lang/String;") => IO,
         ("java/net/URLConnection", "connect", "()V") => IO,
@@ -2171,6 +2189,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::Naming(class) = builtin {
         return class.access();
     }
+    if let Builtin::Prefs(class) = builtin {
+        return class.access();
+    }
     if let Builtin::Beans(class) = builtin {
         return class.access();
     }
@@ -2428,6 +2449,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             vec![Builtin::Sam(super::sam::COMPARABLE)]
         }
         Builtin::Naming(class) => class.interfaces().to_vec(),
+        Builtin::Prefs(class) => class.interfaces().to_vec(),
         Builtin::Beans(class) => class.interfaces().to_vec(),
         Builtin::Sql(class) => class.interfaces(),
         Builtin::Desktop(class) => class.interfaces().to_vec(),
@@ -2642,7 +2664,10 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         ],
         Builtin::Http(class) => class.interfaces(release).to_vec(),
         Builtin::Servlet(class) => class.interfaces().to_vec(),
-        Builtin::Crypto(class) => class.interfaces().to_vec(),
+        Builtin::Crypto(class) => class.interfaces(release).to_vec(),
+        Builtin::Document(super::documents::Class::ElementImpl) if release == 8 => {
+            vec![Builtin::Document(super::documents::Class::Element)]
+        }
         Builtin::Document(class) => class.interfaces().to_vec(),
         Builtin::Writer(class) => class.interfaces().to_vec(),
         Builtin::Concurrent(concurrent::Class::ExecutorService) if release >= 19 => {
@@ -2922,6 +2947,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .map(str::to_owned)
             .collect();
         let descriptors: Vec<String> = match builtin {
+            Builtin::Prefs(class) => super::prefs::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             Builtin::Beans(class) => super::beans::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -3165,6 +3194,8 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Http(
                 class @ (super::http::Class::Uri
                 | super::http::Class::Client
+                | super::http::Class::ResolverProvider
+                | super::http::Class::UrlHandlerProvider
                 | super::http::Class::Request
                 | super::http::Class::WebSocketHandshake),
             ) => super::http::Method::signatures(class)

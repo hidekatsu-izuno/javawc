@@ -63,9 +63,12 @@ mod class_names;
 mod final_methods;
 mod module_linkage;
 mod shared_mirrors;
+pub(super) mod builder_join;
+pub(super) mod immediate;
 mod literal_hash;
 mod remainder;
 mod simple_methods;
+mod sparse_switch;
 mod validation;
 
 use batches::Batches;
@@ -400,6 +403,7 @@ enum Task {
     LambdaInvoke(u32, usize),
     IntegralChars,
     ConcatStrings(u32),
+    SparseSwitch(u32),
     BitSetHelper(collections::BitSetHelper),
     ListHelper(collections::ListHelper),
     TreeSetHelper(collections::TreeSetHelper, bool),
@@ -12437,6 +12441,10 @@ fn emit_archive<R: Read + Seek>(
                     }
                     Definition::Services(helper)
                 }
+                Task::SparseSwitch(array) => {
+                    let (signature, body) = sparse_switch::helper(array);
+                    Definition::Method(signature, body)
+                }
                 Task::ConcatStrings(count) => {
                     let (signature, body) = concat::strings(count, &mut linker)?;
                     Definition::Method(signature, body)
@@ -15066,8 +15074,10 @@ fn emit_archive<R: Read + Seek>(
             global_indices[index as usize],
         );
     }
+    // Tags and globals added below do not shift function indices in diagnostics.
+    let imported_functions = imports.len();
     if linker.uses_exceptions {
-        let index = linker.classes.count() + extra_types + functions.len() + imports.len();
+        let index = linker.classes.count() + extra_types + functions.len() + imported_functions;
         types.ty().function([PAYLOAD], []);
         let tag = TagType {
             kind: TagKind::Exception,
@@ -15261,7 +15271,7 @@ fn emit_archive<R: Read + Seek>(
     validation::module(
         &bytes,
         features,
-        imports.len(),
+        imported_functions,
         &targets,
         &linker.queue,
         &linker.classes,
@@ -16012,6 +16022,12 @@ fn compile_method<R: Read + Seek>(
                 return Ok(Definition::Method(
                     signature,
                     method.emit(owner, class, linker, code)?,
+                ));
+            }
+            BuiltinMethod::Prefs(method) => {
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
                 ));
             }
             BuiltinMethod::Beans(method) => {

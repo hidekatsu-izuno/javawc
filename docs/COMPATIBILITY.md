@@ -3708,8 +3708,8 @@ a clock and a counter. The secure seeding property remains open. Run `bash tests
 From Java 17, `RandomGeneratorFactory.of` and `RandomGenerator.of` accept
 `Random`, `SplittableRandom`, `SecureRandom`, `L32X64MixRandom`,
 `L64X128MixRandom`, `L64X128StarStarRandom`, `L64X256MixRandom`,
-`L64X1024MixRandom`, `L128X128MixRandom`, `L128X256MixRandom` and
-`L128X1024MixRandom`.
+`L64X1024MixRandom`, `L128X128MixRandom`, `L128X256MixRandom`,
+`L128X1024MixRandom`, `Xoroshiro128PlusPlus` and `Xoshiro256PlusPlus`.
 The splittable and streamable interfaces accept `SplittableRandom`
 and all eight LXM generators. Both `RandomGeneratorFactory.getDefault()` and
 `RandomGenerator.getDefault()` select `L32X64MixRandom`.
@@ -3725,12 +3725,13 @@ JavaWC follows this behavior on target 17. Targets 21 and 25 use the supplied
 bytes.
 Without a seed, the default generator uses a clock and a counter.
 
-`RandomGeneratorFactory.all()` streams the eleven registered factories.
+`RandomGeneratorFactory.all()` streams all thirteen registered factories.
 The [discovery comparison](../tests/compare-random-generator-all.sh) checks
 the generic return type, metadata and seeded output independently of encounter
-order. It omits `Xoroshiro128PlusPlus` and `Xoshiro256PlusPlus` from the
-OpenJDK reference output. These two jumpable generators and the
-`java.util.secureRandomSeed` property remain open.
+order. The [jump comparison](../tests/compare-jump-generators.sh) checks
+both leapable generators and an application-defined arbitrarily jumpable
+generator, including lazy streams, copy independence and byte-array seeds.
+The `java.util.secureRandomSeed` property remains open.
 
 From Java 17, `Random` implements `RandomGenerator`. An application can
 supply `nextLong()` and inherit `nextBytes`, `nextBoolean`, and the
@@ -4830,6 +4831,22 @@ an enabled `@Alternative` takes precedence over ordinary beans. The highest
 `@Stereotype` annotations can supply the alternative marker, priority and
 default scope. A class can override the priority or scope directly.
 Alternatives without a priority are disabled.
+
+For interface injection, the linker wraps the selected bean in enabled
+concrete `@Decorator` classes. Lower `@Priority` values run first, followed by
+the classes listed under `<decorators>` in the bean archive's `beans.xml`.
+A decorator must have one `@Delegate` injection point on a field, constructor
+parameter or initializer parameter. Qualifiers and concrete type arguments
+restrict which beans the decorator wraps. Decorators without either activation
+mechanism do not participate in selection. Injection through a concrete class
+and automatic subclass generation for abstract decorators remain unsupported
+for decoration.
+
+Run `bash tests/compare-servlet-decorator.sh` for the
+[Weld SE comparison](../tests/fixtures/ServletDecoratorProbe.java).
+It covers `jakarta.decorator` and its `javax.decorator` aliases, direct
+injection and `Provider.get()`, dependent and application-scoped state,
+and rejection of missing or duplicate delegates.
 
 The linker considers static and
 instance `@Produces` fields and methods alongside managed beans. It matches
@@ -6025,7 +6042,13 @@ Archives can register a JSON-P provider through `ServiceLoader`.
 
 `javax.xml.parsers.DocumentBuilderFactory.newInstance()` creates a
 DOM parser that builds a mutable tree from fastxml events.
-`DocumentBuilder.parse(InputStream)` supports namespace-aware parsing.
+Each builder retains the factory's namespace, comment and CDATA options
+at creation. The options apply to byte streams and character readers.
+Coalescing converts CDATA to text and merges adjacent text, including
+text separated by a discarded comment. The factory also accepts the SAX
+namespaces feature and the Apache include-comments and create-cdata-nodes
+features. Unsupported feature names raise `ParserConfigurationException`.
+[Builder options comparison](../tests/compare-dom-builder-options.sh)
 `newDocument()` creates an empty document whose elements, text, CDATA,
 comments, processing instructions, and fragments can be inserted, moved,
 replaced, or removed through the standard DOM interfaces. Child and
@@ -6106,12 +6129,21 @@ location when the parser reports one. The coalescing setting is captured at curs
 creation. A worker thread per open cursor waits between events, and stream reads
 call Java on the owning Wasm store. Closing the cursor releases the worker and
 leaves the input stream open. Byte offsets, relative system ID resolution, DTD
-and entity events, additional factory properties, the event-reader API, and XML
-output are in progress.
+and entity events, additional factory properties, and XML output are in progress.
 [Java XMLStreamReader](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/stream/XMLStreamReader.html)
 · [Java QName](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/namespace/QName.html)
 · [StAX comparison](../tests/fixtures/StaxStreamProbe.java)
 · [Name and location comparison](../tests/fixtures/StaxMetadataProbe.java)
+
+`XMLInputFactory.createXMLEventReader` accepts a `Reader`, an `InputStream`,
+or an existing `XMLStreamReader`. The stream overloads also support a system
+ID or an explicit byte encoding. `peek()` keeps the same event object until
+`nextEvent()` or `next()` consumes it. Events retain element and attribute
+names, values, declarations, comments, and processing instructions after
+the cursor advances. The [event comparison](../tests/compare-stax-events.sh)
+checks all six input paths, lookahead identity, `nextTag()`, `getElementText()`,
+and iterator exhaustion on Java 8, 11, 17, 21, and 25. The `Source` overload,
+filtered readers, and custom event allocation remain open.
 
 `TransformerFactory.newInstance().newTransformer()` copies a `DOMSource`
 or a `StreamSource` backed by an input stream or reader. `DOMResult` can
@@ -6127,6 +6159,15 @@ solely by a system ID are in progress.
 · [JAXP OutputKeys](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/transform/OutputKeys.html)
 
 ## Cryptography and TLS in binary archives
+
+The RMI client and server socket factories use the runtime's OpenSSL
+sockets. The listener is an `SSLServerSocket`. Client sockets default to
+HTTPS endpoint identification on all targets, including targets whose older
+JDK updates used a different default. The system property
+`jdk.rmi.ssl.client.enableEndpointIdentification` controls this setting.
+The [socket factory comparison](../tests/compare-ssl-rmi.sh) covers
+connection setup and configuration. TLS handshakes through these factories,
+the RMI registry and remote invocation remain outside this check.
 
 The Rust runtime links to the platform OpenSSL libraries through the
 `openssl` crate. Building the CLI requires development headers and

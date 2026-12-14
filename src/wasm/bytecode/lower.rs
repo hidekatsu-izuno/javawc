@@ -38,7 +38,7 @@ use super::{
     decode::{self, CallKind, Comparison, Op, Switch, SwitchCases},
     exceptions::{self, Builtin, LinkageFailure, TAG},
     field_type,
-    link::{CONSTRUCTOR, Linker, NULL_REF, narrow},
+    link::{CONSTRUCTOR, Linker, NULL_REF, builder_join::Join, immediate::Temporary, narrow},
     reflection::Hint,
 };
 
@@ -331,6 +331,7 @@ pub(super) fn compile<R: Read + Seek>(
     let mut line_entries = method.lines.iter().peekable();
     let mut line = -1;
     let mut mapped_line = -1;
+    let mut reference_reads = None;
     for (block, &start) in starts.iter().enumerate() {
         let offset = leaders[block];
         if inferred && !frames.contains_key(&offset) {
@@ -392,6 +393,9 @@ pub(super) fn compile<R: Read + Seek>(
         // or branch target may have a different pair at the same depth.
         frame.checked_index = None;
         let mut duplicated_pair = false;
+        let mut temporary = None;
+        let mut stored = None;
+        let mut join = Join::default();
         for (offset, operation) in &instructions[start..end] {
             let origin = if let Some(expanded) = &expanded {
                 let origin = expanded.origins[*offset];
@@ -425,6 +429,8 @@ pub(super) fn compile<R: Read + Seek>(
             }
             frame.producer = diagnostics.then_some(origin);
             let before = code.len();
+            let previous = temporary.take();
+            let saved = stored.take();
             let checked_load =
                 duplicated_pair && matches!(operation, Op::ArrayAccess { write: false, .. });
             duplicated_pair = matches!(
@@ -435,6 +441,7 @@ pub(super) fn compile<R: Read + Seek>(
                 }
             );
             if let Some((pc, action)) = &property_helper && *pc == origin {
+                join = Join::default();
                 match action {
                     fixed_properties::Action::Lookup(function) => {
                         let string = Value::Ref(link.runtime_string());
@@ -464,6 +471,78 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
+            if guard.is_empty() {
+                join.observe(operation, before, &mut code, link);
+            } else {
+                join = Join::default();
+            }
+            // Keep normal verification and linkage. No branch can enter
+            // this sequence or observe a store before the adjacent load.
+            if guard.is_empty() {
+                match (operation, &code[before..]) {
+                    (
+                        Op::Call {
+                            kind: CallKind::Static,
+                            interface: false,
+                            ..
+                        },
+                        [W::Call(function)],
+                    ) => {
+                        temporary = link.temporary_result(*function).map(|t| (t, before));
+                        if temporary.is_some() {
+                            frame.mark_nonnull();
+                        }
+                    }
+                    (Op::Store(Value::Ref(_), slot), [W::LocalSet(local)]) => {
+                        if let Some((value, start)) = previous
+                            && start + 1 == before
+                        {
+                            stored = Some((*slot, *local, value, start));
+                        }
+                    }
+                    (Op::Load(Value::Ref(_), slot), [W::LocalGet(local)]) => {
+                        if let Some((dest, index, value, start)) = saved
+                            && dest == *slot
+                            && index == *local
+                        {
+                            // Count all reference reads, including catch handlers
+                            // and back edges. Slot reuse can only inhibit folding.
+                            let reads = reference_reads.get_or_insert_with(|| {
+                                let mut counts = vec![0u8; usize::from(method.max_locals)];
+                                for (_, op) in instructions {
+                                    if let Op::Load(Value::Ref(_), i) = op
+                                        && let Some(n) = counts.get_mut(usize::from(*i))
+                                    {
+                                        *n = n.saturating_add(1);
+                                    }
+                                }
+                                counts
+                            });
+                            if reads[usize::from(dest)] == 1 {
+                                temporary = Some((value, start));
+                            }
+                        }
+                    }
+                    (Op::Constant(_), [W::I32Const(0)]) => {
+                        if let Some((Temporary::CharacterString, start)) = previous {
+                            temporary = Some((Temporary::CharacterStringAtZero, start));
+                        }
+                    }
+                    (
+                        Op::Call {
+                            kind: CallKind::Virtual,
+                            interface: false,
+                            ..
+                        },
+                        [W::Call(function)],
+                    ) => {
+                        if let Some((value, start)) = previous {
+                            link.consume_temporary(value, start, *function, &mut code);
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if checked_load {
                 // dup2; xaload leaves array, index, value. The reference
                 // and index are the ones just checked, even if the RHS
@@ -528,7 +607,7 @@ pub(super) fn compile<R: Read + Seek>(
             };
             Some(*target.context("method falls through end of Code")?)
         };
-        let branch = |target| {
+        let branch = |target, link: &Linker<R>| {
             if expanded.is_none() {
                 frame
                     .check_assignable(
@@ -550,14 +629,14 @@ pub(super) fn compile<R: Read + Seek>(
         let next = fallthrough.map(|offset| labels[&offset] as i32);
         match flow {
             Flow::Next => code.push(W::I32Const(next.unwrap())),
-            Flow::Jump(target) => code.push(W::I32Const(branch(target)?)),
+            Flow::Jump(target) => code.push(W::I32Const(branch(target, link)?)),
             Flow::Conditional(target) => code.extend([
-                W::I32Const(branch(target)?),
+                W::I32Const(branch(target, link)?),
                 W::I32Const(next.unwrap()),
                 W::LocalGet(selector.unwrap()),
                 W::Select,
             ]),
-            Flow::Switch(switch) => lower_switch(switch, selector.unwrap(), branch, &mut code)?,
+            Flow::Switch(switch) => lower_switch(switch, selector.unwrap(), branch, link, &mut code)?,
             Flow::Return => unreachable!("return handled before dispatch"),
         }
         code.extend([
@@ -1725,19 +1804,20 @@ fn emit<'a, R: Read + Seek>(
     Ok(Flow::Next)
 }
 
-fn lower_switch(
+fn lower_switch<R: Read + Seek>(
     switch: &Switch,
     selector: u32,
-    branch: impl Fn(usize) -> Result<i32>,
+    branch: impl Fn(usize, &Linker<R>) -> Result<i32>,
+    link: &mut Linker<R>,
     code: &mut Instructions,
 ) -> Result<()> {
-    let default = branch(switch.default)?;
+    let default = branch(switch.default, link)?;
     match &switch.cases {
         SwitchCases::Table { low, targets } => {
             let targets = targets
                 .iter()
                 .copied()
-                .map(branch)
+                .map(|target| branch(target, link))
                 .collect::<Result<Vec<_>>>()?;
             let mut labels = targets.clone();
             labels.push(default);
@@ -1765,11 +1845,14 @@ fn lower_switch(
             code.push(W::End);
         }
         SwitchCases::Lookup(pairs) => {
-            let pairs = pairs
+            let mut pairs = pairs
                 .iter()
-                .map(|&(key, target)| Ok((key, branch(target)?)))
+                .map(|&(key, target)| Ok((key, branch(target, link)?)))
                 .collect::<Result<Vec<_>>>()?;
-            lookup_switch(&pairs, selector, default, code);
+            pairs.retain(|&(_, label)| label != default);
+            if !link.sparse_switch(&pairs, selector, default, code) {
+                lookup_switch(&pairs, selector, default, code);
+            }
         }
     }
     Ok(())
@@ -1853,38 +1936,31 @@ fn type_operand<R: Read + Seek>(
 }
 
 fn lookup_switch(pairs: &[(i32, i32)], selector: u32, default: i32, code: &mut Instructions) {
-    let (before, after) = pairs.split_at(pairs.len() / 2);
-    let Some((&(key, label), after)) = after.split_first() else {
+    // Keys are strictly increasing. Test only the split point at each
+    // level, then choose between constant labels without branching.
+    if pairs.len() <= 4 {
         code.push(W::I32Const(default));
+        for &(key, label) in pairs {
+            code.extend([
+                W::I32Const(label),
+                W::LocalGet(selector),
+                W::I32Const(key),
+                W::I32Ne,
+                W::Select,
+            ]);
+        }
         return;
-    };
+    }
+    let (before, after) = pairs.split_at(pairs.len() / 2);
     code.extend([
         W::LocalGet(selector),
-        W::I32Const(key),
-        W::I32Eq,
+        W::I32Const(after[0].0),
+        W::I32LtS,
         W::If(BlockType::Result(ValType::I32)),
-        W::I32Const(label),
-        W::Else,
     ]);
-    if before.is_empty() || after.is_empty() {
-        lookup_switch(
-            if before.is_empty() { after } else { before },
-            selector,
-            default,
-            code,
-        );
-    } else {
-        code.extend([
-            W::LocalGet(selector),
-            W::I32Const(key),
-            W::I32LtS,
-            W::If(BlockType::Result(ValType::I32)),
-        ]);
-        lookup_switch(before, selector, default, code);
-        code.push(W::Else);
-        lookup_switch(after, selector, default, code);
-        code.push(W::End);
-    }
+    lookup_switch(before, selector, default, code);
+    code.push(W::Else);
+    lookup_switch(after, selector, default, code);
     code.push(W::End);
 }
 

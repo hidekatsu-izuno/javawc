@@ -9,6 +9,7 @@ use wasmtime_wasi::filesystem::Dir;
 
 mod array_classes;
 mod array_order;
+mod array_wire;
 pub(super) mod assertions;
 mod base64;
 mod big_decimal;
@@ -363,6 +364,7 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     array_order::link(linker)?;
+    array_wire::link(linker)?;
     http::link(linker, runtime)?;
     servlet_cookie::link(linker)?;
     language::link(linker, runtime)?;

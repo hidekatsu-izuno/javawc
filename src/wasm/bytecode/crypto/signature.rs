@@ -170,7 +170,7 @@ fn chars<R: Read + Seek>(
     Ok(())
 }
 
-fn open_arguments<R: Read + Seek>(
+pub(super) fn open_arguments<R: Read + Seek>(
     provider: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -192,7 +192,11 @@ fn open_arguments<R: Read + Seek>(
     Ok(())
 }
 
-fn open_status<R: Read + Seek>(status: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn open_status<R: Read + Seek>(
+    status: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([W::LocalTee(status), W::I32Const(sig::NO_PROVIDER), W::I32Eq]);
     fail_if(Builtin::Crypto(NoProvider), linker, code);
     code.push(W::LocalGet(status));

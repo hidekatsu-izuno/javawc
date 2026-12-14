@@ -54,7 +54,7 @@ pub(super) fn default_scope<R: Read + Seek>(
     Ok(scope.unwrap_or(BeanScope::Dependent))
 }
 
-fn priority(annotations: &[RuntimeAnnotation]) -> Result<Option<i32>> {
+pub(super) fn priority(annotations: &[RuntimeAnnotation]) -> Result<Option<i32>> {
     let mut result = None;
     for annotation in annotations.iter().filter(|a| a.descriptor == PRIORITY) {
         let Some(AnnotationValue::Integer(value)) = annotation.elements.get("value") else {
@@ -75,7 +75,11 @@ pub(super) enum Rank {
     Alternative(i32),
 }
 
-fn rank<R: Read + Seek>(class: u32, ty: u32, linker: &mut Linker<R>) -> Result<Option<Rank>> {
+pub(super) fn rank<R: Read + Seek>(
+    class: u32,
+    ty: u32,
+    linker: &mut Linker<R>,
+) -> Result<Option<Rank>> {
     let Some(file) = linker.classes.file(class) else {
         return Ok(None);
     };

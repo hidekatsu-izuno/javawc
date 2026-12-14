@@ -1,6 +1,6 @@
 //! Binary writes layered over Java OutputStream delegation.
 
-mod utf;
+pub(super) mod utf;
 
 use std::io::{Read, Seek};
 

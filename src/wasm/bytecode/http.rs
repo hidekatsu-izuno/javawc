@@ -70,6 +70,13 @@ pub(super) enum Class {
     Authenticator,
     RequestorType,
     PasswordAuthentication,
+    UrlHandlerProvider,
+    Resolver,
+    LookupPolicy,
+    ResolverProvider,
+    ResolverConfig,
+    BuiltinResolver,
+    ResolverConfigImpl,
     InetAddress,
     Inet4Address,
     Inet6Address,
@@ -195,6 +202,13 @@ impl Class {
             Self::Authenticator => "java/net/Authenticator",
             Self::RequestorType => "java/net/Authenticator$RequestorType",
             Self::PasswordAuthentication => "java/net/PasswordAuthentication",
+            Self::UrlHandlerProvider => "java/net/spi/URLStreamHandlerProvider",
+            Self::Resolver => "java/net/spi/InetAddressResolver",
+            Self::LookupPolicy => "java/net/spi/InetAddressResolver$LookupPolicy",
+            Self::ResolverProvider => "java/net/spi/InetAddressResolverProvider",
+            Self::ResolverConfig => "java/net/spi/InetAddressResolverProvider$Configuration",
+            Self::BuiltinResolver => "javawc/internal/BuiltinResolver",
+            Self::ResolverConfigImpl => "javawc/internal/ResolverConfig",
             Self::InetAddress => "java/net/InetAddress",
             Self::Inet4Address => "java/net/Inet4Address",
             Self::Inet6Address => "java/net/Inet6Address",
@@ -345,6 +359,13 @@ impl Class {
         Self::Authenticator,
         Self::RequestorType,
         Self::PasswordAuthentication,
+        Self::UrlHandlerProvider,
+        Self::Resolver,
+        Self::LookupPolicy,
+        Self::ResolverProvider,
+        Self::ResolverConfig,
+        Self::BuiltinResolver,
+        Self::ResolverConfigImpl,
         Self::InetAddress,
         Self::Inet4Address,
         Self::Inet6Address,
@@ -478,6 +499,9 @@ impl Class {
             Self::PushMap => &[Http(Self::PushPromiseHandler)],
             Self::Client if release >= 21 => &[Builtin::AutoCloseable],
             Self::Uri => &[Builtin::Sam(super::sam::COMPARABLE), Builtin::Serializable],
+            Self::UrlHandlerProvider => &[Builtin::UrlStreamHandlerFactory],
+            Self::BuiltinResolver => &[Http(Self::Resolver)],
+            Self::ResolverConfigImpl => &[Http(Self::ResolverConfig)],
             Self::InetAddress => &[Builtin::Serializable],
             Self::Duration => &[
                 Builtin::Temporal(super::temporal::Class::Amount),
@@ -555,6 +579,8 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            Self::Resolver | Self::ResolverConfig => PUBLIC | ABSTRACT | INTERFACE,
+            Self::ResolverProvider | Self::UrlHandlerProvider => PUBLIC | ABSTRACT,
             Self::ClientBuilder
             | Self::ExecutorAwaiter
             | Self::CookiePolicy
@@ -594,6 +620,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::LookupPolicy => &[ValType::I32],
             Self::WebSocketImpl => websocket::SOCKET_FIELDS,
             Self::WebSocketBuilderImpl => websocket::BUILDER_FIELDS,
             Self::WebSocketFuture => websocket::FUTURE_FIELDS,
@@ -1036,7 +1063,7 @@ impl Method {
             (Optional, "toString", STRING) => Op::Optional(optional::Method::Text),
             (Client, "newHttpClient", CLIENT) => Op::ClientBuild,
             (Client, "newBuilder", CLIENT_BUILDER) => Op::ClientBuilder,
-            (Client | Request, "<init>", "()V") => Op::ProtectedConstructor,
+            (Client | Request | ResolverProvider | UrlHandlerProvider, "<init>", "()V") => Op::ProtectedConstructor,
             (Client | ClientImpl, "send", SEND) => Op::Send { asynchronous: false },
             (Client | ClientImpl, "sendAsync", SEND_ASYNC) => Op::Send { asynchronous: true },
             (Client | ClientImpl, "sendAsync", "(Ljava/net/http/HttpRequest;Ljava/net/http/HttpResponse$BodyHandler;Ljava/net/http/HttpResponse$PushPromiseHandler;)Ljava/util/concurrent/CompletableFuture;") => Op::SendWithPush,

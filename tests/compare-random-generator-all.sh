@@ -21,8 +21,8 @@ for java in "$@"; do
         echo "SKIP Java $release reference runtime lacks the LXM providers"
         continue
     fi
-    # Discovery order is unspecified. The two jumpable providers remain unimplemented.
-    sed -E '/^(Xoroshiro128PlusPlus|Xoshiro256PlusPlus) /d' "$work/reference" | sort >"$work/expected"
+    # Discovery order is unspecified. Compare every entry.
+    sort "$work/reference" >"$work/expected"
     "$cli" compile --java-version "$release" "$work/probe.jar" -o "$work/probe.wasm"
     "$cli" run "$work/probe.wasm" | sort >"$work/actual"
     diff -u "$work/expected" "$work/actual"

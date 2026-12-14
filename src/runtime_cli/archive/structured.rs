@@ -148,7 +148,7 @@ pub(super) fn link<T: 'static>(
         Import::XmlParseInput.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
-         namespace: i32,
+         flags: i32,
          charset: Option<GuestArray>,
          uri: Option<GuestArray>| {
             let uri = uri.map(|uri| string(&mut caller, &uri)).transpose()?;
@@ -161,19 +161,18 @@ pub(super) fn link<T: 'static>(
                     .expect("XML input buffer"),
                 InputData::Bytes(Vec::new()),
             );
-            let aware = namespace != 0;
             let xml = match (input, charset) {
                 (InputData::Bytes(bytes), Some(label)) => {
                     output::Encoding::open(&label).and_then(|encoding| {
-                        let xml = dom::parse_characters(&encoding.decode(&bytes), aware)?;
+                        let xml = dom::parse_text(&encoding.decode(&bytes), flags)?;
                         xml.from_input_encoding(label);
                         Some(xml)
                     })
                 }
-                (InputData::Bytes(bytes), None) => dom::parse(&bytes, aware),
+                (InputData::Bytes(bytes), None) => dom::parse_xml(&bytes, flags, true),
                 (InputData::Chars(chars), _) => String::from_utf16(&chars)
                     .ok()
-                    .and_then(|text| dom::parse_characters(&text, aware)),
+                    .and_then(|text| dom::parse_text(&text, flags)),
             };
             let node = xml.map(|xml| {
                 xml.set_document_uri(uri);

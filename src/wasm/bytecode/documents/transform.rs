@@ -1,5 +1,10 @@
 //! JAXP sources, results, and identity transformations.
 
+mod errors;
+mod settings;
+mod sources;
+mod stax_copy;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -47,6 +52,23 @@ const LISTENER: u32 = 2;
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    NoStyle,
+    Parameter(bool),
+    Output(bool),
+    Clear,
+    Located(bool),
+    Location(bool),
+    Forward(u8),
+    FactoryCause(bool),
+    Abstract,
+    Constructor,
+    FileId,
+    Empty,
+    SaxInit,
+    SaxId(bool),
+    SaxConvert,
+    StaxInit(bool),
+    ImmutableId,
     Factory(u8),
     NewTransformer,
     Stylesheet,
@@ -72,6 +94,116 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (TransformFactory, "getAssociatedStylesheet", "(Ljavax/xml/transform/Source;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/transform/Source;") => Self::NoStyle,
+        (TransformFactory, "getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Parameter(false),
+        (TransformFactory, "setAttribute", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Parameter(true),
+        (Transformer, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Parameter(false),
+        (Transformer, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Parameter(true),
+        (Transformer, "clearParameters", "()V") => Self::Clear,
+        (Transformer, "getOutputProperties", "()Ljava/util/Properties;") => Self::Output(false),
+        (Transformer, "setOutputProperties", "(Ljava/util/Properties;)V") => Self::Output(true),
+        (TransformError | TransformConfigurationError, "<init>", "(Ljava/lang/String;Ljavax/xml/transform/SourceLocator;)V" | "(Ljava/lang/String;Ljavax/xml/transform/SourceLocator;Ljava/lang/Throwable;)V") => Self::Located(descriptor.contains("Throwable")),
+        (TransformError, "getLocator", "()Ljavax/xml/transform/SourceLocator;") => Self::Get(errors::LOCATOR),
+        (TransformError, "setLocator", "(Ljavax/xml/transform/SourceLocator;)V") => Self::Set(errors::LOCATOR,false),
+        (TransformError, "getException" | "getCause", "()Ljava/lang/Throwable;") => Self::Get(exceptions::CAUSE_FIELD),
+        (TransformError, "getLocationAsString" | "getMessageAndLocation", GET_STRING) => Self::Location(name=="getMessageAndLocation"),
+        (TransformError, "initCause", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;") => Self::Forward(0),
+        (TransformError, "printStackTrace", "()V") => Self::Forward(1),
+        (TransformError, "printStackTrace", "(Ljava/io/PrintStream;)V") => Self::Forward(2),
+        (TransformError, "printStackTrace", "(Ljava/io/PrintWriter;)V") => Self::Forward(3),
+        (TransformFactoryError | ParserFactoryError, "<init>", "(Ljava/lang/Exception;)V" | "(Ljava/lang/Exception;Ljava/lang/String;)V") => Self::FactoryCause(descriptor.contains("String")),
+        (TransformFactoryError | ParserFactoryError, "getCause", "()Ljava/lang/Throwable;") => Self::Get(exceptions::CAUSE_FIELD),
+        (TransformFactoryError | ParserFactoryError, "getException", "()Ljava/lang/Exception;") => Self::Get(exceptions::CAUSE_FIELD),
+        (TransformFactoryError | ParserFactoryError, "getMessage", GET_STRING) => Self::Get(exceptions::DETAIL_FIELD),
+        (SourceLocator, "getPublicId", "()Ljava/lang/String;") => Self::Abstract,
+        (SourceLocator, "getSystemId", "()Ljava/lang/String;") => Self::Abstract,
+        (SourceLocator, "getLineNumber", "()I") => Self::Abstract,
+        (SourceLocator, "getColumnNumber", "()I") => Self::Abstract,
+        (DomLocator, "getOriginatingNode", "()Lorg/w3c/dom/Node;") => Self::Abstract,
+        (TransformerHandler, "setResult", "(Ljavax/xml/transform/Result;)V") => Self::Abstract,
+        (TransformerHandler, "setSystemId", "(Ljava/lang/String;)V") => Self::Abstract,
+        (TransformerHandler, "getSystemId", "()Ljava/lang/String;") => Self::Abstract,
+        (TransformerHandler, "getTransformer", "()Ljavax/xml/transform/Transformer;") => Self::Abstract,
+        (TemplatesHandler, "getTemplates", "()Ljavax/xml/transform/Templates;") => Self::Abstract,
+        (TemplatesHandler, "setSystemId", "(Ljava/lang/String;)V") => Self::Abstract,
+        (TemplatesHandler, "getSystemId", "()Ljava/lang/String;") => Self::Abstract,
+        (SaxFilter, "setParent", "(Lorg/xml/sax/XMLReader;)V") => Self::Abstract,
+        (SaxFilter, "getParent", "()Lorg/xml/sax/XMLReader;") => Self::Abstract,
+        (XmlEventConsumer, "add", "(Ljavax/xml/stream/events/XMLEvent;)V") => Self::Abstract,
+        (XmlEventWriter, "flush", "()V") => Self::Abstract,
+        (XmlEventWriter, "close", "()V") => Self::Abstract,
+        (XmlEventWriter, "add", "(Ljavax/xml/stream/events/XMLEvent;)V") => Self::Abstract,
+        (XmlEventWriter, "add", "(Ljavax/xml/stream/XMLEventReader;)V") => Self::Abstract,
+        (XmlEventWriter, "getPrefix", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Abstract,
+        (XmlEventWriter, "setPrefix", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlEventWriter, "setDefaultNamespace", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlEventWriter, "setNamespaceContext", "(Ljavax/xml/namespace/NamespaceContext;)V") => Self::Abstract,
+        (XmlEventWriter, "getNamespaceContext", "()Ljavax/xml/namespace/NamespaceContext;") => Self::Abstract,
+        (XmlStreamWriter, "writeStartElement", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeStartElement", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeStartElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeEmptyElement", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeEmptyElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeEmptyElement", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeEndElement", "()V") => Self::Abstract,
+        (XmlStreamWriter, "writeEndDocument", "()V") => Self::Abstract,
+        (XmlStreamWriter, "close", "()V") => Self::Abstract,
+        (XmlStreamWriter, "flush", "()V") => Self::Abstract,
+        (XmlStreamWriter, "writeAttribute", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeAttribute", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeAttribute", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeNamespace", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeDefaultNamespace", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeComment", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeProcessingInstruction", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeProcessingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeCData", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeDTD", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeEntityRef", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeStartDocument", "()V") => Self::Abstract,
+        (XmlStreamWriter, "writeStartDocument", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeStartDocument", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeCharacters", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "writeCharacters", "([CII)V") => Self::Abstract,
+        (XmlStreamWriter, "getPrefix", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Abstract,
+        (XmlStreamWriter, "setPrefix", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "setDefaultNamespace", "(Ljava/lang/String;)V") => Self::Abstract,
+        (XmlStreamWriter, "setNamespaceContext", "(Ljavax/xml/namespace/NamespaceContext;)V") => Self::Abstract,
+        (XmlStreamWriter, "getNamespaceContext", "()Ljavax/xml/namespace/NamespaceContext;") => Self::Abstract,
+        (XmlStreamWriter, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Abstract,
+        (Templates, "newTransformer", "()Ljavax/xml/transform/Transformer;") => Self::Abstract,
+        (Templates, "getOutputProperties", "()Ljava/util/Properties;") => Self::Abstract,
+        (SaxTransformFactory, "newTransformerHandler", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/sax/TransformerHandler;") => Self::Stylesheet,
+        (SaxTransformFactory, "newTransformerHandler", "(Ljavax/xml/transform/Templates;)Ljavax/xml/transform/sax/TransformerHandler;") => Self::Stylesheet,
+        (SaxTransformFactory, "newTransformerHandler", "()Ljavax/xml/transform/sax/TransformerHandler;") => Self::Stylesheet,
+        (SaxTransformFactory, "newTemplatesHandler", "()Ljavax/xml/transform/sax/TemplatesHandler;") => Self::Stylesheet,
+        (SaxTransformFactory, "newXMLFilter", "(Ljavax/xml/transform/Source;)Lorg/xml/sax/XMLFilter;") => Self::Stylesheet,
+        (SaxTransformFactory, "newXMLFilter", "(Ljavax/xml/transform/Templates;)Lorg/xml/sax/XMLFilter;") => Self::Stylesheet,
+        (TransformFactory | Transformer | SaxTransformFactory, "<init>", "()V") => Self::Constructor,
+        (DomSource | StreamSource | TransformSource | SaxSource | StaxSource | InputSource, "isEmpty", "()Z") => Self::Empty,
+        (StreamSource | StreamResult, "<init>" | "setSystemId", "(Ljava/io/File;)V") => Self::FileId,
+        (SaxSource | SaxResult, "<init>", "()V") => Self::SimpleInit(0, false),
+        (SaxSource, "<init>", "(Lorg/xml/sax/XMLReader;Lorg/xml/sax/InputSource;)V") => Self::SaxInit,
+        (SaxSource, "<init>" | "setInputSource", "(Lorg/xml/sax/InputSource;)V") => Self::Set(1,false),
+        (SaxSource, "getInputSource", "()Lorg/xml/sax/InputSource;") => Self::Get(1),
+        (SaxSource, "setXMLReader", "(Lorg/xml/sax/XMLReader;)V") => Self::Set(0,false),
+        (SaxSource, "getXMLReader", "()Lorg/xml/sax/XMLReader;") => Self::Get(0),
+        (SaxSource, "setSystemId", SET_STRING) => Self::SaxId(true),
+        (SaxSource, "getSystemId", GET_STRING) => Self::SaxId(false),
+        (SaxSource, "sourceToInputSource", "(Ljavax/xml/transform/Source;)Lorg/xml/sax/InputSource;") => Self::SaxConvert,
+        (SaxResult, "<init>" | "setHandler", "(Lorg/xml/sax/ContentHandler;)V") => Self::Set(0,false),
+        (SaxResult, "setLexicalHandler", "(Lorg/xml/sax/ext/LexicalHandler;)V") => Self::Set(1,false),
+        (SaxResult, "getHandler", "()Lorg/xml/sax/ContentHandler;") => Self::Get(0),
+        (SaxResult, "getLexicalHandler", "()Lorg/xml/sax/ext/LexicalHandler;") => Self::Get(1),
+        (SaxResult, "setSystemId", SET_STRING) => Self::Set(2,false),
+        (SaxResult | StaxResult | StaxSource, "getSystemId", GET_STRING) => Self::Get(2),
+        (StaxSource | StaxResult, "setSystemId", SET_STRING) => Self::ImmutableId,
+        (StaxSource, "<init>", "(Ljavax/xml/stream/XMLEventReader;)V" | "(Ljavax/xml/stream/XMLStreamReader;)V") => Self::StaxInit(descriptor.contains("XMLEvent")),
+        (StaxSource, "getXMLEventReader", "()Ljavax/xml/stream/XMLEventReader;") => Self::Get(0),
+        (StaxSource, "getXMLStreamReader", "()Ljavax/xml/stream/XMLStreamReader;") => Self::Get(1),
+        (StaxResult, "<init>", "(Ljavax/xml/stream/XMLEventWriter;)V" | "(Ljavax/xml/stream/XMLStreamWriter;)V") => Self::StaxInit(descriptor.contains("XMLEvent")),
+        (StaxResult, "getXMLEventWriter", "()Ljavax/xml/stream/XMLEventWriter;") => Self::Get(0),
+        (StaxResult, "getXMLStreamWriter", "()Ljavax/xml/stream/XMLStreamWriter;") => Self::Get(1),
         (TransformFactory, "newInstance", "()Ljavax/xml/transform/TransformerFactory;") => Self::Factory(0),
         (TransformFactory, "newDefaultInstance", "()Ljavax/xml/transform/TransformerFactory;") => Self::Factory(1),
         (TransformFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/transform/TransformerFactory;") => Self::Factory(2),
@@ -143,10 +275,13 @@ impl Op {
     }
 
     pub(super) fn flags(self, owner: Class) -> u16 {
+        if matches!(self, Self::Constructor) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
-            | if matches!(self, Self::Factory(_)) {
+            | if matches!(self, Self::Factory(_) | Self::SaxConvert) {
                 STATIC
-            } else if owner.access() & INTERFACE != 0 {
+            } else if owner.access() & INTERFACE != 0 && !matches!(self, Self::Empty) {
                 ABSTRACT
             } else {
                 0
@@ -154,7 +289,7 @@ impl Op {
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::Factory(1)) {
+        if matches!(self, Self::Factory(1) | Self::Empty) {
             11
         } else {
             8
@@ -168,11 +303,57 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        if owner.access() & INTERFACE != 0 {
+        if owner.access() & INTERFACE != 0 && !matches!(self, Self::Empty) {
             code.push(W::Unreachable);
             return Ok(Vec::new());
         }
         match self {
+            Self::NoStyle => code.push(NONE),
+            Self::Parameter(write) => {
+                return settings::parameter(class, owner == TransformFactory, write, linker, code);
+            }
+            Self::Output(write) => return settings::output(class, write, linker, code),
+            Self::Clear => code.extend([
+                W::LocalGet(0),
+                cast(class),
+                NONE,
+                store(class, settings::PARAMETERS),
+            ]),
+            Self::Located(cause) => {
+                set(class, exceptions::DETAIL_FIELD, 0, 1, code);
+                set(class, errors::LOCATOR, 0, 2, code);
+                if cause {
+                    set(class, exceptions::CAUSE_FIELD, 0, 3, code);
+                }
+            }
+            Self::FactoryCause(message) => {
+                set(class, exceptions::CAUSE_FIELD, 0, 1, code);
+                if message {
+                    set(class, exceptions::DETAIL_FIELD, 0, 2, code);
+                } else {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(1),
+                        W::Call(linker.object_to_string()?),
+                        store(class, exceptions::DETAIL_FIELD),
+                    ]);
+                }
+            }
+            Self::Location(message) => return errors::location(class, message, linker, code),
+            Self::Forward(method) => errors::forward(class, method, linker, code)?,
+            Self::Abstract => code.push(W::Unreachable),
+            Self::Constructor => {}
+            Self::FileId => sources::file_id(class, linker, code)?,
+            Self::Empty => return sources::empty(class, owner, linker, code),
+            Self::SaxInit => {
+                set(class, 0, 0, 1, code);
+                set(class, 1, 0, 2, code);
+            }
+            Self::SaxId(change) => return sources::sax_id(class, change, linker, code),
+            Self::SaxConvert => sources::convert(linker, code)?,
+            Self::StaxInit(event) => return sources::stax(class, owner, event, linker, code),
+            Self::ImmutableId => throw(Builtin::UnsupportedOperationException, linker, code),
             Self::Factory(named) => {
                 if named == 2 {
                     super::nonnull_with(0, FACTORY_ERROR, linker, code);
@@ -193,7 +374,7 @@ impl Op {
                 code.push(W::Call(linker.import(Import::XmlOptionsNew)));
                 field(class, 0, 0, code);
                 field(class, 1, 0, code);
-                code.push(W::StructNew(instance(TransformerImpl, linker)));
+                code.extend([NONE, NONE, W::StructNew(instance(TransformerImpl, linker))]);
             }
             Self::Stylesheet => throw(CONFIGURATION, linker, code),
             Self::Get(index) => field(class, index, 0, code),
@@ -273,6 +454,8 @@ impl Op {
                 chars(2, false, linker, code)?;
                 code.push(W::Call(linker.import(Import::XmlOptionsSet)));
                 reject(ARGUMENT, linker, code);
+                settings::remember(class, 3, settings::EXPLICIT, linker, code)?;
+                return Ok(vec![PAYLOAD]);
             }
             Self::Reset => {
                 code.extend([
@@ -281,7 +464,7 @@ impl Op {
                     W::Call(linker.import(Import::XmlOptionsNew)),
                     store(class, OPTIONS),
                 ]);
-                for index in [RESOLVER, LISTENER] {
+                for index in [RESOLVER, LISTENER, settings::EXPLICIT, settings::PARAMETERS] {
                     code.extend([W::LocalGet(0), cast(class), NONE, store(class, index)]);
                 }
             }
@@ -499,6 +682,8 @@ fn feature<R: Read + Seek>(
         field(class, 2, 0, code);
         code.push(W::Else);
         for (index, name) in [
+            "http://javax.xml.transform.sax.SAXSource/feature",
+            "http://javax.xml.transform.sax.SAXResult/feature",
             "http://javax.xml.transform.dom.DOMSource/feature",
             "http://javax.xml.transform.dom.DOMResult/feature",
             "http://javax.xml.transform.stream.StreamSource/feature",
@@ -621,6 +806,7 @@ fn transform<R: Read + Seek>(
     let stream_source = instance(StreamSource, linker);
     nonnull(1, linker, code);
     nonnull(2, linker, code);
+    stax_copy::emit(class, linker, code)?;
     code.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(dom_source)),
@@ -631,6 +817,31 @@ fn transform<R: Read + Seek>(
     code.push(W::LocalSet(OBJECT));
     optional_node(OBJECT, linker, code);
     code.push(W::Else);
+    let sax_source = instance(SaxSource, linker);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(sax_source)),
+        W::If(BlockType::Result(EXTERN)),
+    ]);
+    field(sax_source, 1, 1, code);
+    code.extend([
+        W::LocalTee(OBJECT),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+        NO_HANDLE,
+        W::Else,
+    ]);
+    read_source(
+        OBJECT,
+        instance(InputSource, linker),
+        INPUT,
+        SCRATCH,
+        false,
+        TRANSFORM,
+        linker,
+        code,
+    )?;
+    code.extend([W::End, W::Else]);
     code.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(stream_source)),
@@ -647,6 +858,7 @@ fn transform<R: Read + Seek>(
         linker,
         code,
     )?;
+    code.push(W::End);
     code.extend([
         W::LocalTee(SOURCE),
         W::RefIsNull,
@@ -658,8 +870,16 @@ fn transform<R: Read + Seek>(
         W::I32Const(1),
         NONE,
     ]);
-    field(stream_source, SYSTEM_ID, 1, code);
-    code.push(W::LocalSet(OBJECT));
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Document(TransformSource),
+            "getSystemId",
+            GET_STRING,
+            linker,
+        )?),
+        W::LocalSet(OBJECT),
+    ]);
     chars(OBJECT, true, linker, code)?;
     code.extend([
         W::Call(linker.import(Import::XmlParseInput)),
@@ -668,6 +888,74 @@ fn transform<R: Read + Seek>(
     ]);
     reject(TRANSFORM, linker, code);
     code.extend([W::LocalGet(SOURCE), W::End, W::End, W::LocalSet(SOURCE)]);
+    let sax_result = instance(SaxResult, linker);
+    code.extend([
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(sax_result)),
+        W::If(BlockType::Empty),
+    ]);
+    field(sax_result, 0, 2, code);
+    code.extend([W::LocalTee(TARGET), W::RefIsNull]);
+    reject(TRANSFORM, linker, code);
+    // Feed serialized characters into the existing namespace-aware fastxml SAX bridge.
+    code.push(W::LocalGet(SOURCE));
+    handle(class, 0, code);
+    code.extend([W::LocalGet(MODE), W::I32Const(1), W::I32Or]);
+    template("[C", linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::XmlWrite)),
+        W::LocalTee(OUTPUT),
+        W::RefIsNull,
+    ]);
+    reject(TRANSFORM, linker, code);
+    let reader = instance(StringReader, linker);
+    let ctor = linker
+        .construct(
+            class,
+            &crate::java::classfile::MethodRef {
+                class: StringReader.name().into(),
+                name: "<init>".into(),
+                descriptor: SET_STRING.into(),
+            },
+            reader,
+            reader,
+        )?
+        .expect("StringReader constructor");
+    code.extend([
+        W::StructNewDefault(reader),
+        W::LocalTee(OBJECT),
+        W::LocalGet(OUTPUT),
+        W::StructNew(linker.runtime_string()),
+        W::Call(ctor),
+    ]);
+    let namespaces = crate::wasm::archive_runtime::sax::NAMESPACES;
+    code.extend([
+        W::LocalGet(TARGET),
+        NONE,
+        NONE,
+        NONE,
+        W::I32Const(namespaces),
+        W::I32Const(0),
+    ]);
+    field(sax_result, 1, 2, code);
+    code.extend([
+        W::I32Const(namespaces),
+        W::StructNew(instance(SaxReaderImpl, linker)),
+        NONE,
+        W::LocalGet(OBJECT),
+        NONE,
+        NONE,
+        NONE,
+        W::StructNew(instance(InputSource, linker)),
+        W::Call(virtual_call(
+            Builtin::Document(SaxReader),
+            "parse",
+            "(Lorg/xml/sax/InputSource;)V",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
     let dom_result = instance(DomResult, linker);
     let stream_result = instance(StreamResult, linker);
     code.extend([
@@ -719,7 +1007,16 @@ fn transform<R: Read + Seek>(
     linker.type_test(io, code);
     code.push(W::If(BlockType::Empty));
     let class_error = linker.exception(TRANSFORM);
-    exceptions::wrap_cause(class_error, FAILURE, linker, code)?;
+    code.extend([
+        W::LocalGet(FAILURE),
+        NONE,
+        W::LocalGet(FAILURE),
+        W::Call(linker.object_to_string()?),
+        W::I32Const(exceptions::CAUSE_LOCKED),
+        NONE,
+        NONE,
+        W::StructNew(class_error),
+    ]);
     code.extend([W::LocalSet(FAILURE), W::End]);
     code.push(W::LocalGet(FAILURE));
     let transformer_error = linker.classes.load_builtin(TRANSFORM);
@@ -758,6 +1055,9 @@ fn transform<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         EXTERN,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
     ])
 }
 

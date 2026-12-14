@@ -7,82 +7,96 @@ pub(super) const ALL: &str = "(Ljava/lang/String;)[Ljava/net/InetAddress;";
 
 pub(super) fn emit<R: Read + Seek>(
     bytes: u32,
+    resolver: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const RESULTS: u32 = 1;
-    const COUNT: u32 = 2;
-    const KIND: u32 = 3;
-    const NAME: u32 = 4;
-    const ARRAY: u32 = 5;
-    const INDEX: u32 = 6;
-    const ADDRESS: u32 = 7;
-    const SCOPE: u32 = 8;
+    let offset = if resolver { 2 } else { 0 };
+    let host = u32::from(resolver);
+    let results: u32 = offset + 1;
+    let count: u32 = offset + 2;
+    let kind: u32 = offset + 3;
+    let name: u32 = offset + 4;
+    let array_slot: u32 = offset + 5;
+    let index: u32 = offset + 6;
+    let address: u32 = offset + 7;
+    let scope: u32 = offset + 8;
 
     let array = linker.classes.load("[Ljava/net/InetAddress;")?;
-    nullable_chars(0, linker, code)?;
+    if resolver {
+        nonnull(host, linker, code);
+        nonnull(2, linker, code);
+        string_chars(host, linker, code)?;
+        let policy = linker
+            .classes
+            .load_builtin(Builtin::Http(Class::LookupPolicy));
+        code.extend(get(policy, 0, 2));
+        code.push(W::Call(linker.import(Import::InetResolverLookup)));
+    } else {
+        nullable_chars(host, linker, code)?;
+        code.push(W::Call(linker.import(Import::InetAddressLookupAll)));
+    }
     code.extend([
-        W::Call(linker.import(Import::InetAddressLookupAll)),
-        W::LocalSet(KIND),
-        W::LocalSet(COUNT),
-        W::LocalTee(RESULTS),
+        W::LocalSet(kind),
+        W::LocalSet(count),
+        W::LocalTee(results),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
     exceptions::throw_new_with_message(
         linker.exception(Builtin::Crypto(crypto::Class::UnknownHostException)),
-        W::LocalGet(0),
+        W::LocalGet(host),
         code,
     );
     code.extend([
         W::End,
-        W::LocalGet(KIND),
+        W::LocalGet(kind),
         W::I32Const(abi::LOCALHOST),
         W::I32Eq,
         W::If(BlockType::Result(PAYLOAD)),
         W::Call(concat::word("localhost", linker)),
         W::Else,
-        W::LocalGet(KIND),
+        W::LocalGet(kind),
         W::I32Const(abi::INPUT_NAME),
         W::I32Eq,
         W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(0),
+        W::LocalGet(host),
         W::Else,
         W::RefNull(NULL_REF),
         W::End,
         W::End,
-        W::LocalSet(NAME),
-        W::LocalGet(COUNT),
+        W::LocalSet(name),
+        W::LocalGet(count),
         W::ArrayNewDefault(array),
-        W::LocalSet(ARRAY),
+        W::LocalSet(array_slot),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
-        W::LocalGet(COUNT),
+        W::LocalGet(index),
+        W::LocalGet(count),
         W::I32GeU,
         W::BrIf(1),
-        W::LocalGet(RESULTS),
+        W::LocalGet(results),
         W::RefAsNonNull,
-        W::LocalGet(INDEX),
+        W::LocalGet(index),
         empty_array(bytes),
         W::Call(linker.import(Import::InetAddressLookupEntry)),
-        W::LocalSet(SCOPE),
-        W::LocalSet(ADDRESS),
-        W::LocalGet(ARRAY),
+        W::LocalSet(scope),
+        W::LocalSet(address),
+        W::LocalGet(array_slot),
         cast(array),
-        W::LocalGet(INDEX),
+        W::LocalGet(index),
     ]);
-    address_record(ADDRESS, NAME, SCOPE, bytes, linker, code);
+    address_record(address, name, scope, bytes, linker, code);
     code.extend([
         W::ArraySet(array),
-        W::LocalGet(INDEX),
+        W::LocalGet(index),
         W::I32Const(1),
         W::I32Add,
-        W::LocalSet(INDEX),
+        W::LocalSet(index),
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(ARRAY),
+        W::LocalGet(array_slot),
     ]);
     Ok(vec![
         ValType::Ref(RefType::EXTERNREF),

@@ -51,6 +51,61 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::InetResolverPolicy.name(),
+        move |mut caller: Caller<'_, T>, input: Option<GuestArray>| -> Result<i32> {
+            let Some(input) = input else { return Ok(0) };
+            let name = string(&mut caller, &input)?;
+            // Numeric literals and empty names bypass the installed provider.
+            if name.is_empty() || name.contains(['[', ']', ':']) || literal(&name).is_some() {
+                return Ok(0);
+            }
+            let (v4, v6) = preferences(runtime(caller.data_mut()));
+            Ok(lookup::java_policy(v4, v6))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InetResolverLookup.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, policy: i32| {
+            let name = string(&mut caller, &input)?;
+            let addresses = lookup::resolve(Some(name), policy);
+            let count = i32::try_from(addresses.len()).context("too many addresses")?;
+            if count == 0 {
+                return Ok((None, 0, abi::NO_NAME));
+            }
+            Ok((
+                Some(ExternRef::new(&mut caller, addresses)?),
+                count,
+                abi::INPUT_NAME,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InetResolverReverse.name(),
+        |mut caller: Caller<'_, T>,
+         input: GuestArray,
+         template: GuestArray|
+         -> Result<Option<GuestArray>> {
+            let length = input.len(&caller)? as i32;
+            if !matches!(length, 4 | 16) {
+                return Ok(None);
+            }
+            let octets = payload(&mut caller, &input, 0, length)?;
+            let Some(host) =
+                from_octets(&octets, 0).and_then(|address| reverse::resolve(address.ip()))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(char_array(
+                &mut caller,
+                &template,
+                host.encode_utf16(),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::InetAddressLookupAll.name(),
         move |mut caller: Caller<'_, T>, input: Option<GuestArray>| {
             let name = input.map(|input| string(&mut caller, &input)).transpose()?;

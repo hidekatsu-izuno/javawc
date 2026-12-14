@@ -214,6 +214,31 @@ pub(super) fn read<R: Read + Seek>(
                 W::Call(block_call(stream, "readRawFully", FULLY, linker)?),
             ]);
         } else {
+            if let Some(source) = linker.classes.loaded(Builtin::ByteArrayInputStream.name()) {
+                // The descriptor and filter checks and handle publication above
+                // are shared by the block and scalar paths.
+                let bulk = serialization::array_block::Block {
+                    heap,
+                    array,
+                    length,
+                    index,
+                    scratch: element,
+                    count: handle,
+                    tag: ty.descriptor().as_bytes()[0],
+                };
+                let framing = linker.classes.load_builtin(BLOCK);
+                field(stream, FRAMING, 0, &mut code);
+                code.push(W::LocalSet(grown));
+                field(framing, block::SOURCE, grown, &mut code);
+                bulk.guard(source, linker, &mut code);
+                bulk.require_available(linker, &mut code)?;
+                bulk.transfer(false, linker, &mut code, |linker, code| {
+                    code.push(W::LocalGet(grown));
+                    code.extend(bulk.range());
+                    code.push(W::Call(block_call(stream, "readRawFully", FULLY, linker)?));
+                    Ok(())
+                })?;
+            }
             loop_over(index, length, &mut code);
             code.extend([W::LocalGet(array), cast(heap), W::LocalGet(index)]);
             primitive(stream, ty, linker, &mut code)?;

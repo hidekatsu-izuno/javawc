@@ -18,6 +18,7 @@ fn injected(annotations: &[RuntimeAnnotation]) -> bool {
         .any(|a| a.descriptor == "Ljakarta/inject/Inject;")
 }
 
+mod decorator;
 mod disposer;
 pub(in crate::wasm::bytecode) use disposer::dispose;
 mod discovery;
@@ -37,6 +38,7 @@ pub(in crate::wasm::bytecode) struct Bean {
     pub(in crate::wasm::bytecode) class: u32,
     arguments: std::rc::Rc<[Argument]>,
     producer: Option<MethodRef>,
+    delegate: Option<Box<Bean>>,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -51,8 +53,16 @@ pub(super) fn members<R: Read + Seek>(
     actual: &[Argument],
     linker: &mut Linker<R>,
 ) -> Result<Vec<Vec<W<'static>>>> {
-    let passivating = linker.bean_path.last().is_some_and(|b| b.class == class)
-        && bean_scope(class, linker)? == BeanScope::Session;
+    let passivating = if let Some(bean) = linker
+        .bean_path
+        .last()
+        .filter(|b| b.class == class)
+        .cloned()
+    {
+        bean.scope(linker)? == BeanScope::Session
+    } else {
+        false
+    };
     let mut hierarchy = Vec::new();
     let mut current = Some(class);
     while let Some(owner) = current {
@@ -93,7 +103,7 @@ pub(super) fn members<R: Read + Seek>(
             let value = injection_value(
                 ty,
                 generic.as_ref(),
-                Qualifiers::read(&annotations, linker)?,
+                &annotations,
                 passivating && field.access & TRANSIENT == 0,
                 linker,
             )
@@ -254,11 +264,10 @@ fn injection_arguments<R: Read + Seek>(
             .iter()
             .any(|a| a.descriptor == "Ljakarta/enterprise/inject/TransientReference;");
         temporary |= transient;
-        let qualifier = Qualifiers::read(annotations, linker)?;
         let generic = generics.as_ref().and_then(|sig| sig.formals.get(index));
         code.push(W::LocalGet(if transient { 4 } else { 0 }));
         code.extend(
-            injection_value(ty, generic, qualifier, passivating && !transient, linker)
+            injection_value(ty, generic, annotations, passivating && !transient, linker)
                 .with_context(|| {
                     format!(
                         "injecting {}.{} parameter {}",
@@ -330,10 +339,27 @@ pub(in crate::wasm::bytecode) fn unbox(primitive: Primitive, class: u32) -> (Sig
 fn injection_value<R: Read + Seek>(
     site: InjectionType,
     generic: Option<&Type>,
-    qualifier: Qualifiers,
+    annotations: &[RuntimeAnnotation],
     passivating: bool,
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
+    if decorator::is_delegate(annotations) {
+        let delegate = linker
+            .bean_path
+            .last()
+            .and_then(|b| b.delegate.as_deref())
+            .cloned()
+            .context("@Delegate outside a decorator")?;
+        ensure!(
+            linker.classes.is_assignable(delegate.class, site.class),
+            "incompatible decorator delegate"
+        );
+        return Ok(vec![
+            W::RefNull(NULL_REF),
+            W::Call(build(delegate, linker)?),
+        ]);
+    }
+    let qualifier = Qualifiers::read(annotations, linker)?;
     let ty = site.class;
     let (ty, arguments) = match generic {
         Some(Type::Primitive(_)) if site.unbox.is_some() => (ty, &[][..]),
@@ -354,10 +380,7 @@ fn injection_value<R: Read + Seek>(
         let class = resolve(ty, arguments, qualifier, linker)?;
         if passivating
             && matches!(
-                match &class.producer {
-                    Some(member) => producer::scope(member, linker)?,
-                    None => bean_scope(class.class, linker)?,
-                },
+                class.scope(linker)?,
                 BeanScope::Dependent | BeanScope::Singleton
             )
         {
@@ -429,7 +452,9 @@ fn resolve<R: Read + Seek>(
         class,
         producer,
         arguments: actual.into(),
+        delegate: None,
     };
+    let bean = decorator::wrap(bean, &key, linker)?;
     linker.bean_bindings.insert(key, bean.clone());
     Ok(bean)
 }
@@ -464,6 +489,21 @@ enum BeanScope {
     Application,
     Session,
     Request,
+}
+
+impl Bean {
+    // A decorator belongs to the contextual instance of its underlying bean.
+    // Keep wrapper state and destruction callbacks in the same context.
+    fn scope<R: Read + Seek>(&self, linker: &mut Linker<R>) -> Result<BeanScope> {
+        let mut base = self;
+        while let Some(delegate) = &base.delegate {
+            base = delegate;
+        }
+        match &base.producer {
+            Some(member) => producer::scope(member, linker),
+            None => bean_scope(base.class, linker),
+        }
+    }
 }
 
 impl BeanScope {
@@ -554,7 +594,7 @@ fn factory<R: Read + Seek>(bean: Bean, linker: &mut Linker<R>) -> Result<u32> {
         .classes
         .file(class)
         .with_context(|| format!("missing injectable class {name}"))?;
-    let scope = bean_scope(class, linker)?;
+    let scope = bean.scope(linker)?;
     let session = scope == BeanScope::Session;
     if session {
         require_serializable(class, "session bean", linker)?;

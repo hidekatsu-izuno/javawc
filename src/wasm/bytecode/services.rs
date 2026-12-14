@@ -717,3 +717,27 @@ fn set(class: u32, field: u32) -> W<'static> {
         field_index: field,
     }
 }
+
+/// Iterate service providers visible to the system loader, independently of the thread context loader.
+pub(super) fn system_providers<R: Read + Seek>(
+    caller: u32,
+    provider: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let loader = Builtin::Services(Class::Loader);
+    let service = linker.classes.load_builtin(provider);
+    code.extend([
+        W::Call(linker.class_mirror(service).1),
+        W::Call(linker.loader(SYSTEM)),
+        W::Call(super::instant::static_call(
+            caller,
+            loader,
+            "load",
+            "(Ljava/lang/Class;Ljava/lang/ClassLoader;)Ljava/util/ServiceLoader;",
+            linker,
+        )?),
+        W::Call(invoke_virtual(loader, "iterator", "()Ljava/util/Iterator;", linker)?),
+    ]);
+    Ok(())
+}

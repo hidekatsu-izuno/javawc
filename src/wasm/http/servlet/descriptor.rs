@@ -7,7 +7,7 @@ use crate::java::classfile::JakartaNamespace;
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek};
 
-use roxmltree::{Document, Node};
+use crate::wasm::deployment_xml::{Document, Node};
 
 use crate::java::binary_archive::BinaryArchive;
 use crate::wasm::{
@@ -25,9 +25,9 @@ pub(super) const SERVLET_MAJOR_VERSION: u8 = 6;
 pub(super) const SERVLET_MINOR_VERSION: u8 = 1;
 
 type Parameters = Vec<(String, String)>;
-type Layer<'a, 'input> = (&'a str, Node<'a, 'input>);
+type Layer<'a> = (&'a str, Node<'a>);
 
-fn locale_encoding_mappings(root: Node<'_, '_>) -> Result<Parameters> {
+fn locale_encoding_mappings(root: Node<'_>) -> Result<Parameters> {
     children(root, "locale-encoding-mapping-list")
         .flat_map(|list| children(list, "locale-encoding-mapping"))
         .map(|entry| {
@@ -39,7 +39,7 @@ fn locale_encoding_mappings(root: Node<'_, '_>) -> Result<Parameters> {
         .collect()
 }
 
-fn mime_mappings(root: Node<'_, '_>) -> Result<Parameters> {
+fn mime_mappings(root: Node<'_>) -> Result<Parameters> {
     children(root, "mime-mapping")
         .map(|entry| {
             Ok((
@@ -50,7 +50,7 @@ fn mime_mappings(root: Node<'_, '_>) -> Result<Parameters> {
         .collect()
 }
 
-fn welcome_files(root: Node<'_, '_>) -> Result<Vec<String>> {
+fn welcome_files(root: Node<'_>) -> Result<Vec<String>> {
     children(root, "welcome-file-list")
         .flat_map(|list| children(list, "welcome-file"))
         .map(|entry| {
@@ -88,7 +88,7 @@ pub(in crate::wasm) struct JspConfig {
 }
 
 impl JspConfig {
-    fn merge(layers: &[Layer<'_, '_>]) -> Result<Self> {
+    fn merge(layers: &[Layer<'_>]) -> Result<Self> {
         let mut groups = Vec::new();
         let mut taglibs = Vec::new();
         for &(path, root) in layers {
@@ -102,7 +102,7 @@ impl JspConfig {
         })
     }
 
-    fn read(root: Node<'_, '_>) -> Result<Self> {
+    fn read(root: Node<'_>) -> Result<Self> {
         let mut config = Self::default();
         let mut uris = HashSet::new();
         for element in children(root, "jsp-config") {
@@ -131,7 +131,7 @@ pub(in crate::wasm) struct JspPropertyGroup {
 }
 
 impl JspPropertyGroup {
-    fn read(group: Node<'_, '_>) -> Result<Self> {
+    fn read(group: Node<'_>) -> Result<Self> {
         let patterns = children(group, "url-pattern")
             .map(read_pattern)
             .collect::<Result<Vec<_>>>()?;
@@ -169,7 +169,7 @@ impl JspPropertyGroup {
     }
 }
 
-fn login_config(root: Node<'_, '_>) -> Result<Option<(String, String)>> {
+fn login_config(root: Node<'_>) -> Result<Option<(String, String)>> {
     let Some(config) = single_element(root, "login-config")? else {
         return Ok(None);
     };
@@ -184,7 +184,7 @@ fn login_config(root: Node<'_, '_>) -> Result<Option<(String, String)>> {
     Ok(Some((method, realm)))
 }
 
-pub(super) fn web_document(resources: &[Resource]) -> Result<Document<'_>> {
+pub(super) fn web_document(resources: &[Resource]) -> Result<Document> {
     let xml = resources
         .iter()
         .find(|resource| resource.path == DESCRIPTOR)
@@ -192,20 +192,18 @@ pub(super) fn web_document(resources: &[Resource]) -> Result<Document<'_>> {
         .transpose()
         .map_err(invalid)?
         .unwrap_or("<web-app/>");
-    let options = roxmltree::ParsingOptions {
-        allow_dtd: legacy_servlet_version(xml).is_some(),
-        ..roxmltree::ParsingOptions::default()
-    };
-    let document = Document::parse_with_options(xml, options).map_err(invalid)?;
+    let document = Document::parse_web(xml, legacy_servlet_version(xml)).map_err(invalid)?;
     if !document.root_element().has_tag_name("web-app") {
         return Err(invalid("expected a web-app element"));
     }
     Ok(document)
 }
 
-fn servlet_version(web: Node<'_, '_>) -> Result<(u8, u8)> {
-    let Some(version) = web.attribute("version").map(str::trim) else {
-        return Ok(legacy_servlet_version(web.document().input_text())
+fn servlet_version(web: Node<'_>) -> Result<(u8, u8)> {
+    let version = web.view().get_attribute("version");
+    let Some(version) = version.as_deref().map(str::trim) else {
+        return Ok(web
+            .legacy_version()
             .unwrap_or((SERVLET_MAJOR_VERSION, SERVLET_MINOR_VERSION)));
     };
     let parsed = version
@@ -221,18 +219,7 @@ fn servlet_version(web: Node<'_, '_>) -> Result<(u8, u8)> {
 }
 
 fn legacy_servlet_version(xml: &str) -> Option<(u8, u8)> {
-    let mut preamble = xml.trim_start_matches('\u{feff}').trim_start();
-    loop {
-        let end = if preamble.starts_with("<?") {
-            "?>"
-        } else if preamble.starts_with("<!--") {
-            "-->"
-        } else {
-            break;
-        };
-        preamble = preamble.split_once(end)?.1.trim_start();
-    }
-    let public = preamble
+    let public = crate::wasm::deployment_xml::after_prolog(xml)?
         .strip_prefix("<!DOCTYPE")?
         .trim_start()
         .strip_prefix("web-app")?
@@ -250,8 +237,13 @@ fn legacy_servlet_version(xml: &str) -> Option<(u8, u8)> {
     }
 }
 
-pub(super) fn metadata_complete(element: Node<'_, '_>) -> Result<bool> {
-    match element.attribute("metadata-complete").map(str::trim) {
+pub(super) fn metadata_complete(element: Node<'_>) -> Result<bool> {
+    match element
+        .view()
+        .get_attribute("metadata-complete")
+        .as_deref()
+        .map(str::trim)
+    {
         Some("true" | "1") => Ok(true),
         None | Some("false" | "0") => Ok(false),
         Some(value) => Err(invalid(format!(
@@ -284,9 +276,9 @@ fn select<'a, T: Eq>(
 }
 
 fn select_field<T: Eq>(
-    layers: &[Layer<'_, '_>],
+    layers: &[Layer<'_>],
     label: &str,
-    read: impl Fn(Node<'_, '_>) -> Result<Option<T>>,
+    read: impl Fn(Node<'_>) -> Result<Option<T>>,
 ) -> Result<Option<T>> {
     let mut values = Vec::new();
     for &(path, element) in layers {
@@ -322,7 +314,7 @@ fn merged_parameters<'a>(
     Ok(entries)
 }
 
-fn combine_parameters(layers: &[Layer<'_, '_>], element: &str) -> Result<Parameters> {
+fn combine_parameters(layers: &[Layer<'_>], element: &str) -> Result<Parameters> {
     let parts = layers
         .iter()
         .map(|&(path, node)| {
@@ -334,10 +326,7 @@ fn combine_parameters(layers: &[Layer<'_, '_>], element: &str) -> Result<Paramet
     merged_parameters(element, parts)
 }
 
-fn mapping_nodes<'a, 'input>(
-    layers: &'a [Layer<'a, 'input>],
-    kind: &str,
-) -> Result<Vec<Layer<'a, 'input>>> {
+fn mapping_nodes<'a>(layers: &'a [Layer<'a>], kind: &str) -> Result<Vec<Layer<'a>>> {
     let tag = format!("{kind}-mapping");
     let key = format!("{kind}-name");
     let mut primary = HashSet::new();
@@ -403,7 +392,7 @@ struct SessionConfig {
 }
 
 impl SessionConfig {
-    fn merge(layers: &[Layer<'_, '_>]) -> Result<Self> {
+    fn merge(layers: &[Layer<'_>]) -> Result<Self> {
         let mut configs = Vec::new();
         for &(path, root) in layers {
             configs.push((
@@ -446,7 +435,7 @@ impl SessionConfig {
         })
     }
 
-    fn read(web: Node<'_, '_>) -> Result<Self> {
+    fn read(web: Node<'_>) -> Result<Self> {
         let mut config = Self::default();
         let Some(session) = single_element(web, "session-config")? else {
             return Ok(config);
@@ -534,7 +523,7 @@ pub(in crate::wasm) struct LifecycleMethods {
 }
 
 fn lifecycle_methods(
-    layers: &[Layer<'_, '_>],
+    layers: &[Layer<'_>],
     tag: &str,
     namespace: JakartaNamespace<'_>,
 ) -> Result<HashMap<String, String>> {
@@ -1266,11 +1255,11 @@ impl Deployment {
     }
 }
 
-fn group_registrations<'a, 'input>(
-    layers: &[Layer<'a, 'input>],
+fn group_registrations<'a>(
+    layers: &[Layer<'a>],
     kind: &str,
-) -> Result<Vec<(String, Vec<Layer<'a, 'input>>)>> {
-    let mut result: Vec<(String, Vec<Layer<'a, 'input>>)> = Vec::new();
+) -> Result<Vec<(String, Vec<Layer<'a>>)>> {
+    let mut result: Vec<(String, Vec<Layer<'a>>)> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     let name = format!("{kind}-name");
     for &(path, root) in layers {
@@ -1296,7 +1285,7 @@ fn group_registrations<'a, 'input>(
 }
 
 fn registration<'a>(
-    layers: &[Layer<'_, '_>],
+    layers: &[Layer<'_>],
     name: String,
     kind: &str,
     namespace: JakartaNamespace<'_>,
@@ -1421,7 +1410,7 @@ fn registration<'a>(
     })
 }
 
-fn multipart_config(layers: &[Layer<'_, '_>]) -> Result<MultipartConfig> {
+fn multipart_config(layers: &[Layer<'_>]) -> Result<MultipartConfig> {
     let number = |name, default, minimum| {
         select_field(layers, name, |element| {
             field(element, name)?
@@ -1450,10 +1439,7 @@ fn multipart_config(layers: &[Layer<'_, '_>]) -> Result<MultipartConfig> {
     })
 }
 
-fn error_page(
-    element: Node<'_, '_>,
-    namespace: JakartaNamespace<'_>,
-) -> Result<(ErrorMatch, String)> {
+fn error_page(element: Node<'_>, namespace: JakartaNamespace<'_>) -> Result<(ErrorMatch, String)> {
     let location = required(element, "location")?;
     if !location.starts_with('/') {
         return Err(invalid("error-page location must begin with '/'"));
@@ -1506,7 +1492,7 @@ fn servlet_target(servlets: &HashMap<String, usize>, name: &str) -> Result<Filte
     Ok(FilterTarget::Servlet(Some(servlet)))
 }
 
-fn read_pattern(node: Node<'_, '_>) -> Result<String> {
+fn read_pattern(node: Node<'_>) -> Result<String> {
     let pattern = text(node)?;
     let pattern = pattern.trim();
     if !valid_pattern(pattern) {
@@ -1517,7 +1503,7 @@ fn read_pattern(node: Node<'_, '_>) -> Result<String> {
 
 pub(super) use crate::wasm::archive_runtime::valid_url_pattern as valid_pattern;
 
-fn parameters(parent: Node<'_, '_>, element: &str) -> Result<Parameters> {
+fn parameters(parent: Node<'_>, element: &str) -> Result<Parameters> {
     let mut names = HashSet::new();
     children(parent, element)
         .map(|parameter| {
@@ -1534,19 +1520,13 @@ fn parameters(parent: Node<'_, '_>, element: &str) -> Result<Parameters> {
         .collect()
 }
 
-pub(super) fn children<'a, 'input>(
-    parent: Node<'a, 'input>,
-    name: &'a str,
-) -> impl Iterator<Item = Node<'a, 'input>> {
+pub(super) fn children<'a>(parent: Node<'a>, name: &'a str) -> impl Iterator<Item = Node<'a>> {
     parent
         .children()
         .filter(move |node| node.has_tag_name(name))
 }
 
-pub(super) fn single_element<'a, 'input>(
-    parent: Node<'a, 'input>,
-    name: &str,
-) -> Result<Option<Node<'a, 'input>>> {
+pub(super) fn single_element<'a>(parent: Node<'a>, name: &str) -> Result<Option<Node<'a>>> {
     let mut matches = parent.children().filter(|node| node.has_tag_name(name));
     let element = matches.next();
     if matches.next().is_some() {
@@ -1555,11 +1535,11 @@ pub(super) fn single_element<'a, 'input>(
     Ok(element)
 }
 
-pub(super) fn field(parent: Node<'_, '_>, name: &str) -> Result<Option<String>> {
+pub(super) fn field(parent: Node<'_>, name: &str) -> Result<Option<String>> {
     single_element(parent, name)?.map(text).transpose()
 }
 
-fn integer_field(parent: Node<'_, '_>, name: &str) -> Result<Option<i32>> {
+fn integer_field(parent: Node<'_>, name: &str) -> Result<Option<i32>> {
     field(parent, name)?
         .map(|value| {
             value
@@ -1570,7 +1550,7 @@ fn integer_field(parent: Node<'_, '_>, name: &str) -> Result<Option<i32>> {
         .transpose()
 }
 
-fn boolean_field(parent: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
+fn boolean_field(parent: Node<'_>, name: &str) -> Result<Option<bool>> {
     field(parent, name)?
         .map(|value| match value.trim() {
             "true" | "1" => Ok(true),
@@ -1580,24 +1560,24 @@ fn boolean_field(parent: Node<'_, '_>, name: &str) -> Result<Option<bool>> {
         .transpose()
 }
 
-fn required(parent: Node<'_, '_>, name: &str) -> Result<String> {
+fn required(parent: Node<'_>, name: &str) -> Result<String> {
     field(parent, name)?
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| invalid(format!("missing {name}")))
 }
 
-pub(super) fn text(node: Node<'_, '_>) -> Result<String> {
+pub(super) fn text(node: Node<'_>) -> Result<String> {
     let mut content = String::new();
     for child in node.children() {
         if child.is_element() {
             return Err(invalid(format!(
                 "expected text in {}",
-                node.tag_name().name()
+                node.view().get_name()
             )));
         }
         if child.is_text() {
-            content.push_str(child.text().unwrap_or(""));
+            content.push_str(&child.view().get_content().unwrap_or_default());
         }
     }
     Ok(content)

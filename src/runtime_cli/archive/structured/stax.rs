@@ -37,6 +37,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::StaxPrefixes.name(), prefixes::<T>)?;
     linker.func_wrap(
         MODULE,
+        Import::StaxSnapshot.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let state = data::<State, _>(&caller, &handle)?;
+            let snapshot = state
+                .try_lock()
+                .map_err(|_| wasmtime::Error::msg("StAX reader is active"))?
+                .snapshot();
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(snapshot)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::StaxLocation.name(),
         |caller: Caller<'_, T>, handle: Handle| {
             let state = data::<State, _>(&caller, &handle)?;

@@ -48,6 +48,30 @@ pub(super) fn emit<R: Read + Seek>(
         return Ok(vec![ValType::I32]);
     }
 
+    let mut locals = vec![ValType::I32, ValType::I32];
+    if let Component::Primitive(tag) = component
+        && let Some(target) = linker.classes.loaded("java/io/ByteArrayOutputStream")
+    {
+        locals.extend([PAYLOAD, ValType::I32]);
+        let bulk = serialization::array_block::Block {
+            heap: array,
+            array: 1,
+            length: LENGTH,
+            index: INDEX,
+            scratch: 5,
+            count: 6,
+            tag,
+        };
+        let framing = linker.classes.load_builtin(BLOCK);
+        field(stream, FRAME, 0, code);
+        code.push(W::LocalSet(5));
+        field(framing, block::TARGET, 5, code);
+        bulk.guard(target, linker, code);
+        bulk.transfer(true, linker, code, |linker, code| {
+            data(stream, 0, "write", RANGE, bulk.range(), linker, code)
+        })?;
+    }
+
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -81,5 +105,5 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
         W::End,
     ]);
-    Ok(vec![ValType::I32, ValType::I32])
+    Ok(locals)
 }

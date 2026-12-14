@@ -190,6 +190,7 @@ pub(super) fn factory<R: Read + Seek>(
             class: owner,
             arguments: Default::default(),
             producer: None,
+            delegate: None,
         };
         build(declaring.clone(), linker)?;
         let get = linker

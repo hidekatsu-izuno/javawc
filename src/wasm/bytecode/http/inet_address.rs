@@ -25,10 +25,12 @@ use super::{
 
 mod lookup;
 mod predicates;
+mod resolver;
 mod values;
 
 use lookup::ALL;
 use predicates::Predicate;
+use resolver::{GET as GET_RESOLVER, LOOKUP as RESOLVE_NAME, REVERSE as RESOLVE_ADDRESS};
 
 const ADDRESS: &str = "()Ljava/net/InetAddress;";
 const ADDRESS_BYTES: &str = "([B)Ljava/net/InetAddress;";
@@ -41,6 +43,13 @@ pub(in crate::wasm::bytecode) enum Method {
     Create { mode: i32, params: u32 },
     LocalHost,
     LookupAll,
+    Policy,
+    Characteristics,
+    ResolverAbstract,
+    BuiltinResolver,
+    LookupName,
+    LookupAddress,
+    LocalName,
     Bytes,
     Text(bool),
     Scope(bool),
@@ -53,6 +62,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Method;
+        (Class::LookupPolicy, "of", "(I)Ljava/net/spi/InetAddressResolver$LookupPolicy;") => Self::Policy,
+        (Class::LookupPolicy, "characteristics", "()I") => Self::Characteristics,
+        (Class::ResolverProvider, "name", STRING) => Self::ResolverAbstract,
+        (Class::ResolverProvider, "get", GET_RESOLVER) => Self::ResolverAbstract,
+        (Class::ResolverConfig | Class::ResolverConfigImpl, "builtinResolver", "()Ljava/net/spi/InetAddressResolver;") => Self::BuiltinResolver,
+        (Class::ResolverConfig | Class::ResolverConfigImpl, "lookupLocalHostName", STRING) => Self::LocalName,
+        (Class::Resolver | Class::BuiltinResolver, "lookupByName", RESOLVE_NAME) => Self::LookupName,
+        (Class::Resolver | Class::BuiltinResolver, "lookupByAddress", RESOLVE_ADDRESS) => Self::LookupAddress,
         (InetAddress, "getByAddress", ADDRESS_BYTES) => Self::Create { mode: abi::RAW, params: 1 },
         (InetAddress, "getByAddress", ADDRESS_NAMED) => Self::Create { mode: abi::RAW, params: 2 },
         (InetAddress, "getByName", ADDRESS_TEXT) => Self::Create { mode: abi::LOOKUP, params: 1 },
@@ -84,7 +101,7 @@ impl Method {
     pub(super) fn is_static(self) -> bool {
         matches!(
             self,
-            Self::Create { .. } | Self::LocalHost | Self::LookupAll
+            Self::Create { .. } | Self::LocalHost | Self::LookupAll | Self::Policy
         )
     }
 
@@ -105,9 +122,37 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let bytes = linker.classes.load("[B")?;
         match self {
+            Self::Policy => {
+                resolver::policy(class, linker, code);
+                Ok(vec![])
+            }
+            Self::Characteristics => {
+                code.extend(get(class, 0, 0));
+                Ok(vec![])
+            }
+            Self::ResolverAbstract => unreachable!("abstract resolver provider"),
+            Self::BuiltinResolver => {
+                resolver::builtin(linker, code);
+                Ok(vec![])
+            }
+            Self::LocalName => {
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    empty_array(chars),
+                    W::Call(linker.import(Import::InetAddressLocalHostName)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+                Ok(vec![])
+            }
+            Self::LookupName => resolver::builtin_lookup(class, bytes, linker, code),
+            Self::LookupAddress => resolver::builtin_reverse(bytes, linker, code),
+            Self::Create {
+                mode: abi::LOOKUP, ..
+            } if resolver::enabled(linker) => resolver::by_name(class, linker, code),
             Self::Create { mode, params } => create(mode, params, bytes, linker, code),
             Self::LocalHost => local_host(class, linker, code),
-            Self::LookupAll => lookup::emit(bytes, linker, code),
+            Self::LookupAll if resolver::enabled(linker) => resolver::all(bytes, linker, code),
+            Self::LookupAll => lookup::emit(bytes, false, linker, code),
             Self::HostName(canonical) => host_name(class, bytes, canonical, linker, code),
             Self::Scope(interface) => {
                 let field = if interface {
@@ -294,13 +339,20 @@ fn host_name<R: Read + Seek>(
         W::LocalGet(0),
         cast(class),
     ]);
-    code.extend(get(class, layout::INET_ADDRESS_BYTES, 0));
-    code.push(cast(bytes));
-    code.extend(get(class, layout::INET_ADDRESS_SCOPE, 0));
+    let custom = resolver::enabled(linker);
+    if custom {
+        resolver::reverse(class, linker, code)?;
+    } else {
+        code.extend(get(class, layout::INET_ADDRESS_BYTES, 0));
+        code.push(cast(bytes));
+        code.extend(get(class, layout::INET_ADDRESS_SCOPE, 0));
+        code.extend([
+            empty_array(chars),
+            W::Call(linker.import(Import::InetAddressReverseName)),
+            W::StructNew(string),
+        ]);
+    }
     code.extend([
-        empty_array(chars),
-        W::Call(linker.import(Import::InetAddressReverseName)),
-        W::StructNew(string),
         W::LocalTee(1),
         W::StructSet {
             struct_type_index: class,
@@ -309,7 +361,11 @@ fn host_name<R: Read + Seek>(
         W::End,
         W::LocalGet(1),
     ]);
-    Ok(vec![PAYLOAD])
+    Ok(if custom {
+        vec![PAYLOAD, PAYLOAD, ValType::I32]
+    } else {
+        vec![PAYLOAD]
+    })
 }
 
 fn create<R: Read + Seek>(

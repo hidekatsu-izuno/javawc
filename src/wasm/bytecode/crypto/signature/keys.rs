@@ -338,6 +338,32 @@ fn legacy_public_key_hash<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32, ValType::I32])
 }
 
+fn wrap<R: Read + Seek>(
+    class: u32,
+    handle: u32,
+    key: Class,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(class, KIND, 0, code);
+    let dh = if key == PrivateKeyImpl {
+        DhPrivateImpl
+    } else {
+        DhPublicImpl
+    };
+    code.extend([
+        W::I32Const(sig::DH),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(handle),
+        W::StructNew(instance(dh, linker)),
+        W::Else,
+        W::LocalGet(handle),
+        W::StructNew(instance(key, linker)),
+        W::End,
+    ]);
+}
+
 fn generate<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -353,13 +379,9 @@ fn generate<R: Read + Seek>(
         W::RefIsNull,
     ]);
     fail_if(PROVIDER_ERROR, linker, code);
-    code.extend([
-        W::LocalGet(1),
-        W::StructNew(instance(PublicKeyImpl, linker)),
-        W::LocalGet(2),
-        W::StructNew(instance(PrivateKeyImpl, linker)),
-        W::StructNew(instance(KeyPair, linker)),
-    ]);
+    wrap(class, 1, PublicKeyImpl, linker, code);
+    wrap(class, 2, PrivateKeyImpl, linker, code);
+    code.push(W::StructNew(instance(KeyPair, linker)));
     Ok(vec![EXTERN, EXTERN])
 }
 
@@ -369,6 +391,46 @@ fn decode<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let raw = instance(if private { DhPrivateSpec } else { DhPublicSpec }, linker);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(raw)),
+        W::If(BlockType::Empty),
+    ]);
+    field(class, KIND, 0, code);
+    code.extend([W::I32Const(sig::DH), W::I32Ne]);
+    fail_if(KEY_SPEC_ERROR, linker, code);
+    code.push(W::I32Const(private as i32));
+    let big = instance(BigInteger, linker);
+    for i in 0..3 {
+        field(raw, i, 1, code);
+        code.push(W::RefIsNull);
+        fail_if(KEY_SPEC_ERROR, linker, code);
+        field(raw, i, 1, code);
+        code.extend([
+            cast(big),
+            W::StructGet {
+                struct_type_index: big,
+                field_index: 0,
+            },
+            W::RefAsNonNull,
+        ]);
+    }
+    code.extend([
+        W::Call(linker.import(Import::DhImport)),
+        W::LocalTee(2),
+        W::RefIsNull,
+    ]);
+    fail_if(KEY_SPEC_ERROR, linker, code);
+    code.extend([
+        W::LocalGet(2),
+        W::StructNew(instance(
+            if private { DhPrivateImpl } else { DhPublicImpl },
+            linker,
+        )),
+        W::Return,
+        W::End,
+    ]);
     let spec = instance(if private { Pkcs8KeySpec } else { X509KeySpec }, linker);
     code.extend([
         W::LocalGet(1),
@@ -396,7 +458,7 @@ fn decode<R: Read + Seek>(
     } else {
         PublicKeyImpl
     };
-    code.extend([W::LocalGet(2), W::StructNew(instance(key, linker))]);
+    wrap(class, 2, key, linker, code);
     Ok(vec![EXTERN])
 }
 
@@ -456,6 +518,29 @@ fn key_conversion<R: Read + Seek>(
             code.push(W::Else);
         }
         if specification {
+            let raw = instance(
+                if index == 0 {
+                    DhPrivateSpec
+                } else {
+                    DhPublicSpec
+                },
+                linker,
+            );
+            field(class, KIND, 0, code);
+            code.extend([
+                W::I32Const(sig::DH),
+                W::I32Eq,
+                W::LocalGet(2),
+                W::Call(linker.class_mirror(raw).1),
+                W::RefEq,
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            for i in [2, 0, 1] {
+                code.extend([W::LocalGet(handle), W::RefAsNonNull]);
+                super::super::key_specs::component(index == 0, i, linker, code);
+            }
+            code.extend([W::StructNew(raw), W::Return, W::End]);
             let spec = instance(
                 if index == 0 {
                     Pkcs8KeySpec
@@ -488,7 +573,7 @@ fn key_conversion<R: Read + Seek>(
             );
             code.extend([W::LocalGet(encoded + 3), W::StructNew(spec)]);
         } else {
-            code.extend([W::LocalGet(handle), W::StructNew(instance(key, linker))]);
+            wrap(class, handle, key, linker, code);
         }
     }
     code.push(W::End);

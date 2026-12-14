@@ -2,7 +2,7 @@
 
 use super::*;
 
-const SOURCE: u32 = 0;
+pub(super) const SOURCE: u32 = 0;
 const BUFFER: u32 = 1;
 const HEADER: u32 = 2;
 pub(super) const MODE: u32 = 3;

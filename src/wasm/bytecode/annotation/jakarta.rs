@@ -28,6 +28,8 @@ pub(in crate::wasm::bytecode) enum Class {
     Qualifier,
     Singleton,
     Provider,
+    Decorator,
+    Delegate,
     CdiDefault,
     CdiAny,
     Nonbinding,
@@ -108,6 +110,8 @@ impl Class {
         Qualifier,
         Singleton,
         Provider,
+        Decorator,
+        Delegate,
         CdiDefault,
         CdiAny,
         Nonbinding,
@@ -160,6 +164,8 @@ impl Class {
             Qualifier => "jakarta/inject/Qualifier",
             Singleton => "jakarta/inject/Singleton",
             Provider => "jakarta/inject/Provider",
+            Decorator => "jakarta/decorator/Decorator",
+            Delegate => "jakarta/decorator/Delegate",
             CdiDefault => "jakarta/enterprise/inject/Default",
             CdiAny => "jakarta/enterprise/inject/Any",
             Nonbinding => "jakarta/enterprise/util/Nonbinding",
@@ -215,8 +221,8 @@ impl Class {
             ],
             Nonnull | Nullable | PostConstruct | PreDestroy | DenyAll | PermitAll
             | AuthenticationType | Inject | Scope | Qualifier | Singleton | CdiDefault | CdiAny
-            | Nonbinding | Produces | Alternative | Stereotype | Vetoed | Disposes
-            | TransientReference | Dependent | ApplicationScoped | RequestScoped
+            | Decorator | Delegate | Nonbinding | Produces | Alternative | Stereotype | Vetoed
+            | Disposes | TransientReference | Dependent | ApplicationScoped | RequestScoped
             | SessionScoped => &[],
             Typed => &[("value", "()[Ljava/lang/Class;", EmptyArray)],
             NormalScope => &[("passivating", "()Z", False)],

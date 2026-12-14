@@ -118,6 +118,14 @@ pub(super) enum Class {
     InternalL128X256,
     InternalL128X1024,
     StreamableGenerator,
+    JumpableGenerator,
+    LeapableGenerator,
+    ArbitrarilyJumpableGenerator,
+    JumpSupplier,
+    Xoroshiro128,
+    InternalXoroshiro128,
+    Xoshiro256,
+    InternalXoshiro256,
     SplittableGenerator,
     GeneratorSpliterator,
     RandomSupplier,
@@ -477,6 +485,14 @@ impl Class {
         Self::InternalL128X256,
         Self::InternalL128X1024,
         Self::StreamableGenerator,
+        Self::JumpableGenerator,
+        Self::LeapableGenerator,
+        Self::ArbitrarilyJumpableGenerator,
+        Self::JumpSupplier,
+        Self::Xoroshiro128,
+        Self::InternalXoroshiro128,
+        Self::Xoshiro256,
+        Self::InternalXoshiro256,
         Self::SplittableGenerator,
         Self::GeneratorSpliterator,
         Self::RandomSupplier,
@@ -817,6 +833,16 @@ impl Class {
             Self::Uuid => "java/util/UUID",
             Self::Random => "java/util/Random",
             Self::RandomWrapper => "java/util/Random$RandomWrapper",
+            Self::JumpableGenerator => "java/util/random/RandomGenerator$JumpableGenerator",
+            Self::LeapableGenerator => "java/util/random/RandomGenerator$LeapableGenerator",
+            Self::ArbitrarilyJumpableGenerator => {
+                "java/util/random/RandomGenerator$ArbitrarilyJumpableGenerator"
+            }
+            Self::JumpSupplier => "javawc/internal/JumpSupplier",
+            Self::Xoroshiro128 => "jdk/random/Xoroshiro128PlusPlus",
+            Self::InternalXoroshiro128 => "jdk/internal/random/Xoroshiro128PlusPlus",
+            Self::Xoshiro256 => "jdk/random/Xoshiro256PlusPlus",
+            Self::InternalXoshiro256 => "jdk/internal/random/Xoshiro256PlusPlus",
             Self::StreamableGenerator => "java/util/random/RandomGenerator$StreamableGenerator",
             Self::SplittableGenerator => "java/util/random/RandomGenerator$SplittableGenerator",
             Self::GeneratorSpliterator => "javawc/internal/GeneratorSpliterator",
@@ -1208,6 +1234,8 @@ impl Class {
                 | Self::InternalL128X128
                 | Self::InternalL128X256
                 | Self::InternalL128X1024
+                | Self::InternalXoroshiro128
+                | Self::InternalXoshiro256
         ) {
             return 25;
         }
@@ -1218,6 +1246,9 @@ impl Class {
             self,
             Self::RandomGenerator
                 | Self::StreamableGenerator
+                | Self::JumpableGenerator
+                | Self::LeapableGenerator
+                | Self::ArbitrarilyJumpableGenerator
                 | Self::SplittableGenerator
                 | Self::GeneratorSpliterator
                 | Self::RandomGeneratorFactory
@@ -1229,6 +1260,9 @@ impl Class {
                 | Self::L128X128
                 | Self::L128X256
                 | Self::L128X1024
+                | Self::Xoroshiro128
+                | Self::Xoshiro256
+                | Self::JumpSupplier
         ) {
             return 17;
         }
@@ -1313,6 +1347,9 @@ impl Class {
                 | Self::BundleProvider
                 | Self::RandomGenerator
                 | Self::StreamableGenerator
+                | Self::JumpableGenerator
+                | Self::LeapableGenerator
+                | Self::ArbitrarilyJumpableGenerator
                 | Self::SplittableGenerator
                 | Self::Iterator
                 | Self::Iterable
@@ -1770,7 +1807,16 @@ impl Class {
                 Collections(Self::RandomGenerator),
                 Collections(Self::SplittableGenerator),
             ],
-            Self::SplittableGenerator => &[Collections(Self::StreamableGenerator)],
+            Self::JumpSupplier => &[Builtin::Sam(super::sam::SUPPLIER)],
+            Self::SplittableGenerator | Self::JumpableGenerator => {
+                &[Collections(Self::StreamableGenerator)]
+            }
+            Self::LeapableGenerator => &[Collections(Self::JumpableGenerator)],
+            Self::ArbitrarilyJumpableGenerator
+            | Self::Xoroshiro128
+            | Self::InternalXoroshiro128
+            | Self::Xoshiro256
+            | Self::InternalXoshiro256 => &[Collections(Self::LeapableGenerator)],
             Self::StreamableGenerator => &[Collections(Self::RandomGenerator)],
             Self::L32X64
             | Self::InternalL32X64
@@ -2163,6 +2209,9 @@ impl Class {
             Self::RandomWrapper => &[PAYLOAD],
             Self::Random => random::FIELDS,
             Self::RandomGeneratorFactory => &[ValType::I32],
+            Self::JumpSupplier => &[PAYLOAD, ValType::I32, ValType::F64],
+            Self::Xoroshiro128 | Self::InternalXoroshiro128 => &[ValType::I64; 2],
+            Self::Xoshiro256 | Self::InternalXoshiro256 => &[ValType::I64; 4],
             Self::SplittableRandom => &[ValType::I64; 2],
             Self::L32X64 | Self::InternalL32X64 => &[ValType::I32; 4],
             Self::L64X128
@@ -2438,6 +2487,15 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (RandomGenerator, "nextLong", "()J") => Self::Abstract,
+        (JumpableGenerator, "copy", "()Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::Abstract,
+        (LeapableGenerator, "copy", "()Ljava/util/random/RandomGenerator$LeapableGenerator;") => Self::Abstract,
+        (ArbitrarilyJumpableGenerator, "copy", "()Ljava/util/random/RandomGenerator$ArbitrarilyJumpableGenerator;") => Self::Abstract,
+        (JumpableGenerator, "jump", "()V") => Self::Abstract,
+        (JumpableGenerator, "jumpDistance", "()D") => Self::Abstract,
+        (LeapableGenerator, "leap", "()V") => Self::Abstract,
+        (LeapableGenerator, "leapDistance", "()D") => Self::Abstract,
+        (ArbitrarilyJumpableGenerator, "jumpPowerOfTwo", "(I)V") => Self::Abstract,
+        (ArbitrarilyJumpableGenerator, "jump", "(D)V") => Self::Abstract,
         (StreamableGenerator, "rngs", "()Ljava/util/stream/Stream;") => Self::Abstract,
         (SplittableGenerator, "split", "()Ljava/util/random/RandomGenerator$SplittableGenerator;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/random/RandomGenerator$SplittableGenerator;") => Self::Abstract,
         (SplittableGenerator, "splits", "(J)Ljava/util/stream/Stream;" | "(Ljava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;" | "(JLjava/util/random/RandomGenerator$SplittableGenerator;)Ljava/util/stream/Stream;") => Self::Abstract,

@@ -134,6 +134,19 @@ pub(super) enum Class {
     StandardCharsets,
     UnsupportedEncoding,
     MalformedByteSequence,
+    SourceLocator,
+    DomLocator,
+    SaxSource,
+    SaxResult,
+    SaxTransformFactory,
+    TransformerHandler,
+    TemplatesHandler,
+    StaxSource,
+    StaxResult,
+    SaxFilter,
+    XmlEventConsumer,
+    XmlEventWriter,
+    XmlStreamWriter,
     TransformFactory,
     TransformFactoryImpl,
     Transformer,
@@ -256,6 +269,7 @@ pub(super) enum Class {
     CDataImpl,
     CommentImpl,
     ProcessingInstructionImpl,
+    ElementTraversal,
     DomException,
     SaxError,
     SaxParsingError,
@@ -281,6 +295,32 @@ pub(super) enum Class {
     SaxLocator,
     SaxLocatorImpl,
     SaxContext,
+    XmlEventReader,
+    XmlEventReaderImpl,
+    XmlEvent,
+    XmlEventImpl,
+    XmlStartDocument,
+    XmlStartDocumentImpl,
+    XmlEndDocument,
+    XmlEndDocumentImpl,
+    XmlStartElement,
+    XmlStartElementImpl,
+    XmlEndElement,
+    XmlEndElementImpl,
+    XmlCharacters,
+    XmlCharactersImpl,
+    XmlComment,
+    XmlCommentImpl,
+    XmlProcessingInstruction,
+    XmlProcessingInstructionImpl,
+    XmlAttribute,
+    XmlAttributeImpl,
+    XmlNamespace,
+    XmlNamespaceImpl,
+    XmlEntityReference,
+    XmlEntityDeclaration,
+    XmlNotationDeclaration,
+    XmlDTD,
     XmlInputFactory,
     XmlInputFactoryImpl,
     XmlStreamConstants,
@@ -290,6 +330,9 @@ pub(super) enum Class {
     XmlInternalStreamError,
     XmlLocation,
     XmlLocationImpl,
+    ParserConfigError,
+    ParserFactoryError,
+    XmlConstants,
     XmlQualifiedName,
     XmlNamespaceContext,
     XmlNamespaceContextImpl,
@@ -311,6 +354,19 @@ impl Class {
         StandardCharsets,
         UnsupportedEncoding,
         MalformedByteSequence,
+        SourceLocator,
+        DomLocator,
+        SaxSource,
+        SaxResult,
+        SaxTransformFactory,
+        TransformerHandler,
+        TemplatesHandler,
+        StaxSource,
+        StaxResult,
+        SaxFilter,
+        XmlEventConsumer,
+        XmlEventWriter,
+        XmlStreamWriter,
         TransformFactory,
         TransformFactoryImpl,
         Transformer,
@@ -433,6 +489,7 @@ impl Class {
         CDataImpl,
         CommentImpl,
         ProcessingInstructionImpl,
+        ElementTraversal,
         DomException,
         SaxError,
         SaxParsingError,
@@ -458,6 +515,32 @@ impl Class {
         SaxLocator,
         SaxLocatorImpl,
         SaxContext,
+        XmlEventReader,
+        XmlEventReaderImpl,
+        XmlEvent,
+        XmlEventImpl,
+        XmlStartDocument,
+        XmlStartDocumentImpl,
+        XmlEndDocument,
+        XmlEndDocumentImpl,
+        XmlStartElement,
+        XmlStartElementImpl,
+        XmlEndElement,
+        XmlEndElementImpl,
+        XmlCharacters,
+        XmlCharactersImpl,
+        XmlComment,
+        XmlCommentImpl,
+        XmlProcessingInstruction,
+        XmlProcessingInstructionImpl,
+        XmlAttribute,
+        XmlAttributeImpl,
+        XmlNamespace,
+        XmlNamespaceImpl,
+        XmlEntityReference,
+        XmlEntityDeclaration,
+        XmlNotationDeclaration,
+        XmlDTD,
         XmlInputFactory,
         XmlInputFactoryImpl,
         XmlStreamConstants,
@@ -467,6 +550,9 @@ impl Class {
         XmlInternalStreamError,
         XmlLocation,
         XmlLocationImpl,
+        ParserConfigError,
+        ParserFactoryError,
+        XmlConstants,
         XmlQualifiedName,
         XmlNamespaceContext,
         XmlNamespaceContextImpl,
@@ -488,6 +574,19 @@ impl Class {
             MalformedByteSequence => {
                 "com/sun/org/apache/xerces/internal/impl/io/MalformedByteSequenceException"
             }
+            SourceLocator => "javax/xml/transform/SourceLocator",
+            DomLocator => "javax/xml/transform/dom/DOMLocator",
+            SaxSource => "javax/xml/transform/sax/SAXSource",
+            SaxResult => "javax/xml/transform/sax/SAXResult",
+            SaxTransformFactory => "javax/xml/transform/sax/SAXTransformerFactory",
+            TransformerHandler => "javax/xml/transform/sax/TransformerHandler",
+            TemplatesHandler => "javax/xml/transform/sax/TemplatesHandler",
+            StaxSource => "javax/xml/transform/stax/StAXSource",
+            StaxResult => "javax/xml/transform/stax/StAXResult",
+            SaxFilter => "org/xml/sax/XMLFilter",
+            XmlEventConsumer => "javax/xml/stream/util/XMLEventConsumer",
+            XmlEventWriter => "javax/xml/stream/XMLEventWriter",
+            XmlStreamWriter => "javax/xml/stream/XMLStreamWriter",
             TransformFactory => "javax/xml/transform/TransformerFactory",
             TransformFactoryImpl => "javawc/internal/XmlTransformerFactory",
             Transformer => "javax/xml/transform/Transformer",
@@ -610,6 +709,7 @@ impl Class {
             CDataImpl => "javawc/internal/XmlCData",
             CommentImpl => "javawc/internal/XmlComment",
             ProcessingInstructionImpl => "javawc/internal/XmlProcessingInstruction",
+            ElementTraversal => "org/w3c/dom/ElementTraversal",
             DomException => "org/w3c/dom/DOMException",
             SaxError => "org/xml/sax/SAXException",
             SaxParsingError => "org/xml/sax/SAXParseException",
@@ -635,6 +735,32 @@ impl Class {
             SaxLocator => "org/xml/sax/Locator",
             SaxLocatorImpl => "javawc/internal/FastSaxLocator",
             SaxContext => "javawc/internal/FastSaxContext",
+            XmlEventReader => "javax/xml/stream/XMLEventReader",
+            XmlEventReaderImpl => "javawc/internal/FastXmlEventReader",
+            XmlEvent => "javax/xml/stream/events/XMLEvent",
+            XmlEventImpl => "javawc/internal/FastXmlEvent",
+            XmlStartDocument => "javax/xml/stream/events/StartDocument",
+            XmlStartDocumentImpl => "javawc/internal/FastXmlStartDocument",
+            XmlEndDocument => "javax/xml/stream/events/EndDocument",
+            XmlEndDocumentImpl => "javawc/internal/FastXmlEndDocument",
+            XmlStartElement => "javax/xml/stream/events/StartElement",
+            XmlStartElementImpl => "javawc/internal/FastXmlStartElement",
+            XmlEndElement => "javax/xml/stream/events/EndElement",
+            XmlEndElementImpl => "javawc/internal/FastXmlEndElement",
+            XmlCharacters => "javax/xml/stream/events/Characters",
+            XmlCharactersImpl => "javawc/internal/FastXmlCharacters",
+            XmlComment => "javax/xml/stream/events/Comment",
+            XmlCommentImpl => "javawc/internal/FastXmlComment",
+            XmlProcessingInstruction => "javax/xml/stream/events/ProcessingInstruction",
+            XmlProcessingInstructionImpl => "javawc/internal/FastXmlProcessingInstruction",
+            XmlAttribute => "javax/xml/stream/events/Attribute",
+            XmlAttributeImpl => "javawc/internal/FastXmlAttribute",
+            XmlNamespace => "javax/xml/stream/events/Namespace",
+            XmlNamespaceImpl => "javawc/internal/FastXmlNamespace",
+            XmlEntityReference => "javax/xml/stream/events/EntityReference",
+            XmlEntityDeclaration => "javax/xml/stream/events/EntityDeclaration",
+            XmlNotationDeclaration => "javax/xml/stream/events/NotationDeclaration",
+            XmlDTD => "javax/xml/stream/events/DTD",
             XmlInputFactory => "javax/xml/stream/XMLInputFactory",
             XmlInputFactoryImpl => "javawc/internal/FastXmlInputFactory",
             XmlStreamConstants => "javax/xml/stream/XMLStreamConstants",
@@ -644,6 +770,9 @@ impl Class {
             XmlInternalStreamError => "jdk/internal/util/xml/XMLStreamException",
             XmlLocation => "javax/xml/stream/Location",
             XmlLocationImpl => "javawc/internal/FastXmlLocation",
+            ParserConfigError => "javax/xml/parsers/ParserConfigurationException",
+            ParserFactoryError => "javax/xml/parsers/FactoryConfigurationError",
+            XmlConstants => "javax/xml/XMLConstants",
             XmlQualifiedName => "javax/xml/namespace/QName",
             XmlNamespaceContext => "javax/xml/namespace/NamespaceContext",
             XmlNamespaceContextImpl => "javawc/internal/FastXmlNamespaceContext",
@@ -658,6 +787,14 @@ impl Class {
             | ObjectOutput
             | DataInput
             | DataOutput
+            | SourceLocator
+            | DomLocator
+            | TransformerHandler
+            | TemplatesHandler
+            | SaxFilter
+            | XmlEventConsumer
+            | XmlEventWriter
+            | XmlStreamWriter
             | TransformSource
             | TransformResult
             | Templates
@@ -675,6 +812,7 @@ impl Class {
             | Number
             | Document
             | Element
+            | ElementTraversal
             | Node
             | NodeList
             | Attr
@@ -705,6 +843,21 @@ impl Class {
             | SaxEntityResolver2
             | SaxAttributes
             | SaxLocator
+            | XmlEventReader
+            | XmlEvent
+            | XmlStartDocument
+            | XmlEndDocument
+            | XmlStartElement
+            | XmlEndElement
+            | XmlCharacters
+            | XmlComment
+            | XmlProcessingInstruction
+            | XmlAttribute
+            | XmlNamespace
+            | XmlEntityReference
+            | XmlEntityDeclaration
+            | XmlNotationDeclaration
+            | XmlDTD
             | XmlStreamConstants
             | XmlStreamReader
             | XmlLocation
@@ -712,6 +865,8 @@ impl Class {
             | ProcessingInstruction => PUBLIC | ABSTRACT | INTERFACE,
             Json | JsonBackend | JsonConfig => PUBLIC | FINAL,
             ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => PUBLIC | FINAL | ENUM,
+            SaxSource | SaxResult | StaxSource | StaxResult => PUBLIC,
+            SaxTransformFactory => PUBLIC | ABSTRACT,
             CharacterReader | FilterReader | Transformer | TransformFactory | Charset
             | SaxFactory | SaxParser => PUBLIC | ABSTRACT,
             XmlInputFactory | JsonProvider | CharsetProvider => PUBLIC | ABSTRACT,
@@ -727,8 +882,11 @@ impl Class {
             | TransformError
             | TransformConfigurationError
             | TransformFactoryError => PUBLIC,
+            ParserConfigError | ParserFactoryError => PUBLIC,
+            XmlConstants => PUBLIC | FINAL,
             XmlStreamError | XmlInternalStreamError | XmlQualifiedName => PUBLIC,
             StandardCharsets | OutputKeys => PUBLIC | FINAL,
+            XmlEventImpl => ABSTRACT,
             JsonNode | NodeImpl | CharacterDataImpl => ABSTRACT,
             TextImpl | BufferedReaderLines | NullReader | SequenceReader => 0,
             StringReader
@@ -771,6 +929,15 @@ impl Class {
             SaxFactoryImpl => Builtin::Document(SaxFactory),
             SaxParserImpl => Builtin::Document(SaxParser),
             SaxDefaultHandler2 => Builtin::Document(SaxDefaultHandler),
+            XmlStartDocumentImpl
+            | XmlEndDocumentImpl
+            | XmlStartElementImpl
+            | XmlEndElementImpl
+            | XmlCharactersImpl
+            | XmlCommentImpl
+            | XmlProcessingInstructionImpl
+            | XmlAttributeImpl
+            | XmlNamespaceImpl => Builtin::Document(XmlEventImpl),
             XmlInputFactoryImpl => Builtin::Document(XmlInputFactory),
             XmlStreamError | XmlInternalStreamError => Builtin::Exception,
             NullReader | SequenceReader | StringReader | CharArrayReader | InputStreamReader
@@ -787,8 +954,10 @@ impl Class {
             MalformedByteSequence => Builtin::CharConversionException,
             TransformError => Builtin::Exception,
             TransformConfigurationError => Builtin::Document(TransformError),
-            TransformFactoryError => Builtin::Error,
-            TransformFactoryImpl => Builtin::Document(TransformFactory),
+            ParserFactoryError | TransformFactoryError => Builtin::Error,
+            ParserConfigError => Builtin::Exception,
+            TransformFactoryImpl => Builtin::Document(SaxTransformFactory),
+            SaxTransformFactory => Builtin::Document(TransformFactory),
             TransformerImpl => Builtin::Document(Transformer),
             ObjectImpl | ArrayImpl | StringImpl | NumberImpl | Literal => {
                 Builtin::Document(JsonNode)
@@ -811,6 +980,17 @@ impl Class {
             ObjectOutput => &[Api(DataOutput), Builtin::AutoCloseable],
             ReaderImpl => &[Api(Reader)],
             ReaderFactoryImpl => &[Api(ReaderFactory)],
+            DomLocator => &[Api(SourceLocator)],
+            SaxFilter => &[Api(SaxReader)],
+            XmlEventWriter => &[Api(XmlEventConsumer)],
+            TemplatesHandler => &[Api(SaxContentHandler)],
+            TransformerHandler => &[
+                Api(SaxContentHandler),
+                Api(SaxLexicalHandler),
+                Api(SaxDtdHandler),
+            ],
+            SaxSource | StaxSource => &[Api(TransformSource)],
+            SaxResult | StaxResult => &[Api(TransformResult)],
             DomSource | StreamSource => &[Api(TransformSource)],
             DomResult | StreamResult => &[Api(TransformResult)],
             WriterImpl => &[Api(Writer)],
@@ -856,7 +1036,7 @@ impl Class {
             CommentImpl => &[Api(Comment)],
             ProcessingInstructionImpl => &[Api(ProcessingInstruction)],
             DocumentImpl => &[Api(Document)],
-            ElementImpl => &[Api(Element)],
+            ElementImpl => &[Api(Element), Api(ElementTraversal)],
             NodeListImpl => &[Api(NodeList)],
             AttrImpl => &[Api(Attr), Api(NodeList)],
             AttributeMapImpl => &[Api(NamedNodeMap)],
@@ -875,6 +1055,32 @@ impl Class {
                 Api(SaxDeclHandler),
                 Api(SaxEntityResolver2),
             ],
+            XmlEventReader => &[Builtin::Collections(super::collections::Class::Iterator)],
+            XmlEvent => &[Api(XmlStreamConstants)],
+            XmlNamespace => &[Api(XmlAttribute)],
+            XmlStartDocument => &[Api(XmlEvent)],
+            XmlEndDocument => &[Api(XmlEvent)],
+            XmlStartElement => &[Api(XmlEvent)],
+            XmlEndElement => &[Api(XmlEvent)],
+            XmlCharacters => &[Api(XmlEvent)],
+            XmlComment => &[Api(XmlEvent)],
+            XmlProcessingInstruction => &[Api(XmlEvent)],
+            XmlAttribute => &[Api(XmlEvent)],
+            XmlEntityReference => &[Api(XmlEvent)],
+            XmlEntityDeclaration => &[Api(XmlEvent)],
+            XmlNotationDeclaration => &[Api(XmlEvent)],
+            XmlDTD => &[Api(XmlEvent)],
+            XmlEventReaderImpl => &[Api(XmlEventReader)],
+            XmlEventImpl => &[Api(XmlEvent)],
+            XmlStartDocumentImpl => &[Api(XmlStartDocument)],
+            XmlEndDocumentImpl => &[Api(XmlEndDocument)],
+            XmlStartElementImpl => &[Api(XmlStartElement)],
+            XmlEndElementImpl => &[Api(XmlEndElement)],
+            XmlCharactersImpl => &[Api(XmlCharacters)],
+            XmlCommentImpl => &[Api(XmlComment)],
+            XmlProcessingInstructionImpl => &[Api(XmlProcessingInstruction)],
+            XmlAttributeImpl => &[Api(XmlAttribute)],
+            XmlNamespaceImpl => &[Api(XmlNamespace)],
             XmlStreamReader => &[Api(XmlStreamConstants)],
             XmlStreamReaderImpl => &[Api(XmlStreamReader)],
             XmlLocationImpl => &[Api(XmlLocation)],
@@ -908,8 +1114,11 @@ impl Class {
             ByteArrayOutput => &[PAYLOAD, ValType::I32],
             StringWriter => &[PAYLOAD],
             Charset => &[PAYLOAD, PAYLOAD],
-            Transformer => &[EXTERN, PAYLOAD, PAYLOAD],
-            TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32],
+            SaxSource => &[PAYLOAD; 2],
+            SaxResult | StaxSource | StaxResult => &[PAYLOAD; 3],
+            TransformError => &[PAYLOAD],
+            Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             DomSource => &[PAYLOAD; 2],
             DomResult | StreamResult => &[PAYLOAD; 3],
             StreamSource | InputSource => &[PAYLOAD; 5],
@@ -947,6 +1156,18 @@ impl Class {
             ],
             SaxLocatorImpl | SaxParsingError => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SaxContext => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            XmlEventReaderImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
+            XmlEventImpl => &[
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+            ],
             XmlInputFactory => &[ValType::I32],
             XmlStreamReaderImpl => &[EXTERN, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             XmlLocationImpl => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
@@ -1015,8 +1236,9 @@ enum Op {
     Text(i32, bool),
     Dom(dom::Op),
     NewFactory(bool),
-    NamespaceSet,
-    NamespaceGet,
+    ParserFeature(bool),
+    ParserSet(i32),
+    ParserGet(i32),
     NewBuilder,
     Parse,
     Values,
@@ -1110,8 +1332,14 @@ impl Method {
         (ValueType, "valueOf", "(Ljava/lang/String;)Ljakarta/json/JsonValue$ValueType;") => Op::ValueOf,
         (Factory, "newInstance" | "newDefaultInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(false),
         (Factory, "newNSInstance" | "newDefaultNSInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(true),
-        (Factory, "setNamespaceAware", "(Z)V") => Op::NamespaceSet,
-        (Factory | Builder, "isNamespaceAware", "()Z") => Op::NamespaceGet,
+        (Factory, "getFeature", "(Ljava/lang/String;)Z") => Op::ParserFeature(false),
+        (Factory, "setFeature", "(Ljava/lang/String;Z)V") => Op::ParserFeature(true),
+        (Factory, "setNamespaceAware", "(Z)V") => Op::ParserSet(doc::PARSE_NAMESPACES),
+        (Factory | Builder, "isNamespaceAware", "()Z") => Op::ParserGet(doc::PARSE_NAMESPACES),
+        (Factory, "setCoalescing", "(Z)V") => Op::ParserSet(doc::PARSE_COALESCE),
+        (Factory, "isCoalescing", "()Z") => Op::ParserGet(doc::PARSE_COALESCE),
+        (Factory, "setIgnoringComments", "(Z)V") => Op::ParserSet(doc::PARSE_SKIP_COMMENTS),
+        (Factory, "isIgnoringComments", "()Z") => Op::ParserGet(doc::PARSE_SKIP_COMMENTS),
         (Factory, "newDocumentBuilder", "()Ljavax/xml/parsers/DocumentBuilder;") => Op::NewBuilder,
         (Builder, "parse", DOC_PARSE) => Op::Parse,
 
@@ -1584,9 +1812,9 @@ impl Method {
                 read_stream(input, 5, false, linker, &mut code)?;
                 field(class, 0, 0, &mut code);
                 code.extend([
-                    W::I32Const(doc::XML),
-                    W::I32Add,
-                    W::Call(linker.import(Import::DocumentParse)),
+                    W::RefNull(RefType::ARRAYREF.heap_type),
+                    W::RefNull(RefType::ARRAYREF.heap_type),
+                    W::Call(linker.import(Import::XmlParseInput)),
                     W::LocalSet(handle),
                     W::LocalSet(kind),
                     W::LocalGet(kind),
@@ -1602,16 +1830,44 @@ impl Method {
                 W::I32Const(i32::from(namespace)),
                 W::StructNew(instance(Factory, linker)),
             ]),
-            Op::NamespaceSet => code.extend([
-                W::LocalGet(0),
-                cast(class),
-                W::LocalGet(1),
-                W::StructSet {
-                    struct_type_index: class,
-                    field_index: 0,
-                },
-            ]),
-            Op::NamespaceGet => field(class, 0, 0, &mut code),
+            Op::ParserSet(flag) => parser_flag(class, flag, Some(1), &mut code),
+            Op::ParserGet(flag) => parser_flag(class, flag, None, &mut code),
+            Op::ParserFeature(set) => {
+                nonnull(1, linker, &mut code);
+                for (key, flag, invert) in [
+                    (
+                        "http://xml.org/sax/features/namespaces",
+                        doc::PARSE_NAMESPACES,
+                        false,
+                    ),
+                    (
+                        "http://apache.org/xml/features/include-comments",
+                        doc::PARSE_SKIP_COMMENTS,
+                        true,
+                    ),
+                    (
+                        "http://apache.org/xml/features/create-cdata-nodes",
+                        doc::PARSE_COALESCE,
+                        true,
+                    ),
+                ] {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(super::concat::word(key, linker)),
+                        W::Call(linker.string_equals()),
+                        W::If(BlockType::Empty),
+                    ]);
+                    if invert && set {
+                        code.extend([W::LocalGet(2), W::I32Eqz, W::LocalSet(2)]);
+                    }
+                    parser_flag(class, flag, set.then_some(2), &mut code);
+                    if invert && !set {
+                        code.push(W::I32Eqz);
+                    }
+                    code.extend([W::Return, W::End]);
+                }
+                throw(Builtin::Document(ParserConfigError), linker, &mut code);
+            }
             Op::NewBuilder => {
                 field(class, 0, 0, &mut code);
                 code.push(W::StructNew(instance(Builder, linker)));
@@ -2211,4 +2467,27 @@ fn text_at<R: Read + Seek>(
         W::End,
     ]);
     Ok(())
+}
+
+fn parser_flag(class: u32, flag: i32, parameter: Option<u32>, code: &mut Vec<W<'static>>) {
+    if let Some(value) = parameter {
+        code.extend([W::LocalGet(0), cast(class)]);
+        field(class, 0, 0, code);
+        code.extend([
+            W::I32Const(!flag),
+            W::I32And,
+            W::I32Const(flag),
+            W::I32Const(0),
+            W::LocalGet(value),
+            W::Select,
+            W::I32Or,
+            W::StructSet {
+                struct_type_index: class,
+                field_index: 0,
+            },
+        ]);
+    } else {
+        field(class, 0, 0, code);
+        code.extend([W::I32Const(flag), W::I32And, W::I32Eqz, W::I32Eqz]);
+    }
 }

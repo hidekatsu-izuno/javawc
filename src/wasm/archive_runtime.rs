@@ -290,6 +290,11 @@ pub mod document {
     pub const XML: i32 = 1;
     pub const XML_NAMESPACE_AWARE: i32 = 2;
 
+    // XmlParseInput flags. The builder snapshots them at newDocumentBuilder().
+    pub const PARSE_NAMESPACES: i32 = 1;
+    pub const PARSE_COALESCE: i32 = 2;
+    pub const PARSE_SKIP_COMMENTS: i32 = 4;
+
     pub const OBJECT: i32 = 1;
     pub const ARRAY: i32 = 2;
     pub const STRING: i32 = 3;
@@ -329,6 +334,10 @@ pub mod document {
     pub const ATTRIBUTE_OWNER: i32 = 14;
     pub const ELEMENT_BY_ID: i32 = 15;
     pub const ATTRIBUTE_CHILD_ITEM: i32 = 16;
+    pub const FIRST_ELEMENT_CHILD: i32 = 17;
+    pub const LAST_ELEMENT_CHILD: i32 = 18;
+    pub const PREVIOUS_ELEMENT_SIBLING: i32 = 19;
+    pub const NEXT_ELEMENT_SIBLING: i32 = 20;
 
     pub const STRING_VALUE: i32 = 0;
     pub const SERIALIZE: i32 = 1;
@@ -340,6 +349,9 @@ pub mod document {
     pub const TEXT: i32 = 7;
     pub const NODE_VALUE: i32 = 8;
     pub const ATTRIBUTE_NS: i32 = 9;
+    pub const WHOLE_TEXT: i32 = 10;
+    pub const LOOKUP_NAMESPACE: i32 = 11;
+    pub const LOOKUP_PREFIX: i32 = 12;
 
     pub const SIZE: i32 = 0;
     pub const INT_VALUE: i32 = 1;
@@ -353,6 +365,8 @@ pub mod document {
     pub const ATTRIBUTE_IS_ID: i32 = 9;
     pub const ATTRIBUTE_CHILD_COUNT: i32 = 10;
     pub const ATTRIBUTE_MAP_ALLOCATED: i32 = 11;
+    pub const CHILD_ELEMENT_COUNT: i32 = 12;
+    pub const STRICT_ERROR_CHECKING: i32 = 13;
 
     pub const DOM_APPEND: i32 = 0;
     pub const DOM_INSERT: i32 = 1;
@@ -370,6 +384,11 @@ pub mod document {
     pub const DOM_HAS_ATTRIBUTE: i32 = 6;
     pub const DOM_HAS_ATTRIBUTE_NS: i32 = 7;
     pub const DOM_NORMALIZE: i32 = 8;
+    pub const DOM_SET_PREFIX: i32 = 9;
+    pub const DOM_IS_DEFAULT_NAMESPACE: i32 = 10;
+    pub const DOM_STRICT_ON: i32 = 11;
+    pub const DOM_STRICT_OFF: i32 = 12;
+    pub const DOM_REPLACE_WHOLE: i32 = 13;
 
     pub const DOM_ATTACH_ATTRIBUTE: i32 = 0;
     pub const DOM_ATTACH_ATTRIBUTE_NS: i32 = 1;
@@ -783,6 +802,7 @@ pub mod crypto {
     }
 
     pub mod signature {
+        pub const DH: i32 = 10;
         pub const OK: i32 = 0;
         pub const ALGORITHM: i32 = 1;
         pub const NO_PROVIDER: i32 = 2;
@@ -1845,6 +1865,9 @@ pub enum Import {
     HttpMethodError,
     InetAddressCreate,
     InetAddressLookupAll,
+    InetResolverPolicy,
+    InetResolverLookup,
+    InetResolverReverse,
     InetAddressLookupEntry,
     InetAddressText,
     InetAddressLocalHostName,
@@ -1912,6 +1935,8 @@ pub enum Import {
     FirstHttpHeader,
     SortLongArray,
     SortPrimitiveArray,
+    EncodeObjectArrayBlock,
+    DecodeObjectArrayBlock,
     HttpHeaderFirstValue,
     HttpHeaderCanonicalName,
     HttpHeaderValues,
@@ -1957,6 +1982,7 @@ pub enum Import {
     StaxInt,
     StaxText,
     StaxCopyText,
+    StaxSnapshot,
     StaxLocation,
     StaxPrefixes,
     StaxClose,
@@ -1977,6 +2003,7 @@ pub enum Import {
     DomCreate,
     DomSelect,
     DomHandle,
+    DomCompare,
     DomMutate,
     DomSet,
     DomAttribute,
@@ -2071,6 +2098,10 @@ pub enum Import {
     SignatureState,
     SignatureUpdate,
     SignatureFinish,
+    DhComponent,
+    DhImport,
+    PbkdfOpen,
+    PbkdfDerive,
     AsymmetricOpen,
     AsymmetricParams,
     AsymmetricGenerate,
@@ -3012,6 +3043,9 @@ impl Import {
             Self::HttpMethodError => "http-method-error",
             Self::InetAddressCreate => "inet-address-create",
             Self::InetAddressLookupAll => "inet-address-lookup-all",
+            Self::InetResolverPolicy => "inet-resolver-policy",
+            Self::InetResolverLookup => "inet-resolver-lookup",
+            Self::InetResolverReverse => "inet-resolver-reverse",
             Self::InetAddressLookupEntry => "inet-address-lookup-entry",
             Self::InetAddressText => "inet-address-text",
             Self::InetAddressLocalHostName => "inet-address-local-host-name",
@@ -3079,6 +3113,8 @@ impl Import {
             Self::FirstHttpHeader => "first-http-header",
             Self::SortLongArray => "sort-long-array",
             Self::SortPrimitiveArray => "sort-primitive-array",
+            Self::EncodeObjectArrayBlock => "encode-object-array-block",
+            Self::DecodeObjectArrayBlock => "decode-object-array-block",
             Self::HttpHeaderFirstValue => "http-header-first-value",
             Self::HttpHeaderCanonicalName => "http-header-canonical-name",
             Self::HttpHeaderValues => "http-header-values",
@@ -3131,6 +3167,7 @@ impl Import {
             Self::StaxInt => "stax-int",
             Self::StaxText => "stax-text",
             Self::StaxCopyText => "stax-copy-text",
+            Self::StaxSnapshot => "stax-snapshot",
             Self::StaxLocation => "stax-location",
             Self::StaxPrefixes => "stax-prefixes",
             Self::StaxClose => "stax-close",
@@ -3151,6 +3188,7 @@ impl Import {
             Self::DomCreate => "dom-create",
             Self::DomSelect => "dom-select",
             Self::DomHandle => "dom-handle",
+            Self::DomCompare => "dom-compare",
             Self::DomMutate => "dom-mutate",
             Self::DomSet => "dom-set",
             Self::DomAttribute => "dom-attribute",
@@ -3245,6 +3283,10 @@ impl Import {
             Self::SignatureState => "signature-state",
             Self::SignatureUpdate => "signature-update",
             Self::SignatureFinish => "signature-finish",
+            Self::DhComponent => "dh-component",
+            Self::DhImport => "dh-import",
+            Self::PbkdfOpen => "pbkdf-open",
+            Self::PbkdfDerive => "pbkdf-derive",
             Self::AsymmetricOpen => "asymmetric-open",
             Self::AsymmetricParams => "asymmetric-params",
             Self::AsymmetricGenerate => "asymmetric-generate",
@@ -4765,6 +4807,9 @@ impl Import {
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[NULLABLE_ARRAY, I32, I32],
             ),
+            Self::InetResolverPolicy => (&[NULLABLE_ARRAY], &[I32]),
+            Self::InetResolverLookup => (&[ARRAY_REF, I32], &[EXTERN, I32, I32]),
+            Self::InetResolverReverse => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::InetAddressLookupAll => (&[NULLABLE_ARRAY], &[EXTERN, I32, I32]),
             Self::InetAddressLookupEntry => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32]),
             Self::InetAddressText => (
@@ -4953,6 +4998,9 @@ impl Import {
             Self::FirstHttpHeader => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::SortLongArray => (&[ARRAY_REF], &[]),
             Self::SortPrimitiveArray => (&[ARRAY_REF, I32, I32, I32], &[]),
+            Self::EncodeObjectArrayBlock | Self::DecodeObjectArrayBlock => {
+                (&[ARRAY_REF, I32, I32, ARRAY_REF], &[])
+            }
             Self::HttpHeaderFirstValue => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::HttpHeaderCanonicalName => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::HttpHeaderValues => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
@@ -5078,6 +5126,7 @@ impl Import {
             ),
             Self::StaxClose => (&[EXTERN_REF], &[]),
             Self::StaxCopyText => (&[EXTERN_REF, ARRAY_REF, I32, I32, I32], &[I32]),
+            Self::StaxSnapshot => (&[EXTERN_REF], &[EXTERN_REF]),
             Self::StaxLocation => (&[EXTERN_REF], &[I32, I32, I32]),
             Self::StaxPrefixes => (
                 &[EXTERN_REF, ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF],
@@ -5104,6 +5153,7 @@ impl Import {
                 &[I32, I32, EXTERN],
             ),
             Self::DomHandle => (&[EXTERN_REF, I32], &[EXTERN_REF]),
+            Self::DomCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
             Self::DomMutate => (&[EXTERN_REF, I32, EXTERN_REF, EXTERN], &[I32]),
             Self::DomSet => (
                 &[
@@ -5259,6 +5309,10 @@ impl Import {
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, I32, I32, ARRAY_REF],
                 &[I32, I32, NULLABLE_ARRAY],
             ),
+            Self::DhComponent => (&[EXTERN_REF, I32, I32], &[EXTERN_REF]),
+            Self::DhImport => (&[I32, EXTERN_REF, EXTERN_REF, EXTERN_REF], &[EXTERN]),
+            Self::PbkdfOpen => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
+            Self::PbkdfDerive => (&[I32, ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::AsymmetricOpen => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
             Self::AsymmetricParams => (&[I32, I32, NULLABLE_ARRAY, I32], &[I32]),
             Self::AsymmetricGenerate => (&[I32, I32, I32], &[EXTERN, EXTERN]),

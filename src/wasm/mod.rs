@@ -6,6 +6,7 @@ mod bytecode;
 mod checksum;
 mod component;
 mod console;
+mod deployment_xml;
 pub mod datagram_address;
 pub mod dynamic_class;
 mod environment;

@@ -1179,6 +1179,14 @@ impl<R: Read + Seek> Classes<R> {
             })
     }
 
+    pub(super) fn declares_service(&self, service: Builtin) -> bool {
+        let name = service.name();
+        self.archive.has_classpath_resource(&format!("META-INF/services/{}", name.replace('/', ".")))
+            || self.archive.named_modules().values().any(|module| {
+                module.provides.iter().any(|(provided, _)| provided == name)
+            })
+    }
+
     pub(super) fn declares_charset_provider(&self) -> bool {
         self.archive
             .has_classpath_resource("META-INF/services/java.nio.charset.spi.CharsetProvider")
@@ -2641,6 +2649,7 @@ impl<R> Classes<R> {
             Builtin::Streams(class) => class.fields(),
             Builtin::Base64(class) => class.fields(),
             Builtin::Naming(class) => class.fields(),
+            Builtin::Prefs(class) => class.fields(),
             Builtin::Beans(class) => class.fields(),
             Builtin::Sql(class) => class.fields(),
             Builtin::Desktop(class) => class.fields(),

@@ -8,6 +8,8 @@ pub(in crate::wasm::bytecode) struct Discovery {
     pub(super) cleanup_methods: Vec<MethodRef>,
     pub(super) disposers: std::collections::HashMap<MethodRef, MethodRef>,
     pub(super) producers: Vec<MethodRef>,
+    pub(super) decorators: Vec<String>,
+    pub(super) xml_decorators: std::collections::HashMap<usize, Vec<String>>,
     active: bool,
     excluded: HashSet<usize>,
 }
@@ -23,14 +25,13 @@ impl Discovery {
         if text.trim().is_empty() {
             return Ok(());
         }
-        let document = roxmltree::Document::parse(text)?;
+        let document = crate::wasm::deployment_xml::Document::parse(text)?;
         let root = document.root_element();
-        ensure!(
-            root.tag_name().name() == "beans",
-            "expected a beans root element"
-        );
+        ensure!(root.has_tag_name("beans"), "expected a beans root element");
         match root
-            .attribute("bean-discovery-mode")
+            .view()
+            .get_attribute("bean-discovery-mode")
+            .as_deref()
             .unwrap_or("annotated")
             .trim()
         {
@@ -41,11 +42,37 @@ impl Discovery {
             "all" => bail!("CDI Lite does not support bean-discovery-mode=all"),
             mode => bail!("invalid bean-discovery-mode {mode}"),
         }
+        if !self.excluded.contains(&unit) {
+            for group in root.children().filter(|n| n.has_tag_name("decorators")) {
+                let ordered = self.xml_decorators.entry(unit).or_default();
+                for node in group.children().filter(|n| n.has_tag_name("class")) {
+                    let name = node
+                        .view()
+                        .get_content()
+                        .unwrap_or_default()
+                        .trim()
+                        .replace('.', "/");
+                    ensure!(
+                        !name.is_empty() && !ordered.contains(&name),
+                        "missing or duplicate decorator in beans.xml: {name}"
+                    );
+                    ordered.push(name);
+                }
+            }
+        }
         Ok(())
     }
 
     // Retain standalone Jakarta Inject support for applications without CDI.
     pub(super) fn observe(&mut self, file: &crate::java::classfile::ClassFile) {
+        if file
+            .runtime_annotations(|d| d == decorator::DECORATOR)
+            .is_ok_and(|a| !a.is_empty())
+        {
+            self.active = true;
+            self.decorators.push(file.name.clone());
+            return;
+        }
         if let Ok(methods) = file.methods_with_parameter_annotation(disposer::DISPOSES) {
             self.cleanup_methods.extend(methods);
         }
@@ -78,6 +105,12 @@ impl Discovery {
         meta: &[RuntimeAnnotation],
         linker: &Linker<R>,
     ) -> Result<bool> {
+        if annotations
+            .iter()
+            .any(|a| a.descriptor == decorator::DECORATOR)
+        {
+            return Ok(false);
+        }
         if !self.active {
             return Ok(true);
         }

@@ -5,7 +5,7 @@ use std::{
     io::Cursor,
 };
 
-use roxmltree::{Document, Node};
+use crate::wasm::deployment_xml::{Document, Node};
 
 use crate::java::binary_archive::war_library_name;
 use crate::wasm::{
@@ -149,7 +149,7 @@ struct RelativeOrdering {
     group: i8,
 }
 
-fn ordering(fragment: Node<'_, '_>) -> Result<Option<RelativeOrdering>> {
+fn ordering(fragment: Node<'_>) -> Result<Option<RelativeOrdering>> {
     let Some(element) = single_element(fragment, "ordering")? else {
         return Ok(None);
     };
@@ -177,12 +177,12 @@ fn ordering(fragment: Node<'_, '_>) -> Result<Option<RelativeOrdering>> {
     Ok(has_dependencies.then_some(order))
 }
 
-fn absolute_order(element: Node<'_, '_>, names: &[Option<String>]) -> Result<Vec<usize>> {
+fn absolute_order(element: Node<'_>, names: &[Option<String>]) -> Result<Vec<usize>> {
     let mut explicit = HashSet::new();
     let mut entries = Vec::new();
     let mut others = false;
     for entry in element.children().filter(Node::is_element) {
-        match entry.tag_name().name() {
+        match entry.view().get_name().as_str() {
             "name" => {
                 let name = text(entry)?.trim().to_owned();
                 if explicit.insert(name.clone()) {
@@ -320,7 +320,7 @@ fn relative_order(
     Ok(order)
 }
 
-pub(super) fn fragment_document<'a>(path: &str, bytes: &'a [u8]) -> Result<Document<'a>> {
+pub(super) fn fragment_document(path: &str, bytes: &[u8]) -> Result<Document> {
     let xml = std::str::from_utf8(bytes).map_err(|error| input(path, error))?;
     let document = Document::parse(xml).map_err(|error| input(path, error))?;
     if !document.root_element().has_tag_name("web-fragment") {

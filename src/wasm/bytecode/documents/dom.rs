@@ -49,6 +49,7 @@ pub(super) enum Op {
     Int(i32),
     Owner,
     Same,
+    Compare(bool),
     Mutate(i32),
     Set(i32),
     AttributeMap,
@@ -57,6 +58,8 @@ pub(super) enum Op {
     Copy(bool),
     Adopt,
     Normalize,
+    SetStrict,
+    Whitespace,
     Characters(i32),
     Exception,
 }
@@ -65,6 +68,9 @@ impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
         (Builder, "newDocument", DOCUMENT) => Self::NewDocument,
+        (Document | DocumentImpl, "normalizeDocument", "()V") => Self::Normalize,
+        (Document | DocumentImpl, "getStrictErrorChecking", "()Z") => Self::Int(doc::STRICT_ERROR_CHECKING),
+        (Document | DocumentImpl, "setStrictErrorChecking", "(Z)V") => Self::SetStrict,
         (Document | DocumentImpl, "getDocumentElement", XML_ELEMENT) => Self::Select(doc::ROOT, Query::NoName),
         (Document | DocumentImpl, "createElement", "(Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::ELEMENT),
         (Document | DocumentImpl, "createElementNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::DOM_CREATE_ELEMENT_NS),
@@ -80,6 +86,11 @@ impl Op {
         (Document | DocumentImpl, "createDocumentFragment", "()Lorg/w3c/dom/DocumentFragment;") => Self::Create(doc::XML_FRAGMENT),
         (Document | Element | DocumentImpl | ElementImpl, "getElementsByTagName", "(Ljava/lang/String;)Lorg/w3c/dom/NodeList;") => Self::Select(doc::ELEMENTS, Query::Name),
         (Document | Element | DocumentImpl | ElementImpl, "getElementsByTagNameNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/NodeList;") => Self::Select(doc::ELEMENTS_NS, Query::Namespace),
+        (ElementTraversal | ElementImpl, "getFirstElementChild", XML_ELEMENT) => Self::Select(doc::FIRST_ELEMENT_CHILD, Query::NoName),
+        (ElementTraversal | ElementImpl, "getLastElementChild", XML_ELEMENT) => Self::Select(doc::LAST_ELEMENT_CHILD, Query::NoName),
+        (ElementTraversal | ElementImpl, "getPreviousElementSibling", XML_ELEMENT) => Self::Select(doc::PREVIOUS_ELEMENT_SIBLING, Query::NoName),
+        (ElementTraversal | ElementImpl, "getNextElementSibling", XML_ELEMENT) => Self::Select(doc::NEXT_ELEMENT_SIBLING, Query::NoName),
+        (ElementTraversal | ElementImpl, "getChildElementCount", "()I") => Self::Int(doc::CHILD_ELEMENT_COUNT),
         (Element | ElementImpl, "getTagName", STRING) => Self::Text(doc::NAME, Query::NoName),
         (Element | ElementImpl, "getAttribute", STRING_ARG) => Self::Text(doc::ATTRIBUTE, Query::Name),
         (Element | ElementImpl, "getAttributeNS", STRING_ARGS) => Self::Text(doc::ATTRIBUTE_NS, Query::Namespace),
@@ -116,6 +127,10 @@ impl Op {
         (NamedNodeMap | AttributeMapImpl, "removeNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::EditAttribute(doc::DOM_REMOVE_NAMED_ITEM_NS, Query::Namespace),
         (Node | NodeImpl, "getNodeName", STRING) => Self::Text(doc::NAME, Query::NoName),
         (Node | NodeImpl, "getLocalName", STRING) => Self::Text(doc::LOCAL_NAME, Query::NoName),
+        (Node | NodeImpl, "lookupNamespaceURI", STRING_ARG) => Self::Text(doc::LOOKUP_NAMESPACE, Query::Name),
+        (Node | NodeImpl, "lookupPrefix", STRING_ARG) => Self::Text(doc::LOOKUP_PREFIX, Query::Name),
+        (Node | NodeImpl, "isDefaultNamespace", "(Ljava/lang/String;)Z") => Self::Set(doc::DOM_IS_DEFAULT_NAMESPACE),
+        (Node | NodeImpl, "setPrefix", SET_STRING) => Self::Set(doc::DOM_SET_PREFIX),
         (Node | NodeImpl, "getPrefix", STRING) => Self::Text(doc::PREFIX, Query::NoName),
         (Node | NodeImpl, "getNamespaceURI", STRING) => Self::Text(doc::NAMESPACE, Query::NoName),
         (Node | NodeImpl, "getTextContent", STRING) => Self::Text(doc::TEXT, Query::NoName),
@@ -131,6 +146,8 @@ impl Op {
         (Node | NodeImpl, "getChildNodes", NODES) => Self::Select(doc::CHILDREN, Query::NoName),
         (Node | NodeImpl, "getAttributes", ATTRIBUTES) => Self::AttributeMap,
         (Node | NodeImpl, "getOwnerDocument", DOCUMENT) => Self::Owner,
+        (Node | NodeImpl, "compareDocumentPosition", "(Lorg/w3c/dom/Node;)S") => Self::Compare(true),
+        (Node | NodeImpl, "isEqualNode", "(Lorg/w3c/dom/Node;)Z") => Self::Compare(false),
         (Node | NodeImpl, "isSameNode", "(Lorg/w3c/dom/Node;)Z") => Self::Same,
         (Node | NodeImpl, "cloneNode", "(Z)Lorg/w3c/dom/Node;") => Self::Copy(false),
         (Node | NodeImpl, "hasChildNodes", "()Z") => Self::Int(doc::HAS_CHILDREN),
@@ -148,6 +165,9 @@ impl Op {
         (CharacterData | CharacterDataImpl, "insertData", "(ILjava/lang/String;)V") => Self::Characters(doc::DOM_INSERT_DATA),
         (CharacterData | CharacterDataImpl, "deleteData", "(II)V") => Self::Characters(doc::DOM_DELETE_DATA),
         (CharacterData | CharacterDataImpl, "replaceData", "(IILjava/lang/String;)V") => Self::Characters(doc::DOM_REPLACE_DATA),
+        (Text | TextImpl, "getWholeText", STRING) => Self::Text(doc::WHOLE_TEXT, Query::NoName),
+        (Text | TextImpl, "replaceWholeText", "(Ljava/lang/String;)Lorg/w3c/dom/Text;") => Self::Set(doc::DOM_REPLACE_WHOLE),
+        (Text | TextImpl, "isElementContentWhitespace", "()Z") => Self::Whitespace,
         (Text | TextImpl, "splitText", "(I)Lorg/w3c/dom/Text;") => Self::Characters(doc::DOM_SPLIT_TEXT),
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "getData", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "setData", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
@@ -295,6 +315,27 @@ impl Op {
             Self::Int(op) => {
                 native(class, 0, code);
                 code.extend([W::I32Const(op), W::Call(linker.import(Import::DocumentInt))]);
+            }
+            Self::Compare(position) => {
+                nonnull(1, linker, code);
+                if !position {
+                    let base = linker.classes.load_builtin(Builtin::Document(NodeImpl));
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(HeapType::Concrete(base)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                native(class, 0, code);
+                checked_node(1, doc::DOM_NOT_SUPPORTED_ERR, linker, code);
+                code.extend([
+                    W::I32Const(i32::from(position)),
+                    W::Call(linker.import(Import::DomCompare)),
+                ]);
             }
             Self::AttributeMap => {
                 locals.push(PAYLOAD);
@@ -491,7 +532,10 @@ impl Op {
                 );
                 let changing_attr =
                     matches!(op, doc::DOM_SET_ATTRIBUTE | doc::DOM_SET_ATTRIBUTE_NS);
-                let contents = matches!(op, doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE);
+                let contents = matches!(
+                    op,
+                    doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE | doc::DOM_REPLACE_WHOLE
+                );
                 let status = 2 + u32::from(aware) + u32::from(changing_attr);
                 locals.push(ValType::I32);
                 native(class, 0, code);
@@ -523,14 +567,37 @@ impl Op {
                     code,
                 );
                 code.push(W::End);
-                if matches!(op, doc::DOM_HAS_ATTRIBUTE | doc::DOM_HAS_ATTRIBUTE_NS) {
+                if matches!(
+                    op,
+                    doc::DOM_HAS_ATTRIBUTE
+                        | doc::DOM_HAS_ATTRIBUTE_NS
+                        | doc::DOM_IS_DEFAULT_NAMESPACE
+                ) {
                     code.push(W::LocalGet(status));
+                } else if op == doc::DOM_REPLACE_WHOLE {
+                    code.extend([
+                        W::LocalGet(0),
+                        NULL.clone(),
+                        W::LocalGet(status),
+                        W::TypedSelect(PAYLOAD),
+                    ]);
                 }
             }
-            Self::Normalize => {
+            // This parser does not have a validating DTD grammar to mark ignorable whitespace.
+            Self::Whitespace => code.push(W::I32Const(0)),
+            Self::SetStrict | Self::Normalize => {
                 native(class, 0, code);
+                if matches!(self, Self::SetStrict) {
+                    code.extend([
+                        W::I32Const(doc::DOM_STRICT_ON),
+                        W::I32Const(doc::DOM_STRICT_OFF),
+                        W::LocalGet(1),
+                        W::Select,
+                    ]);
+                } else {
+                    code.push(W::I32Const(doc::DOM_NORMALIZE));
+                }
                 code.extend([
-                    W::I32Const(doc::DOM_NORMALIZE),
                     NULL_CHARS.clone(),
                     NULL_CHARS.clone(),
                     NULL_CHARS.clone(),

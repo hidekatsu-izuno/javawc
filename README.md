@@ -281,7 +281,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.util.function` | 43/43 | 79/79 | — |  |
 | `java.util.jar` | 7/8 | 71/73 | 19/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
 | `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
-| `java.util.random` | 4/7 | 61/90 | — | Defaults to `L32X64MixRandom`. `RandomGeneratorFactory.all()` lists 8 LXM and 3 legacy generators. Jumpable generators are pending. |
+| `java.util.random` | 4/7 | 61/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
 | `java.util.regex` | 4/4 | 72/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
 | `java.util.spi` | 3/10 | 6/33 | — |  |
 | `java.util.stream` | 16/21 | 269/297 | 3/3 | Parallel execution is partial. |
@@ -310,7 +310,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.crypto.dsig.spec` | 4/12 | 0/21 | 0/4 |  |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
 | `javax.xml.parsers` | 4/6 | 34/90 | — | The Rust host builds DOM trees and drives SAX callbacks from `fastxml` events. |
-| `javax.xml.stream` | 5/15 | 66/197 | 0/27 | The input cursor pulls `fastxml` events. |
+| `javax.xml.stream` | 5/15 | 66/197 | 0/27 | The input cursor and event reader use `fastxml`. |
 | `javax.xml.transform` | 11/12 | 37/73 | 12/12 | XSLT stylesheets are unsupported. |
 | `javax.xml.transform.dom` | 2/3 | 18/20 | 2/2 |  |
 | `javax.xml.transform.stream` | 2/2 | 24/29 | 2/2 |  |
@@ -324,7 +324,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `jakarta.decorator` | 0/2 | — | — |  |
+| `jakarta.decorator` | 0/2 | — | — | Concrete decorators on CDI interface injection sites. Supports priority and beans.xml ordering. |
 | `jakarta.enterprise.context.control` | 0/2 | 0/2 | — |  |
 | `jakarta.enterprise.context.spi` | 0/4 | 0/9 | — |  |
 | `jakarta.enterprise.event` | 0/10 | 0/27 | 0/7 |  |
@@ -340,16 +340,16 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.beans.beancontext` | 0/23 | 0/168 | 0/20 |  |
 | `java.lang.classfile.instruction` | 0/37 | 0/125 | 0/9 |  |
 | `java.lang.foreign` | 0/25 | 0/244 | 0/17 |  |
-| `java.net.spi` | 0/5 | 0/10 | 0/4 |  |
+| `java.net.spi` | 0/5 | 0/10 | 0/4 | Service providers are loaded from the application archive. |
 | `java.rmi` | 0/20 | 0/42 | 0/1 |  |
 | `java.rmi.dgc` | 0/3 | 0/10 | — |  |
 | `java.rmi.registry` | 0/3 | 0/14 | 0/1 |  |
-| `java.rmi.server` | 0/27 | 0/114 | 0/12 |  |
+| `java.rmi.server` | 0/27 | 0/114 | 0/12 | Socket factory interfaces only. |
 | `java.security.interfaces` | 0/19 | 0/44 | 0/8 |  |
 | `java.text.spi` | 0/6 | 0/21 | — |  |
-| `java.util.prefs` | 0/9 | 0/104 | 0/5 |  |
+| `java.util.prefs` | 0/9 | 0/104 | 0/5 | Per-application memory trees. Listener callbacks are synchronous. No persistent store or XML import/export. |
 | `javax.accessibility` | 0/28 | 0/186 | 0/163 |  |
-| `javax.crypto.interfaces` | 0/4 | 0/8 | 0/3 |  |
+| `javax.crypto.interfaces` | 0/4 | 0/8 | 0/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
 | `javax.imageio` | 0/11 | 0/273 | 0/61 |  |
 | `javax.imageio.event` | 0/5 | 0/24 | — |  |
 | `javax.imageio.metadata` | 0/6 | 0/165 | 0/31 |  |
@@ -375,7 +375,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.print.attribute` | 0/26 | 0/139 | 0/4 |  |
 | `javax.print.attribute.standard` | 0/77 | 0/338 | 0/339 |  |
 | `javax.print.event` | 0/8 | 0/26 | 0/6 |  |
-| `javax.rmi.ssl` | 0/2 | 0/13 | — |  |
+| `javax.rmi.ssl` | 0/2 | 0/13 | — | Uses OpenSSL-backed TLS sockets. The listener is an SSLServerSocket. |
 | `javax.script` | 0/12 | 0/119 | 0/15 |  |
 | `javax.security.auth.callback` | 0/10 | 0/47 | 0/14 |  |
 | `javax.security.auth.kerberos` | 0/8 | 0/91 | 0/7 |  |
@@ -394,7 +394,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml` | 0/1 | — | 0/16 |  |
 | `javax.xml.catalog` | 0/8 | 0/26 | 0/7 |  |
 | `javax.xml.datatype` | 0/6 | 0/98 | 0/38 |  |
-| `javax.xml.stream.events` | 0/14 | 0/59 | — |  |
+| `javax.xml.stream.events` | 0/14 | 0/59 | — | Snapshots from the `fastxml` cursor. |
 | `javax.xml.stream.util` | 0/4 | 0/66 | — |  |
 | `javax.xml.transform.sax` | 0/5 | 0/33 | 0/4 |  |
 | `javax.xml.transform.stax` | 0/2 | 0/13 | 0/2 |  |

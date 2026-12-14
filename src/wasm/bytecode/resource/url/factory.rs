@@ -1,13 +1,23 @@
 //! A VM-wide stream handler factory and the per-protocol Java handler cache.
 
 use super::*;
-use crate::wasm::bytecode::collections::{self, Class as Collection};
+use crate::wasm::bytecode::{
+    collections::{self, Class as Collection},
+    http, services,
+};
 
 pub(super) const FACTORY: Builtin = Builtin::UrlStreamHandlerFactory;
 pub(super) const CREATE: &str = "(Ljava/lang/String;)Ljava/net/URLStreamHandler;";
 const CACHE: Builtin = Builtin::Collections(Collection::HashMap);
 const GET: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
+
+pub(super) fn discovery<R: Read + Seek>(linker: &Linker<R>) -> bool {
+    linker.classes.target_release() >= 9
+        && linker
+            .classes
+            .declares_service(Builtin::Http(http::Class::UrlHandlerProvider))
+}
 
 pub(super) fn installed<R: Read + Seek>(linker: &mut Linker<R>) -> u32 {
     linker
@@ -87,12 +97,12 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
         )?
         .0;
     let (cached, candidate) = (1, 2);
-    let mut code = vec![
-        W::Block(BlockType::Empty),
-        W::GlobalGet(factory),
-        W::RefIsNull,
-        W::BrIf(0),
-    ];
+    let provider = Builtin::Http(http::Class::UrlHandlerProvider);
+    let discovery = discovery(linker);
+    let mut code = vec![W::Block(BlockType::Empty)];
+    if !discovery {
+        code.extend([W::GlobalGet(factory), W::RefIsNull, W::BrIf(0)]);
+    }
     if linker.classes.target_release() >= 11 {
         for fixed in ["file", "jrt"] {
             code.extend([
@@ -104,13 +114,67 @@ pub(in crate::wasm::bytecode) fn lookup<R: Read + Seek>(
         }
     }
 
+    if discovery {
+        let (map, init) = collections::constructor(owner, CACHE, "()V", linker)?;
+        code.extend([
+            W::GlobalGet(cache),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(map),
+            W::LocalTee(cached),
+            W::Call(init),
+            W::LocalGet(cached),
+            W::GlobalSet(cache),
+            W::End,
+        ]);
+    }
     cached_handler(cache, get, cached, &mut code);
     code.extend([
+        W::GlobalGet(factory),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
         W::GlobalGet(factory),
         W::LocalGet(0),
         W::Call(create),
         W::LocalSet(candidate),
+        W::End,
     ]);
+    if discovery {
+        // Explicit factories take precedence. Providers are queried in service order
+        // and are not consulted for the built-in jar protocol.
+        let iter = Builtin::Collections(Collection::Iterator);
+        code.extend([
+            W::LocalGet(candidate),
+            W::RefIsNull,
+            W::LocalGet(0),
+            W::Call(concat::word("jar", linker)),
+            W::Call(compare),
+            W::I32Eqz,
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        services::system_providers(owner, provider, linker, &mut code)?;
+        code.extend([
+            W::LocalSet(cached),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(cached),
+            W::Call(virtual_call(iter, "hasNext", "()Z", linker)?),
+            W::I32Eqz,
+            W::BrIf(1),
+            W::LocalGet(cached),
+            W::Call(virtual_call(iter, "next", "()Ljava/lang/Object;", linker)?),
+            W::LocalGet(0),
+            W::Call(create),
+            W::LocalTee(candidate),
+            W::RefIsNull,
+            W::BrIf(0),
+            W::End,
+            W::End,
+            W::End,
+        ]);
+    }
     // The factory runs outside the cache update and may call back into URL.
     // An already published handler wins even when this call produced another.
     cached_handler(cache, get, cached, &mut code);

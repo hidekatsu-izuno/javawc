@@ -1,5 +1,6 @@
 //! Local Java serialization descriptors over the linked class archive.
 
+pub(super) mod array_block;
 mod field_metadata;
 mod filter;
 pub(in crate::wasm::bytecode) mod hooks;

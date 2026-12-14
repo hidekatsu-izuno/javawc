@@ -1735,6 +1735,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::Naming(class) => {
             return methods(super::naming::Method::operation_signatures(class));
         }
+        Builtin::Prefs(class) => return methods(super::prefs::Method::operation_signatures(class)),
         Builtin::Beans(class) => return methods(super::beans::Method::signatures(class)),
         Builtin::Sql(super::sql::Class::Contract(contract)) => {
             return methods(contract.signatures());

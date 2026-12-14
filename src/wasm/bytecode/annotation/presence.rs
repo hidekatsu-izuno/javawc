@@ -413,6 +413,20 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                     ]);
                 }
                 Vetoed => return Some(vec![target(&["TYPE", "PACKAGE"]), runtime, documented]),
+                Decorator => {
+                    return Some(vec![
+                        target(&["TYPE"]),
+                        runtime,
+                        documented,
+                        RuntimeAnnotation {
+                            descriptor: format!("L{};", Stereotype.name()),
+                            elements: Default::default(),
+                        },
+                    ]);
+                }
+                Delegate => {
+                    return Some(vec![target(&["FIELD", "PARAMETER"]), runtime, documented]);
+                }
                 CdiDefault | CdiAny => {
                     let qualifier = RuntimeAnnotation {
                         descriptor: format!("L{};", Qualifier.name()),

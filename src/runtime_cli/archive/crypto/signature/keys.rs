@@ -13,6 +13,7 @@ use openssl::{
 use openssl_sys as ffi;
 
 use super::*;
+mod specs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Algorithm {
@@ -26,10 +27,11 @@ enum Algorithm {
     Xdh,
     X25519,
     X448,
+    Dh,
 }
 
 impl Algorithm {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Rsa,
         Self::RsaPss,
         Self::Ec,
@@ -40,6 +42,7 @@ impl Algorithm {
         Self::Xdh,
         Self::X25519,
         Self::X448,
+        Self::Dh,
     ];
 
     fn open(name: &str, release: i32) -> Option<Self> {
@@ -49,6 +52,9 @@ impl Algorithm {
                 if release >= 11 =>
             {
                 Self::RsaPss
+            }
+            "DH" | "DIFFIEHELLMAN" | "1.2.840.113549.1.3.1" | "OID.1.2.840.113549.1.3.1" => {
+                Self::Dh
             }
             "EC" => Self::Ec,
             "DSA" => Self::Dsa,
@@ -73,6 +79,7 @@ impl Algorithm {
         match self {
             Self::Rsa | Self::RsaPss => "SunRsaSign",
             Self::Dsa => "SUN",
+            Self::Dh => "SunJCE",
             _ => "SunEC",
         }
     }
@@ -83,6 +90,7 @@ impl Algorithm {
             Self::RsaPss => id == Id::RSA_PSS,
             Self::Ec => id == Id::EC,
             Self::Dsa => id == Id::DSA,
+            Self::Dh => id == Id::DH,
             Self::Ed => matches!(id, Id::ED25519 | Id::ED448),
             Self::Ed25519 => id == Id::ED25519,
             Self::Ed448 => id == Id::ED448,
@@ -98,7 +106,8 @@ impl Algorithm {
             Self::Rsa | Self::RsaPss => 2048,
             Self::Ec if release >= 21 => 384,
             Self::Ec => 256,
-            Self::Dsa => 2048,
+            Self::Dh if release >= 21 => 3072,
+            Self::Dh | Self::Dsa => 2048,
             Self::Ed | Self::Ed25519 | Self::Xdh | Self::X25519 => 255,
             Self::Ed448 | Self::X448 => 448,
         }
@@ -123,6 +132,7 @@ impl Algorithm {
         };
         let valid = match self {
             Self::Rsa | Self::RsaPss => !named && (512..=16384).contains(&size),
+            Self::Dh => matches!(size, 768 | 1024 | 1536 | 2048 | 3072 | 4096 | 6144 | 8192),
             Self::Dsa => {
                 !named
                     && ((512..=1024).contains(&size) && size % 64 == 0
@@ -151,6 +161,7 @@ impl Algorithm {
                 ctx.set_rsa_keygen_bits(size)?;
                 ctx.keygen()
             }
+            Self::Dh => specs::generate(size),
             Self::Dsa => PKey::from_dsa(Dsa::generate(size)?),
             Self::Ec => {
                 let curve = match size {
@@ -185,6 +196,7 @@ pub(in crate::runtime_cli::archive::crypto) fn key_name(id: Id) -> &'static str 
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    specs::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::AsymmetricOpen.name(),

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use roxmltree::Node;
+use crate::wasm::deployment_xml::Node;
 
 use super::{children, invalid, read_pattern, required, single_element, text};
 use crate::wasm::{
@@ -50,7 +50,7 @@ impl Methods {
     }
 }
 
-pub(super) fn read(root: Node<'_, '_>) -> Result<Vec<Constraint>> {
+pub(super) fn read(root: Node<'_>) -> Result<Vec<Constraint>> {
     children(root, "security-constraint")
         .map(|node| {
             let roles = single_element(node, "auth-constraint")?
@@ -86,7 +86,7 @@ pub(super) fn read(root: Node<'_, '_>) -> Result<Vec<Constraint>> {
 }
 
 impl Collection {
-    fn read(node: Node<'_, '_>) -> Result<Self> {
+    fn read(node: Node<'_>) -> Result<Self> {
         let patterns = children(node, "url-pattern")
             .map(canonical_pattern)
             .collect::<Result<Vec<_>>>()?;
@@ -113,7 +113,7 @@ impl Collection {
     }
 }
 
-fn role_name(node: Node<'_, '_>) -> Result<String> {
+fn role_name(node: Node<'_>) -> Result<String> {
     let value = text(node)?;
     let role = value.trim();
     if role.is_empty() {
@@ -122,7 +122,7 @@ fn role_name(node: Node<'_, '_>) -> Result<String> {
     Ok(role.to_owned())
 }
 
-fn method_name(node: Node<'_, '_>) -> Result<String> {
+fn method_name(node: Node<'_>) -> Result<String> {
     let value = text(node)?;
     let method = value.trim();
     hyper::Method::from_bytes(method.as_bytes()).map_err(|_| {
@@ -133,7 +133,7 @@ fn method_name(node: Node<'_, '_>) -> Result<String> {
     Ok(method.to_owned())
 }
 
-fn canonical_pattern(node: Node<'_, '_>) -> Result<String> {
+fn canonical_pattern(node: Node<'_>) -> Result<String> {
     let pattern = read_pattern(node)?;
     let Some(path) = pattern.strip_prefix('/') else {
         return Ok(pattern);

@@ -24,6 +24,7 @@ pub(super) struct Cursor {
     document: Option<Document>,
     elements: Vec<Element>,
     bindings: HashMap<String, String>,
+    saved_namespaces: Vec<Namespace>,
     result: Option<String>,
 }
 
@@ -72,7 +73,33 @@ impl Cursor {
             document: None,
             elements: Vec::new(),
             bindings: HashMap::new(),
+            saved_namespaces: Vec::new(),
             result,
+        }
+    }
+
+    // A saved StartElement outlives the worker and its element stack. Preserve
+    // declaration order for reverse lookups without retaining the input stream.
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            characters: self.characters,
+            position: self.position,
+            coalescing: self.coalescing,
+            active_prefixes_only: self.active_prefixes_only,
+            worker: None,
+            event: Event::Initial,
+            document: None,
+            elements: Vec::new(),
+            bindings: self.bindings.clone(),
+            saved_namespaces: self
+                .elements
+                .iter()
+                .rev()
+                .flat_map(|element| element.namespaces.iter().rev())
+                .chain(&self.saved_namespaces)
+                .cloned()
+                .collect(),
+            result: None,
         }
     }
 
@@ -282,6 +309,7 @@ impl Cursor {
             .iter()
             .rev()
             .flat_map(|element| element.namespaces.iter().rev())
+            .chain(&self.saved_namespaces)
             .filter(move |ns| ns.uri() == uri)
             .map(Namespace::prefix)
             .chain(match uri {

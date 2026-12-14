@@ -142,6 +142,7 @@ pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
             class: owner,
             arguments: Default::default(),
             producer: None,
+            delegate: None,
         };
         build(declaring.clone(), linker)?;
         let get = linker

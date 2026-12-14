@@ -42,6 +42,7 @@ macro_rules! runtime_methods {
 mod annotation;
 mod arrays;
 mod base64;
+mod prefs;
 mod beans;
 mod body;
 mod boxing;

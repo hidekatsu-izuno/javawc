@@ -1,6 +1,10 @@
 //! Java's seeded Random generator and inherited primitive operations.
 
 mod factory;
+mod jumps;
+mod xoshiro;
+use jumps::Operation as Jump;
+use xoshiro::Operation as Xor;
 mod lxm;
 mod lxm64;
 use factory::Operation as Factory;
@@ -61,6 +65,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Modern(Modern),
     Factory(Factory),
     Lxm(Lxm),
+    Jump(Jump),
+    Xor(Xor),
+    XorBridge,
     GeneratorBoolean,
     GeneratorDouble,
     GeneratorFloat,
@@ -80,6 +87,31 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Random, "from", "(Ljava/util/random/RandomGenerator;)Ljava/util/Random;") => Self::From,
+        (Class::JumpableGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::LeapableGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator$LeapableGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::ArbitrarilyJumpableGenerator, "of", "(Ljava/lang/String;)Ljava/util/random/RandomGenerator$ArbitrarilyJumpableGenerator;") => Self::Factory(Factory::Of(class)),
+        (Class::Xoroshiro128, "copy", "()Ljdk/random/Xoroshiro128PlusPlus;") => Self::Xor(Xor::Copy),
+        (Class::InternalXoroshiro128, "copy", "()Ljdk/internal/random/Xoroshiro128PlusPlus;") => Self::Xor(Xor::Copy),
+        (Class::Xoshiro256, "copy", "()Ljdk/random/Xoshiro256PlusPlus;") => Self::Xor(Xor::Copy),
+        (Class::InternalXoshiro256, "copy", "()Ljdk/internal/random/Xoshiro256PlusPlus;") => Self::Xor(Xor::Copy),
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "copy", "()Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::XorBridge,
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "copy", "()Ljava/util/random/RandomGenerator$LeapableGenerator;") => Self::XorBridge,
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "<init>", "()V" | "(J)V" | "([B)V") => Self::Xor(Xor::Init(factory::Seed::from_descriptor(descriptor))),
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "nextLong", "()J") => Self::Xor(Xor::Long),
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "jump" | "leap", "()V") => Self::Xor(Xor::Jump(name == "leap")),
+        (Class::Xoroshiro128 | Class::InternalXoroshiro128 | Class::Xoshiro256 | Class::InternalXoshiro256, "jumpDistance" | "leapDistance", "()D") => Self::Xor(Xor::Distance(name == "leapDistance")),
+        (Class::JumpableGenerator, "copyAndJump", "()Ljava/util/random/RandomGenerator;") => Self::Jump(Jump::Copy(class)),
+        (Class::JumpableGenerator, "jumps", "()Ljava/util/stream/Stream;" | "(J)Ljava/util/stream/Stream;") => Self::Jump(Jump::Stream(class, descriptor.starts_with("(J"))),
+        (Class::LeapableGenerator, "copy", "()Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::Jump(Jump::Bridge(class)),
+        (Class::LeapableGenerator, "copyAndLeap", "()Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::Jump(Jump::Copy(class)),
+        (Class::LeapableGenerator, "leaps", "()Ljava/util/stream/Stream;" | "(J)Ljava/util/stream/Stream;") => Self::Jump(Jump::Stream(class, descriptor.starts_with("(J"))),
+        (Class::ArbitrarilyJumpableGenerator, "copy", "()Ljava/util/random/RandomGenerator$JumpableGenerator;") => Self::Jump(Jump::Bridge(class)),
+        (Class::ArbitrarilyJumpableGenerator, "copy", "()Ljava/util/random/RandomGenerator$LeapableGenerator;") => Self::Jump(Jump::Bridge(class)),
+        (Class::ArbitrarilyJumpableGenerator, "copyAndJump", "(D)Ljava/util/random/RandomGenerator$ArbitrarilyJumpableGenerator;") => Self::Jump(Jump::Copy(class)),
+        (Class::ArbitrarilyJumpableGenerator, "jumps", "(D)Ljava/util/stream/Stream;" | "(JD)Ljava/util/stream/Stream;") => Self::Jump(Jump::Stream(class, descriptor.starts_with("(J"))),
+        (Class::JumpableGenerator, "rngs", "()Ljava/util/stream/Stream;" | "(J)Ljava/util/stream/Stream;") => Self::Jump(Jump::Rngs(descriptor.starts_with("(J"))),
+        (Class::ArbitrarilyJumpableGenerator, "jump" | "leap", "()V") => Self::Jump(Jump::Advance(name == "leap")),
+        (Class::JumpSupplier, "get", "()Ljava/lang/Object;") => Self::Jump(Jump::Get),
         (Class::RandomGeneratorFactory, "all", "()Ljava/util/stream/Stream;") => Self::Factory(Factory::All),
         (Class::RandomGeneratorFactory, "getDefault", "()Ljava/util/random/RandomGeneratorFactory;") => Self::Factory(Factory::Default(true)),
         (Class::RandomGenerator, "getDefault", "()Ljava/util/random/RandomGenerator;") => Self::Factory(Factory::Default(false)),
@@ -99,8 +131,10 @@ impl Method {
         (Class::RandomGeneratorFactory, "equidistribution", "()I") => Self::Factory(Factory::Property(factory::Property::Equidistribution)),
         (Class::RandomGeneratorFactory, "isStatistical", "()Z") => Self::Factory(Factory::Property(factory::Property::Statistical)),
         (Class::RandomGeneratorFactory, "isStochastic", "()Z") => Self::Factory(Factory::Property(factory::Property::Stochastic)),
-        (Class::RandomGeneratorFactory, "isStreamable" | "isSplittable", "()Z") => Self::Factory(Factory::Property(factory::Property::Splittable)),
-        (Class::RandomGeneratorFactory, "isHardware" | "isDeprecated" | "isJumpable" | "isArbitrarilyJumpable" | "isLeapable", "()Z") => Self::Factory(Factory::Property(factory::Property::False)),
+        (Class::RandomGeneratorFactory, "isSplittable", "()Z") => Self::Factory(Factory::Property(factory::Property::Splittable)),
+        (Class::RandomGeneratorFactory, "isStreamable", "()Z") => Self::Factory(Factory::Property(factory::Property::Streamable)),
+        (Class::RandomGeneratorFactory, "isJumpable" | "isLeapable", "()Z") => Self::Factory(Factory::Property(factory::Property::Jumpable)),
+        (Class::RandomGeneratorFactory, "isHardware" | "isDeprecated" | "isArbitrarilyJumpable", "()Z") => Self::Factory(Factory::Property(factory::Property::False)),
         (Class::RandomGenerator, "isDeprecated", "()Z") => Self::IsDeprecated,
         (Class::RandomWrapper, "setSeed", "(J)V") => Self::UnsupportedSeed,
         (Class::RandomWrapper, "next", "(I)I") => Self::UnsupportedNext,
@@ -181,7 +215,9 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Modern(Modern::Bridge(_)) => PUBLIC | 0x0040 | 0x1000,
+            Self::XorBridge | Self::Jump(Jump::Bridge(_)) | Self::Modern(Modern::Bridge(_)) => {
+                PUBLIC | 0x0040 | 0x1000
+            }
             Self::Factory(Factory::All | Factory::Of(_) | Factory::Default(_)) | Self::From => {
                 PUBLIC | crate::java::classfile::STATIC
             }
@@ -441,6 +477,9 @@ impl Method {
                 ]);
                 vec![]
             }
+            Self::Jump(op) => op.emit(class, linker, &mut code)?,
+            Self::Xor(op) => op.emit(class, linker, &mut code)?,
+            Self::XorBridge => Xor::Copy.emit(class, linker, &mut code)?,
             Self::Lxm(op) => op.emit(class, linker, &mut code)?,
             Self::Factory(op) => op.emit(class, linker, &mut code)?,
             Self::Modern(op) => op.emit(class, linker, &mut code)?,

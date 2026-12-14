@@ -264,13 +264,13 @@ impl Page<'_> {
     }
 
     fn xml(&mut self, text: &str, path: &str) -> Result<()> {
-        let doc = roxmltree::Document::parse(text)
+        let doc = crate::wasm::deployment_xml::Document::parse(text)
             .with_context(|| format!("{path}: invalid JSP document"))?;
         let root = doc.root_element();
         ensure!(
-            root.tag_name().name() == "root"
+            root.view().get_name() == "root"
                 && matches!(
-                    root.tag_name().namespace(),
+                    root.view().get_namespace_uri().as_deref(),
                     Some(
                         "http://java.sun.com/JSP/Page"
                             | "jakarta.tags.jsp"
@@ -279,32 +279,50 @@ impl Page<'_> {
                 ),
             "{path}:1: expected jsp:root"
         );
-        for node in root.children().filter(|n| !n.is_comment()) {
-            if node.is_text() && node.text().unwrap_or("").trim().is_empty() {
+        for node in root
+            .children()
+            .filter(|n| n.view().get_type() != fastxml::NodeType::Comment)
+        {
+            if node.is_text()
+                && node
+                    .view()
+                    .get_content()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            {
                 continue;
             }
-            let line = doc.text_pos_at(node.range().start).row;
-            let name = node.tag_name().name();
+            let line = node.view().line().unwrap_or(1);
+            let name = node.view().get_name();
+            let name = name.as_str();
+            let attributes = node.view().get_attributes();
             ensure!(
-                node.tag_name().namespace() == root.tag_name().namespace(),
+                node.view().get_namespace_uri() == root.view().get_namespace_uri(),
                 "{path}:{line}: unsupported JSP element"
             );
             if let Some(kind) = name.strip_prefix("directive.") {
                 self.directive(
                     kind,
-                    node.attributes().map(|a| (a.name(), a.value())).collect(),
+                    attributes
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect(),
                 )
                 .with_context(|| format!("{path}:{line}"))?;
-            } else if matches!(name, "include" | "forward") && !node.has_children() {
+            } else if matches!(name, "include" | "forward") && node.view().first_child().is_none() {
                 self.action(
                     name,
-                    node.attributes().map(|a| (a.name(), a.value())).collect(),
+                    attributes
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_str()))
+                        .collect(),
                 )
                 .with_context(|| format!("{path}:{line}"))?;
             } else if name == "text" && node.children().all(|n| n.is_text()) {
                 for child in node.children() {
-                    let mut line = doc.text_pos_at(child.range().start).row as usize;
-                    self.text(child.text().unwrap_or(""), &mut line)
+                    let mut line = child.view().line().unwrap_or(line);
+                    self.text(&child.view().get_content().unwrap_or_default(), &mut line)
                         .with_context(|| format!("{path}:{line}"))?;
                 }
             } else {

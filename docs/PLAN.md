@@ -94,6 +94,8 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 
 **✅ CDI の代替 Bean 選択を比較済み** `bash tests/compare-servlet-cdi.sh` でインターフェイスと具象クラスの Provider から同じ実装を選ぶこと、入れ子の `@Stereotype` による `@Alternative`・優先度・既定スコープ、クラスの `@Priority` による上書き、`@Typed` による公開型の制限を確認した。新旧名前空間と混在 WAR の通常 Wasm・WASI HTTP コンポーネント全 6 組で Weld と一致した。最高優先度の同点と無効な候補のみの 2 ケースは双方が拒否した。
 
+**✅ CDI の具象デコレーターを比較済み** [比較テスト](../tests/compare-servlet-decorator.sh) で `jakarta.decorator` と `javax.decorator` の WAR を Weld SE 6.0.3.Final と比較し、コア Wasm と WASI HTTP の双方で応答が一致した。インターフェイスへの直接注入と `Provider`、修飾子・型引数、`@Priority` と `beans.xml` による順序、フィールド・コンストラクター・初期化メソッドへの `@Delegate` 注入を確認した。委譲先がない場合と複数の場合は拒否する。具象クラス型の注入先への適用と抽象デコレーターのサブクラス生成は未対応。
+
 **✅ CDI の依存スコープのプロデューサーを比較済み** `bash tests/compare-servlet-cdi.sh` で参照型を返す `@Produces` の静的・インスタンスメソッドとフィールド、修飾子付き引数、ジェネリック型による候補選択、Provider からの再取得、生成元の状態共有と破棄を Weld と照合した。新旧名前空間と混在 WAR の通常 Wasm・WASI HTTP コンポーネント全 6 組で一致。候補重複と引数の解決失敗も双方が拒否した。
 
 **✅ 通常スコープの生成物を比較済み** `bash tests/compare-servlet-cdi.sh` でアプリケーション・リクエスト・セッションごとの状態共有、修飾子で区別した同一インターフェイス、サブクラスの仮想呼び出し、通常スコープの null と直列化不能なセッション生成物の `IllegalProductException` を確認。新旧名前空間と混在 WAR の通常 Wasm・WASI HTTP コンポーネント全 6 組で Weld と一致。別途、生成元が `@ApplicationScoped` のときに Weld SE 6.0.3.Final ではリクエスト終了時に生成メソッドの依存引数の破棄を確認できなかった。javawc では [CDI 4.1 第 6.4.1 節](https://jakarta.ee/specifications/cdi/4.1/jakarta-cdi-spec-4.1.html) に従い生成物と一緒に破棄し、専用テストで確認した。
@@ -224,6 +226,10 @@ Servlet は引き続き別途提供する。各仕様の動作確認とプロフ
 **✅ Java SE 25 と Jakarta の宣言件数を統合** [README のパッケージ別一覧](../README.md#api-support) と [Java SE のモジュール別集計](JAVA_SE_25.md) は、標準ライブラリや Jakarta API の実装が一区切りつくごとに `python3 tests/update-api-support.py` で更新する。備考はパッケージ名をキーに引き継ぐ。型・メソッドとコンストラクター・フィールドの宣言を仮想クラスファイルで照合し、動作は個別の比較テストで確認する。Java SE の母数には画面表示を伴う API、CDI の母数には Lite の範囲外も含む。
 
 **✅ コンストラクターの登録漏れを修正** `java.lang.invoke`、`java.lang.module`、`java.lang.instrument`、`java.lang.management`、`javax.management` の 15 件を既存実装のシグネチャーから取得する。[ClassDefinition](../tests/fixtures/InstrumentationProbe.java) の反射による生成を Java 8・25、[ModuleReference](../tests/fixtures/ModuleFinderProbe.java) の protected コンストラクター取得を Java 11・25 で比較した。
+
+**✅ DOM のパーサー設定を Java 8・11・17・21・25 で比較済み** [バイト列と文字入力の比較](../tests/compare-dom-builder-options.sh) で名前空間、コメントの除去、CDATA のテキスト化と連結、ビルダー生成時の設定保持を確認した。[DOM の走査](../tests/compare-dom-navigation.sh) では Java 11・17・21・25 で要素の移動、ノードの等価性と文書内の位置を比較した。
+
+**✅ XML の依存を fastxml に統一** 配備記述子、Web フラグメント、JSP、CDI の XML 読み込みを移行し、roxmltree を削除した。配備エラー、フラグメント順序、JSP、デコレーターを検証した。
 
 JAXP の DOM は fastxml のイベントから可変ツリーを構築する。`newDocument()`、ノードの作成・移動・置換・削除、文書フラグメント、名前空間付きの検索を扱う。既存の `NodeList` と `NamedNodeMap` はツリーの変更に追随し、同じノードの Java オブジェクトを再利用する。`Attr` は所有要素と編集可能なテキスト子ノードを持ち、明示的に登録した ID 属性は `getElementById()` で検索できる。文字データのオフセットは UTF-16 コード単位とし、`splitText()` と `normalize()` を扱う。`cloneNode()` と `importNode()` は浅いコピーでも要素の属性とその値を複製する。`adoptNode()` は既存の参照と一覧の関連を保ったまま、対応するノードとその子孫・属性の所有文書を変更する。DTD・スキーマによる属性の既定値と型、DOM ユーザーデータのコールバック、JAXP の残りのファクトリと設定は実装途上。[DOM ランタイム](../src/runtime_cli/archive/structured/dom.rs) · [DOM Level 3 Core](https://www.w3.org/TR/DOM-Level-3-Core/core.html)
 
@@ -1083,7 +1089,7 @@ Java 11 以降では、`javawc-cli compile` と `run` の `--module-path` で通
 
 **✅ L128 系の乱数生成器を比較済み** [比較テスト](../tests/compare-l64x128-mix-random.sh) で `L128X128MixRandom`、`L128X256MixRandom`、`L128X1024MixRandom` のシード、分割、乱数列を Java 17・21・25 と照合した。Java 17 の `L128X256MixRandom.create(byte[])` は OpenJDK に合わせて既定のシードを使う。21・25 では指定したバイト列を使う。
 
-**✅ 乱数生成器の列挙を比較済み** [比較テスト](../tests/compare-random-generator-all.sh) で Java 17・21・25 の `RandomGeneratorFactory.all()` が返すストリームの総称型、登録した 11 種の名前、周期、状態ビット数、生成したクラスと固定シードの出力を確認した。OpenJDK の 13 種のうち `Xoroshiro128PlusPlus` と `Xoshiro256PlusPlus` は未対応で、比較時に OpenJDK 側の出力から除いている。
+**✅ 乱数生成器の列挙を比較済み** [比較テスト](../tests/compare-random-generator-all.sh) で Java 17・21・25 の `RandomGeneratorFactory.all()` が返すストリームの総称型、登録した 13 種の名前、周期、状態ビット数、生成したクラスと固定シードの出力を確認した。[ジャンプ比較](../tests/compare-jump-generators.sh) で `Xoroshiro128PlusPlus` と `Xoshiro256PlusPlus` のコピー、ジャンプ、ストリーム、アプリ定義の任意距離ジャンプも照合した。
 
 **✅ SortedSet の逆順ビューを比較済み** [比較プログラム](../tests/fixtures/SortedSetReversedProbe.java) で Java 21・25 の独自実装、範囲の入れ子、元の集合との変更共有を確認した。
 
@@ -3148,6 +3154,14 @@ CRC32 と同じ開発環境で、160×160の画像と入出力配列を再利用
 3. **外部へ出ない配列・フィールド。** 要素の実型とすべての読み書きを追える `Integer[]` は `int[]`、非 null 要素がすべて1文字の `String[]` は `char[]` にし、null がある列には1要素1ビットの存在表を付ける。既定値は全要素 null とし、上書き・消去時にビットも更新する。参照配列としての公開、共変な別名、未解析の書き込み、複数スレッドへの公開がある場合は通常の表現を使う。短い列では配列ヘッダーの増分も比較する。
 4. **参照が必要になる境界。** 初版は同一性が観測され得る生成箇所を通常の GC 表現に残す。対象は参照比較、`identityHashCode`、モニター、弱参照、シリアライズ、反射や未知の呼び出しへの引き渡しなど。次段階で、特定の分岐だけが参照を必要とする場合に、その分岐で一度だけ実体化して全別名に同じ参照を渡す。外部から受け取った参照を返す場合は元の参照を返す。クラス初期化、引数評価、コンストラクターの副作用・例外を元の位置に保てることを条件にする。[共有先との参照比較試験](../tests/fixtures/SharedConstantsProbe.java)
 
+### 実装した局所変換
+
+[リンク時の判定](../src/wasm/bytecode/link/immediate.rs)で組み込みの呼び出し先を確認し、同じ基本ブロック内で値だけを取り出す箇所を変換する。8種類の `valueOf(基本型)` と対応する値取得では、引数の評価を残して基本型の変換だけを行う。`String.valueOf(char)` と `Character.toString(char)` に続く `length()`・`isEmpty()` は定数に、`hashCode()`・`charAt(0)`・`codePointAt(0)` は符号なし16ビット値にする。可変添字、明示的なコンストラクター、参照比較、`intern()`、外部への保存、制御フローの合流、解決時の検査が残る経路は従来どおり処理する。間に同じローカルへの格納と読み出しが1組だけある場合も、例外ハンドラーを含むメソッド全体でそのスロットを参照として1回しか読まなければ変換する。配列とフィールドの平坦化は別途検討する。
+
+Java 25 向けの小規模な試験で、キャッシュ外の整数を20万回処理したときの1反復は直接取り出す場合が90.9 → 3.94 ns、ローカル変数経由が94.1 → 4.05 ns。1文字のハッシュ・長さ・先頭文字を合算する2万回の試験は512.5 → 4.09 ns。各版を交互に2回起動し、各8回の冒頭2回を除いた中央値で、結果の合計も一致した。
+
+[比較テスト](../tests/fixtures/ImmediateUnboxingProbe.java)は `bash tests/compare-runtime.sh --immediate-unboxing` で実行できる。Java 8・11・17・21・25 で、キャッシュ境界、異なる数値型への変換、NaN、負のゼロ、単独サロゲート、例外、引数の副作用を比較した。
+
 ### 手書きの比較版で確認した効果
 
 OpenJDK 25.0.2 の `javac --release 17` で元の版と上記の値表現を使った版を作った。各メソッドを `javawc-cli compile --entry` で変換し、Binaryen 130 の `-O2` 後に実行した。要素数8通り、初期値12通りの各96入力で、元の版と比較版の結果がいずれも OpenJDK と一致した。初期値には整数の上下限、キャッシュ境界、和文、単独サロゲートを含めた。
@@ -3229,6 +3243,8 @@ ASM 9.11.1 で標準 SDK 外の10個の JAR から `META-INF/` と `module-info.
 
 最初は結果の内容だけが使われる箇所に限る。`append(String)` の null は4文字の `"null"` とし、定数式以外の `+` に必要な新しい参照も保つ。結果の同一性が観測される場合、途中の builder が外へ渡る場合、任意の `Object.toString()` や副作用のある式が挟まる場合は元の順序を維持する。[StringBuilder.append](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/StringBuilder.html#append(java.lang.String)) · [JLS 15.18.1](https://docs.oracle.com/javase/specs/jls/se25/html/jls-15.html#jls-15.18.1)
 
+**実装・比較済み。** [2項連結の判定](../src/wasm/bytecode/link/builder_join.rs)で、同一基本ブロックの引数なしコンストラクター、2回の `append(String)`、`toString()` を認識する。引数が参照ローカル・文字列リテラル・null の場合だけ、クラス初期化と引数の評価順を保って既存の [2項連結関数](../src/wasm/bytecode/concat.rs)を呼ぶ。この関数は現在の Wasm 内で共有する。ランタイムに独立配備した場合のサイズ削減は未計測。[比較テスト](../tests/fixtures/BuilderJoinProbe.java)は Java 8・11・17・21・25 で一致した。文字列2個の連結とハッシュ取得を1万回繰り返した Java 25 向けの試験では、1反復の中央値が6.25 µs → 0.252 µs。並行変更を含む Wasm 全体は115,761 → 115,832 B で、単独の試験ではサイズ削減を確認できなかった。
+
 ### 2. ArrayList のイテレーターを1回進め、終了フラグと要素を同時に返す
 
 `rt.step(it) → (eqref, i32)` は Wasm の複数戻り値を使う。アプリは `call step → i32.eqz → br_if 終了` とし、継続時にスタックに残った要素を元の `checkcast` とループ本体に渡す。終了は `(null, 0)`、実在する null 要素は `(null, 1)`。結果を運ぶオブジェクトは作らない。ループ本体からの `break` や例外に備え、次の反復を先読みしない。[Iterator の契約](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Iterator.html)
@@ -3286,7 +3302,11 @@ Java のオブジェクト直列化は修正 UTF-8 を使う。U+0000 は2バイ
 
 - **書き込み。** WasmGC の `char[]` から8コード単位を読み、全てが U+0001〜U+007F なら8バイトに縮める。全てが U+0800 以上なら、各コード単位の上位4ビットと残りの6ビットずつを分離し、接頭ビットを付けて `i8x16.shuffle` で24バイトに並べる。残りは元の変換を使う。
 - **読み込み。** 8バイトの ASCII、または24バイトの先頭・継続バイトの並びを検査してから、8コード単位をまとめて復元する。幅が混ざった場合や検査に失敗した場合は、未消費の先頭から通常のデコーダーに渡す。残りの入力・出力容量を先に確認し、バッファ境界をまたぐ文字の続きを保持する。
-- **長さの計算と確保。** [ObjectOutputStream の文字列出力](../src/wasm/bytecode/resource/object_output/graph/text.rs) が長さを数えた後、短い文字列は [writeUTF](../src/wasm/bytecode/resource/data_output/utf.rs) でも長さを数える。計算済みの値を内部関数に渡して再走査を省く。[読み込み](../src/wasm/bytecode/resource/object_input/graph/wire_values/utf.rs) は現状1文字ずつ builder に追加する。空き容量をまとめて確保し、検査済みの区間を直接書き込む。外部から来た長さだけで巨大な領域を先に確保しない。
+- **長さの計算と確保を実装・比較済み。** [ObjectOutputStream](../src/wasm/bytecode/resource/object_output/graph/text.rs) と [DataOutputStream](../src/wasm/bytecode/resource/data_output/utf.rs) は修正 UTF-8 のバイト数計算を共有する。短いオブジェクト文字列は計算結果をそのまま使い、内部の DataOutputStream のバッファを再利用して長さと本体を一度に渡す。[読み込み](../src/wasm/bytecode/resource/object_input/graph/wire_values/utf.rs) は1文字ごとの StringBuilder 呼び出しを省き、復号した UTF-16 を専用配列に書く。初回確保は最大1,024要素。検査済みの文字数に応じて拡張し、ぴったり埋まればその配列を文字列に渡す。
+
+`bash tests/compare-runtime.sh --serialized-text` で [境界・同一参照・不正入力](../tests/fixtures/SerializedTextProbe.java) を OpenJDK 8・11・17・21・25 と照合した。65,535／65,536バイト、分割された3バイト文字、単独サロゲート、負の長さ、長さが Long.MAX_VALUE の途中 EOF、例外後の残りバイト数を含む。
+
+開発ビルドで16,384文字をメモリ上で直列化・復号した。英字の書き込みは146 µs前後でほぼ変わらず、漢字は193 → 110 µs。読み込みは英字29.3 → 0.28 ms、漢字29.5 → 0.49 ms。新旧の Wasm を同じランタイムで順番を入れ替えて2回、各8組の先頭2組を除いた中央値。並行変更も含む試験用 Wasm は書き込みで8,633 B、読み込みで9,209 B 増えた。以下はこの変更とは独立した SIMD の試作値である。
 
 | 16,384 UTF-16 コード単位の入力 | 書き込みの速度比 | 読み込みの速度比 |
 | --- | ---: | ---: |
@@ -3301,7 +3321,11 @@ Java のオブジェクト直列化は修正 UTF-8 を使う。U+0000 は2バイ
 
 ### int[] はバイト列をどこに置くかで結果が変わる
 
-現行の[配列出力](../src/wasm/bytecode/resource/object_output/graph/array.rs)と[配列入力](../src/wasm/bytecode/resource/object_input/graph/array_values.rs)は `byte[]` をまとめて扱う。`int[]` は要素ごとに `writeInt` に相当する処理や [readRawScalar](../src/wasm/bytecode/resource/object_input/block.rs) を呼ぶ。まず型ごとに連続範囲を一括変換する。その上で4要素ずつ、各32ビット値の中のバイトだけを `3 2 1 0 | 7 6 5 4 | 11 10 9 8 | 15 14 13 12` の順に並べ、Java のビッグエンディアン表現と相互変換する。[DataOutput.writeInt](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/DataOutput.html#writeInt(int)) · [WebAssembly のベクトル命令](https://webassembly.github.io/spec/core/_download/WebAssembly.pdf#page=231)
+**一括変換を実装・比較済み。** [配列出力](../src/wasm/bytecode/resource/object_output/graph/array.rs) と [配列入力](../src/wasm/bytecode/resource/object_input/graph/array_values.rs) は `byte[]` の直接コピーを維持する。残りの7種類のプリミティブ配列では、[共通の判定](../src/wasm/bytecode/resource/serialization/array_block.rs) を通ると [Rust ランタイム](../src/runtime_cli/archive/array_wire.rs) に最大1,024 B ずつ渡す。出力時はビッグエンディアンに変換し、NaN を Java の標準表現にそろえる。入力時は浮動小数点のビット列をそのまま復元する。
+
+適用条件は、スレッド切り替えがなく、データ部が1,024 B以上、接続先が厳密に `ByteArrayOutputStream` または `ByteArrayInputStream` であること。入力が不足する場合は途中まで書き込んだ配列が従来どおり残るよう、要素単位の読み取りを選ぶ。配列長、フィルター判定、ハンドル登録、ストリームのバイト数更新は従来の経路を共有する。WasmGC 配列をリニアメモリへ一時コピーして SIMD 命令を使う案は、下表の結果から見送った。
+
+`bash tests/compare-runtime.sh --serialized-array-blocks` で [配列の比較](../tests/fixtures/SerializedArrayBlocksProbe.java) を OpenJDK 8・11・17・21・25 と実施。生成した Wasm に両方向の import があること、出力長とハッシュ、読み戻した要素、同一参照、独自ストリーム、途中 EOF を確認した。Java 25 の `--object-filter` も5件一致した。16,384要素の `int[]` で、開発ビルドの書き込みは **95.1 → 1.20 ms**、読み込みは **118 → 2.03 ms**。同じランタイムで各版を2回、各8組の先頭2組を除いた中央値。並行変更を含む試験用 Wasm は2,500,649 → 2,519,304 B。以下は変換部分だけを対象にした以前の試作値である。
 
 | 16,384要素、データ部分64 KiB | 書き込みの速度比 | 読み込みの速度比 | 判断 |
 | --- | ---: | ---: | --- |
@@ -3667,6 +3691,10 @@ UTF-8 の例では Java は3バイトまとめて U+FFFD に置換する。UTF-1
 **効果の内訳。** 日本語4,096文字の `getBytes(UTF_8)` は現行の419 µsから配列の一括転送だけで9.08 µs、変換処理の変更で6.73 µsになった。`getBytes(UTF_16)` は同じ順で421 µs、12.77 µs、2.05 µs。まず転送を改善し、次に中間文字列を省く。一方、絵文字と漢字と ASCII が混ざる UTF-8 の復号は一括転送だけの6.91 µsから試作で7.97 µsに悪化した。混在入力では正常な UTF-8 を検証して直接 UTF-16 に展開する経路も残し、入力の偏りで方式を切り替える。
 
 ### 3. ビルド時と実行時の役割
+
+**実装・比較済み。** [リンク時の判定](../src/wasm/bytecode/link.rs) で `String.getBytes(String)` の引数が定数なら、対象 Java 版の登録表で名前を解決する。UTF-8 は別名も含めて専用の指定を使い、UTF-16・UTF-16BE・UTF-16LE・US-ASCII・ISO-8859-1 の標準名は大文字小文字を問わずそのまま [TextEncode](../src/wasm/bytecode/documents/streams.rs) に渡す。独自プロバイダーを宣言した配備物、未対応の別名、動的な名前は従来の経路を保つ。呼び出しごとに新しい配列を返す。
+
+`bash tests/compare-runtime.sh --charset-strings` で [定数名の比較](../tests/fixtures/ConstantEncodingProbe.java) を含む14件を OpenJDK 8・11・17・21・25、`--charset-provider` でプロバイダーの配置3通りを OpenJDK 25 と照合した。`"日本abc".getBytes("UTF-8")` の試験用 Wasm では `java-charset-name` の import が消え、116,312 B から 115,644 B に縮小した。同じ開発版ランタイムで新旧を交互に実行し、2,000回ずつの計測で予熱後の中央値は 26.1 µs から 7.83 µs／回になった。
 
 1. **定数と動的な Charset を分ける。** `StandardCharsets` の定数と対象 JDK で組み込みと確定する名前・別名は、[既存の文字コード ID](../src/wasm/archive_runtime/charset_decoder.rs) に解決する。動的な Charset でも組み込みインスタンスに ID を保持し、解決を一度にする。独自実装を名前だけで置換しない。プロバイダーの呼び出しとキャッシュ、既定文字コード、クラス初期化、引数の評価順、null・範囲・未対応名の例外を保つ。
 2. **変換規則を共有する。** まず UTF-8、UTF-16、UTF-16BE、UTF-16LE、US-ASCII、ISO-8859-1 を対象にする。ASCII と Latin-1 は範囲検査後に一括で幅を変換する。UTF-8 は [encoding_rs の変換関数](https://docs.rs/encoding_rs/latest/encoding_rs/mem/) と3バイト文字の連続区間を使い分ける。UTF-16 系はペアを検証し、必要なバイト順に直接書く。UTF-16 の BOM、空入力、固定エンディアンでの先頭 U+FEFF、単独サロゲートに対する符号化先ごとの置換を照合する。第44節の修正 UTF-8 は別形式として扱う。Java 22 で定数が加わった UTF-32 系は、対応するリリースでのみ定数を公開する。[Charset の BOM 規則](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/charset/Charset.html) · [StandardCharsets](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/nio/charset/StandardCharsets.html)
@@ -4189,3 +4217,9 @@ LZ4 HC 9 を維持する。Bootstrap 5.3.9 と Font Awesome 4.7.0 の WebJars �
 - `cargo test --offline --bin javawc-cli -- guest_byte_array_fill_preserves_packed_values_across_gc` で空配列、初期値の下位8ビット、変更可能・変更不可の配列、型不一致、GC 後の内容を確認する。
 - `bash tests/compare-packed-resources.sh 8 11 17 21 25` で元の JAR を移動し、[単発・連続・一括読みの混在、独自実装、明示的なバッファリング](../tests/fixtures/PackedResourceProbe.java)を OpenJDK と比較する。11 以降では [5 MiB を超える配列への転送](../tests/fixtures/LargeResourceProbe.java)も比較する。
 - `cargo test --offline --lib -- archive_runtime::resources::` で未参照表、複数ブロックの差分復元、不正な行数、圧縮しても縮まない場合の選択、破損ブロックの直前で止まる読み出し、既存配列の書き込み前の検証を確認する。
+
+### 標準パッケージの追加検証
+
+**✅ Preferences のメモリ内操作を比較済み** Java 8・11・17・21・25 で[階層・型変換](../tests/compare-preferences-tree.sh)と[イベント](../tests/compare-preferences-events.sh)を確認した。ユーザー用とシステム用のルートはアプリ内で分離する。通知は同期実行で、永続化、XML 入出力、AbstractPreferences は未対応。
+
+**✅ RMI SSL の接続設定を比較済み** Java 25 の[比較用 JAR](../tests/compare-ssl-rmi.sh) でクライアントとサーバー間の接続、プロトコル、暗号スイート、クライアント認証の要求、無効な設定の例外を確認した。OpenSSL の SSLServerSocket を使用する。RMI のリモート呼び出し全体は未対応。

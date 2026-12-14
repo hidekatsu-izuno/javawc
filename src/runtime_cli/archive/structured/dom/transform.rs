@@ -15,6 +15,7 @@ pub(super) struct Metadata {
     pub(super) encoding: Option<String>,
     pub(super) input_encoding: Option<String>,
     pub(super) standalone: bool,
+    pub(super) strict: bool,
     pub(super) uri: Option<String>,
 }
 
@@ -26,6 +27,7 @@ impl Default for Metadata {
             encoding: None,
             input_encoding: None,
             standalone: false,
+            strict: true,
             uri: None,
         }
     }

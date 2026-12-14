@@ -1,9 +1,9 @@
 //! Java cryptography APIs whose state lives in the platform OpenSSL runtime.
 
+mod alternate_names;
 mod anchor;
 mod big_decimal;
 mod big_integer;
-mod alternate_names;
 mod cert_details;
 pub(super) mod cert_path;
 mod cert_selector;
@@ -15,6 +15,7 @@ pub(super) mod engine;
 mod factory;
 mod factory_native;
 mod key_selection;
+mod key_specs;
 mod matcher;
 pub(super) mod math_context;
 mod path_builder;
@@ -24,6 +25,7 @@ mod pkix_parameters;
 mod policy_qualifier;
 mod random;
 pub(super) mod revoked;
+mod rmi;
 pub(super) mod session;
 mod signature;
 mod sni;
@@ -60,6 +62,8 @@ pub(super) enum Class {
     SignatureSpi,
     SignatureImpl,
     SignatureException,
+    AsymmetricKey,
+    DerEncodable,
     PublicKey,
     PublicKeyImpl,
     KeyPair,
@@ -94,6 +98,20 @@ pub(super) enum Class {
     IllegalBlockSize,
     InvalidParameter,
     Key,
+    DhKey,
+    DhPublicKey,
+    DhPrivateKey,
+    PbeKey,
+    DhPublicImpl,
+    DhPrivateImpl,
+    DhParameters,
+    DhGenParameters,
+    DhPublicSpec,
+    DhPrivateSpec,
+    PbeKeySpec,
+    PbeParameters,
+    PbeKeyImpl,
+    SecretKeyFactory,
     SecretKey,
     SecretKeySpec,
     KeySpec,
@@ -285,6 +303,10 @@ pub(super) enum Class {
     Socket,
     SslSocket,
     SslSocketImpl,
+    RmiClientFactory,
+    RmiServerFactory,
+    SslRmiClient,
+    SslRmiServer,
     SocketFactory,
     SslSocketFactory,
     SslSocketFactoryImpl,
@@ -316,6 +338,8 @@ impl Class {
         SignatureSpi,
         SignatureImpl,
         SignatureException,
+        AsymmetricKey,
+        DerEncodable,
         PublicKey,
         PublicKeyImpl,
         KeyPair,
@@ -350,6 +374,20 @@ impl Class {
         IllegalBlockSize,
         InvalidParameter,
         Key,
+        DhKey,
+        DhPublicKey,
+        DhPrivateKey,
+        PbeKey,
+        DhPublicImpl,
+        DhPrivateImpl,
+        DhParameters,
+        DhGenParameters,
+        DhPublicSpec,
+        DhPrivateSpec,
+        PbeKeySpec,
+        PbeParameters,
+        PbeKeyImpl,
+        SecretKeyFactory,
         SecretKey,
         SecretKeySpec,
         KeySpec,
@@ -541,6 +579,10 @@ impl Class {
         Socket,
         SslSocket,
         SslSocketImpl,
+        RmiClientFactory,
+        RmiServerFactory,
+        SslRmiClient,
+        SslRmiServer,
         SocketFactory,
         SslSocketFactory,
         SslSocketFactoryImpl,
@@ -568,6 +610,8 @@ impl Class {
             SignatureSpi => "java/security/SignatureSpi",
             SignatureImpl => "javawc/internal/OpenSslSignature",
             SignatureException => "java/security/SignatureException",
+            AsymmetricKey => "java/security/AsymmetricKey",
+            DerEncodable => "java/security/DEREncodable",
             PublicKey => "java/security/PublicKey",
             PublicKeyImpl => "javawc/internal/OpenSslPublicKey",
             KeyPair => "java/security/KeyPair",
@@ -602,6 +646,20 @@ impl Class {
             IllegalBlockSize => "javax/crypto/IllegalBlockSizeException",
             InvalidParameter => "java/security/InvalidParameterException",
             Key => "java/security/Key",
+            DhKey => "javax/crypto/interfaces/DHKey",
+            DhPublicKey => "javax/crypto/interfaces/DHPublicKey",
+            DhPrivateKey => "javax/crypto/interfaces/DHPrivateKey",
+            PbeKey => "javax/crypto/interfaces/PBEKey",
+            DhPublicImpl => "javawc/internal/OpenSslDhPublicKey",
+            DhPrivateImpl => "javawc/internal/OpenSslDhPrivateKey",
+            DhParameters => "javax/crypto/spec/DHParameterSpec",
+            DhGenParameters => "javax/crypto/spec/DHGenParameterSpec",
+            DhPublicSpec => "javax/crypto/spec/DHPublicKeySpec",
+            DhPrivateSpec => "javax/crypto/spec/DHPrivateKeySpec",
+            PbeKeySpec => "javax/crypto/spec/PBEKeySpec",
+            PbeParameters => "javax/crypto/spec/PBEParameterSpec",
+            PbeKeyImpl => "javawc/internal/OpenSslPbkdf2Key",
+            SecretKeyFactory => "javax/crypto/SecretKeyFactory",
             SecretKey => "javax/crypto/SecretKey",
             SecretKeySpec => "javax/crypto/spec/SecretKeySpec",
             KeySpec => "java/security/spec/KeySpec",
@@ -793,6 +851,10 @@ impl Class {
             Socket => "java/net/Socket",
             SslSocket => "javax/net/ssl/SSLSocket",
             SslSocketImpl => "javawc/internal/OpenSslSocket",
+            RmiClientFactory => "java/rmi/server/RMIClientSocketFactory",
+            RmiServerFactory => "java/rmi/server/RMIServerSocketFactory",
+            SslRmiClient => "javax/rmi/ssl/SslRMIClientSocketFactory",
+            SslRmiServer => "javax/rmi/ssl/SslRMIServerSocketFactory",
             SocketFactory => "javax/net/SocketFactory",
             SslSocketFactory => "javax/net/ssl/SSLSocketFactory",
             SslSocketFactoryImpl => "javawc/internal/OpenSslSocketFactory",
@@ -824,6 +886,8 @@ impl Class {
             SecureRandom => super::collections::random::OWNER,
             SignatureImpl => Api(Signature),
             Signature => Api(SignatureSpi),
+            DhPublicImpl => Api(PublicKeyImpl),
+            DhPrivateImpl => Api(PrivateKeyImpl),
             KeyPairGeneratorImpl => Api(KeyPairGenerator),
             KeyPairGenerator => Api(KeyPairGeneratorSpi),
             Pkcs8KeySpec | X509KeySpec => Api(EncodedKeySpec),
@@ -896,7 +960,9 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            ManagerFactoryParameters
+            RmiClientFactory
+            | RmiServerFactory
+            | ManagerFactoryParameters
             | CertPathParameters
             | CertPathValidationReason
             | CertPathValidatorResult
@@ -910,7 +976,10 @@ impl Class {
             | X509Extension => PUBLIC | INTERFACE | ABSTRACT,
             Key
             | Comparable
+            | AsymmetricKey
+            | DerEncodable
             | PublicKey
+            | DhKey | DhPublicKey | DhPrivateKey | PbeKey
             | SecretKey
             | KeySpec
             | AlgorithmParameterSpec
@@ -998,11 +1067,12 @@ impl Class {
             | TrustedCertificateEntry
             | PrivateKeyEntry
             | Pkcs12Attribute => PUBLIC | FINAL,
-            SignatureImpl | PublicKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
+            SignatureImpl | DhPublicImpl | DhPrivateImpl | PbeKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
             | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
-            | CertificateImpl | TrustManagerImpl | PkixTrustManager | PrivateKeyImpl
+            | CertificateImpl | TrustManagerImpl | PkixTrustManager
             | KeyManagerImpl | SslSessionValues | SslSessionValueEntry | RawSniServerName
             | SniHostNameMatcher | ClientHelloTask | KeySelectionTask | TrustCheckTask => FINAL,
+            PublicKeyImpl | PrivateKeyImpl => 0,
             TlsTask => ABSTRACT,
             SessionImpl => 0,
             SocketInput
@@ -1016,7 +1086,7 @@ impl Class {
         }
     }
 
-    pub fn interfaces(self) -> &'static [Builtin] {
+    pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Crypto as Api;
         match self {
             Key => &[Builtin::Serializable],
@@ -1041,6 +1111,8 @@ impl Class {
             PasswordProtection => &[Api(ProtectionParameter), Api(Destroyable)],
             TrustedCertificateEntry | PrivateKeyEntry => &[Api(KeyStoreEntry)],
             Pkcs12Attribute => &[Api(KeyStoreEntryAttribute)],
+            AsymmetricKey => &[Api(Key), Api(DerEncodable)],
+            PublicKey if release >= 25 => &[Api(AsymmetricKey)],
             PublicKey => &[Api(Key)],
             BigDecimal | BigInteger => &[Api(Comparable)],
             MathContext => &[Builtin::Serializable],
@@ -1049,7 +1121,15 @@ impl Class {
             EcGenParameterSpec | NamedParameterSpec | PssParameterSpec | MgfParameterSpec => {
                 &[Api(AlgorithmParameterSpec)]
             }
-            SecretKey => &[Api(Key)],
+            DhPublicKey => &[Api(DhKey), Api(PublicKey)],
+            DhPrivateKey => &[Api(DhKey), Api(PrivateKey)],
+            DhPublicImpl => &[Api(DhPublicKey)],
+            DhPrivateImpl => &[Api(DhPrivateKey)],
+            DhPrivateSpec | DhPublicSpec | PbeKeySpec => &[Api(KeySpec)],
+            DhParameters | DhGenParameters | PbeParameters => &[Api(AlgorithmParameterSpec)],
+            PbeKey => &[Api(SecretKey)],
+            PbeKeyImpl => &[Api(PbeKey)],
+            SecretKey => &[Api(Key), Api(Destroyable)],
             SecretKeySpec => &[Api(SecretKey), Api(KeySpec)],
             IvParameterSpec | GcmParameterSpec => &[Api(AlgorithmParameterSpec)],
             DigestMethod => &[Api(AlgorithmMethod), Api(XmlStructure)],
@@ -1088,11 +1168,14 @@ impl Class {
             X509ExtendedTrustManager => &[Api(X509TrustManager)],
             X509KeyManager => &[Api(KeyManager)],
             X509ExtendedKeyManager => &[Api(X509KeyManager)],
-            PrivateKey => &[Api(Key)],
+            PrivateKey if release >= 25 => &[Api(AsymmetricKey), Api(Destroyable)],
+            PrivateKey => &[Api(Key), Api(Destroyable)],
             PrivateKeyImpl => &[Api(PrivateKey)],
             Certificate | SocketAddress => &[Builtin::Serializable],
             X509Certificate => &[Api(X509Extension)],
             X500Principal => &[Api(Principal), Builtin::Serializable],
+            SslRmiClient => &[Api(RmiClientFactory), Builtin::Serializable],
+            SslRmiServer => &[Api(RmiServerFactory)],
             Socket | ServerSocket => &[Builtin::Closeable],
             _ => &[],
         }
@@ -1160,6 +1243,13 @@ impl Class {
             CertPathTrustManagerParameters => &[PAYLOAD],
             PkixTrustManager => &[PAYLOAD, PAYLOAD],
             TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl | X500Principal => &[EXTERN],
+            DhParameters => &[PAYLOAD, PAYLOAD, ValType::I32],
+            DhGenParameters => &[ValType::I32; 2],
+            DhPrivateSpec | DhPublicSpec => &[PAYLOAD; 3],
+            PbeParameters => &[PAYLOAD, ValType::I32, PAYLOAD],
+            PbeKeySpec => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            SecretKeyFactory => &[PAYLOAD, ValType::I32],
+            PbeKeyImpl => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             SecretKeySpec => &[PAYLOAD, PAYLOAD],
             SslParameters => &[
                 PAYLOAD,
@@ -1202,6 +1292,7 @@ impl Class {
             KeySelectionTask | TrustCheckTask => &[PAYLOAD; 4],
             Socket => &[EXTERN, PAYLOAD, PAYLOAD],
             SslSocket => &[PAYLOAD; 11],
+            SslRmiServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerSocket => &[EXTERN],
             SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
             SslServerSocket => &[PAYLOAD; 6],
@@ -1267,12 +1358,14 @@ enum Op {
     PathBuilder(path_builder::Method),
     PolicyQualifier(policy_qualifier::Method),
     CertificateFactory(factory::Method),
+    Rmi(rmi::Method),
     Socket(socket::Op),
     Cipher(cipher::Op),
     Random(random::Method),
     BigDecimal(big_decimal::Op),
     MathContext(math_context::Op),
     BigInteger(big_integer::Op),
+    KeySpecs(key_specs::Op),
     Signature(signature::Op),
     XmlSignature(xml_signature::Op),
 }
@@ -1377,6 +1470,9 @@ impl Method {
                     op: Op::XmlSignature(operation),
                     flags: operation.flags(class),
                 });
+            }
+            if let Some(method) = key_specs::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::KeySpecs(method), flags: method.flags(class) });
             }
             if let Some(signature) = signature::Op::find(class, name, descriptor) {
                 return Some(Self {
@@ -1524,6 +1620,12 @@ impl Method {
                     flags: method.access(),
                 });
             }
+            if let Some(method) = rmi::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Rmi(method),
+                    flags: method.flags(),
+                });
+            }
             let socket = socket::Op::find(class, name, descriptor)?;
             return Some(Self {
                 op: Op::Socket(socket),
@@ -1552,6 +1654,7 @@ impl Method {
             .chain(big_integer::Op::operation_signatures(class))
             .chain(cipher::Op::signatures(class))
             .chain(random::Method::operation_signatures(class))
+            .chain(key_specs::Op::operation_signatures(class))
             .chain(signature::Op::signatures(class))
             .chain(xml_signature::Op::operation_signatures(class))
             .chain(engine::Op::operation_signatures(class))
@@ -1575,6 +1678,7 @@ impl Method {
             .chain(path_builder::Method::operation_signatures(class))
             .chain(policy_qualifier::Method::operation_signatures(class))
             .chain(factory::Method::operation_signatures(class))
+            .chain(rmi::Method::operation_signatures(class))
             .chain(socket::Op::operation_signatures(class))
     }
 
@@ -1582,6 +1686,7 @@ impl Method {
         match self.op {
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
             Op::Session(operation) => operation.since(),
+            Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
             Op::BigInteger(operation) => operation.since(),
             Op::Engine(
                 engine::Op::Selector(_) | engine::Op::ResultInit(true) | engine::Op::ResultSequence,
@@ -1621,6 +1726,7 @@ impl Method {
             Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::KeySpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Signature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::XmlSignature(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Engine(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
@@ -1644,6 +1750,7 @@ impl Method {
             Op::PathBuilder(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PolicyQualifier(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::CertificateFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Rmi(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::DigestOpen(family) => {
                 locals.extend([ValType::I32, EXTERN]);

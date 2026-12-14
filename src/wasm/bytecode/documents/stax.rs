@@ -1,5 +1,6 @@
 //! Java XMLStreamReader methods backed by the archive runtime cursor.
 
+mod events;
 mod metadata;
 mod qname;
 
@@ -58,6 +59,7 @@ pub(super) enum Method {
     Field(u32),
     Null,
     QName(qname::Method),
+    Events(events::Op),
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +163,7 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let method = Self::operation(class, name, descriptor)
+            .or_else(|| events::Op::operation(class, name, descriptor).map(Self::Events))
             .or_else(|| qname::Method::operation(class, name, descriptor).map(Self::QName))?;
         Some(if class.access() & INTERFACE == 0 {
             method
@@ -172,12 +175,12 @@ impl Method {
     pub(super) fn qname_signatures(
         class: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
-        qname::Method::operation_signatures(class)
+        qname::Method::operation_signatures(class).chain(events::Op::operation_signatures(class))
     }
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Abstract | Self::Events(events::Op::Abstract) => PUBLIC | ABSTRACT,
             Self::Factory(_) | Self::Read => PUBLIC | STATIC,
             Self::Constructor => crate::java::classfile::PROTECTED,
             Self::QName(method) => method.flags(),
@@ -272,6 +275,7 @@ impl Method {
             Self::Prefixes => metadata::prefixes(class, linker, code)?,
             Self::Field(slot) => field(class, slot, 0, code),
             Self::Null => code.push(NO_REF),
+            Self::Events(op) => return op.emit(class, linker, code),
             Self::QName(method) => return method.emit(class, linker, code),
         }
         Ok(Vec::new())

@@ -1,8 +1,8 @@
-//! Java 17 named generator lookup and factory metadata for Legacy and LXM.
+//! Java 17 named generator lookup and factory metadata for Legacy, LXM and leapable generators.
 use super::*;
 use crate::wasm::bytecode::{crypto, exceptions::PAYLOAD, streams};
 
-// Name, owner, LCG width (zero for Legacy), state bits, equidistribution.
+// Name, owner, LCG width (zero for non-LXM), state bits, equidistribution.
 const LEGACY: [(&str, Builtin, i32, i32, i32); 3] = [
     ("Random", OWNER, 0, 48, 0),
     ("SplittableRandom", split::OWNER_SPLIT, 0, 64, 1),
@@ -34,6 +34,8 @@ pub(in crate::wasm::bytecode) enum Property {
     Statistical,
     Stochastic,
     Splittable,
+    Streamable,
+    Jumpable,
     False,
 }
 
@@ -128,6 +130,28 @@ impl Operation {
                 1152,
                 1,
             ),
+            (
+                "Xoroshiro128PlusPlus",
+                Builtin::Collections(if release >= 25 {
+                    Class::InternalXoroshiro128
+                } else {
+                    Class::Xoroshiro128
+                }),
+                0,
+                128,
+                1,
+            ),
+            (
+                "Xoshiro256PlusPlus",
+                Builtin::Collections(if release >= 25 {
+                    Class::InternalXoshiro256
+                } else {
+                    Class::Xoshiro256
+                }),
+                0,
+                256,
+                3,
+            ),
         ]);
         if let Self::All = self {
             // Use the same indices as of() and create(). Each invocation gets a fresh stream.
@@ -151,7 +175,8 @@ impl Operation {
             return Ok(vec![]);
         }
         for (index, (name, owner, lcg_bits, bits, equidistribution)) in algorithms.enumerate() {
-            let is_lxm = index >= LEGACY.len();
+            let is_lxm = lcg_bits != 0;
+            let jumpable = index >= LEGACY.len() && !is_lxm;
             let secure = owner == Builtin::Crypto(crypto::Class::SecureRandom);
             let splittable = is_lxm || owner == split::OWNER_SPLIT;
             if let Self::Of(_) = self {
@@ -176,7 +201,16 @@ impl Operation {
                         ),
                     ]);
                 }
-                Self::Of(kind) if kind != Class::RandomGenerator && !splittable => {
+                Self::Of(kind)
+                    if !match kind {
+                        Class::RandomGenerator => true,
+                        Class::StreamableGenerator => splittable || jumpable,
+                        Class::SplittableGenerator => splittable,
+                        Class::JumpableGenerator | Class::LeapableGenerator => jumpable,
+                        Class::ArbitrarilyJumpableGenerator => false,
+                        _ => unreachable!(),
+                    } =>
+                {
                     let kind = kind.name().rsplit('$').next().unwrap();
                     reject(
                         Builtin::IllegalArgumentException,
@@ -206,7 +240,7 @@ impl Operation {
                         {
                             construct(class, owner, tmp, "()V", None, linker, code)?
                         }
-                        (Seed::Bytes, _) if secure || is_lxm => construct(
+                        (Seed::Bytes, _) if secure || is_lxm || jumpable => construct(
                             class,
                             owner,
                             tmp,
@@ -242,7 +276,7 @@ impl Operation {
                     let mut period = BigNum::new()?;
                     if !secure {
                         period.set_bit(bits)?;
-                        if is_lxm {
+                        if is_lxm || jumpable {
                             let mut adjustment = BigNum::new()?;
                             adjustment.set_bit(lcg_bits)?;
                             let mut result = BigNum::new()?;
@@ -268,10 +302,22 @@ impl Operation {
                     Property::Statistical => i32::from(!secure),
                     Property::Stochastic => i32::from(secure),
                     Property::Splittable => i32::from(splittable),
+                    Property::Streamable => i32::from(splittable || jumpable),
+                    Property::Jumpable => i32::from(jumpable),
                     Property::False => 0,
                 })),
                 Self::Group => {
-                    code.push(W::Call(word(if is_lxm { "LXM" } else { "Legacy" }, linker)))
+                    let group = match owner {
+                        Builtin::Collections(Class::Xoroshiro128 | Class::InternalXoroshiro128) => {
+                            "Xoroshiro"
+                        }
+                        Builtin::Collections(Class::Xoshiro256 | Class::InternalXoshiro256) => {
+                            "Xoshiro"
+                        }
+                        _ if is_lxm => "LXM",
+                        _ => "Legacy",
+                    };
+                    code.push(W::Call(word(group, linker)))
                 }
                 Self::All | Self::Default(_) => unreachable!(),
             }

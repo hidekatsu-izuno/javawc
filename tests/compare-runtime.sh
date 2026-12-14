@@ -405,6 +405,16 @@ compare_probe() {
     if [[ $name == VarHandleModeInitializationProbe ]]; then
         java tests/fixtures/GenerateVarHandleModes.java "$dir/$name.java"
         javac --release "$release" -d "$dir/classes" "$dir/$name.java"
+    elif [[ $name == SparseSwitchProbe ]]; then
+        awk '
+            /GENERATED_SPARSE_CASES/ {
+                for (i = 1; i <= 512; i++)
+                    printf "            case %d: return %d;\n", i * 10007, i
+                next
+            }
+            { print }
+        ' "tests/fixtures/$name.java" >"$dir/$name.java"
+        javac --release "$release" -d "$dir/classes" "$dir/$name.java"
     elif [[ $name == ChronoPeriodProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoPeriodProbe}.java
     elif [[ $name == ChronoZoneMathProbe ]]; then
@@ -713,6 +723,10 @@ PYZIP
     elif [[ $name == MutablePropertiesProbe ]]; then
         grep -aq 'property-load-chunk' "$dir/app.wasm"
     fi
+    if [[ $name == SerializedArrayBlocksProbe ]]; then
+        grep -aq 'encode-object-array-block' "$dir/app.wasm"
+        grep -aq 'decode-object-array-block' "$dir/app.wasm"
+    fi
     if [[ $name == PackedBundleProbe ]]; then
         grep -aq 'packed-bundle-entries' "$dir/app.wasm"
     fi
@@ -907,6 +921,31 @@ fi
 if [[ ${1:-} == --lambda-metadata ]]; then
     release=8
     compare_probe LambdaMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --sparse-switch ]]; then
+    release=8 compare_probe SparseSwitchProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --builder-join ]]; then
+    release=8 compare_probe BuilderJoinProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --immediate-unboxing ]]; then
+    release=8 compare_probe ImmediateUnboxingProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --serialized-array-blocks ]]; then
+    release=8 compare_probe SerializedArrayBlocksProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --serialized-text ]]; then
+    release=8 compare_probe SerializedTextProbe
     exit 0
 fi
 
