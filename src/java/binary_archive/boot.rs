@@ -557,7 +557,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     if indexed.contains_key(&candidate) {
                         continue;
                     }
-                    let Ok(file) = candidate.to_file_path() else {
+                    let Some((file, directory)) = class_path::local_path(&candidate) else {
                         continue;
                     };
                     let Some(name) = file.file_name() else {
@@ -570,7 +570,6 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     {
                         continue;
                     }
-                    let directory = candidate.path().ends_with('/');
                     let suffix = if directory { "/" } else { "" };
                     let origin = format!(
                         "@external/{}/{}{suffix}",

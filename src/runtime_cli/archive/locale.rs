@@ -9,10 +9,14 @@ use super::{
     object::{Payload, PayloadAllocator, PayloadType},
 };
 
+mod builder;
 pub(super) mod currency;
 mod display;
+mod iso;
 mod language_tag;
+mod matching;
 mod names;
+mod range;
 mod week;
 
 type Characters = Vec<u16>;
@@ -22,7 +26,7 @@ type Object = Rooted<StructRef>;
 const UNDERSCORE: u16 = b'_' as u16;
 
 #[derive(Clone, Default, Eq, PartialEq)]
-struct Locale {
+pub(in crate::runtime_cli) struct Locale {
     language: Characters,
     script: Characters,
     country: Characters,
@@ -39,7 +43,11 @@ pub(super) fn link<T: 'static>(
         Import::AvailableLocales.name(),
         available_locales::<T>,
     )?;
+    builder::link(linker, runtime)?;
     currency::link(linker)?;
+    iso::link(linker)?;
+    range::link(linker, runtime)?;
+    matching::link(linker, runtime)?;
     week::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
@@ -102,8 +110,50 @@ pub(super) fn link<T: 'static>(
               release: i32| {
             let tag = String::from_utf16_lossy(&units(&mut caller, &chars)?);
             let old = old_language_codes(runtime(caller.data_mut()), release);
-            let locale = language_tag::parse(&tag).normalized(old);
+            let locale = Locale::from_tag(&tag, old);
             write_locale(&mut caller, target, string, &chars, locale)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleCaseFold.name(),
+        |mut caller: Caller<'_, T>, chars: Array| -> Result<(Array, i32)> {
+            let input = units(&mut caller, &chars)?;
+            match language_tag::case_fold(&input) {
+                Ok(tag) => Ok((char_array(&mut caller, &chars, tag.encode_utf16())?, -1)),
+                Err((index, message)) => {
+                    Ok((char_array(&mut caller, &chars, message)?, index as i32))
+                }
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleExtensionValue.name(),
+        lookup_extension::<T>,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleExtensionKeys.name(),
+        |mut caller: Caller<'_, T>, locale: Object| -> Result<i32> {
+            let extensions = read_extensions(&mut caller, &locale)?;
+            Ok(extension_keys(extensions.as_deref()))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::LocaleUnicodeNames.name(),
+        |mut caller: Caller<'_, T>,
+         locale: Object,
+         attributes: i32,
+         chars: Array,
+         array: Array,
+         string: Object| {
+            let extensions = read_extensions(&mut caller, &locale)?;
+            let names = unicode_names(extensions.as_deref(), attributes != 0)
+                .map(|name| name.encode_utf16().collect())
+                .collect();
+            super::command_line::strings(&mut caller, chars, array, string, names)
         },
     )?;
     linker.func_wrap(
@@ -307,32 +357,37 @@ pub(super) fn break_locales<T>(
 }
 
 pub(in crate::runtime_cli) fn locale_array<'a, T>(
-    mut caller: Caller<'_, T>,
+    caller: Caller<'_, T>,
     locale: Object,
     string: Object,
     chars: Array,
     array: Array,
     rows: impl IntoIterator<Item = impl Iterator<Item = &'a str>>,
 ) -> Result<Array> {
+    let locales = rows.into_iter().map(|row| {
+        let components = row
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| wasmtime::format_err!("expected four locale fields"))?;
+        Ok(Locale::from_components(components))
+    });
+    allocate_locales(caller, locale, string, chars, array, locales)
+}
+
+pub(in crate::runtime_cli) fn allocate_locales<T>(
+    mut caller: Caller<'_, T>,
+    locale: Object,
+    string: Object,
+    chars: Array,
+    array: Array,
+    locales: impl IntoIterator<Item = Result<Locale>>,
+) -> Result<Array> {
     let extended = has_extension_slot(&mut caller, &locale)?;
     let locale = allocator(&mut caller, &locale)?;
     let string = allocator(&mut caller, &string)?;
     let mut values = Vec::new();
-    for row in rows {
-        let [language, script, country, variant] = row
-            .map(|part| part.encode_utf16().collect())
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| wasmtime::format_err!("expected four locale fields"))?;
-        let mut parts = Locale {
-            language,
-            script,
-            country,
-            variant,
-            extensions: None,
-        };
-        parts.extensions = parts.compatibility_extensions();
-        let fields = field_values(&mut caller, &string, &chars, parts, extended)?;
+    for parts in locales {
+        let fields = field_values(&mut caller, &string, &chars, parts?, extended)?;
         let instance = PayloadAllocator::allocate(&mut caller, &locale, &fields)?;
         values.push(Val::AnyRef(Some(instance.to_anyref())));
     }
@@ -437,14 +492,65 @@ fn read_locale<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<Locale>
         extensions: None,
     };
     if has_extension_slot(caller, locale)? {
-        let extensions = locale.payload_field(&mut *caller, 4)?;
-        if extensions.anyref().flatten().is_some() {
-            parts.extensions = Some(String::from_utf16_lossy(&read_string(caller, extensions)?));
-        }
+        parts.extensions = read_extensions(caller, locale)?;
     } else {
         parts.extensions = parts.compatibility_extensions();
     }
     Ok(parts)
+}
+
+fn lookup_extension<T>(
+    mut caller: Caller<'_, T>,
+    locale: Object,
+    key: Array,
+    unicode: i32,
+) -> Result<(Option<Array>, i32)> {
+    let raw = units(&mut caller, &key)?;
+    let valid = if unicode != 0 {
+        raw.len() == 2
+            && raw
+                .iter()
+                .all(|&unit| u8::try_from(unit).is_ok_and(|b| b.is_ascii_alphanumeric()))
+    } else {
+        matches!(raw.as_slice(), [unit] if u8::try_from(*unit).is_ok_and(|b| b.is_ascii_alphabetic()))
+    };
+    if !valid {
+        let message = if unicode != 0 {
+            "Ill-formed Unicode locale key: "
+        } else {
+            "Ill-formed extension key: "
+        };
+        return Ok((
+            Some(char_array(
+                &mut caller,
+                &key,
+                message.encode_utf16().chain(raw),
+            )?),
+            1,
+        ));
+    }
+    let key_text = String::from_utf16_lossy(&raw);
+    let extensions = read_extensions(&mut caller, &locale)?;
+    let extensions = extensions.as_deref();
+    let value = if unicode != 0 {
+        unicode_value(extensions, &key_text)
+    } else {
+        extension_value(extensions, &key_text)
+    };
+    Ok((
+        value
+            .map(|value| char_array(&mut caller, &key, value.encode_utf16()))
+            .transpose()?,
+        0,
+    ))
+}
+
+fn read_extensions<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<Option<String>> {
+    let field = locale.payload_field(&mut *caller, 4)?;
+    if field.anyref().flatten().is_none() {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf16_lossy(&read_string(caller, field)?)))
 }
 
 fn component<T>(caller: &mut Caller<'_, T>, locale: &Object, index: usize) -> Result<Characters> {
@@ -528,23 +634,64 @@ pub(super) fn decimal_locale<T>(
     Ok(locale.fields().map(|part| String::from_utf16_lossy(&part)))
 }
 
-fn unicode_value<'a>(extensions: Option<&'a str>, expected: &str) -> Option<&'a str> {
-    let mut tags = extensions?.split('-');
-    tags.find(|&tag| tag == "u" || tag == "x")
-        .filter(|&tag| tag == "u")?;
-    let mut tags = tags.peekable();
-    while let Some(tag) = tags.next() {
-        match tag.len() {
-            1 => break,
-            2 if tag == expected => {
-                return tags.next().filter(|next| {
-                    next.len() >= 3 && tags.peek().is_none_or(|following| following.len() <= 2)
-                });
+// The canonical representation sorts extensions and places private use last.
+// A singleton inside private use is data, not another extension boundary.
+fn extension_value<'a>(extensions: Option<&'a str>, key: &str) -> Option<&'a str> {
+    let input = extensions?;
+    let mut start = None;
+    let mut offset = 0;
+    for segment in input.split_inclusive('-') {
+        let tag = segment.trim_end_matches('-');
+        // Extension singletons have length one, Unicode keywords length two.
+        if tag.len() == key.len() {
+            if let Some(begin) = start {
+                return Some(input[begin..offset].trim_end_matches('-'));
             }
-            _ => {}
+            if tag == "x" {
+                return key
+                    .eq_ignore_ascii_case("x")
+                    .then_some(&input[offset + segment.len()..]);
+            }
+            if tag.eq_ignore_ascii_case(key) {
+                start = Some(offset + segment.len());
+            }
+        }
+        offset += segment.len();
+    }
+    start.map(|begin| &input[begin..])
+}
+
+// Singleton keys are ASCII letters. A bit per letter preserves sorted set
+// order even when the canonical language tag places private use after 'z'.
+fn extension_keys(extensions: Option<&str>) -> i32 {
+    let mut keys = 0;
+    for tag in extensions.unwrap_or_default().split('-') {
+        if let [key @ b'a'..=b'z'] = tag.as_bytes() {
+            keys |= 1 << (*key - b'a');
+            if *key == b'x' {
+                break;
+            }
         }
     }
-    None
+    keys
+}
+
+fn unicode_names(extensions: Option<&str>, attributes: bool) -> impl Iterator<Item = &str> {
+    let unicode = extension_value(extensions, "u").unwrap_or_default();
+    let mut in_attributes = true;
+    unicode.split('-').filter(move |tag| {
+        let key = tag.len() == 2;
+        in_attributes &= !key;
+        if attributes {
+            in_attributes && !tag.is_empty()
+        } else {
+            key
+        }
+    })
+}
+
+fn unicode_value<'a>(extensions: Option<&'a str>, expected: &str) -> Option<&'a str> {
+    extension_value(extension_value(extensions, "u"), expected)
 }
 
 fn region_override(locale: &Locale, release: i32) -> Option<String> {
@@ -559,6 +706,23 @@ fn region_override(locale: &Locale, release: i32) -> Option<String> {
 impl Locale {
     fn fields(self) -> [Characters; 4] {
         [self.language, self.script, self.country, self.variant]
+    }
+
+    pub(in crate::runtime_cli) fn from_tag(tag: &str, old_codes: bool) -> Self {
+        language_tag::parse(tag).normalized(old_codes)
+    }
+
+    pub(in crate::runtime_cli) fn from_components(parts: [&str; 4]) -> Self {
+        let [language, script, country, variant] = parts.map(|part| part.encode_utf16().collect());
+        let mut locale = Self {
+            language,
+            script,
+            country,
+            variant,
+            extensions: None,
+        };
+        locale.extensions = locale.compatibility_extensions();
+        locale
     }
 
     fn normalized(mut self, old_language_codes: bool) -> Self {
@@ -773,5 +937,39 @@ fn alternate_language(language: &[u16]) -> Option<&'static str> {
         [105, 110] => Some("id"),
         [105, 100] => Some("in"),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod extension_tests {
+    use super::{Locale, extension_keys, extension_value, unicode_names, unicode_value};
+
+    #[test]
+    fn canonical_names_and_types_stop_at_private_use() {
+        let locale = Locale::from_tag(
+            "de-z-foo-u-Zulu-alpha-ALPHA-kn-ca-islamic-civil-x-a-u-ca-gregory",
+            false,
+        );
+        let text = locale.extensions.as_deref();
+        assert_eq!(extension_keys(text), (1 << 20) | (1 << 23) | (1 << 25));
+        assert_eq!(extension_value(text, "X"), Some("a-u-ca-gregory"));
+        assert_eq!(extension_value(text, "a"), None);
+        assert_eq!(
+            unicode_names(text, true).collect::<Vec<_>>(),
+            ["alpha", "zulu"]
+        );
+        assert_eq!(unicode_names(text, false).collect::<Vec<_>>(), ["ca", "kn"]);
+        assert_eq!(unicode_value(text, "CA"), Some("islamic-civil"));
+        assert_eq!(unicode_value(text, "kn"), Some(""));
+        assert_eq!(unicode_value(text, "nu"), None);
+    }
+
+    #[test]
+    fn private_use_alone_does_not_create_unicode_keys() {
+        for text in [None, Some("x-u-ca-japanese")] {
+            assert_eq!(unicode_names(text, false).count(), 0);
+            assert_eq!(unicode_names(text, true).count(), 0);
+            assert_eq!(unicode_value(text, "ca"), None);
+        }
     }
 }

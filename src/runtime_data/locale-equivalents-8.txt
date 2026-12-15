@@ -1,0 +1,257 @@
+-alalc97 -heploc
+-bu -mm
+-cd -zr
+-dd -de
+-de -dd
+-fr -fx
+-fx -fr
+-heploc -alalc97
+-mm -bu
+-tl -tp
+-tp -tl
+-yd -ye
+-ye -yd
+-zr -cd
+aam aas
+aas aam
+acn xia
+adp dz
+adx pcr
+ami i-ami
+aog myd
+art-lojban jbo
+asd snz
+ase sgn-us
+aue ktz
+ayx nun
+bcg bgm
+bfi sgn-gb
+bfy ppa
+bgm bcg
+bjd drl
+bmf krm
+bnn i-bnn
+bzs sgn-br
+cax xba
+ccq rki ybd
+cir meg
+cjr mom
+cka cmr
+cmk xch
+cmn zh-guoyu zh-cmn
+cmn-hans zh-cmn-hans
+cmn-hant zh-cmn-hant
+cmr cka
+coy pij nts
+cqu quh
+csn sgn-co
+dev gav
+dif dit
+dit dif
+drh khk
+drl bjd
+drw prs tnf
+dse sgn-nl
+dsl sgn-dk
+dtp ktr kzj kzt tdu
+duz guv
+dz adp
+ema uok
+en-gb-oed en-gb-oxendict
+en-gb-oxendict en-gb-oed
+fsl sgn-fr
+gal ilw
+gan zh-gan
+gav dev
+gdj kvs
+gfx vaj mwj oun
+ggn gvr
+gsg sgn-de
+gss sgn-gr
+gti nyc
+guv duz
+gvr ggn
+hak i-hak zh-hakka
+he iw
+hle sca
+hrr jal
+hsn zh-xiang
+huw pmc
+i-ami ami
+i-bnn bnn
+i-hak hak zh-hakka
+i-klingon tlh
+i-lux lb
+i-navajo nv
+i-pwn pwn
+i-tao tao
+i-tay tay
+i-tsu tsu
+ibi opa
+id in
+ilw gal
+in id
+ise sgn-it
+isg sgn-ie
+iw he
+jal hrr
+jbo art-lojban
+jeg oyb skk thx
+ji yi
+jsl sgn-jp
+jv jw
+jw jv
+kak tne
+kdz ncp
+kgc tdf
+kgh kml
+khk drh
+kml kgh
+koj kwv
+krm bmf
+ktr dtp kzj kzt tdu
+ktz aue
+kvs gdj
+kwq yam
+kwv koj
+kxe tvd
+kzj dtp ktr kzt tdu
+kzt dtp ktr kzj tdu
+lb i-lux
+lcq ppr
+lii raq
+llo ngt
+lmm rmx
+lrr yma
+meg cir
+mfs sgn-mx
+mo ro
+mom cjr
+mry mst myt
+mst mry myt
+mtm ymt
+mwj vaj gfx oun
+myd aog
+myt mry mst
+nad xny
+nan zh-min-nan
+nb no-bok
+nbr nns
+ncp kdz
+ncs sgn-ni
+ngt llo
+ngv nnx
+nn no-nyn
+nns nbr
+nnx ngv
+no-bok nb
+no-nyn nn
+nsl sgn-no
+nts pij coy
+nun ayx
+nv i-navajo
+nyc gti
+opa ibi
+oun vaj gfx mwj
+oyb jeg skk thx
+pcr adx
+phr pmu
+pij coy nts
+pmc huw
+pmu phr
+ppa bfy
+ppr lcq
+prs drw tnf
+prt pry
+pry prt
+psr sgn-pt
+pub puz
+puz pub
+pwn i-pwn
+quh cqu
+raq lii
+ras tie
+rki ccq ybd
+rmx lmm
+ro mo
+sca hle
+sfb sgn-be-fr
+sfs sgn-za
+sgg sgn-ch-de
+sgn-be-fr sfb
+sgn-be-nl vgt
+sgn-br bzs
+sgn-ch-de sgg
+sgn-co csn
+sgn-de gsg
+sgn-dk dsl
+sgn-es ssp
+sgn-fr fsl
+sgn-gb bfi
+sgn-gr gss
+sgn-ie isg
+sgn-it ise
+sgn-jp jsl
+sgn-mx mfs
+sgn-ni ncs
+sgn-nl dse
+sgn-no nsl
+sgn-pt psr
+sgn-se swl
+sgn-us ase
+sgn-za sfs
+skk oyb jeg thx
+snz asd
+ssp sgn-es
+swl sgn-se
+taj tsf
+tao i-tao
+tay i-tay
+tdf kgc
+tdu dtp ktr kzj kzt
+thc tpo
+thx oyb jeg skk
+tie ras
+tkk twm
+tlh i-klingon
+tlw weo
+tmp tyj
+tne kak
+tnf prs drw
+tpo thc
+tsf taj
+tsu i-tsu
+tvd kxe
+twm tkk
+tyj tmp
+uok ema
+vaj gfx mwj oun
+vgt sgn-be-nl
+waw xkh
+weo tlw
+wuu zh-wuu
+xba cax
+xch cmk
+xia acn
+xkh waw
+xny nad
+yam kwq
+ybd rki ccq
+yi ji
+yma lrr
+ymt mtm
+yos zom
+yue zh-yue
+yug yuu
+yuu yug
+zh-cmn cmn zh-guoyu
+zh-cmn-hans cmn-hans
+zh-cmn-hant cmn-hant
+zh-gan gan
+zh-guoyu cmn zh-cmn
+zh-hakka hak i-hak
+zh-min-nan nan
+zh-wuu wuu
+zh-xiang hsn
+zh-yue yue
+zom yos

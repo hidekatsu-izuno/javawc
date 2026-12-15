@@ -2673,7 +2673,7 @@ impl<R> Classes<R> {
             Builtin::HttpUrlConnection => super::resource::HTTP_URL_CONNECTION_FIELDS,
             Builtin::HttpRetryException => super::resource::HTTP_RETRY_FIELDS,
             Builtin::JarUrlConnection => &[PAYLOAD, PAYLOAD],
-            Builtin::ArchiveJarUrlConnection => &[PAYLOAD, PAYLOAD],
+            Builtin::ArchiveJarUrlConnection => &[PAYLOAD, PAYLOAD, PAYLOAD],
             Builtin::DefaultFileNameMap if self.target.release() == 8 => &[PAYLOAD, ValType::I32],
             Builtin::LiveHttpUrlConnection => &[
                 ValType::Ref(wasm_encoder::RefType::EXTERNREF),

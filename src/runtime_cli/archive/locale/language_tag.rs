@@ -5,6 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::Locale;
 
 pub(super) fn parse(input: &str) -> Locale {
+    let (base, extensions) = parse_parts(input);
+    finish(base, extensions)
+}
+
+pub(super) fn parse_parts(input: &str) -> (Locale, BTreeMap<u8, String>) {
     let input = grandfathered(input);
     let mut subtags = input.split('-').peekable();
     let mut language = take(&mut subtags, is_language).unwrap_or_default();
@@ -61,19 +66,36 @@ pub(super) fn parse(input: &str) -> Locale {
         while let Some(value) = take(&mut subtags, |text| valid(text, 1)) {
             private.push(value);
         }
+        if !private.is_empty() {
+            extensions.insert(b'x', private.join("-"));
+        }
+    }
+    result.variant = units(&variants.join("_"));
+    (result, extensions)
+}
+
+// A builder can clear private use without losing the original variant.
+// Only move x-lvariant into the variant when creating the Locale snapshot.
+pub(super) fn finish(mut result: Locale, mut extensions: BTreeMap<u8, String>) -> Locale {
+    if let Some(value) = extensions.remove(&b'x') {
+        let mut private: Vec<_> = value.split('-').collect();
         if let Some(start) = private
             .iter()
             .take(private.len().saturating_sub(1))
             .position(|part| part.eq_ignore_ascii_case("lvariant"))
         {
-            variants.extend(&private[start + 1..]);
+            if !result.variant.is_empty() {
+                result.variant.push(super::UNDERSCORE);
+            }
+            result
+                .variant
+                .extend(private[start + 1..].join("_").encode_utf16());
             private.truncate(start);
         }
         if !private.is_empty() {
             extensions.insert(b'x', private.join("-").to_ascii_lowercase());
         }
     }
-    result.variant = units(&variants.join("_"));
     if !extensions.is_empty() {
         let mut identifiers = Vec::new();
         let private = extensions.remove(&b'x');
@@ -148,7 +170,7 @@ pub(super) fn render(locale: Locale) -> String {
     parts.join("-")
 }
 
-fn unicode_extension(parts: &[String]) -> String {
+pub(super) fn unicode_extension(parts: &[String]) -> String {
     let mut parts = parts.iter().map(String::as_str).peekable();
     let mut attributes = BTreeSet::new();
     while let Some(attribute) = take(&mut parts, |text| text.len() >= 3) {
@@ -188,20 +210,20 @@ fn alphabetic(text: &str) -> bool {
     text.bytes().all(|byte| byte.is_ascii_alphabetic())
 }
 
-fn is_language(text: &str) -> bool {
+pub(super) fn is_language(text: &str) -> bool {
     (2..=8).contains(&text.len()) && alphabetic(text)
 }
 
-fn is_script(text: &str) -> bool {
+pub(super) fn is_script(text: &str) -> bool {
     text.len() == 4 && alphabetic(text)
 }
 
-fn is_region(text: &str) -> bool {
+pub(super) fn is_region(text: &str) -> bool {
     text.len() == 2 && alphabetic(text)
         || text.len() == 3 && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn is_variant(text: &str) -> bool {
+pub(super) fn is_variant(text: &str) -> bool {
     valid(text, 5) || text.len() == 4 && text.as_bytes()[0].is_ascii_digit() && valid(text, 4)
 }
 
@@ -209,38 +231,179 @@ fn is_extension(text: &str) -> bool {
     text.len() == 1 && alphabetic(text) && !text.eq_ignore_ascii_case("x")
 }
 
-fn valid(text: &str, minimum: usize) -> bool {
+pub(super) fn valid(text: &str, minimum: usize) -> bool {
     (minimum..=8).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn grandfathered(input: &str) -> &str {
-    match input.to_ascii_lowercase().as_str() {
-        "art-lojban" => "jbo",
-        "cel-gaulish" => "xtg-x-cel-gaulish",
-        "en-gb-oed" => "en-GB-x-oed",
-        "i-ami" => "ami",
-        "i-bnn" => "bnn",
-        "i-default" => "en-x-i-default",
-        "i-enochian" => "und-x-i-enochian",
-        "i-hak" => "hak",
-        "i-klingon" => "tlh",
-        "i-lux" => "lb",
-        "i-mingo" => "see-x-i-mingo",
-        "i-navajo" => "nv",
-        "i-pwn" => "pwn",
-        "i-tao" => "tao",
-        "i-tay" => "tay",
-        "i-tsu" => "tsu",
-        "no-bok" => "nb",
-        "no-nyn" => "nn",
-        "sgn-be-fr" => "sfb",
-        "sgn-be-nl" => "vgt",
-        "sgn-ch-de" => "sgg",
-        "zh-guoyu" => "cmn",
-        "zh-hakka" => "hak",
-        "zh-min" => "nan-x-zh-min",
-        "zh-min-nan" => "nan",
-        "zh-xiang" => "hsn",
-        _ => input,
+    legacy(input).map_or(input, |(_, replacement)| replacement)
+}
+
+fn legacy(input: &str) -> Option<(&'static str, &'static str)> {
+    Some(match input.to_ascii_lowercase().as_str() {
+        "art-lojban" => ("art-lojban", "jbo"),
+        "cel-gaulish" => ("cel-gaulish", "xtg-x-cel-gaulish"),
+        "en-gb-oed" => ("en-GB-oed", "en-GB-x-oed"),
+        "i-ami" => ("i-ami", "ami"),
+        "i-bnn" => ("i-bnn", "bnn"),
+        "i-default" => ("i-default", "en-x-i-default"),
+        "i-enochian" => ("i-enochian", "und-x-i-enochian"),
+        "i-hak" => ("i-hak", "hak"),
+        "i-klingon" => ("i-klingon", "tlh"),
+        "i-lux" => ("i-lux", "lb"),
+        "i-mingo" => ("i-mingo", "see-x-i-mingo"),
+        "i-navajo" => ("i-navajo", "nv"),
+        "i-pwn" => ("i-pwn", "pwn"),
+        "i-tao" => ("i-tao", "tao"),
+        "i-tay" => ("i-tay", "tay"),
+        "i-tsu" => ("i-tsu", "tsu"),
+        "no-bok" => ("no-bok", "nb"),
+        "no-nyn" => ("no-nyn", "nn"),
+        "sgn-be-fr" => ("sgn-BE-FR", "sfb"),
+        "sgn-be-nl" => ("sgn-BE-NL", "vgt"),
+        "sgn-ch-de" => ("sgn-CH-DE", "sgg"),
+        "zh-guoyu" => ("zh-guoyu", "cmn"),
+        "zh-hakka" => ("zh-hakka", "hak"),
+        "zh-min" => ("zh-min", "nan-x-zh-min"),
+        "zh-min-nan" => ("zh-min-nan", "nan"),
+        "zh-xiang" => ("zh-xiang", "hsn"),
+        _ => return None,
+    })
+}
+
+/// Case folding preserves the original order, repeated extensions and variant
+/// spelling. Constructing a Locale first would lose all three.
+pub(super) fn case_fold(units: &[u16]) -> Result<String, (usize, Vec<u16>)> {
+    let input = String::from_utf16_lossy(units);
+    let input = input.as_str();
+    if let Some((canonical, _)) = legacy(input) {
+        return Ok(canonical.to_owned());
+    }
+    let mut parts = input.split('-').peekable();
+    let mut output = String::with_capacity(input.len());
+    let mut preserve = false;
+    if let Some(language) = take(&mut parts, is_language) {
+        output.push_str(&language.to_ascii_lowercase());
+        for _ in 0..3 {
+            let Some(tag) = take(&mut parts, |tag| tag.len() == 3 && alphabetic(tag)) else {
+                break;
+            };
+            output.push('-');
+            output.push_str(&tag.to_ascii_lowercase());
+        }
+        if let Some(script) = take(&mut parts, is_script) {
+            output.push('-');
+            output.push(script.as_bytes()[0].to_ascii_uppercase() as char);
+            output.push_str(&script[1..].to_ascii_lowercase());
+        }
+        if let Some(region) = take(&mut parts, is_region) {
+            output.push('-');
+            output.push_str(&region.to_ascii_uppercase());
+        }
+        while let Some(variant) = take(&mut parts, is_variant) {
+            output.push('-');
+            output.push_str(variant);
+        }
+        while let Some(key) = take(&mut parts, is_extension) {
+            if !parts.peek().is_some_and(|tag| valid(tag, 2)) {
+                return Err((
+                    output.len() + 1,
+                    format!("Incomplete extension '{key}'")
+                        .encode_utf16()
+                        .collect(),
+                ));
+            }
+            output.push('-');
+            append_extension(&mut output, key, &mut preserve);
+            while let Some(value) = take(&mut parts, |tag| valid(tag, 2)) {
+                output.push('-');
+                append_extension(&mut output, value, &mut preserve);
+            }
+        }
+    }
+    if let Some(key) = take(&mut parts, |tag| tag.eq_ignore_ascii_case("x")) {
+        if !output.is_empty() {
+            output.push('-');
+        }
+        if !parts.peek().is_some_and(|tag| valid(tag, 1)) {
+            return Err((
+                output.len(),
+                "Incomplete privateuse".encode_utf16().collect(),
+            ));
+        }
+        append_extension(&mut output, key, &mut preserve);
+        while let Some(value) = take(&mut parts, |tag| valid(tag, 1)) {
+            output.push('-');
+            append_extension(&mut output, value, &mut preserve);
+        }
+    }
+    if let Some(invalid) = parts.next() {
+        // All preceding subtags are ASCII, so this is also a UTF-16 index.
+        let index = output.len() + usize::from(!output.is_empty());
+        let message = if invalid.is_empty() {
+            "Empty subtag".encode_utf16().collect()
+        } else {
+            // Preserve the original Java characters, including unpaired surrogates.
+            "Invalid subtag: "
+                .encode_utf16()
+                .chain(
+                    units[index..]
+                        .iter()
+                        .copied()
+                        .take_while(|&ch| ch != u16::from(b'-')),
+                )
+                .collect()
+        };
+        return Err((index, message));
+    }
+    Ok(output)
+}
+
+fn append_extension(output: &mut String, value: &str, preserve: &mut bool) {
+    let start = output.len();
+    output.push_str(value);
+    if !*preserve {
+        output[start..].make_ascii_lowercase();
+        *preserve = value == "lvariant";
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::case_fold;
+
+    #[test]
+    fn preserves_variants_legacy_names_and_extension_order() {
+        for (input, expected) in [
+            ("sgn-be-fr", "sgn-BE-FR"),
+            ("zh-CMN-hant-cn-PosIX", "zh-cmn-Hant-CN-PosIX"),
+            (
+                "en-Z-TEST-A-ABC-x-lvariant-MixEd",
+                "en-z-test-a-abc-x-lvariant-MixEd",
+            ),
+            ("X-PrivATE", "x-private"),
+        ] {
+            assert_eq!(
+                case_fold(&input.encode_utf16().collect::<Vec<_>>()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn reports_first_bad_subtag_without_replacing_java_code_units() {
+        for (tag, index) in [
+            ("", 0),
+            ("en-", 3),
+            ("de-u", 3),
+            ("fr-CA-x-!", 6),
+            ("en-US-?", 6),
+        ] {
+            let result = case_fold(&tag.encode_utf16().collect::<Vec<_>>());
+            assert_eq!(result.unwrap_err().0, index);
+        }
+        let (index, message) = case_fold(&[101, 110, 45, 0xd800, 45, 120]).unwrap_err();
+        assert_eq!(index, 3);
+        assert_eq!(message.last(), Some(&0xd800));
     }
 }

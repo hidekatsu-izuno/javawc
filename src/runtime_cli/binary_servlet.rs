@@ -106,6 +106,7 @@ struct Host {
     resources: context_resources::Catalogue,
     default_encodings: DefaultEncodings,
     locale_encodings: response_locale::Charsets,
+    standard_accept_language: bool,
     starting: bool,
     realm: super::servlet_realm::Realm,
 }
@@ -208,6 +209,7 @@ impl Deployment {
                 resources,
                 default_encodings,
                 locale_encodings,
+                standard_accept_language: request_locales::standard_parser(environment),
                 starting: false,
                 realm,
             },

@@ -7,7 +7,7 @@ use crate::{
     wasm::bytecode::{
         documents::{cast, nonnull, throw},
         standard,
-        zip_reader::{Class, STREAM_OWNER},
+        zip_reader::{CONFIGURED_VERSION, Class, STREAM_CONNECTION, url_version},
     },
 };
 use wasm_encoder::RefType;
@@ -30,6 +30,8 @@ const INPUT: &str = "()Ljava/io/InputStream;";
 const ARCHIVE_URL: u32 = super::connection::FIELDS.len() as u32;
 const ENTRY: u32 = ARCHIVE_URL + 1;
 const FILE: u32 = ENTRY + 1;
+const MIME: u32 = FILE + 1;
+const RESOLVED_ENTRY: u32 = MIME + 1;
 // ZipFile's name, native handle and count are the inherited fields of JarFile.
 const HANDLE: u32 = 1;
 
@@ -40,6 +42,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ArchiveUrl,
     EntryName,
     JarEntry,
+    ConnectedEntry,
     Manifest,
     Attributes(bool),
     OpenFile,
@@ -63,6 +66,7 @@ impl Method {
     ];
     const LIVE_METHODS: &[(&str, &str, Self)] = &[
         ("getJarFile", FILE_METHOD, Self::OpenFile),
+        ("getJarEntry", ENTRY_METHOD, Self::ConnectedEntry),
         ("getContent", content::ANY, Self::Content),
         ("getContentType", STRING, Self::ContentType),
         ("connect", "()V", Self::Connect),
@@ -122,6 +126,14 @@ impl Method {
                     0,
                     &mut code,
                 );
+                vec![]
+            }
+            Self::ConnectedEntry => {
+                // The concrete JAR handler connects even for an archive root.
+                // Custom JarURLConnection subclasses retain the base lookup.
+                file(linker, &mut code)?;
+                code.push(W::Drop);
+                field(class, RESOLVED_ENTRY, 0, &mut code);
                 vec![]
             }
             Self::JarEntry => {
@@ -213,21 +225,17 @@ impl Method {
                     )?),
                     W::LocalSet(3),
                 ]);
-                field(class, USE_CACHES, 0, &mut code);
                 let stream = linker
                     .classes
                     .load_builtin(Builtin::ZipReader(Class::FileInput));
                 code.extend([
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
                     W::LocalGet(3),
                     cast(stream),
-                    W::LocalGet(2),
+                    W::LocalGet(0),
                     W::StructSet {
                         struct_type_index: stream,
-                        field_index: STREAM_OWNER,
+                        field_index: STREAM_CONNECTION,
                     },
-                    W::End,
                     W::LocalGet(3),
                 ]);
                 vec![PAYLOAD; 3]
@@ -296,6 +304,28 @@ fn construct<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
+    // On a failed JarUrlParts call, MEMBER is the optional exception
+    // detail. Older runtimes return four nulls for a malformed URL.
+    ordinary::optional_text(MEMBER, chars, string, code);
+    code.push(W::LocalSet(MEMBER));
+    let bounds = if linker.classes.target_release() == 8 {
+        Builtin::StringIndexOutOfBoundsException
+    } else {
+        Builtin::IndexOutOfBoundsException
+    };
+    for (marker, exception) in [
+        (PROTOCOL, Builtin::IllegalArgumentException),
+        (PATH, bounds),
+    ] {
+        code.extend([
+            W::LocalGet(marker),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(linker.exception(exception), W::LocalGet(MEMBER), code);
+        code.push(W::End);
+    }
     let malformed = linker.exception(Builtin::MalformedURLException);
     let detail = concat::word("no !/ found in url spec", linker);
     exceptions::throw_new_with_message(malformed, W::Call(detail), code);
@@ -363,7 +393,6 @@ fn content_type<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const MIME: u32 = FILE + 1;
     const NAME: u32 = 1;
     const BUFFER: u32 = 2;
     const STREAM: u32 = 3;
@@ -500,7 +529,7 @@ fn content_length<R: Read + Seek>(
     exceptions::open_catch(code);
     file(linker, code)?;
     code.push(W::LocalSet(ARCHIVE));
-    field(class, ENTRY, 0, code);
+    field(class, RESOLVED_ENTRY, 0, code);
     code.extend([W::LocalTee(MEMBER), W::RefIsNull, W::If(BlockType::Empty)]);
     field(zip, HANDLE, ARCHIVE, code);
     code.extend([
@@ -508,9 +537,7 @@ fn content_length<R: Read + Seek>(
         W::Call(linker.import(Import::ZipFileArchiveSize)),
         W::Return,
         W::End,
-        W::LocalGet(ARCHIVE),
         W::LocalGet(MEMBER),
-        W::Call(virtual_call(JAR, "getJarEntry", FIND_ENTRY, linker)?),
         W::Call(virtual_call(
             Builtin::ZipReader(Class::Entry),
             "getSize",
@@ -584,6 +611,11 @@ fn open_file<R: Read + Seek>(
     const OPENED: u32 = 2;
     const COUNT: u32 = 3;
     const NATIVE: u32 = 4;
+    const RUNTIME: u32 = 5;
+    const VERSION: u32 = 6;
+    const CACHE_URL: u32 = 7;
+    const RESOURCE: u32 = 8;
+    const EMBEDDED: u32 = 9;
 
     let jar = linker.builtin_instance(JAR);
     field(class, FILE, 0, code);
@@ -604,107 +636,116 @@ fn open_file<R: Read + Seek>(
             STRING,
             linker,
         )?),
+        W::LocalTee(CACHE_URL),
         W::LocalSet(ADDRESS),
     ]);
     let equal = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
-    for (source, key) in linker.classes.resource_archives(&mut linker.resources)? {
-        let address = web::deployment_address(source.as_deref());
-        let version = if linker.classes.separate_application_loader()
-            && linker.classes.target_release() >= 9
-            && source.as_deref().is_some_and(web::boot_nested_archive)
-        {
+    let versioned = linker.classes.target_release() >= 9;
+    if versioned {
+        // The cache key includes #runtime, while the deployment index and
+        // JarFile.getName() refer to the underlying archive without it.
+        code.push(W::Call(concat::word("runtime", linker)));
+        field(class, ARCHIVE_URL, 0, code);
+        code.extend([
+            W::Call(virtual_call(Builtin::Url, "getRef", STRING, linker)?),
+            W::Call(equal),
+            W::LocalTee(RUNTIME),
+            W::If(BlockType::Empty),
+            W::LocalGet(ADDRESS),
+            W::I32Const(0),
+            W::LocalGet(ADDRESS),
+            W::Call(virtual_call(Builtin::String, "length", "()I", linker)?),
+            W::I32Const("#runtime".len() as i32),
+            W::I32Sub,
+            W::Call(virtual_call(
+                Builtin::String,
+                "substring",
+                "(II)Ljava/lang/String;",
+                linker,
+            )?),
+            W::LocalSet(ADDRESS),
+            W::End,
+        ]);
+        url_version(class, RUNTIME, linker, code)?;
+        code.push(W::LocalSet(VERSION));
+    }
+    // Resolve the deployment address once, independently of the number
+    // of dependencies. A miss continues through the mounted-file path.
+    let boot = linker.classes.separate_application_loader();
+    let archives = linker.classes.resource_archives(&mut linker.resources)?;
+    let index = linker.resources.jar_urls(archives, boot)?;
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.push(W::I64Const(index));
+    code.extend(standard::text(ADDRESS, string, chars));
+    code.extend([
+        W::Call(linker.import(Import::JarUrlLookup)),
+        W::LocalSet(EMBEDDED),
+        W::LocalSet(RESOURCE),
+    ]);
+    if boot && versioned {
+        code.extend([
+            W::LocalGet(EMBEDDED),
+            W::I32Const(2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
             W::Call(crate::wasm::bytecode::instant::static_call(
                 class,
                 JAR,
                 "runtimeVersion",
                 "()Ljava/lang/Runtime$Version;",
                 linker,
-            )?)
-        } else {
-            W::RefNull(NULL_REF)
-        };
-        code.extend([
-            W::LocalGet(ADDRESS),
-            W::Call(concat::word(&address, linker)),
-            W::Call(equal),
-        ]);
-        // PropertiesLauncher can place application archives outside the
-        // default BOOT-INF and WEB-INF directories.
-        if linker.classes.separate_application_loader()
-            && let Some(path) = source.as_deref()
-        {
-            code.extend([
-                W::LocalGet(ADDRESS),
-                W::Call(concat::word(&web::nested_address(path), linker)),
-                W::Call(equal),
-                W::I32Or,
-            ]);
-        }
-        code.push(W::If(BlockType::Empty));
-        let cached = linker.global(Value::Ref(jar));
-        field(class, USE_CACHES, 0, code);
-        code.extend([
-            W::If(BlockType::Empty),
-            W::GlobalGet(cached),
-            W::LocalTee(OPENED),
-            W::RefIsNull,
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-            W::LocalGet(OPENED),
-            cast(jar),
-            W::StructGet {
-                struct_type_index: jar,
-                field_index: HANDLE,
-            },
-            W::RefIsNull,
-            W::I32Eqz,
-            W::If(BlockType::Empty),
-        ]);
-        // A cache hit validates the archive handle, not the requested entry.
-        check_entry(class, true, linker, code)?;
-        set(class, connection::CONNECTED, W::I32Const(1), code);
-        set(class, FILE, W::LocalGet(OPENED), code);
-        code.extend([W::LocalGet(OPENED), W::Return, W::End, W::End, W::End]);
-        code.extend([
-            W::I64Const(key),
-            W::Call(linker.import(Import::ResourceZipOpen)),
-            W::LocalSet(COUNT),
-            W::LocalTee(NATIVE),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-        ]);
-        io_error("cannot open embedded JAR", linker, code);
-        code.extend([
-            W::End,
-            W::LocalGet(ADDRESS),
-            W::LocalGet(NATIVE),
-            W::LocalGet(COUNT),
-            W::RefNull(NULL_REF),
-            W::I32Const(1),
-            version,
-            W::I32Const(0),
-            W::RefNull(HeapType::EXTERN),
-            W::StructNew(jar),
-            W::LocalSet(OPENED),
-        ]);
-        check_entry(class, false, linker, code)?;
-        set(class, connection::CONNECTED, W::I32Const(1), code);
-        set(class, FILE, W::LocalGet(OPENED), code);
-        field(class, USE_CACHES, 0, code);
-        code.extend([
-            W::If(BlockType::Empty),
-            W::LocalGet(OPENED),
-            cast(jar),
-            W::GlobalSet(cached),
-            W::End,
-            W::LocalGet(OPENED),
-            W::Return,
+            )?),
+            W::LocalSet(VERSION),
             W::End,
         ]);
     }
-
-    let chars = linker.classes.load("[C")?;
-    let string = linker.runtime_string();
+    field(class, USE_CACHES, 0, code);
+    code.push(W::If(BlockType::Empty));
+    code.extend(standard::text(CACHE_URL, string, chars));
+    code.extend([
+        W::LocalGet(RESOURCE),
+        W::StructNewDefault(jar),
+        W::Call(linker.import(Import::JarUrlCacheGet)),
+        W::LocalTee(OPENED),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    // A cached archive can still lack the requested entry. Keep it alive for
+    // other connections when reporting that failure.
+    check_entry(class, true, linker, code)?;
+    set(class, connection::CONNECTED, W::I32Const(1), code);
+    set(class, FILE, W::LocalGet(OPENED), code);
+    code.extend([
+        W::LocalGet(OPENED),
+        W::Return,
+        W::End,
+        W::End,
+        W::LocalGet(EMBEDDED),
+        W::If(BlockType::Empty),
+        W::LocalGet(RESOURCE),
+        W::Call(linker.import(Import::ResourceZipOpen)),
+        W::LocalSet(COUNT),
+        W::LocalTee(NATIVE),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    io_error("cannot open embedded JAR", linker, code);
+    code.extend([
+        W::End,
+        W::LocalGet(ADDRESS),
+        W::LocalGet(NATIVE),
+        W::LocalGet(COUNT),
+        W::RefNull(NULL_REF),
+        W::I32Const(1),
+        W::LocalGet(VERSION),
+        W::I32Const(0),
+        W::RefNull(HeapType::EXTERN),
+        W::StructNew(jar),
+        W::LocalSet(OPENED),
+        W::Else,
+    ]);
     code.push(W::Call(concat::word("file", linker)));
     field(class, ARCHIVE_URL, 0, code);
     code.extend([
@@ -742,7 +783,30 @@ fn open_file<R: Read + Seek>(
     code.extend([W::StructNewDefault(jar), W::LocalTee(OPENED)]);
     ordinary::optional_text(ADDRESS, chars, string, code);
     code.push(W::Call(constructor));
+    if versioned {
+        code.extend([
+            W::LocalGet(OPENED),
+            cast(jar),
+            W::LocalGet(VERSION),
+            W::StructSet {
+                struct_type_index: jar,
+                field_index: CONFIGURED_VERSION,
+            },
+        ]);
+    }
+    code.push(W::End);
     check_entry(class, false, linker, code)?;
+    field(class, USE_CACHES, 0, code);
+    code.push(W::If(BlockType::Empty));
+    linker.publish_shared_object(OPENED, code);
+    code.extend(standard::text(CACHE_URL, string, chars));
+    code.extend([W::LocalGet(RESOURCE), W::LocalGet(OPENED), cast(jar)]);
+    field(jar, HANDLE, OPENED, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::JarUrlCachePut)),
+        W::End,
+    ]);
     set(class, connection::CONNECTED, W::I32Const(1), code);
     set(class, FILE, W::LocalGet(OPENED), code);
     code.push(W::LocalGet(OPENED));
@@ -751,7 +815,30 @@ fn open_file<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
         ValType::Ref(RefType::EXTERNREF),
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I64,
+        ValType::I32,
     ])
+}
+
+// JarURLInputStream consults the connection on each close, including
+// repeated closes after the caller changes the delegated cache setting.
+pub(in crate::wasm::bytecode) fn close_jar_stream<R: Read + Seek>(
+    connection: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.classes.load_builtin(LIVE);
+    field(class, USE_CACHES, connection, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, FILE, connection, code);
+    code.extend([
+        W::Call(virtual_call(ZIP, "close", "()V", linker)?),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn check_entry<R: Read + Seek>(
@@ -765,14 +852,20 @@ fn check_entry<R: Read + Seek>(
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
         W::LocalGet(2),
     ]);
     field(class, ENTRY, 0, code);
     code.extend([
         W::Call(virtual_call(JAR, "getJarEntry", FIND_ENTRY, linker)?),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: RESOLVED_ENTRY,
+        },
     ]);
+    field(class, RESOLVED_ENTRY, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     if !shared {
         code.extend([
             W::LocalGet(2),

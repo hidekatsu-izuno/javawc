@@ -180,6 +180,13 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
         Builtin::LocalDate(class) => class.enum_names(),
         Builtin::Text(super::text::Class::NumberStyle) if release >= 12 => Some(&["SHORT", "LONG"]),
+        Builtin::Collections(super::collections::Class::IsoCountryCode) if release >= 9 => {
+            Some(&["PART1_ALPHA2", "PART1_ALPHA3", "PART3"])
+        }
+        Builtin::Collections(super::collections::Class::FilteringMode) => Some(&[
+            "AUTOSELECT_FILTERING", "EXTENDED_FILTERING", "IGNORE_EXTENDED_RANGES",
+            "MAP_EXTENDED_RANGES", "REJECT_EXTENDED_RANGES",
+        ]),
         Builtin::Collections(super::collections::Class::LocaleCategory) => {
             Some(super::collections::locale::CATEGORIES)
         }

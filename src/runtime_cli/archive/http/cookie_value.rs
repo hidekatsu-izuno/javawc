@@ -9,6 +9,7 @@ use super::{GuestArray, array, array_field, char_array, string, struct_like, str
 use crate::runtime_cli::archive::{
     big_integer::digit,
     calendar::civil::{CUTOVER, MILLIS_PER_DAY, civil, month_length, on_calendar, weekday},
+    date_format, legacy_time_zone,
     object::Payload as _,
 };
 
@@ -474,7 +475,26 @@ struct ExpiryDate {
     year: i64,
     year_digits: usize,
     millis_in_day: i64,
-    offset: i64,
+    offset: DateOffset,
+}
+
+#[derive(Clone, Copy)]
+enum DateOffset {
+    Fixed(i64),
+    Named(&'static str, i64),
+}
+
+impl DateOffset {
+    fn at(self, local: i64) -> i64 {
+        match self {
+            Self::Fixed(offset) => offset,
+            Self::Named(zone, dst) => {
+                let rules = legacy_time_zone::lookup(zone);
+                let estimate = local.saturating_sub(i64::from(rules.raw_offset()) + dst);
+                rules.offsets(estimate)[0] + dst
+            }
+        }
+    }
 }
 
 impl ExpiryDate {
@@ -506,7 +526,7 @@ impl ExpiryDate {
         let offset = if separator.is_none() {
             date_offset(input)?
         } else {
-            0
+            DateOffset::Fixed(0)
         };
         Some(Self {
             weekday,
@@ -531,8 +551,9 @@ impl ExpiryDate {
         if (!gregorian && day >= CUTOVER) || self.weekday != weekday(day) {
             return None;
         }
-        day.checked_mul(MILLIS_PER_DAY)?
-            .checked_add(self.millis_in_day - self.offset)
+        let midnight = day.checked_mul(MILLIS_PER_DAY)?;
+        let offset = self.offset.at(midnight.saturating_add(self.millis_in_day));
+        midnight.checked_add(self.millis_in_day - offset)
     }
 }
 
@@ -557,17 +578,27 @@ fn date_name(input: &mut &str, names: &[&str]) -> Option<i64> {
     Some(index as i64 + 1)
 }
 
-fn date_offset(input: &str) -> Option<i64> {
+fn date_offset(input: &str) -> Option<DateOffset> {
     let input = input.trim_start_matches([' ', '\t']);
     let prefix = input.get(..3)?;
     if prefix.eq_ignore_ascii_case("UTC") {
-        return Some(0);
+        return Some(DateOffset::Fixed(0));
     }
     let gmt = prefix.eq_ignore_ascii_case("GMT");
     let input = if gmt { &input[3..] } else { input };
     let negative = input.starts_with('-');
     let Some(value) = input.strip_prefix(['-', '+']) else {
-        return gmt.then_some(0);
+        if gmt {
+            return Some(DateOffset::Fixed(0));
+        }
+        return date_format::english_zones()
+            .filter(|(name, _, _)| {
+                input
+                    .get(..name.len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(name))
+            })
+            .max_by_key(|(name, _, _)| name.len())
+            .map(|(_, zone, dst)| DateOffset::Named(zone, dst));
     };
     let (hour, minute) = if gmt {
         value
@@ -588,7 +619,8 @@ fn date_offset(input: &str) -> Option<i64> {
     let minute = minute.parse::<i64>().ok()?;
     let offset = hour * 60 + minute;
     let offset = if negative { -offset } else { offset };
-    (minute < 60 && (-13 * 60..=14 * 60).contains(&offset)).then_some(offset * 60_000)
+    (minute < 60 && (-13 * 60..=14 * 60).contains(&offset))
+        .then_some(DateOffset::Fixed(offset * 60_000))
 }
 
 pub(super) fn domain_matches(domain: Option<&str>, host: Option<&str>, old_cookie: bool) -> bool {

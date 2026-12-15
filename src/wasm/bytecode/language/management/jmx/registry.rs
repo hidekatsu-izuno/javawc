@@ -31,6 +31,8 @@ const ARRAY_LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const SET_API: Builtin = Builtin::Collections(collections::Class::Set);
 const ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
 
+const DELEGATE_SUPPORT: u32 = 4;
+const DELEGATE_SEQUENCE: u32 = 5;
 const TABLE: u32 = 0;
 const DOMAIN: u32 = 1;
 const RECEIVER: u32 = 0;
@@ -57,6 +59,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Remove,
     Instance,
     Registered,
+    InstanceOf,
     Count,
     Domain,
     Query(bool),
@@ -74,6 +77,7 @@ impl Method {
         (Server | ServerImpl, "registerMBean", "(Ljava/lang/Object;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Register,
         (Server | ServerConnection | ServerImpl, "unregisterMBean", "(Ljavax/management/ObjectName;)V") => Self::Remove,
         (Server | ServerConnection | ServerImpl, "getObjectInstance", "(Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Instance,
+        (Server | ServerConnection | ServerImpl, "isInstanceOf", "(Ljavax/management/ObjectName;Ljava/lang/String;)Z") => Self::InstanceOf,
         (Server | ServerConnection | ServerImpl, "isRegistered", MATCH_NAME) => Self::Registered,
         (Server | ServerConnection | ServerImpl, "getMBeanCount", "()Ljava/lang/Integer;") => Self::Count,
         (Server | ServerConnection | ServerImpl, "getDefaultDomain", STR) => Self::Domain,
@@ -120,6 +124,7 @@ impl Method {
                 )?));
             }
             Self::Domain => field(class, DOMAIN, 0, code),
+            Self::InstanceOf => return instance_of(class, linker, code),
             Self::Registered => {
                 values::checked_null(1, linker, code);
                 normalize(class, 1, linker, code)?;
@@ -340,6 +345,7 @@ fn register<R: Read + Seek>(
         W::Call(virtual_call(MAP, "put", PUT, linker)?),
         W::Drop,
     ]);
+    listeners::registration(class, true, 2, CAUSE, linker, code)?;
     post_register(1, true, lifecycle, linker, code)?;
     code.push(W::LocalGet(RESULT));
     Ok(vec![PAYLOAD; 4])
@@ -405,8 +411,9 @@ fn remove<R: Read + Seek>(
         W::LocalGet(1),
         W::Call(virtual_call(MAP, "remove", LOOKUP, linker)?),
         W::Drop,
-        W::LocalGet(OBJECT),
     ]);
+    listeners::registration(class, false, 1, CAUSE, linker, code)?;
+    code.extend([W::LocalGet(OBJECT)]);
     linker.type_test(lifecycle, code);
     code.extend([
         W::If(BlockType::Empty),
@@ -700,4 +707,123 @@ pub(super) fn loading_signatures(
     class: Class,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
     loading::Method::operation_signatures(class)
+}
+
+// Resolve class names without initializing them. A missing registration must
+// escape the catch that turns class resolution failures into a negative match.
+fn instance_of<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ENTRY: u32 = 3;
+    const RESOURCE: u32 = 4;
+    const REPORTED: u32 = 5;
+    const LOADER: u32 = 6;
+    const TARGET: u32 = 7;
+    require_record(class, ENTRY, l, c)?;
+    let record = l.classes.load_builtin(builtin(Record));
+    field(record, RECEIVER, ENTRY, c);
+    c.push(W::LocalSet(RESOURCE));
+    let get_class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", l)?;
+    let resolve = static_method(
+        class,
+        Builtin::Class,
+        "forName",
+        "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+        l,
+    )?;
+    exceptions::open_catch(c);
+    c.push(W::LocalGet(RESOURCE));
+    let dynamic = l.classes.load_builtin(builtin(Dynamic));
+    l.type_test(dynamic, c);
+    c.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(RESOURCE),
+        W::Call(virtual_call(builtin(Dynamic), "getMBeanInfo", GET_INFO, l)?),
+        W::LocalTee(REPORTED),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(REPORTED),
+        W::Call(values::info_class_name(l)?),
+        W::Else,
+        W::LocalGet(RESOURCE),
+        W::Call(get_class),
+        W::Call(virtual_call(Builtin::Class, "getName", STR, l)?),
+        W::End,
+        W::LocalTee(REPORTED),
+        W::RefIsNull,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(REPORTED),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Return,
+        W::End,
+        W::LocalGet(RESOURCE),
+        W::Call(get_class),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        W::LocalSet(LOADER),
+        W::LocalGet(2),
+        W::I32Const(0),
+        W::LocalGet(LOADER),
+        W::Call(resolve),
+        W::LocalTee(TARGET),
+        W::LocalGet(RESOURCE),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "isInstance",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::Return,
+        W::End,
+        W::LocalGet(TARGET),
+        W::LocalGet(REPORTED),
+        W::I32Const(0),
+        W::LocalGet(LOADER),
+        W::Call(resolve),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "isAssignableFrom",
+            "(Ljava/lang/Class;)Z",
+            l,
+        )?),
+        W::Return,
+    ]);
+    exceptions::close_catch(c);
+    c.push(W::LocalTee(ENTRY));
+    let exception = l.classes.load_builtin(Builtin::Exception);
+    l.type_test(exception, c);
+    c.extend([
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(ENTRY),
+        W::Throw(TAG),
+    ]);
+    Ok(vec![PAYLOAD; 5])
 }

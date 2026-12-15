@@ -140,10 +140,9 @@ impl Archives {
             if !seen.insert(url.clone()) || (jar_fragment && target.release() < 17) {
                 continue;
             }
-            let Ok(path) = url.to_file_path() else {
+            let Some((path, directory)) = local_path(&url) else {
                 continue;
             };
-            let directory = url.path().ends_with('/');
             let mut origin = path
                 .strip_prefix(root_directory)
                 .unwrap_or(&path)
@@ -393,17 +392,43 @@ pub(super) fn entries(manifest: &Manifest) -> impl DoubleEndedIterator<Item = &s
 pub(super) fn extend(pending: &mut Vec<Url>, base: &Url, manifest: &Manifest) {
     pending.extend(entries(manifest).rev().filter_map(|entry| {
         let url = base.join(entry).ok()?;
-        if url.scheme() != "file" || url.has_host() || url.query().is_some() {
+        if url.scheme() != "file" || url.has_host() {
             return None;
         }
         Some(url)
     }));
 }
 
+fn is_directory(url: &Url) -> bool {
+    url.query().unwrap_or(url.path()).ends_with('/')
+}
+
+// URLClassPath and FileURLMapper use URL.getFile(), which includes '?' and
+// the query. Keep the original URL for deduplication and relative references.
+pub(super) fn local_path(url: &Url) -> Option<(PathBuf, bool)> {
+    let mut path = url.to_file_path().ok()?;
+    if let Some(query) = url.query() {
+        let mut bytes = query.bytes();
+        let mut suffix = vec![b'?'];
+        while let Some(byte) = bytes.next() {
+            suffix.push(if byte == b'%' {
+                let high = char::from(bytes.next()?).to_digit(16)?;
+                let low = char::from(bytes.next()?).to_digit(16)?;
+                (high * 16 + low) as u8
+            } else {
+                byte
+            });
+        }
+        path.as_mut_os_string()
+            .push(String::from_utf8(suffix).ok()?);
+    }
+    Some((path, is_directory(url)))
+}
+
 // Loader identity ignores fragments, including when the first lookup
 // failed on Java 8/11. A directory does not construct a jar: URL.
 pub(super) fn take_jar_fragment(url: &mut Url) -> bool {
-    let jar_fragment = url.fragment().is_some() && !url.path().ends_with('/');
+    let jar_fragment = url.fragment().is_some() && !is_directory(url);
     url.set_fragment(None);
     jar_fragment
 }

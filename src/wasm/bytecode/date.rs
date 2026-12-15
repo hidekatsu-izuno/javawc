@@ -20,6 +20,8 @@ pub(super) const TIME: u32 = 0;
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Init(bool),
+    FromText,
+    Parse,
     Get,
     Set,
     Compare(bool),
@@ -37,6 +39,8 @@ impl Method {
     const OPERATIONS: &[(&str, &str, Self)] = &[
         ("<init>", "()V", Self::Init(false)),
         ("<init>", "(J)V", Self::Init(true)),
+        ("<init>", "(Ljava/lang/String;)V", Self::FromText),
+        ("parse", "(Ljava/lang/String;)J", Self::Parse),
         ("getTime", "()J", Self::Get),
         ("setTime", "(J)V", Self::Set),
         ("before", "(Ljava/util/Date;)Z", Self::Before),
@@ -71,7 +75,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Compare(true) => BRIDGE | SYNTHETIC,
-                Self::FromInstant => STATIC,
+                Self::FromInstant | Self::Parse => STATIC,
                 _ => 0,
             }
     }
@@ -84,6 +88,40 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
+            Self::FromText => {
+                let parse = instant::static_call(
+                    class,
+                    Builtin::Date,
+                    "parse",
+                    "(Ljava/lang/String;)J",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefCastNonNull(HeapType::Concrete(class)),
+                    W::LocalGet(1),
+                    W::Call(parse),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: TIME,
+                    },
+                ]);
+            }
+            Self::Parse => {
+                let invalid = linker.exception(Builtin::IllegalArgumentException);
+                code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+                code.extend(exceptions::throw_new(invalid));
+                code.push(W::End);
+                let chars = linker.classes.load("[C")?;
+                code.extend(super::standard::text(0, linker.runtime_string(), chars));
+                code.extend([
+                    W::Call(linker.import(Import::DateParse)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(invalid));
+                code.push(W::End);
+            }
             Self::Init(_) | Self::Set => {
                 code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
                 if matches!(self, Self::Init(false)) {

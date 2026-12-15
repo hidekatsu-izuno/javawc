@@ -43,7 +43,7 @@ const ENABLE_MR: &str = "jdk.util.jar.enableMultiRelease";
 const JAR_VERSION: &str = "jdk.util.jar.version";
 
 pub(super) const VERIFY: u32 = jar::CACHED_MANIFEST + 1;
-const CONFIGURED_VERSION: u32 = VERIFY + 1;
+pub(in crate::wasm::bytecode) const CONFIGURED_VERSION: u32 = VERIFY + 1;
 const MULTI_RELEASE: u32 = VERIFY + 2;
 const NOT_MULTI_RELEASE: i32 = 1;
 const MULTI_RELEASE_ENABLED: i32 = 2;
@@ -296,6 +296,33 @@ fn initialize<R: Read + Seek>(
     ]);
     set(class, 0, CONFIGURED_VERSION, [W::LocalGet(selected)], code);
     Ok(locals)
+}
+
+// Resolve the configured view once per connection, independently of the
+// number of archives in the deployment. A null version selects the base.
+pub(in crate::wasm::bytecode) fn url_version<R: Read + Seek>(
+    caller: u32,
+    runtime_flag: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.push(W::LocalGet(runtime_flag));
+    same_property(caller, ENABLE_MR, "force", linker, code)?;
+    code.extend([
+        W::I32Or,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(static_call(
+            caller,
+            JAR,
+            "runtimeVersion",
+            VERSION_TYPE,
+            linker,
+        )?),
+        W::Else,
+        W::RefNull(NULL_REF),
+        W::End,
+    ]);
+    Ok(())
 }
 
 fn version<R: Read + Seek>(

@@ -253,11 +253,33 @@ if [[ ${1:-} == --jar-class-resources ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --jar-runtime-fragment ]]; then
+    mkdir -p "$work/classes" "$work/physical" "$work/removed"
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/JarRuntimeFragmentProbe.java
+    printf 'Multi-Release: true\n' >"$work/manifest"
+    printf M >"$work/classes/marker.txt"
+    printf B >"$work/classes/value.txt"
+    for v in 11 17 21 25; do
+        mkdir -p "$work/classes/META-INF/versions/$v"
+        printf '%s' "$v" >"$work/classes/META-INF/versions/$v/value.txt"
+    done
+    jar cefm JarRuntimeFragmentProbe "$work/app.jar" "$work/manifest" -C "$work/classes" .
+    cp "$work/app.jar" "$work/physical/sample.jar"
+    "$reference_java" -jar "$work/app.jar" "$work/physical/sample.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    mv "$work/app.jar" "$work/removed/"
+    "$cli" run --dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS JarRuntimeFragmentProbe (Java $version)"
+    exit 0
+fi
+
 if [[ ${1:-} == --jar-relative-resources ]]; then
     mkdir -p "$work/classes" "$work/lib/pkg"
     javac --release 8 -d "$work/classes" tests/fixtures/JarRelativeResourceProbe.java
     for lib in first second; do
-        for file in pkg/a.txt pkg/b.txt 'pkg/a b.txt' root.txt; do
+        for file in pkg/a.txt pkg/b.txt 'pkg/a b.txt' 'pkg/a%20b.txt' 'pkg/a+b.txt' \
+                'pkg/日.txt' 'pkg/�.txt' root.txt; do
             printf '%s' "$lib" >"$work/lib/$file"
         done
         jar cf "$work/$lib.jar" -C "$work/lib" .
@@ -271,6 +293,27 @@ if [[ ${1:-} == --jar-relative-resources ]]; then
     "$cli" run "$work/app.wasm" -- >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS JarRelativeResourceProbe (Java $version)"
+    exit 0
+fi
+
+if [[ ${1:-} == --manifest-queries ]]; then
+    mkdir -p "$work/"{classes,removed}
+    javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ManifestClassPathProbe.java
+    echo 'Class-Path: helper.jar?rev=2' >"$work/library.mf"
+    echo L >"$work/classes/manifest-path.txt"
+    jar cfm "$work/lib.jar?build=a+b c" "$work/library.mf" -C "$work/classes" ArchiveLibrary.class -C "$work/classes" manifest-path.txt
+    echo H >"$work/classes/manifest-path.txt"
+    jar cf "$work/helper.jar?rev=2" -C "$work/classes" ArchiveHelper.class -C "$work/classes" manifest-path.txt
+    echo D >"$work/classes/manifest-path.txt"
+    jar cf "$work/lib.jar" -C "$work/classes" manifest-path.txt
+    echo 'Class-Path: lib.jar?build=a+b%20c lib.jar?missing lib.jar' >"$work/app.mf"
+    jar cefm ManifestClassPathProbe "$work/app.jar" "$work/app.mf" -C "$work/classes" ManifestClassPathProbe.class
+    "$reference_java" -jar "$work/app.jar" >"$work/reference"
+    "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+    mv "$work/"*.jar* "$work/removed/"
+    "$cli" run "$work/app.wasm" -- >"$work/actual"
+    diff -u "$work/reference" "$work/actual"
+    echo "PASS manifest file queries (Java $version)"
     exit 0
 fi
 
@@ -1657,6 +1700,46 @@ if [[ ${1:-} == --files-walk ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --locale-ranges ]]; then
+    release=8
+    compare_probe LocaleRangeProbe
+    compare_probe LocaleMatchingProbe
+    compare_probe LocaleEquivalentProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --locale-iso ]]; then
+    release=8
+    compare_probe LocaleIsoProbe
+    if (( version >= 11 )); then
+        release=11
+        compare_probe LocaleIsoCountriesProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --locale-builder ]]; then
+    release=8
+    compare_probe LocaleBuilderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --locale-case-fold ]]; then
+    release=8
+    compare_probe LocaleErrorProbe
+    if (( version >= 21 )); then
+        release=21
+        compare_probe LocaleCaseFoldProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --locale-extensions ]]; then
+    release=8
+    compare_probe LocaleExtensionProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --available-locales ]]; then
     release=8
     compare_probe AvailableLocalesProbe
@@ -2414,6 +2497,7 @@ if [[ ${1:-} == --date-styles ]]; then
     release=8
     compare_probe DateStyleProbe
     compare_probe DateFormatParseProbe
+    compare_probe LegacyDateParseProbe
     compare_probe FormatterLocaleProbe
     compare_probe FormatterChronologyProbe
     compare_probe OffsetParseProbe
@@ -2799,11 +2883,17 @@ if [[ ${1:-} == --jmx ]]; then
     if ((version < 17)); then release=8; fi
     compare_probe JmxServerListenerProbe
     compare_probe JmxNotificationProbe
+    compare_probe JmxNotificationFilterProbe
     compare_probe JmxDynamicServerProbe
     compare_probe JmxStandardProbe
     compare_probe JmxReflectionProbe
     compare_probe JmxDescriptorProbe
     compare_probe JmxDescriptorValueProbe
+    compare_probe JmxOpenProbe
+    compare_probe JmxMonitorProbe
+    compare_probe JmxRelationProbe
+    compare_probe JmxModelProbe
+    compare_probe JmxRmiContractProbe
     compare_probe JmxFactoryProbe
     compare_probe JmxLoadingProbe
     compare_probe JmxTimerProbe

@@ -1908,6 +1908,27 @@ mod tests {
         assert_eq!(jar.class_version(0, 1).unwrap().major, 65);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn manifest_file_query_is_part_of_the_local_filename() {
+        let base = url::Url::parse("file:///lib/app.jar").unwrap();
+        for (entry, expected, directory) in [
+            ("a.jar?x+y%20z#ignored", "/lib/a.jar?x+y z", false),
+            ("a.jar?", "/lib/a.jar?", false),
+            ("a.jar?%E6%97%A5", "/lib/a.jar?日", false),
+            ("dir?rev=2/", "/lib/dir?rev=2/", true),
+            ("dir/?rev=2", "/lib/dir/?rev=2", false),
+        ] {
+            let url = base.join(entry).unwrap();
+            let (path, is_directory) = class_path::local_path(&url).unwrap();
+            assert_eq!(path.as_os_str(), expected);
+            assert_eq!(is_directory, directory);
+        }
+        for entry in ["a.jar?%", "a.jar?%zz", "a.jar?%ff"] {
+            assert!(class_path::local_path(&base.join(entry).unwrap()).is_none());
+        }
+    }
+
     #[test]
     fn resolves_local_manifest_class_path_in_java_loader_order() {
         let directory = tempfile::tempdir().unwrap();

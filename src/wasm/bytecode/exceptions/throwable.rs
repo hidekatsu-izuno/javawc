@@ -70,6 +70,9 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if class == Collections(super::super::collections::Class::IllformedLocaleException) {
+            return None;
+        }
         if class == Servlet(super::super::servlet::Class::Unavailable) && descriptor != MESSAGE {
             return None;
         }

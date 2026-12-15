@@ -30,6 +30,9 @@ pub(super) fn emit<R: Read + Seek>(
         let file = l.classes.bean_file(&name);
         let descriptors: Vec<_> = if name == timer {
             Timer.constructors().collect()
+        } else if let Some((bean, _)) = OPTIONAL_BEANS.iter().find(|(bean, _)| bean.name() == name)
+        {
+            bean.constructors().collect()
         } else if let Some(file) = file.as_ref() {
             if file.access & (ABSTRACT | INTERFACE) != 0 {
                 continue;

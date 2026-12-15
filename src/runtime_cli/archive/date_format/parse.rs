@@ -316,33 +316,10 @@ impl Parser<'_> {
                 }
             }
             _ => {
-                let named = [
-                    (symbols.utc, "UTC", 0),
-                    (symbols.gmt, "GMT", 0),
-                    ("UTC", "UTC", 0),
-                    ("GMT", "GMT", 0),
-                    ("Pacific Standard Time", "America/Los_Angeles", 0),
-                    ("Pacific Daylight Time", "America/Los_Angeles", 1),
-                    ("Mountain Standard Time", "America/Denver", 0),
-                    ("Mountain Daylight Time", "America/Denver", 1),
-                    ("Central Standard Time", "America/Chicago", 0),
-                    ("Central Daylight Time", "America/Chicago", 1),
-                    ("Eastern Standard Time", "America/New_York", 0),
-                    ("Eastern Daylight Time", "America/New_York", 1),
-                    ("PST", "America/Los_Angeles", 0),
-                    ("PDT", "America/Los_Angeles", 1),
-                    ("MST", "America/Denver", 0),
-                    ("MDT", "America/Denver", 1),
-                    ("CST", "America/Chicago", 0),
-                    ("CDT", "America/Chicago", 1),
-                    ("EST", "America/New_York", 0),
-                    ("EDT", "America/New_York", 1),
-                    ("JST", "Asia/Tokyo", 0),
-                    ("CET", "Europe/Paris", 0),
-                    ("CEST", "Europe/Paris", 1),
-                ];
+                let named = [(symbols.utc, "UTC", 0), (symbols.gmt, "GMT", 0)];
                 let (name, zone, dst) = named
                     .into_iter()
+                    .chain(english_zones())
                     .filter(|(name, _, _)| starts_with(self.source, self.at, name))
                     .max_by_key(|(name, _, _)| name.encode_utf16().count())
                     .ok_or(self.at)?;
@@ -350,7 +327,7 @@ impl Parser<'_> {
                 self.zone = Some(zone);
                 self.fields
                     .retain(|&(field, _)| field != Field::RawOffset && field != Field::DstOffset);
-                self.fields.push((Field::DstOffset, dst * 3_600_000));
+                self.fields.push((Field::DstOffset, dst));
                 return Ok(());
             }
         };

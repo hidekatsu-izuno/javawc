@@ -1106,6 +1106,20 @@ impl Class {
         })
     }
 
+    /// Estimate the instance size from a superclass-first chain of class files.
+    pub fn shallow_size<'a>(chain: impl Iterator<Item = &'a Self>) -> i64 {
+        use super::object_layout::Layout;
+        let mut chain = chain.peekable();
+        let mut layout = chain
+            .peek()
+            .and_then(|base| Layout::platform(base.superclass()?, base.target.release()))
+            .unwrap_or_else(Layout::new);
+        for class in chain {
+            layout.declared(&class.file);
+        }
+        layout.size()
+    }
+
     pub fn fields(&self) -> impl Iterator<Item = (&str, &str, u16)> + ExactSizeIterator {
         self.file
             .fields

@@ -215,7 +215,7 @@ elif [[ ${1:-} == --libraries ]]; then
         echo "web-$name" >"$work/$name/META-INF/resources/$name.txt"
         jar cf "$work/app/WEB-INF/${paths[i]}" -C "$work/$name" .
     done
-elif [[ ${1:-} == --locales ]]; then
+elif [[ ${1:-} == --locales || ${1:-} == --standard-locales ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletRequestLocaleProbe.java
 elif [[ ${1:-} == --parameters ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletParameterProbe.java

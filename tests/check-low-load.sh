@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# Run directly so the two commands contend as independent sessions.
+# Use an isolated checkout lock even when invoked through tools/low-load.
 unset JAVAWC_LOW_LOAD_ROOT
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+mkdir "$work/tools"
+cp tools/low-load tools/load-monitor.py "$work/tools/"
+cd "$work"
 tools/low-load bash -ec '
     [[ $CARGO_BUILD_JOBS == 1 && $RUST_TEST_THREADS == 1 && $RAYON_NUM_THREADS == 1 ]]
-    [[ $(nproc) -le 2 ]]
-    [[ $(ps -o ni= -p $$) -ge 10 ]]
+    [[ $(nproc) -eq 1 ]]
+    [[ $(ps -o ni= -p $$) -ge 15 ]]
+    [[ $(LC_ALL=C ionice -p $$) == idle* ]]
     tools/low-load true
     touch "$1/ready"
     for i in {1..100}; do
@@ -32,4 +36,7 @@ wait "$first"
 status=0
 tools/low-load bash -c 'exit 42' || status=$?
 [[ $status == 42 ]]
+grep -q 'exit=42 maxrss_KiB=' target/low-load.log
+grep -q 'MemAvailable_MiB=' target/low-load.log
+if grep -q 'exit 42' target/low-load.log; then exit 1; fi
 echo "PASS low-load affinity, priority, worker limits, locking and exit status"

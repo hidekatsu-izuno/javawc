@@ -10,7 +10,7 @@ use crate::wasm::bytecode::{
 const MEMORY: Builtin = Builtin::Language(Language::Management(Management::MemoryContract));
 const SERVER: Builtin = builtin(ServerImpl);
 const ID: u32 = 2;
-const DELEGATE: &str = "JMImplementation:type=MBeanServerDelegate";
+pub(super) const DELEGATE: &str = "JMImplementation:type=MBeanServerDelegate";
 const DELEGATE_CLASS: &str = "javax.management.MBeanServerDelegate";
 const MEMORY_CLASS: &str = "sun.management.MemoryImpl";
 const GET: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
@@ -349,7 +349,7 @@ fn servers<R: Read + Seek>(
     Ok(slot)
 }
 
-fn name_value<R: Read + Seek>(
+pub(super) fn name_value<R: Read + Seek>(
     class: u32,
     name: &str,
     l: &mut Linker<R>,
@@ -412,6 +412,8 @@ pub(super) fn create<R: Read + Seek>(
         // The repository sees future registrations via the same map.
         W::LocalGet(1),
         W::StructNew(l.builtin_instance(builtin(RepoImpl))),
+        W::RefNull(NULL_REF),
+        W::I64Const(if platform { 2 } else { 1 }),
         W::StructNew(l.builtin_instance(SERVER)),
         W::LocalSet(3),
     ]);

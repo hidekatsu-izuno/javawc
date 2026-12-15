@@ -64,7 +64,19 @@ JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ�
 
 **標準 MBean の登録**　[比較試験](../tests/fixtures/JmxStandardProbe.java) では公開された `FooMBean` を実装する `Foo` とその派生クラスを扱う。ビルド時に管理インターフェースから属性と操作を抽出し、シグネチャに対応するメソッドを呼び出す。`DynamicMBean` の実装を優先し、通知・登録コールバックは元のオブジェクトに渡す。継承、オーバーロード、一括操作、例外の原因、通知元、タイマーとコネクターサーバーの登録を OpenJDK 8・11・17・21・25 と照合した。公開コンストラクターは登録対象の具象クラスから抽出し、親クラスのものや非公開のものを除外する。引数の名前と型をビルド時に生成し、未使用のコンストラクター本体を取り込まないことも確認する。[リフレクションの比較試験](../tests/fixtures/JmxReflectionProbe.java) では、`Constructor` と `Method` からコンストラクター・操作・属性の情報を生成する。引数の型と位置名、操作の戻り値、属性の読み書き可否と boolean 判定、アクセサーの不整合による `IntrospectionException` を検証する。MXBean の型変換は残課題とする。
 
-**JMX の記述子**　[`Descriptor` と `DescriptorRead` の比較試験](../tests/fixtures/JmxDescriptorProbe.java) では、`ImmutableDescriptor` の文字列・名前と値の配列・Map からの生成、大文字小文字を区別しない検索、配列値のコピー、読み取り専用の更新規則を扱う。`MBeanInfo` と各機能の情報に記述子を指定でき、省略時には空の記述子を共有する。標準 MBean の自動登録時には `interfaceClassName`、`mxbean`、`immutableInfo` を生成する。[値と結合の比較試験](../tests/fixtures/JmxDescriptorValueProbe.java) では、入れ子の配列を含む等価性・ハッシュ・文字列化、`union` の競合判定、既存の記述子を再利用する条件を検証する。アノテーションからの抽出と Model MBean の可変記述子は残課題とする。
+**JMX の記述子**　[`Descriptor` と `DescriptorRead` の比較試験](../tests/fixtures/JmxDescriptorProbe.java) では、`ImmutableDescriptor` の文字列・名前と値の配列・Map からの生成、大文字小文字を区別しない検索、配列値のコピー、読み取り専用の更新規則を扱う。`MBeanInfo` と各機能の情報に記述子を指定でき、省略時には空の記述子を共有する。標準 MBean の自動登録時には `interfaceClassName`、`mxbean`、`immutableInfo` を生成する。[値と結合の比較試験](../tests/fixtures/JmxDescriptorValueProbe.java) では、入れ子の配列を含む等価性・ハッシュ・文字列化、`union` の競合判定、既存の記述子を再利用する条件を検証する。アノテーションからの抽出は残課題とする。可変記述子の対応範囲は次表に示す。
+
+**JMX 通知フィルター**　[比較用コード](../tests/fixtures/JmxNotificationFilterProbe.java) と実装を追加し、ビルド・実行は保留中。NotificationFilterSupport は型名を前方一致で判定し、getEnabledTypes が返す Vector の変更を反映する。MBeanServerNotificationFilter は型名の完全一致と ObjectName の選択・除外を組み合わせ、対象名の一覧は複製して返す。RelationService の内部フィルターは参照先の索引を共有し、登録解除された名前が索引にある場合に限り通知を渡す。
+
+**JMX サブパッケージの実装状況**　以下はソースと比較試験を追加した段階。空き容量の制約によりビルドと比較試験を保留している。API 集計は検証後に更新する。
+
+| パッケージと比較試験 | 追加した処理 | 主な残課題 |
+|---|---|---|
+| [modelmbean](../tests/fixtures/JmxModelProbe.java) | ModelMBean、ModelMBeanInfo、通知用インターフェース、PersistentMBean、関連例外、DescriptorSupport の更新・検証・複製・等価判定 | 記述子の XML 入出力、各情報クラス、RequiredModelMBean の操作と永続化 |
+| [monitor](../tests/fixtures/JmxMonitorProbe.java) | 監視対象一覧、Counter・Gauge・String の設定と閾値検証、標準 MBean 登録、周期実行と停止、対象ごとの派生ゲージ・時刻・差分計算、通知情報 | 通知発火、閾値の自動更新、複合属性パス |
+| [openmbean](../tests/fixtures/JmxOpenProbe.java) | OpenType の許可クラス一覧（読み取り専用リストと独立した旧配列）、SimpleType の14定数と値検証、CompositeData、CompositeDataView、CompositeType と関連例外、CompositeDataSupport の配列／Map 入力・型検証・検索・読み取り専用ビュー・等価比較・ハッシュ・文字列表現、TabularType の索引検証・行型の互換性、TabularData と TabularDataSupport の複合キー・検索・一括登録時の事前検証・Map 操作・複製・等価比較、ArrayType の生成・多次元型の正規化・プリミティブ配列・複合型と表形式の配列検証、Open MBean 情報の5インターフェース、OpenMBeanConstructorInfoSupport と OpenMBeanOperationInfoSupport の引数・戻り値・記述子・比較、OpenMBeanInfoSupport の防御的コピーと順序・重複を無視した比較、OpenMBeanAttributeInfoSupport と OpenMBeanParameterInfoSupport の既定値・許容集合・上下限・記述子の検証と比較、記述子の文字列・多次元文字列配列の変換と例外の連鎖、[Date(String) と Date.parse](../tests/fixtures/LegacyDateParseProbe.java) を使った日付変換 | 直列化の互換性 |
+| [relation](../tests/fixtures/JmxRelationProbe.java) | Role、RoleInfo、RoleUnresolved、RoleStatus、RoleList、RoleUnresolvedList、RoleResult、RelationType、RelationTypeSupport のロール検証・複製・検索と関連例外、RelationService の標準 MBean 登録・関係型の登録と変更制限・検索・削除、ロールの読み書き権限・参照数・参照先の登録と型の検証（MBeanServer.isInstanceOf）、RelationNotification の生成・検証とリストの複製、RelationSupport の生成・標準 MBean 登録・参照先集計・ロール単一／一括取得、基本関係の作成・検索・削除、関係型削除時の連動削除、作成・削除通知と sendRoleUpdateNotification、参照先ごとの索引と updateRoleMap、関係型とロールで絞り込む参照・関連検索、setRole・setRoles による検証・更新通知・索引反映と部分成功、MBeanServerNotification の購読による登録解除検知、即時処理と purgeRelations による保留分の処理、最小参照数に応じたロール更新・関係削除、外部の関係 MBean の登録・双方向検索・ロール操作の委譲・通知・登録解除（実行未検証） | 外部 MBean の例外変換の互換性確認、通知の直列化 |
+| [remote.rmi](../tests/fixtures/JmxRmiContractProbe.java) | RMIServer と RMIConnection のインターフェース、RMIConnector の生成、接続先の取得 | 通信、認証と認可、切断、接続・サーバー実装、JConsole との相互運用 |
 
 小規模な単一アーカイブではクラス名と定数プールを調べ、標準 MBean の候補がなければ呼び出し処理を省く。分割ビルド、128 クラスを超えるアーカイブ、反射による生成の可能性がある場合は処理を残す。Java 25 向けの [DynamicMBean のみのテスト](../tests/fixtures/JmxDynamicServerProbe.java) では、対応前 421,448 バイト、常に処理を含めた場合 459,193 バイト、候補判定と Attribute の文字列化を含む対応後 421,860 バイトだった。
 
@@ -265,6 +277,8 @@ javawc のコンパイラは JAR・WAR 内のクラスファイルを入力と�
 
 **✅ 起動パスと依存 JAR のリンク解決を比較済み** 起動用 JAR は実体の場所を基準に `Class-Path` をたどる。依存 JAR のマニフェストではリンクの場所を基準にする。`bash tests/compare-runtime.sh --manifest-symlinks` で循環参照、`inspect --resolve-class-path` の順序、元の配備先を移動した後の Wasm の動作を Java 8・11・17・21・25 で確認した。
 
+**実装済み・比較待ち** ローカルの `Class-Path` にあるクエリをファイル名に含める処理を通常 JAR と Spring Boot の外部依存で共有。`tests/compare-runtime.sh --manifest-queries` で推移的な依存、空白とプラス記号、同じベース名の JAR 間のリソース検索順を照合する。
+
 **✅ フラグメント付きのマニフェスト依存を比較済み** [比較プログラム](../tests/fixtures/ManifestFragmentProbe.java) を `bash tests/compare-runtime.sh --manifest-fragments` で実行した。Java 8・11 では該当 JAR をスキップする。17・21・25 ではクラスを読み込めるが、リソースの `URL.openStream()` は `MalformedURLException` になり、`ClassLoader.getResourceAsStream()` は null を返す。重複 URL とディレクトリも同じテストで確認した。
 
 **✅ 比較済み** マニフェストの `Class-Path` で参照したディレクトリを、ルートと空ディレクトリも含めてリソースとして登録する。[ディレクトリの比較](../tests/fixtures/ManifestDirectoryResourcesProbe.java) は `bash tests/compare-runtime.sh --manifest-directory` で Java 8・11・17・21・25 と照合した。依存 JAR とディレクトリを混在させ、重複・循環参照も加えた。コンパイル後に元の依存先を移動しても、末尾のスラッシュの有無、一覧、同名ファイルの列挙順、依存クラスの実行結果が一致した。
@@ -385,7 +399,9 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 
 **✅ Cookie の保存・解析・HTTP 送信を比較済み** [Cookie 比較](../tests/compare-http-cookies.sh)で Java 8・11・17・21・25 設定を OpenJDK 25 と比較した。ドメインと URI による検索、置換・削除・期限切れ、URI の参照同一性、ポート指定、日付と数値の解析を確認。Java 11 以上では `HttpClient` も比較し、25 では `--loopback` でリダイレクトと非同期送信の Cookie ヘッダーを検証した。旧式の有効期限に含まれる一部のタイムゾーン名には未対応。
 
-**✅ 実行可能 JAR の起動エージェントを比較済み** [起動比較](../tests/compare-launcher-agent.sh)で OpenJDK 21 と 25 に対して各 13 件を確認。外側のマニフェストの `Launcher-Agent-Class` に従い、通常の JAR と Spring Boot の JAR・WAR でアプリ初期化前に `agentmain` を実行する。エージェントの依存 JAR と配備物を移動した後の Wasm で、オーバーロード選択、クラスローダー境界、変換器の登録・解除、例外発生時の起動中止を確認した。エージェントの失敗時は出力・終了コード・例外の種類や原因を比較し、JVM 固有の診断と反射フレームは比較から除いた。変換器の呼び出し、クラスの再定義、オブジェクトサイズの取得は未対応。
+**✅ 実行可能 JAR の起動エージェントを比較済み** [起動比較](../tests/compare-launcher-agent.sh)で OpenJDK 21 と 25 に対して各 13 件を確認。外側のマニフェストの `Launcher-Agent-Class` に従い、通常の JAR と Spring Boot の JAR・WAR でアプリ初期化前に `agentmain` を実行する。エージェントの依存 JAR と配備物を移動した後の Wasm で、オーバーロード選択、クラスローダー境界、変換器の登録・解除、例外発生時の起動中止を確認した。エージェントの失敗時は出力・終了コード・例外の種類や原因を比較し、JVM 固有の診断と反射フレームは比較から除いた。変換器の呼び出し、クラスの再定義は未対応。
+
+**実装中・比較待ち** `Instrumentation.getObjectSize` にゲストの参照幅と配置を使うサイズ計算を追加した。[SizeProbe](../tests/fixtures/agent-classes/SizeProbe.java) で配列、継承、例外、参照、コレクションを比較する。[AgentClassesProbe](../tests/fixtures/agent-classes/AgentClassesProbe.java) ではアーカイブ内の親クラスを継承する同名クラスを別々のローダーで定義し、クラスごとのサイズの再利用を確認する。ビルドと OpenJDK との比較は空き容量の回復後に行う。
 
 **✅ 起動エージェントのクラス列挙を比較済み** [比較アプリ](../tests/compare-agent-classes.sh)で OpenJDK 21・25 と通常 JAR・Spring Boot fat JAR・実行可能 WAR の結果を照合した。`getAllLoadedClasses` と `getInitiatedClasses` について、初期化前のロード、親への委譲、配列、同じバイナリを別のローダーで定義した場合の区別を確認した。ゲストのクラスを配備物の寿命まで保持するため、アンロードや HotSpot 固有のクラス一覧は再現しない。
 
@@ -901,6 +917,12 @@ PKCS#12 の秘密鍵はエントリー単位で保持し、`KeyStore.getKey()` �
 **✅ Spring Boot のバージョン別リソースを比較済み** [実行可能 JAR と WAR の比較](../tests/compare-boot-versions.sh) で、Spring Boot Loader 4.2.0 と OpenJDK 17・21・25 の計6ケースを照合した。`BOOT-INF/classes/` と `WEB-INF/classes/` の仮想 JAR にも `META-INF/versions/` 配下の物理エントリを元の ZIP 順で含める。クラスディレクトリと依存 JAR の順を変え、選択クラス、同名リソースの列挙順、`JarEntry.getRealName()`、URL と JarFile からの読み出しを確認した。元の配備物を移動した後も Wasm 単体で動作し、Java 17・21 でも Java 25 用のファイルを物理名で取得できた。クラスファイルは仮想化するため、バイト列の比較は先頭バイトに限った。
 
 **✅ 比較済み** [Spring Boot の実行可能 JAR・WAR](../tests/compare-boot.sh) では、外側のマニフェストの `Class-Path` が参照するローカル JAR とディレクトリを親ローダーの探索対象に含める。外側の本体、マニフェスト依存先、アプリ側の順でクラスとリソースを探索する。OpenJDK 21・25 の実ランチャーと、同名クラスの選択、リソースの列挙順、重複・循環参照、外部 JAR からのディレクトリ参照を比較した。元の実行ファイルと外部依存先を移動してから生成済み Wasm を実行し、直接実行とも出力が一致した。
+
+**実装済み・比較待ち** `JarURLConnection` のキャッシュを Wasmtime ストアごとに管理し、埋め込み JAR とマウント先の JAR で共有処理を使う。配備物の URL と Spring Boot の nested: 別名を[索引](../src/wasm/archive_runtime/resources/jar_urls.rs)に格納し、Wasm 側の検索をホスト呼び出し 1 回にまとめた。Rust 側は既存のブロックキャッシュを使って二分探索する。6,000 件の依存 JAR を想定した索引テストを追加した。接続時に取得した JarEntry は接続ごとに保持し、サイズ変更が同じ接続の getContentLengthLong に反映されるようにした。`--jar-runtime-fragment` で異なるエントリ間の同一性、存在しない項目へのアクセス、キャッシュを無効にしたストリームの終了、明示的な close 後の再取得を比較する。
+
+**実装済み・比較待ち** `JarURLConnection` は Java 9 以降で `#runtime` をアーカイブ URL に引き継ぎ、マルチリリース JAR の実行バージョンを選択する。埋め込み JAR のキャッシュを基本版と実行版で分けた。[比較用 JAR](../tests/fixtures/JarRuntimeFragmentProbe.java) と `tests/compare-runtime.sh --jar-runtime-fragment` でアーカイブの同一性、選択した内容、キャッシュの再利用、マウントしたファイルの読み出しを確認する。
+
+**実装済み・追加比較待ち** `JarURLConnection` のエントリ名をパーセント符号化の連続区間ごとに UTF-8 として検証する。不正なバイト列が U+FFFD を含む実在のエントリを指すことを防ぎ、途中で切れたエスケープは Java 8、11・17、21・25 で例外型とメッセージを切り替える。`--jar-relative-resources` に二重エスケープ、非 ASCII、壊れたエスケープを追加した。
 
 **✅ 実装・比較済み** [JAR リソースの相対 URL](../tests/fixtures/JarRelativeResourceProbe.java) は、同名のエントリを含む 2 個の JAR で列挙順と読み出し元を保持する。親ディレクトリ、JAR ルート、空のパス、フラグメント、パーセント符号化、`sameFile`・`equals` とハッシュ値の整合性、キャッシュ利用時の `FileNotFoundException` を検証した。`bash tests/compare-runtime.sh --jar-relative-resources` でコンパイル後に元の JAR を移動し、OpenJDK 8・11・17・21・25 と Wasmtime の出力が一致した。[Spring Boot の比較](../tests/fixtures/boot/BootProbe.java) でも Java 25 の JarLauncher・WarLauncher で相対 URL の読み出しと `sameFile` を確認した。
 
@@ -1865,6 +1887,8 @@ Java 21 以降の `List.reversed()` は添字と走査方向を反転したラ�
 
 **✅ 比較済み** [HTTP 応答の文字コード判定](../tests/fixtures/HttpContentTypeProbe.java) は Servlet 用の MIME パラメーター解析と分離し、対象 Java バージョンの文字セット別名表を参照する。`bash tests/compare-runtime.sh --http-content-type` で OpenJDK 11・17・21・25 と比較した。空白、引用符、重複指定、別名、未知の文字セットを含む 32 通りの応答に対して、同期・非同期の `ofString()`、`ofLines()`、UTF-8 明示指定の UTF-16 コード単位が一致した。
 
+**実装済み・比較待ち** `HttpCookie` の有効期限と `SimpleDateFormat` で英語の標準時・夏時間の名称を共有した。[Cookie 解析](../tests/fixtures/HttpCookieParseProbe.java) と [日付解析](../tests/fixtures/DateFormatParseProbe.java) に日本標準時、ニューファンドランド標準時、冬の日付に対する夏時間の明示などを追加。地域名の網羅と Java 各版の比較は残る。
+
 **✅ WebSocket の CookieHandler と CookieManager を比較済み** [Cookie の比較](../tests/compare-websocket-cookies.sh) で、OpenJDK 11・17・21・25 の ws と wss について送信ヘッダー、101 と 403 の受信ヘッダー、get と put の例外を確認した。同じアプリで標準 CookieManager に切り替え、受信した Cookie を再接続時に送信するところまで全 8 ケースで一致した。
 
 **✅ WebSocket の TLS 接続を比較済み** `bash tests/compare-runtime.sh --websocket-tls` で OpenJDK 11・17・21・25 と比較した。テスト用証明書を信頼した場合は平文と同じフレーム転送、別の証明書だけを信頼した場合は `SSLHandshakeException` を確認した。不正フレームに対して OpenJDK は切断応答が届く前に接続が閉じる場合があり、届いた場合にコードを検査する。javawc は不正な継続フレームで 1002、不完全な UTF-8 で 1007 の受信を必須としてテストした。送信待ちは最大 1 秒とした。Java 25 では平文と HTTP/2 の TLS プッシュ 3 件も再確認した。
@@ -1998,6 +2022,38 @@ WAR は `compile` と `serve` で配備できる。入口 Servlet を指定す�
 `HttpServletRequest` はヘッダー名と同名の値を列挙する。`getIntHeader()` は Java の整数解析を使い、`getDateHeader()` は HTTP の3種類の日付形式と Unix エポック以前の日付を扱う。Wasmtime サーバーではヘッダー名を小文字に正規化する。[ヘッダーの処理](../src/runtime_cli/binary_servlet/request_headers.rs) · [Tomcat との比較](../tests/fixtures/ServletRequestHeaderProbe.java)
 
 **✅ Servlet の日付ヘッダーを比較済み** [比較用 WAR](../tests/fixtures/ServletDateHeaderProbe.java) で `getDateHeader` の数値オフセット、タイムゾーン名、日付補正、末尾文字、歴史的な日付、例外を比較した。Tomcat 11 と 9 の各 22 件が Core Wasm・WASI HTTP の両方で一致。共通の日付パーサーも OpenJDK 25 と 31 件を照合。
+
+**実装済み・比較待ち** `Locale.LanguageRange` の生成、重み、文字列表現、等価性、
+ハッシュ、`parse(String)` を追加した。`tests/compare-runtime.sh --locale-ranges`
+で重み順、重複、別名、不正な入力、返却リストの変更を比較する。Java 8 は
+257 件、21 は 773 件の別名表を使用する。11.0.29 と 17.0.17 のレジストリから
+生成した表は 25.0.2 の 783 件と順序を含めて一致したため共有する。Java 8 で
+複数の別名に前回の接尾辞が残る場合も比較対象に含めた。
+
+**実装済み・比較待ち** `Locale.LanguageRange.mapEquivalents` と `parse(String, Map)`
+を追加した。`tests/compare-runtime.sh --locale-ranges` の `LocaleEquivalentProbe` で
+最長一致、キーの大文字小文字、置換順、重みと接尾辞の維持、未置換の参照同一性、
+独自 Map の参照順、空・null・不正な置換を比較する。
+
+**実装済み・比較待ち** `Locale.filter`、`filterTags`、`lookup`、`lookupTag` と
+`FilteringMode` の 5 モードを追加した。`tests/compare-runtime.sh --locale-ranges`
+の `LocaleMatchingProbe` で重みゼロ、ワイルドカード、拡張タグ、重複、候補の順序、
+空のリストと変更可能な戻り値を比較する。
+
+**実装済み・比較待ち** `Locale` の ISO 言語・国コード一覧と 3 文字変換、
+Java 9 以降の `Locale.IsoCountryCode` による集合取得を追加した。
+`tests/compare-runtime.sh --locale-iso` で Java 8 固有の AN、未定義コードの例外、
+配列の独立性と集合の変更禁止を比較する。
+
+**実装済み・比較待ち** Java 8 以降の `Locale.Builder` の公開コンストラクターと 13 メソッドを追加。Rust で保持する状態から `build()` ごとに独立した Locale を生成する。[比較用 JAR](../tests/fixtures/LocaleBuilderProbe.java) は `tests/compare-runtime.sh --locale-builder` で、構築後の変更、私用領域、Unicode 拡張、旧形式のロケール、入力エラー後の状態を照合する。
+
+**実装済み・比較待ち** Java 21・25 の `Locale.caseFoldLanguageTag` と Java 8 以降の `IllformedLocaleException` を追加。旧形式のタグ、バリアント、拡張の順序を維持し、Java 21 と 25 で例外のメッセージとエラー位置を切り替える。`tests/compare-runtime.sh --locale-case-fold` に [タグの変換](../tests/fixtures/LocaleCaseFoldProbe.java) と [例外・公開バージョン](../tests/fixtures/LocaleErrorProbe.java) の比較を追加した。
+
+**実装済み・比較待ち** `Locale.getExtensionKeys()`、`getUnicodeLocaleAttributes()`、`getUnicodeLocaleKeys()` は変更不可の集合を返す。拡張キーは `Character.valueOf` でボックス化し、私用領域内のサブタグを除外する。単体 JAR と Servlet の比較に列挙、キーの順序、重複属性、変更操作の確認を追加した。
+
+**実装済み・比較待ち** `Locale.getExtension(char)` と `getUnicodeLocaleType(String)` を追加した。[拡張値の比較](../tests/fixtures/LocaleExtensionProbe.java) は `tests/compare-runtime.sh --locale-extensions` で複数サブタグの型、値なしのキー、私用領域、無効なキー、旧来の日本語カレンダーを確認する。
+
+**実装済み・比較待ち** Tomcat の `org.apache.tomcat.util.http.parser.StandardAcceptLanguageParser` を起動時に指定できる。既定の解析方法を維持し、true の場合は `Locale.forLanguageTag` と同じ処理でスクリプト、Unicode 拡張、私用サブタグを保持する。`tests/compare-servlet.sh --standard-locales` で同じ WAR を Tomcat、コア Wasm、WASI HTTP コンポーネントで比較する。
 
 **✅ Servlet のリクエストロケールを実装・比較済み** [Rust のヘッダー解析](../src/runtime_cli/binary_servlet/request_locales.rs) は複数の `Accept-Language` にまたがって重みが正の候補を 11 件まで読み、重みが等しい場合は出現順を保つ。[WasmGC 側の取得処理](../src/wasm/bytecode/servlet/request_headers.rs) は Tomcat 11.0.27 の既定上限 10 件を超えると上位 10 件を保存し、最初の `getLocale()` または `getLocales()` で `IllegalArgumentException` を投げる。例外捕捉後の再取得、重複、空白区切り、不正な重み、ラッパー、既定ロケールを含む [同じ WAR](../tests/fixtures/ServletRequestLocaleProbe.java) を `bash tests/compare-servlet.sh --locales` で比較した。OpenJDK 25 の Tomcat と通常の Wasm、WASI HTTP コンポーネントで各 17 件の応答が一致した。javawc 側の上限は固定。
 

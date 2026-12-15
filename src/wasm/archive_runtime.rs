@@ -23,6 +23,20 @@ pub mod instant;
 pub mod jar_manifest;
 pub mod legacy_time_zone;
 pub mod local_date;
+pub mod locale_builder {
+    pub const LANGUAGE: i32 = 1;
+    pub const SCRIPT: i32 = 2;
+    pub const REGION: i32 = 3;
+    pub const VARIANT: i32 = 4;
+    pub const TAG: i32 = 5;
+    pub const LOCALE: i32 = 6;
+    pub const EXTENSION: i32 = 7;
+    pub const KEYWORD: i32 = 8;
+    pub const ADD: i32 = 9;
+    pub const REMOVE: i32 = 10;
+    pub const CLEAR: i32 = 11;
+    pub const CLEAR_EXTENSIONS: i32 = 12;
+}
 pub mod management;
 pub mod math;
 pub mod method_metadata;
@@ -1577,6 +1591,7 @@ pub enum Import {
     ArrayIdentityHash,
     RegisterDefinedObjectClass,
     ReadDefinedObjectClass,
+    DefinedObjectSize,
     ReadTransferredObjectClass,
     PublishSharedObject,
     PublishStandardStream,
@@ -1921,6 +1936,19 @@ pub enum Import {
     LocaleText,
     LocaleLanguageTag,
     LocaleParseLanguageTag,
+    LocaleCaseFold,
+    LocaleBuilderNew,
+    LocaleBuilderUpdate,
+    LocaleBuilderBuild,
+    LocaleExtensionValue,
+    LocaleExtensionKeys,
+    LocaleUnicodeNames,
+    LocaleRangeNew,
+    LocaleRangeParse,
+    LocaleRangeKeys,
+    LocaleMatch,
+    LocaleIsoCodes,
+    LocaleIsoThree,
     LocaleDisplayNamePart,
     CurrencyCodeInfo,
     CurrencyRegion,
@@ -2617,6 +2645,9 @@ pub enum Import {
     ZipExtraTimes,
     ZipOutputEntryTimed,
     JarUrlParts,
+    JarUrlLookup,
+    JarUrlCacheGet,
+    JarUrlCachePut,
     ZipFileOpen,
     ZipFileOpenCharset,
     ZipFileOpenBytes,
@@ -2692,6 +2723,7 @@ pub enum Import {
     TraceState,
     BaggageEncode,
     BaggageDecode,
+    DateParse,
 }
 
 impl Import {
@@ -2788,6 +2820,7 @@ impl Import {
             Self::DateCentury => "date-century",
             Self::LegacyDateParse => "legacy-date-parse",
             Self::DateDescribe => "date-describe",
+            Self::DateParse => "date-parse",
             Self::TimeDisplayName => "time-display-name",
             Self::DateSymbolsLoad => "date-symbols-load",
             Self::SqlDateTimeCompose => "sql-date-time-compose",
@@ -2877,6 +2910,7 @@ impl Import {
             Self::ArrayIdentityHash => "array-identity-hash",
             Self::RegisterDefinedObjectClass => "register-defined-object-class",
             Self::ReadDefinedObjectClass => "read-defined-object-class",
+            Self::DefinedObjectSize => "defined-object-size",
             Self::ReadTransferredObjectClass => "read-transferred-object-class",
             Self::PublishSharedObject => "publish-shared-object",
             Self::PublishStandardStream => "publish-standard-stream",
@@ -3245,6 +3279,19 @@ impl Import {
             Self::LocaleText => "locale-text",
             Self::LocaleLanguageTag => "locale-language-tag",
             Self::LocaleParseLanguageTag => "locale-parse-language-tag",
+            Self::LocaleCaseFold => "locale-case-fold",
+            Self::LocaleBuilderNew => "locale-builder-new",
+            Self::LocaleBuilderUpdate => "locale-builder-update",
+            Self::LocaleBuilderBuild => "locale-builder-build",
+            Self::LocaleExtensionValue => "locale-extension-value",
+            Self::LocaleExtensionKeys => "locale-extension-keys",
+            Self::LocaleUnicodeNames => "locale-unicode-names",
+            Self::LocaleRangeNew => "locale-range-new",
+            Self::LocaleMatch => "locale-match",
+            Self::LocaleRangeKeys => "locale-range-keys",
+            Self::LocaleRangeParse => "locale-range-parse",
+            Self::LocaleIsoCodes => "locale-iso-codes",
+            Self::LocaleIsoThree => "locale-iso-three",
             Self::LocaleDisplayNamePart => "locale-display-name-part",
             Self::CurrencyCodeInfo => "currency-code-info",
             Self::CurrencyRegion => "currency-region",
@@ -3947,6 +3994,9 @@ impl Import {
             Self::ZipUnpackTime => "zip-unpack-time",
             Self::ZipExtraTimes => "zip-extra-times",
             Self::ZipOutputEntryTimed => "zip-output-entry-timed",
+            Self::JarUrlLookup => "jar-url-lookup",
+            Self::JarUrlCacheGet => "jar-url-cache-get",
+            Self::JarUrlCachePut => "jar-url-cache-put",
             Self::JarUrlParts => "jar-url-parts",
             Self::ZipFileOpen => "zip-file-open",
             Self::ZipFileOpenCharset => "zip-file-open-charset",
@@ -4167,6 +4217,7 @@ impl Import {
                 &[I64, I32, I32, NULLABLE_ARRAY],
             ),
             Self::DateDescribe => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
+            Self::DateParse => (&[ARRAY_REF], &[I64, I32]),
             Self::TimeDisplayName => (&[STRUCT_REF, ARRAY_REF, I32, I32, I32, I32], &[ARRAY_REF]),
             Self::DateSymbolsLoad => (
                 &[
@@ -4394,6 +4445,7 @@ impl Import {
             Self::ArrayIdentityHash => (&[ARRAY_REF], &[I32]),
             Self::RegisterDefinedObjectClass => (&[STRUCT_REF, I32], &[]),
             Self::ReadDefinedObjectClass => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::DefinedObjectSize => (&[STRUCT_REF], &[I64]),
             Self::ReadTransferredObjectClass => (&[EQ], &[NULLABLE_STRUCT]),
             Self::PublishSharedObject | Self::PublishStandardStream => (&[EQ], &[]),
             Self::RegisterClassHierarchy => (&[STRUCT_REF, ARRAY_REF, I32], &[]),
@@ -4763,6 +4815,34 @@ impl Import {
             ),
             Self::LocaleText | Self::LocaleLanguageTag => (&[STRUCT_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::LocaleParseLanguageTag => (&[STRUCT_REF, STRUCT_REF, ARRAY_REF, I32], &[]),
+            Self::LocaleCaseFold => (&[ARRAY_REF], &[ARRAY_REF, I32]),
+            Self::LocaleBuilderNew => (&[], &[EXTERN_REF]),
+            Self::LocaleBuilderUpdate => (
+                &[EXTERN_REF, I32, I32, NULLABLE_STRUCT, NULLABLE_STRUCT, ARRAY_REF],
+                &[NULLABLE_ARRAY, I32],
+            ),
+            Self::LocaleBuilderBuild => (
+                &[EXTERN_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, I32],
+                &[],
+            ),
+            Self::LocaleExtensionValue => (&[STRUCT_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY, I32]),
+            Self::LocaleExtensionKeys => (&[STRUCT_REF], &[I32]),
+            Self::LocaleUnicodeNames => (
+                &[STRUCT_REF, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[ARRAY_REF],
+            ),
+            Self::LocaleRangeNew => (&[ARRAY_REF, F64, I32], &[ARRAY_REF, I32]),
+            Self::LocaleMatch => (
+                &[ARRAY_REF, ARRAY_REF, I32, I32, NULLABLE_STRUCT, STRUCT_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF, NULLABLE_ARRAY],
+            ),
+            Self::LocaleRangeKeys => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF], &[]),
+            Self::LocaleRangeParse => (
+                &[ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF, I32],
+                &[ARRAY_REF, NULLABLE_ARRAY],
+            ),
+            Self::LocaleIsoCodes => (&[I32, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::LocaleIsoThree => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
             Self::LocaleDisplayNamePart => {
                 (&[STRUCT_REF, STRUCT_REF, ARRAY_REF, I32, I32], &[ARRAY_REF])
             }
@@ -6620,6 +6700,9 @@ impl Import {
             Self::ZipPackTime => (&[I64], &[I64, I32]),
             Self::ZipUnpackTime => (&[I64, I32], &[I64]),
             Self::ZipLocalTime => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I64]),
+            Self::JarUrlLookup => (&[I64, ARRAY_REF], &[I64, I32]),
+            Self::JarUrlCacheGet => (&[ARRAY_REF, I64, STRUCT_REF], &[NULLABLE_STRUCT]),
+            Self::JarUrlCachePut => (&[ARRAY_REF, I64, STRUCT_REF, EXTERN_REF], &[]),
             Self::JarUrlParts => (
                 &[ARRAY_REF, I32],
                 &[

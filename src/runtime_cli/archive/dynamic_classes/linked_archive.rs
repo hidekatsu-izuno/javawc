@@ -445,6 +445,7 @@ pub(super) fn link<T: 'static>(
                 id,
                 Definition {
                     class: Arc::new(class),
+                    shallow_size: None,
                     mirror,
                     dependencies,
                     archive_key: Some(key),

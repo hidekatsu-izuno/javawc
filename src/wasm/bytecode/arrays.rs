@@ -26,6 +26,8 @@ use super::{
 pub(super) use copy::ArrayCopy;
 pub(super) use text::{deep_text, to_string};
 
+pub(super) use crate::wasm::object_layout::element_width;
+
 pub(super) const ARRAY_HEAP: HeapType = HeapType::Abstract {
     shared: false,
     ty: AbstractHeapType::Array,

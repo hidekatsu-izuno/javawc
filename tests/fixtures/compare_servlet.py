@@ -311,6 +311,9 @@ def resumed_tls_sessions(port, certificate):
 
 
 work, classpath, cli, *options = sys.argv[1:]
+standard_locales = options == ["--standard-locales"]
+if standard_locales:
+    options = ["--locales"]
 async_access_probe = options in (["--async-access"], ["--legacy-async-access"])
 async_io_handoff_probe = options == ["--async-io-handoff"]
 header_octets_probe = options in (["--header-octets"], ["--legacy-header-octets"])
@@ -393,6 +396,12 @@ if options == ["--locales"]:
         ("/locale",),
         ("/locale", "en-US-posix,en-GB-oed,ja-JP-u-ca-japanese"),
     )]
+    if standard_locales:
+        cases.extend([
+            ("GET", ("/locale?wrapper", "zh-Hant-TW-u-nu-hanidec", "sr-Latn-RS;q=0.8")),
+            ("GET", ("/locale", "i-klingon,zh-cmn-Hans-CN,en-US-x-lvariant-POSIX")),
+            ("GET", ("/locale", "und-GB,x-private,fr-FR-u-attr-nu-latn-ca-gregory")),
+        ])
 
 if default_mapping_probe:
     cases = [("GET", "/mapping/child")]
@@ -564,6 +573,10 @@ if dynamic_availability:
     cases[6:6] = [("GET", "/supplied")] * 2
 reference_options = ["--listeners"] if dynamic_availability else []
 runtime_options = ["--dir", root / "external"] if upload_probe else []
+locale_properties = []
+if standard_locales:
+    locale_properties = ["-Dorg.apache.tomcat.util.http.parser.StandardAcceptLanguageParser=true"]
+    runtime_options.extend(locale_properties)
 if lifecycle_probe:
     reference_options = ["--lifecycle"]
     cases = [("GET", path) for path in ("/report", "/work", "/report", "/work", "/report")]
@@ -668,7 +681,7 @@ if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdo
         print(f"PASS {name} ({phase} startup rejected)")
     sys.exit(0)
 
-with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
+with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
     expected = [observe(port, *case) for case in cases]
     if context_listener_failure_probe and expected != [(200, b"available")]:
@@ -952,6 +965,10 @@ with server(["java", "-Djava.awt.headless=true", "-cp", classpath,
                      if item[6].startswith(b"java.lang.IllegalArgumentException:")]
         if overflows != [2, 3, 4, 7]:
             raise RuntimeError(f"Unexpected Tomcat locale limits: {overflows}")
+        if standard_locales and (b"zh:Hant:TW:" not in expected[-3][6]
+                                 or b"u-nu-hanidec" not in expected[-3][6]
+                                 or b"tlh:" not in expected[-2][6]):
+            raise RuntimeError(f"Tomcat standard locale parser not active: {expected[-3:]}")
     if options == ["--parameters"]:
         markers = {
             "/params/shared": b"after nested [replacement,",

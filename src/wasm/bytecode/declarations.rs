@@ -75,6 +75,12 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
             "java/util/Scanner" => Some(
                 "Ljava/lang/Object;Ljava/util/Iterator<Ljava/lang/String;>;Ljava/io/Closeable;",
             ),
+            "java/util/Locale$FilteringMode" => {
+                Some("Ljava/lang/Enum<Ljava/util/Locale$FilteringMode;>;")
+            }
+            "java/util/Locale$IsoCountryCode" => {
+                Some("Ljava/lang/Enum<Ljava/util/Locale$IsoCountryCode;>;")
+            }
             "java/lang/Thread$State" => Some("Ljava/lang/Enum<Ljava/lang/Thread$State;>;"),
             "java/math/RoundingMode" => Some("Ljava/lang/Enum<Ljava/math/RoundingMode;>;"),
             "java/nio/file/AccessMode" => Some("Ljava/lang/Enum<Ljava/nio/file/AccessMode;>;"),
@@ -240,6 +246,65 @@ pub(crate) fn platform_method_signature(
             "()Ljava/util/List;",
         ) => {
             return Some("()Ljava/util/List<Ljava/time/chrono/Era;>;");
+        }
+        (
+            "java/util/Locale",
+            "getISOCountries",
+            "(Ljava/util/Locale$IsoCountryCode;)Ljava/util/Set;",
+        ) => {
+            return Some("(Ljava/util/Locale$IsoCountryCode;)Ljava/util/Set<Ljava/lang/String;>;");
+        }
+        (
+            "java/util/Locale$LanguageRange",
+            "parse",
+            "(Ljava/lang/String;Ljava/util/Map;)Ljava/util/List;",
+        ) => {
+            return Some(concat!(
+                "(Ljava/lang/String;Ljava/util/Map<Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;>;)",
+                "Ljava/util/List<Ljava/util/Locale$LanguageRange;>;"
+            ));
+        }
+        (
+            "java/util/Locale$LanguageRange",
+            "mapEquivalents",
+            "(Ljava/util/List;Ljava/util/Map;)Ljava/util/List;",
+        ) => {
+            return Some(concat!(
+                "(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;",
+                "Ljava/util/Map<Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;>;)",
+                "Ljava/util/List<Ljava/util/Locale$LanguageRange;>;"
+            ));
+        }
+        ("java/util/Locale$LanguageRange", "parse", "(Ljava/lang/String;)Ljava/util/List;") => {
+            return Some("(Ljava/lang/String;)Ljava/util/List<Ljava/util/Locale$LanguageRange;>;");
+        }
+        ("java/util/Locale", "filter", "(Ljava/util/List;Ljava/util/Collection;)Ljava/util/List;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/util/Locale;>;)Ljava/util/List<Ljava/util/Locale;>;");
+        }
+        ("java/util/Locale", "filter", "(Ljava/util/List;Ljava/util/Collection;Ljava/util/Locale$FilteringMode;)Ljava/util/List;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/util/Locale;>;Ljava/util/Locale$FilteringMode;)Ljava/util/List<Ljava/util/Locale;>;");
+        }
+        ("java/util/Locale", "filterTags", "(Ljava/util/List;Ljava/util/Collection;)Ljava/util/List;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/lang/String;>;)Ljava/util/List<Ljava/lang/String;>;");
+        }
+        ("java/util/Locale", "filterTags", "(Ljava/util/List;Ljava/util/Collection;Ljava/util/Locale$FilteringMode;)Ljava/util/List;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/lang/String;>;Ljava/util/Locale$FilteringMode;)Ljava/util/List<Ljava/lang/String;>;");
+        }
+        ("java/util/Locale", "lookup", "(Ljava/util/List;Ljava/util/Collection;)Ljava/util/Locale;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/util/Locale;>;)Ljava/util/Locale;");
+        }
+        ("java/util/Locale", "lookupTag", "(Ljava/util/List;Ljava/util/Collection;)Ljava/lang/String;") => {
+            return Some("(Ljava/util/List<Ljava/util/Locale$LanguageRange;>;Ljava/util/Collection<Ljava/lang/String;>;)Ljava/lang/String;");
+        }
+        ("java/util/Locale", "getExtensionKeys", "()Ljava/util/Set;") => {
+            return Some("()Ljava/util/Set<Ljava/lang/Character;>;");
+        }
+        (
+            "java/util/Locale",
+            "getUnicodeLocaleKeys" | "getUnicodeLocaleAttributes",
+            "()Ljava/util/Set;",
+        ) => {
+            return Some("()Ljava/util/Set<Ljava/lang/String;>;");
         }
         ("java/util/ResourceBundle$Control", "getControl" | "getNoFallbackControl", _) => {
             return Some(
@@ -3069,6 +3134,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (PRIVATE | FINAL, "parsedString", "Ljava/lang/String;"),
                 (PRIVATE | FINAL, "errorIndex", "I"),
             ],
+            Builtin::Collections(collections::Class::IllformedLocaleException) => {
+                &[(PRIVATE, "_errIdx", "I")]
+            }
             Builtin::Collections(collections::Class::AbstractList) => &[(
                 PROTECTED | crate::java::classfile::TRANSIENT,
                 "modCount",
@@ -3752,6 +3820,12 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::language::management::jmx::OPEN_TYPE => {
+            Some(&["ALLOWED_CLASSNAMES_LIST", "ALLOWED_CLASSNAMES"])
+        }
+        super::language::management::jmx::SIMPLE_TYPE => {
+            Some(super::language::management::jmx::openmbean::constants())
+        }
         super::language::management::jmx::IMMUTABLE_DESCRIPTOR => Some(&["EMPTY_DESCRIPTOR"]),
         Builtin::Unsupported(super::unsupported::Class::Unsafe) => Some(&["theUnsafe"]),
         Builtin::Unsupported(super::unsupported::Class::Handler) => Some(&["SIG_DFL","SIG_IGN"]),
@@ -3921,6 +3995,9 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
 }
 
 pub(super) fn object_descriptor(builtin: Builtin, name: &str) -> String {
+    if builtin == super::language::management::jmx::OPEN_TYPE && name == "ALLOWED_CLASSNAMES" {
+        return "[Ljava/lang/String;".into();
+    }
     if matches!(builtin,Builtin::CdiLiteral(super::cdiliteral::Class::NamedLiteral)) && name=="INSTANCE" {return "Ljakarta/inject/Named;".into();}
     if matches!(builtin, Builtin::ImageSpi(k) if k.standard().is_some()) {
         return "[Ljava/lang/Class;".into();
@@ -3929,6 +4006,9 @@ pub(super) fn object_descriptor(builtin: Builtin, name: &str) -> String {
 }
 
 pub(super) fn object_constant_declared_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == super::language::management::jmx::OPEN_TYPE && name == "ALLOWED_CLASSNAMES_LIST" {
+        return Builtin::Collections(collections::Class::List);
+    }
     if let Builtin::PrintAttr(kind) = builtin && kind.name().starts_with("javax/print/attribute/standard/MediaSize$") {
         return Builtin::PrintAttr(super::printattr::Class::MediaSize);
     }

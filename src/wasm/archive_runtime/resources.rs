@@ -2,6 +2,7 @@
 //! The guest carries logical offsets. Only the host handles LZ4 and class images.
 mod archive;
 mod index;
+mod jar_urls;
 mod transfer;
 pub(crate) use archive::{is_archive, nested};
 pub(crate) use archive::{virtualize, virtualize_root};

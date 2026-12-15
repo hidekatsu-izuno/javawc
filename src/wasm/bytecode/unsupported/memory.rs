@@ -69,15 +69,6 @@ macro_rules! operations {
 }
 operations!("Boolean"=>"Z","Byte"=>"B","Short"=>"S","Char"=>"C","Int"=>"I","Long"=>"J","Float"=>"F","Double"=>"D","Object"=>"Ljava/lang/Object;");
 
-fn scale(kind: u8) -> i32 {
-    match kind {
-        b'Z' | b'B' => 1,
-        b'S' | b'C' => 2,
-        b'J' | b'D' => 8,
-        _ => 4,
-    }
-}
-
 pub(super) fn emit<R: Read + Seek>(
     name: &str,
     desc: &str,
@@ -133,7 +124,7 @@ pub(super) fn emit<R: Read + Seek>(
                         W::Call(l.class_mirror(heap).1),
                         W::RefEq,
                         W::If(BlockType::Empty),
-                        W::I32Const(scale(d.as_bytes()[1])),
+                        W::I32Const(arrays::element_width(d.as_bytes()[1])),
                         W::Return,
                         W::End,
                     ]);
@@ -180,7 +171,7 @@ fn element<R: Read + Seek>(
     };
     let member = index + 1;
     let old = index + 2;
-    let size = scale(kind);
+    let size = arrays::element_width(kind);
     let ty = component.kind().wasm();
     let mut locals = vec![ValType::I32, PAYLOAD];
     if update {

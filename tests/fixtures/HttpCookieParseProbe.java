@@ -47,6 +47,13 @@ public class HttpCookieParseProbe {
         expiry("out-of-range offset", "Sun Jan 01 2040 12:30:45 GMT+1500", 2208979845L);
         expiry("nested GMT offset", "Sun Jan 01 2040 12:30:45 GMTGMT+02:30", 2209024845L);
         expiry("UTC zone", "Sun Jan 01 2040 12:30:45 GMTUTC", 2209033845L);
+        expiry("Pacific standard", "Sun Jan 01 2040 12:30:45 GMTPST", 2209062645L);
+        expiry("Pacific daylight in January", "Sun Jan 01 2040 12:30:45 GMTpDt", 2209059045L);
+        expiry("Eastern long name", "Sun Jan 01 2040 12:30:45 GMT Eastern Standard Time", 2209051845L);
+        expiry("Japan long name", "Sun Jan 01 2040 12:30:45 GMTJapan Standard Time", 2209001445L);
+        expiry("Central European summer", "Sun Jan 01 2040 12:30:45 GMTCEST", 2209026645L);
+        expiry("Newfoundland half hour", "Sun Jan 01 2040 12:30:45 GMTNewfoundland Standard Time", 2209046445L);
+        expiry("unknown zone", "Sun Jan 01 2040 12:30:45 GMTUnknown", 2209033845L);
         expiry("one-digit time", "Sun, 1 Jan 2040 2:3:4 GMT", 2208996184L);
         expiry("inner spaces", "Sun,  01 Jan 2040 12:30:45 GMT", 2209033845L);
         expiry("Unicode date digits", "Sun, \u0660\u0661 Jan \uff12\uff10\uff14\uff10 12:30:45 GMT", 2209033845L);

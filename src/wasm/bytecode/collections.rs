@@ -289,7 +289,12 @@ pub(super) enum Class {
     ListResourceBundle,
     PropertyResourceBundle,
     Locale,
+    FilteringMode,
     LocaleCategory,
+    IsoCountryCode,
+    IllformedLocaleException,
+    LanguageRange,
+    LocaleBuilder,
     Currency,
     ResourceBundleEnumeration,
     BundleCacheEntry,
@@ -657,7 +662,12 @@ impl Class {
         Self::ListResourceBundle,
         Self::PropertyResourceBundle,
         Self::Locale,
+        Self::FilteringMode,
         Self::LocaleCategory,
+        Self::IsoCountryCode,
+        Self::IllformedLocaleException,
+        Self::LanguageRange,
+        Self::LocaleBuilder,
         Self::Currency,
         Self::ResourceBundleEnumeration,
         Self::BundleCacheEntry,
@@ -1039,7 +1049,12 @@ impl Class {
             Self::ListResourceBundle => "java/util/ListResourceBundle",
             Self::PropertyResourceBundle => "java/util/PropertyResourceBundle",
             Self::Locale => "java/util/Locale",
+            Self::IsoCountryCode => "java/util/Locale$IsoCountryCode",
+            Self::FilteringMode => "java/util/Locale$FilteringMode",
             Self::LocaleCategory => "java/util/Locale$Category",
+            Self::IllformedLocaleException => "java/util/IllformedLocaleException",
+            Self::LanguageRange => "java/util/Locale$LanguageRange",
+            Self::LocaleBuilder => "java/util/Locale$Builder",
             Self::Currency => "java/util/Currency",
             Self::ResourceBundleEnumeration => "sun/util/ResourceBundleEnumeration",
             Self::BundleCacheEntry => "javawc/internal/ResourceBundleCacheEntry",
@@ -1225,7 +1240,7 @@ impl Class {
     }
 
     pub fn since(self) -> u16 {
-        if self == Self::ScannerStream {
+        if matches!(self, Self::ScannerStream | Self::IsoCountryCode) {
             return 9;
         }
         if matches!(
@@ -1385,7 +1400,11 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             class if class.is_interface() => PUBLIC | ABSTRACT | INTERFACE,
+            Self::IsoCountryCode => PUBLIC | ABSTRACT | ENUM | crate::java::classfile::STATIC,
+            Self::FilteringMode => PUBLIC | FINAL | ENUM | crate::java::classfile::STATIC,
             Self::LocaleCategory => PUBLIC | FINAL | ENUM,
+            Self::IllformedLocaleException => PUBLIC,
+            Self::LanguageRange | Self::LocaleBuilder => PUBLIC | FINAL | crate::java::classfile::STATIC,
             Self::RandomWrapper => FINAL,
             Self::CollectorPartition => FINAL,
             Self::PartitionKeys
@@ -1649,7 +1668,8 @@ impl Class {
     pub fn parent(self) -> Builtin {
         Builtin::Collections(match self {
             Self::RandomWrapper => Self::Random,
-            Self::LocaleCategory => return Builtin::Enum,
+            Self::LocaleCategory | Self::FilteringMode | Self::IsoCountryCode => return Builtin::Enum,
+            Self::IllformedLocaleException => return Builtin::RuntimeException,
             Self::ArrayList
             | Self::ArrayListSubList
             | Self::AbstractSubList
@@ -2292,6 +2312,9 @@ impl Class {
             Self::BundleControl => &[PAYLOAD, ValType::I32],
             Self::ListResourceBundle | Self::PropertyResourceBundle => &[PAYLOAD],
             Self::Locale => &[PAYLOAD; 5],
+            Self::IllformedLocaleException => &[ValType::I32],
+            Self::LanguageRange => &[PAYLOAD, ValType::F64, ValType::I32],
+            Self::LocaleBuilder => &[ValType::Ref(wasm_encoder::RefType::EXTERNREF)],
             Self::Currency => currency::FIELDS,
             Self::ResourceBundleEnumeration => &[PAYLOAD; 4],
             Self::BundleCacheEntry => &[

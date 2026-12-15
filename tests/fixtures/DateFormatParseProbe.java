@@ -34,6 +34,8 @@ public final class DateFormatParseProbe {
         TimeZone pacific = http.getTimeZone();
         positioned("same-zone", http, 0, "Thu, 01 Jan 1970 00:00:00 PDT");
         System.out.println("same-zone-identity=" + (pacific == http.getTimeZone()));
+        positioned("japan-long", http, 0, "Sun, 01 Jan 2040 12:30:45 Japan Standard Time");
+        positioned("newfoundland-long", http, 0, "Sun, 01 Jan 2040 12:30:45 Newfoundland Standard Time");
         positioned("utc-zone", http, 0, "Thu, 01 Jan 1970 00:00:00 UTC");
         Format generic = http;
         System.out.println("object=" + ((Date) generic.parseObject("Thu, 01 Jan 1970 00:00:01 GMT")).getTime());

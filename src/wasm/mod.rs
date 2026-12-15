@@ -22,6 +22,7 @@ mod launch;
 mod memory;
 mod network;
 pub mod nio_file_abi;
+mod object_layout;
 mod process;
 mod process_handle;
 mod random;

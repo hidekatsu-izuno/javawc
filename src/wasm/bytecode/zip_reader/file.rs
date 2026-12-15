@@ -36,7 +36,7 @@ const COUNT: u32 = 2;
 const ZIP_FILE: u32 = 0;
 const NEXT: u32 = 1;
 const STREAM_HANDLE: u32 = 0;
-pub(in crate::wasm::bytecode) const STREAM_OWNER: u32 = 1;
+pub(in crate::wasm::bytecode) const STREAM_CONNECTION: u32 = 1;
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 
 pub(super) const FILE_FIELDS: &[ValType] = &[PAYLOAD, EXTERN, ValType::I32];
@@ -416,7 +416,7 @@ impl Method {
                     abi::AVAILABLE => code.extend([W::LocalGet(result), W::I32WrapI64]),
                     abi::CLOSE => {
                         const OWNER: u32 = 3;
-                        field(class, STREAM_OWNER, 0, code);
+                        field(class, STREAM_CONNECTION, 0, code);
                         code.extend([
                             W::LocalTee(OWNER),
                             W::RefIsNull,
@@ -424,11 +424,7 @@ impl Method {
                             W::Return,
                             W::End,
                         ]);
-                        set(class, 0, STREAM_OWNER, [W::RefNull(NULL_REF)], code);
-                        code.extend([
-                            W::LocalGet(OWNER),
-                            W::Call(virtual_call(ZIP, "close", "()V", linker)?),
-                        ]);
+                        crate::wasm::bytecode::resource::close_jar_stream(OWNER, linker, code)?;
                         return Ok(vec![ValType::I64, ValType::I32, PAYLOAD]);
                     }
                     _ => {}

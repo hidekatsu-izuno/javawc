@@ -12,6 +12,30 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 mod constructors;
+use super::super::monitor::Class as MonitorClass;
+use super::super::relation::Class as RelationClass;
+const OPTIONAL_BEANS: &[(Class, Class)] = &[
+    (
+        Monitor(MonitorClass::CounterMonitor),
+        Monitor(MonitorClass::CounterMonitorMBean),
+    ),
+    (
+        Monitor(MonitorClass::GaugeMonitor),
+        Monitor(MonitorClass::GaugeMonitorMBean),
+    ),
+    (
+        Monitor(MonitorClass::StringMonitor),
+        Monitor(MonitorClass::StringMonitorMBean),
+    ),
+    (
+        Relation(RelationClass::RelationSupport),
+        Relation(RelationClass::RelationSupportMBean),
+    ),
+    (
+        Relation(RelationClass::RelationService),
+        Relation(RelationClass::RelationServiceMBean),
+    ),
+];
 
 const NULL: W<'static> = W::RefNull(NULL_REF);
 const OBJECTS: &str = "[Ljava/lang/Object;";
@@ -104,6 +128,11 @@ pub(super) fn possible<R: Read + Seek>(l: &mut Linker<R>) -> bool {
         l.classes.bean_file(name).is_none_or(|file| {
             file.may_instantiate_any(&[
                 builtin(Timer).name(),
+                MonitorClass::CounterMonitor.name(),
+                MonitorClass::GaugeMonitor.name(),
+                MonitorClass::StringMonitor.name(),
+                RelationClass::RelationService.name(),
+                RelationClass::RelationSupport.name(),
                 builtin(ConnectorServer).name(),
                 "java/util/ServiceLoader",
                 "java/beans/Beans",
@@ -164,22 +193,55 @@ fn contracts<R: Read + Seek>(l: &mut Linker<R>) -> Result<Vec<(u32, Contract)>> 
         }
         result.push((owner, contract));
     }
-    for (owner, api) in [(Timer, TimerMBean), (ConnectorServer, ConnectorServerMBean)] {
+    let mut builtins = vec![(Timer, TimerMBean), (ConnectorServer, ConnectorServerMBean)];
+    // bean_file may decompress and parse a class. Check all optional beans
+    // during the same visit, and stop once every contract is needed.
+    let mut needed = [false; OPTIONAL_BEANS.len()];
+    for (slot, &(bean, _)) in needed.iter_mut().zip(OPTIONAL_BEANS) {
+        *slot = l.classes.loaded(bean.name()).is_some();
+    }
+    for name in &names {
+        if needed.iter().all(|&found| found) {
+            break;
+        }
+        let Some(file) = l.classes.bean_file(name) else {
+            needed.fill(true);
+            break;
+        };
+        for (slot, &(bean, _)) in needed.iter_mut().zip(OPTIONAL_BEANS) {
+            *slot = *slot || file.may_instantiate_any(&[bean.name()]);
+        }
+    }
+    for (found, &(bean, api)) in needed.into_iter().zip(OPTIONAL_BEANS) {
+        if found {
+            builtins.push((bean, api));
+        }
+    }
+    for (owner, api) in builtins {
         let mut contract = Contract {
             api: l.classes.load_builtin(builtin(api)),
             ..Contract::default()
         };
-        for (name, descriptor) in
-            super::super::Method::signatures(super::super::Management::Jmx(api))
-        {
-            contract.add(
-                MethodRef {
-                    class: builtin(api).name().into(),
-                    name: name.into(),
-                    descriptor: descriptor.into(),
-                },
-                l,
-            )?;
+        let inherited = match api {
+            Monitor(_) => Some(Monitor(MonitorClass::MonitorMBean)),
+            Relation(RelationClass::RelationSupportMBean) => {
+                Some(Relation(RelationClass::Relation))
+            }
+            _ => None,
+        };
+        for api in [Some(api), inherited].into_iter().flatten() {
+            for (name, descriptor) in
+                super::super::Method::signatures(super::super::Management::Jmx(api))
+            {
+                contract.add(
+                    MethodRef {
+                        class: builtin(api).name().into(),
+                        name: name.into(),
+                        descriptor: descriptor.into(),
+                    },
+                    l,
+                )?;
+            }
         }
         result.push((l.classes.load_builtin(builtin(owner)), contract));
     }

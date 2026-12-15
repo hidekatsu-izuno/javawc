@@ -5,6 +5,18 @@ use wasmtime::{
     StructType, Val, ValType,
 };
 
+// WasmGC roots are reusable only by modules with matching concrete types.
+#[derive(Hash)]
+pub(super) struct StructKey(pub(super) StructType);
+
+impl PartialEq for StructKey {
+    fn eq(&self, other: &Self) -> bool {
+        StructType::eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for StructKey {}
+
 fn header(ty: &StructType) -> usize {
     // Archive modules linked with identity hashes prepend a nullable i31 hash.
     // Earlier archives and modules without identity hashing have payload only.

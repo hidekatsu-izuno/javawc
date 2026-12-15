@@ -312,6 +312,7 @@ enum Task {
     JdbcDriverManager(u8, super::sql::manager::drivers::Operation),
     ServiceAccess(u32),
     ArrayClass,
+    ShallowSize,
     InitializeMirror,
     SerializationLookup,
     SerializationLookupPage(i32),
@@ -3684,6 +3685,10 @@ impl<R: Read + Seek> Linker<R> {
             self.import(Import::ResolveArchiveClassName);
         }
         self.request(Task::ResolveClass)
+    }
+
+    pub(super) fn shallow_size(&mut self) -> u32 {
+        self.request(Task::ShallowSize)
     }
 
     pub fn array_class(&mut self) -> u32 {
@@ -8737,6 +8742,12 @@ impl<R: Read + Seek> Linker<R> {
                 ) = builtin
                 {
                     super::http::proxy::constant(proxy, class, self, &mut code)?;
+                } else if builtin == super::language::management::jmx::OPEN_TYPE {
+                    super::language::management::jmx::openmbean::allowed_constant(
+                        class, name, self, &mut code,
+                    )?;
+                } else if builtin == super::language::management::jmx::SIMPLE_TYPE {
+                    super::language::management::jmx::openmbean::constant(name, self, &mut code)?;
                 } else if builtin == super::language::management::jmx::IMMUTABLE_DESCRIPTOR {
                     for ty in ["[Ljava/lang/String;", "[Ljava/lang/Object;"] {
                         code.push(W::ArrayNewFixed {
@@ -9740,6 +9751,7 @@ enum Definition {
     BeginShutdown,
     MonitorContention(u32),
     ArrayClass(resource::lookup::ArrayClass),
+    ShallowSize,
     InitializeMirror(Signature),
     HandleConstruct,
     DirectHandleDispatch,
@@ -12925,6 +12937,7 @@ fn emit_with_archive<R: Read + Seek>(
                     let (signature, body) = resource::lookup::for_name_set(targets, &mut linker);
                     Definition::Method(signature, body)
                 }
+                Task::ShallowSize => Definition::ShallowSize,
                 Task::ArrayClass => {
                     Definition::ArrayClass(resource::lookup::ArrayClass::new(&mut linker))
                 }
@@ -14476,6 +14489,9 @@ fn emit_with_archive<R: Read + Seek>(
             linker.service_catalogue = Some(catalogue);
         }
         if linker.runtime_class_definition {
+            if linker.indices.contains_key(&Task::ShallowSize) {
+                linker.import(Import::DefinedObjectSize);
+            }
             for kind in [MemberKind::Method, MemberKind::Constructor] {
                 if linker
                     .indices
@@ -15433,6 +15449,11 @@ fn emit_with_archive<R: Read + Seek>(
                 linker
                     .classes
                     .clone_body(cloneable, array_clone, code, failure),
+            ),
+            Definition::ShallowSize => super::language::instrumentation::size::emit(
+                &linker.classes,
+                linker.allocated.iter().rev().copied(),
+                linker.indices.get(&Task::Import(Import::DefinedObjectSize)).copied(),
             ),
             Definition::ArrayClass(layout) => {
                 let signature = layout.signature();

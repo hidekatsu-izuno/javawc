@@ -4,9 +4,22 @@ use hyper::header;
 use javawc::wasm::archive_runtime::SERVLET_MAX_LOCALES;
 use wasmtime::{Caller, Result, Rooted, StructRef};
 
-use crate::runtime_cli::archive::locale::{locale_array, old_language_codes};
+use crate::runtime_cli::archive::locale::{Locale, allocate_locales, old_language_codes};
 
 use super::{GuestArray, Host, active};
+
+// Tomcat reads this flag when its Request class is initialized. Capture it
+// once for the deployment, before application code can mutate properties.
+pub(super) fn standard_parser(environment: &[(String, String)]) -> bool {
+    const PROPERTY: &str = "org.apache.tomcat.util.http.parser.StandardAcceptLanguageParser";
+    environment
+        .iter()
+        .rev()
+        .find(|(name, _)| {
+            name.strip_prefix(javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX) == Some(PROPERTY)
+        })
+        .is_some_and(|(_, value)| value.eq_ignore_ascii_case("true"))
+}
 
 pub(super) fn locales(
     mut caller: Caller<'_, Host>,
@@ -17,6 +30,7 @@ pub(super) fn locales(
     chars: GuestArray,
     array: GuestArray,
 ) -> Result<GuestArray> {
+    let standard = caller.data().standard_accept_language;
     let old_codes = old_language_codes(&caller.data().archive, release);
     let mut preferences: Vec<_> = active(&mut caller, token)
         .into_iter()
@@ -27,18 +41,24 @@ pub(super) fn locales(
         // Tomcat reads one extra positive-weight entry before sorting.
         // The guest caches the first ten and reports overflow on first access.
         .take(SERVLET_MAX_LOCALES as usize + 1)
-        .map(|(quality, tag)| (quality, locale_parts(tag, old_codes)))
+        .map(|(quality, tag)| {
+            let locale = if standard {
+                Locale::from_tag(tag, old_codes)
+            } else {
+                let parts = locale_parts(tag, old_codes);
+                Locale::from_components(parts.each_ref().map(String::as_str))
+            };
+            (quality, locale)
+        })
         .collect();
     preferences.sort_by_key(|(quality, _)| std::cmp::Reverse(*quality));
-    locale_array(
+    allocate_locales(
         caller,
         layout,
         text,
         chars,
         array,
-        preferences
-            .iter()
-            .map(|(_, parts)| parts.iter().map(String::as_str)),
+        preferences.into_iter().map(|(_, locale)| Ok(locale)),
     )
 }
 

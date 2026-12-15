@@ -120,3 +120,37 @@ pub(super) fn text<R: Read + Seek>(
     ]);
     Ok(Vec::new())
 }
+
+pub(super) fn server_text<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (base, _) = l.special_call(
+        class,
+        &MethodRef {
+            class: "javax/management/Notification".into(),
+            name: "toString".into(),
+            descriptor: STRING.into(),
+        },
+        false,
+    )?;
+    c.extend([
+        W::LocalGet(0),
+        W::Call(base),
+        W::Call(word("[mbeanName=", l)),
+    ]);
+    field(class, 7, 0, c);
+    c.extend([
+        W::Call(static_call(
+            class,
+            Builtin::String,
+            "valueOf",
+            "(Ljava/lang/Object;)Ljava/lang/String;",
+            l,
+        )?),
+        W::Call(word("]", l)),
+        W::Call(l.concatenate_strings(4)),
+    ]);
+    Ok(())
+}

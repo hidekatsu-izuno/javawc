@@ -1,6 +1,7 @@
 //! In-process JMX notification values and listener delivery.
 
 mod broadcast;
+mod filter;
 mod value;
 
 use std::io::{Read, Seek};
@@ -35,6 +36,8 @@ const HANDLE: &str =
     "(Ljavax/management/NotificationListener;Ljavax/management/Notification;Ljava/lang/Object;)V";
 pub(super) const CALLBACK: &str = "(Ljavax/management/Notification;Ljava/lang/Object;)V";
 const FILTER: &str = "(Ljavax/management/Notification;)Z";
+pub(super) const SERVER_INIT: &str =
+    "(Ljava/lang/String;Ljava/lang/Object;JLjavax/management/ObjectName;)V";
 const INIT: &str = "(Ljava/lang/String;Ljava/lang/Object;J)V";
 const INIT_TEXT: &str = "(Ljava/lang/String;Ljava/lang/Object;JLjava/lang/String;)V";
 const INIT_TIME: &str = "(Ljava/lang/String;Ljava/lang/Object;JJ)V";
@@ -65,11 +68,14 @@ pub(super) const JOB_FIELDS: &[ValType] = &[PAYLOAD; 3];
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Filter(filter::Op),
     ValueInit { time: bool, text: bool },
     SetSource,
     Get(u32),
     Set(u32),
     ValueText,
+    ServerInit,
+    ServerText,
     InfoInit,
     Types,
     InfoClone,
@@ -86,6 +92,9 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ServerNotification,"<init>",SERVER_INIT)=>Self::ServerInit,
+        (ServerNotification,"getMBeanName","()Ljavax/management/ObjectName;")=>Self::Get(7),
+        (ServerNotification,"toString",STRING)=>Self::ServerText,
         (Notification, "<init>", INIT | INIT_TEXT | INIT_TIME | INIT_FULL) => Self::ValueInit {
             time: matches!(descriptor, INIT_TIME | INIT_FULL), text: matches!(descriptor, INIT_TEXT | INIT_FULL)
         },
@@ -107,6 +116,15 @@ impl Method {
         (NotificationEmitter, "removeNotificationListener", ENTRY) => Self::Abstract,
         (NotificationBroadcaster, "getNotificationInfo", GET_INFO) => Self::Abstract,
         (NotificationListener, "handleNotification", CALLBACK) => Self::Abstract,
+        (ReferenceFilter,"isNotificationEnabled",FILTER)=>Self::Filter(filter::Op::Reference),
+        (FilterSupport|ServerFilter,"<init>","()V")=>Self::Filter(filter::Op::New(class==ServerFilter)),
+        (FilterSupport,"enableType"|"disableType","(Ljava/lang/String;)V")=>Self::Filter(filter::Op::Type(name=="enableType")),
+        (FilterSupport,"disableAllTypes","()V")=>Self::Filter(filter::Op::Clear),
+        (FilterSupport,"getEnabledTypes","()Ljava/util/Vector;")=>Self::Filter(filter::Op::Types),
+        (FilterSupport|ServerFilter,"isNotificationEnabled",FILTER)=>Self::Filter(filter::Op::Accept(class==ServerFilter)),
+        (ServerFilter,"enableAllObjectNames"|"disableAllObjectNames","()V")=>Self::Filter(filter::Op::All(name=="enableAllObjectNames")),
+        (ServerFilter,"enableObjectName"|"disableObjectName","(Ljavax/management/ObjectName;)V")=>Self::Filter(filter::Op::Name(name=="enableObjectName")),
+        (ServerFilter,"getEnabledObjectNames"|"getDisabledObjectNames","()Ljava/util/Vector;")=>Self::Filter(filter::Op::Names(name=="getDisabledObjectNames")),
         (NotificationFilter, "isNotificationEnabled", FILTER) => Self::Abstract,
         (NotificationSupport, "<init>", "()V" | INIT_INFO | INIT_EXEC | INIT_EXEC_INFO) => Self::SupportInit {
             executor: matches!(descriptor, INIT_EXEC | INIT_EXEC_INFO), info: matches!(descriptor, INIT_INFO | INIT_EXEC_INFO)
@@ -122,6 +140,8 @@ impl Method {
 
     pub(super) fn flags(self) -> u16 {
         match self {
+            Self::Filter(filter::Op::New(_) | filter::Op::Reference) => PUBLIC,
+            Self::Filter(_) => PUBLIC | crate::java::classfile::SYNCHRONIZED,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Handle => PROTECTED,
             Self::SupportInit { info: true, .. } => PUBLIC | VARARGS,
@@ -136,6 +156,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Filter(op) => return op.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
             Self::ValueInit { time, text } => value::initialize(class, time, text, linker, code)?,
             Self::Get(slot) => field(class, slot, 0, code),
@@ -144,6 +165,11 @@ impl Method {
                 set(0, class, SOURCE, W::LocalGet(1), code);
                 set(0, class, SERIAL_SOURCE, W::LocalGet(1), code);
             }
+            Self::ServerInit => {
+                value::initialize(class, false, false, linker, code)?;
+                set(0, class, 7, W::LocalGet(4), code);
+            }
+            Self::ServerText => value::server_text(class, linker, code)?,
             Self::ValueText => return value::text(class, linker, code),
             Self::InfoInit => return value::info(class, linker, code),
             Self::Types => return copied_array(class, TYPES, "[Ljava/lang/String;", linker, code),

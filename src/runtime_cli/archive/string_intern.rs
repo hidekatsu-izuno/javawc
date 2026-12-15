@@ -3,29 +3,17 @@
 use std::collections::HashMap;
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
-use wasmtime::{
-    AsContext, Caller, Linker, Result, Rooted, StructRef, StructType, WeakGcRef, error::Context,
-};
+use wasmtime::{AsContext, Caller, Linker, Result, Rooted, StructRef, WeakGcRef, error::Context};
 
 use super::{
     Runtime,
     http::{GuestArray, units},
+    object::StructKey,
 };
-
-#[derive(Hash)]
-struct StringType(StructType);
-
-impl PartialEq for StringType {
-    fn eq(&self, other: &Self) -> bool {
-        StructType::eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for StringType {}
 
 #[derive(Default)]
 pub(super) struct InternedStrings {
-    values: HashMap<(StringType, Vec<u16>), WeakGcRef>,
+    values: HashMap<(StructKey, Vec<u16>), WeakGcRef>,
     epoch: u64,
 }
 
@@ -38,7 +26,7 @@ pub(super) fn link<T: 'static>(
         Import::StringIntern.name(),
         move |mut caller: Caller<'_, T>, string: Rooted<StructRef>, contents: GuestArray| {
             // Modules with distinct GC types cannot exchange their String objects.
-            let class = StringType(string.ty(&caller)?);
+            let class = StructKey(string.ty(&caller)?);
             let key = (class, units(&mut caller, &contents)?);
             let epoch = caller.as_context().gc_weak_collection_epoch();
             let table = &mut state(caller.data_mut()).interned_strings;

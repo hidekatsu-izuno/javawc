@@ -6,6 +6,7 @@ mod factory;
 mod handler;
 pub(super) use handler::FIELD as HANDLER;
 mod jar;
+pub(in crate::wasm::bytecode) use jar::close_jar_stream;
 mod ordinary;
 mod parts;
 mod retry;
@@ -660,6 +661,28 @@ impl UrlMethod {
                     fallback,
                 ]);
             }
+            Self::AbsentString(abi::REF) if linker.classes.target_release() >= 9 => {
+                // Embedded archive URLs store their address and path directly.
+                // Ordinary and custom-handler URLs have already returned above.
+                field(url, 1, 0, &mut code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                field(url, 1, 0, &mut code);
+                code.extend([
+                    W::Call(concat::word("#runtime", linker)),
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "endsWith",
+                        "(Ljava/lang/String;)Z",
+                        linker,
+                    )?),
+                    W::If(BlockType::Empty),
+                    W::Call(concat::word("runtime", linker)),
+                    W::Return,
+                    W::End,
+                    W::End,
+                    W::RefNull(NULL_REF),
+                ]);
+            }
             Self::AbsentString(_) => code.push(W::RefNull(NULL_REF)),
             Self::DefaultPort => http_default_port(url, linker, &mut code)?,
             Self::HashCode => {
@@ -749,6 +772,15 @@ fn jar_identity<R: Read + Seek>(
         W::Call(protocol),
         W::Call(equals),
     ]);
+    if matches!(method, UrlMethod::SameFile) {
+        code.extend([
+            W::Call(concat::word("javawc", linker)),
+            W::LocalGet(0),
+            W::Call(protocol),
+            W::Call(equals),
+            W::I32Or,
+        ]);
+    }
     if !matches!(method, UrlMethod::HashCode) && linker.classes.separate_application_loader() {
         code.extend([
             W::Call(concat::word("nested", linker)),

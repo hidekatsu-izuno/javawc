@@ -1,0 +1,15 @@
+{
+    "rust-analyzer.numThreads": 1,
+    "rust-analyzer.cachePriming.enable": false,
+    "rust-analyzer.checkOnSave": false,
+    "rust-analyzer.lru.capacity": 48,
+    "rust-analyzer.server.extraEnv": {
+        "RAYON_NUM_THREADS": "1",
+        "CARGO_BUILD_JOBS": "1"
+    },
+    "files.watcherExclude": {
+        "**/target/**": true,
+        "**/third_party/openjdk/**": true,
+        "**/third_party/tomcat/**": true
+    }
+}

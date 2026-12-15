@@ -122,6 +122,10 @@ impl Class {
         Self::ALL
             .into_iter()
             .chain(
+                management::jmx::extensions()
+                    .map(|k| Self::Management(management::Class::Jmx(k))),
+            )
+            .chain(
                 management::telemetry::signals::classes()
                     .chain(management::telemetry::values::classes())
                     .map(|k| Self::Management(management::Class::Telemetry(k))),
@@ -438,6 +442,7 @@ impl Class {
         Self::Management(management::Class::Jmx(management::jmx::Class::RepoImpl)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Server)),
         Self::Management(management::Class::Jmx(management::jmx::Class::ServerImpl)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ServerNotification)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Query)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Dynamic)),
         Self::Management(management::Class::Jmx(management::jmx::Class::StandardAdapter)),

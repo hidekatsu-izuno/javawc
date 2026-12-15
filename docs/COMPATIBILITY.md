@@ -888,7 +888,21 @@ unloading or every implicit resolution performed during JVM verification.
 Run [the agent class comparison](../tests/compare-agent-classes.sh) with
 a Spring Boot loader JAR to include nested dependencies in JARs and WARs.
 
-Object sizing, class path changes and named module changes remain unsupported. A failed agent prevents application
+The implementation of `Instrumentation.getObjectSize` is awaiting comparison
+with OpenJDK. It estimates shallow size using a 12-byte instance header,
+16-byte array header, four-byte references and eight-byte alignment. Linked
+application classes use their declared instance fields and inherited layout.
+For runtime definitions, the host follows resolved superclass identities so
+different loaders can define the same binary name with different fields.
+The host caches the result on the class definition. Estimates for strings,
+common exceptions, reference types and selected collections use Java field
+layouts, including fields of abstract bases omitted by the Rust implementation.
+Array elements use the same widths as `Unsafe.arrayIndexScale`. Estimates for
+Rust-backed types, runtime-defined classes and VM-specific layouts can differ
+from HotSpot. The estimate excludes memory held by referenced objects.
+
+Class path changes and named module changes remain unsupported.
+A failed agent prevents application
 startup. JavaWC omits the JVM's native instrumentation diagnostics and
 some reflection frames. Run [the launcher agent comparison](../tests/compare-launcher-agent.sh)
 with a Spring Boot loader JAR to include executable JAR and WAR layouts.
@@ -1436,6 +1450,12 @@ determines the base URL for its manifest. A dependency reached through a
 symbolic link resolves its own manifest relative to that link.
 Run `bash tests/compare-runtime.sh --manifest-symlinks` to compare both
 cases, including a cycle back to the application.
+
+Local manifest dependencies include the URL query in the file name, as
+in OpenJDK's Unix file loader. For example, `lib.jar?rev=2` looks for a
+file with that literal name. Percent escapes are decoded and `+` stays
+literal. The comparison in `tests/compare-runtime.sh --manifest-queries`
+covers transitive dependencies and resource order and awaits execution.
 
 Class path URL deduplication ignores fragments. When the first reference
 to a JAR contains a fragment, Java 8 and 11 skip that JAR. Java 17, 21
@@ -3214,6 +3234,35 @@ Missing entries raise `FileNotFoundException` even when the archive is
 already cached. Run `bash tests/compare-runtime.sh --jar-relative-resources`
 to compare two JARs containing the same resource names. The test moves
 the original JARs away before running the Wasm artifact.
+
+On Java 9 and later, a JAR entry URL ending in the exact fragment
+`#runtime` propagates the fragment to `JarURLConnection.getJarFileURL()`
+and requests `JarFile.runtimeVersion()`. Explicit paths under
+`META-INF/versions/` still name physical entries.
+
+The compiler indexes deployment URLs and Spring Boot `nested:` aliases
+in the packed resources. Lookup preserves the first class path match and
+uses the resource block cache. Unmatched URLs still go through the mounted
+file checks.
+
+Within a Wasmtime store, cached connections to embedded and mounted JARs
+share a Java `JarFile` for the same archive URL, resource identity and
+WasmGC type. Each connection retains its own `JarEntry` even after close.
+Its content length reflects edits to that entry alone. Asking for the entry
+of an archive root connects and returns null.
+The base and runtime views use separate cache keys. Closing
+a shared file removes it from the cache. A stream opened with caching
+disabled closes its private file independently. The comparison in
+`tests/compare-runtime.sh --jar-runtime-fragment` covers both sources,
+missing entries, cache invalidation and reopening. Execution is pending.
+
+A JAR connection decodes consecutive percent escapes as strict UTF-8 when
+the connection is created. A literal plus sign stays unchanged. Malformed
+UTF-8 raises `IllegalArgumentException`. A truncated escape raises
+`StringIndexOutOfBoundsException` on Java 8, `IndexOutOfBoundsException`
+on Java 11 and 17, and `IllegalArgumentException` on Java 21 and 25.
+The additional cases in `--jar-relative-resources` are pending comparison.
+Recompile existing Wasm artifacts to use the new exception mapping.
 
 An explicit class path lookup such as `META-INF/versions/17/config.txt`
 uses the physical entry, even on Java 8 or without a `Multi-Release`
@@ -5103,6 +5152,79 @@ throws `IllegalArgumentException`. If the servlet catches it, subsequent
 calls return the top ten from that initial set. The limit follows Tomcat
 11.0.27's default connector setting and is fixed in JavaWC. Requests without
 a usable preference fall back to the default locale.
+By default, scripts such as `Hant` are stored as legacy variants. Pass
+`-Dorg.apache.tomcat.util.http.parser.StandardAcceptLanguageParser=true`
+to `javawc-cli serve` to use the runtime's `Locale.forLanguageTag` parser.
+The deployment reads the flag once at startup. This mode preserves script,
+Unicode locale extensions and private-use subtags. Its Tomcat comparison
+(`tests/compare-servlet.sh --standard-locales`) is pending.
+`Locale.LanguageRange.parse(String)` handles weighted language priorities and
+returns a mutable list. The application parser and the Servlet container
+parser have separate rules for invalid input. The two-argument
+`parse` applies `mapEquivalents` after expanding built-in aliases. Rust
+selects the longest matching subtag prefix. The guest reads the original
+map key and preserves each replacement's order, the unmatched suffix,
+and the original weight. Unmatched ranges retain their object identity.
+Keys and input ranges are read through collection snapshots, so custom
+collections that distinguish iteration from `toArray()` can observe a
+different access pattern.
+
+The alias tables track specific OpenJDK updates. Java 8 also retains
+suffixes from earlier expansions of multi-valued aliases within a runtime.
+
+| Target | OpenJDK data source | Registry date | Keys |
+| --- | --- | --- | ---: |
+| 8 | [8u472-b08](https://github.com/openjdk/jdk8u/blob/jdk8u472-b08/jdk/make/data/lsrdata/language-subtag-registry.txt) | 2019-09-16 | 257 |
+| 11 | [11.0.29+7](https://github.com/openjdk/jdk11u/blob/jdk-11.0.29%2B7/make/data/lsrdata/language-subtag-registry.txt) | 2025-05-15 | 783 |
+| 17 | [17.0.17+10](https://github.com/openjdk/jdk17u/blob/jdk-17.0.17%2B10/make/data/lsrdata/language-subtag-registry.txt) | 2025-05-15 | 783 |
+| 21 | 21.0.2+13 `lib/src.zip` | 2023-05-11 | 773 |
+| 25 | 25.0.2 `lib/src.zip` | 2025-05-15 | 783 |
+
+Regenerate the tables with the two source archives and the registry files
+linked above. The generator verifies that the Java 11 and 17 outputs match
+the Java 25 table byte for byte before sharing it. Other patch levels may
+have different aliases.
+
+```sh
+python3 tools/locale-equivalents.py "$JDK21/lib/src.zip" "$JDK25/lib/src.zip" \
+  --registry 8 "$REGISTRY8" --registry 11 "$REGISTRY11" --registry 17 "$REGISTRY17"
+```
+
+`Locale.filter` and `filterTags` implement all five filtering modes.
+`lookup` and `lookupTag` shorten each range at subtag boundaries and skip
+dangling extension keys. The Java 8 profile lowercases ordinary matches.
+For a wildcard filter, Java 8 retains duplicates, Java 11 and 17 restart in
+candidate order, and Java 21 and 25 keep prior matches first. The comparison
+option for parsing and matching is `tests/compare-runtime.sh --locale-ranges`.
+Execution is pending.
+
+`Locale` uses fixed-width ISO tables extracted from OpenJDK 25 with
+`python3 tools/locale-iso.py "$JAVA_HOME/lib/src.zip"`. Java 8 adds AN (ANT)
+for the Netherlands Antilles. The array methods return defensive copies.
+Java 9 and later expose cached immutable country sets for all three
+`IsoCountryCode` constants. The runtime represents the constants with a
+single enum class. Reflection on constant-specific subclasses differs from
+OpenJDK. Comparison with `tests/compare-runtime.sh --locale-iso` is pending.
+
+The runtime stores each `Locale.Builder` in a Wasmtime external reference.
+Each call to `build()` creates a separate snapshot. The builder keeps private
+use subtags until that point, so `clearExtensions()` also removes any variant
+introduced by `x-lvariant`. The [builder comparison](../tests/fixtures/LocaleBuilderProbe.java)
+in `tests/compare-runtime.sh --locale-builder` awaits execution.
+
+Java 21 and 25 expose `Locale.caseFoldLanguageTag`. It checks the full tag
+and preserves variant spelling and extension order. Invalid tags raise
+`IllformedLocaleException`. The Java 21 profile uses the original message
+prefix and an error index of -1. Java 25 includes the position of the first
+invalid subtag. The comparison in `tests/compare-runtime.sh --locale-case-fold`
+is pending.
+
+The same extension lookup serves request locales and ordinary Java locales.
+`getUnicodeLocaleType` distinguishes missing keys from empty types and keeps
+multi-subtag values intact. Extension keys, Unicode attributes and Unicode
+keyword names are exposed as unmodifiable sets. Private-use subtags do
+not contribute additional keys. The [standalone comparison](../tests/fixtures/LocaleExtensionProbe.java)
+runs with `tests/compare-runtime.sh --locale-extensions` and awaits verification.
 Run `bash tests/compare-servlet.sh --locales` to compare
 [the same WAR](../tests/fixtures/ServletRequestLocaleProbe.java) on Tomcat,
 the core Wasm server, and the WASI HTTP component.
@@ -7204,8 +7326,10 @@ sends propagate handler failures. `getCookies()` returns an unmodifiable
 live view of the membership. Domain and origin indexes preserve the
 effective URI objects across lookups and prune stale entries on matching
 reads. The parser checks numeric overflow, weekday and date consistency,
-two-digit years and numeric GMT offsets. Some named time zones in legacy
-expiry dates remain unsupported.
+two-digit years and numeric GMT offsets. Legacy expiry dates share English
+time zone names with `SimpleDateFormat`. The parser distinguishes explicit
+standard and daylight names even when the date falls outside daylight saving
+time. Coverage of regional names is partial and the new cases await comparison.
 
 Run `tests/compare-http-cookies.sh` for the store and parser comparisons.
 Add `--loopback` on Java 11 or later to check the actual Cookie headers

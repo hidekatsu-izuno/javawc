@@ -1,6 +1,7 @@
 //! Mutable native state for Calendar and GregorianCalendar.
 
 pub(super) mod civil;
+mod date_parse;
 pub(super) mod parse;
 mod roll;
 
@@ -105,6 +106,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    date_parse::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::CalendarNew.name(),

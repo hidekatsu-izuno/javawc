@@ -1,0 +1,783 @@
+-alalc97 -heploc
+-bu -mm
+-cd -zr
+-dd -de
+-de -dd
+-fr -fx
+-fx -fr
+-heploc -alalc97
+-mm -bu
+-tl -tp
+-tp -tl
+-yd -ye
+-ye -yd
+-zr -cd
+aam aas
+aao ar-aao
+aas aam
+abh ar-abh
+abv ar-abv
+acm ar-acm
+acn xia
+acq ar-acq
+acw ar-acw
+acx ar-acx
+acy ar-acy
+adf ar-adf
+adp dz
+ads sgn-ads
+adx pcr
+aeb ajt ar-aeb
+aec ar-aec
+aed sgn-aed
+aen sgn-aen
+afb ar-afb
+afg sgn-afg
+ajp apc ar-ajp ar-apc
+ajs sgn-ajs
+ajt aeb ar-aeb
+ami i-ami
+aog myd
+apc ajp ar-ajp ar-apc
+apd ar-apd
+ar-aao aao
+ar-abh abh
+ar-abv abv
+ar-acm acm
+ar-acq acq
+ar-acw acw
+ar-acx acx
+ar-acy acy
+ar-adf adf
+ar-aeb aeb ajt
+ar-aec aec
+ar-afb afb
+ar-ajp apc ajp ar-apc
+ar-apc apc ajp ar-ajp
+ar-apd apd
+ar-arb arb
+ar-arq arq
+ar-ars ars
+ar-ary ary
+ar-arz arz
+ar-auz auz
+ar-avl avl
+ar-ayh ayh
+ar-ayl ayl
+ar-ayn ayn
+ar-ayp ayp
+ar-bbz bbz
+ar-pga pga
+ar-shu shu
+ar-ssh ssh
+arb ar-arb
+arq ar-arq
+ars ar-ars
+art-lojban jbo
+ary ar-ary
+arz ar-arz
+asd snz
+ase sgn-ase sgn-us
+asf sgn-asf
+asp sgn-asp
+asq sgn-asq
+asw sgn-asw
+aue ktz
+auz ar-auz
+avl ar-avl
+ayh ar-ayh
+ayl ar-ayl
+ayn ar-ayn
+ayp ar-ayp
+ayx nun
+bbz ar-bbz
+bcg bgm
+bfi sgn-bfi sgn-gb
+bfk sgn-bfk
+bfy ppa
+bgm bcg
+bic bir
+bir bic
+bjd drl
+bjn ms-bjn
+blg iba snb
+bmf krm
+bnn i-bnn
+bog sgn-bog
+bpp nxu
+bqn sgn-bqn
+bqy sgn-bqy
+btj ms-btj
+bve ms-bve
+bvl sgn-bvl
+bvu ms-bvu
+bzs sgn-bzs sgn-br
+cax xba
+cbr nom
+ccq rki ybd
+cdo zh-cdo
+cds sgn-cds
+cir meg
+cjr mom
+cjy zh-cjy
+cka cmr
+cmk xch
+cmn zh-cmn zh-guoyu
+cmn-hans zh-cmn-hans
+cmn-hant zh-cmn-hant
+cmr cka
+cnp zh-cnp
+coa ms-coa
+coy pij nts
+cpx zh-cpx
+cqu quh
+crr pmk
+csc sgn-csc
+csd sgn-csd
+cse sgn-cse
+csf sgn-csf
+csg sgn-csg
+csl sgn-csl
+csn sgn-csn sgn-co
+csp zh-csp
+csq sgn-csq
+csr sgn-csr
+csx sgn-csx
+czh zh-czh
+czo zh-czo
+dek sqm
+dev gav
+dif dit
+dit dif
+dmw xrq
+doq sgn-doq
+drh khk
+drl bjd
+drr kzk gli
+drw prs tnf
+dse sgn-dse sgn-nl
+dsl sgn-dsl sgn-dk
+dsz sgn-dsz
+dtp ktr kzj kzt tdu
+dup ms-dup
+duz guv
+dz adp
+ecs sgn-ecs
+ehs sgn-ehs
+eko nte
+ema uok
+en-gb-oed en-gb-oxendict
+en-gb-oxendict en-gb-oed
+esl sgn-esl
+esn sgn-esn
+eso sgn-eso
+eth sgn-eth
+fcs sgn-fcs
+fse sgn-fse
+fsl sgn-fsl sgn-fr
+fss sgn-fss
+gal ilw
+gan zh-gan
+gav dev
+gdj kvs
+gds sgn-gds
+gfx vaj mwj oun
+ggn gvr
+gli kzk drr
+gom kok-gom
+gse sgn-gse
+gsg sgn-gsg sgn-de
+gsm sgn-gsm
+gss sgn-gss sgn-gr
+gti nyc
+gu prp
+gus sgn-gus
+guv duz
+gvr ggn
+hab sgn-hab
+haf sgn-haf
+hak zh-hak i-hak zh-hakka
+hds sgn-hds
+he iw
+hji ms-hji
+hks sgn-hks
+hle sca
+hnm zh-hnm
+hos sgn-hos
+hps sgn-hps
+hrr jal
+hsh sgn-hsh
+hsl sgn-hsl
+hsn zh-hsn zh-xiang
+huw pmc
+i-ami ami
+i-bnn bnn
+i-hak hak zh-hak zh-hakka
+i-klingon tlh
+i-lux lb
+i-navajo nv
+i-pwn pwn
+i-tao tao
+i-tay tay
+i-tsu tsu
+iba blg snb
+ibi opa
+icl sgn-icl
+id in
+iks sgn-iks
+ils sgn-ils
+ilw gal
+in id
+inl sgn-inl
+ins sgn-ins
+ise sgn-ise sgn-it
+isg sgn-isg sgn-ie
+isr sgn-isr
+iw he
+jak ms-jak
+jal hrr
+jax ms-jax
+jbo art-lojban
+jcs sgn-jcs
+jeg oyb skk thx
+jhs sgn-jhs
+ji yi
+jks sgn-jks
+jls sgn-jls
+jos sgn-jos
+jsl sgn-jsl sgn-jp
+jus sgn-jus
+jv jw
+jw jv
+kak tne
+kdz ncp
+kgc tdf
+kgh kml
+kgi sgn-kgi
+kgm plu
+khk drh
+kjh zkb
+kmb smd
+kml kgh
+knn kok-knn
+koj kwv
+kok-gom gom
+kok-knn knn
+krm bmf
+kru kxl
+ksp lak
+ktr dtp kzj kzt tdu
+ktz aue
+kvb ms-kvb
+kvk sgn-kvk
+kvr ms-kvr
+kvs gdj
+kwq yam
+kwv koj
+kxd ms-kxd
+kxe tvd
+kxl kru
+kxr pat
+kzj dtp ktr kzt tdu
+kzk drr gli
+kzt dtp ktr kzj tdu
+lak ksp
+lb i-lux
+lbs sgn-lbs
+lce ms-lce
+lcf ms-lcf
+lcq ppr
+lgs sgn-lgs
+lii raq
+liw ms-liw
+llo ngt
+lls sgn-lls
+lmm rmx
+lrr yma
+lsb sgn-lsb
+lsc sgn-lsc
+lsg sgn-lsg
+lsl sgn-lsl
+lsn sgn-lsn
+lso sgn-lso
+lsp sgn-lsp
+lst sgn-lst
+lsv sgn-lsv
+lsw sgn-lsw
+lsy sgn-lsy
+ltg lv-ltg
+luh zh-luh
+lv-ltg ltg
+lv-lvs lvs
+lvs lv-lvs
+lws sgn-lws
+lzh zh-lzh
+max ms-max
+mdl sgn-mdl
+meg cir
+meo ms-meo
+mfa ms-mfa
+mfb ms-mfb
+mfs sgn-mfs sgn-mx
+min ms-min
+mnp zh-mnp
+mo ro
+mom cjr
+mqg ms-mqg
+mre sgn-mre
+mry mst myt
+ms-bjn bjn
+ms-btj btj
+ms-bve bve
+ms-bvu bvu
+ms-coa coa
+ms-dup dup
+ms-hji hji
+ms-jak jak
+ms-jax jax
+ms-kvb kvb
+ms-kvr kvr
+ms-kxd kxd
+ms-lce lce
+ms-lcf lcf
+ms-liw liw
+ms-max max
+ms-meo meo
+ms-mfa mfa
+ms-mfb mfb
+ms-min min
+ms-mqg mqg
+ms-msi msi
+ms-mui mui
+ms-orn orn
+ms-ors ors
+ms-pel pel
+ms-pse pse
+ms-tmw tmw
+ms-urk urk
+ms-vkk vkk
+ms-vkt vkt
+ms-xmm xmm
+ms-zlm zlm
+ms-zmi zmi
+ms-zsm zsm
+msd sgn-msd
+msi ms-msi
+msr sgn-msr
+mst mry myt
+mtm ymt
+mui ms-mui
+mwj vaj gfx oun
+myd aog
+myt mry mst
+mzc sgn-mzc
+mzg sgn-mzg
+mzy sgn-mzy
+nad xny
+nan zh-nan zh-min-nan
+nb no-bok
+nbr nns
+nbs sgn-nbs
+ncp kdz
+ncs sgn-ncs sgn-ni
+ngt llo
+ngv nnx
+nn no-nyn
+nns nbr
+nnx ngv
+no-bok nb
+no-nyn nn
+nom cbr
+nsi sgn-nsi
+nsl sgn-nsl sgn-no
+nsp sgn-nsp
+nsr sgn-nsr
+nte eko
+nts pij coy
+nun ayx
+nv i-navajo
+nxu bpp
+nyc gti
+nzs sgn-nzs
+okl sgn-okl
+ola thw
+opa ibi
+orn ms-orn
+ors ms-ors
+oun vaj gfx mwj
+oyb jeg skk thx
+pat kxr
+pcr adx
+pel ms-pel
+pga ar-pga
+pgz sgn-pgz
+phr pmu
+pij coy nts
+pks sgn-pks
+plu kgm
+pmc huw
+pmk crr
+pmu phr
+ppa bfy
+ppr lcq
+prl sgn-prl
+prp gu
+prs drw tnf
+prt pry
+pry prt
+prz sgn-prz
+psc sgn-psc
+psd sgn-psd
+pse ms-pse
+psg sgn-psg
+psl sgn-psl
+pso sgn-pso
+psp sgn-psp
+psr sgn-psr sgn-pt
+pub puz
+puz pub
+pwn i-pwn
+pys sgn-pys
+quh cqu
+raq lii
+ras tie
+rib sgn-rib
+rki ccq ybd
+rms sgn-rms
+rmx lmm
+rnb sgn-rnb
+ro mo
+rsi sgn-rsi
+rsl sgn-rsl
+rsm sgn-rsm
+rsn sgn-rsn
+sca hle
+scv zir
+sdl sgn-sdl
+sfb sgn-sfb sgn-be-fr
+sfs sgn-sfs sgn-za
+sgg sgn-sgg sgn-ch-de
+sgn-ads ads
+sgn-aed aed
+sgn-aen aen
+sgn-afg afg
+sgn-ajs ajs
+sgn-ase ase sgn-us
+sgn-asf asf
+sgn-asp asp
+sgn-asq asq
+sgn-asw asw
+sgn-be-fr sfb sgn-sfb
+sgn-be-nl vgt sgn-vgt
+sgn-bfi bfi sgn-gb
+sgn-bfk bfk
+sgn-bog bog
+sgn-bqn bqn
+sgn-bqy bqy
+sgn-br bzs sgn-bzs
+sgn-bvl bvl
+sgn-bzs bzs sgn-br
+sgn-cds cds
+sgn-ch-de sgg sgn-sgg
+sgn-co csn sgn-csn
+sgn-csc csc
+sgn-csd csd
+sgn-cse cse
+sgn-csf csf
+sgn-csg csg
+sgn-csl csl
+sgn-csn csn sgn-co
+sgn-csq csq
+sgn-csr csr
+sgn-csx csx
+sgn-de gsg sgn-gsg
+sgn-dk dsl sgn-dsl
+sgn-doq doq
+sgn-dse dse sgn-nl
+sgn-dsl dsl sgn-dk
+sgn-dsz dsz
+sgn-ecs ecs
+sgn-ehs ehs
+sgn-es ssp sgn-ssp
+sgn-esl esl
+sgn-esn esn
+sgn-eso eso
+sgn-eth eth
+sgn-fcs fcs
+sgn-fr fsl sgn-fsl
+sgn-fse fse
+sgn-fsl fsl sgn-fr
+sgn-fss fss
+sgn-gb bfi sgn-bfi
+sgn-gds gds
+sgn-gr gss sgn-gss
+sgn-gse gse
+sgn-gsg gsg sgn-de
+sgn-gsm gsm
+sgn-gss gss sgn-gr
+sgn-gus gus
+sgn-hab hab
+sgn-haf haf
+sgn-hds hds
+sgn-hks hks
+sgn-hos hos
+sgn-hps hps
+sgn-hsh hsh
+sgn-hsl hsl
+sgn-icl icl
+sgn-ie isg sgn-isg
+sgn-iks iks
+sgn-ils ils
+sgn-inl inl
+sgn-ins ins
+sgn-ise ise sgn-it
+sgn-isg isg sgn-ie
+sgn-isr isr
+sgn-it ise sgn-ise
+sgn-jcs jcs
+sgn-jhs jhs
+sgn-jks jks
+sgn-jls jls
+sgn-jos jos
+sgn-jp jsl sgn-jsl
+sgn-jsl jsl sgn-jp
+sgn-jus jus
+sgn-kgi kgi
+sgn-kvk kvk
+sgn-lbs lbs
+sgn-lgs lgs
+sgn-lls lls
+sgn-lsb lsb
+sgn-lsc lsc
+sgn-lsg lsg
+sgn-lsl lsl
+sgn-lsn lsn
+sgn-lso lso
+sgn-lsp lsp
+sgn-lst lst
+sgn-lsv lsv
+sgn-lsw lsw
+sgn-lsy lsy
+sgn-lws lws
+sgn-mdl mdl
+sgn-mfs mfs sgn-mx
+sgn-mre mre
+sgn-msd msd
+sgn-msr msr
+sgn-mx mfs sgn-mfs
+sgn-mzc mzc
+sgn-mzg mzg
+sgn-mzy mzy
+sgn-nbs nbs
+sgn-ncs ncs sgn-ni
+sgn-ni ncs sgn-ncs
+sgn-nl dse sgn-dse
+sgn-no nsl sgn-nsl
+sgn-nsi nsi
+sgn-nsl nsl sgn-no
+sgn-nsp nsp
+sgn-nsr nsr
+sgn-nzs nzs
+sgn-okl okl
+sgn-pgz pgz
+sgn-pks pks
+sgn-prl prl
+sgn-prz prz
+sgn-psc psc
+sgn-psd psd
+sgn-psg psg
+sgn-psl psl
+sgn-pso pso
+sgn-psp psp
+sgn-psr psr sgn-pt
+sgn-pt psr sgn-psr
+sgn-pys pys
+sgn-rib rib
+sgn-rms rms
+sgn-rnb rnb
+sgn-rsi rsi
+sgn-rsl rsl
+sgn-rsm rsm
+sgn-rsn rsn
+sgn-sdl sdl
+sgn-se swl sgn-swl
+sgn-sfb sfb sgn-be-fr
+sgn-sfs sfs sgn-za
+sgn-sgg sgg sgn-ch-de
+sgn-sgx sgx
+sgn-slf slf
+sgn-sls sls
+sgn-sqk sqk
+sgn-sqs sqs
+sgn-sqx sqx
+sgn-ssp ssp sgn-es
+sgn-ssr ssr
+sgn-svk svk
+sgn-swl swl sgn-se
+sgn-syy syy
+sgn-szs szs
+sgn-tse tse
+sgn-tsm tsm
+sgn-tsq tsq
+sgn-tss tss
+sgn-tsy tsy
+sgn-tza tza
+sgn-ugn ugn
+sgn-ugy ugy
+sgn-ukl ukl
+sgn-uks uks
+sgn-us ase sgn-ase
+sgn-vgt vgt sgn-be-nl
+sgn-vsi vsi
+sgn-vsl vsl
+sgn-vsv vsv
+sgn-wbs wbs
+sgn-xki xki
+sgn-xml xml
+sgn-xms xms
+sgn-yds yds
+sgn-ygs ygs
+sgn-yhs yhs
+sgn-ysl ysl
+sgn-ysm ysm
+sgn-za sfs sgn-sfs
+sgn-zib zib
+sgn-zsl zsl
+sgx sgn-sgx
+shu ar-shu
+sjc zh-sjc
+skk oyb jeg thx
+slf sgn-slf
+sls sgn-sls
+smd kmb
+snb iba blg
+snz asd
+sqk sgn-sqk
+sqm dek
+sqs sgn-sqs
+sqx sgn-sqx
+ssh ar-ssh
+ssp sgn-ssp sgn-es
+ssr sgn-ssr
+svk sgn-svk
+sw-swc swc
+sw-swh swh
+swc sw-swc
+swh sw-swh
+swl sgn-swl sgn-se
+syy sgn-syy
+szd umi
+szs sgn-szs
+taj tsf
+tao i-tao
+tay i-tay
+tdf kgc
+tdg tmk
+tdu dtp ktr kzj kzt
+thc tpo
+thw ola
+thx oyb jeg skk
+tie ras
+tkk twm
+tlh i-klingon
+tlw weo
+tmk tdg
+tmp tyj
+tmw ms-tmw
+tne kak
+tnf prs drw
+tpn tpw
+tpo thc
+tpw tpn
+tse sgn-tse
+tsf taj
+tsm sgn-tsm
+tsq sgn-tsq
+tss sgn-tss
+tsu i-tsu
+tsy sgn-tsy
+tvd kxe
+twm tkk
+tyj tmp
+tza sgn-tza
+ugn sgn-ugn
+ugy sgn-ugy
+ukl sgn-ukl
+uks sgn-uks
+umi szd
+uok ema
+urk ms-urk
+uz-uzn uzn
+uz-uzs uzs
+uzn uz-uzn
+uzs uz-uzs
+vaj gfx mwj oun
+vgt sgn-vgt sgn-be-nl
+vkk ms-vkk
+vkt ms-vkt
+vsi sgn-vsi
+vsl sgn-vsl
+vsv sgn-vsv
+waw xkh
+wbs sgn-wbs
+weo tlw
+wuu zh-wuu
+xba cax
+xch cmk
+xia acn
+xkh waw
+xki sgn-xki
+xml sgn-xml
+xmm ms-xmm
+xms sgn-xms
+xny nad
+xrq dmw
+xss zko
+yam kwq
+ybd rki ccq
+yds sgn-yds
+ygs sgn-ygs
+yhs sgn-yhs
+yi ji
+yma lrr
+ymt mtm
+yos zom
+ysl sgn-ysl
+ysm sgn-ysm
+yue zh-yue
+yug yuu
+yuu yug
+zh-cdo cdo
+zh-cjy cjy
+zh-cmn cmn zh-guoyu
+zh-cmn-hans cmn-hans
+zh-cmn-hant cmn-hant
+zh-cnp cnp
+zh-cpx cpx
+zh-csp csp
+zh-czh czh
+zh-czo czo
+zh-gan gan
+zh-guoyu cmn zh-cmn
+zh-hak hak i-hak zh-hakka
+zh-hakka hak zh-hak i-hak
+zh-hnm hnm
+zh-hsn hsn zh-xiang
+zh-luh luh
+zh-lzh lzh
+zh-min-nan nan zh-nan
+zh-mnp mnp
+zh-nan nan zh-min-nan
+zh-sjc sjc
+zh-wuu wuu
+zh-xiang hsn zh-hsn
+zh-yue yue
+zib sgn-zib
+zir scv
+zkb kjh
+zko xss
+zlm ms-zlm
+zmi ms-zmi
+zom yos
+zsl sgn-zsl
+zsm ms-zsm

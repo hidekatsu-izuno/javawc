@@ -75,6 +75,7 @@ struct ReflectionImage {
 
 struct Definition {
     class: Arc<Class>,
+    shallow_size: Option<i64>,
     mirror: WeakGcRef,
     dependencies: Vec<i32>,
     archive_key: Option<[u8; 32]>,
@@ -137,6 +138,35 @@ impl DefinedClasses {
         self.methods
             .extend((0..slots.len()).map(|index| Some((class, index))));
         slots.map(|slot| !(slot as i32)).collect()
+    }
+
+    fn shallow_size(&mut self, id: i32) -> Result<i64> {
+        let mut current = self.classes.get(&id).context("missing receiver class")?;
+        if let Some(size) = current.shallow_size {
+            return Ok(size);
+        }
+        let mut chain = Vec::new();
+        loop {
+            wasmtime::ensure!(chain.len() < self.classes.len(), "cyclic superclass chain");
+            chain.push(current.class.as_ref());
+            // Dependencies are resolved identities, not binary names. There
+            // is at most one superclass among the direct supertypes.
+            let Some(parent) = current
+                .dependencies
+                .iter()
+                .filter_map(|id| self.classes.get(id))
+                .find(|entry| entry.class.access() & dynamic_class::INTERFACE_ACCESS == 0)
+            else {
+                break;
+            };
+            current = parent;
+        }
+        let size = Class::shallow_size(chain.into_iter().rev());
+        self.classes
+            .get_mut(&id)
+            .context("missing receiver class")?
+            .shallow_size = Some(size);
+        Ok(size)
     }
 
     pub(super) fn mirror(&self, id: i32) -> Result<WeakGcRef> {
@@ -566,6 +596,16 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::DefinedObjectSize.name(),
+        move |mut caller: Caller<'_, T>, object: Object| -> Result<i64> {
+            let Some(id) = linkage::receiver_id(&mut caller, state, object)? else {
+                return Ok(0);
+            };
+            state(caller.data_mut()).defined_classes.shallow_size(id)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ReadDefinedClassMirror.name(),
         move |mut caller: Caller<'_, T>, id: i32| {
             let mirror = state(caller.data_mut()).defined_classes.mirror(id)?;
@@ -675,6 +715,7 @@ pub(super) fn link<T: 'static>(
                 id,
                 Definition {
                     class,
+                    shallow_size: None,
                     mirror,
                     dependencies,
                     archive_key: None,

@@ -123,16 +123,41 @@ pub(super) fn link<T: 'static>(
             } else {
                 return Ok((None, None, None, None));
             };
-            let entry = entry.split_once('#').map_or(entry, |(entry, _)| entry);
+            // JarURLConnection propagates only the special runtime fragment
+            // to the archive URL. The path and physical entry stay unchanged.
+            let (entry, fragment) = entry.split_once('#').unwrap_or((entry, ""));
+            let version = if release >= 9 && fragment == "runtime" {
+                "#runtime"
+            } else {
+                ""
+            };
             let entry = if entry.is_empty() {
                 None
-            } else if let Some(entry) = decode_path(entry) {
-                Some(char_array(&mut caller, &input, entry.encode_utf16())?)
             } else {
-                return Ok((None, None, None, None));
+                match unescape_path(entry, Some(release)) {
+                    Ok(name) => Some(char_array(&mut caller, &input, name.encode_utf16())?),
+                    Err(error) => {
+                        // Keep the original four-result ABI. A null archive
+                        // signals failure, and the two middle slots distinguish
+                        // illegal arguments from truncated legacy escapes.
+                        let (bounds, message) = error.jar_detail(entry, release);
+                        let detail = message
+                            .map(|text| char_array(&mut caller, &input, text.encode_utf16()))
+                            .transpose()?;
+                        return if bounds {
+                            Ok((None, None, Some(input), detail))
+                        } else {
+                            Ok((None, Some(input), None, detail))
+                        };
+                    }
+                }
             };
             Ok((
-                Some(char_array(&mut caller, &input, archive.encode_utf16())?),
+                Some(char_array(
+                    &mut caller,
+                    &input,
+                    archive.encode_utf16().chain(version.encode_utf16()),
+                )?),
                 Some(char_array(&mut caller, &input, scheme.encode_utf16())?),
                 Some(char_array(&mut caller, &input, path.encode_utf16())?),
                 entry,
@@ -169,6 +194,8 @@ pub(super) fn link<T: 'static>(
                 // The resource table stores the virtualized outer ZIP member.
                 // Nested and outer URLs escape '$' differently.
                 return spec
+                    .strip_suffix("#runtime")
+                    .unwrap_or(&spec)
                     .strip_prefix("nested:/deployment/!")
                     .filter(|member| !member.contains(['?', '#']))
                     .and_then(decode_path)
@@ -555,23 +582,76 @@ fn resolve_jar(base: &str, spec: &str) -> String {
     format!("jar:{archive}!/{}{fragment}", parts.join("/"))
 }
 
-fn decode_path(path: &str) -> Option<String> {
-    let mut input = path.as_bytes();
-    let mut decoded = Vec::with_capacity(input.len());
-    while let Some((&byte, tail)) = input.split_first() {
-        if byte == b'%' {
-            let (first, remainder) = tail.split_first()?;
-            let (second, remainder) = remainder.split_first()?;
-            let high = char::from(*first).to_digit(16)? as u8;
-            let low = char::from(*second).to_digit(16)? as u8;
-            decoded.push(high << 4 | low);
-            input = remainder;
-        } else {
-            decoded.push(byte);
-            input = tail;
+enum EscapeError {
+    Truncated(usize),
+    InvalidHex,
+    InvalidUtf8,
+}
+
+impl EscapeError {
+    fn jar_detail(self, entry: &str, release: i32) -> (bool, Option<String>) {
+        match self {
+            Self::InvalidUtf8 => (
+                false,
+                Some("Error decoding percent encoded characters".into()),
+            ),
+            Self::Truncated(offset) if release == 8 => {
+                let end = entry[..offset].encode_utf16().count() + 3;
+                (true, Some(format!("String index out of range: {end}")))
+            }
+            Self::Truncated(_) if release < 21 => (true, None),
+            _ if release < 21 => (false, None),
+            _ => (false, Some(format!("Malformed escape pair: {entry}"))),
         }
     }
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+fn decode_path(path: &str) -> Option<String> {
+    unescape_path(path, None).ok()
+}
+
+// JarURLConnection uses ParseUtil.decode, which parses two UTF-16 units
+// with Integer.parseInt. Ordinary loader paths accept ASCII hex only.
+fn unescape_path(path: &str, jar_release: Option<i32>) -> std::result::Result<String, EscapeError> {
+    let mut result = String::with_capacity(path.len());
+    let mut bytes = Vec::new();
+    let mut tail = path;
+    while let Some(index) = tail.find('%') {
+        result.push_str(&tail[..index]);
+        tail = &tail[index..];
+        bytes.clear();
+        while let Some(pair) = tail.strip_prefix('%') {
+            let start = path.len() - tail.len();
+            let mut digits = pair.chars();
+            let high = digits.next().ok_or(EscapeError::Truncated(start))?;
+            if high.len_utf16() != 1 {
+                return Err(EscapeError::InvalidHex);
+            }
+            let low = digits.next().ok_or(EscapeError::Truncated(start))?;
+            let hex = |ch: char| {
+                ch.to_digit(16)
+                    .or_else(|| {
+                        let release = jar_release?;
+                        if ch.is_ascii() || ch.len_utf16() != 1 {
+                            return None;
+                        }
+                        javawc::java::identifier::digit_value(ch as i32, release, 16)
+                    })
+                    .ok_or(EscapeError::InvalidHex)
+            };
+            let low = hex(low)? as u8;
+            let byte = match high {
+                '+' if jar_release.is_some() => low,
+                '-' if jar_release.is_some() => low.wrapping_neg(),
+                _ => (hex(high)? as u8) << 4 | low,
+            };
+            bytes.push(byte);
+            tail = digits.as_str();
+        }
+        result.push_str(std::str::from_utf8(&bytes).map_err(|_| EscapeError::InvalidUtf8)?);
+    }
+    result.push_str(tail);
+    Ok(result)
 }
 
 pub(super) fn network_address(spec: &str, release: i32) -> Option<String> {

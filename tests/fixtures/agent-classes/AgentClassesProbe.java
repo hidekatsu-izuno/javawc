@@ -3,7 +3,6 @@ class Delayed extends ParentType {
     static { InventoryAgent.initialized++; }
 }
 class Unused {}
-class RuntimeOnly {}
 class DelegatingLoader extends ClassLoader {
     DelegatingLoader(ClassLoader parent) { super(parent); }
     Class<?> define(byte[] bytes) {
@@ -13,6 +12,7 @@ class DelegatingLoader extends ClassLoader {
 
 public class AgentClassesProbe extends InventoryAgent {
     public static void main(String[] args) throws Exception {
+        SizeProbe.check(inst);
         ClassLoader app = AgentClassesProbe.class.getClassLoader();
         DelegatingLoader child = new DelegatingLoader(app);
         Class<?>[] before = inst.getAllLoadedClasses();
@@ -36,10 +36,19 @@ public class AgentClassesProbe extends InventoryAgent {
         System.out.println("arrays " + count(loaded, array.getName()));
         for (int i = 0; i < loaded.length; i++) loaded[i] = null;
         show("fresh", inst.getAllLoadedClasses());
-        try (java.io.InputStream in = app.getResourceAsStream("runtime.bin")) {
-            byte[] bytes = in.readAllBytes();
-            Class<?> runtime = child.define(bytes);
-            Class<?> other = new DelegatingLoader(app).define(bytes);
+        DelegatingLoader sibling = new DelegatingLoader(app);
+        try (java.io.InputStream base = app.getResourceAsStream("base.bin");
+             java.io.InputStream first = app.getResourceAsStream("runtime.bin");
+             java.io.InputStream second = app.getResourceAsStream("alternate.bin")) {
+            byte[] parent = base.readAllBytes();
+            child.define(parent);
+            sibling.define(parent);
+            Class<?> runtime = child.define(first.readAllBytes());
+            Class<?> other = sibling.define(second.readAllBytes());
+            Object small = runtime.getConstructor().newInstance();
+            Object large = other.getConstructor().newInstance();
+            System.out.println("dynamic sizes " + inst.getObjectSize(small) + " "
+                    + inst.getObjectSize(large) + " " + inst.getObjectSize(small));
             System.out.println("runtime " + (runtime != other) + " "
                     + count(inst.getAllLoadedClasses(), "RuntimeOnly") + " "
                     + count(inst.getInitiatedClasses(child), "RuntimeOnly") + " "

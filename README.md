@@ -538,13 +538,22 @@ bash tests/compare-runtime.sh --checksums
 bash tests/compare-java-se.sh
 ```
 
-Cargo defaults to two build jobs and one Rust test thread in this checkout.
+Cargo defaults to one build job and one Rust test thread in this checkout.
+The VS Code workspace limits rust-analyzer workers and disables cache
+priming and automatic checks on save. Run checks manually when needed.
 On shared Linux or WSL machines, prefix each heavy command with
 `tools/low-load`. It queues commands across sessions in the same checkout,
-uses at most two allowed logical CPUs at reduced priority, and sets one
+uses one logical CPU at reduced CPU and idle I/O priority, and sets one
 Cargo job, one Rust test thread and one Rayon worker. Development and test
-builds omit debug information in this mode. Commands run outside the wrapper
-do not participate in the queue.
+builds omit debug information and incremental compilation in this mode.
+The wrapper checks free space before starting a command. It checks for 8 GiB
+on the build volume and checks for 16 GiB on the Windows volume hosting WSL
+(default `/mnt/c`, set `JAVAWC_WSL_HOST_DRIVE` for another mount). A failed
+check exits with status 75. Commands run outside the wrapper
+do not participate in the queue. The wrapper requires Python 3 and Linux
+util-linux tools. It appends start, five-second and exit samples to
+`target/low-load.log`, including guest CPU activity, disk space, available memory and
+pressure metrics. The log omits command arguments except shell script names.
 
 ```sh
 tools/low-load cargo build --locked --bin javawc-cli

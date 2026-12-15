@@ -56,6 +56,9 @@ public class ServletRequestLocaleProbe extends HttpServlet {
 
     private static void print(Locale locale, PrintWriter out) {
         out.println(locale.getLanguage() + ":" + locale.getScript() + ":" + locale.getCountry()
-                + ":" + locale.getVariant() + ":" + locale);
+                + ":" + locale.getVariant() + ":" + locale + ":" + locale.toLanguageTag()
+                + ":" + locale.getExtension('x') + ":" + locale.getUnicodeLocaleType("nu")
+                + ":" + locale.getExtensionKeys().size() + ":" + locale.getUnicodeLocaleKeys().size()
+                + ":" + locale.getUnicodeLocaleAttributes().size());
     }
 }

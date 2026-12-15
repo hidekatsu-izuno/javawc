@@ -127,8 +127,42 @@ pub(super) fn change<R: Read + Seek>(
         NotificationBroadcaster
     });
     let required = linker.classes.load_builtin(target);
+    // The delegate adapter provides attributes. Allocate a broadcaster only
+    // when the first listener is registered against its ObjectName.
+    code.push(W::LocalGet(1));
+    factory::name_value(class, factory::DELEGATE, linker, code)?;
+    code.extend([
+        W::Call(virtual_call(
+            NAME,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    field(class, DELEGATE_SUPPORT, 0, code);
+    code.extend([W::LocalTee(source), W::RefIsNull, W::If(BlockType::Empty)]);
+    if add {
+        code.extend([W::LocalGet(0), cast(class)]);
+        allocate(
+            class,
+            builtin(NotificationSupport),
+            "()V",
+            &[],
+            source,
+            linker,
+            code,
+        )?;
+        code.push(W::StructSet {
+            struct_type_index: class,
+            field_index: DELEGATE_SUPPORT,
+        });
+    } else {
+        unknown(linker, code);
+    }
+    code.extend([W::End, W::LocalGet(source), W::Else]);
     field(record, RECEIVER, entry, code);
-    code.push(W::LocalTee(source));
+    code.extend([W::End, W::LocalTee(source)]);
     linker.type_test(required, code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     values::invalid_operation(linker, code);
@@ -210,6 +244,35 @@ pub(super) fn change<R: Read + Seek>(
         code.push(W::Call(virtual_call(IDENTITIES, "remove", LOOKUP, linker)?));
     }
     code.push(W::Drop);
+    if !add {
+        // Stop constructing lifecycle events once the final delegate
+        // listener has gone, including exact filter/handback removals.
+        field(class, DELEGATE_SUPPORT, 0, code);
+        code.extend([
+            W::LocalGet(source),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(map),
+            W::Call(virtual_call(IDENTITIES, "isEmpty", "()Z", linker)?),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            cast(class),
+            W::RefNull(NULL_REF),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: DELEGATE_SUPPORT,
+            },
+            W::LocalGet(entry),
+            cast(record),
+            W::RefNull(NULL_REF),
+            W::StructSet {
+                struct_type_index: record,
+                field_index: LISTENERS,
+            },
+            W::End,
+            W::End,
+        ]);
+    }
     Ok(vec![PAYLOAD; 4])
 }
 
@@ -219,4 +282,59 @@ fn unknown<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
         W::Call(word("Unknown listener", linker)),
         code,
     );
+}
+
+pub(super) fn registration<R: Read + Seek>(
+    class: u32,
+    add: bool,
+    name: u32,
+    temp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([W::LocalGet(0), cast(class)]);
+    field(class, DELEGATE_SEQUENCE, 0, c);
+    c.extend([
+        W::I64Const(1),
+        W::I64Add,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: DELEGATE_SEQUENCE,
+        },
+    ]);
+    field(class, DELEGATE_SUPPORT, 0, c);
+    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    let (ty, init) = collections::constructor(
+        class,
+        builtin(ServerNotification),
+        notifications::SERVER_INIT,
+        l,
+    )?;
+    c.extend([
+        W::StructNewDefault(ty),
+        W::LocalTee(temp),
+        W::Call(word(
+            if add {
+                "JMX.mbean.registered"
+            } else {
+                "JMX.mbean.unregistered"
+            },
+            l,
+        )),
+    ]);
+    factory::name_value(class, factory::DELEGATE, l, c)?;
+    field(class, DELEGATE_SEQUENCE, 0, c);
+    c.extend([W::LocalGet(name), W::Call(init)]);
+    field(class, DELEGATE_SUPPORT, 0, c);
+    c.extend([
+        W::LocalGet(temp),
+        W::Call(virtual_call(
+            builtin(NotificationSupport),
+            "sendNotification",
+            "(Ljavax/management/Notification;)V",
+            l,
+        )?),
+        W::End,
+    ]);
+    Ok(())
 }

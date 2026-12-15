@@ -8,8 +8,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 11 -d "$work/classes" tests/fixtures/agent-classes/*.java
 if (( $# )); then loader=$(realpath "$1"); fi
+javac --release 11 -cp "$work/classes" -d "$work/first" tests/fixtures/agent-classes/first/*.java
+javac --release 11 -cp "$work/first:$work/classes" -d "$work/second" tests/fixtures/agent-classes/second/RuntimeOnly.java
 cd "$work"
-mv classes/RuntimeOnly.class classes/runtime.bin
+mv first/RuntimeBase.class classes/base.bin
+mv first/RuntimeOnly.class classes/runtime.bin
+mv second/RuntimeOnly.class classes/alternate.bin
 compare() {
     local archive=$1
     "$java" -jar "$archive" >expected
@@ -32,8 +36,8 @@ if (( $# )); then
         ext=jar
         if [[ $layout == WEB-INF ]]; then launch=WarLauncher; ext=war; fi
         mkdir -p "$layout/classes" "$layout/lib"
-        cp classes/{AgentClassesProbe,DelegatingLoader}.class classes/runtime.bin "$layout/classes"
-        jar cf "$layout/lib/types.jar" -C classes Delayed.class -C classes ParentType.class -C classes Unused.class
+        cp classes/{AgentClassesProbe,DelegatingLoader}.class classes/SizeProbe*.class classes/*.bin "$layout/classes"
+        jar cf "$layout/lib/types.jar" -C classes Delayed.class -C classes ParentType.class -C classes Unused.class -C classes ArchiveBase.class
         printf 'Manifest-Version: 1.0\nMain-Class: %s.%s\nStart-Class: AgentClassesProbe\nLauncher-Agent-Class: InventoryAgent\n\n' "$prefix" "$launch" >app.mf
         jar c0fm "boot.$ext" app.mf org META-INF InventoryAgent.class "$layout"
         compare "boot.$ext"

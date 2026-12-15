@@ -15,6 +15,7 @@ use crate::wasm::bytecode::{
 
 use super::Class;
 pub(in crate::wasm::bytecode) mod loaded;
+pub(in crate::wasm::bytecode) mod size;
 
 pub(in crate::wasm::bytecode) const INTERFACE: Builtin = Builtin::Language(Class::Instrumentation);
 pub(in crate::wasm::bytecode) const IMPLEMENTATION: Builtin =
@@ -180,7 +181,7 @@ impl Method {
                     linker,
                     code,
                 );
-                unsupported("getObjectSize", linker, code);
+                code.extend([W::LocalGet(1), W::Call(linker.shallow_size())]);
             }
             Self::AppendSearch => {
                 nonnull(1, linker, code);

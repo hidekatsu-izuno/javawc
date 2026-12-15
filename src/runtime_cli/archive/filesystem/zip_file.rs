@@ -33,6 +33,8 @@ use crate::runtime_cli::{
 type Handle = Rooted<ExternRef>;
 type SharedFile = Arc<Mutex<Option<Backing>>>;
 mod signed;
+mod url_cache;
+pub(in crate::runtime_cli::archive) use url_cache::JarUrlCache;
 const BUFFER: usize = 16 * 1024;
 const STORED: i32 = 0;
 const DEFLATED: i32 = 8;
@@ -74,6 +76,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     signed::link_stream(linker)?;
+    url_cache::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::ResourceIndex.name(),
@@ -469,12 +472,15 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         MODULE,
         Import::ZipFileClose.name(),
-        |caller: Caller<'_, T>, handle: Handle| {
+        move |mut caller: Caller<'_, T>, handle: Handle| {
             let archive = archive(&caller, &handle)?;
             archive.entries.lock().unwrap().take();
             archive.file.lock().unwrap().take();
             if let Some(cache) = &archive.declarations {
                 cache.lock().unwrap().take();
+            }
+            if let Some(key) = archive.url_key.get().cloned() {
+                runtime(caller.data_mut()).jar_url_cache.evict(&key);
             }
             Ok(())
         },
@@ -597,6 +603,7 @@ fn entry_encoding(flags: u16, fallback: Encoding) -> Encoding {
 }
 
 struct Archive {
+    url_key: OnceLock<Arc<url_cache::Key>>,
     encoding: Encoding,
     decoded_names: Option<HashMap<String, usize>>,
     declarations: Option<Mutex<Option<Declaration>>>,
@@ -812,6 +819,7 @@ impl Archive {
         let entries = Mutex::new(Some(entries));
         Ok((
             Self {
+                url_key: OnceLock::new(),
                 encoding,
                 decoded_names,
                 declarations,

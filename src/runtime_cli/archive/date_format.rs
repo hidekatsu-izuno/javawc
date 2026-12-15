@@ -24,6 +24,72 @@ type Handle = Rooted<ExternRef>;
 
 pub(in crate::runtime_cli) use parse::servlet_parse_http_date;
 
+// SimpleDateFormat recognizes both short and long names. An explicit
+// daylight name sets DST_OFFSET even on dates outside the summer season.
+pub(super) fn english_zones() -> impl Iterator<Item = (&'static str, &'static str, i64)> {
+    const HOUR: i64 = 3_600_000;
+    [
+        ("UTC", "Coordinated Universal Time", "UTC", 0),
+        ("GMT", "Greenwich Mean Time", "GMT", 0),
+        ("PST", "Pacific Standard Time", "America/Los_Angeles", 0),
+        ("PDT", "Pacific Daylight Time", "America/Los_Angeles", HOUR),
+        ("MST", "Mountain Standard Time", "America/Denver", 0),
+        ("MDT", "Mountain Daylight Time", "America/Denver", HOUR),
+        ("CST", "Central Standard Time", "America/Chicago", 0),
+        ("CDT", "Central Daylight Time", "America/Chicago", HOUR),
+        ("EST", "Eastern Standard Time", "America/New_York", 0),
+        ("EDT", "Eastern Daylight Time", "America/New_York", HOUR),
+        ("AKST", "Alaska Standard Time", "America/Anchorage", 0),
+        ("AKDT", "Alaska Daylight Time", "America/Anchorage", HOUR),
+        ("AST", "Atlantic Standard Time", "America/Halifax", 0),
+        ("ADT", "Atlantic Daylight Time", "America/Halifax", HOUR),
+        ("NST", "Newfoundland Standard Time", "America/St_Johns", 0),
+        (
+            "NDT",
+            "Newfoundland Daylight Time",
+            "America/St_Johns",
+            HOUR,
+        ),
+        ("JST", "Japan Standard Time", "Asia/Tokyo", 0),
+        ("KST", "Korean Standard Time", "Asia/Seoul", 0),
+        ("CET", "Central European Standard Time", "Europe/Paris", 0),
+        ("CEST", "Central European Summer Time", "Europe/Paris", HOUR),
+        (
+            "EET",
+            "Eastern European Standard Time",
+            "Europe/Helsinki",
+            0,
+        ),
+        (
+            "EEST",
+            "Eastern European Summer Time",
+            "Europe/Helsinki",
+            HOUR,
+        ),
+        (
+            "AEST",
+            "Australian Eastern Standard Time",
+            "Australia/Sydney",
+            0,
+        ),
+        (
+            "AEDT",
+            "Australian Eastern Daylight Time",
+            "Australia/Sydney",
+            HOUR,
+        ),
+        ("NZST", "New Zealand Standard Time", "Pacific/Auckland", 0),
+        (
+            "NZDT",
+            "New Zealand Daylight Time",
+            "Pacific/Auckland",
+            HOUR,
+        ),
+    ]
+    .into_iter()
+    .flat_map(|(short, long, zone, dst)| [(short, zone, dst), (long, zone, dst)])
+}
+
 fn servlet_date_context() -> DateContext {
     DateContext {
         symbols: symbols(

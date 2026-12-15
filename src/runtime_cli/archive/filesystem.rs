@@ -26,6 +26,7 @@ mod zip_output;
 pub(super) use channel::locking::Shared as ChannelLocks;
 pub(in crate::runtime_cli) use channel::{BufferBacking, BufferEndpoint, buffer_offset};
 pub(super) use delete_on_exit::PendingDeletions;
+pub(super) use zip_file::JarUrlCache;
 pub(in crate::runtime_cli) use temporary::TemporaryDirectory;
 
 use std::{borrow::Cow, time::Duration};

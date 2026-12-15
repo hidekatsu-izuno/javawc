@@ -3,13 +3,18 @@
 mod attribute_info;
 mod descriptor;
 mod errors;
+pub(in crate::wasm::bytecode) mod model;
+pub(in crate::wasm::bytecode) mod monitor;
 pub(in crate::wasm::bytecode) mod notifications;
+pub(in crate::wasm::bytecode) mod openmbean;
 mod operation_info;
 mod registry;
+pub(in crate::wasm::bytecode) mod relation;
 mod remote;
 mod service_url;
 mod timer;
 mod values;
+pub(in crate::wasm::bytecode) mod wire;
 
 use std::io::{Read, Seek};
 
@@ -29,6 +34,11 @@ use super::{Class as Management, LanguageClass};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Open(openmbean::Class),
+    Monitor(monitor::Class),
+    Relation(relation::Class),
+    Model(model::Class),
+    Wire(wire::Class),
     LoaderRepo,
     PrivateLoader,
     DefaultRepo,
@@ -40,6 +50,7 @@ pub(in crate::wasm::bytecode) enum Class {
     ServerConnection,
     Server,
     ServerImpl,
+    ServerNotification,
     Query,
     Dynamic,
     Registration,
@@ -84,6 +95,9 @@ pub(in crate::wasm::bytecode) enum Class {
     TimerAlarm,
     NotificationListener,
     NotificationFilter,
+    FilterSupport,
+    ServerFilter,
+    ReferenceFilter,
     NotificationBroadcaster,
     NotificationEmitter,
     NotificationSupport,
@@ -128,9 +142,41 @@ pub(super) const fn builtin(class: Class) -> Builtin {
     Builtin::Language(LanguageClass::Management(Management::Jmx(class)))
 }
 
+pub(in crate::wasm::bytecode) const OPEN_TYPE: Builtin = builtin(Open(openmbean::Class::OpenType));
+pub(in crate::wasm::bytecode) const SIMPLE_TYPE: Builtin =
+    builtin(Open(openmbean::Class::SimpleType));
+
+pub(super) fn extensions() -> impl Iterator<Item = Class> {
+    [FilterSupport, ServerFilter, ReferenceFilter]
+        .into_iter()
+        .chain(openmbean::Class::ALL.iter().copied().map(Open))
+        .chain(monitor::Class::ALL.iter().copied().map(Monitor))
+        .chain(relation::Class::ALL.iter().copied().map(Relation))
+        .chain(model::Class::ALL.iter().copied().map(Model))
+        .chain(wire::Class::ALL.iter().copied().map(Wire))
+}
+
 impl Class {
+    fn extra(self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let mut signatures = Vec::new();
+        match self {
+            Open(k) => signatures.extend(openmbean::Method::signatures(k)),
+            Monitor(k) => signatures.extend(monitor::Method::signatures(k)),
+            Relation(k) => signatures.extend(relation::Method::signatures(k)),
+            Model(k) => signatures.extend(model::Method::signatures(k)),
+            Wire(k) => signatures.extend(wire::Method::signatures(k)),
+            _ => {}
+        }
+        signatures.into_iter()
+    }
     pub(super) fn name(self) -> &'static str {
         match self {
+            Open(k) => k.name(),
+            Monitor(k) => k.name(),
+            Relation(k) => k.name(),
+            Model(k) => k.name(),
+            Wire(k) => k.name(),
+
             LoaderRepo => "javax/management/loading/ClassLoaderRepository",
             PrivateLoader => "javax/management/loading/PrivateClassLoader",
             DefaultRepo => "javax/management/loading/DefaultLoaderRepository",
@@ -142,6 +188,7 @@ impl Class {
             ServerConnection => "javax/management/MBeanServerConnection",
             Server => "javax/management/MBeanServer",
             ServerImpl => "javawc/internal/MBeanServer",
+            ServerNotification => "javax/management/MBeanServerNotification",
             Query => "javax/management/QueryExp",
             Dynamic => "javax/management/DynamicMBean",
             Registration => "javax/management/MBeanRegistration",
@@ -187,6 +234,9 @@ impl Class {
 
             NotificationListener => "javax/management/NotificationListener",
             NotificationFilter => "javax/management/NotificationFilter",
+            FilterSupport => "javax/management/NotificationFilterSupport",
+            ServerFilter => "javax/management/relation/MBeanServerNotificationFilter",
+            ReferenceFilter => "javawc/internal/RelationReferenceFilter",
             NotificationBroadcaster => "javax/management/NotificationBroadcaster",
             NotificationEmitter => "javax/management/NotificationEmitter",
             NotificationSupport => "javax/management/NotificationBroadcasterSupport",
@@ -221,6 +271,12 @@ impl Class {
 
     pub(super) fn flags(self) -> u16 {
         match self {
+            Open(k) => k.flags(),
+            Monitor(k) => k.flags(),
+            Relation(k) => k.flags(),
+            Model(k) => k.flags(),
+            Wire(k) => k.flags(),
+
             SubjectPermission => PUBLIC | FINAL,
             ConnectorServer => PUBLIC | ABSTRACT,
             ConnectorServerProvider
@@ -246,13 +302,19 @@ impl Class {
             | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
             ProviderLoader | TimerAlarm | TimerEntry | RepoImpl | PlatformAdapter
             | StandardAdapter | ServerImpl | ServerListener | Record | NotificationEntry
-            | NotificationMatch | NotificationJob => FINAL,
+            | NotificationMatch | NotificationJob | ReferenceFilter => FINAL,
             _ => PUBLIC,
         }
     }
 
     pub(super) fn parent(self) -> Builtin {
         match self {
+            Open(k) => k.parent(),
+            Monitor(k) => k.parent(),
+            Relation(k) => k.parent(),
+            Model(k) => k.parent(),
+            Wire(k) => k.parent(),
+
             Exception | BadStringOperation | BadBinaryOperation | BadAttributeValue
             | InvalidApplication => Builtin::Exception,
             OperationsException | MBeanException | ReflectionException => builtin(Exception),
@@ -266,11 +328,14 @@ impl Class {
                 builtin(RuntimeBase)
             }
             AttributeList => Builtin::Collections(collections::Class::ArrayList),
+            ServerFilter => builtin(FilterSupport),
             Timer | ConnectorServer => builtin(NotificationSupport),
             SubjectPermission => Builtin::SecurityDomain(
                 crate::wasm::bytecode::security_domain::Class::BasicPermission,
             ),
-            TimerNotification | ConnectionNotification => builtin(Notification),
+            ServerNotification | TimerNotification | ConnectionNotification => {
+                builtin(Notification)
+            }
             ProviderException | ServerErrorException => Builtin::IOException,
             ProviderLoader => Builtin::ClassLoader,
             TimerAlarm => Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimerTask),
@@ -284,6 +349,12 @@ impl Class {
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Open(k) => k.interfaces(),
+            Monitor(k) => k.interfaces(),
+            Relation(k) => k.interfaces(),
+            Model(k) => k.interfaces(),
+            Wire(k) => k.interfaces(),
+
             Timer => const { &[builtin(TimerMBean), builtin(Registration)] },
             ConnectorServer => {
                 const {
@@ -312,6 +383,7 @@ impl Class {
                 crate::wasm::bytecode::beans::Class::EventListener,
             )],
             NotificationEmitter => EMITTER_PARENT,
+            FilterSupport | ReferenceFilter => const { &[builtin(NotificationFilter)] },
             NotificationSupport => EMITTER_API,
             NotificationJob => &[Builtin::Sam(crate::wasm::bytecode::sam::RUNNABLE)],
             NotificationMatch => &[Builtin::Sam(crate::wasm::bytecode::sam::PREDICATE)],
@@ -338,9 +410,18 @@ impl Class {
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            Open(k) => k.fields(),
+            Monitor(k) => k.fields(),
+            Relation(k) => k.fields(),
+            Model(k) => k.fields(),
+            Wire(k) => k.fields(),
+
             Record => &[PAYLOAD; 4],
             ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
-            ServerImpl => &[PAYLOAD; 4],
+            ServerImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
+            ServerNotification | FilterSupport => &[PAYLOAD],
+            ReferenceFilter => &[PAYLOAD; 2],
+            ServerFilter => &[PAYLOAD, ValType::I32],
             RepoImpl => &[PAYLOAD],
             PlatformAdapter | StandardAdapter => &[PAYLOAD],
             Attribute | Instance => &[PAYLOAD; 2],
@@ -393,28 +474,43 @@ impl Class {
     }
 
     pub(in crate::wasm::bytecode) fn constructors(self) -> impl Iterator<Item = &'static str> {
-        self.exception_constructors().chain(
-            values::Method::operation_signatures(self)
-                .chain(descriptor::Method::operation_signatures(self))
-                .chain(notifications::Method::operation_signatures(self))
-                .chain(registry::loading_signatures(self))
-                .chain(timer::Method::operation_signatures(self))
-                .chain(remote::Method::operation_signatures(self))
-                .chain(service_url::Method::operation_signatures(self))
-                .filter_map(|(name, descriptor)| (name == "<init>").then_some(descriptor)),
-        )
+        errors::Method::operation_signatures(self)
+            .chain(self.extra())
+            .filter_map(|(n, d)| (n == "<init>").then_some(d))
+            .chain(
+                values::Method::operation_signatures(self)
+                    .chain(descriptor::Method::operation_signatures(self))
+                    .chain(notifications::Method::operation_signatures(self))
+                    .chain(registry::loading_signatures(self))
+                    .chain(timer::Method::operation_signatures(self))
+                    .chain(remote::Method::operation_signatures(self))
+                    .chain(service_url::Method::operation_signatures(self))
+                    .filter_map(|(name, descriptor)| (name == "<init>").then_some(descriptor)),
+            )
     }
 
     pub(in crate::wasm::bytecode) fn exception_constructors(
         self,
     ) -> impl Iterator<Item = &'static str> {
         errors::Method::operation_signatures(self)
+            .chain(
+                self.name()
+                    .ends_with("Exception")
+                    .then_some(self)
+                    .into_iter()
+                    .flat_map(Self::extra),
+            )
             .filter_map(|(name, descriptor)| (name == "<init>").then_some(descriptor))
     }
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Open(openmbean::Method),
+    Monitor(monitor::Method),
+    Relation(relation::Method),
+    Model(model::Method),
+    Wire(wire::Method),
     Abstract,
     Value(values::Method),
     DescriptorOp(descriptor::Method),
@@ -440,6 +536,14 @@ impl Method {
         let Management::Jmx(class) = class else {
             return None;
         };
+        match class {
+            Open(k) => return openmbean::Method::find(k, name, descriptor).map(Self::Open),
+            Monitor(k) => return monitor::Method::find(k, name, descriptor).map(Self::Monitor),
+            Relation(k) => return relation::Method::find(k, name, descriptor).map(Self::Relation),
+            Model(k) => return model::Method::find(k, name, descriptor).map(Self::Model),
+            Wire(k) => return wire::Method::find(k, name, descriptor).map(Self::Wire),
+            _ => {}
+        }
         registry::factory::Method::operation(class, name, descriptor)
             .map(Self::Factory)
             .or_else(|| {
@@ -509,6 +613,7 @@ impl Method {
         };
         platform
             .into_iter()
+            .chain(class.into_iter().flat_map(Class::extra))
             .chain(
                 class
                     .into_iter()
@@ -555,6 +660,14 @@ impl Method {
     }
 
     pub(super) fn flags(self, release: u16) -> u16 {
+        match self {
+            Self::Open(m) => return m.flags(),
+            Self::Monitor(m) => return m.flags(),
+            Self::Relation(m) => return m.flags(),
+            Self::Model(m) => return m.flags(),
+            Self::Wire(m) => return m.flags(),
+            _ => {}
+        }
         if let Self::Remote(remote::Method::Server(m)) = self {
             return m.flags();
         }
@@ -587,6 +700,11 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Open(m) => m.emit(class, linker, code),
+            Self::Monitor(m) => m.emit(class, linker, code),
+            Self::Relation(m) => m.emit(class, linker, code),
+            Self::Model(m) => m.emit(class, linker, code),
+            Self::Wire(m) => m.emit(class, linker, code),
             Self::Platform => registry::platform(class, linker, code),
             Self::Factory(m) => m.emit(class, linker, code),
             Self::Loading(m) => m.emit(class, linker, code),
@@ -635,7 +753,48 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if matches!(
+        (owner, name),
+        ("javax/management/NotificationFilterSupport", "enableType")
+            | (
+                "javax/management/relation/MBeanServerNotificationFilter",
+                "enableObjectName" | "disableObjectName" | "isNotificationEnabled"
+            )
+    ) {
+        return Some(&["java/lang/IllegalArgumentException"]);
+    }
+    if owner.starts_with("javax/management/relation/") {
+        return relation::types::checked(owner, name, descriptor);
+    }
+    if owner.starts_with("javax/management/remote/rmi/") {
+        return wire::checked(owner, name, descriptor);
+    }
+    if owner.starts_with("javax/management/modelmbean/")
+        || owner == "javax/management/PersistentMBean"
+    {
+        return model::checked(owner, name, descriptor);
+    }
     match (owner, name) {
+        (
+            "javax/management/openmbean/OpenType"
+            | "javax/management/openmbean/TabularType"
+            | "javax/management/openmbean/CompositeType"
+            | "javax/management/openmbean/CompositeDataSupport",
+            "<init>",
+        ) => Some(&["javax/management/openmbean/OpenDataException"]),
+        (
+            "javax/management/openmbean/OpenMBeanAttributeInfoSupport"
+            | "javax/management/openmbean/OpenMBeanParameterInfoSupport",
+            "<init>",
+        ) if descriptor.contains("Ljava/lang/Object;") => {
+            Some(&["javax/management/openmbean/OpenDataException"])
+        }
+        ("javax/management/openmbean/ArrayType", "<init>" | "getArrayType") => {
+            Some(&["javax/management/openmbean/OpenDataException"])
+        }
+        ("javax/management/openmbean/SimpleType", "readResolve") => {
+            Some(&["java/io/ObjectStreamException"])
+        }
         ("javax/management/remote/JMXConnectorServer", "preDeregister") => {
             Some(&["java/lang/Exception"])
         }
@@ -680,9 +839,14 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
             | "javax/management/loading/ClassLoaderRepository",
             "loadClass" | "loadClassWithout" | "loadClassBefore",
         ) => Some(&["java/lang/ClassNotFoundException"]),
-        ("javax/management/MBeanServer", "getClassLoader" | "getClassLoaderFor") => {
-            Some(&["javax/management/InstanceNotFoundException"])
-        }
+        ("javax/management/MBeanServerConnection", "isInstanceOf") => Some(&[
+            "javax/management/InstanceNotFoundException",
+            "java/io/IOException",
+        ]),
+        (
+            "javax/management/MBeanServer",
+            "getClassLoader" | "getClassLoaderFor" | "isInstanceOf",
+        ) => Some(&["javax/management/InstanceNotFoundException"]),
         _ => notifications::checked_exceptions(owner, name, descriptor),
     }
 }
