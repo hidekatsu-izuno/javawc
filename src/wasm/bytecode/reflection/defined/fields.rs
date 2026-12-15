@@ -10,7 +10,6 @@ const NAME: u32 = 3;
 const TYPE: u32 = 4;
 pub(super) const FLAGS: u32 = 5;
 const HASH: u32 = 6;
-const FIELDS: &str = "()[Ljava/lang/reflect/Field;";
 
 pub(in crate::wasm::bytecode) fn reflection_entry<R: Read + Seek>(
     member: u32,
@@ -203,11 +202,7 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let field = linker.builtin_instance(Builtin::Field);
     let fields = linker.classes.load("[Ljava/lang/reflect/Field;")?;
-    let declared = if public {
-        linker.declared_public_fields()
-    } else {
-        documents::virtual_call(Builtin::Class, "getDeclaredFields", FIELDS, linker)?
-    };
+    let declared = linker.scoped_declared_fields(public);
     let superclass = documents::virtual_call(
         Builtin::Class,
         "getSuperclass",

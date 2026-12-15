@@ -1,0 +1,553 @@
+//! Resolve the management interface in the archive, retaining only its public
+//! methods. Application code is called through interface dispatch, including
+//! overrides in subclasses. There is no reflective scan at registration time.
+use super::factory::Method as Action;
+use super::*;
+use crate::{
+    java::classfile::{BRIDGE, INTERFACE, PUBLIC, STATIC},
+    wasm::bytecode::{
+        documents::cast,
+        reflection::{InvokeHelper, Type},
+    },
+};
+use std::collections::{BTreeMap, BTreeSet};
+mod constructors;
+
+const NULL: W<'static> = W::RefNull(NULL_REF);
+const OBJECTS: &str = "[Ljava/lang/Object;";
+const STRINGS: &str = "[Ljava/lang/String;";
+
+struct Member {
+    reference: MethodRef,
+    params: Vec<Type>,
+    result: Type,
+}
+
+#[derive(Default)]
+struct Property {
+    read: Option<Member>,
+    write: Option<Member>,
+}
+
+#[derive(Default)]
+struct Contract {
+    api: u32,
+    attributes: BTreeMap<String, Property>,
+    operations: Vec<Member>,
+    invalid: bool,
+}
+
+impl Contract {
+    fn add<R: Read + Seek>(&mut self, reference: MethodRef, l: &mut Linker<R>) -> Result<()> {
+        let mut desc = reference
+            .descriptor
+            .strip_prefix('(')
+            .context("management method descriptor")?;
+        let mut params = vec![];
+        while !desc.starts_with(')') {
+            params.push(Type::parse(&mut desc, l)?);
+        }
+        desc = &desc[1..];
+        let result = Type::parse(&mut desc, l)?;
+        let name = reference.name.clone();
+        let member = Member {
+            reference,
+            params,
+            result,
+        };
+        let void = result == Type::Primitive(Primitive::Void);
+        let getter = if member.params.is_empty() && !void {
+            name.strip_prefix("get").or_else(|| {
+                name.strip_prefix("is")
+                    .filter(|_| result == Type::Primitive(Primitive::Boolean))
+            })
+        } else {
+            None
+        };
+        if let Some(key) = getter.filter(|k| !k.is_empty()) {
+            let attr = self.attributes.entry(key.into()).or_default();
+            self.invalid |= attr.read.is_some()
+                || attr
+                    .write
+                    .as_ref()
+                    .is_some_and(|write| write.params[0] != result);
+            attr.read = Some(member);
+        } else if let Some(key) = name
+            .strip_prefix("set")
+            .filter(|k| !k.is_empty() && void && member.params.len() == 1)
+        {
+            let attr = self.attributes.entry(key.into()).or_default();
+            self.invalid |= attr.write.is_some()
+                || attr
+                    .read
+                    .as_ref()
+                    .is_some_and(|read| read.result != member.params[0]);
+            attr.write = Some(member);
+        } else {
+            self.operations.push(member);
+        }
+        Ok(())
+    }
+}
+
+// Avoid linking standard dispatch into small DynamicMBean-only archives.
+// Keep the general path for split images, reflection and unknown definitions.
+pub(super) fn possible<R: Read + Seek>(l: &mut Linker<R>) -> bool {
+    if !l.classes.archive_linkage_enabled() || crate::wasm::split::enabled() {
+        return true;
+    }
+    let names = l.classes.classpath_class_names();
+    if names.is_empty() || names.len() > 128 || names.iter().any(|n| n.ends_with("MBean")) {
+        return true;
+    }
+    names.iter().any(|name| {
+        l.classes.bean_file(name).is_none_or(|file| {
+            file.may_instantiate_any(&[
+                builtin(Timer).name(),
+                builtin(ConnectorServer).name(),
+                "java/util/ServiceLoader",
+                "java/beans/Beans",
+                "java/io/ObjectInputStream",
+            ])
+        })
+    })
+}
+
+fn contracts<R: Read + Seek>(l: &mut Linker<R>) -> Result<Vec<(u32, Contract)>> {
+    let mut result = Vec::new();
+    let mut names = l.classes.classpath_class_names();
+    names.sort();
+    for interface in names.iter().filter(|name| name.ends_with("MBean")) {
+        let base = interface.strip_suffix("MBean").unwrap();
+        if names.binary_search_by(|n| n.as_str().cmp(base)).is_err() {
+            continue;
+        }
+        let Some(file) = l.classes.bean_file(interface) else {
+            continue;
+        };
+        if file.access & (PUBLIC | INTERFACE) != (PUBLIC | INTERFACE) {
+            continue;
+        }
+        let (Ok(owner), Ok(api)) = (l.classes.load(base), l.classes.load(interface)) else {
+            continue;
+        };
+        if !l.classes.is_assignable(owner, api) || l.classes.is_interface(owner) {
+            continue;
+        }
+        let mut contract = Contract {
+            api,
+            ..Contract::default()
+        };
+        let mut seen = BTreeSet::new();
+        let mut interfaces = vec![api];
+        interfaces.extend(l.classes.superinterfaces(api));
+        for parent in interfaces {
+            let Some(file) = l.classes.file(parent) else {
+                continue;
+            };
+            for method in &file.methods {
+                if method.access & (PUBLIC | STATIC | BRIDGE) != PUBLIC {
+                    continue;
+                }
+                if !seen.insert((method.name.clone(), method.descriptor.clone())) {
+                    continue;
+                }
+                contract.add(
+                    MethodRef {
+                        class: file.name.clone(),
+                        name: method.name.clone(),
+                        descriptor: method.descriptor.clone(),
+                    },
+                    l,
+                )?;
+            }
+        }
+        result.push((owner, contract));
+    }
+    for (owner, api) in [(Timer, TimerMBean), (ConnectorServer, ConnectorServerMBean)] {
+        let mut contract = Contract {
+            api: l.classes.load_builtin(builtin(api)),
+            ..Contract::default()
+        };
+        for (name, descriptor) in
+            super::super::Method::signatures(super::super::Management::Jmx(api))
+        {
+            contract.add(
+                MethodRef {
+                    class: builtin(api).name().into(),
+                    name: name.into(),
+                    descriptor: descriptor.into(),
+                },
+                l,
+            )?;
+        }
+        result.push((l.classes.load_builtin(builtin(owner)), contract));
+    }
+    // Prefer the closest management interface in the superclass chain.
+    result.sort_by_key(|(owner, _)| std::cmp::Reverse(l.classes.ancestors(*owner).count()));
+    Ok(result)
+}
+
+fn type_name<R: Read + Seek>(ty: Type, l: &Linker<R>) -> String {
+    match ty {
+        Type::Reference(id) => l.classes.binary_name(id),
+        Type::Primitive(p) => p.name().into(),
+    }
+}
+
+fn info<R: Read + Seek>(
+    contract: &Contract,
+    receiver: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(KEY),
+        W::Call(word(
+            "Information on the management interface of the MBean",
+            l,
+        )),
+    ]);
+    for (name, property) in &contract.attributes {
+        let ty = property
+            .read
+            .as_ref()
+            .map(|m| m.result)
+            .unwrap_or_else(|| property.write.as_ref().unwrap().params[0]);
+        let is = property
+            .read
+            .as_ref()
+            .is_some_and(|m| m.reference.name.starts_with("is"));
+        c.extend([
+            W::Call(word(name, l)),
+            W::Call(word("Attribute exposed for management", l)),
+            W::RefNull(NULL_REF),
+            W::Call(word(&type_name(ty, l), l)),
+            W::I32Const(property.read.is_some() as i32),
+            W::I32Const(property.write.is_some() as i32),
+            W::I32Const(is as i32),
+            W::StructNew(l.builtin_instance(builtin(AttributeInfo))),
+        ]);
+    }
+    c.extend([
+        W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljavax/management/MBeanAttributeInfo;")?,
+            array_size: contract.attributes.len() as u32,
+        },
+        W::LocalGet(CONSTRUCTORS),
+    ]);
+    for method in &contract.operations {
+        c.extend([
+            W::Call(word(&method.reference.name, l)),
+            W::Call(word("Operation exposed for management", l)),
+            W::RefNull(NULL_REF),
+        ]);
+        for (i, &param) in method.params.iter().enumerate() {
+            c.extend([
+                W::Call(word(&format!("p{}", i + 1), l)),
+                W::Call(word("", l)),
+                W::RefNull(NULL_REF),
+                W::Call(word(&type_name(param, l), l)),
+                W::StructNew(l.builtin_instance(builtin(ParameterInfo))),
+            ]);
+        }
+        c.extend([
+            W::ArrayNewFixed {
+                array_type_index: l.classes.load("[Ljavax/management/MBeanParameterInfo;")?,
+                array_size: method.params.len() as u32,
+            },
+            W::Call(word(&type_name(method.result, l), l)),
+            W::I32Const(3),
+            W::StructNew(l.builtin_instance(builtin(OperationInfo))),
+        ]);
+    }
+    c.extend([
+        W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljavax/management/MBeanOperationInfo;")?,
+            array_size: contract.operations.len() as u32,
+        },
+        W::LocalGet(receiver),
+    ]);
+    let broadcaster = builtin(NotificationBroadcaster);
+    let ty = l.classes.load_builtin(broadcaster);
+    l.type_test(ty, c);
+    c.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(receiver),
+        W::Call(virtual_call(
+            broadcaster,
+            "getNotificationInfo",
+            "()[Ljavax/management/MBeanNotificationInfo;",
+            l,
+        )?),
+        W::Else,
+        NULL,
+        W::End,
+        // The three standard descriptor values are strings, including both flags.
+        W::Call(word("immutableInfo", l)),
+        W::Call(word("interfaceClassName", l)),
+        W::Call(word("mxbean", l)),
+        W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljava/lang/String;")?,
+            array_size: 3,
+        },
+        W::LocalGet(IMMUTABLE),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(word("true", l)),
+        W::Else,
+        W::Call(word("false", l)),
+        W::End,
+        W::Call(word(&l.classes.binary_name(contract.api), l)),
+        W::Call(word("false", l)),
+        W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljava/lang/Object;")?,
+            array_size: 3,
+        },
+        W::I32Const(0),
+        W::StructNew(l.builtin_instance(builtin(ImmutableDescriptor))),
+        W::StructNew(l.builtin_instance(builtin(Info))),
+        W::Return,
+    ]);
+    Ok(())
+}
+
+// Locals follow the receiver and the largest DynamicMBean signature (invoke).
+const BEAN: u32 = 4;
+const KEY: u32 = 5;
+const CAUSE: u32 = 6;
+// The metadata path never invokes a managed method.
+const CONSTRUCTORS: u32 = CAUSE;
+const WRAPPER: u32 = 7;
+const ENTERED: u32 = 8;
+const IMMUTABLE: u32 = ENTERED;
+
+pub(super) fn emit<R: Read + Seek>(
+    action: Action,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let params = match action {
+        Action::Get | Action::Set => 2,
+        Action::Info => 1,
+        Action::Invoke => 4,
+        _ => unreachable!(),
+    };
+    let mut locals = vec![PAYLOAD; (ENTERED - params) as usize];
+    locals.push(ValType::I32);
+    field(class, 0, 0, c);
+    c.push(W::LocalSet(BEAN));
+    if !matches!(action, Action::Info) {
+        c.push(W::LocalGet(1));
+        if matches!(action, Action::Set) {
+            c.push(W::Call(virtual_call(
+                builtin(Attribute),
+                "getName",
+                STR,
+                l,
+            )?));
+        }
+        c.push(W::LocalSet(KEY));
+    }
+    let contracts = contracts(l)?;
+    if matches!(action, Action::Info) {
+        c.extend([
+            W::LocalGet(BEAN),
+            W::Call(virtual_call(
+                Builtin::Object,
+                "getClass",
+                "()Ljava/lang/Class;",
+                l,
+            )?),
+            W::Call(virtual_call(Builtin::Class, "getName", STR, l)?),
+            W::LocalSet(KEY),
+        ]);
+        let broadcaster = l.classes.load_builtin(builtin(NotificationBroadcaster));
+        c.push(W::LocalGet(BEAN));
+        l.type_test(broadcaster, c);
+        c.extend([W::I32Eqz, W::LocalSet(IMMUTABLE)]);
+        constructors::emit(&contracts, l, c)?;
+    }
+    for (owner, contract) in contracts {
+        c.push(W::LocalGet(BEAN));
+        l.type_test(owner, c);
+        c.push(W::If(BlockType::Empty));
+        if contract.invalid {
+            c.extend(exceptions::throw_new(l.exception(builtin(NotCompliant))));
+        } else if matches!(action, Action::Info) {
+            info(&contract, BEAN, l, c)?;
+        } else {
+            if matches!(action, Action::Invoke) {
+                for method in &contract.operations {
+                    dispatch(action, class, &method.reference.name, method, l, c)?;
+                }
+                c.extend([
+                    W::StructNewDefault(l.exception(Builtin::NoSuchMethodException)),
+                    W::LocalSet(CAUSE),
+                ]);
+                wrap(class, ReflectionException, "(Ljava/lang/Exception;)V", l, c)?;
+            } else {
+                for (name, attr) in &contract.attributes {
+                    if let Some(method) = if matches!(action, Action::Get) {
+                        &attr.read
+                    } else {
+                        &attr.write
+                    } {
+                        dispatch(action, class, name, method, l, c)?;
+                    }
+                }
+                exceptions::throw_new_with_message(
+                    l.exception(builtin(AttributeNotFound)),
+                    W::LocalGet(KEY),
+                    c,
+                );
+            }
+        }
+        c.push(W::End);
+    }
+    c.extend(exceptions::throw_new(l.exception(builtin(NotCompliant))));
+    Ok(locals)
+}
+
+fn wrap<R: Read + Seek>(
+    class: u32,
+    kind: Class,
+    desc: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    allocate(class, builtin(kind), desc, &[CAUSE], WRAPPER, l, c)?;
+    c.push(W::Throw(TAG));
+    Ok(())
+}
+
+fn dispatch<R: Read + Seek>(
+    action: Action,
+    class: u32,
+    key: &str,
+    m: &Member,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::Call(word(key, l)),
+        W::LocalGet(KEY),
+        W::Call(equals),
+        W::I32Eqz,
+        W::BrIf(0),
+    ]);
+    let invoke = matches!(action, Action::Invoke);
+    if invoke {
+        let strings = l.classes.load(STRINGS)?;
+        c.extend([
+            W::LocalGet(3),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+            W::LocalGet(3),
+            cast(strings),
+            W::ArrayLen,
+            W::End,
+            W::I32Const(m.params.len() as i32),
+            W::I32Ne,
+            W::BrIf(0),
+        ]);
+        for (index, &ty) in m.params.iter().enumerate() {
+            c.extend([
+                W::Call(word(&type_name(ty, l), l)),
+                W::LocalGet(3),
+                cast(strings),
+                W::I32Const(index as i32),
+                W::ArrayGet(strings),
+                W::Call(equals),
+                W::I32Eqz,
+                W::BrIf(0),
+            ]);
+        }
+    }
+    exceptions::open_catch(c);
+    if invoke {
+        c.extend([
+            W::LocalGet(2),
+            W::I32Const(m.params.len() as i32),
+            W::Call(l.reflect_helper(InvokeHelper::Arity)),
+        ]);
+    }
+    c.push(W::LocalGet(BEAN));
+    for (index, &ty) in m.params.iter().enumerate() {
+        if invoke {
+            let objects = l.classes.load(OBJECTS)?;
+            c.extend([
+                W::LocalGet(2),
+                cast(objects),
+                W::I32Const(index as i32),
+                W::ArrayGet(objects),
+            ]);
+        } else {
+            c.extend([
+                W::LocalGet(1),
+                W::Call(virtual_call(builtin(Attribute), "getValue", ITEM, l)?),
+            ]);
+        }
+        c.push(W::Call(l.reflect_helper(InvokeHelper::Argument(ty))));
+    }
+    c.extend([
+        W::I32Const(1),
+        W::LocalSet(ENTERED),
+        W::Call(l.virtual_call(class, &m.reference, true)?.0),
+    ]);
+    if let Type::Primitive(ty) = m.result {
+        if ty == Primitive::Void {
+            if invoke {
+                c.push(NULL);
+            }
+        } else {
+            c.push(W::Call(l.wrapper_factory(ty)));
+        }
+    }
+    c.push(W::Return);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalSet(CAUSE),
+        W::LocalGet(ENTERED),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    if invoke {
+        wrap(class, ReflectionException, "(Ljava/lang/Exception;)V", l, c)?;
+    } else {
+        c.extend(exceptions::throw_new(
+            l.exception(builtin(InvalidAttribute)),
+        ));
+    }
+    c.push(W::End);
+    for (base, wrapper, desc) in [
+        (
+            Builtin::RuntimeException,
+            RuntimeMBeanException,
+            "(Ljava/lang/RuntimeException;)V",
+        ),
+        (
+            Builtin::Error,
+            RuntimeErrorException,
+            "(Ljava/lang/Error;)V",
+        ),
+        (
+            Builtin::Exception,
+            MBeanException,
+            "(Ljava/lang/Exception;)V",
+        ),
+    ] {
+        let ty = l.classes.load_builtin(base);
+        c.push(W::LocalGet(CAUSE));
+        l.type_test(ty, c);
+        c.push(W::If(BlockType::Empty));
+        wrap(class, wrapper, desc, l, c)?;
+        c.push(W::End);
+    }
+    c.extend([W::LocalGet(CAUSE), W::Throw(TAG), W::End]);
+    Ok(())
+}

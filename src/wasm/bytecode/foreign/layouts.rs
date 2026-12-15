@@ -23,7 +23,7 @@ macro_rules! primitives{
     ($(($kind:ident,$name:literal,$size:literal,$desc:literal)),*)=>{
         impl Class{
             pub(in crate::wasm::bytecode) const ALL:&'static [Self]=&[
-                Segment,Heap,Scope,HeapScope,Layout,Value,Arena,Allocator,ArenaImpl,SliceAllocator,Padding,PaddingImpl,Sequence,SequenceImpl,Group,Struct,Union,StructImpl,UnionImpl,Path,PathImpl,Descriptor,DescriptorImpl,Address,AddressImpl,AddressEntry,CleanupEntry,LiveEntry,SegmentSplit,$(Of($kind),Impl($kind)),*
+                Segment,Heap,Scope,HeapScope,Layout,Value,Arena,Allocator,ArenaImpl,SliceAllocator,Padding,PaddingImpl,Sequence,SequenceImpl,Group,Struct,Union,StructImpl,UnionImpl,Path,PathImpl,Descriptor,DescriptorImpl,Address,AddressImpl,AddressEntry,CleanupEntry,AutoCleanup,LiveEntry,SegmentSplit,$(Of($kind),Impl($kind)),*
             ];
         }
         const TYPES:&[Info]=&[$(Info{
@@ -411,7 +411,8 @@ impl Op {
                     W::I64Ne,
                     W::I32Or,
                 ]);
-                reject(Builtin::IllegalArgumentException, l, c);
+                locals.push(PAYLOAD);
+                reject_layout(Error::InvalidAlignment, heap, 2, l, c)?;
                 c.push(W::LocalGet(1));
                 field(layout, 1, 0, c);
                 field(layout, 2, 0, c);
@@ -445,7 +446,12 @@ impl Op {
                 if indexed {
                     field(layout, 0, 1, c);
                     c.extend([W::I64Const(width), W::I64GtU]);
-                    reject(Builtin::IllegalArgumentException, l, c);
+                    reject_message(
+                        Builtin::IllegalArgumentException,
+                        "Layout alignment greater than its size",
+                        l,
+                        c,
+                    );
                     c.extend([
                         W::LocalGet(2),
                         W::I64Const(width),
@@ -455,22 +461,29 @@ impl Op {
                 }
                 if write {
                     field(heap, READ_ONLY, 0, c);
-                    reject(Builtin::IllegalArgumentException, l, c);
+                    reject_message(
+                        Builtin::IllegalArgumentException,
+                        "Attempt to write a read-only segment",
+                        l,
+                        c,
+                    );
                 }
-                range(heap, 0, 2, None, l, c);
+                let pos = if write { 4 } else { 3 };
+                locals.extend([ValType::I32, PAYLOAD]);
+                // Reject undersized segments even if size - width wraps.
+                field(heap, SIZE, 0, c);
+                c.extend([W::I32Const(width as i32), W::I32LtU, W::LocalGet(2)]);
                 field(heap, SIZE, 0, c);
                 c.extend([
                     W::I64ExtendI32U,
-                    W::LocalGet(2),
-                    W::I64Sub,
                     W::I64Const(width),
-                    W::I64LtU,
+                    W::I64Sub,
+                    W::I64GtU,
+                    W::I32Or,
                 ]);
-                reject(Builtin::IndexOutOfBoundsException, l, c);
-                check_alignment(heap, layout, Some(2), l, c)?;
+                reject_layout(Error::Bounds(width), heap, pos + 1, l, c)?;
+                check_alignment(heap, layout, Some(pos + 1), l, c)?;
                 check_segment(heap, 0, l, c)?;
-                let pos = if write { 4 } else { 3 };
-                locals.push(ValType::I32);
                 field(heap, OFFSET, 0, c);
                 c.extend([W::LocalGet(2), W::I32WrapI64, W::I32Add, W::LocalSet(pos)]);
                 transfer(p, write, heap, layout, array, pos, l, c)?;
@@ -480,7 +493,15 @@ impl Op {
                 let dst = l.classes.load(&format!("[{}", p.descriptor()))?;
                 field(heap, SIZE, 0, c);
                 c.extend([W::I32Const(width as i32 - 1), W::I32And]);
-                reject(Builtin::IllegalStateException, l, c);
+                reject_layout(Error::Size(width), heap, 2, l, c)?;
+                field(layout, 0, 1, c);
+                c.extend([W::I64Const(width), W::I64GtU]);
+                reject_message(
+                    Builtin::IllegalArgumentException,
+                    "Source layout alignment greater than its size",
+                    l,
+                    c,
+                );
                 field(heap, SIZE, 0, c);
                 c.push(W::If(BlockType::Empty));
                 check_alignment(heap, layout, None, l, c)?;
@@ -541,19 +562,28 @@ impl Op {
 fn check_alignment<R: Read + Seek>(
     heap: u32,
     layout: u32,
-    offset: Option<u32>,
+    message_temp: Option<u32>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
     address(heap, 0, c);
-    if let Some(local) = offset {
-        c.extend([W::LocalGet(local), W::I64Add]);
+    if message_temp.is_some() {
+        c.extend([W::LocalGet(2), W::I64Add]);
     }
     storage::limit_alignment(0, l, c)?;
 
     field(layout, 0, 1, c);
     c.extend([W::I64Const(1), W::I64Sub, W::I64And, W::I64Eqz, W::I32Eqz]);
-    reject(Builtin::IllegalArgumentException, l, c);
+    if let Some(temp) = message_temp {
+        reject_layout(Error::Alignment(layout), heap, temp, l, c)?;
+    } else {
+        reject_message(
+            Builtin::IllegalArgumentException,
+            "Source segment incompatible with alignment constraints",
+            l,
+            c,
+        );
+    }
     Ok(())
 }
 

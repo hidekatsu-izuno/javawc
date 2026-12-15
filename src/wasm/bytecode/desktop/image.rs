@@ -62,6 +62,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Init,
     Dimension(u32),
+    Source,
     Premultiplied,
     Transparency,
     Origin,
@@ -79,6 +80,8 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (Image,"getSource","()Ljava/awt/image/ImageProducer;")=>Self::Abstract,
+        (BufferedImage,"getSource","()Ljava/awt/image/ImageProducer;")=>Self::Source,
         (Image, "getWidth" | "getHeight", "(Ljava/awt/image/ImageObserver;)I") => Self::Abstract,
         (RenderedImage, "getWidth" | "getHeight" | "getMinX" | "getMinY", "()I") => Self::Abstract,
         (ImageObserver, "imageUpdate", "(Ljava/awt/Image;IIIII)Z") => Self::Abstract,
@@ -128,6 +131,18 @@ impl Method {
         match self {
             Self::Abstract => code.push(W::Unreachable),
             Self::Init => return initialize(class, linker, code),
+            Self::Source => {
+                crate::wasm::bytecode::renderable::url_image::source(
+                    class, 1, false, linker, code,
+                )?;
+                return Ok(vec![PAYLOAD]);
+            }
+            Self::Dimension(KIND) => {
+                code.push(W::I32Const(palette::BINARY));
+                read(class, KIND, code);
+                read(class, KIND, code);
+                code.extend([W::I32Const(palette::GRAY2), W::I32GeU, W::Select]);
+            }
             Self::Dimension(field) => read(class, field, code),
             Self::Premultiplied => premultiplied(FormatField::image(class), code),
             Self::Transparency => {

@@ -83,6 +83,38 @@ pub(super) fn emit<R: Read + Seek>(
         return Ok(vec![]);
     }
     let read = owner == ImageReader;
+    if read && matches!(n, "setInput" | "reset" | "dispose") {
+        use wasm_encoder::{HeapType, RefType};
+        let codec = l.classes.load_builtin(Builtin::Desktop(
+            crate::wasm::bytecode::desktop::Class::CodecReader,
+        ));
+        c.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(codec)),
+            W::If(BlockType::Empty),
+        ]);
+        if n == "setInput" {
+            let input = l
+                .classes
+                .load_builtin(api("javax/imageio/stream/ImageInputStream"));
+            c.extend([
+                W::LocalGet(1),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::Call(l.class_mirror(input).1),
+                W::LocalGet(1),
+                call(Builtin::Class, "isInstance", HAS, l)?,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            throw(BAD, l, c);
+            c.extend([W::End, W::End]);
+        }
+        threads::store(codec, 0, 16, W::I32Const(0), c);
+        threads::store(codec, 0, 13, W::RefNull(RefType::EXTERNREF.heap_type), c);
+        c.push(W::End);
+    }
     let abort = if read { 11 } else { 7 };
     let warning = if read { 7 } else { 4 };
     let locale = if read { 6 } else { 3 };
@@ -102,6 +134,14 @@ pub(super) fn emit<R: Read + Seek>(
         "setInput" | "setOutput" => {
             store(class, 1, 1, c);
             if read {
+                // ImageReader only initializes the flags and minIndex when
+                // installing a non-null input. reset() detaches the stream.
+                c.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
                 for slot in 2..=4 {
                     threads::store(
                         class,
@@ -115,6 +155,7 @@ pub(super) fn emit<R: Read + Seek>(
                         c,
                     )
                 }
+                c.push(W::End);
             }
         }
         "abort" | "clearAbortRequest" => {
@@ -124,15 +165,14 @@ pub(super) fn emit<R: Read + Seek>(
         "dispose" => {}
         "reset" => {
             for i in 1..=abort {
+                if read && (2..=4).contains(&i) {
+                    continue;
+                }
                 threads::store(
                     class,
                     0,
                     i,
-                    if i == abort || read && (2..=4).contains(&i) {
-                        W::I32Const(0)
-                    } else {
-                        NIL
-                    },
+                    if i == abort { W::I32Const(0) } else { NIL },
                     c,
                 )
             }

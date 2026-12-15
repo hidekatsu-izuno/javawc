@@ -1,5 +1,14 @@
-//! RMI identifiers and distributed garbage collection leases.
+//! RMI identifiers, leases, exceptions and service contracts.
 //! UID's three components stay unboxed in ObjID and VMID.
+mod invocation;
+mod loader;
+mod log;
+pub(in crate::wasm::bytecode) mod marshalled;
+use loader::{ANNOTATION, LOAD, LOADER, NAME, PAIR, PROXY, SECURITY, URL_NAME};
+mod references;
+mod server;
+mod sockets;
+pub(in crate::wasm::bytecode) mod wire;
 use super::{Builtin, Linker, PAYLOAD, field, virtual_call};
 use crate::{
     java::classfile::{ABSTRACT, FINAL, INTERFACE, PUBLIC, STATIC},
@@ -8,54 +17,171 @@ use crate::{
         bytecode::documents::{self, cast, nonnull},
     },
 };
+use crate::{
+    java::classfile::{MethodRef, PROTECTED, TRANSIENT},
+    wasm::bytecode::{concat::word, exceptions},
+};
 use ValType::{I32, I64};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-pub(in crate::wasm::bytecode) enum Class {
-    Remote,
-    Uid,
-    ObjId,
-    Vmid,
-    Lease,
-}
-use Class::*;
-impl Class {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Remote => "java/rmi/Remote",
-            Uid => "java/rmi/server/UID",
-            ObjId => "java/rmi/server/ObjID",
-            Vmid => "java/rmi/dgc/VMID",
-            Lease => "java/rmi/dgc/Lease",
+const DETAIL: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
+const EMPTY: &str = "()V";
+const MESSAGE: &str = "(Ljava/lang/String;)V";
+const NESTED: &str = "(Ljava/lang/String;Ljava/lang/Exception;)V";
+const CAUSE: &str = "(Ljava/lang/String;Ljava/lang/Throwable;)V";
+const ERROR: &str = "(Ljava/lang/String;Ljava/lang/Error;)V";
+const STR: &str = "()Ljava/lang/String;";
+
+macro_rules! rmi_classes {
+    ($($kind:ident => $name:literal,)+) => {
+        #[derive(Clone,Copy,Eq,PartialEq)]
+        pub(in crate::wasm::bytecode) enum Class { $($kind,)+ }
+        impl Class {
+            pub(super) fn name(self)->&'static str {
+                match self { $(Self::$kind=>$name,)+ }
+            }
+            pub(in crate::wasm::bytecode) const ALL:&[Self]=&[$(Self::$kind,)+];
         }
     }
+}
+rmi_classes! {
+    RmiSecurityManager => "java/rmi/RMISecurityManager",
+    RemoteServer => "java/rmi/server/RemoteServer",
+    CallLog => "javawc/internal/RmiCallLog",
+    CallHandler => "javawc/internal/RmiCallHandler",
+    LogStream => "java/rmi/server/LogStream",
+    LoaderHandler => "java/rmi/server/LoaderHandler",
+    RmiLoader => "java/rmi/server/RMIClassLoader",
+    LoaderSpi => "java/rmi/server/RMIClassLoaderSpi",
+    LocalLoader => "javawc/internal/RmiLocalLoader",
+    Marshalled => "java/rmi/MarshalledObject",
+    RemoteObject => "java/rmi/server/RemoteObject",
+    Invocation => "java/rmi/server/RemoteObjectInvocationHandler",
+    RemoteStub => "java/rmi/server/RemoteStub",
+    RemoteRef => "java/rmi/server/RemoteRef",
+    RemoteCall => "java/rmi/server/RemoteCall",
+    Skeleton => "java/rmi/server/Skeleton",
+    Remote => "java/rmi/Remote",
+    Uid => "java/rmi/server/UID",
+    ObjId => "java/rmi/server/ObjID",
+    Vmid => "java/rmi/dgc/VMID",
+    Lease => "java/rmi/dgc/Lease",
+    Dgc => "java/rmi/dgc/DGC",
+    Registry => "java/rmi/registry/Registry",
+    Handler => "java/rmi/registry/RegistryHandler",
+    Unreferenced => "java/rmi/server/Unreferenced",
+    Operation => "java/rmi/server/Operation",
+    SocketFactory => "java/rmi/server/RMISocketFactory",
+    TcpSockets => "javawc/internal/RmiTcpSocketFactory",
+    FailureHandler => "java/rmi/server/RMIFailureHandler",
+    ServerRef => "java/rmi/server/ServerRef",
+    ClientSockets => "java/rmi/server/RMIClientSocketFactory",
+    ServerSockets => "java/rmi/server/RMIServerSocketFactory",
+    AccessException => "java/rmi/AccessException",
+    AlreadyBoundException => "java/rmi/AlreadyBoundException",
+    ConnectException => "java/rmi/ConnectException",
+    ConnectIOException => "java/rmi/ConnectIOException",
+    MarshalException => "java/rmi/MarshalException",
+    NoSuchObjectException => "java/rmi/NoSuchObjectException",
+    NotBoundException => "java/rmi/NotBoundException",
+    RMISecurityException => "java/rmi/RMISecurityException",
+    RemoteException => "java/rmi/RemoteException",
+    ServerError => "java/rmi/ServerError",
+    ServerException => "java/rmi/ServerException",
+    ServerRuntimeException => "java/rmi/ServerRuntimeException",
+    StubNotFoundException => "java/rmi/StubNotFoundException",
+    UnexpectedException => "java/rmi/UnexpectedException",
+    UnknownHostException => "java/rmi/UnknownHostException",
+    UnmarshalException => "java/rmi/UnmarshalException",
+    ExportException => "java/rmi/server/ExportException",
+    ServerCloneException => "java/rmi/server/ServerCloneException",
+    ServerNotActiveException => "java/rmi/server/ServerNotActiveException",
+    SkeletonMismatchException => "java/rmi/server/SkeletonMismatchException",
+    SkeletonNotFoundException => "java/rmi/server/SkeletonNotFoundException",
+    SocketSecurityException => "java/rmi/server/SocketSecurityException",
+}
+use Class::*;
+pub(in crate::wasm::bytecode) const fn builtin(class: Class) -> Builtin {
+    Builtin::Language(super::LanguageClass::Management(super::Class::Rmi(class)))
+}
+impl Class {
     pub(super) fn flags(self) -> u16 {
-        PUBLIC
-            | if self == Remote {
+        (if matches!(self, TcpSockets | LocalLoader) {
+            0
+        } else {
+            PUBLIC
+        }) | match self {
+            Remote | Dgc | Registry | Handler | Unreferenced | ClientSockets | ServerSockets
+            | RemoteRef | RemoteCall | Skeleton | FailureHandler | ServerRef | LoaderHandler => {
                 INTERFACE | ABSTRACT
-            } else {
-                FINAL
             }
+            RemoteObject | RemoteStub | RemoteServer | SocketFactory | LoaderSpi => ABSTRACT,
+            TcpSockets | LocalLoader | CallLog | CallHandler => FINAL,
+            Marshalled | Uid | ObjId | Vmid | Lease => FINAL,
+            _ => 0,
+        }
     }
     pub(super) fn parent(self) -> Builtin {
-        Builtin::Object
+        match self {
+            Remote | Dgc | Registry | Handler | Unreferenced | ClientSockets | ServerSockets
+            | Uid | ObjId | Vmid | Lease | Operation | RemoteObject | RemoteRef | RemoteCall
+            | Skeleton | Marshalled | FailureHandler | ServerRef | SocketFactory
+            | LoaderHandler | LoaderSpi | RmiLoader => Builtin::Object,
+            RmiSecurityManager => Builtin::SecurityDomain(
+                crate::wasm::bytecode::security_domain::Class::SecurityManager,
+            ),
+            LogStream | CallLog => Builtin::PrintStream,
+            CallHandler => server::HANDLER,
+            LocalLoader => builtin(LoaderSpi),
+            TcpSockets => builtin(SocketFactory),
+            Invocation | RemoteStub | RemoteServer => builtin(RemoteObject),
+            RemoteException => Builtin::IOException,
+            AlreadyBoundException | NotBoundException | ServerNotActiveException => {
+                Builtin::Exception
+            }
+            RMISecurityException => Builtin::SecurityException,
+            ServerCloneException => Builtin::CloneNotSupportedException,
+            SocketSecurityException => builtin(ExportException),
+            _ => builtin(RemoteException),
+        }
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
-        if self == Remote {
-            &[]
-        } else {
-            &[Builtin::Serializable]
+        match self {
+            Marshalled | Uid | ObjId | Vmid | Lease => &[Builtin::Serializable],
+            Invocation => &[crate::wasm::bytecode::proxy::HANDLER],
+            RemoteObject => const { &[builtin(Remote), Builtin::Serializable] },
+            SocketFactory => const { &[builtin(ClientSockets), builtin(ServerSockets)] },
+            ServerRef => const { &[builtin(RemoteRef)] },
+            RemoteRef => &[Builtin::Document(documents::Class::Externalizable)],
+            Registry | Dgc => const { &[builtin(Remote)] },
+            _ => &[],
         }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            Remote => &[],
+            CallLog => &[PAYLOAD, I32],
+            LogStream => &[PAYLOAD, PAYLOAD, PAYLOAD],
+            Marshalled => &[I32, PAYLOAD, PAYLOAD, PAYLOAD],
             Uid => &[I32, I64, I32],
             ObjId | Vmid => &[I32, I64, I32, I64],
             Lease => &[PAYLOAD, I64],
+            RemoteObject | Operation | RemoteException | ServerCloneException => &[PAYLOAD],
+            _ => &[],
+        }
+    }
+    pub(super) fn instance_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
+        match self {
+            RemoteObject => &[(
+                0,
+                PROTECTED | TRANSIENT,
+                "ref",
+                "Ljava/rmi/server/RemoteRef;",
+            )],
+            RemoteException => &[(DETAIL, PUBLIC, "detail", "Ljava/lang/Throwable;")],
+            ServerCloneException => &[(DETAIL, PUBLIC, "detail", "Ljava/lang/Exception;")],
+            _ => &[],
         }
     }
     fn kind(self) -> i32 {
@@ -69,6 +195,27 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Server(server::Op),
+    Log(log::Op),
+    Loader(loader::Op),
+    Socket(sockets::Op),
+    Marshal,
+    Unmarshal,
+    BytesEqual,
+    Abstract,
+    HandlerInit,
+    SecurityInit,
+    Handle,
+    RefInit(bool),
+    RefHash,
+    RefEquals,
+    RefText,
+    ToStub,
+    SetRef,
+    Exception(Class, &'static str),
+    Cause,
+    Message,
+    OperationInit,
     New(Class),
     Fixed(Class),
     Equal(Class),
@@ -84,6 +231,104 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (RmiSecurityManager, "<init>", EMPTY) => Self::SecurityInit,
+        (RemoteServer, "getClientHost", STR) => Self::Server(server::Op::Client),
+        (RemoteServer, "getLog", "()Ljava/io/PrintStream;") => Self::Server(server::Op::Log(false)),
+        (RemoteServer, "setLog", "(Ljava/io/OutputStream;)V") => Self::Server(server::Op::Log(true)),
+        (CallLog, "write", "(I)V") => Self::Server(server::Op::Byte),
+        (CallLog, "write", "([BII)V") => Self::Server(server::Op::Range),
+        (CallLog, "toString", STR) => Self::Server(server::Op::Name),
+        (CallHandler, "publish", "(Ljava/util/logging/LogRecord;)V") => Self::Server(server::Op::Publish),
+        (CallHandler, "close", EMPTY) => Self::Server(server::Op::Close),
+        (LogStream,"log","(Ljava/lang/String;)Ljava/rmi/server/LogStream;") => Self::Log(log::Op::Named),
+        (LogStream,"getDefaultStream","()Ljava/io/PrintStream;") => Self::Log(log::Op::Default(false)),
+        (LogStream,"setDefaultStream","(Ljava/io/PrintStream;)V") => Self::Log(log::Op::Default(true)),
+        (LogStream,"getOutputStream","()Ljava/io/OutputStream;") => Self::Log(log::Op::Output(false)),
+        (LogStream,"setOutputStream","(Ljava/io/OutputStream;)V") => Self::Log(log::Op::Output(true)),
+        (LogStream,"parseLevel","(Ljava/lang/String;)I") => Self::Log(log::Op::Parse),
+        (LogStream,"toString",STR) => Self::Get(log::NAME),
+        (LogStream,"write","(I)V") => Self::Log(log::Op::Byte),
+        (LogStream,"write","([BII)V") => Self::Log(log::Op::Range),
+        (LoaderHandler, "loadClass", NAME | URL_NAME) => Self::Abstract,
+        (LoaderHandler, "getSecurityContext", SECURITY) => Self::Abstract,
+        (LoaderSpi, "<init>", EMPTY) => Self::Loader(loader::Op::Init),
+        (LoaderSpi, "loadClass", LOAD) => Self::Abstract,
+        (LoaderSpi, "loadProxyClass", PROXY) => Self::Abstract,
+        (LoaderSpi, "getClassLoader", LOADER) => Self::Abstract,
+        (LoaderSpi, "getClassAnnotation", ANNOTATION) => Self::Abstract,
+        (RmiLoader, "getDefaultProviderInstance", "()Ljava/rmi/server/RMIClassLoaderSpi;") => Self::Loader(loader::Op::Provider),
+        (RmiLoader, "getSecurityContext", SECURITY) => Self::Loader(loader::Op::Security),
+        (RmiLoader, "loadClass", NAME | URL_NAME | PAIR | LOAD) => Self::Loader(loader::Op::Delegate(match descriptor { NAME => NAME, URL_NAME => URL_NAME, PAIR => PAIR, _ => LOAD })),
+        (RmiLoader, "loadProxyClass", PROXY) => Self::Loader(loader::Op::Delegate(PROXY)),
+        (RmiLoader, "getClassLoader", LOADER) => Self::Loader(loader::Op::Delegate(LOADER)),
+        (RmiLoader, "getClassAnnotation", ANNOTATION) => Self::Loader(loader::Op::Delegate(ANNOTATION)),
+        (LocalLoader, "loadClass", LOAD) => Self::Loader(loader::Op::Load(false)),
+        (LocalLoader, "loadProxyClass", PROXY) => Self::Loader(loader::Op::Load(true)),
+        (LocalLoader, "getClassLoader", LOADER) => Self::Loader(loader::Op::Context),
+        (LocalLoader, "getClassAnnotation", ANNOTATION) => Self::Loader(loader::Op::Annotation),
+        (Marshalled, "<init>", "(Ljava/lang/Object;)V") => Self::Marshal,
+        (Marshalled, "get", "()Ljava/lang/Object;") => Self::Unmarshal,
+        (Marshalled, "hashCode", "()I") => Self::Get(0),
+        (Marshalled, "equals", "(Ljava/lang/Object;)Z") => Self::BytesEqual,
+        (Invocation,"<init>","(Ljava/rmi/server/RemoteRef;)V")=>Self::HandlerInit,
+        (Invocation,"invoke","(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;")=>Self::Handle,
+        (RemoteObject | RemoteStub | RemoteServer,"<init>",EMPTY | "(Ljava/rmi/server/RemoteRef;)V")=>Self::RefInit(descriptor!=EMPTY),
+        (RemoteObject,"getRef","()Ljava/rmi/server/RemoteRef;")=>Self::Get(0),
+        (RemoteObject,"toStub","(Ljava/rmi/Remote;)Ljava/rmi/Remote;")=>Self::ToStub,
+        (RemoteObject,"hashCode","()I")=>Self::RefHash,
+        (RemoteObject,"equals","(Ljava/lang/Object;)Z")=>Self::RefEquals,
+        (RemoteObject,"toString",STR)=>Self::RefText,
+        (RemoteStub,"setRef","(Ljava/rmi/server/RemoteStub;Ljava/rmi/server/RemoteRef;)V")=>Self::SetRef,
+        (RemoteRef,"invoke","(Ljava/rmi/Remote;Ljava/lang/reflect/Method;[Ljava/lang/Object;J)Ljava/lang/Object;")=>Self::Abstract,
+        (RemoteRef,"newCall","(Ljava/rmi/server/RemoteObject;[Ljava/rmi/server/Operation;IJ)Ljava/rmi/server/RemoteCall;")=>Self::Abstract,
+        (RemoteRef,"invoke"|"done","(Ljava/rmi/server/RemoteCall;)V")=>Self::Abstract,
+        (RemoteRef,"getRefClass","(Ljava/io/ObjectOutput;)Ljava/lang/String;")=>Self::Abstract,
+        (RemoteRef,"remoteHashCode","()I")=>Self::Abstract,
+        (RemoteRef,"remoteEquals","(Ljava/rmi/server/RemoteRef;)Z")=>Self::Abstract,
+        (RemoteRef,"remoteToString",STR)=>Self::Abstract,
+        (RemoteCall,"getOutputStream","()Ljava/io/ObjectOutput;")=>Self::Abstract,
+        (RemoteCall,"getInputStream","()Ljava/io/ObjectInput;")=>Self::Abstract,
+        (RemoteCall,"getResultStream","(Z)Ljava/io/ObjectOutput;")=>Self::Abstract,
+        (RemoteCall,"releaseOutputStream"|"releaseInputStream"|"executeCall"|"done",EMPTY)=>Self::Abstract,
+        (Skeleton,"dispatch","(Ljava/rmi/Remote;Ljava/rmi/server/RemoteCall;IJ)V")=>Self::Abstract,
+        (Skeleton,"getOperations","()[Ljava/rmi/server/Operation;")=>Self::Abstract,
+        (Dgc,"dirty","([Ljava/rmi/server/ObjID;JLjava/rmi/dgc/Lease;)Ljava/rmi/dgc/Lease;")=>Self::Abstract,
+        (Dgc,"clean","([Ljava/rmi/server/ObjID;JLjava/rmi/dgc/VMID;Z)V")=>Self::Abstract,
+        (Unreferenced,"unreferenced",EMPTY)=>Self::Abstract,
+        (Registry,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::Abstract,
+        (Registry,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::Abstract,
+        (Registry,"list","()[Ljava/lang/String;")=>Self::Abstract,
+        (Registry,"unbind",MESSAGE)=>Self::Abstract,
+        (Handler,"registryStub","(Ljava/lang/String;I)Ljava/rmi/registry/Registry;")=>Self::Abstract,
+        (Handler,"registryImpl","(I)Ljava/rmi/registry/Registry;")=>Self::Abstract,
+        (FailureHandler, "failure", "(Ljava/lang/Exception;)Z") => Self::Abstract,
+        (ServerRef, "getClientHost", STR) => Self::Abstract,
+        (ServerRef, "exportObject", "(Ljava/rmi/Remote;Ljava/lang/Object;)Ljava/rmi/server/RemoteStub;") => Self::Abstract,
+        (SocketFactory, "<init>", EMPTY) => Self::Socket(sockets::Op::Init),
+        (SocketFactory, "getDefaultSocketFactory", "()Ljava/rmi/server/RMISocketFactory;") => Self::Socket(sockets::Op::Default),
+        (SocketFactory, "getSocketFactory", "()Ljava/rmi/server/RMISocketFactory;") => Self::Socket(sockets::Op::GetFactory),
+        (SocketFactory, "setSocketFactory", "(Ljava/rmi/server/RMISocketFactory;)V") => Self::Socket(sockets::Op::SetFactory),
+        (SocketFactory, "getFailureHandler", "()Ljava/rmi/server/RMIFailureHandler;") => Self::Socket(sockets::Op::GetHandler),
+        (SocketFactory, "setFailureHandler", "(Ljava/rmi/server/RMIFailureHandler;)V") => Self::Socket(sockets::Op::SetHandler),
+        (TcpSockets, "createSocket", "(Ljava/lang/String;I)Ljava/net/Socket;") => Self::Socket(sockets::Op::Connect),
+        (TcpSockets, "createServerSocket", "(I)Ljava/net/ServerSocket;") => Self::Socket(sockets::Op::Listen),
+        (ClientSockets | SocketFactory,"createSocket","(Ljava/lang/String;I)Ljava/net/Socket;")=>Self::Abstract,
+        (ServerSockets | SocketFactory,"createServerSocket","(I)Ljava/net/ServerSocket;")=>Self::Abstract,
+        (Operation,"<init>",MESSAGE)=>Self::OperationInit,
+        (Operation,"getOperation"|"toString",STR)=>Self::Get(0),
+        (RemoteException|AlreadyBoundException|NotBoundException|ServerNotActiveException,"<init>",EMPTY)=>Self::Exception(class,EMPTY),
+        (AlreadyBoundException|NotBoundException|ServerNotActiveException|RemoteException|RMISecurityException
+            |NoSuchObjectException|SkeletonMismatchException,"<init>",MESSAGE)=>Self::Exception(class,MESSAGE),
+        (RMISecurityException,"<init>","(Ljava/lang/String;Ljava/lang/String;)V")=>Self::Exception(class,MESSAGE),
+        (AccessException|ConnectException|ConnectIOException|MarshalException|ServerException|StubNotFoundException
+            |UnexpectedException|UnknownHostException|UnmarshalException|ExportException|ServerCloneException
+            |SkeletonNotFoundException|SocketSecurityException,"<init>",MESSAGE|NESTED)=>
+            Self::Exception(class,if descriptor==MESSAGE{MESSAGE}else{NESTED}),
+        (ServerRuntimeException,"<init>",NESTED)=>Self::Exception(class,NESTED),
+        (RemoteException,"<init>",CAUSE)=>Self::Exception(class,CAUSE),
+        (ServerError,"<init>",ERROR)=>Self::Exception(class,ERROR),
+        (RemoteException|ServerCloneException,"getCause","()Ljava/lang/Throwable;")=>Self::Cause,
+        (RemoteException|ServerCloneException,"getMessage",STR)=>Self::Message,
         (Uid | ObjId | Vmid, "<init>", "()V") => Self::New(class),
         (Uid, "<init>", "(S)V") => Self::Fixed(class),
         (ObjId, "<init>", "(I)V") => Self::Fixed(class),
@@ -100,12 +345,17 @@ impl Method {
         (Lease, "getValue", "()J") => Self::Get(1),
     }
     pub(super) fn flags(self) -> u16 {
-        PUBLIC
-            | if matches!(self, Self::Read(_) | Self::Unique) {
-                STATIC
-            } else {
-                0
-            }
+        match self {
+            Self::Server(op) => op.flags(),
+            Self::Log(op) => op.flags(),
+            Self::Loader(op) => op.flags(),
+            Self::Socket(op) => op.flags(),
+            Self::RefInit(_) => PROTECTED,
+            Self::SetRef => PROTECTED | STATIC,
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Read(_) | Self::Unique | Self::ToStub => PUBLIC | STATIC,
+            _ => PUBLIC,
+        }
     }
     pub(super) fn emit<R: Read + Seek>(
         self,
@@ -119,6 +369,81 @@ impl Method {
         };
         let mut locals = vec![];
         match self {
+            Self::Server(op) => return op.emit(class, l, c),
+            Self::Log(op) => return op.emit(class, l, c),
+            Self::Loader(op) => return op.emit(class, l, c),
+            Self::Socket(op) => return op.emit(class, l, c),
+            Self::Marshal => return marshalled::write(class, l, c),
+            Self::Unmarshal => return marshalled::read(class, l, c),
+            Self::BytesEqual => marshalled::equals(class, l, c)?,
+            Self::Handle => return invocation::emit(class, l, c),
+            Self::SecurityInit => {
+                let parent = l.classes.load_builtin(RmiSecurityManager.parent());
+                let init = l
+                    .construct(
+                        class,
+                        &MethodRef {
+                            class: RmiSecurityManager.parent().name().into(),
+                            name: "<init>".into(),
+                            descriptor: EMPTY.into(),
+                        },
+                        parent,
+                        class,
+                    )?
+                    .context("SecurityManager initializer")?;
+                c.extend([W::LocalGet(0), W::Call(init)]);
+            }
+            Self::HandlerInit => {
+                nonnull(1, l, c);
+                c.extend([W::LocalGet(0), cast(class), W::LocalGet(1), store(0)]);
+            }
+            Self::RefInit(has_ref) => {
+                c.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    if has_ref {
+                        W::LocalGet(1)
+                    } else {
+                        W::RefNull(super::NULL_REF)
+                    },
+                    store(0),
+                ]);
+            }
+            Self::SetRef => c.extend(exceptions::throw_new(
+                l.exception(Builtin::UnsupportedOperationException),
+            )),
+            Self::RefHash | Self::RefEquals | Self::RefText | Self::ToStub => {
+                return references::emit(self, class, l, c);
+            }
+            Self::Abstract => c.push(W::Unreachable),
+            Self::OperationInit => {
+                c.extend([W::LocalGet(0), cast(class), W::LocalGet(1), store(0)])
+            }
+            Self::Exception(k, desc) => exception(class, k, desc, l, c)?,
+            Self::Cause => field(class, DETAIL, 0, c),
+            Self::Message => {
+                // The public detail field is mutable. Recompute the nested text
+                // on each call, including Java's "null" for an absent message.
+                field(class, DETAIL, 0, c);
+                c.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                field(class, exceptions::DETAIL_FIELD, 0, c);
+                c.extend([W::Return, W::End]);
+                field(class, exceptions::DETAIL_FIELD, 0, c);
+                c.extend([
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(word("null", l)),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::End,
+                    W::Call(word("; nested exception is: \n\t", l)),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(Builtin::Throwable, "toString", STR, l)?),
+                    W::Call(l.concatenate_strings(3)),
+                ]);
+                locals.extend([PAYLOAD; 2]);
+            }
             Self::New(k) => {
                 c.extend([
                     W::I32Const(k.kind()),
@@ -241,4 +566,67 @@ impl Method {
         }
         Ok(locals)
     }
+}
+
+// Both legacy wrappers lock Throwable's cause to null and expose the
+// independently writable detail field as their actual cause.
+fn exception<R: Read + Seek>(
+    class: u32,
+    k: Class,
+    desc: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let parent = l
+        .classes
+        .parent(class)
+        .context("RMI exception superclass")?;
+    let wrapper = matches!(k, RemoteException | ServerCloneException);
+    let parent_desc = match desc {
+        EMPTY | MESSAGE => desc,
+        _ if wrapper => MESSAGE,
+        _ if k == SocketSecurityException => NESTED,
+        _ => CAUSE,
+    };
+    let target = MethodRef {
+        class: l.classes.name(parent).to_owned(),
+        name: "<init>".into(),
+        descriptor: parent_desc.into(),
+    };
+    let ctor = l
+        .construct(class, &target, parent, class)?
+        .context("RMI parent constructor")?;
+    c.push(W::LocalGet(0));
+    if parent_desc != EMPTY {
+        c.push(W::LocalGet(1));
+    }
+    if matches!(parent_desc, CAUSE | NESTED) {
+        c.push(W::LocalGet(2));
+    }
+    c.push(W::Call(ctor));
+    if wrapper {
+        c.extend([
+            W::LocalGet(0),
+            W::RefNull(super::NULL_REF),
+            W::Call(virtual_call(
+                Builtin::Throwable,
+                "initCause",
+                "(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
+                l,
+            )?),
+            W::Drop,
+        ]);
+        if matches!(desc, CAUSE | NESTED) {
+            c.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::LocalGet(2),
+                W::StructSet {
+                    struct_type_index: class,
+                    field_index: DETAIL,
+                },
+            ]);
+        }
+    }
+    Ok(())
 }

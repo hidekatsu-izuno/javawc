@@ -21,6 +21,19 @@ impl Agent {
         linker.catch_type(None)?;
         let mut code = vec![W::Block(BlockType::Empty)];
         exceptions::open_catch(&mut code);
+        if self.instrumentation.is_some() {
+            // These types already participate in starting the agent, even when
+            // their class literals have not been evaluated by application code.
+            for kind in [
+                Builtin::Class,
+                Builtin::String,
+                Builtin::Thread,
+                Builtin::ClassLoader,
+            ] {
+                let class = linker.classes.load_builtin(kind);
+                code.extend([W::Call(linker.class_mirror(class).1), W::Drop]);
+            }
+        }
         code.push(W::Call(self.initialize));
         if let Some(function) = self.function {
             code.extend([

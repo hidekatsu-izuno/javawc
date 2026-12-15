@@ -55,6 +55,9 @@ pub(super) enum Class {
     Future,
     FutureState,
     Scope,
+    ShutdownOnFailure,
+    ShutdownOnSuccess,
+    LegacySubtask,
     ScopeImpl,
     ScopeConfig,
     ScopeConfigImpl,
@@ -92,6 +95,8 @@ pub(super) enum Class {
     DoubleAdder,
     LongAccumulator,
     DoubleAccumulator,
+    LongAccumulatorProxy,
+    DoubleAccumulatorProxy,
     Lock,
     LockSupport,
     ReentrantLock,
@@ -164,6 +169,9 @@ impl Class {
         Future,
         FutureState,
         Scope,
+        ShutdownOnFailure,
+        ShutdownOnSuccess,
+        LegacySubtask,
         ScopeImpl,
         ScopeConfig,
         ScopeConfigImpl,
@@ -201,6 +209,8 @@ impl Class {
         DoubleAdder,
         LongAccumulator,
         DoubleAccumulator,
+        LongAccumulatorProxy,
+        DoubleAccumulatorProxy,
         Lock,
         LockSupport,
         ReentrantLock,
@@ -300,6 +310,9 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             Scope => "java/util/concurrent/StructuredTaskScope",
+            ShutdownOnFailure => "java/util/concurrent/StructuredTaskScope$ShutdownOnFailure",
+            ShutdownOnSuccess => "java/util/concurrent/StructuredTaskScope$ShutdownOnSuccess",
+            LegacySubtask => "java/util/concurrent/StructuredTaskScope$SubtaskImpl",
             ScopeImpl => "java/util/concurrent/StructuredTaskScopeImpl",
             ScopeConfig => "java/util/concurrent/StructuredTaskScope$Configuration",
             ScopeConfigImpl => "java/util/concurrent/StructuredTaskScopeImpl$ConfigImpl",
@@ -345,6 +358,12 @@ impl Class {
             DoubleAdder => "java/util/concurrent/atomic/DoubleAdder",
             LongAccumulator => "java/util/concurrent/atomic/LongAccumulator",
             DoubleAccumulator => "java/util/concurrent/atomic/DoubleAccumulator",
+            LongAccumulatorProxy => {
+                "java/util/concurrent/atomic/LongAccumulator$SerializationProxy"
+            }
+            DoubleAccumulatorProxy => {
+                "java/util/concurrent/atomic/DoubleAccumulator$SerializationProxy"
+            }
             Lock => "java/util/concurrent/locks/Lock",
             LockSupport => "java/util/concurrent/locks/LockSupport",
             ReentrantLock => "java/util/concurrent/locks/ReentrantLock",
@@ -424,6 +443,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             HttpFuture | HandledHttpFuture | MinimalHttpFuture => Builtin::Concurrent(Completable),
+            ShutdownOnFailure | ShutdownOnSuccess => Builtin::Concurrent(Scope),
             TimeUnit | FutureState | SubtaskState => Builtin::Enum,
             AtomicInteger | AtomicLong | Striped64 => Builtin::Number,
             IntegerFieldUpdaterImpl => Builtin::Concurrent(AtomicIntegerFieldUpdater),
@@ -460,7 +480,7 @@ impl Class {
             ScopeConfigImpl => &[Builtin::Concurrent(ScopeConfig)],
             ScopeTimer => &[Builtin::Sam(super::sam::RUNNABLE)],
             Subtask => &[Builtin::Sam(super::sam::SUPPLIER)],
-            SubtaskImpl => &[
+            LegacySubtask | SubtaskImpl => &[
                 Builtin::Concurrent(Subtask),
                 Builtin::Sam(super::sam::RUNNABLE),
             ],
@@ -470,9 +490,19 @@ impl Class {
                 Builtin::Concurrent(AsyncMarker),
             ],
             Completable => &[Builtin::Concurrent(Future), Builtin::Concurrent(Stage)],
-            AtomicBoolean | AtomicInteger | AtomicLong | AtomicLongArray | AtomicIntegerArray
-            | AtomicReference | AtomicReferenceArray | LongAdder | DoubleAdder
-            | LongAccumulator | DoubleAccumulator => &[Builtin::Serializable],
+            AtomicBoolean
+            | AtomicInteger
+            | AtomicLong
+            | AtomicLongArray
+            | AtomicIntegerArray
+            | AtomicReference
+            | AtomicReferenceArray
+            | LongAdder
+            | DoubleAdder
+            | LongAccumulator
+            | DoubleAccumulator
+            | LongAccumulatorProxy
+            | DoubleAccumulatorProxy => &[Builtin::Serializable],
             ReentrantLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
             ReentrantReadWriteLock => &[Builtin::Concurrent(ReadWriteLock), Builtin::Serializable],
             ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
@@ -522,11 +552,15 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            ScopeImpl | ScopeConfigImpl | ScopeTimer | SubtaskImpl | JoinerImpl => FINAL,
+            ShutdownOnFailure | ShutdownOnSuccess => PUBLIC | STATIC | FINAL,
+            LegacySubtask | ScopeImpl | ScopeConfigImpl | ScopeTimer | SubtaskImpl | JoinerImpl => {
+                FINAL
+            }
             Scope | ScopeConfig | Subtask | Joiner | AsyncMarker | Future | Stage | Lock
             | ReadWriteLock | Condition | ExecutorService | RunnableFuture | BlockingQueue
             | BlockingDeque | Delayed => PUBLIC | ABSTRACT | INTERFACE,
             Striped64 => ABSTRACT,
+            LongAccumulatorProxy | DoubleAccumulatorProxy => FINAL,
             BarrierGeneration => FINAL,
             SemaphoreSync => ABSTRACT,
             SemaphoreFair | SemaphoreNonfair => FINAL,
@@ -597,7 +631,7 @@ impl Class {
             ScopeImpl => structured::SCOPE_FIELDS,
             ScopeConfigImpl => &[PAYLOAD; 3],
             ScopeTimer => &[PAYLOAD, ValType::I64, ValType::I64],
-            SubtaskImpl => structured::TASK_FIELDS,
+            LegacySubtask | SubtaskImpl => structured::TASK_FIELDS,
             JoinerImpl => structured::JOINER_FIELDS,
             Completable => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             HttpFuture => &[
@@ -615,6 +649,8 @@ impl Class {
             AtomicBoolean | AtomicInteger => &[ValType::I32],
             IntegerFieldUpdaterImpl | LongFieldUpdaterImpl => field_updater::FIELDS,
             ReferenceFieldUpdaterImpl => &[PAYLOAD; 4],
+            LongAccumulatorProxy => &[ValType::I64, PAYLOAD, ValType::I64],
+            DoubleAccumulatorProxy => &[ValType::F64, PAYLOAD, ValType::I64],
             AtomicLong | Striped64 => &[ValType::I64],
             LongAccumulator | DoubleAccumulator => &[PAYLOAD, ValType::I64],
             AtomicMarkableReference | AtomicStampedReference => &[PAYLOAD, ValType::I32],
@@ -907,6 +943,11 @@ impl Method {
             })
             .or_else(|| executor::Method::operation(class, name, descriptor).map(Op::Executor))
             .or_else(|| structured::Method::operation(class, name, descriptor).map(Op::Structured))
+            .or_else(|| {
+                structured::legacy::Method::operation(class, name, descriptor)
+                    .map(structured::Method::Legacy)
+                    .map(Op::Structured)
+            })
             .or_else(|| future_task::Method::operation(class, name, descriptor).map(Op::FutureTask))
             .or_else(|| phaser::Method::operation(class, name, descriptor).map(Op::Phaser))
             .or_else(|| cyclic_barrier::Method::operation(class, name, descriptor).map(Op::Barrier))
@@ -939,7 +980,9 @@ impl Method {
                 thread_random::Method::operation(class, name, descriptor).map(Op::ThreadRandom)
             })
             .or_else(|| thread_pool::Method::find(class, name, descriptor).map(Op::ThreadPool))?;
-        let flags = if matches!(operation, Op::Inspect(..)) {
+        let flags = if matches!(operation, Op::Adder(method) if method.is_serialization_hook()) {
+            PRIVATE
+        } else if matches!(operation, Op::Inspect(..)) {
             PUBLIC
         } else if matches!(class, Future | Stage | Lock | ReadWriteLock | Condition) {
             PUBLIC | ABSTRACT
@@ -1020,6 +1063,7 @@ impl Method {
             .chain(thread_random::Method::operation_signatures(class))
             .chain(executor::Method::operation_signatures(class))
             .chain(structured::Method::operation_signatures(class))
+            .chain(structured::legacy_signatures(class))
             .chain(future_task::Method::operation_signatures(class))
             .chain(count_down_latch::Method::operation_signatures(class))
             .chain(cyclic_barrier::Method::operation_signatures(class))
@@ -1033,6 +1077,22 @@ impl Method {
             .chain(priority_blocking_queue::Method::operation_signatures(class))
             .chain(linked_blocking_deque::unbounded::Method::signatures(class))
             .chain(thread_pool::Method::signatures(class))
+    }
+
+    pub(super) fn available(&self, release: u16) -> bool {
+        !matches!(self.operation, Op::Structured(structured::Method::Legacy(_)) if release != 21)
+    }
+
+    pub(super) fn access(&self, release: u16) -> u16 {
+        if release == 21
+            && matches!(
+                self.operation,
+                Op::Structured(structured::Method::Fork(false) | structured::Method::Close)
+            )
+        {
+            return self.flags & !ABSTRACT;
+        }
+        self.flags
     }
 
     pub fn since(&self) -> u16 {
@@ -1057,7 +1117,7 @@ impl Method {
             Op::Executor(method) => method.since(),
             Op::PriorityBlocking(method) => method.since(),
             Op::ThreadPool(method) => method.since(),
-            Op::Structured(_) => 25,
+            Op::Structured(method) => method.since(),
             _ => 8,
         }
     }
@@ -1091,7 +1151,7 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let mut locals = Vec::new();
-        if self.flags & ABSTRACT != 0 {
+        if self.access(linker.classes.target_release()) & ABSTRACT != 0 {
             code.extend([W::Unreachable, W::End]);
             return Ok(Body::new([], code));
         }

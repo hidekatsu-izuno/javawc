@@ -1,6 +1,7 @@
 //! CDI type capture and immutable platform annotation literals.
 mod api;
 mod members;
+pub(super) use members::binding_members;
 mod types;
 use super::{
     Body, concat,

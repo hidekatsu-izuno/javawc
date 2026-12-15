@@ -1921,6 +1921,8 @@ impl Table {
                         directory_matches.push(index);
                         directory_system += i32::from(position < resources.system_count);
                     }
+                    records[row as usize + RECORD_PLATFORM_COUNT as usize] +=
+                        i32::from(position < resources.extension_count);
                     system_count += i32::from(position < resources.system_count);
                     visible_count += 1;
                 } else {

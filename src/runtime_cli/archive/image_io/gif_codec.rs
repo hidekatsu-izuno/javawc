@@ -1,11 +1,11 @@
-//! First-frame GIF input and single-frame output. Match the JDK palette builder's reverse scan,
+//! Indexed GIF input and single-frame output. Match the JDK palette builder's reverse scan,
 //! binary transparency and incremental octree reduction before GIF LZW.
 use super::*;
 use gif::{Encoder, Frame};
 
 // Keep one byte per pixel on the host. Feeding one full buffer to the LZW
 // decoder avoids short reads at row boundaries in highly compressed images.
-struct Indexed {
+pub(super) struct Indexed {
     width: usize,
     height: usize,
     interlaced: bool,
@@ -14,7 +14,92 @@ struct Indexed {
     indices: Vec<u8>,
 }
 
-fn first_frame(data: &[u8]) -> Option<Indexed> {
+fn table_size(flags: u8) -> usize {
+    if flags & 128 == 0 {
+        0
+    } else {
+        6 << (flags & 7)
+    }
+}
+
+fn header_end(data: &[u8]) -> Option<usize> {
+    Some(13 + table_size(*data.get(10)?))
+}
+
+// Keep global palette and the extensions belonging to this frame, without
+// copying earlier frames or running their LZW decoders.
+pub(super) fn frame(data: &[u8], offset: usize) -> Option<impl std::io::Read + '_> {
+    use std::io::Read;
+    let end = if offset == 0 { 0 } else { header_end(data)? };
+    Some(data.get(..end)?.chain(data.get(offset..)?))
+}
+
+pub(super) fn frames(data: &[u8]) -> Option<Vec<usize>> {
+    let mut pos = header_end(data)?;
+    let mut start = pos;
+    let mut offsets = Vec::new();
+    loop {
+        let marker = *data.get(pos)?;
+        match marker {
+            0x3b => return Some(offsets),
+            0x21 => pos += 2,
+            0x2c => {
+                offsets.push(start);
+                // Descriptor, local palette, minimum LZW code size.
+                pos += 11 + table_size(*data.get(pos + 9)?);
+            }
+            _ => return None,
+        }
+        loop {
+            let len = usize::from(*data.get(pos)?);
+            pos += len + 1;
+            if len == 0 {
+                break;
+            }
+        }
+        if marker == 0x2c {
+            start = pos;
+        }
+    }
+}
+
+pub(super) fn dimensions(data: impl std::io::Read) -> Option<(i32, i32)> {
+    let mut reader = gif::DecodeOptions::new().read_info(data).ok()?;
+    let frame = reader.next_frame_info().ok()??;
+    Some((frame.width.into(), frame.height.into()))
+}
+
+impl Indexed {
+    pub(super) fn index(&self, x: usize, y: usize) -> u8 {
+        let row = if !self.interlaced {
+            y
+        } else {
+            let mut offset = 0;
+            for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
+                if y >= start && (y - start) % step == 0 {
+                    offset += (y - start) / step;
+                    break;
+                }
+                offset += self.height.saturating_sub(start).div_ceil(step);
+            }
+            offset
+        };
+        self.indices[row * self.width + x]
+    }
+    pub(super) fn argb(&self, x: usize, y: usize) -> i32 {
+        let color = self.colors[usize::from(self.index(x, y))];
+        if self.alpha {
+            color
+        } else {
+            color | 0xff000000u32 as i32
+        }
+    }
+    pub(super) fn kind(&self) -> i32 {
+        if self.alpha { 6 } else { 5 }
+    }
+}
+
+pub(super) fn first_frame(data: impl std::io::Read) -> Option<Indexed> {
     let mut reader = gif::DecodeOptions::new().read_info(data).ok()?;
     let frame = reader.next_frame_info().ok()??;
     let (width, height) = (usize::from(frame.width), usize::from(frame.height));

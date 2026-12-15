@@ -119,12 +119,21 @@ pub(super) enum Class {
 
 impl Class {
     pub(super) fn all() -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter().chain(
-            management::telemetry::signals::classes()
-                .map(|k| Self::Management(management::Class::Telemetry(k))),
-        )
+        Self::ALL
+            .into_iter()
+            .chain(
+                management::telemetry::signals::classes()
+                    .chain(management::telemetry::values::classes())
+                    .map(|k| Self::Management(management::Class::Telemetry(k))),
+            )
+            .chain(
+                management::rmi::Class::ALL
+                    .iter()
+                    .copied()
+                    .map(|k| Self::Management(management::Class::Rmi(k))),
+            )
     }
-    const ALL: [Self; 232] = [
+    const ALL: [Self; 266] = [
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -216,11 +225,6 @@ impl Class {
         Self::OrderComparator(comparator::order::Kind::Wrapper),
         Self::OrderComparator(comparator::order::Kind::CaseInsensitive),
         Self::OrderComparator(comparator::order::Kind::AsciiInsensitive),
-        Self::Management(management::Class::Rmi(management::rmi::Class::Remote)),
-        Self::Management(management::Class::Rmi(management::rmi::Class::Uid)),
-        Self::Management(management::Class::Rmi(management::rmi::Class::ObjId)),
-        Self::Management(management::Class::Rmi(management::rmi::Class::Vmid)),
-        Self::Management(management::Class::Rmi(management::rmi::Class::Lease)),
         Self::Management(management::Class::Telemetry(
             management::telemetry::Class::Attributes,
         )),
@@ -381,7 +385,25 @@ impl Class {
             management::telemetry::Class::ScopeImpl,
         )),
         Self::Management(management::Class::Telemetry(
-            management::telemetry::Class::Wrapped,
+            management::telemetry::Class::WrappedRunnable,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedCallable,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedSupplier,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedFunction,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedBiFunction,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedConsumer,
+        )),
+        Self::Management(management::Class::Telemetry(
+            management::telemetry::Class::WrappedBiConsumer,
         )),
         Self::Management(management::Class::Telemetry(
             management::telemetry::Class::Global,
@@ -407,13 +429,24 @@ impl Class {
         Self::Management(management::Class::Jmx(
             management::jmx::Class::PlatformAdapter,
         )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::LoaderRepo)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::PrivateLoader,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::DefaultRepo)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::LegacyRepo)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::RepoImpl)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Server)),
         Self::Management(management::Class::Jmx(management::jmx::Class::ServerImpl)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Query)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Dynamic)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::StandardAdapter)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Registration)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Instance)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Record)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Descriptor)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::DescriptorRead)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ImmutableDescriptor)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Feature)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Info)),
         Self::Management(management::Class::Jmx(management::jmx::Class::Attribute)),
@@ -436,6 +469,32 @@ impl Class {
             management::jmx::Class::NotificationInfo,
         )),
         Self::Management(management::Class::Jmx(management::jmx::Class::Notification)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Timer)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Addressable)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Authenticator)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectionNotification)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::JmxPrincipal)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ProviderException)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ServerErrorException)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::TargetedNotification)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::NotificationResult)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::Connector)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorServer)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorServerFactory)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorServerProvider)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::SubjectPermission)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorFactory)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ProviderLoader)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorProvider)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ConnectorServerMBean)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ServerForwarder)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::ServiceUrl)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::TimerMBean)),
+        Self::Management(management::Class::Jmx(
+            management::jmx::Class::TimerNotification,
+        )),
+        Self::Management(management::Class::Jmx(management::jmx::Class::TimerEntry)),
+        Self::Management(management::Class::Jmx(management::jmx::Class::TimerAlarm)),
         Self::Management(management::Class::Jmx(
             management::jmx::Class::NotificationListener,
         )),

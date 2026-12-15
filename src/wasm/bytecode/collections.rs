@@ -332,6 +332,7 @@ pub(super) enum Class {
     PartitionKeys,
     PartitionValues,
     PartitionIterator,
+    CollSer,
     ImmutableMap1,
     ImmutableMapN,
     ImmutableMapKeys,
@@ -699,6 +700,7 @@ impl Class {
         Self::PartitionKeys,
         Self::PartitionValues,
         Self::PartitionIterator,
+        Self::CollSer,
         Self::ImmutableMap1,
         Self::ImmutableMapN,
         Self::ImmutableMapKeys,
@@ -1082,6 +1084,7 @@ impl Class {
             Self::PartitionKeys => "javawc/internal/PartitionKeys",
             Self::PartitionValues => "javawc/internal/PartitionValues",
             Self::PartitionIterator => "javawc/internal/PartitionIterator",
+            Self::CollSer => "java/util/CollSer",
             Self::ImmutableMap1 => "java/util/ImmutableCollections$Map1",
             Self::ImmutableMapN => "java/util/ImmutableCollections$MapN",
             Self::ImmutableMapKeys => "javawc/internal/ImmutableMapKeys",
@@ -1325,6 +1328,7 @@ impl Class {
                 | Self::ImmutableCollections
                 | Self::List12
                 | Self::ListN
+                | Self::CollSer
                 | Self::ImmutableMap1
                 | Self::ImmutableMapN
                 | Self::ImmutableMapKeys
@@ -1572,7 +1576,9 @@ impl Class {
             Self::EntrySnapshot => PUBLIC | FINAL,
             Self::EntryComparator => FINAL,
             Self::SimpleEntry | Self::SimpleImmutableEntry => PUBLIC,
-            Self::ImmutableMap1 | Self::ImmutableMapN | Self::KeyValueHolder => FINAL,
+            Self::CollSer | Self::ImmutableMap1 | Self::ImmutableMapN | Self::KeyValueHolder => {
+                FINAL
+            }
             Self::ImmutableMapKeys
             | Self::ImmutableMapValues
             | Self::ImmutableMapEntries
@@ -2052,6 +2058,7 @@ impl Class {
             | Self::EmptyMap
             | Self::SingletonSet
             | Self::SingletonMap
+            | Self::CollSer
             | Self::ImmutableMap1
             | Self::ImmutableMapN => &[Builtin::Serializable],
             Self::BitSet | Self::EnumSet => &[Builtin::Cloneable, Builtin::Serializable],
@@ -2263,6 +2270,7 @@ impl Class {
             }
             Self::CheckedMapFunction => map::checked::FUNCTION_FIELDS,
             Self::CheckedMapBiFunction => map::checked::BI_FUNCTION_FIELDS,
+            Self::CollSer => &[ValType::I32, PAYLOAD],
             Self::SingletonMap => &[PAYLOAD; 5],
             Self::CollectorPartition | Self::ImmutableMap1 => &[PAYLOAD; 4],
             Self::PartitionKeys | Self::PartitionValues | Self::PartitionEntries => &[PAYLOAD],

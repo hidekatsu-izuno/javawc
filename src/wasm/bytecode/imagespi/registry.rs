@@ -1,5 +1,6 @@
 //! Per-registry provider sets. A category contains one instance per concrete class.
 use super::*;
+use crate::wasm::bytecode::exceptions;
 const CATEGORIES: [Class; 5] = [
     ImageReaderSpi,
     ImageWriterSpi,
@@ -582,4 +583,173 @@ pub(in crate::wasm::bytecode) fn names<R: Read + Seek>(
         )?,
     ]);
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, INT])
+}
+
+// ImageIO reader and writer lookup uses a snapshot of matching providers. Store
+// factories in the list so hasNext() never constructs a plug-in codec.
+pub(in crate::wasm::bytecode) fn codecs<R: Read + Seek>(
+    class: u32,
+    getter: &str,
+    read: bool,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<bool> {
+    let category = if read { ImageReaderSpi } else { ImageWriterSpi };
+    let declared = l.classes.declares_service(io(category));
+    if !declared && !l.image_registry_reachable() {
+        return Ok(false);
+    }
+    const PROVIDERS: u32 = 3;
+    const PROVIDER: u32 = 4;
+    const NAMES: u32 = 5;
+    const INDEX: u32 = 6;
+    let strings = l.classes.load("[Ljava/lang/String;")?;
+    c.push(W::Block(BlockType::Empty));
+    c.push(if declared {
+        default_registry(class, l)?
+    } else {
+        W::GlobalGet(registry_slot(l))
+    });
+    c.extend([
+        W::LocalTee(PROVIDERS),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(PROVIDERS),
+        mirror(category, l),
+        W::I32Const(1),
+        call(
+            io(ServiceRegistry),
+            "getServiceProviders",
+            "(Ljava/lang/Class;Z)Ljava/util/Iterator;",
+            l,
+        )?,
+    ]);
+    begin(PROVIDERS, PROVIDER, l, c)?;
+    if getter == "canDecodeInput" {
+        let stream = api("javax/imageio/stream/ImageInputStream");
+        let ty = l.classes.load_builtin(stream);
+        let reset = call(stream, "reset", "()V", l)?;
+        c.extend([
+            W::Call(l.class_mirror(ty).1),
+            W::LocalGet(0),
+            call(Builtin::Class, "isInstance", HAS, l)?,
+            W::LocalTee(7),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            call(stream, "mark", "()V", l)?,
+            W::End,
+            W::Block(BlockType::Empty),
+        ]);
+        exceptions::open_catch(c);
+        c.extend([
+            W::LocalGet(PROVIDER),
+            W::LocalGet(0),
+            call(
+                io(ImageReaderSpi),
+                "canDecodeInput",
+                "(Ljava/lang/Object;)Z",
+                l,
+            )?,
+            W::LocalSet(INDEX),
+            W::Br(2),
+        ]);
+        exceptions::close_catch(c);
+        // A failed probe must not consume input intended for another provider.
+        c.extend([
+            W::LocalSet(NAMES),
+            W::LocalGet(7),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            reset.clone(),
+            W::End,
+            W::LocalGet(NAMES),
+            W::RefTestNonNull(wasm_encoder::HeapType::Concrete(
+                l.classes.load_builtin(Builtin::IOException),
+            )),
+            W::BrIf(1),
+            W::LocalGet(NAMES),
+            W::Throw(exceptions::TAG),
+            W::End,
+            W::LocalGet(7),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            reset,
+            W::End,
+            W::LocalGet(INDEX),
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::LocalGet(PROVIDER),
+            call(LIST, "add", HAS, l)?,
+            W::Drop,
+            W::End,
+        ]);
+        end(c);
+        c.push(W::End);
+        return Ok(true);
+    }
+    let typed = getter == "canEncodeImage";
+    let getter = if typed { "getFormatNames" } else { getter };
+    c.extend([
+        W::LocalGet(PROVIDER),
+        call(io(ImageReaderWriterSpi), getter, "()[Ljava/lang/String;", l)?,
+        W::LocalTee(NAMES),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::I32Const(0),
+        W::LocalSet(INDEX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(NAMES),
+        cast(strings),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(NAMES),
+        cast(strings),
+        W::LocalGet(INDEX),
+        W::ArrayGet(strings),
+        if typed {
+            W::Call(l.string_equals())
+        } else {
+            call(
+                Builtin::String,
+                "equalsIgnoreCase",
+                "(Ljava/lang/String;)Z",
+                l,
+            )?
+        },
+        W::If(BlockType::Empty),
+    ]);
+    if typed {
+        c.extend([
+            W::LocalGet(PROVIDER),
+            W::LocalGet(8),
+            call(
+                io(ImageWriterSpi),
+                "canEncodeImage",
+                "(Ljavax/imageio/ImageTypeSpecifier;)Z",
+                l,
+            )?,
+            W::I32Eqz,
+            W::BrIf(2),
+        ]);
+    }
+    c.extend([
+        W::LocalGet(1),
+        W::LocalGet(PROVIDER),
+        call(LIST, "add", HAS, l)?,
+        W::Drop,
+        W::Br(2),
+        W::End,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+    ]);
+    end(c);
+    end(c);
+    c.push(W::End);
+    Ok(true)
 }

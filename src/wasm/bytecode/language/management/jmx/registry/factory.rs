@@ -36,12 +36,12 @@ impl Method {
         (ServerFactory, "newMBeanServer" | "createMBeanServer", EMPTY | WITH_DOMAIN) => Self::Create(name == "createMBeanServer", descriptor == WITH_DOMAIN),
         (ServerFactory, "releaseMBeanServer", "(Ljavax/management/MBeanServer;)V") => Self::Release,
         (ServerFactory, "findMBeanServer", "(Ljava/lang/String;)Ljava/util/ArrayList;") => Self::Find,
-        (PlatformAdapter, "getAttribute", GET) => Self::Get,
-        (PlatformAdapter, "setAttribute", SET_ONE) => Self::Set,
-        (PlatformAdapter, "getMBeanInfo", GET_INFO) => Self::Info,
-        (PlatformAdapter, "getAttributes", "([Ljava/lang/String;)Ljavax/management/AttributeList;") => Self::List(false),
-        (PlatformAdapter, "setAttributes", "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;") => Self::List(true),
-        (PlatformAdapter, "invoke", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Invoke,
+        (PlatformAdapter | StandardAdapter, "getAttribute", GET) => Self::Get,
+        (PlatformAdapter | StandardAdapter, "setAttribute", SET_ONE) => Self::Set,
+        (PlatformAdapter | StandardAdapter, "getMBeanInfo", GET_INFO) => Self::Info,
+        (PlatformAdapter | StandardAdapter, "getAttributes", "([Ljava/lang/String;)Ljavax/management/AttributeList;") => Self::List(false),
+        (PlatformAdapter | StandardAdapter, "setAttributes", "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;") => Self::List(true),
+        (PlatformAdapter | StandardAdapter, "invoke", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Invoke,
     }
     pub(in crate::wasm::bytecode::language::management::jmx) fn access(self) -> u16 {
         if matches!(self, Self::Find | Self::Release | Self::Create(..)) {
@@ -56,6 +56,11 @@ impl Method {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if l.classes.builtin(class) == Some(builtin(StandardAdapter))
+            && !matches!(self, Self::List(_))
+        {
+            return standard::emit(self, class, l, c);
+        }
         match self {
             Self::Create(keep, domain) => {
                 create(class, domain.then_some(0), keep, false, l, c)?;
@@ -278,6 +283,7 @@ fn info<R: Read + Seek>(
         c.extend([
             W::Call(word(attr, l)),
             W::Call(word(attr, l)),
+            W::RefNull(NULL_REF),
             W::Call(word(ty, l)),
             W::I32Const(1),
             W::I32Const(i32::from(attr == "Verbose")),
@@ -290,6 +296,7 @@ fn info<R: Read + Seek>(
             array_type_index: l.classes.load("[Ljavax/management/MBeanAttributeInfo;")?,
             array_size: attrs.len() as u32,
         },
+        W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
@@ -402,6 +409,9 @@ pub(super) fn create<R: Read + Seek>(
     }
     c.extend([
         W::LocalGet(2),
+        // The repository sees future registrations via the same map.
+        W::LocalGet(1),
+        W::StructNew(l.builtin_instance(builtin(RepoImpl))),
         W::StructNew(l.builtin_instance(SERVER)),
         W::LocalSet(3),
     ]);
@@ -423,10 +433,12 @@ pub(super) fn create<R: Read + Seek>(
                 W::RefNull(NULL_REF)
             },
             W::StructNew(l.builtin_instance(builtin(PlatformAdapter))),
+            W::LocalTee(0),
             W::LocalGet(4),
             W::Call(word(ty, l)),
             W::StructNew(l.builtin_instance(builtin(Instance))),
             W::RefNull(NULL_REF),
+            W::LocalGet(0),
             W::StructNew(l.builtin_instance(builtin(Record))),
             W::Call(virtual_call(MAP, "put", PUT, l)?),
             W::Drop,

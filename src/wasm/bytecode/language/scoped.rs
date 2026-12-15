@@ -168,7 +168,7 @@ fn invoke<R: Read + Seek>(
     code.extend([W::Call(linker.current_thread()), W::LocalSet(thread)]);
     field(ty, threads::SCOPED_BINDINGS, thread, code);
     code.push(W::LocalSet(outer));
-    let structured = linker.classes.target_release() >= 25;
+    let structured = linker.classes.target_release() >= 21;
     if structured {
         // A fresh thread and a thread restored to empty bindings have distinct
         // snapshot identities. Thread.start checks that identity on each fork.

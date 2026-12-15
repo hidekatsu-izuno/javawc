@@ -1,6 +1,7 @@
 //! URL content access and the default stream content handler.
 
 mod flashpix;
+mod media;
 mod plain;
 
 use super::*;
@@ -233,6 +234,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::Drop,
         W::End,
     ]);
+    media::image(class, typed, mime, semi, handler, linker, &mut code)?;
     plain::fallback(mime, handler, stream, linker, &mut code)?;
     if typed {
         return filter(1, linker, code);

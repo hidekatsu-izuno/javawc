@@ -1,6 +1,7 @@
 //! Standard serialization UID calculation from linked classfile declarations.
 
-use anyhow::{Context, Result};
+use crate::java::append_write_utf as utf;
+use anyhow::Result;
 use openssl::sha::sha1;
 
 use crate::java::classfile::{
@@ -92,25 +93,4 @@ pub(super) fn java_order(left: &str, right: &str) -> std::cmp::Ordering {
 
 fn int(bytes: &mut Vec<u8>, flags: u16) {
     bytes.extend_from_slice(&i32::from(flags).to_be_bytes());
-}
-
-fn utf(bytes: &mut Vec<u8>, text: &str) -> Result<()> {
-    let offset = bytes.len();
-    bytes.extend_from_slice(&[0, 0]);
-    for value in text.encode_utf16() {
-        match value {
-            1..=0x7f => bytes.push(value as u8),
-            0..=0x7ff => bytes
-                .extend_from_slice(&[(0xc0 | (value >> 6)) as u8, (0x80 | (value & 0x3f)) as u8]),
-            _ => bytes.extend_from_slice(&[
-                (0xe0 | (value >> 12)) as u8,
-                (0x80 | ((value >> 6) & 0x3f)) as u8,
-                (0x80 | (value & 0x3f)) as u8,
-            ]),
-        }
-    }
-    let size = u16::try_from(bytes.len() - offset - 2)
-        .context("serial UID metadata exceeds writeUTF limit")?;
-    bytes[offset..offset + 2].copy_from_slice(&size.to_be_bytes());
-    Ok(())
 }

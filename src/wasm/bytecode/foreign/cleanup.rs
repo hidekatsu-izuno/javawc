@@ -1,5 +1,4 @@
-//! Explicit arena cleanup. The scope has already been marked closed by the
-//! caller, including while user code runs or if a consumer throws.
+//! Explicit and automatic arena cleanup. Detach pending work before calling user code.
 use super::*;
 use crate::wasm::bytecode::{exceptions, sam};
 use crate::wasm::{
@@ -62,9 +61,75 @@ pub(super) fn register<R: Read + Seek>(
     c.push(W::End);
 }
 
-pub(super) fn drain<R: Read + Seek>(
-    arena: u32,
+// A single common-cleaner registration owns a LIFO list. Its Runnable must
+// never have a back reference to the scope it is tracking.
+pub(super) fn register_auto<R: Read + Seek>(
     sc: u32,
+    scope: u32,
+    action: Option<u32>,
+    view: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::references::Class as Reference;
+    let runner = l.builtin_instance(Builtin::Foreign(AutoCleanup));
+    let entry = l.builtin_instance(Builtin::Foreign(CleanupEntry));
+    field(sc, HEAD, scope, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(scope),
+        cast(sc),
+        W::StructNewDefault(runner),
+        W::StructSet {
+            struct_type_index: sc,
+            field_index: HEAD,
+        },
+        W::Call(static_call(
+            sc,
+            Builtin::Reference(Reference::CleanerFactory),
+            "cleaner",
+            "()Ljava/lang/ref/Cleaner;",
+            l,
+        )?),
+        W::LocalGet(scope),
+    ]);
+    field(sc, HEAD, scope, c);
+    c.extend([
+        W::Call(virtual_call(
+            Builtin::Reference(Reference::Cleaner),
+            "register",
+            "(Ljava/lang/Object;Ljava/lang/Runnable;)Ljava/lang/ref/Cleaner$Cleanable;",
+            l,
+        )?),
+        W::Drop,
+        W::End,
+    ]);
+    field(sc, HEAD, scope, c);
+    c.extend([
+        cast(runner),
+        action.map(W::LocalGet).unwrap_or(W::RefNull(NULL_REF)),
+        W::LocalGet(view),
+    ]);
+    field(sc, HEAD, scope, c);
+    c.extend([
+        cast(runner),
+        W::StructGet {
+            struct_type_index: runner,
+            field_index: 0,
+        },
+        W::StructNew(entry),
+        W::StructSet {
+            struct_type_index: runner,
+            field_index: 0,
+        },
+    ]);
+    Ok(())
+}
+
+pub(super) fn drain<R: Read + Seek>(
+    receiver: u32,
+    scope_type: Option<u32>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -92,18 +157,31 @@ pub(super) fn drain<R: Read + Seek>(
     // native allocation can occupy that slot. Other callbacks run in LIFO
     // order, as do all callbacks registered on shared arenas. Detach both
     // roots up front so even an Error leaves no callbacks on the closed scope.
-    field(arena, 0, 0, c);
-    c.push(W::LocalSet(SCOPE_LOCAL));
-    for (slot, local) in [(FIRST, CURRENT), (HEAD, REST)] {
-        field(sc, slot, SCOPE_LOCAL, c);
+    field(receiver, 0, 0, c);
+    if let Some(sc) = scope_type {
+        c.push(W::LocalSet(SCOPE_LOCAL));
+        for (slot, local) in [(FIRST, CURRENT), (HEAD, REST)] {
+            field(sc, slot, SCOPE_LOCAL, c);
+            c.extend([
+                W::LocalSet(local),
+                W::LocalGet(SCOPE_LOCAL),
+                cast(sc),
+                W::RefNull(NULL_REF),
+                W::StructSet {
+                    struct_type_index: sc,
+                    field_index: slot,
+                },
+            ]);
+        }
+    } else {
         c.extend([
-            W::LocalSet(local),
-            W::LocalGet(SCOPE_LOCAL),
-            cast(sc),
+            W::LocalSet(REST),
+            W::LocalGet(0),
+            cast(receiver),
             W::RefNull(NULL_REF),
             W::StructSet {
-                struct_type_index: sc,
-                field_index: slot,
+                struct_type_index: receiver,
+                field_index: 0,
             },
         ]);
     }

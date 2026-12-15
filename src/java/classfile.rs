@@ -1072,6 +1072,40 @@ impl ClassFile {
         )
     }
 
+    /// Visit runtime annotation descriptors on members and parameters in
+    /// one pass. Constructors are separate because they are never inherited.
+    pub(crate) fn visit_member_annotations(
+        &self,
+        mut visit: impl FnMut(bool, String),
+    ) -> Result<()> {
+        for field in &self.fields {
+            if field.access & SYNTHETIC == 0
+                && let Some(bytes) = &field.visible_annotations
+            {
+                for a in annotations::read_attribute(&self.pool, bytes, |_| true)? {
+                    visit(false, a.descriptor);
+                }
+            }
+        }
+        for method in &self.methods {
+            if method.access & SYNTHETIC != 0 {
+                continue;
+            }
+            let constructor = method.name == "<init>";
+            if let Some(bytes) = &method.visible_annotations {
+                for a in annotations::read_attribute(&self.pool, bytes, |_| true)? {
+                    visit(constructor, a.descriptor);
+                }
+            }
+            if let Some(bytes) = &method.parameter_annotations {
+                for a in annotations::read_parameters(&self.pool, bytes)?.into_iter().flatten() {
+                    visit(constructor, a.descriptor);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Enumerate annotated members without repeated name and descriptor searches.
     pub(crate) fn annotated_members(&self, annotation: &str) -> Result<Vec<MethodRef>> {
         let fields = self
@@ -1257,6 +1291,22 @@ impl ClassFile {
 
     pub(crate) fn class_symbol(&self, index: u16) -> Result<String> {
         self.pool.unlinked_class(index)
+    }
+
+    /// Conservative check for directly referenced classes and reflective
+    /// construction through Class.newInstance, which needs no Constructor.
+    pub(crate) fn may_instantiate_any(&self, targets: &[&str]) -> bool {
+        self.pool.entries.iter().any(|entry| match entry {
+            Constant::Class(index) => self
+                .pool
+                .text_ref(*index)
+                .map_or(true, |name| targets.contains(&name.as_ref())),
+            Constant::NameAndType(name, _) => self
+                .pool
+                .text_ref(*name)
+                .map_or(true, |name| name == "newInstance"),
+            _ => false,
+        }) || self.may_define_classes()
     }
 
     /// Runtime class definition can be reached directly, through method
@@ -2351,6 +2401,28 @@ mod constant_pool_tests {
         );
         assert_eq!(pool.text(1).unwrap(), "test/Body");
     }
+}
+
+#[doc(hidden)]
+pub fn append_write_utf(bytes: &mut Vec<u8>, text: &str) -> Result<()> {
+    let offset = bytes.len();
+    bytes.extend_from_slice(&[0, 0]);
+    for value in text.encode_utf16() {
+        match value {
+            1..=0x7f => bytes.push(value as u8),
+            0..=0x7ff => bytes
+                .extend_from_slice(&[(0xc0 | (value >> 6)) as u8, (0x80 | (value & 0x3f)) as u8]),
+            _ => bytes.extend_from_slice(&[
+                (0xe0 | (value >> 12)) as u8,
+                (0x80 | ((value >> 6) & 0x3f)) as u8,
+                (0x80 | (value & 0x3f)) as u8,
+            ]),
+        }
+    }
+    let size = u16::try_from(bytes.len() - offset - 2)
+        .context("modified UTF-8 text exceeds writeUTF limit")?;
+    bytes[offset..offset + 2].copy_from_slice(&size.to_be_bytes());
+    Ok(())
 }
 
 #[doc(hidden)]

@@ -84,6 +84,10 @@ pub(in crate::wasm::bytecode) enum Class {
     AccessMode,
     StandardOpenOption,
     StandardCopyOption,
+    ExtendedOpenOption,
+    ExtendedCopyOption,
+    ExtendedWatchEventModifier,
+    SensitivityWatchEventModifier,
     PosixPermission,
     PosixPermissions,
     PosixPermissionAttribute,
@@ -158,6 +162,10 @@ impl Class {
         Self::AccessMode,
         Self::StandardOpenOption,
         Self::StandardCopyOption,
+        Self::ExtendedOpenOption,
+        Self::ExtendedCopyOption,
+        Self::ExtendedWatchEventModifier,
+        Self::SensitivityWatchEventModifier,
         Self::PosixPermission,
         Self::PosixPermissions,
         Self::PosixPermissionAttribute,
@@ -364,6 +372,10 @@ impl Class {
             Self::AccessMode => "java/nio/file/AccessMode",
             Self::StandardOpenOption => "java/nio/file/StandardOpenOption",
             Self::StandardCopyOption => "java/nio/file/StandardCopyOption",
+            Self::ExtendedOpenOption => "com/sun/nio/file/ExtendedOpenOption",
+            Self::ExtendedCopyOption => "com/sun/nio/file/ExtendedCopyOption",
+            Self::ExtendedWatchEventModifier => "com/sun/nio/file/ExtendedWatchEventModifier",
+            Self::SensitivityWatchEventModifier => "com/sun/nio/file/SensitivityWatchEventModifier",
             Self::PosixPermission => "java/nio/file/attribute/PosixFilePermission",
             Self::PosixPermissions => "java/nio/file/attribute/PosixFilePermissions",
             Self::PosixPermissionAttribute => "java/nio/file/attribute/PosixFilePermissions$1",
@@ -412,6 +424,10 @@ impl Class {
             | Self::FileVisitResult
             | Self::StandardOpenOption
             | Self::StandardCopyOption
+            | Self::ExtendedOpenOption
+            | Self::ExtendedCopyOption
+            | Self::ExtendedWatchEventModifier
+            | Self::SensitivityWatchEventModifier
             | Self::PosixPermission => PUBLIC | FINAL | ENUM,
             Self::UnixPath | Self::PosixPermissionAttribute => 0,
             Self::WasiOutput => FINAL,
@@ -462,6 +478,10 @@ impl Class {
             | Self::FileVisitResult
             | Self::StandardOpenOption
             | Self::StandardCopyOption
+            | Self::ExtendedOpenOption
+            | Self::ExtendedCopyOption
+            | Self::ExtendedWatchEventModifier
+            | Self::SensitivityWatchEventModifier
             | Self::PosixPermission => Builtin::Enum,
             Self::WasiOutput | Self::FileOutput => Builtin::OutputStream,
             Self::FileInput => Builtin::InputStream,
@@ -527,8 +547,15 @@ impl Class {
             Self::GroupPrincipal | Self::WasiUser => &[Builtin::NioPath(Self::UserPrincipal)],
             Self::WasiGroup => &[Builtin::NioPath(Self::GroupPrincipal)],
             Self::WasiMatcher => &[Builtin::NioPath(Self::PathMatcher)],
-            Self::StandardOpenOption => &[Builtin::NioPath(Self::OpenOption)],
-            Self::StandardCopyOption => &[Builtin::NioPath(Self::CopyOption)],
+            Self::StandardOpenOption | Self::ExtendedOpenOption => {
+                &[Builtin::NioPath(Self::OpenOption)]
+            }
+            Self::StandardCopyOption | Self::ExtendedCopyOption => {
+                &[Builtin::NioPath(Self::CopyOption)]
+            }
+            Self::ExtendedWatchEventModifier | Self::SensitivityWatchEventModifier => {
+                &[Builtin::NioPath(Self::Watch(watch::Kind::Modifier))]
+            }
             Self::PosixPermissionAttribute => &[Builtin::NioPath(Self::FileAttribute)],
             _ => &[],
         }
@@ -591,6 +618,7 @@ pub(in crate::wasm::bytecode) enum Method {
     System(system::Method),
     Access(access::Method),
     Options(Class, bool),
+    SensitivitySeconds,
     Channel(channel::Method),
     Attributes(attributes::Method),
     PosixPermissions(posix_permissions::Method),
@@ -858,6 +886,15 @@ impl Method {
     }
 
     fn operations(class: Class) -> &'static [(&'static str, &'static str, Self)] {
+        macro_rules! extended_options {
+            ($name:ident $(, $extra:expr)*) => {
+                &[
+                    ("values", concat!("()[Lcom/sun/nio/file/", stringify!($name), ";"), Self::Options(Class::$name, false)),
+                    ("valueOf", concat!("(Ljava/lang/String;)Lcom/sun/nio/file/", stringify!($name), ";"), Self::Options(Class::$name, true)),
+                    $($extra,)*
+                ]
+            };
+        }
         match class {
             Class::Path | Class::UnixPath => Self::PATH_METHODS,
             Class::Iterator => Self::ITER_METHODS,
@@ -866,6 +903,13 @@ impl Method {
             Class::FileVisitResult => Self::VISIT_RESULTS,
             Class::StandardOpenOption => Self::OPEN_OPTIONS,
             Class::StandardCopyOption => Self::COPY_OPTIONS,
+            Class::ExtendedOpenOption => extended_options!(ExtendedOpenOption),
+            Class::ExtendedCopyOption => extended_options!(ExtendedCopyOption),
+            Class::ExtendedWatchEventModifier => extended_options!(ExtendedWatchEventModifier),
+            Class::SensitivityWatchEventModifier => extended_options!(
+                SensitivityWatchEventModifier,
+                ("sensitivityValueInSeconds", "()I", Self::SensitivitySeconds)
+            ),
             _ => &[],
         }
     }
@@ -1092,6 +1136,21 @@ impl Method {
             Self::Watch(method) => locals = method.emit(linker, &mut code)?,
             Self::Default(method) => locals = method.emit(linker, &mut code)?,
             Self::RealPath(true) => locals = directory::real_path(&layout, linker, &mut code)?,
+            Self::SensitivitySeconds => {
+                let owner = Builtin::NioPath(Class::SensitivityWatchEventModifier);
+                for (level, seconds) in [("HIGH", 2), ("MEDIUM", 10)] {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::GlobalGet(linker.object_constant(owner, level).index),
+                        W::RefEq,
+                        W::If(BlockType::Empty),
+                        W::I32Const(seconds),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.push(W::I32Const(30));
+            }
             Self::Options(class, by_name) => {
                 let option = Builtin::NioPath(class);
                 if by_name {

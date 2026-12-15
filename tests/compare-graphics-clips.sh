@@ -10,9 +10,9 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-probes=(HeadlessClipProbe HeadlessStrokeProbe GraphicsClipTransformProbe)
+probes=(HeadlessClipProbe HeadlessStrokeProbe GraphicsClipTransformProbe GraphicsFractionalProbe GraphicsPathProbe)
 if [[ -n "$loader" ]]; then
-    probes=(GraphicsClipTransformProbe)
+    probes=(GraphicsClipTransformProbe GraphicsFractionalProbe GraphicsPathProbe)
     (cd "$work" && jar xf "$loader" org)
     launcher=org.springframework.boot.loader
     if [[ -f "$work/org/springframework/boot/loader/launch/JarLauncher.class" ]]; then

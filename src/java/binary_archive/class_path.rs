@@ -17,6 +17,55 @@ use super::{
 };
 
 impl<R: Read + Seek> BinaryArchive<R> {
+    /// Snapshot explicitly configured Java 8 extension directories at link time.
+    /// Never search the build host's own JDK or consult ambient environment variables.
+    pub fn install_extensions(&mut self, dirs: &str) -> Result<()> {
+        ensure!(self.release == 8, "java.ext.dirs requires --java-version 8");
+        let mut archives = Archives::default();
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for directory in std::env::split_paths(dirs).filter(|path| !path.as_os_str().is_empty()) {
+            let files = match fs::read_dir(&directory) {
+                Ok(files) => files,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                Err(e) => {
+                    return Err(e).with_context(|| format!("reading {}", directory.display()));
+                }
+            };
+            // Preserve explicit directory precedence and make builds reproducible.
+            let mut paths = files
+                .map(|file| file.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()?;
+            paths.sort();
+            for path in paths {
+                if path.file_name().is_some_and(|name| name == "meta-index") || !path.is_file() {
+                    continue;
+                }
+                let path = fs::canonicalize(path)?;
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                if let Some(jar) = archives.library(&path)? {
+                    let (mut unit, dependency) = jar
+                        .into_unit(JavaVersion::Java8)
+                        .with_context(|| format!("indexing extension {}", path.display()))?;
+                    unit.scope = Scope::Extension;
+                    unit.path = path.to_string_lossy().into_owned();
+                    entries.push((unit, dependency));
+                }
+            }
+        }
+        self.append_manifest_entries(entries);
+        Ok(())
+    }
+
     /// Add local JARs and directories from the manifest in application loader order.
     pub fn resolve_manifest_class_path(
         &mut self,

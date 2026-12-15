@@ -4,7 +4,8 @@ pub(super) mod utf;
 
 use super::*;
 use crate::wasm::bytecode::{
-    collections::enum_set::wire as enum_set, language::comparator::order, resource::lookup,
+    collections::enum_set::wire as enum_set, concurrent::Class as Atomic,
+    language::comparator::order, resource::lookup,
 };
 
 pub(super) const MIRROR: u32 = 6;
@@ -25,6 +26,8 @@ pub(super) fn bind<R: Read + Seek>(
         order::WRAPPER,
         order::CASE_INSENSITIVE,
         enum_set::PROXY,
+        Builtin::Concurrent(Atomic::LongAccumulatorProxy),
+        Builtin::Concurrent(Atomic::DoubleAccumulatorProxy),
     ] {
         linker.classes.load_builtin(builtin);
     }

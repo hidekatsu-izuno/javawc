@@ -1,12 +1,22 @@
 //! Wire descriptors and storage for supported platform classes.
 
 use super::*;
+use crate::wasm::bytecode::cdi::Class::{SerializedBean, SerializedManager};
 use crate::wasm::bytecode::{
     collections::enum_set::wire as enum_set,
     collections::{self, Class as Collection, uuid},
+    concurrent::Class as Atomic,
     desktop::point,
     exceptions::io,
-    language::comparator::order,
+    language::{
+        Class as LanguageClass,
+        comparator::order,
+        management::{
+            Class as Management,
+            jmx::{Class as Jmx, notifications},
+            rmi::wire as rmi_wire,
+        },
+    },
     stack_trace,
 };
 
@@ -14,17 +24,53 @@ pub(in crate::wasm::bytecode) type Fields = &'static [(&'static str, &'static st
 pub(in crate::wasm::bytecode) const LIST_ELEMENTS: u32 = collections::ARRAY_LIST_ELEMENTS;
 pub(in crate::wasm::bytecode) const LIST_SIZE: u32 = collections::ARRAY_LIST_SIZE;
 
+const ATTRIBUTE: Builtin =
+    Builtin::Language(LanguageClass::Management(Management::Jmx(Jmx::Attribute)));
+pub(in crate::wasm::bytecode) const OBJECT_NAME: Builtin =
+    Builtin::Language(LanguageClass::Management(Management::ObjectName));
+pub(in crate::wasm::bytecode) const NOTIFICATION: Builtin = Builtin::Language(
+    LanguageClass::Management(Management::Jmx(Jmx::Notification)),
+);
+
 pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
     Some(match (builtin, name) {
+        (Builtin::Language(LanguageClass::Management(Management::Rmi(k))), name) => {
+            return rmi_wire::slot(k, name);
+        }
+        (ATTRIBUTE, "name") => 0,
+        (ATTRIBUTE, "value") => 1,
+        (NOTIFICATION, "sequenceNumber") => notifications::SEQUENCE,
+        (NOTIFICATION, "timeStamp") => notifications::TIME,
+        (NOTIFICATION, "message") => notifications::MESSAGE,
+        (NOTIFICATION, "source") => notifications::SERIAL_SOURCE,
+        (NOTIFICATION, "type") => notifications::TYPE,
+        (NOTIFICATION, "userData") => notifications::USER_DATA,
+        (
+            Builtin::Serialization(super::Class::CdiClient)
+            | Builtin::Cdi(SerializedBean | SerializedManager),
+            "archive",
+        ) => 0,
+        (
+            Builtin::Serialization(super::Class::CdiClient) | Builtin::Cdi(SerializedBean),
+            "bean",
+        ) => 1,
         (Builtin::Proxy, "h") => 0,
         (Builtin::Wrapper(_), "value") => 0,
         (Builtin::StackTraceElement, name) => return stack_trace::wire_slot(name),
         (Builtin::Collections(Collection::ArraysList), "a") => LIST_ELEMENTS,
+        (Builtin::Collections(Collection::CollSer), "tag") => 0,
+        (Builtin::Collections(Collection::SingletonMap), "k") => 0,
+        (Builtin::Collections(Collection::SingletonMap), "v") => 1,
         (Builtin::Collections(Collection::Uuid), "leastSigBits") => uuid::LEAST,
         (Builtin::Collections(Collection::Uuid), "mostSigBits") => uuid::MOST,
         (point::OWNER | point::FLOAT | point::DOUBLE, name) => return point::slot(name),
         (Builtin::Collections(Collection::UnmodifiableCollection), "c")
-        | (Builtin::Collections(Collection::UnmodifiableList), "list") => 0,
+        | (Builtin::Collections(Collection::UnmodifiableList), "list")
+        | (Builtin::Collections(Collection::UnmodifiableMap), "m")
+        | (Builtin::Collections(Collection::UnmodifiableSortedMap), "sm")
+        | (Builtin::Collections(Collection::UnmodifiableNavigableMap), "nm")
+        | (Builtin::Collections(Collection::UnmodifiableSortedSet), "ss")
+        | (Builtin::Collections(Collection::UnmodifiableNavigableSet), "ns") => 0,
         (order::WRAPPER, "cmp") => 0,
         (Builtin::Collections(Collection::PriorityQueue), "size") => {
             collections::priority_queue::wire::WIRE_SIZE
@@ -38,6 +84,15 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
                 .position(|&(n, _)| n == name)
                 .map(|i| i as u32);
         }
+        (
+            Builtin::Concurrent(Atomic::LongAccumulatorProxy | Atomic::DoubleAccumulatorProxy),
+            name,
+        ) => match name {
+            "value" => 0,
+            "function" => 1,
+            "identity" => 2,
+            _ => return None,
+        },
         (enum_set::PROXY, "elementType") => enum_set::ELEMENT_TYPE,
         (enum_set::PROXY, "elements") => enum_set::ELEMENTS,
         (Builtin::Collections(Collection::LinkedHashMap), "accessOrder") => {
@@ -76,6 +131,36 @@ const TRACE_9: Fields = &[
 pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> Option<Descriptor> {
     use Builtin::*;
     let (uid, fields, custom): (i64, Fields, bool) = match builtin {
+        Language(LanguageClass::Management(Management::Rmi(k))) => return rmi_wire::descriptor(k),
+        Crypto(crate::wasm::bytecode::crypto::Class::SslRmiClient) => {
+            (-8310631444933958385, &[], false)
+        }
+        OBJECT_NAME => (1081892073854801359, &[], true),
+        ATTRIBUTE => (
+            2484220110589082382,
+            &[
+                ("name", "Ljava/lang/String;"),
+                ("value", "Ljava/lang/Object;"),
+            ],
+            false,
+        ),
+        Beans(crate::wasm::bytecode::beans::Class::EventObject) => {
+            (5516075349620653480, &[], false)
+        }
+        NOTIFICATION => (
+            -7516092053498031989,
+            &[
+                ("sequenceNumber", "J"),
+                ("timeStamp", "J"),
+                ("message", "Ljava/lang/String;"),
+                ("source", "Ljava/lang/Object;"),
+                ("type", "Ljava/lang/String;"),
+                ("userData", "Ljava/lang/Object;"),
+            ],
+            true,
+        ),
+        CloneNotSupportedException => (5195511250079656443, &[], false),
+        SecurityException => (6878364983674394167, &[], false),
         Proxy => (
             -2222568056686623797,
             &[("h", "Ljava/lang/reflect/InvocationHandler;")],
@@ -163,6 +248,30 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             true,
         ),
         lambda::PROXY => (8025925345765570181, lambda::FIELDS, false),
+        Concurrent(Atomic::LongAccumulatorProxy) => (
+            7249069246863182397,
+            &[
+                ("identity", "J"),
+                ("value", "J"),
+                ("function", "Ljava/util/function/LongBinaryOperator;"),
+            ],
+            false,
+        ),
+        Concurrent(Atomic::DoubleAccumulatorProxy) => (
+            7249069246863182397,
+            &[
+                ("identity", "J"),
+                ("value", "D"),
+                ("function", "Ljava/util/function/DoubleBinaryOperator;"),
+            ],
+            false,
+        ),
+        Cdi(SerializedManager) => (1, &[("archive", "I")], false),
+        Serialization(super::Class::CdiClient) | Cdi(SerializedBean) => (
+            1,
+            &[("archive", "I"), ("bean", "Ljava/lang/String;")],
+            false,
+        ),
         enum_set::PROXY => (
             362491234563181265,
             &[
@@ -175,6 +284,14 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
         Collections(Collection::ArraysList) => {
             (-2764017481108945198, &[("a", "[Ljava/lang/Object;")], false)
         }
+        Collections(Collection::CollSer) if release >= 9 => {
+            (6309168927139932177, &[("tag", "I")], true)
+        }
+        Collections(Collection::SingletonMap) => (
+            -6979724477215052911,
+            &[("k", "Ljava/lang/Object;"), ("v", "Ljava/lang/Object;")],
+            false,
+        ),
         Collections(Collection::SingletonList) => (
             3093736618740652951,
             &[("element", "Ljava/lang/Object;")],
@@ -204,6 +321,37 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
         order::REVERSE_NATURAL => (7207038068494060240, &[], false),
         order::WRAPPER => (4374092139857, &[("cmp", "Ljava/util/Comparator;")], false),
         order::CASE_INSENSITIVE => (8575799808933029326, &[], false),
+        Collections(Collection::UnmodifiableMap) => {
+            (-1034234728574286014, &[("m", "Ljava/util/Map;")], false)
+        }
+        Collections(Collection::UnmodifiableSortedMap) => (
+            -8806743815996713206,
+            &[("sm", "Ljava/util/SortedMap;")],
+            false,
+        ),
+        Collections(Collection::UnmodifiableNavigableMap) => (
+            -4858195264774772197,
+            &[("nm", "Ljava/util/NavigableMap;")],
+            false,
+        ),
+        Collections(Collection::UnmodifiableSet) => (-9215047833775013803, &[], false),
+        Collections(Collection::UnmodifiableSortedSet) => (
+            -4929149591599911165,
+            &[("ss", "Ljava/util/SortedSet;")],
+            false,
+        ),
+        Collections(Collection::UnmodifiableNavigableSet) => (
+            -6027448201786391929,
+            &[("ns", "Ljava/util/NavigableSet;")],
+            false,
+        ),
+        Collections(Collection::EmptyNavigableSet) => (-6291252904449939134, &[], false),
+        Collections(Collection::EmptyNavigableMap) => (-2239321462712562324, &[], false),
+        Collections(Collection::UnmodifiableSequencedCollection) => {
+            (-6060065079711684830, &[], false)
+        }
+        Collections(Collection::UnmodifiableSequencedSet) => (-2153469532349793522, &[], false),
+        Collections(Collection::UnmodifiableSequencedMap) => (-8171676257373950636, &[], false),
         Collections(Collection::UnmodifiableCollection) => (
             1820017752578914078,
             &[("c", "Ljava/util/Collection;")],

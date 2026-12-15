@@ -9,6 +9,8 @@ impl Class {
         Context,
         Factory,
         ImageProducer,
+        UrlSource,
+        ToolkitImage,
         Consumer,
     ];
     pub(in crate::wasm::bytecode) fn name(self) -> &'static str {
@@ -20,6 +22,8 @@ impl Class {
             Producer => "java/awt/image/renderable/RenderableImageProducer",
             Context => "java/awt/image/renderable/RenderContext",
             Factory => "java/awt/image/renderable/RenderedImageFactory",
+            UrlSource => "sun/awt/image/URLImageSource",
+            ToolkitImage => "sun/awt/image/ToolkitImage",
             ImageProducer => "java/awt/image/ImageProducer",
             Consumer => "java/awt/image/ImageConsumer",
         }
@@ -212,6 +216,22 @@ pub(super) fn entries(class: Class) -> &'static [(&'static str, &'static str)] {
             "create",
             "(Ljava/awt/image/renderable/ParameterBlock;Ljava/awt/RenderingHints;)Ljava/awt/image/RenderedImage;",
         )],
+        ToolkitImage => &[
+            ("getSource", "()Ljava/awt/image/ImageProducer;"),
+            ("getWidth", "(Ljava/awt/image/ImageObserver;)I"),
+            ("getHeight", "(Ljava/awt/image/ImageObserver;)I"),
+        ],
+        UrlSource => &[
+            ("decode", super::url_image::DECODE),
+            ("addConsumer", "(Ljava/awt/image/ImageConsumer;)V"),
+            ("isConsumer", "(Ljava/awt/image/ImageConsumer;)Z"),
+            ("removeConsumer", "(Ljava/awt/image/ImageConsumer;)V"),
+            ("startProduction", "(Ljava/awt/image/ImageConsumer;)V"),
+            (
+                "requestTopDownLeftRightResend",
+                "(Ljava/awt/image/ImageConsumer;)V",
+            ),
+        ],
         ImageProducer => &[
             ("addConsumer", "(Ljava/awt/image/ImageConsumer;)V"),
             ("isConsumer", "(Ljava/awt/image/ImageConsumer;)Z"),

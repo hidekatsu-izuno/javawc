@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Compare BeanManager contexts against Weld SE.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
+weld=${JAVAWC_WELD:-$repo/org/jboss/weld/se/weld-se-shaded/6.0.3.Final/weld-se-shaded-6.0.3.Final.jar}
+tomcat="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+classes="$work/app/WEB-INF/classes"
+mkdir -p "$classes/META-INF"
+cat >"$work/Reference.java" <<'JAVA'
+import org.jboss.weld.environment.se.Weld;
+import probe.ServletCdiManagerContextProbe;
+
+class Reference {
+    public static void main(String[] args) {
+        try (var context = new Weld().initialize()) {
+            var app = context.select(ServletCdiManagerContextProbe.class).get();
+            var requests = context.select(jakarta.enterprise.context.control.RequestContextController.class).get();
+            for (int i = 0; i < 2; ++i) {
+                requests.activate();
+                try {
+                    System.out.println(app.result());
+                } finally {
+                    requests.deactivate();
+                }
+            }
+        }
+    }
+}
+JAVA
+javac --release 17 -cp "$tomcat:$weld" -d "$classes" tests/fixtures/ServletCdiManagerContextProbe.java
+javac --release 17 -cp "$classes:$tomcat:$weld" -d "$work/ref" "$work/Reference.java"
+printf '%s\n' '<beans xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0" bean-discovery-mode="annotated"/>' >"$classes/META-INF/beans.xml"
+java -cp "$work/ref:$classes:$tomcat:$weld" Reference >"$work/reference" 2>"$work/weld.log" || {
+    cat "$work/weld.log" >&2
+    exit 1
+}
+diff -u - "$work/reference" <<'EXPECTED'
+1/2/2/0/1
+3/4/4/0/2
+EXPECTED
+jar cf "$work/manager-context.war" -C "$work/app" .
+"$cli" compile "$work/manager-context.war" -o "$work/manager-context.wasm" 2>"$work/compiler.log" || {
+    cat "$work/compiler.log" >&2
+    exit 1
+}
+JAVAWC_STARTUP_TIMEOUT=${JAVAWC_STARTUP_TIMEOUT:-600} JAVAWC_REQUEST_TIMEOUT=${JAVAWC_REQUEST_TIMEOUT:-600} \
+python3 tests/fixtures/serve_injection.py "$cli" "$work/manager-context.wasm" >"$work/actual"
+diff -u "$work/reference" "$work/actual"
+echo "PASS CDI manager contexts"

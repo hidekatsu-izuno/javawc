@@ -17,12 +17,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] <deployment.wasm>
 
+For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
 Use --keep-assertions to preserve Java assertions during archive conversion.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
@@ -48,6 +49,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut version = JavaVersion::default();
     let mut preview = false;
     let mut keep_assertions = false;
+    let mut cdi_xml_alternatives = false;
     let mut remap_javax = true;
     let mut output = None;
     let mut specs = Vec::new();
@@ -55,6 +57,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut lifetime_path = None;
     let mut binary_entry = None;
     let mut module_path = None;
+    let mut extension_dirs = None;
     let mut module_options = ModuleOptions::default();
     let mut path = None;
     let mut servlet = None;
@@ -119,12 +122,16 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         .ok_or("--servlet requires a Java class name")?,
                 );
             }
+            (true, Some(option)) if option.starts_with("-Djava.ext.dirs=") => {
+                extension_dirs = option.strip_prefix("-Djava.ext.dirs=").map(str::to_owned);
+            }
             (true, Some("--module-path")) if module_path.is_none() => {
                 module_path = Some(args.next().ok_or("--module-path requires a path list")?);
             }
             (true, Some(option)) if is_module_option(option) => {
                 read_module_option(option, &mut module_options, &mut args)?;
             }
+            (true, Some("--cdi-xml-alternatives")) => cdi_xml_alternatives = true,
             (true, Some("--keep-assertions")) => keep_assertions = true,
             (true, Some("--enable-preview")) => preview = true,
             (true, Some("--wasi-http-component")) => wasi_http_component = true,
@@ -169,6 +176,9 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
+    if let Some(dirs) = extension_dirs {
+        archive.install_extensions(&dirs).map_err(context)?;
+    }
     archive.keep_assertions = keep_assertions;
     configure_modules(
         &mut archive,
@@ -184,6 +194,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         && archive.main_class().is_none()
         && archive.start_class().is_none();
     let binary_servlet = binary_entry.is_none() && (servlet.is_some() || web_archive);
+    if cdi_xml_alternatives && !binary_servlet {
+        return Err("--cdi-xml-alternatives requires a binary Servlet deployment".into());
+    }
+    archive.cdi_xml_alternatives = cdi_xml_alternatives;
     if wasi_http_component && !binary_servlet {
         return Err("--wasi-http-component requires a binary Servlet deployment".into());
     }

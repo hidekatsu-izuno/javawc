@@ -1233,7 +1233,7 @@ fn adapt_result<R: Read + Seek>(
     }
 }
 
-fn zero(kind: Value) -> W<'static> {
+pub(super) fn zero(kind: Value) -> W<'static> {
     match kind {
         Value::Int => W::I32Const(0),
         Value::Long => W::I64Const(0),

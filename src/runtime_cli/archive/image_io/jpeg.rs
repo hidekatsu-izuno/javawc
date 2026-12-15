@@ -1,0 +1,133 @@
+//! The option vector has a fixed prefix and, only for abbreviated JPEG,
+//! a tables-only stream. It lives for a single read or write.
+use super::super::object::Payload;
+use super::*;
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ImageJpegOptions.name(),
+        |mut c: Caller<'_, T>,
+         opts: GuestArray,
+         q: GuestArray,
+         dc: GuestArray,
+         ac: GuestArray|
+         -> Result<Option<GuestArray>> {
+            let n = opts.len(&c)? as usize;
+            // The two pass-selection fields are unused by abbreviated JPEG.
+            let n = if n == 16 { 14 } else { n };
+            if !matches!(n, 14 | 17) {
+                return Ok(None);
+            }
+            let mut words = vec![0i32; n];
+            opts.copy_i32_range_to_slice(&mut c, 0, &mut words)?;
+            let mut stream = vec![0xff, 0xd8];
+            for (kind, tables) in [q, dc, ac].into_iter().enumerate() {
+                let count = tables.len(&c)?;
+                if count > 4 {
+                    return Ok(None);
+                }
+                for index in 0..count {
+                    let value = tables.get(&mut c, index)?;
+                    let Some(table) = value.unwrap_anyref() else {
+                        return Ok(None);
+                    };
+                    let table = table.unwrap_struct(&c)?;
+                    let value = table.payload_field(&mut c, 0)?;
+                    let Some(a) = value.unwrap_anyref() else {
+                        return Ok(None);
+                    };
+                    let a = a.unwrap_array(&c)?;
+                    if kind == 0 {
+                        if a.len(&c)? != 64 {
+                            return Ok(None);
+                        }
+                        let mut values = [0; 64];
+                        a.copy_i32_range_to_slice(&mut c, 0, &mut values)?;
+                        let wide = values.iter().any(|&v| v > 255);
+                        let (len, precision) = if wide { (131, 16) } else { (67, 0) };
+                        stream.extend([0xff, 0xdb, 0, len, precision | index as u8]);
+                        for i in jpeg_tables::ZIGZAG {
+                            let value = values[i];
+                            if !(1..=32767).contains(&value) {
+                                return Ok(None);
+                            }
+                            if wide {
+                                stream.extend((value as u16).to_be_bytes());
+                            } else {
+                                stream.push(value as u8);
+                            }
+                        }
+                    } else {
+                        let value = table.payload_field(&mut c, 1)?;
+                        let Some(symbols) = value.unwrap_anyref() else {
+                            return Ok(None);
+                        };
+                        let symbols = symbols.unwrap_array(&c)?;
+                        let len = a.len(&c)? as usize;
+                        let num = symbols.len(&c)? as usize;
+                        if len > 16 || num > 256 {
+                            return Ok(None);
+                        }
+                        let mut sizes = [0u16; 16];
+                        let mut values = [0u16; 256];
+                        a.copy_i16_range_to_slice(&mut c, 0, &mut sizes[..len])?;
+                        symbols.copy_i16_range_to_slice(&mut c, 0, &mut values[..num])?;
+                        if sizes.iter().map(|&x| x as usize).sum::<usize>() != num
+                            || sizes.iter().chain(&values[..num]).any(|&v| v > 255)
+                        {
+                            return Ok(None);
+                        }
+                        stream.extend([0xff, 0xc4]);
+                        stream.extend(((19 + num) as u16).to_be_bytes());
+                        stream.push(((kind - 1) * 16 + index as usize) as u8);
+                        stream.extend(sizes.iter().chain(&values[..num]).map(|&v| v as u8));
+                    }
+                }
+            }
+            stream.extend([0xff, 0xd9]);
+            words.push(stream.len() as i32);
+            for part in stream.chunks(4) {
+                let mut bytes = [0; 4];
+                bytes[..part.len()].copy_from_slice(part);
+                words.push(i32::from_le_bytes(bytes));
+            }
+            let ty = opts.ty(&c)?;
+            let pre = ArrayRefPre::new(&mut c, ty);
+            let result = ArrayRef::new(&mut c, &pre, &Val::I32(0), words.len() as u32)?;
+            result.copy_i32_range_from_slice(&mut c, 0, &words)?;
+            Ok(Some(result))
+        },
+    )?;
+    Ok(())
+}
+
+pub(super) fn tables<T>(c: &mut Caller<'_, T>, opts: GuestArray, base: u32) -> Result<Vec<u8>> {
+    let count = opts.len(&*c)?;
+    if count <= base {
+        return Ok(Vec::new());
+    }
+    // Four 16-bit DQT and eight DHT markers with at most 256 symbols each.
+    if count - base > 689 {
+        return Ok(vec![0]);
+    }
+    let mut words = vec![0; (count - base) as usize];
+    opts.copy_i32_range_to_slice(&mut *c, base, &mut words)?;
+    let size = words[0] as usize;
+    if size > 4 * (words.len() - 1) || size < 4 {
+        return Ok(vec![0]);
+    }
+    Ok(words[1..]
+        .iter()
+        .flat_map(|x| x.to_le_bytes())
+        .take(size)
+        .collect())
+}
+
+pub(super) fn restore(input: &[u8], tables: &[u8]) -> Option<Vec<u8>> {
+    let header = jpeg_tables::table_segments(tables)?;
+    let mut bytes = Vec::with_capacity(input.len().checked_add(header.len())?);
+    bytes.extend_from_slice(header);
+    bytes.extend_from_slice(input.strip_prefix(&[0xff, 0xd8])?);
+    Some(bytes)
+}

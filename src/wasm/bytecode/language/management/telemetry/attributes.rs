@@ -23,7 +23,6 @@ pub(in crate::wasm::bytecode) const TYPES: &[&str] = &[
 const TREE: Builtin = Builtin::Collections(Collection::TreeMap);
 const MAP: Builtin = Builtin::Collections(Collection::Map);
 const LINKED: Builtin = Builtin::Collections(Collection::LinkedHashMap);
-const LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 const FOR_EACH: &str = "(Ljava/util/function/BiConsumer;)V";
 const ATTRS: &str = "()Lio/opentelemetry/api/common/Attributes;";
 const BUILDER: &str = "()Lio/opentelemetry/api/common/AttributesBuilder;";
@@ -368,7 +367,7 @@ impl Op {
         Ok(locals)
     }
 }
-fn key<R: Read + Seek>(i: usize, n: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn key<R: Read + Seek>(i: usize, n: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     let ty = l.classes.load_builtin(TYPE);
     c.extend([
         W::LocalGet(n),
@@ -383,7 +382,7 @@ fn key<R: Read + Seek>(i: usize, n: u32, l: &mut Linker<R>, c: &mut Vec<W<'stati
         W::StructNew(l.builtin_instance(builtin(AttrKeyImpl))),
     ]);
 }
-fn box_value<R: Read + Seek>(
+pub(super) fn box_value<R: Read + Seek>(
     class: u32,
     i: usize,
     l: &mut Linker<R>,
@@ -420,69 +419,66 @@ fn items<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    // Reference varargs retain their backing array. Primitive varargs use
+    // a new boxed array, but both lists support set() and reject add().
     if i == 0 {
-        // A reference vararg may be a String[] or another covariant array.
+        c.push(W::LocalGet(2));
+    } else {
+        let (src, dst) = match i {
+            1 => ("[Z", "[Ljava/lang/Boolean;"),
+            2 => ("[J", "[Ljava/lang/Long;"),
+            3 => ("[D", "[Ljava/lang/Double;"),
+            _ => unreachable!(),
+        };
+        let array = l.classes.load(src)?;
+        let boxed = l.classes.load(dst)?;
         c.extend([
             W::LocalGet(2),
-            W::Call(l.call(
-                class,
-                &MethodRef {
-                    class: "java/util/Arrays".into(),
-                    name: "asList".into(),
-                    descriptor: "([Ljava/lang/Object;)Ljava/util/List;".into(),
-                },
-                false,
-            )?),
+            cast(array),
+            W::ArrayLen,
+            W::ArrayNewDefault(boxed),
+            W::LocalSet(3),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(4),
+            W::LocalGet(2),
+            cast(array),
+            W::ArrayLen,
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(3),
+            cast(boxed),
+            W::LocalGet(4),
+            W::LocalGet(2),
+            cast(array),
+            W::LocalGet(4),
+            if i == 1 {
+                W::ArrayGetU(array)
+            } else {
+                W::ArrayGet(array)
+            },
         ]);
-        return Ok(());
+        box_value(class, i, l, c)?;
+        c.extend([
+            W::ArraySet(boxed),
+            W::LocalGet(4),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(4),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(3),
+        ]);
     }
-    let array = l.classes.load(match i {
-        1 => "[Z",
-        2 => "[J",
-        3 => "[D",
-        _ => unreachable!(),
-    })?;
-    let (ty, ctor) = collections::constructor(class, LIST, "()V", l)?;
-    c.extend([
-        W::StructNewDefault(ty),
-        W::LocalTee(3),
-        W::Call(ctor),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(4),
-        W::LocalGet(2),
-        cast(array),
-        W::ArrayLen,
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(3),
-        W::LocalGet(2),
-        cast(array),
-        W::LocalGet(4),
-        if i == 1 {
-            W::ArrayGetU(array)
-        } else {
-            W::ArrayGet(array)
+    c.push(W::Call(l.call(
+        class,
+        &MethodRef {
+            class: "java/util/Arrays".into(),
+            name: "asList".into(),
+            descriptor: "([Ljava/lang/Object;)Ljava/util/List;".into(),
         },
-    ]);
-    box_value(class, i, l, c)?;
-    c.extend([
-        W::Call(virtual_call(LIST, "add", EQUALS, l)?),
-        W::Drop,
-        W::LocalGet(4),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(4),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(3),
-        baggage::utility(
-            class,
-            "unmodifiableList",
-            "(Ljava/util/List;)Ljava/util/List;",
-            l,
-        )?,
-    ]);
+        false,
+    )?));
     Ok(())
 }

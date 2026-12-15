@@ -1,0 +1,414 @@
+//! Explicit ImageReader instances retain compressed input until reset or
+//! disposal. Bounds queries parse headers only. Each read owns its result.
+use super::*;
+mod adam7;
+use std::sync::Arc;
+use wasmtime::error::Context;
+
+struct Source {
+    data: Vec<u8>,
+    frames: std::sync::OnceLock<Option<Vec<usize>>>,
+    width: i32,
+    height: i32,
+    format: ImageFormat,
+    tiff: bool,
+}
+impl Source {
+    fn open(data: Vec<u8>, name: &str) -> Option<Self> {
+        let format = ImageFormat::from_magic(&data);
+        let tiff = name == "tiff";
+        let (width, height) = match (name, format) {
+            ("tiff", _) => tiff::dimensions(&data, 0)?,
+            ("gif", ImageFormat::Gif) => gif_codec::dimensions(&data[..])?,
+            ("png", ImageFormat::Png)
+            | ("bmp", ImageFormat::Bmp)
+            | ("wbmp", ImageFormat::Wbmp)
+            | ("jpeg", ImageFormat::Jpeg) => get_image_dimensions(&data).ok()?,
+            _ => return None,
+        };
+        valid_size(width, height).then_some(Self {
+            data,
+            frames: Default::default(),
+            width,
+            height,
+            format,
+            tiff,
+        })
+    }
+}
+
+// Skip length-prefixed segments (including embedded thumbnails) and
+// stuffed bytes in entropy data. Only a top-level SOI starts another image.
+fn jpeg_frames(data: &[u8]) -> Option<Vec<usize>> {
+    let mut offsets = Vec::new();
+    let mut pos = 0;
+    while let Some(delta) = data.get(pos..)?.iter().position(|&v| v == 0xff) {
+        pos += delta + 1;
+        while data.get(pos) == Some(&0xff) {
+            pos += 1;
+        }
+        let marker = *data.get(pos)?;
+        pos += 1;
+        match marker {
+            0xd8 => offsets.push(pos - 2),
+            0x00 | 0x01 | 0xd0..=0xd7 => (),
+            0xd9 => {
+                let Some(next) = data.get(pos..)?.windows(2).position(|b| b == [0xff, 0xd8]) else {
+                    break;
+                };
+                pos += next;
+            }
+            _ => {
+                let len = usize::from(u16::from_be_bytes(data.get(pos..pos + 2)?.try_into().ok()?));
+                if len < 2 {
+                    return None;
+                }
+                pos += len;
+            }
+        }
+    }
+    Some(offsets)
+}
+
+impl Source {
+    fn offsets(&self) -> Option<&[usize]> {
+        self.frames
+            .get_or_init(|| {
+                if self.tiff {
+                    return tiff::pages(&self.data);
+                }
+                match self.format {
+                    ImageFormat::Gif => gif_codec::frames(&self.data),
+                    ImageFormat::Jpeg => jpeg_frames(&self.data),
+                    _ => Some(vec![0]),
+                }
+            })
+            .as_deref()
+    }
+
+    fn locate(&self, index: i32) -> Result<(usize, i32, i32), i32> {
+        if index == 0 {
+            return Ok((0, self.width, self.height));
+        }
+        let &offset = self.offsets().ok_or(-1)?.get(index as usize).ok_or(-3)?;
+        let (w, h) = if self.tiff {
+            tiff::dimensions(&self.data, offset)
+        } else if self.format == ImageFormat::Gif {
+            gif_codec::frame(&self.data, offset).and_then(gif_codec::dimensions)
+        } else {
+            get_image_dimensions(&self.data[offset..]).ok()
+        }
+        .ok_or(-1)?;
+        if !valid_size(w, h) {
+            return Err(-1);
+        }
+        Ok((offset, w, h))
+    }
+}
+
+struct Axis {
+    start: usize,
+    step: usize,
+    count: usize,
+    dst: usize,
+}
+impl Axis {
+    // The TIFF reader projects each selected tile or strip onto the
+    // destination, clipping against the raster bounds. A larger supplied
+    // destination may therefore receive extra samples from the same block.
+    fn cover_blocks(&mut self, block: usize, size: usize, limit: usize, offset: i32) {
+        let low = self.start / block * block;
+        let last = self.start + (self.count - 1) * self.step;
+        let high = ((last / block + 1) * block).min(size);
+        let first = self.start - (self.start - low) / self.step * self.step;
+        let target = i64::from(offset) - ((self.start - first) / self.step) as i64;
+        let skip = (-target).max(0) as usize;
+        self.dst = target.max(0) as usize;
+        self.count = (high - first)
+            .div_ceil(self.step)
+            .saturating_sub(skip)
+            .min(limit.saturating_sub(self.dst));
+        if self.count > 0 {
+            self.start = first + skip * self.step;
+        }
+    }
+
+    fn new(size: i32, options: &[i32], axis: usize, existing: bool) -> Option<Self> {
+        let step = options[4 + axis];
+        let (start, count) = samples(
+            options[axis],
+            options[2 + axis],
+            size,
+            options[6 + axis],
+            step,
+        )?;
+        let dest = options[8 + axis];
+        let skip = dest.saturating_neg().max(0);
+        let dst = dest.max(0);
+        let mut count = count - skip;
+        if existing {
+            count = count.min(options[10 + axis] - dst);
+        }
+        if count <= 0 {
+            return None;
+        }
+        Some(Self {
+            start: (start + skip * step) as usize,
+            step: step as usize,
+            count: count as usize,
+            dst: dst as usize,
+        })
+    }
+}
+type ResultImage = (GuestArray, i32, i32, i32, i32, i32);
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ImageSniff.name(),
+        |mut c: Caller<'_, T>, array: GuestArray, len: i32| -> Result<i32> {
+            array.with_i8_range(&mut c, 0, usize::try_from(len)?, |data| {
+                if tiff::magic(data) {
+                    return 1;
+                }
+                match ImageFormat::from_magic(data) {
+                    ImageFormat::Png => 2,
+                    ImageFormat::Gif => 3,
+                    ImageFormat::Bmp => 4,
+                    ImageFormat::Jpeg => 5,
+                    ImageFormat::Wbmp => 6,
+                    _ => 0,
+                }
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImageReaderOpen.name(),
+        |mut c: Caller<'_, T>, input: Rooted<ExternRef>, name: GuestArray| -> Result<_> {
+            let bytes = super::super::structured::take_bytes(&c, &input)?;
+            let Some(src) = Source::open(bytes, &string(&mut c, &name)?) else {
+                return Ok((None, 0, 0));
+            };
+            let (w, h) = (src.width, src.height);
+            Ok((Some(ExternRef::new(&mut c, Arc::new(src))?), w, h))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImageReaderFrame.name(),
+        |c: Caller<'_, T>, handle: Rooted<ExternRef>, index: i32, axis: i32| -> Result<i32> {
+            let src = handle
+                .data(&c)?
+                .and_then(|v| v.downcast_ref::<Arc<Source>>())
+                .context("image reader input")?;
+            Ok(if index == -1 {
+                src.offsets()
+                    .and_then(|v| i32::try_from(v.len()).ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(-1)
+            } else {
+                src.locate(index)
+                    .map_or_else(|err| err, |(_, w, h)| if axis == 0 { w } else { h })
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ImageReaderRead.name(),
+        |mut c: Caller<'_, T>,
+         handle: Rooted<ExternRef>,
+         opts: GuestArray,
+         template: GuestArray|
+         -> Result<ResultImage> {
+            let src = handle
+                .data(&c)?
+                .and_then(|v| v.downcast_ref::<Arc<Source>>())
+                .context("image reader input")?
+                .clone();
+            let mut options = [0; 14];
+            let len = (opts.len(&c)? as usize).clamp(12, 14);
+            opts.copy_i32_range_to_slice(&mut c, 0, &mut options[..len])?;
+            let existing = options[10] > 0;
+            let invalid = || (template, 0, 0, 0, 0, -2);
+            let failed = || (template, 0, 0, 0, 0, -1);
+            let (offset, width, height) = match src.locate(options[13]) {
+                Ok(info) => info,
+                Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+            };
+            let (Some(mut x), Some(mut y)) = (
+                Axis::new(width, &options, 0, existing),
+                Axis::new(height, &options, 1, existing),
+            ) else {
+                return Ok(invalid());
+            };
+            let (mut w, mut h) = if existing {
+                (x.count, y.count)
+            } else {
+                (x.dst + x.count, y.dst + y.count)
+            };
+            if !valid_size(w as i32, h as i32) {
+                return Ok(invalid());
+            }
+            if src.tiff {
+                let Some((bw, bh)) = tiff::block_size(&src.data, offset) else {
+                    return Ok(failed());
+                };
+                x.cover_blocks(
+                    bw,
+                    width as usize,
+                    if existing { options[10] as usize } else { w },
+                    options[8],
+                );
+                y.cover_blocks(
+                    bh,
+                    height as usize,
+                    if existing { options[11] as usize } else { h },
+                    options[9],
+                );
+                if existing {
+                    (w, h) = (x.count, y.count);
+                }
+            }
+            if src.format == ImageFormat::Png && src.data.get(28) == Some(&1) && opts.len(&c)? == 16
+            {
+                let mut passes = [0; 2];
+                opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
+                if passes[0] != 0 || passes[1] < 7 {
+                    return adam7::read(&mut c, template, &src, &options, passes, &x, &y);
+                }
+            }
+            let gray = if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
+                gray_png::Gray::decode(&src.data)
+            } else {
+                None
+            };
+            let gif;
+            let image;
+            let kind;
+            let rgba;
+            if let Some(ref source) = gray {
+                if (source.width, source.height) != (width, height)
+                    || (!existing && options[12] != 0 && options[12] != source.kind)
+                {
+                    return Ok(failed());
+                }
+                if existing && !matches!(options[12], 10..=15) {
+                    return Ok(invalid());
+                }
+                kind = if existing { 13 } else { source.kind };
+                gif = None;
+                rgba = &[][..];
+            } else if src.format == ImageFormat::Gif {
+                let Some(indexed) =
+                    gif_codec::frame(&src.data, offset).and_then(gif_codec::first_frame)
+                else {
+                    return Ok(failed());
+                };
+                kind = if existing { 13 } else { indexed.kind() };
+                gif = Some(indexed);
+                rgba = &[][..];
+            } else {
+                let decoded = if src.tiff {
+                    tiff::decode(&src.data, offset)
+                } else if src.format == ImageFormat::Jpeg && opts.len(&c)? > 16 {
+                    let tables = jpeg::tables(&mut c, opts, 14)?;
+                    jpeg::restore(&src.data[offset..], &tables)
+                        .and_then(|bytes| decode_image(&bytes).ok())
+                } else {
+                    decode_image(&src.data[offset..]).ok()
+                };
+                let Some(decoded) = decoded else {
+                    return Ok(failed());
+                };
+                image = decoded;
+                if image.dimensions() != (width, height)
+                    || image.color_type() != ColorType::Rgba8888
+                {
+                    return Ok(failed());
+                }
+                let Some(data) = image.peek_pixels() else {
+                    return Ok(failed());
+                };
+                if data.len() != width as usize * height as usize * 4 {
+                    return Ok(failed());
+                }
+                rgba = data;
+                // PNG IHDR bytes 24 and 25 identify the sample depth and
+                // color type. Keep alpha even when every sample is opaque.
+                kind = if !existing
+                    && src.format == ImageFormat::Png
+                    && let Some([8, color @ (2 | 6)]) = src.data.get(24..26)
+                {
+                    match (*color, options[12]) {
+                        (2, 0) if !image.is_opaque() => 6, // RGB with a transparent color key
+                        (2, 0) => 5,
+                        (6, 0) => 6,
+                        (2, ty @ (1 | 4 | 5)) | (6, ty @ (2 | 6)) => ty,
+                        _ => return Ok(failed()),
+                    }
+                } else if src.format == ImageFormat::Wbmp {
+                    12
+                } else if image.is_opaque() {
+                    5
+                } else {
+                    6
+                };
+                gif = None;
+            }
+            let ty = template.ty(&c)?;
+            let pre = ArrayRefPre::new(&mut c, ty);
+            let result = ArrayRef::new(&mut c, &pre, &Val::I32(0), (w * h) as u32)?;
+            let mut chunk = [0i32; 4096];
+            for row in 0..y.count {
+                let sy = y.start + row * y.step;
+                let dst = if existing {
+                    row * w
+                } else {
+                    (row + y.dst) * w + x.dst
+                };
+                for first in (0..x.count).step_by(chunk.len()) {
+                    let len = chunk.len().min(x.count - first);
+                    for (i, px) in chunk[..len].iter_mut().enumerate() {
+                        let sx = x.start + (first + i) * x.step;
+                        if let Some(source) = &gray {
+                            *px = source.scaled_sample(
+                                sx,
+                                sy,
+                                if existing { options[12] } else { kind },
+                            );
+                            continue;
+                        }
+                        let color = if let Some(frame) = &gif {
+                            if existing {
+                                i32::from(frame.index(sx, sy))
+                            } else {
+                                frame.argb(sx, sy)
+                            }
+                        } else {
+                            let pos = (sy * width as usize + sx) * 4;
+                            let [r, g, b, a] = rgba[pos..pos + 4] else {
+                                unreachable!()
+                            };
+                            i32::from_be_bytes([a, r, g, b])
+                        };
+                        *px = match (existing, kind) {
+                            (false, 1 | 5) => color & 0xffffff,
+                            (false, 4) => {
+                                (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff)
+                            }
+                            (false, 12) => i32::from(color & 0xffffff != 0),
+                            _ => color,
+                        };
+                    }
+                    result.copy_i32_range_from_slice(
+                        &mut c,
+                        (dst + first) as u32,
+                        &chunk[..len],
+                    )?;
+                }
+            }
+            Ok((result, x.dst as i32, y.dst as i32, w as i32, h as i32, kind))
+        },
+    )?;
+    Ok(())
+}

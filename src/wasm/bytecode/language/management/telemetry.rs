@@ -16,6 +16,12 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 pub(in crate::wasm::bytecode) enum Class {
     Signal(signals::Kind),
     Disabled(signals::Kind),
+    Value,
+    ValueType,
+    Empty,
+    KeyValue,
+    Pair,
+    Datum(values::Kind),
     Severity,
     Attributes,
     AttributesBuilder,
@@ -71,7 +77,13 @@ pub(in crate::wasm::bytecode) enum Class {
     KeyImpl,
     Scope,
     ScopeImpl,
-    Wrapped,
+    WrappedRunnable,
+    WrappedCallable,
+    WrappedSupplier,
+    WrappedFunction,
+    WrappedBiFunction,
+    WrappedConsumer,
+    WrappedBiConsumer,
     Global,
     Api,
     Noop,
@@ -82,12 +94,12 @@ mod composite;
 pub(in crate::wasm::bytecode) mod signals;
 mod trace;
 mod tracer;
+pub(in crate::wasm::bytecode) mod values;
 use Class::*;
 const fn builtin(k: Class) -> Builtin {
     Builtin::Language(LanguageClass::Management(Management::Telemetry(k)))
 }
 const LOCAL: Builtin = Builtin::ThreadLocal(threads::local::Class::ThreadLocal);
-const RUN: Builtin = Builtin::Sam(sam::RUNNABLE);
 const API: &str = "()Lio/opentelemetry/api/OpenTelemetry;";
 const CTX: &str = "()Lio/opentelemetry/context/Context;";
 const SCOPE: &str = "()Lio/opentelemetry/context/Scope;";
@@ -99,6 +111,12 @@ impl Class {
         match self {
             Signal(k) => k.name(),
             Disabled(k) => k.implementation(),
+            Value => "io/opentelemetry/api/common/Value",
+            ValueType => "io/opentelemetry/api/common/ValueType",
+            Empty => "io/opentelemetry/api/common/Empty",
+            KeyValue => "io/opentelemetry/api/common/KeyValue",
+            Pair => "io/opentelemetry/api/common/KeyValueImpl",
+            Datum(k) => k.name(),
             Attributes => "io/opentelemetry/api/common/Attributes",
             AttributesBuilder => "io/opentelemetry/api/common/AttributesBuilder",
             AttributeKey => "io/opentelemetry/api/common/AttributeKey",
@@ -153,7 +171,13 @@ impl Class {
             KeyImpl => "javawc/internal/TelemetryKey",
             Scope => "io/opentelemetry/context/Scope",
             ScopeImpl => "javawc/internal/TelemetryScope",
-            Wrapped => "javawc/internal/TelemetryRunnable",
+            WrappedRunnable => "javawc/internal/TelemetryRunnable",
+            WrappedCallable => "javawc/internal/TelemetryCallable",
+            WrappedSupplier => "javawc/internal/TelemetrySupplier",
+            WrappedFunction => "javawc/internal/TelemetryFunction",
+            WrappedBiFunction => "javawc/internal/TelemetryBiFunction",
+            WrappedConsumer => "javawc/internal/TelemetryConsumer",
+            WrappedBiConsumer => "javawc/internal/TelemetryBiConsumer",
             Api => "io/opentelemetry/api/OpenTelemetry",
             Global => "io/opentelemetry/api/GlobalOpenTelemetry",
             Noop => "javawc/internal/NoopOpenTelemetry",
@@ -161,21 +185,21 @@ impl Class {
     }
     pub(super) fn flags(self) -> u16 {
         match self {
-            Attributes | AttributesBuilder | AttributeKey | Signal(_) => {
+            Value | KeyValue | Attributes | AttributesBuilder | AttributeKey | Signal(_) => {
                 PUBLIC | INTERFACE | ABSTRACT
             }
-            Severity | AttributeType => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            ValueType | Severity | AttributeType => PUBLIC | FINAL | crate::java::classfile::ENUM,
             Bag | BagBuilder | BagEntry | BagMeta | Span | SpanContext | Flags | State
             | Implicit | Setter | Getter | Propagators | Propagator | TracerProvider | Tracer
             | TracerBuilder | SpanBuilder | StateBuilder | Context | Key | Scope | Api => {
                 PUBLIC | INTERFACE | ABSTRACT
             }
-            TraceId | SpanId | W3c | W3cBag | Global => PUBLIC | FINAL,
+            Empty | TraceId | SpanId | W3c | W3cBag | Global => PUBLIC | FINAL,
             _ => FINAL,
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        if matches!(self, Severity | AttributeType) {
+        if matches!(self, ValueType | Severity | AttributeType) {
             Builtin::Enum
         } else {
             Builtin::Object
@@ -183,6 +207,8 @@ impl Class {
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Datum(_) => const { &[builtin(Value)] },
+            Pair => const { &[builtin(KeyValue)] },
             AttrsImpl => const { &[builtin(Attributes)] },
             AttrsBuilderImpl => {
                 const { &[builtin(AttributesBuilder), Builtin::Sam(sam::BI_CONSUMER)] }
@@ -212,7 +238,13 @@ impl Class {
             KeyImpl => const { &[builtin(Key)] },
             ScopeImpl => const { &[builtin(Scope)] },
             Scope => &[Builtin::AutoCloseable],
-            Wrapped => &[RUN],
+            WrappedRunnable => &[Builtin::Sam(sam::RUNNABLE)],
+            WrappedCallable => &[Builtin::Sam(sam::CALLABLE)],
+            WrappedSupplier => &[Builtin::Sam(sam::SUPPLIER)],
+            WrappedFunction => &[Builtin::Sam(sam::FUNCTION)],
+            WrappedBiFunction => &[Builtin::Sam(sam::BI_FUNCTION)],
+            WrappedConsumer => &[Builtin::Sam(sam::CONSUMER)],
+            WrappedBiConsumer => &[Builtin::Sam(sam::BI_CONSUMER)],
             Noop => const { &[builtin(Api)] },
             _ => &[],
         }
@@ -221,9 +253,11 @@ impl Class {
         match self {
             ContextImpl => &[PAYLOAD; 3],
             BagWriter => &[PAYLOAD, ValType::I32],
-            AttrKeyImpl | Composite | BagEntryImpl | ScopeImpl | Wrapped => &[PAYLOAD; 2],
-            AttrsImpl | AttrsBuilderImpl | BagMetaImpl | BagImpl | BagBuilderImpl | KeyImpl
-            | SpanImpl => &[PAYLOAD],
+            Pair | AttrKeyImpl | Composite | BagEntryImpl | ScopeImpl | WrappedRunnable
+            | WrappedCallable | WrappedSupplier | WrappedFunction | WrappedBiFunction
+            | WrappedConsumer | WrappedBiConsumer => &[PAYLOAD; 2],
+            Datum(_) | AttrsImpl | AttrsBuilderImpl | BagMetaImpl | BagImpl | BagBuilderImpl
+            | KeyImpl | SpanImpl => &[PAYLOAD],
             SpanContextImpl => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -242,6 +276,7 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Signal(signals::Op),
+    Structured(values::Op),
     Attribute(attributes::Op),
     Baggage(baggage::Op),
     Trace(trace::Op),
@@ -254,8 +289,8 @@ pub(in crate::wasm::bytecode) enum Method {
     With,
     MakeCurrent,
     Close,
-    Wrap,
-    Run,
+    Wrap(Class, &'static str),
+    Run(sam::Sam, u32, bool),
     Abstract,
     NoScope,
     Noop,
@@ -269,6 +304,7 @@ impl Method {
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(signals::signatures(class))
+            .chain(values::Op::operation_signatures(class))
             .chain(attributes::Op::operation_signatures(class))
             .chain(baggage::Op::operation_signatures(class))
             .chain(trace::Op::operation_signatures(class))
@@ -277,6 +313,7 @@ impl Method {
     pub(super) fn lookup(class: Class, name: &str, desc: &str) -> Option<Self> {
         Self::operation(class, name, desc)
             .or_else(|| trace::Op::operation(class, name, desc).map(Self::Trace))
+            .or_else(|| values::Op::operation(class, name, desc).map(Self::Structured))
             .or_else(|| attributes::Op::operation(class, name, desc).map(Self::Attribute))
             .or_else(|| signals::lookup(class, name, desc).map(Self::Signal))
             .or_else(|| baggage::Op::operation(class, name, desc).map(Self::Baggage))
@@ -293,8 +330,20 @@ impl Method {
         (ContextImpl, "get", GET) => Self::Get,
         (ContextImpl, "with", WITH) => Self::With,
         (Context, "makeCurrent", SCOPE) => Self::MakeCurrent,
-        (Context, "wrap", "(Ljava/lang/Runnable;)Ljava/lang/Runnable;") => Self::Wrap,
-        (Wrapped, "run", "()V") => Self::Run,
+        (Context, "wrap", "(Ljava/lang/Runnable;)Ljava/lang/Runnable;") => Self::Wrap(WrappedRunnable, "runnable"),
+        (WrappedRunnable, "run", "()V") => Self::Run(sam::RUNNABLE, 0, false),
+        (Context, "wrap", "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Callable;") => Self::Wrap(WrappedCallable, "callable"),
+        (WrappedCallable, "call", "()Ljava/lang/Object;") => Self::Run(sam::CALLABLE, 0, true),
+        (Context, "wrapSupplier", "(Ljava/util/function/Supplier;)Ljava/util/function/Supplier;") => Self::Wrap(WrappedSupplier, "supplier"),
+        (WrappedSupplier, "get", "()Ljava/lang/Object;") => Self::Run(sam::SUPPLIER, 0, true),
+        (Context, "wrapFunction", "(Ljava/util/function/Function;)Ljava/util/function/Function;") => Self::Wrap(WrappedFunction, "function"),
+        (WrappedFunction, "apply", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Run(sam::FUNCTION, 1, true),
+        (Context, "wrapFunction", "(Ljava/util/function/BiFunction;)Ljava/util/function/BiFunction;") => Self::Wrap(WrappedBiFunction, "function"),
+        (WrappedBiFunction, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::Run(sam::BI_FUNCTION, 2, true),
+        (Context, "wrapConsumer", "(Ljava/util/function/Consumer;)Ljava/util/function/Consumer;") => Self::Wrap(WrappedConsumer, "consumer"),
+        (WrappedConsumer, "accept", "(Ljava/lang/Object;)V") => Self::Run(sam::CONSUMER, 1, false),
+        (Context, "wrapConsumer", "(Ljava/util/function/BiConsumer;)Ljava/util/function/BiConsumer;") => Self::Wrap(WrappedBiConsumer, "consumer"),
+        (WrappedBiConsumer, "accept", "(Ljava/lang/Object;Ljava/lang/Object;)V") => Self::Run(sam::BI_CONSUMER, 2, false),
         (Scope, "noop", SCOPE) => Self::NoScope,
         (Scope, "close", "()V") => Self::Abstract,
         (ScopeImpl, "close", "()V") => Self::Close,
@@ -309,6 +358,7 @@ impl Method {
             | match self {
                 Self::Baggage(op) => op.flags(),
                 Self::Signal(op) => op.flags(),
+                Self::Structured(op) => op.flags(),
                 Self::Attribute(op) => op.flags(),
                 Self::Trace(op) => op.flags(),
                 Self::Tracer(op) => op.flags(),
@@ -318,8 +368,8 @@ impl Method {
                 | Self::With
                 | Self::MakeCurrent
                 | Self::Close
-                | Self::Wrap
-                | Self::Run => 0,
+                | Self::Wrap(..)
+                | Self::Run(..) => 0,
                 _ => STATIC,
             }
     }
@@ -333,6 +383,7 @@ impl Method {
         match self {
             Self::Baggage(op) => return op.emit(class, l, c),
             Self::Signal(op) => return op.emit(class, l, c),
+            Self::Structured(op) => return op.emit(class, l, c),
             Self::Attribute(op) => return op.emit(class, l, c),
             Self::Trace(op) => return op.emit(class, l, c),
             Self::Tracer(op) => return op.emit(class, l, c),
@@ -419,35 +470,51 @@ impl Method {
                     W::End,
                 ]);
             }
-            Self::Wrap => {
-                nonnull(1, l, c);
+            Self::Wrap(wrapper, argument) => {
+                values::require(1, argument, l, c);
                 c.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
-                    W::StructNew(l.builtin_instance(builtin(Wrapped))),
+                    W::StructNew(l.builtin_instance(builtin(wrapper))),
                 ]);
             }
-            Self::Run => {
+            Self::Run(task, arity, returns_value) => {
+                let scope = arity + 1;
+                let result = scope + 1;
+                locals.push(PAYLOAD);
                 field(class, 0, 0, c);
                 let close = virtual_call(builtin(Scope), "close", "()V", l)?;
                 c.extend([
                     W::Call(virtual_call(builtin(Context), "makeCurrent", SCOPE, l)?),
-                    W::LocalSet(1),
+                    W::LocalSet(scope),
                     W::Block(BlockType::Empty),
                 ]);
                 exceptions::open_catch(c);
                 field(class, 1, 0, c);
-                c.extend([W::Call(virtual_call(RUN, "run", "()V", l)?), W::Br(2)]);
+                c.extend((1..=arity).map(W::LocalGet));
+                c.push(W::Call(virtual_call(
+                    Builtin::Sam(task),
+                    task.method,
+                    task.descriptor,
+                    l,
+                )?));
+                if returns_value {
+                    locals.push(PAYLOAD);
+                    c.push(W::LocalSet(result));
+                }
+                c.push(W::Br(2));
                 exceptions::close_catch(c);
                 c.extend([
-                    W::LocalGet(1),
+                    W::LocalGet(scope),
                     W::Call(close),
                     W::Throw(exceptions::TAG),
                     W::End,
-                    W::LocalGet(1),
+                    W::LocalGet(scope),
                     W::Call(close),
                 ]);
-                locals.push(PAYLOAD);
+                if returns_value {
+                    c.push(W::LocalGet(result));
+                }
             }
             Self::Noop => singleton(Noop, l, c),
             _ => {

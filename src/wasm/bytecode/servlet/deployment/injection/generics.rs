@@ -4,7 +4,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct Bindings(HashMap<String, Type>);
+pub(super) struct Bindings(HashMap<String, Argument>);
 
 impl Bindings {
     pub(super) fn for_owner<R: Read + Seek>(
@@ -36,13 +36,7 @@ impl Bindings {
             parameters
                 .into_iter()
                 .zip(arguments)
-                .filter_map(|(parameter, argument)| {
-                    if let Argument::Exact(ty) = argument {
-                        Some((parameter.name, ty))
-                    } else {
-                        None
-                    }
-                })
+                .map(|(parameter, argument)| (parameter.name, argument))
                 .collect(),
         )
     }
@@ -63,7 +57,7 @@ impl Bindings {
         );
         match ty {
             Type::Variable(name) => {
-                if let Some(value) = self.0.get(name) {
+                if let Some(Argument::Exact(value)) = self.0.get(name) {
                     // A variable in the replacement belongs to a different scope.
                     let mut replacement = value.clone();
                     Self::default().substitute(&mut replacement, depth, count)?;
@@ -78,6 +72,18 @@ impl Bindings {
                     self.substitute(parent, depth + 1, count)?;
                 }
                 for argument in arguments {
+                    // A type argument can carry a wildcard through a supertype
+                    // declaration, e.g. AnnotatedCallable<?> -> AnnotatedMember<?>.
+                    if let Argument::Exact(Type::Variable(name)) = argument
+                        && let Some(value) = self.0.get(name)
+                        && !matches!(value, Argument::Exact(_))
+                    {
+                        *argument = value.clone();
+                        if let Argument::Extends(bound) | Argument::Super(bound) = argument {
+                            Self::default().substitute(bound, depth + 1, count)?;
+                        }
+                        continue;
+                    }
                     if let Argument::Exact(t) | Argument::Extends(t) | Argument::Super(t) = argument
                     {
                         self.substitute(t, depth + 1, count)?;
@@ -117,6 +123,10 @@ pub(super) fn arguments<R: Read + Seek>(
                     .and_then(signatures::class)
             });
         let (bindings, parents) = match signature {
+            // The supertypes of a raw generic declaration are erased.
+            Some(s) if actual.is_empty() && !s.parameters.is_empty() => {
+                (Bindings::default(), Vec::new())
+            }
             Some(s) => (Bindings::new(s.parameters, actual), s.parents),
             None => (Bindings::default(), Vec::new()),
         };
@@ -214,4 +224,70 @@ fn subtype<R: Read + Seek>(value: &Type, bound: &Type, linker: &mut Linker<R>) -
         }
         _ => Ok(false),
     }
+}
+
+pub(super) fn concrete(ty: &Type) -> bool {
+    match ty {
+        Type::Variable(_) => false,
+        Type::Primitive(_) => true,
+        Type::Array(element) => concrete(element),
+        Type::Class {
+            owner, arguments, ..
+        } => {
+            owner.as_deref().is_none_or(concrete)
+                && arguments.iter().all(|arg| match arg {
+                    Argument::Any => true,
+                    Argument::Exact(t) | Argument::Extends(t) | Argument::Super(t) => concrete(t),
+                })
+        }
+    }
+}
+
+// Resolve TypeLiteral<T> through intermediate classes without erasing T.
+pub(super) fn literal<R: Read + Seek>(
+    class: u32,
+    base: u32,
+    l: &Linker<R>,
+) -> Result<Option<Vec<Argument>>> {
+    if !l.classes.is_assignable(class, base) {
+        return Ok(None);
+    }
+    let args = arguments(class, &[], base, l)?;
+    if matches!(args.as_slice(), [Argument::Exact(ty)] if concrete(ty)) {
+        Ok(Some(args))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(super) fn payload<'a, R: Read + Seek>(
+    args: &'a [Argument],
+    l: &mut Linker<R>,
+) -> Result<(u32, &'a [Argument])> {
+    Ok(match args {
+        [
+            Argument::Exact(Type::Class {
+                name, arguments, ..
+            }),
+        ] => (l.classes.load(name)?, arguments.as_slice()),
+        [Argument::Exact(Type::Array(item))] => {
+            let mut descriptor = String::from("[");
+            let mut element = item.as_ref();
+            while let Type::Array(nested) = element {
+                descriptor.push('[');
+                element = nested;
+            }
+            match element {
+                Type::Primitive(ch) => descriptor.push(*ch),
+                Type::Class { name, .. } => {
+                    descriptor.push('L');
+                    descriptor.push_str(name);
+                    descriptor.push(';')
+                }
+                _ => bail!("unresolved CDI array type"),
+            }
+            (l.classes.load(&descriptor)?, &[][..])
+        }
+        _ => bail!("expected a concrete CDI type"),
+    })
 }

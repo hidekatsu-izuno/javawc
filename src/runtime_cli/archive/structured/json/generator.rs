@@ -270,6 +270,16 @@ fn render<T: 'static>(
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::JsonQuote.name(),
+        |mut caller: Caller<'_, T>, text: GuestArray| -> Result<GuestArray> {
+            let input = units(&mut caller, &text)?;
+            let mut output = Vec::with_capacity(input.len() + 2);
+            quote(&input, &mut output);
+            char_array(&mut caller, &text, output)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::JsonGeneratorNew.name(),
         |mut caller: Caller<'_, T>| ExternRef::new(&mut caller, Mutex::new(Generator::default())),
     )?;

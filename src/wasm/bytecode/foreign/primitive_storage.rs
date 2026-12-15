@@ -7,7 +7,7 @@ const BACKING: u32 = 0;
 const INDEX: u32 = 1;
 const VALUE: u32 = 2;
 
-pub(super) fn emit<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     write: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,

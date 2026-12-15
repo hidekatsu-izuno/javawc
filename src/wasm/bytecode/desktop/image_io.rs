@@ -1,4 +1,9 @@
 //! ImageIO stream adapters over WasmGC BufferedImage and the preopened filesystem.
+mod lookup;
+mod provider;
+mod reader;
+use provider::{FROM_IMAGE, Spec, WRITERS};
+mod writer;
 use super::*;
 use crate::wasm::{
     archive_runtime::Import,
@@ -10,6 +15,7 @@ use crate::wasm::{
     },
 };
 use wasm_encoder::RefType;
+use writer::{ENCODE, LOOKUP, WRITE};
 
 const FILES: Builtin = Builtin::NioPath(path::Class::Files);
 const IMAGE: Builtin = Builtin::Desktop(BufferedImage);
@@ -27,6 +33,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Read(bool),
     ReadImageStream,
     WriteImageStream,
+    Lookup(&'static str, bool),
+    Reader(reader::Op),
+    Open,
+    Spec(Spec),
+    WriterParams,
+    Iter(bool, bool),
+    WriterWrite,
+    Encode,
     Url,
     Write(bool),
     Error(bool),
@@ -53,6 +67,35 @@ impl Method {
         (ImageIo, "getReaderFormatNames" | "getWriterFormatNames", "()[Ljava/lang/String;") => Self::Names(NAMES,name.starts_with("getReader")),
         (ImageIo, "getReaderMIMETypes" | "getWriterMIMETypes", "()[Ljava/lang/String;") => Self::Names(MIME,name.starts_with("getReader")),
         (ImageIo, "getReaderFileSuffixes" | "getWriterFileSuffixes", "()[Ljava/lang/String;") => Self::Names(SUFFIXES,name.starts_with("getReader")),
+        (ImageTypeSpecifier,"createFromRenderedImage",FROM_IMAGE)=>Self::Spec(Spec::From),
+        (ImageTypeSpecifier,"createFromBufferedImageType","(I)Ljavax/imageio/ImageTypeSpecifier;")=>Self::Spec(Spec::FromKind),
+        (ImageTypeSpecifier,"<init>","(Ljava/awt/image/RenderedImage;)V")=>Self::Spec(Spec::Init),
+        (ImageTypeSpecifier,"getBufferedImageType","()I")=>Self::Spec(Spec::Kind),
+        (ImageTypeSpecifier,"getColorModel","()Ljava/awt/image/ColorModel;")=>Self::Spec(Spec::Model),
+        (ImageTypeSpecifier,"getNumBands","()I")=>Self::Spec(Spec::Bands),
+        (ImageTypeSpecifier,"getNumComponents","()I")=>Self::Spec(Spec::Components),
+        (ImageTypeSpecifier,"getBitsPerBand","(I)I")=>Self::Spec(Spec::Bits),
+        (ImageTypeSpecifier,"createBufferedImage","(II)Ljava/awt/image/BufferedImage;")=>Self::Spec(Spec::Create),
+        (ImageIo,"getImageWriters",WRITERS)=>Self::Lookup("canEncodeImage",false),
+        (ImageIo,"getImageWritersByFormatName",LOOKUP)=>Self::Lookup("getFormatNames",false),
+        (ImageIo,"getImageWritersByMIMEType",LOOKUP)=>Self::Lookup("getMIMETypes",false),
+        (ImageIo,"getImageWritersBySuffix",LOOKUP)=>Self::Lookup("getFileSuffixes",false),
+        (ImageIo,"getImageReaders","(Ljava/lang/Object;)Ljava/util/Iterator;")=>Self::Lookup("canDecodeInput",true),
+        (ImageIo,"getImageReadersByFormatName",LOOKUP)=>Self::Lookup("getFormatNames",true),
+        (ImageIo,"getImageReadersByMIMEType",LOOKUP)=>Self::Lookup("getMIMETypes",true),
+        (ImageIo,"getImageReadersBySuffix",LOOKUP)=>Self::Lookup("getFileSuffixes",true),
+        (WriterIterator | ReaderIterator,"hasNext","()Z")=>Self::Iter(false,class==ReaderIterator),
+        (WriterIterator | ReaderIterator,"next","()Ljava/lang/Object;")=>Self::Iter(true,class==ReaderIterator),
+        (CodecReader,"open","(Ljavax/imageio/ImageReader;)V")=>Self::Open,
+        (CodecReader,"getFormatName","()Ljava/lang/String;")=>Self::Reader(reader::Op::Name),
+        (CodecReader,"getWidth","(I)I")=>Self::Reader(reader::Op::Dimension(14)),
+        (CodecReader,"getHeight","(I)I")=>Self::Reader(reader::Op::Dimension(15)),
+        (CodecReader,"getNumImages","(Z)I")=>Self::Reader(reader::Op::Count),
+        (CodecReader,"getDefaultReadParam","()Ljavax/imageio/ImageReadParam;")=>Self::Reader(reader::Op::Params),
+        (CodecReader,"read","(ILjavax/imageio/ImageReadParam;)Ljava/awt/image/BufferedImage;")=>Self::Reader(reader::Op::Read),
+        (CodecWriter,"getDefaultWriteParam","()Ljavax/imageio/ImageWriteParam;")=>Self::WriterParams,
+        (CodecWriter,"write",WRITE)=>Self::WriterWrite,
+        (CodecWriter,"encode",ENCODE)=>Self::Encode,
         (ImageIo, "scanForPlugins", "()V") => Self::Scan,
         (ImageIo, "createImageInputStream", "(Ljava/lang/Object;)Ljavax/imageio/stream/ImageInputStream;") => Self::CreateStream(true),
         (ImageIo, "createImageOutputStream", "(Ljava/lang/Object;)Ljavax/imageio/stream/ImageOutputStream;") => Self::CreateStream(false),
@@ -68,7 +111,18 @@ impl Method {
         (ImageIoException, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::Error(descriptor.contains("Throwable")),
     }
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Error(_)) {
+        if matches!(self, Self::Spec(Spec::From | Spec::FromKind)) {
+            return PUBLIC | STATIC;
+        }
+        if matches!(
+            self,
+            Self::Spec(_)
+                | Self::Error(_)
+                | Self::Iter(..)
+                | Self::Reader(_)
+                | Self::WriterWrite
+                | Self::WriterParams
+        ) {
             PUBLIC
         } else {
             PUBLIC | STATIC
@@ -147,9 +201,17 @@ impl Method {
             }
             Self::Read(file) => read(class, file, false, linker, code),
             Self::ReadImageStream => read(class, false, true, linker, code),
-            Self::WriteImageStream => write(class, false, true, linker, code),
+            Self::Spec(op) => provider::spec(op, class, linker, code),
+            Self::Lookup(by, read) => lookup::lookup(class, by, read, linker, code),
+            Self::Reader(op) => reader::emit(op, class, linker, code),
+            Self::Open => reader::open(class, linker, code),
+            Self::Iter(next, read) => lookup::iter(class, next, read, linker, code),
+            Self::WriterParams => writer::params(class, linker, code),
+            Self::WriterWrite => writer::write(class, linker, code),
+            Self::Encode => write(class, false, true, true, linker, code),
+            Self::WriteImageStream => write(class, false, true, false, linker, code),
             Self::Url => read_url(class, linker, code),
-            Self::Write(file) => write(class, file, false, linker, code),
+            Self::Write(file) => write(class, file, false, false, linker, code),
             Self::Error(cause) => {
                 code.extend([
                     W::LocalGet(0),
@@ -398,10 +460,36 @@ fn read<R: Read + Seek>(
     const CACHE: u32 = 6;
     const SINK: u32 = 7;
     require(0, "input == null!", linker, code);
+    if linker.image_codec_reachable(true) {
+        return provider::read(class, stream, linker, code);
+    }
     let input = Builtin::ImageStream(super::super::imagestream::Class::ImageInputStream);
     if stream {
+        // Probe only the signature. Unknown input remains open at the
+        // caller's original byte and bit position, including nested marks.
+        lookup::sniff(input, [DATA, WIDTH, HEIGHT], linker, code)?;
+        code.extend([
+            W::LocalGet(WIDTH),
+            W::I32Const(i32::from(linker.classes.target_release() < 9)),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+            W::RefNull(NULL_REF),
+            W::Return,
+            W::End,
+        ]);
+        // Once selected, a reader owns the stream even if reading fails.
+        let close = virtual_call(input, "close", "()V", linker)?;
+        code.push(W::Block(BlockType::Empty));
+        exceptions::open_catch(code);
         super::super::documents::read_stream_from(0, DATA, input, linker, code)?;
-        code.push(W::Drop);
+        code.extend([W::Drop, W::Br(2)]);
+        exceptions::close_catch(code);
+        code.extend([
+            W::LocalGet(0),
+            W::Call(close),
+            W::Throw(exceptions::TAG),
+            W::End,
+        ]);
     } else {
         if file {
             code.extend([
@@ -459,6 +547,14 @@ fn read<R: Read + Seek>(
         W::LocalSet(HEIGHT),
         W::LocalSet(WIDTH),
         W::LocalSet(DATA),
+    ]);
+    if stream {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(input, "close", "()V", linker)?),
+        ]);
+    }
+    code.extend([
         W::LocalGet(KIND),
         W::I32Const(0),
         W::I32LtS,
@@ -474,12 +570,6 @@ fn read<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    if stream {
-        code.extend([
-            W::LocalGet(0),
-            W::Call(virtual_call(input, "close", "()V", linker)?),
-        ]);
-    }
     code.extend([
         W::LocalGet(WIDTH),
         W::LocalGet(HEIGHT),
@@ -502,21 +592,77 @@ fn read<R: Read + Seek>(
     ])
 }
 
+// Attach external JPEG tables only for a JPEG parameter with tables set.
+// Other codecs keep the original, fixed-size options array.
+fn jpeg_options<R: Read + Seek>(
+    writing: bool,
+    scratch: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::image_params::{BASE, READ, WRITE};
+    use crate::wasm::bytecode::documents::field;
+    let param = if writing { 3 } else { 2 };
+    let first = (BASE.len() + if writing { WRITE.len() } else { READ.len() }) as u32;
+    let class = l.classes.load_builtin(Builtin::Desktop(if writing {
+        JPEGImageWriteParam
+    } else {
+        JPEGImageReadParam
+    }));
+    let array = l.classes.load("[I")?;
+    b.extend([
+        W::LocalSet(scratch),
+        W::LocalGet(param),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+    ]);
+    field(class, first, param, b);
+    b.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        cast(array),
+    ]);
+    for i in 0..3 {
+        field(class, first + i, param, b);
+        let desc = if i == 0 {
+            "[Ljavax/imageio/plugins/jpeg/JPEGQTable;"
+        } else {
+            "[Ljavax/imageio/plugins/jpeg/JPEGHuffmanTable;"
+        };
+        b.push(cast(l.classes.load(desc)?));
+    }
+    b.extend([
+        W::Call(l.import(Import::ImageJpegOptions)),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    throw(IO_ERROR, l, b);
+    b.extend([W::End, W::End, W::End, W::LocalGet(scratch), cast(array)]);
+    Ok(())
+}
+
 fn write<R: Read + Seek>(
     class: u32,
     file: bool,
     stream: bool,
+    options: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const WIDTH: u32 = 3;
-    const HEIGHT: u32 = 4;
-    const OUT: u32 = 5;
-    const STATUS: u32 = 6;
-    const CACHE: u32 = 7;
+    let width = if options { 5 } else { 3 };
+    let height = width + 1;
+    let out = width + 2;
+    let status = width + 3;
+    let cache = width + 4;
     require(2, "output == null!", linker, code);
     require(0, "image == null!", linker, code);
     require(1, "formatName == null!", linker, code);
+    if !options && linker.image_codec_reachable(false) {
+        return provider::write(class, stream, linker, code);
+    }
     let image = linker.classes.load_builtin(IMAGE);
     code.extend([
         W::LocalGet(0),
@@ -527,41 +673,129 @@ fn write<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    for (slot, method) in [(WIDTH, "getWidth"), (HEIGHT, "getHeight")] {
+    for (slot, method) in [(width, "getWidth"), (height, "getHeight")] {
         code.extend([
             W::LocalGet(0),
             W::Call(virtual_call(IMAGE, method, "()I", linker)?),
             W::LocalSet(slot),
         ]);
     }
-    code.extend(standard::text(
-        1,
-        linker.runtime_string(),
-        linker.classes.load("[C")?,
-    ));
+    // Both encoders consume the same options. Reuse the output local until
+    // the host replaces it with the encoded byte array.
+    let ints = HeapType::Concrete(linker.classes.load("[I")?);
+    if options {
+        writer::options(out, linker, code)?;
+        code.push(W::LocalSet(out));
+    }
+    let emit_options = |code: &mut Vec<W<'static>>| {
+        if options {
+            code.extend([W::LocalGet(out), W::RefCastNullable(ints)]);
+        } else {
+            code.push(W::RefNull(ints));
+        }
+    };
+    // A grayscale PNG can use the unconverted raster, even for a translated view.
+    // Skip the name check and host call for other storage formats.
+    use crate::wasm::bytecode::documents::field;
+    let chars = linker.classes.load("[C")?;
+    let name = standard::text(1, linker.runtime_string(), chars);
+    code.push(W::Block(BlockType::Empty));
+    field(image, 2, 0, code);
+    code.extend([W::I32Const(10), W::I32GeU]);
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(13),
+        W::I32Ne,
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(name.clone());
+    code.extend([
+        W::ArrayLen,
+        W::I32Const(3),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    for (i, ch) in b"png".iter().enumerate() {
+        code.extend(name.clone());
+        code.extend([
+            W::I32Const(i as i32),
+            W::ArrayGetU(chars),
+            W::I32Const(32),
+            W::I32Or,
+            W::I32Const(i32::from(*ch)),
+            W::I32Eq,
+        ]);
+        if i > 0 {
+            code.push(W::I32And);
+        }
+    }
+    code.push(W::If(BlockType::Empty));
+    field(image, 3, 0, code);
+    code.extend([
+        cast(linker.classes.load("[I")?),
+        W::LocalGet(width),
+        W::LocalGet(height),
+    ]);
+    for slot in [2, 4, 5] {
+        field(image, slot, 0, code);
+    }
+    emit_options(code);
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(linker.classes.load("[B")?),
+        W::Call(linker.import(Import::ImagePngSamples)),
+        W::LocalSet(status),
+        W::LocalSet(out),
+        W::Br(3),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    code.extend(name);
     // getRGB handles translated subimages, packed formats and premultiplication.
     code.extend([
         W::LocalGet(0),
         W::I32Const(0),
         W::I32Const(0),
-        W::LocalGet(WIDTH),
-        W::LocalGet(HEIGHT),
+        W::LocalGet(width),
+        W::LocalGet(height),
         W::RefNull(NULL_REF),
         W::I32Const(0),
-        W::LocalGet(WIDTH),
+        W::LocalGet(width),
         W::Call(virtual_call(IMAGE, "getRGB", "(IIII[III)[I", linker)?),
         cast(linker.classes.load("[I")?),
-        W::LocalGet(WIDTH),
-        W::LocalGet(HEIGHT),
+        W::LocalGet(width),
+        W::LocalGet(height),
         W::LocalGet(0),
         W::Call(virtual_call(IMAGE, "getType", "()I", linker)?),
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::I32Const(0),
-        W::ArrayNewDefault(linker.classes.load("[B")?),
+    ]);
+    emit_options(code);
+    // The byte-array argument provides the result type and may carry the
+    // caller's tables. The runtime reads it without retaining or mutating it.
+    let bytes = linker.classes.load("[B")?;
+    if options {
+        code.extend([
+            W::LocalGet(4),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::I32Const(0),
+            W::ArrayNewDefault(bytes),
+            W::Else,
+            W::LocalGet(4),
+            W::End,
+            cast(bytes),
+        ]);
+    } else {
+        code.extend([W::I32Const(0), W::ArrayNewDefault(bytes)]);
+    }
+    code.extend([
         W::Call(linker.import(Import::ImageEncode)),
-        W::LocalSet(STATUS),
-        W::LocalSet(OUT),
-        W::LocalGet(STATUS),
+        W::LocalSet(status),
+        W::LocalSet(out),
+        W::End,
+        W::LocalGet(status),
         W::I32Const(0),
         W::I32LtS,
         W::If(BlockType::Empty),
@@ -569,7 +803,7 @@ fn write<R: Read + Seek>(
     throw(IO_ERROR, linker, code);
     code.extend([
         W::End,
-        W::LocalGet(STATUS),
+        W::LocalGet(status),
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::I32Const(0),
@@ -578,20 +812,67 @@ fn write<R: Read + Seek>(
     ]);
     if stream {
         let output = Builtin::ImageStream(super::super::imagestream::Class::ImageOutputStream);
+        let flush = virtual_call(output, "flush", "()V", linker)?;
+        code.push(W::Block(BlockType::Empty));
+        exceptions::open_catch(code);
         code.extend([
             W::LocalGet(2),
-            W::LocalGet(OUT),
+            W::LocalGet(out),
             W::Call(virtual_call(output, "write", "([B)V", linker)?),
+            W::Br(2),
+        ]);
+        exceptions::close_catch(code);
+        code.push(W::LocalSet(cache));
+        // ImageIO.write flushes caller-owned streams even on failure.
+        // For an explicit ImageWriter the caller manages the stream.
+        if !options {
+            code.extend([W::LocalGet(2), W::Call(flush)]);
+        }
+        code.extend([
+            W::LocalGet(cache),
+            W::RefTestNonNull(HeapType::Concrete(
+                linker.classes.load_builtin(Builtin::IOException),
+            )),
+            W::If(BlockType::Empty),
+        ]);
+        for (format, message) in [
+            ("png", "I/O error writing PNG file!"),
+            ("gif", "I/O error writing header!"),
+        ] {
+            code.extend([
+                W::LocalGet(1),
+                literal(format, linker),
+                W::Call(virtual_call(
+                    Builtin::String,
+                    "equalsIgnoreCase",
+                    "(Ljava/lang/String;)Z",
+                    linker,
+                )?),
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::new_throwable(
+                linker.exception(IO_ERROR),
+                W::LocalGet(cache),
+                literal(message, linker),
+                true,
+            ));
+            code.extend([W::Throw(exceptions::TAG), W::End]);
+        }
+        code.extend([
+            W::End,
+            W::LocalGet(cache),
+            W::Throw(exceptions::TAG),
+            W::End,
             W::LocalGet(2),
-            W::Call(virtual_call(output, "flush", "()V", linker)?),
+            W::Call(flush),
         ]);
     } else {
         if !file {
-            begin_cache(class, CACHE, linker, code)?;
+            begin_cache(class, cache, linker, code)?;
         }
-        to_path(if file { 2 } else { CACHE }, linker, code)?;
+        to_path(if file { 2 } else { cache }, linker, code)?;
         code.extend([
-            W::LocalGet(OUT),
+            W::LocalGet(out),
             W::I32Const(0),
             W::ArrayNewDefault(linker.classes.load("[Ljava/nio/file/OpenOption;")?),
             W::Call(static_call(
@@ -608,9 +889,9 @@ fn write<R: Read + Seek>(
             // visible during the callback without reopening and reading it.
             code.extend([
                 W::LocalGet(2),
-                W::LocalGet(OUT),
+                W::LocalGet(out),
                 W::I32Const(0),
-                W::LocalGet(OUT),
+                W::LocalGet(out),
                 cast(linker.classes.load("[B")?),
                 W::ArrayLen,
                 W::Call(virtual_call(
@@ -620,10 +901,10 @@ fn write<R: Read + Seek>(
                     linker,
                 )?),
             ]);
-            end_cache(CACHE, linker, code)?;
+            end_cache(cache, linker, code)?;
             code.extend([
                 W::LocalGet(2),
-                W::LocalGet(OUT),
+                W::LocalGet(out),
                 W::Call(virtual_call(
                     Builtin::OutputStream,
                     "write",

@@ -70,31 +70,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          dy: i32,
          fill: i32|
          -> Result<Option<Handle>> {
-            use skia_rs::prelude::{PathBuilder, Style};
-            let vertices = &get::<clip::Clip, _>(&c, &handle)?.vertices;
+            use skia_rs::prelude::Style;
+            let shape = get::<clip::Clip, _>(&c, &handle)?;
             let pixels = drawing::mask(
                 width,
                 height,
                 affine::load(&c, tx)?,
                 flags & 1 != 0,
                 |canvas, paint| {
-                    if vertices.len() < 3 {
+                    if shape.vertices.len() < 2 {
                         return;
                     }
-                    let mut path = PathBuilder::new();
-                    for (i, &[x, y]) in vertices.iter().enumerate() {
-                        let (x, y) = ((x + dx as f64) as f32, (y + dy as f64) as f32);
-                        if i == 0 {
-                            path.move_to(x, y);
-                        } else {
-                            path.line_to(x, y);
-                        }
-                    }
-                    path.close();
+                    let path = shape.draw_path(dx, dy);
                     if fill == 0 {
                         paint.set_style(Style::Stroke);
                     }
-                    canvas.draw_path(&path.build(), paint);
+                    canvas.draw_path(&path, paint);
                 },
             );
             mask(&mut c, width, height, pixels)

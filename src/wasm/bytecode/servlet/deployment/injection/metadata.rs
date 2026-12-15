@@ -34,6 +34,22 @@ pub(super) fn default_name(class: &str, producer: Option<&MethodRef>) -> String 
     first.to_lowercase().chain(chars).collect()
 }
 
+pub(super) fn name(
+    class: &str,
+    producer: Option<&MethodRef>,
+    annotations: &[RuntimeAnnotation],
+    meta: &[RuntimeAnnotation],
+) -> Option<Vec<u16>> {
+    let named = annotations
+        .iter()
+        .chain(meta)
+        .find(|a| a.descriptor == "Ljakarta/inject/Named;");
+    named.map(|a| match a.elements.get("value") {
+        Some(AnnotationValue::String(s)) if !s.is_empty() => s.clone(),
+        _ => default_name(class, producer).encode_utf16().collect(),
+    })
+}
+
 pub(super) fn attributes<R: Read + Seek>(
     class: u32,
     producer: Option<&MethodRef>,
@@ -41,37 +57,23 @@ pub(super) fn attributes<R: Read + Seek>(
     array: u32,
     l: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<(Option<Vec<u16>>, Vec<String>)> {
-    let (meta, stereotypes) = selection::stereotype_info(annotations, l)?;
+) -> Result<(Option<Vec<u16>>, Vec<String>, i32)> {
+    let selection::Stereotypes {
+        annotations: meta,
+        names: stereotypes,
+        ..
+    } = selection::stereotype_info(annotations, l)?;
     let mut all = annotations.iter().chain(&meta);
-    let named = all
-        .clone()
-        .find(|a| a.descriptor == "Ljakarta/inject/Named;");
-    let name = named.map(|a| match a.elements.get("value") {
-        Some(AnnotationValue::String(s)) if !s.is_empty() => s.clone(),
-        _ => default_name(l.classes.name(class), producer)
-            .encode_utf16()
-            .collect(),
-    });
+    let name = name(l.classes.name(class), producer, annotations, &meta);
     code.push(match &name {
         Some(value) => W::Call(l.string_literal(value).1),
         None => W::RefNull(NULL_REF),
     });
     let is_alternative =
         |a: &RuntimeAnnotation| a.descriptor == "Ljakarta/enterprise/inject/Alternative;";
-    let mut alternative = all.any(is_alternative);
-    if !alternative && let Some(member) = producer {
-        let owner = l.classes.load(&member.class)?;
-        let declaring = l
-            .classes
-            .file(owner)
-            .context("missing producer class")?
-            .runtime_annotations(|_| true)?;
-        alternative = declaring
-            .iter()
-            .chain(&selection::stereotypes(&declaring, l)?)
-            .any(is_alternative);
-    }
+    // A producer can inherit its declaring bean's selection rank without
+    // declaring @Alternative on the member itself.
+    let alternative = all.any(is_alternative);
     code.push(W::I32Const(i32::from(alternative)));
 
     let mut types = BTreeSet::from([OBJECT]);
@@ -96,10 +98,10 @@ pub(super) fn attributes<R: Read + Seek>(
             primitive = Primitive::of(desc.as_bytes()[0]);
         }
     }
-    if let Some(typed) = annotations
+    let typed = annotations
         .iter()
-        .find(|a| a.descriptor == "Ljakarta/enterprise/inject/Typed;")
-    {
+        .find(|a| a.descriptor == "Ljakarta/enterprise/inject/Typed;");
+    if let Some(typed) = typed {
         if let Some(AnnotationValue::Array(values)) = typed.elements.get("value") {
             for value in values {
                 let AnnotationValue::Class(desc) = value else {
@@ -123,8 +125,10 @@ pub(super) fn attributes<R: Read + Seek>(
     if primitive.is_none() && l.classes.name(class).starts_with('[') {
         types.insert(class);
     }
+    let mut exposed = Vec::with_capacity(types.len());
     for &ty in &types {
         let arguments = generics::arguments(class, &actual, ty, l)?;
+        exposed.push((ty, arguments.clone()));
         if arguments.is_empty() {
             code.push(W::Call(l.class_mirror(ty).1));
         } else {
@@ -146,7 +150,14 @@ pub(super) fn attributes<R: Read + Seek>(
         array_type_index: array,
         array_size: types.len() as u32 + u32::from(primitive.is_some()),
     });
-    Ok((name, stereotypes))
+    // CDI also allows a primitive producer to satisfy its wrapper type.
+    if primitive.is_some() {
+        exposed.push((class, vec![]));
+    }
+    let id = l
+        .instance_types
+        .register(exposed, typed.is_some() || primitive.is_some());
+    Ok((name, stereotypes, id))
 }
 
 pub(super) fn mirrors<R: Read + Seek>(

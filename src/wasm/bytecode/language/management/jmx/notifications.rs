@@ -39,15 +39,15 @@ const INIT: &str = "(Ljava/lang/String;Ljava/lang/Object;J)V";
 const INIT_TEXT: &str = "(Ljava/lang/String;Ljava/lang/Object;JLjava/lang/String;)V";
 const INIT_TIME: &str = "(Ljava/lang/String;Ljava/lang/Object;JJ)V";
 const INIT_FULL: &str = "(Ljava/lang/String;Ljava/lang/Object;JJLjava/lang/String;)V";
-const INFO: &str = "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
-const SOURCE: u32 = 0;
-const TYPE: u32 = 1;
-const SEQUENCE: u32 = 2;
-const TIME: u32 = 3;
-const USER_DATA: u32 = 4;
-const MESSAGE: u32 = 5;
-pub(super) const SERIAL_SOURCE: u32 = 6;
-const TYPES: u32 = 2;
+pub(super) const INFO: &str = "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+pub(in crate::wasm::bytecode) const SOURCE: u32 = 0;
+pub(in crate::wasm::bytecode) const TYPE: u32 = 1;
+pub(in crate::wasm::bytecode) const SEQUENCE: u32 = 2;
+pub(in crate::wasm::bytecode) const TIME: u32 = 3;
+pub(in crate::wasm::bytecode) const USER_DATA: u32 = 4;
+pub(in crate::wasm::bytecode) const MESSAGE: u32 = 5;
+pub(in crate::wasm::bytecode) const SERIAL_SOURCE: u32 = 6;
+const TYPES: u32 = 3;
 
 pub(super) const VALUE_FIELDS: &[ValType] = &[
     PAYLOAD,
@@ -206,7 +206,7 @@ fn array_or_empty<R: Read + Seek>(
     ]);
 }
 
-fn copied_array<R: Read + Seek>(
+pub(super) fn copied_array<R: Read + Seek>(
     class: u32,
     slot: u32,
     descriptor: &str,

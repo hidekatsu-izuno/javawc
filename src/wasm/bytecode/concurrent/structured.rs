@@ -1,6 +1,23 @@
-//! Java 25 structured concurrency. Each fork runs on a scheduler-managed virtual thread.
+//! Java 21 and 25 structured concurrency. Each fork runs on a scheduler-managed virtual thread.
 use super::*;
 mod config;
+pub(super) mod legacy;
+pub(in crate::wasm::bytecode) use legacy::LEGACY_FIELDS;
+
+fn scope_type<R: Read + Seek>(linker: &Linker<R>) -> Builtin {
+    ty(if linker.classes.target_release() == 21 {
+        Scope
+    } else {
+        ScopeImpl
+    })
+}
+fn task_type<R: Read + Seek>(linker: &Linker<R>) -> Builtin {
+    ty(if linker.classes.target_release() == 21 {
+        LegacySubtask
+    } else {
+        SubtaskImpl
+    })
+}
 use crate::java::classfile::MethodRef;
 use crate::wasm::bytecode::{
     collections, concat,
@@ -59,6 +76,7 @@ const OBJECT_RESULT: &str = "()Ljava/lang/Object;";
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Legacy(legacy::Method),
     Open(bool),
     Configured,
     Configure(u32),
@@ -78,6 +96,12 @@ pub(super) enum Method {
     OnComplete,
     Result,
 }
+pub(super) fn legacy_signatures(
+    class: Class,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    legacy::Method::operation_signatures(class)
+}
+
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, _name, _desc => Self;
@@ -94,10 +118,10 @@ impl Method {
         (Scope | ScopeImpl, "join", OBJECT_RESULT) => Self::Join,
         (Scope | ScopeImpl, "close", "()V") => Self::Close,
         (Scope | ScopeImpl, "isCancelled", "()Z") => Self::Cancelled,
-        (SubtaskImpl, "run", "()V") => Self::Run,
-        (Subtask | SubtaskImpl, "state", "()Ljava/util/concurrent/StructuredTaskScope$Subtask$State;") => Self::State,
-        (Subtask | SubtaskImpl, "get", OBJECT_RESULT) => Self::Read(false),
-        (Subtask | SubtaskImpl, "exception", "()Ljava/lang/Throwable;") => Self::Read(true),
+        (LegacySubtask | SubtaskImpl, "run", "()V") => Self::Run,
+        (Subtask | SubtaskImpl | LegacySubtask, "state", "()Ljava/util/concurrent/StructuredTaskScope$Subtask$State;") => Self::State,
+        (Subtask | SubtaskImpl | LegacySubtask, "get", OBJECT_RESULT) => Self::Read(false),
+        (Subtask | SubtaskImpl | LegacySubtask, "exception", "()Ljava/lang/Throwable;") => Self::Read(true),
         (SubtaskState, "values", "()[Ljava/util/concurrent/StructuredTaskScope$Subtask$State;") => Self::Values,
         (SubtaskState, "valueOf", "(Ljava/lang/String;)Ljava/util/concurrent/StructuredTaskScope$Subtask$State;") => Self::ValueOf,
         (Joiner, "awaitAllSuccessfulOrThrow", FACTORY) => Self::Factory(FAIL_FAST),
@@ -109,7 +133,23 @@ impl Method {
         (Joiner | JoinerImpl, "onComplete", HOOK) => Self::OnComplete,
         (Joiner | JoinerImpl, "result", OBJECT_RESULT) => Self::Result,
     }
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::Legacy(_)
+            | Self::Fork(false)
+            | Self::Close
+            | Self::Run
+            | Self::State
+            | Self::Read(_)
+            | Self::Values
+            | Self::ValueOf => 21,
+            _ => 25,
+        }
+    }
     pub(super) fn flags(self, class: Class) -> u16 {
+        if let Self::Legacy(method) = self {
+            return method.flags(class);
+        }
         PUBLIC
             | match self {
                 Self::Open(_)
@@ -129,6 +169,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Legacy(method) => return method.emit(class, linker, code),
             Self::Configured => return config::open(linker, code),
             Self::Configure(index) => config::with(class, index, linker, code),
             Self::Timer => return config::expire(class, linker, code),
@@ -188,8 +229,11 @@ impl Method {
             }
             Self::Cancelled => code.extend(get(class, STOPPED, 0)),
             Self::Run => return run(class, linker, code),
+            Self::Read(exception) if linker.classes.target_release() == 21 => {
+                return legacy::read(class, exception, linker, code);
+            }
             Self::Read(exception) => {
-                let scope = linker.classes.load_builtin(ty(ScopeImpl));
+                let scope = linker.classes.load_builtin(scope_type(linker));
                 code.extend(get(class, SCOPE, 0));
                 code.push(W::LocalSet(1));
                 code.extend(get(scope, OWNER, 1));
@@ -281,7 +325,7 @@ impl Method {
                 code.push(W::I32Const(0));
             }
             Self::OnComplete => {
-                let task = linker.classes.load_builtin(ty(SubtaskImpl));
+                let task = linker.classes.load_builtin(task_type(linker));
                 code.extend(get(class, POLICY, 0));
                 code.extend([
                     W::I32Const(AWAIT_ALL),
@@ -423,28 +467,42 @@ fn fork<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let task = linker.builtin_instance(ty(SubtaskImpl));
+    let task = linker.builtin_instance(task_type(linker));
     let thread = linker.classes.load_builtin(Builtin::Thread);
-    nonnull(1, linker, code);
-    check_owner(scope, false, linker, code);
+    let legacy = linker.classes.target_release() == 21;
+    if legacy {
+        code.extend([W::LocalGet(1), W::RefIsNull]);
+        reject(
+            Builtin::NullPointerException,
+            "'task' is null",
+            linker,
+            code,
+        );
+        legacy::check_open(scope, linker, code);
+        legacy::check_member(scope, task, 3, linker, code);
+    } else {
+        nonnull(1, linker, code);
+        check_owner(scope, false, linker, code);
+    }
     code.extend([W::LocalGet(0), W::LocalGet(1)]);
     code.extend(get(scope, HEAD, 0));
-    code.extend([
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::I32Const(0),
-        W::I32Const(i32::from(runnable)),
-        W::StructNew(task),
-        W::LocalSet(2),
-    ]);
-    code.extend(get(scope, JOINER, 0));
-    code.extend([
-        W::LocalGet(2),
-        W::Call(virtual_call(ty(Joiner), "onFork", HOOK, linker)?),
-        W::If(BlockType::Empty),
-    ]);
-    cancel(scope, task, 0, 3, linker, code)?;
-    code.push(W::End);
+    code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF), W::I32Const(0)]);
+    if legacy {
+        legacy::round(scope, linker, code);
+    } else {
+        code.push(W::I32Const(i32::from(runnable)));
+    }
+    code.extend([W::StructNew(task), W::LocalSet(2)]);
+    if !legacy {
+        code.extend(get(scope, JOINER, 0));
+        code.extend([
+            W::LocalGet(2),
+            W::Call(virtual_call(ty(Joiner), "onFork", HOOK, linker)?),
+            W::If(BlockType::Empty),
+        ]);
+        cancel(scope, task, 0, 3, linker, code)?;
+        code.push(W::End);
+    }
     code.extend(get(scope, STOPPED, 0));
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     let builder = linker.call(
@@ -532,10 +590,14 @@ fn fork<R: Read + Seek>(
     code.extend([
         W::LocalGet(3),
         W::Call(virtual_call(Builtin::Thread, "start", "()V", linker)?),
-        W::End,
-        W::End,
     ]);
-    threads::store(scope, 0, PHASE, W::I32Const(1), code);
+    if legacy {
+        legacy::started(scope, task, code);
+    }
+    code.extend([W::End, W::End]);
+    if !legacy {
+        threads::store(scope, 0, PHASE, W::I32Const(1), code);
+    }
     code.push(W::LocalGet(2));
     Ok(vec![PAYLOAD; 2])
 }
@@ -584,11 +646,15 @@ fn run<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let scope = linker.classes.load_builtin(ty(ScopeImpl));
+    let scope = linker.classes.load_builtin(scope_type(linker));
     code.extend(get(task, SCOPE, 0));
     code.extend([W::LocalSet(1), W::Block(BlockType::Empty)]);
     exceptions::open_catch(code);
-    code.extend(get(task, RUNNABLE, 0));
+    if linker.classes.target_release() == 21 {
+        code.push(W::I32Const(0));
+    } else {
+        code.extend(get(task, RUNNABLE, 0));
+    }
     code.push(W::If(BlockType::Result(PAYLOAD)));
     code.extend(get(task, WORK, 0));
     code.extend([
@@ -623,14 +689,35 @@ fn run<R: Read + Seek>(
     threads::store(task, 0, STATUS, W::LocalGet(3), code);
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
-    code.extend(get(scope, JOINER, 1));
-    code.extend([
-        W::LocalGet(0),
-        W::Call(virtual_call(ty(Joiner), "onComplete", HOOK, linker)?),
-        W::If(BlockType::Empty),
-    ]);
-    cancel(scope, task, 1, 2, linker, code)?;
-    code.extend([W::End, W::Br(2)]);
+    if linker.classes.target_release() == 21 {
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(0),
+            W::Call(
+                linker
+                    .virtual_call(
+                        scope,
+                        &MethodRef {
+                            class: ty(Scope).name().into(),
+                            name: "handleComplete".into(),
+                            descriptor: legacy::COMPLETE.into(),
+                        },
+                        false,
+                    )?
+                    .0,
+            ),
+            W::Br(2),
+        ]);
+    } else {
+        code.extend(get(scope, JOINER, 1));
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(ty(Joiner), "onComplete", HOOK, linker)?),
+            W::If(BlockType::Empty),
+        ]);
+        cancel(scope, task, 1, 2, linker, code)?;
+        code.extend([W::End, W::Br(2)]);
+    }
     exceptions::close_catch(code);
     code.extend([W::LocalSet(4), W::End]);
     adjust_active(scope, 1, -1, code);
@@ -657,7 +744,7 @@ fn finish<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let task = linker.classes.load_builtin(ty(SubtaskImpl));
+    let task = linker.classes.load_builtin(task_type(linker));
     check_owner(scope, close, linker, code);
     if !close {
         // Cancellation releases join immediately. Only close waits for stragglers.
@@ -716,7 +803,9 @@ fn finish<R: Read + Seek>(
         W::I32LtU,
         W::If(BlockType::Empty),
     ]);
-    config::stop(scope, linker, code)?;
+    if linker.classes.target_release() >= 25 {
+        config::stop(scope, linker, code)?;
+    }
     cancel(scope, task, 0, 1, linker, code)?;
     code.push(W::End);
     code.extend([
@@ -724,6 +813,10 @@ fn finish<R: Read + Seek>(
         W::Call(linker.drain_task_scopes()),
         W::LocalSet(3),
     ]);
+    if linker.classes.target_release() == 21 {
+        threads::store(scope, 0, STOPPED, W::I32Const(1), code);
+        legacy::finish_round(scope, code);
+    }
     threads::store(scope, 0, PHASE, W::I32Const(4), code);
     threads::store(scope, 0, HEAD, W::RefNull(NULL_REF), code);
     code.extend([W::LocalGet(3), W::If(BlockType::Empty)]);
@@ -733,7 +826,11 @@ fn finish<R: Read + Seek>(
     code.extend([W::End, W::LocalGet(2), W::I32Const(1), W::I32Eq]);
     reject(
         Builtin::IllegalStateException,
-        "Owner did not join after forking",
+        if linker.classes.target_release() == 21 {
+            legacy::NO_JOIN
+        } else {
+            "Owner did not join after forking"
+        },
         linker,
         code,
     );
@@ -751,7 +848,7 @@ pub(in crate::wasm::bytecode) fn drain<R: Read + Seek>(
     const VIOLATION: u32 = 6;
     const CURRENT_BINDINGS: u32 = 7;
     let frame = linker.classes.load("[Ljava/lang/Object;")?;
-    let scope = linker.classes.load_builtin(ty(ScopeImpl));
+    let scope = linker.classes.load_builtin(scope_type(linker));
     let thread = linker.classes.load_builtin(Builtin::Thread);
     let outside_binding = |local, code: &mut Vec<W<'static>>| {
         code.push(W::LocalGet(CURRENT_BINDINGS));
@@ -858,7 +955,7 @@ fn wait_for_children<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let task = linker.classes.load_builtin(ty(SubtaskImpl));
+    let task = linker.classes.load_builtin(task_type(linker));
     code.extend(get(scope, HEAD, owner));
     code.extend([
         W::LocalSet(1),

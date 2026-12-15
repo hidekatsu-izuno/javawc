@@ -143,7 +143,7 @@ impl Method {
             Self::Loggable => return loggable(class, linker, code),
             Self::Report => return report_error(class, linker, code),
             Self::Encoding => return encoding(class, linker, code),
-            Self::Publish => return publish(class, linker, code),
+            Self::Publish => return publish(class, false, linker, code),
             Self::Flush => {
                 field(class, OUTPUT, 0, code);
                 code.push(W::Call(virtual_call(
@@ -160,17 +160,32 @@ impl Method {
 
 pub(super) fn default_console<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let class = linker.builtin_instance(CONSOLE);
-    level_constant("INFO", linker, code);
     let (initialize, stream) = linker.standard_error();
+    stream_handler(
+        class,
+        "INFO",
+        [W::Call(initialize), W::GlobalGet(stream)],
+        linker,
+        code,
+    );
+}
+
+pub(in crate::wasm::bytecode) fn stream_handler<R: Read + Seek>(
+    class: u32,
+    level: &str,
+    output: impl IntoIterator<Item = W<'static>>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    level_constant(level, linker, code);
     code.extend([
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         W::StructNewDefault(linker.builtin_instance(ERROR_MANAGER)),
         W::RefNull(crate::wasm::bytecode::link::NULL_REF),
-        W::Call(initialize),
-        W::GlobalGet(stream),
-        W::StructNew(class),
     ]);
+    code.extend(output);
+    code.push(W::StructNew(class));
 }
 
 fn encoding<R: Read + Seek>(
@@ -320,8 +335,9 @@ fn loggable<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I32])
 }
 
-fn publish<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn publish<R: Read + Seek>(
     class: u32,
+    include_source: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -334,6 +350,42 @@ fn publish<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    if include_source {
+        let (date, init) = collections::constructor(class, Builtin::Date, "(J)V", linker)?;
+        field(class, OUTPUT, 0, code);
+        code.extend([
+            W::StructNewDefault(date),
+            W::LocalTee(2),
+            W::LocalGet(1),
+            W::Call(virtual_call(RECORD, "getMillis", "()J", linker)?),
+            W::Call(init),
+            W::LocalGet(2),
+            W::Call(virtual_call(Builtin::Date, "toString", STRING, linker)?),
+        ]);
+        for getter in ["getSourceClassName", "getSourceMethodName"] {
+            code.extend([
+                W::Call(concat::word(" ", linker)),
+                W::LocalGet(1),
+                W::Call(virtual_call(RECORD, getter, STRING, linker)?),
+                W::Call(static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                    linker,
+                )?),
+            ]);
+        }
+        code.extend([
+            W::Call(linker.concatenate_strings(5)),
+            W::Call(virtual_call(
+                Builtin::PrintStream,
+                "println",
+                "(Ljava/lang/String;)V",
+                linker,
+            )?),
+        ]);
+    }
     field(class, OUTPUT, 0, code);
     code.extend([
         W::LocalTee(2),

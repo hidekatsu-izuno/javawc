@@ -157,12 +157,17 @@ impl Op {
                         field_index: CLOSED,
                     },
                 ]);
-                reject(Builtin::IllegalStateException, l, c);
+                reject_message(Builtin::IllegalStateException, "Already closed", l, c);
                 field(sc, THREAD, 0, c);
                 c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
                 field(sc, THREAD, 0, c);
                 c.extend([W::Call(l.current_thread()), W::RefEq, W::I32Eqz]);
-                reject(Builtin::WrongThread, l, c);
+                reject_message(
+                    Builtin::WrongThread,
+                    "Attempted access outside owning thread",
+                    l,
+                    c,
+                );
                 c.extend([W::End, W::End]);
                 field(sc, pointers::OWNER, 0, c);
                 c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
@@ -172,10 +177,15 @@ impl Op {
                 c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
                 field(sc, THREAD, 0, c);
                 c.extend([W::Call(l.current_thread()), W::RefEq, W::I32Eqz]);
-                reject(Builtin::WrongThread, l, c);
+                reject_message(
+                    Builtin::WrongThread,
+                    "Attempted access outside owning thread",
+                    l,
+                    c,
+                );
                 c.push(W::End);
                 field(sc, CLOSED, 0, c);
-                reject(Builtin::IllegalStateException, l, c);
+                reject_message(Builtin::IllegalStateException, "Already closed", l, c);
             }
             Self::New {
                 confined,
@@ -235,7 +245,7 @@ impl Op {
                     "(Ljava/lang/foreign/MemorySegment$Scope;)V",
                     l,
                 )?));
-                locals = cleanup::drain(arena, sc, l, c)?;
+                locals = cleanup::drain(arena, Some(sc), l, c)?;
             }
             Self::Allocate => {
                 c.extend([

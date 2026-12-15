@@ -30,7 +30,9 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
     let runtime = matches!(action, "run" | "serve");
     let launcher = matches!(action, "run" | "compile");
     Some(match name {
+        "--cdi-xml-alternatives" if action == "compile" => Flag,
         "--java-version" if action != "serve" => Single("java-version"),
+        s if action == "compile" && s.starts_with("-Djava.ext.dirs=") => Flag,
         "--module-path" if launcher => Single("module-path"),
         "--enable-preview"
         | "--keep-assertions"

@@ -8,13 +8,17 @@ use crate::wasm::bytecode::{boxing::Primitive, documents::virtual_call, sam::Sam
 
 use super::{
     ATOMIC_VALUE, Builtin, Class,
-    Class::{DoubleAccumulator, DoubleAdder, LongAccumulator, LongAdder},
+    Class::{
+        DoubleAccumulator, DoubleAccumulatorProxy, DoubleAdder, LongAccumulator,
+        LongAccumulatorProxy, LongAdder,
+    },
     Linker, PAYLOAD, cast, get, nonnull, set,
 };
 
 #[derive(Clone, Copy)]
 enum Operation {
     Initialize,
+    Substitute(Class),
     Accumulate,
     Add,
     Step(i64),
@@ -32,8 +36,16 @@ const FUNCTION: u32 = 1;
 const IDENTITY: u32 = 2;
 
 impl Method {
+    pub(super) fn is_serialization_hook(self) -> bool {
+        matches!(self.0, Operation::Substitute(_))
+    }
+
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (LongAccumulator, "writeReplace", "()Ljava/lang/Object;") => Self(Operation::Substitute(LongAccumulatorProxy), class),
+        (DoubleAccumulator, "writeReplace", "()Ljava/lang/Object;") => Self(Operation::Substitute(DoubleAccumulatorProxy), class),
+        (LongAccumulatorProxy, "readResolve", "()Ljava/lang/Object;") => Self(Operation::Substitute(LongAccumulator), class),
+        (DoubleAccumulatorProxy, "readResolve", "()Ljava/lang/Object;") => Self(Operation::Substitute(DoubleAccumulator), class),
         (LongAdder | DoubleAdder, "<init>", "()V") => Self(Operation::Initialize, class),
         (LongAccumulator, "<init>", "(Ljava/util/function/LongBinaryOperator;J)V") => Self(Operation::Initialize, class),
         (DoubleAccumulator, "<init>", "(Ljava/util/function/DoubleBinaryOperator;D)V") => Self(Operation::Initialize, class),
@@ -86,6 +98,20 @@ impl Method {
         };
         let owner = Builtin::Concurrent(self.1);
         match self.0 {
+            Operation::Substitute(target) => {
+                // Only the proxy's current double value is typed as D. Both
+                // identities and the Striped64 base store raw long bits.
+                let target = linker.builtin_instance(Builtin::Concurrent(target));
+                code.extend(get(class, ATOMIC_VALUE, 0));
+                match self.1 {
+                    DoubleAccumulator => code.push(W::F64ReinterpretI64),
+                    DoubleAccumulatorProxy => code.push(W::I64ReinterpretF64),
+                    _ => {}
+                }
+                code.extend(get(class, FUNCTION, 0));
+                code.extend(get(class, IDENTITY, 0));
+                code.push(W::StructNew(target));
+            }
             Operation::Initialize => {
                 if accumulator {
                     code.extend([

@@ -9,6 +9,15 @@ pub mod class_file;
 pub mod filesystem;
 pub mod form_url;
 pub(crate) mod gregorian;
+// Internal BufferedImage storage codes. Both expose TYPE_BYTE_BINARY to Java.
+pub mod image_storage {
+    pub const GRAY2: i32 = 14;
+    pub const GRAY4: i32 = 15;
+    // Only for reads into an existing destination. Eight trailing row
+    // masks select the pixels to update in the repeating Adam7 grid.
+    pub const SPARSE_RGB:i32=256;
+    pub const SPARSE_SAMPLE:i32=257;
+}
 pub mod input_stream_reader;
 pub mod instant;
 pub mod jar_manifest;
@@ -183,6 +192,39 @@ pub fn jakarta_alias(name: &str, resource: bool) -> Option<String> {
     };
     let suffix = crate::java::classfile::jakarta_suffix(base, separator)?;
     Some(format!("jakarta{separator}{suffix}{tail}"))
+}
+
+/// Return the array rank, primitive descriptor (zero for references), and
+/// binary component name using the spelling accepted by Class.forName.
+pub fn class_name_parts(name: &[u16]) -> Option<(u8, u8, &[u16])> {
+    let rank = u8::try_from(name.iter().take_while(|&&c| c == u16::from(b'[')).count()).ok()?;
+    match (rank, &name[usize::from(rank)..]) {
+        (0, name) if valid_binary_class_name(name) => Some((0, 0, name)),
+        (1.., [tag, leaf @ .., end])
+            if *tag == u16::from(b'L')
+                && *end == u16::from(b';')
+                && valid_binary_class_name(leaf) =>
+        {
+            Some((rank, 0, leaf))
+        }
+        (1.., [unit]) => {
+            let tag = u8::try_from(*unit).ok()?;
+            b"BCDFIJSZ".contains(&tag).then_some((rank, tag, &[]))
+        }
+        _ => None,
+    }
+}
+
+/// Test a binary name against the runtime SDK without linking class mirrors
+/// or initializing classes in the requesting application.
+pub fn platform_class_exists(name: &[u16], release: u16) -> bool {
+    let Some((_, primitive, leaf)) = class_name_parts(name) else {
+        return false;
+    };
+    primitive != 0
+        || String::from_utf16(leaf).is_ok_and(|binary| {
+            super::bytecode::declarations::platform_class_exists(release, &binary.replace('.', "/"))
+        })
 }
 
 pub fn valid_binary_class_name(name: &[u16]) -> bool {
@@ -1456,6 +1498,7 @@ pub enum Import {
     SqlDateTimeParse,
     JakartaAlias,
     ClassNameParts,
+    PlatformClassExists,
     PrepareDefinedClass,
     BeginDefinedClass,
     CheckDefinedSupertype,
@@ -2078,6 +2121,7 @@ pub enum Import {
     JsonPatchRetainedApply,
     JsonPatchDiff,
     JsonPatchDiffRetained,
+    JsonQuote,
     JsonGeneratorNew,
     JsonGeneratorPretty,
     JsonGeneratorStep,
@@ -2161,6 +2205,13 @@ pub enum Import {
     GraphicsPath,
     GraphicsClip,
     GraphicsClipBounds,
+    GraphicsPreciseBounds,
+    GraphicsPathIterator,
+    GraphicsReadSegment,
+    GraphicsBeginPath,
+    GraphicsAddSegment,
+    GraphicsFinishPath,
+    GraphicsRectanglePath,
     GraphicsClipSpan,
     GraphicsBounds,
     GraphicsPolygon,
@@ -2180,8 +2231,14 @@ pub enum Import {
     FontShape,
     GlyphInfo,
     GlyphPosition,
+    ImageSniff,
+    ImageReaderOpen,
+    ImageReaderFrame,
+    ImageReaderRead,
+    ImageJpegOptions,
     ImageDecode,
     ImageEncode,
+    ImagePngSamples,
     CatalogOpen,
     CatalogQuery,
     XmlDatatype,
@@ -2189,6 +2246,10 @@ pub enum Import {
     XPathCompile,
     XPathEvaluate,
     SaslExchange,
+    XPathFrame,
+    XPathBound,
+    XPathArgument,
+    XPathReturn,
     XPathNamespace,
     KerberosText,
     KerberosDerive,
@@ -2489,6 +2550,17 @@ pub enum Import {
     ServletDispatchEnd,
     ServletDispatchType,
     ServletDispatchAttributeNames,
+    CdiScannedAdd,
+    CdiMessage,
+    CdiEnhanceNext,
+    CdiRegisterNext,
+    CdiSynthetic,
+    CdiSyntheticWide,
+    CdiTargetName,
+    CdiTargetInfo,
+    CdiParameter,
+    CdiMetaRegister,
+    CdiMetaAdd,
     ServletConversationStatus,
     ServletConversationBegin,
     ServletConversationId,
@@ -2528,6 +2600,7 @@ pub enum Import {
     RuntimeManagementMetric,
     RuntimeManagementName,
     RuntimeInputArguments,
+    JmxServiceUrl,
     JmxNameParse,
     JmxNameText,
     JmxNameInt,
@@ -2608,6 +2681,11 @@ pub enum Import {
     ReleaseFence,
     ScannerNumberMatch,
     ScannerAdvance,
+    ScriptCompile,
+    ScriptBinding,
+    ScriptExecute,
+    ScriptResult,
+    RmiMethodHash,
     RmiIdentity,
     RmiIdentityText,
     TraceHeader,
@@ -2718,6 +2796,7 @@ impl Import {
             Self::SqlDateTimeParse => "sql-date-time-parse",
             Self::JakartaAlias => "jakarta-alias",
             Self::ClassNameParts => "class-name-parts",
+            Self::PlatformClassExists => "platform-class-exists",
             Self::PrepareDefinedClass => "prepare-defined-class",
             Self::BeginDefinedClass => "begin-defined-class",
             Self::CheckDefinedSupertype => "check-defined-supertype",
@@ -2902,6 +2981,11 @@ impl Import {
             Self::ScannerNumber => "scanner-number",
             Self::ScannerNumberMatch => "scanner-number-match",
             Self::ScannerAdvance => "scanner-advance",
+            Self::ScriptCompile => "script-compile",
+            Self::ScriptBinding => "script-binding",
+            Self::ScriptExecute => "script-execute",
+            Self::ScriptResult => "script-result",
+            Self::RmiMethodHash => "rmi-method-hash",
             Self::RmiIdentity => "rmi-identity",
             Self::RmiIdentityText => "rmi-identity-text",
             Self::TraceHeader => "trace-header",
@@ -3368,6 +3452,7 @@ impl Import {
             Self::JsonPatchRetainedApply => "json-patch-retained-apply",
             Self::JsonPatchDiff => "json-patch-diff",
             Self::JsonPatchDiffRetained => "json-patch-diff-retained",
+            Self::JsonQuote => "json-quote",
             Self::JsonGeneratorNew => "json-generator-new",
             Self::JsonGeneratorPretty => "json-generator-pretty",
             Self::JsonGeneratorStep => "json-generator-step",
@@ -3451,6 +3536,13 @@ impl Import {
             Self::GraphicsPath => "graphics-path",
             Self::GraphicsClip => "graphics-clip",
             Self::GraphicsClipBounds => "graphics-clip-bounds",
+            Self::GraphicsPreciseBounds => "graphics-precise-bounds",
+            Self::GraphicsPathIterator => "graphics-path-iterator",
+            Self::GraphicsReadSegment => "graphics-read-segment",
+            Self::GraphicsBeginPath => "graphics-begin-path",
+            Self::GraphicsAddSegment => "graphics-add-segment",
+            Self::GraphicsFinishPath => "graphics-finish-path",
+            Self::GraphicsRectanglePath => "graphics-rectangle-path",
             Self::GraphicsClipSpan => "graphics-clip-span",
             Self::GraphicsBounds => "graphics-bounds",
             Self::GraphicsPolygon => "graphics-polygon",
@@ -3470,8 +3562,14 @@ impl Import {
             Self::FontShape => "font-shape",
             Self::GlyphInfo => "glyph-info",
             Self::GlyphPosition => "glyph-position",
+            Self::ImageSniff => "image-sniff",
+            Self::ImageReaderOpen => "image-reader-open",
+            Self::ImageReaderFrame => "image-reader-frame",
+            Self::ImageReaderRead => "image-reader-read",
+            Self::ImageJpegOptions => "image-jpeg-options",
             Self::ImageDecode => "image-decode",
             Self::ImageEncode => "image-encode",
+            Self::ImagePngSamples => "image-png-samples",
             Self::CatalogOpen => "catalog-open",
             Self::CatalogQuery => "catalog-query",
             Self::XmlDatatype => "xml-datatype",
@@ -3479,6 +3577,10 @@ impl Import {
             Self::XPathCompile => "xpath-compile",
             Self::XPathEvaluate => "xpath-evaluate",
             Self::SaslExchange => "sasl-exchange",
+            Self::XPathFrame => "xpath-frame",
+            Self::XPathBound => "xpath-bound",
+            Self::XPathArgument => "xpath-argument",
+            Self::XPathReturn => "xpath-return",
             Self::XPathNamespace => "xpath-namespace",
             Self::KerberosText => "kerberos-text",
             Self::KerberosDerive => "kerberos-derive",
@@ -3779,6 +3881,17 @@ impl Import {
             Self::ServletDispatchEnd => "servlet-dispatch-end",
             Self::ServletDispatchType => "servlet-dispatch-type",
             Self::ServletDispatchAttributeNames => "servlet-dispatch-attribute-names",
+            Self::CdiMessage => "cdi-message",
+            Self::CdiTargetName => "cdi-target-name",
+            Self::CdiParameter => "cdi-parameter",
+            Self::CdiTargetInfo => "cdi-target-info",
+            Self::CdiEnhanceNext => "cdi-enhance-next",
+            Self::CdiRegisterNext => "cdi-register-next",
+            Self::CdiSynthetic => "cdi-synthetic",
+            Self::CdiSyntheticWide => "cdi-synthetic-wide",
+            Self::CdiMetaRegister => "cdi-meta-register",
+            Self::CdiMetaAdd => "cdi-meta-add",
+            Self::CdiScannedAdd => "cdi-scanned-add",
             Self::ServletConversationStatus => "servlet-conversation-status",
             Self::ServletConversationBegin => "servlet-conversation-begin",
             Self::ServletConversationId => "servlet-conversation-id",
@@ -3818,6 +3931,7 @@ impl Import {
             Self::RuntimeManagementMetric => "runtime-management-metric",
             Self::RuntimeManagementName => "runtime-management-name",
             Self::RuntimeInputArguments => "runtime-input-arguments",
+            Self::JmxServiceUrl => "jmx-service-url",
             Self::JmxNameParse => "jmx-name-parse",
             Self::JmxNameText => "jmx-name-text",
             Self::JmxNameInt => "jmx-name-int",
@@ -4066,6 +4180,7 @@ impl Import {
             Self::SqlDateTimeParse => (&[ARRAY_REF, I32, I32], &[I64, I32, I32, NULLABLE_ARRAY]),
             Self::JakartaAlias => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::ClassNameParts => (&[ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
+            Self::PlatformClassExists => (&[ARRAY_REF, I32], &[I32]),
             Self::PrepareDefinedClass => (
                 &[
                     NULLABLE_ARRAY,
@@ -4484,6 +4599,11 @@ impl Import {
             Self::ScannerNumber => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY]),
             Self::ScannerNumberMatch => (&[EXTERN_REF, I32, I32, I32, I32], &[EXTERN_REF, EXTERN_REF]),
             Self::ScannerAdvance => (&[ARRAY_REF, I32, I32, I32], &[I32]),
+            Self::ScriptCompile => (&[ARRAY_REF, I32, ARRAY_REF], &[EXTERN, I32, NULLABLE_ARRAY]),
+            Self::ScriptBinding => (&[EXTERN, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::ScriptExecute => (&[EXTERN, NULLABLE_ARRAY, ARRAY_REF, ARRAY_REF], &[EXTERN, I32, NULLABLE_ARRAY]),
+            Self::ScriptResult => (&[EXTERN, I32], &[I32, I64]),
+            Self::RmiMethodHash => (&[ARRAY_REF], &[I64]),
             Self::RmiIdentity => (&[I32], &[I32, I64, I32, I64]),
             Self::RmiIdentityText => (&[I32, I64, I32, I64, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::BaggageEncode => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
@@ -5591,6 +5711,19 @@ impl Import {
                 &[EXTERN, EXTERN, I32, I32, I32, I32, I32, I32],
                 &[I32, I32, I32, I32, EXTERN_REF, I32],
             ),
+            Self::GraphicsPreciseBounds => (&[EXTERN_REF], &[F64, F64, F64, F64]),
+            Self::GraphicsPathIterator => (
+                &[EXTERN_REF, F64, F64, F64, F64, F64, F64, F64],
+                &[EXTERN_REF, I32, I32],
+            ),
+            Self::GraphicsReadSegment => (
+                &[EXTERN_REF, I32],
+                &[I32, I32, F64, F64, F64, F64, F64, F64],
+            ),
+            Self::GraphicsBeginPath => (&[I32, I32], &[EXTERN_REF]),
+            Self::GraphicsAddSegment => (&[EXTERN_REF, I32, F64, F64, F64, F64, F64, F64], &[]),
+            Self::GraphicsFinishPath => (&[EXTERN_REF], &[I32, I32, I32, I32, EXTERN_REF, I32]),
+            Self::GraphicsRectanglePath => (&[F64, F64, F64, F64, I32], &[EXTERN_REF]),
             Self::GraphicsClipBounds => (&[EXTERN_REF, EXTERN, I32, I32], &[I32, I32, I32, I32]),
             Self::GraphicsClipSpan => (&[EXTERN_REF, I32, I32, I32], &[I32, I32]),
             Self::GraphicsBounds => (
@@ -5649,9 +5782,24 @@ impl Import {
             ),
             Self::GlyphInfo => (&[EXTERN_REF, I32, I32], &[I32]),
             Self::GlyphPosition => (&[EXTERN_REF, I32], &[F32, F32]),
+            Self::ImageSniff => (&[ARRAY_REF, I32], &[I32]),
+            Self::ImageReaderOpen => (&[EXTERN_REF, ARRAY_REF], &[EXTERN, I32, I32]),
+            Self::ImageReaderFrame => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::ImageJpegOptions => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
+            Self::ImageReaderRead => (
+                &[EXTERN_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF, I32, I32, I32, I32, I32],
+            ),
             Self::ImageDecode => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32, I32, I32]),
+            Self::ImagePngSamples => (
+                &[ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[ARRAY_REF, I32],
+            ),
             Self::ImageEncode => (
-                &[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, ARRAY_REF],
+                &[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[ARRAY_REF, I32],
             ),
             Self::CatalogOpen => (&[ARRAY_REF, ARRAY_REF, I32], &[EXTERN]),
@@ -5661,6 +5809,10 @@ impl Import {
             Self::XPathCompile => (&[ARRAY_REF, I32, I32], &[EXTERN]),
             Self::XPathEvaluate => (&[EXTERN_REF, EXTERN, ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY, F64, I32]),
             Self::SaslExchange => (&[I32, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY], &[NULLABLE_ARRAY]),
+            Self::XPathFrame => (&[EXTERN_REF], &[EXTERN]),
+            Self::XPathBound => (&[EXTERN_REF, EXTERN, ARRAY_REF, I32, EXTERN_REF, STRUCT_REF, Ref(RefType::FUNCREF)], &[EXTERN, NULLABLE_ARRAY, F64, I32]),
+            Self::XPathArgument => (&[EXTERN_REF, ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY, F64, I32, Ref(RefType::EQREF)]),
+            Self::XPathReturn => (&[EXTERN_REF, I32, NULLABLE_ARRAY, F64, EXTERN, Ref(RefType::EQREF)], &[]),
             Self::XPathNamespace => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY], &[NULLABLE_ARRAY]),
             Self::KerberosText => (&[I32, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::KerberosDerive => (&[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
@@ -6203,6 +6355,7 @@ impl Import {
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, Ref(RefType::FUNCREF)],
                 &[EXTERN_REF, NULLABLE_ARRAY],
             ),
+            Self::JsonQuote => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::JsonGeneratorNew | Self::JsonGeneratorPretty => (&[], &[EXTERN_REF]),
             Self::JsonGeneratorStep => (
                 &[
@@ -6381,6 +6534,13 @@ impl Import {
             Self::ServletDispatchAttributeNames => {
                 (&[I64, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[ARRAY_REF])
             }
+            Self::CdiTargetInfo | Self::CdiParameter => (&[I32, I32], &[I32]),
+            Self::CdiSynthetic => (&[I32, I32, ARRAY_REF, I32], &[I32]),
+            Self::CdiSyntheticWide => (&[I32, I32, I64], &[I32]),
+            Self::CdiEnhanceNext | Self::CdiRegisterNext => (&[I32], &[I32]),
+            Self::CdiMetaRegister => (&[I32, ARRAY_REF], &[I32]),
+            Self::CdiMessage | Self::CdiMetaAdd | Self::CdiTargetName => (&[I32, ARRAY_REF], &[]),
+            Self::CdiScannedAdd => (&[ARRAY_REF], &[]),
             Self::ServletConversationStatus => (&[], &[I32]),
             Self::ServletConversationBegin => (&[I64, NULLABLE_ARRAY], &[I32]),
             Self::ServletConversationId => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
@@ -6416,6 +6576,10 @@ impl Import {
             Self::RuntimeManagementMetric => (&[I32], &[I64]),
             Self::RuntimeManagementName => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::RuntimeInputArguments => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::JmxServiceUrl => (
+                &[ARRAY_REF, NULLABLE_ARRAY, I32, NULLABLE_ARRAY],
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32],
+            ),
             Self::JmxNameParse => (&[ARRAY_REF, NULLABLE_ARRAY], &[EXTERN]),
             Self::JmxNameText => (
                 &[EXTERN, I32, NULLABLE_ARRAY, I32, ARRAY_REF],

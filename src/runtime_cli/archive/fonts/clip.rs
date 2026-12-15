@@ -1,14 +1,18 @@
-//! Device-space convex clips. Intersect the geometric paths before
+//! Device-space clips with a fast path for convex polygons. Intersect the geometric paths before
 //! normalizing their vertices for the Java2D scan converter.
 use super::*;
+mod path;
 use affine::Matrix;
 type Point = [f64; 2];
 type Bounds = (i32, i32, i32, i32);
 
 pub(super) struct Clip {
     integer: Option<Bounds>,
+    rect_legacy: Option<bool>,
+    path: Option<path::Path>,
     pub(super) vertices: Vec<Point>,
     edges: Vec<[f64; 4]>,
+    precise: std::sync::OnceLock<Vec<[f64; 4]>>,
 }
 
 fn transform([a, b, c, d, e, f]: Matrix, [x, y]: Point) -> Point {
@@ -58,7 +62,7 @@ fn intersect(mut polygon: Vec<Point>, quad: &[Point]) -> Vec<Point> {
     polygon
 }
 
-fn bounds(points: impl Iterator<Item = Point>) -> Bounds {
+fn extrema(points: impl Iterator<Item = Point>) -> (Point, Point) {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for p in points {
@@ -68,8 +72,13 @@ fn bounds(points: impl Iterator<Item = Point>) -> Bounds {
         }
     }
     if !lo[0].is_finite() {
-        return (0, 0, 0, 0);
+        return ([0.; 2], [0.; 2]);
     }
+    (lo, hi)
+}
+
+fn bounds(points: impl Iterator<Item = Point>) -> Bounds {
+    let (lo, hi) = extrema(points);
     let [x, y] = lo.map(|v| v.floor() as i32);
     let [r, b] = hi.map(|v| v.ceil() as i32);
     (x, y, r.saturating_sub(x), b.saturating_sub(y))
@@ -107,11 +116,14 @@ impl Clip {
         {
             vec![]
         } else if let Some(old) = previous {
+            if old.path.is_some() {
+                return path::intersection(old, &Self::polygon(quad.to_vec(), None));
+            }
             intersect(old.vertices.clone(), &quad)
         } else {
             quad.to_vec()
         };
-        Self::polygon(vertices, integer)
+        Self::polygon(vertices, integer).rectangle_scan(previous.and_then(|old| old.rect_legacy))
     }
     fn polygon(vertices: Vec<Point>, integer: Option<Bounds>) -> Self {
         let mut edges = Vec::new();
@@ -125,13 +137,153 @@ impl Clip {
         }
         Self {
             integer,
+            path: None,
             vertices,
             edges,
+            rect_legacy: None,
+            precise: Default::default(),
         }
+    }
+
+    // Axis-aligned Rectangle2D uses its own scan conversion. Java 8
+    // encloses the entire rectangle, later JDKs test pixel centers.
+    fn rectangle_scan(mut self, legacy: Option<bool>) -> Self {
+        let Some(enclose) = legacy else {
+            return self;
+        };
+        if self.vertices.len() != 4
+            || !self
+                .vertices
+                .iter()
+                .zip(self.vertices.iter().cycle().skip(1))
+                .all(|(a, b)| a[0] == b[0] || a[1] == b[1])
+        {
+            return self;
+        }
+        self.rect_legacy = legacy;
+        let ([x, y], [r, b]) = extrema(self.vertices.iter().copied());
+        self.edges.clear();
+        if x < r && y < b {
+            let left = if enclose { x.floor() } else { x };
+            let right = if enclose { r.ceil() } else { r };
+            let top = if enclose { y.floor() } else { y };
+            let bottom = if enclose { b.ceil() } else { b };
+            self.edges
+                .extend([[left, top, left, bottom], [right, top, right, bottom]]);
+        }
+        self
+    }
+
+    fn from_path(path: path::Path) -> Self {
+        let vertices = path.bounds_points();
+        let edges = Self::path_edges(&path, true);
+        Self {
+            vertices,
+            integer: None,
+            edges,
+            rect_legacy: None,
+            precise: Default::default(),
+            path: Some(path),
+        }
+    }
+    fn path_edges(path: &path::Path, scan: bool) -> Vec<[f64; 4]> {
+        let mut edges = vec![];
+        for contour in path.contours(scan) {
+            for (p, q) in contour.iter().zip(contour.iter().cycle().skip(1)) {
+                if p[1] != q[1] {
+                    edges.push([p[0], p[1], q[0], q[1]]);
+                }
+            }
+        }
+        edges
+    }
+
+    pub(super) fn draw_path(&self, dx: i32, dy: i32) -> skia_rs::prelude::Path {
+        use skia_rs::prelude::{FillType, PathBuilder};
+        let mut b = PathBuilder::new();
+        let point = |[x, y]: Point| ((x + dx as f64) as f32, (y + dy as f64) as f32);
+        if let Some(path) = &self.path {
+            if path.rule == 0 {
+                b.fill_type(FillType::EvenOdd);
+            }
+            for seg in &path.commands {
+                let [(x, y), (u, v), (a, z)] = seg.points.map(point);
+                match seg.kind {
+                    0 => b.move_to(x, y),
+                    1 => b.line_to(x, y),
+                    2 => b.quad_to(x, y, u, v),
+                    3 => b.cubic_to(x, y, u, v, a, z),
+                    _ => b.close(),
+                };
+            }
+        } else {
+            for (i, p) in self.vertices.iter().copied().enumerate() {
+                let (x, y) = point(p);
+                if i == 0 {
+                    b.move_to(x, y);
+                } else {
+                    b.line_to(x, y);
+                }
+            }
+            b.close();
+        }
+        b.build()
+    }
+
+    fn winding(&self, x: f64, y: f64) -> bool {
+        let mut winding = 0;
+        let edges = self
+            .precise
+            .get_or_init(|| Self::path_edges(self.path.as_ref().unwrap(), false));
+        for &[x0, y0, x1, y1] in edges {
+            if (y0 > y) != (y1 > y) && x < x0 + (x1 - x0) * (y - y0) / (y1 - y0) {
+                winding += if y1 > y0 { 1 } else { -1 };
+            }
+        }
+        self.inside(winding)
+    }
+
+    fn inside(&self, winding: i32) -> bool {
+        if self.path.as_ref().is_some_and(|p| p.rule == 0) {
+            winding & 1 != 0
+        } else {
+            winding != 0
+        }
+    }
+
+    fn path_span(&self, y: f64, left: i32, right: i32) -> (i32, i32) {
+        let mut hits = Vec::new();
+        for &[x0, y0, x1, y1] in &self.edges {
+            if (y0 > y) != (y1 > y) {
+                let x = (x0 + (x1 - x0) * (y - y0) / (y1 - y0) - 0.5).ceil() as i32;
+                hits.push((x, if y1 > y0 { 1 } else { -1 }));
+            }
+        }
+        hits.sort_unstable();
+        let mut winding = 0;
+        let mut start = left;
+        let mut iter = hits.into_iter().peekable();
+        while let Some((x, mut delta)) = iter.next() {
+            while iter.peek().is_some_and(|p| p.0 == x) {
+                delta += iter.next().unwrap().1;
+            }
+            let was = self.inside(winding);
+            winding += delta;
+            if !was && self.inside(winding) {
+                start = x.max(left);
+            }
+            if was && !self.inside(winding) && start < x.min(right) {
+                return (start, x.min(right));
+            }
+        }
+        (left, left)
     }
 
     fn span(&self, row: i32, left: i32, right: i32) -> (i32, i32) {
         let y = row as f64 + 0.5;
+        if self.path.is_some() {
+            return self.path_span(y, left, right);
+        }
         let mut lo = i32::MAX;
         let mut hi = i32::MIN;
         for &[x0, y0, x1, y1] in &self.edges {
@@ -160,10 +312,41 @@ fn store<T>(c: &mut Caller<'_, T>, clip: Clip) -> Result<(i32, i32, i32, i32, Ha
         .unwrap_or_else(|| bounds(clip.vertices.iter().copied()));
     let complex = clip.edges.iter().any(|[a, _, b, _]| a != b)
         || clip.vertices.iter().flatten().any(|v| v.fract() != 0.);
-    Ok((x, y, w, h, ExternRef::new(c, clip)?, i32::from(complex)))
+    let mode = if clip.path.is_some() {
+        2
+    } else {
+        i32::from(complex)
+    };
+    Ok((x, y, w, h, ExternRef::new(c, clip)?, mode))
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    path::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::GraphicsPreciseBounds.name(),
+        |c: Caller<'_, T>, handle: Handle| -> Result<_> {
+            let clip = get::<Clip, _>(&c, &handle)?;
+            let ([x, y], [r, b]) = extrema(clip.vertices.iter().copied());
+            Ok((x, y, r - x, b - y))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::GraphicsRectanglePath.name(),
+        |mut c: Caller<'_, T>, x: f64, y: f64, w: f64, h: f64, legacy: i32| -> Result<_> {
+            // Rectangle2D's iterator includes zero extents and skips negative ones.
+            let points = if w < 0. || h < 0. {
+                vec![]
+            } else {
+                vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h]]
+            };
+            Ok(ExternRef::new(
+                &mut c,
+                Clip::polygon(points, None).rectangle_scan(Some(legacy != 0)),
+            )?)
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::GraphicsClipPath.name(),
@@ -179,22 +362,37 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if reverse != 0 {
                 m = affine::inverse(m).unwrap_or_default()
             }
-            let mut vertices: Vec<_> = get::<Clip, _>(&c, &src)?
-                .vertices
-                .iter()
-                .map(|&p| transform(m, p))
-                .collect();
+            let src = get::<Clip, _>(&c, &src)?;
+            let mut shape = if let Some(path) = &src.path {
+                Clip::from_path(path.transformed(m))
+            } else {
+                Clip::polygon(
+                    src.vertices.iter().map(|&p| transform(m, p)).collect(),
+                    None,
+                )
+                .rectangle_scan(src.rect_legacy)
+            };
             if let Some(old) = previous {
-                vertices = intersect(vertices, &get::<Clip, _>(&c, &old)?.vertices)
+                let old = get::<Clip, _>(&c, &old)?;
+                shape = if old.path.is_some() || shape.path.is_some() {
+                    path::intersection(&shape, old)
+                } else {
+                    Clip::polygon(intersect(shape.vertices, &old.vertices), None)
+                        .rectangle_scan(shape.rect_legacy.or(old.rect_legacy))
+                };
             }
-            store(&mut c, Clip::polygon(vertices, None))
+            store(&mut c, shape)
         },
     )?;
     linker.func_wrap(
         abi::MODULE,
         Import::GraphicsContains.name(),
         |c: Caller<'_, T>, handle: Handle, x: f64, y: f64| -> Result<i32> {
-            let path = &get::<Clip, _>(&c, &handle)?.vertices;
+            let clip = get::<Clip, _>(&c, &handle)?;
+            if clip.path.is_some() {
+                return Ok(i32::from(clip.winding(x, y)));
+            }
+            let path = &clip.vertices;
             let mut inside = false;
             for i in 0..path.len() {
                 let [a, b] = path[i];
@@ -237,6 +435,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok((x.wrapping_sub(dx), y.wrapping_sub(dy), w, h));
             }
             let inv = affine::inverse(matrix(&c, tx, dx, dy)?).unwrap_or_default();
+            if let Some(path) = &clip.path {
+                return Ok(bounds(path.transformed(inv).bounds_points().into_iter()));
+            }
             Ok(bounds(clip.vertices.iter().map(|&p| transform(inv, p))))
         },
     )?;

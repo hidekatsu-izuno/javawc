@@ -21,6 +21,8 @@ use super::super::{FACTORY, NAME};
 use super::{Class, Class::*, builtin, notifications, values};
 pub(super) mod factory;
 mod listeners;
+pub(super) mod loading;
+mod standard;
 use listeners::{ADD, ADD_NAMED, REMOVE, REMOVE_NAMED};
 
 const MAP: Builtin = Builtin::Collections(collections::Class::LinkedHashMap);
@@ -33,6 +35,8 @@ const TABLE: u32 = 0;
 const DOMAIN: u32 = 1;
 const RECEIVER: u32 = 0;
 const INSTANCE: u32 = 1;
+// Callbacks, notifications and loader lookup use the original receiver.
+const DISPATCH: u32 = 3;
 
 const ITEM: &str = "()Ljava/lang/Object;";
 const STR: &str = "()Ljava/lang/String;";
@@ -141,7 +145,7 @@ impl Method {
                 }
                 field(
                     linker.classes.load_builtin(builtin(Record)),
-                    RECEIVER,
+                    DISPATCH,
                     entry,
                     code,
                 );
@@ -246,13 +250,20 @@ fn register<R: Read + Seek>(
     values::checked_null(1, linker, code);
     code.push(W::LocalGet(1));
     linker.type_test(dynamic, code);
-    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(
-        linker.exception(builtin(NotCompliant)),
-    ));
-    code.push(W::End);
+    code.extend([W::If(BlockType::Result(PAYLOAD)), W::LocalGet(1), W::Else]);
+    if standard::possible(linker) {
+        code.extend([
+            W::LocalGet(1),
+            W::StructNew(linker.builtin_instance(builtin(StandardAdapter))),
+        ]);
+    } else {
+        code.extend(exceptions::throw_new(
+            linker.exception(builtin(NotCompliant)),
+        ));
+    }
     code.extend([
-        W::LocalGet(1),
+        W::End,
+        W::LocalTee(6),
         W::Call(virtual_call(
             builtin(Dynamic),
             "getMBeanInfo",
@@ -324,13 +335,14 @@ fn register<R: Read + Seek>(
         W::StructNew(linker.builtin_instance(builtin(Instance))),
         W::LocalTee(RESULT),
         W::RefNull(NULL_REF),
+        W::LocalGet(6),
         W::StructNew(linker.builtin_instance(builtin(Record))),
         W::Call(virtual_call(MAP, "put", PUT, linker)?),
         W::Drop,
     ]);
     post_register(1, true, lifecycle, linker, code)?;
     code.push(W::LocalGet(RESULT));
-    Ok(vec![PAYLOAD; 3])
+    Ok(vec![PAYLOAD; 4])
 }
 
 fn post_register<R: Read + Seek>(
@@ -682,4 +694,10 @@ pub(super) fn factory_signatures(
     class: Class,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
     factory::Method::operation_signatures(class)
+}
+
+pub(super) fn loading_signatures(
+    class: Class,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    loading::Method::operation_signatures(class)
 }

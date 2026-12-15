@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run a build or comparison under a shared Linux/WSL CPU budget.
+set -euo pipefail
+if (( $# == 0 )); then
+    echo "usage: tools/low-load COMMAND [ARG ...]" >&2
+    exit 2
+fi
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+if [[ ${JAVAWC_LOW_LOAD_ROOT:-} == "$root" ]]; then
+    exec "$@"
+fi
+# Restrict even linker and JVM workers that do not use Cargo's jobserver.
+# Respect the caller's affinity, including sparse cpusets in containers.
+cpus=$(awk '/^Cpus_allowed_list:/ {
+    n = split($2, ranges, ",")
+    for (i = 1; i <= n && used < 2; i++) {
+        split(ranges[i], bounds, "-")
+        last = (2 in bounds) ? bounds[2] : bounds[1]
+        for (j = bounds[1]+0; j <= last && used < 2; j++)
+            printf "%s%d", (used++ ? "," : ""), j
+    }
+}' /proc/self/status)
+export JAVAWC_LOW_LOAD_ROOT="$root"
+export CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=1 RAYON_NUM_THREADS=1
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+# Lock the checkout itself so separate sessions and target directories share
+# the queue. Child processes cannot keep the lock after the command exits.
+exec flock --close "$root" nice -n 10 taskset -c "$cpus" "$@"

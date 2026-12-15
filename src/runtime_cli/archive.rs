@@ -75,6 +75,7 @@ mod string_tokenizer;
 mod kerberos;
 mod catalog;
 mod sasl;
+mod script;
 mod structured;
 mod fonts;
 mod image_io;
@@ -445,6 +446,7 @@ pub(super) fn link<T: 'static>(
     kerberos::link(linker)?;
     catalog::link(linker)?;
     sasl::link(linker)?;
+    script::link(linker)?;
     structured::link(linker, runtime)?;
     fonts::link_hints(linker, runtime)?;
     fonts::link(linker)?;

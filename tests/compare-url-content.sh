@@ -16,6 +16,11 @@ if [[ ${1:-} == --mime ]]; then
     printf '\211PNG\r\n\032\n' >"$work/classes/data/image.bin"
     printf '<html>probe</html>' >"$work/classes/data/page.bin"
     printf 'abcdef' >"$work/classes/data/unknown.xyzabc"
+elif [[ ${1:-} == --image ]]; then
+    shift
+    probe=ImageContentProbe
+    # Two RGBA pixels, opaque red and half-transparent green.
+    echo 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAD0lEQVR4nGP4z8DwHwgbABB5A359Y87XAAAAAElFTkSuQmCC' | base64 -d >"$work/classes/data/pixels.png"
 elif [[ ${1:-} == --plain ]]; then
     shift
     probe=PlainContentProbe
@@ -31,7 +36,7 @@ fi
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 compare() {
     local archive=$1 layout=$2
-    "$java" -jar "$archive" >"$work/ref"
+    "$java" -Djava.awt.headless=true -Djavax.accessibility.assistive_technologies= -jar "$archive" >"$work/ref"
     "$cli" compile --java-version "$version" "$archive" -o "$work/app.wasm"
     mv "$archive" "$archive.saved"
     "$cli" run "$work/app.wasm" -- virtual >"$work/out"

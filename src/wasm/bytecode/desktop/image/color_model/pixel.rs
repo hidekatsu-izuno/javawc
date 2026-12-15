@@ -82,7 +82,7 @@ pub(super) fn rgb<R: Read + Seek>(
     let masks = FORMATS.map(|format| match (format.class, format.size) {
         (ComponentColorModel, 8) | (IndexColorModel, 8) => 255,
         (ComponentColorModel, 16) => 65_535,
-        (IndexColorModel, 1) => 1,
+        (IndexColorModel, bits) => (1 << bits) - 1,
         _ => -1,
     });
     raster::by_kind(

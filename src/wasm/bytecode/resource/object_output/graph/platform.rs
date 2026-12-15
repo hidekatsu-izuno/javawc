@@ -14,7 +14,8 @@ mod vectors;
 
 use super::*;
 use crate::wasm::bytecode::{
-    collections::Class as Collection, exceptions, resource::serialization::platform, stack_trace,
+    collections::Class as Collection, exceptions, language::management::rmi::wire::Projection,
+    resource::serialization::platform, stack_trace,
 };
 
 const TRACE_ARRAY: &str = "[Ljava/lang/StackTraceElement;";
@@ -31,6 +32,19 @@ pub(super) fn fields<R: Read + Seek>(
         .builtin(target)
         .expect("platform stream class");
     match builtin {
+        platform::OBJECT_NAME => {
+            // ObjectName writes its original property order, even for a subclass
+            // overriding toString(). Invoke the platform implementation directly.
+            let method = MethodRef {
+                class: builtin.name().into(),
+                name: "toString".into(),
+                descriptor: "()Ljava/lang/String;".into(),
+            };
+            let (text, _) = linker.special_call(target, &method, false)?;
+            write_member(vec![W::LocalGet(1), W::Call(text)], linker, code);
+            tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+            Ok(vec![])
+        }
         Builtin::Throwable => throwable(stream, target, linker, code),
         Builtin::Collections(Collection::ArrayList) => lists::array(stream, target, linker, code),
         Builtin::Collections(Collection::LinkedList) => lists::linked(stream, target, linker, code),
@@ -47,6 +61,7 @@ pub(super) fn fields<R: Read + Seek>(
         Builtin::Collections(Collection::ArrayDeque) => array_deques::write(stream, linker, code),
         Builtin::Collections(Collection::HashSet) => hash_sets::write(stream, target, linker, code),
         Builtin::Collections(Collection::Vector) => vectors::write(stream, target, linker, code),
+        Builtin::Collections(Collection::CollSer) => lists::coll_ser(stream, target, linker, code),
         Builtin::Collections(Collection::SingletonList) => lists::singleton(target, linker, code),
         _ => {
             let descriptor = platform::linked(target, linker).expect("platform wire descriptor");
@@ -56,6 +71,8 @@ pub(super) fn fields<R: Read + Seek>(
                     let mut value = Vec::new();
                     field(target, slot, 1, &mut value);
                     value
+                } else if let Some(projection) = Projection::find(builtin, name) {
+                    projection.encode(target, 1, linker)?
                 } else if kind == b'B' {
                     vec![W::I32Const(0)]
                 } else {
@@ -66,6 +83,9 @@ pub(super) fn fields<R: Read + Seek>(
                 } else {
                     primitive(stream, kind, value, linker, code)?;
                 }
+            }
+            if builtin == platform::NOTIFICATION {
+                tag(stream, TC_ENDBLOCKDATA, linker, code)?;
             }
             Ok(vec![])
         }

@@ -201,6 +201,47 @@ pub(in crate::wasm::bytecode) struct Plan {
 }
 
 impl Plan {
+    pub(in crate::wasm::bytecode) fn site_type<R: Read + Seek>(
+        &mut self,
+        ty: &Type,
+        owner: u32,
+        member: Option<(u32, bool)>,
+        linker: &mut Linker<R>,
+    ) -> Result<Code> {
+        let executable = member.map(|(id, constructor)| {
+            (
+                id,
+                if constructor {
+                    Kind::Constructor
+                } else {
+                    Kind::Method
+                },
+            )
+        });
+        self.ty(
+            ty,
+            Scope {
+                class: owner,
+                executable,
+            },
+            linker,
+        )
+        .map(|node| node.code)
+        .map_err(|failure| anyhow::anyhow!("invalid CDI annotated type {ty:?}: {failure:?}"))
+    }
+
+    pub(in crate::wasm::bytecode) fn site_parameters(
+        &mut self,
+        id: u32,
+        parameters: &[TypeParameter],
+    ) {
+        if !parameters.is_empty() {
+            self.method_parameters
+                .entry(id)
+                .or_insert_with(|| parameters.to_vec());
+        }
+    }
+
     // Reuse the reflection representation and type-variable registry for CDI.
     pub(in crate::wasm::bytecode) fn bean_type<R: Read + Seek>(
         &mut self,
@@ -1081,6 +1122,10 @@ impl Plan {
                     linker,
                 )?);
                 reflection_type(Generic::ParameterizedImpl, linker, &mut code);
+                if linker.servlet_deployment().is_some() {
+                    linker.instance_types.reflect(ty, raw, &code);
+                    linker.matching_types.record(ty, raw, &code);
+                }
                 Ok(Node {
                     name: display,
                     code,

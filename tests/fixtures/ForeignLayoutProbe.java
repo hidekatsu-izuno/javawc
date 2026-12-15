@@ -59,6 +59,11 @@ public class ForeignLayoutProbe {
         System.out.println(Arrays.toString(block.asSlice(0, 12).toArray(JAVA_BYTE)));
     }
 
+    private static String message(Exception ex, byte[] data) {
+        String text = ex.getMessage();
+        return text == null ? null : text.replace(data.toString(), "[B@id");
+    }
+
     public static void main(String[] args) {
         for (ValueLayout layout : new ValueLayout[]{JAVA_BOOLEAN, JAVA_BYTE, JAVA_CHAR, JAVA_SHORT,
             JAVA_INT, JAVA_LONG, JAVA_FLOAT, JAVA_DOUBLE, JAVA_CHAR_UNALIGNED, JAVA_SHORT_UNALIGNED,
@@ -69,16 +74,25 @@ public class ForeignLayoutProbe {
         roundTrip(ByteOrder.LITTLE_ENDIAN);
         MemoryLayout layout = JAVA_INT;
         System.out.println(layout.withByteAlignment(1L << 33).byteAlignment());
-        var s = MemorySegment.ofArray(new byte[]{2, 0, 0, 0, 0});
+        byte[] data = {2, 0, 0, 0, 0};
+        var s = MemorySegment.ofArray(data);
+        System.out.println(s.toString().replace(data.toString(), "[B@id"));
+        System.out.println(MemorySegment.NULL);
         System.out.println(s.get(JAVA_BOOLEAN, 0));
-        try { s.get(JAVA_INT, 0); } catch (IllegalArgumentException ex) { System.out.println("align"); }
-        try { s.get(JAVA_INT, -1); } catch (IndexOutOfBoundsException ex) { System.out.println("bounds"); }
-        try { s.set(JAVA_INT_UNALIGNED, 2, 1); } catch (IndexOutOfBoundsException ex) { System.out.println("end"); }
-        try { s.getAtIndex(JAVA_INT_UNALIGNED, Long.MAX_VALUE); } catch (IndexOutOfBoundsException ex) { System.out.println("index"); }
-        try { s.asReadOnly().set(JAVA_INT_UNALIGNED, 0, 1); } catch (IllegalArgumentException ex) { System.out.println("readonly"); }
-        try { s.toArray(JAVA_INT_UNALIGNED); } catch (IllegalStateException ex) { System.out.println("size"); }
-        try { JAVA_INT.withByteAlignment(3); } catch (IllegalArgumentException ex) { System.out.println("invalid"); }
-        try { JAVA_LONG.withOrder(null); } catch (NullPointerException ex) { System.out.println("null"); }
+        try { s.get(JAVA_INT, 0); } catch (IllegalArgumentException ex) { System.out.println("align" + " " + message(ex, data)); }
+        try { s.get(JAVA_INT, -1); } catch (IndexOutOfBoundsException ex) { System.out.println("bounds" + " " + message(ex, data)); }
+        try { s.set(JAVA_INT_UNALIGNED, 2, 1); } catch (IndexOutOfBoundsException ex) { System.out.println("end" + " " + message(ex, data)); }
+        try { s.getAtIndex(JAVA_INT_UNALIGNED, Long.MAX_VALUE); } catch (IndexOutOfBoundsException ex) { System.out.println("index" + " " + message(ex, data)); }
+        try { s.asReadOnly().set(JAVA_INT_UNALIGNED, 0, 1); } catch (IllegalArgumentException ex) { System.out.println("readonly" + " " + message(ex, data)); }
+        try { s.toArray(JAVA_INT_UNALIGNED); } catch (IllegalStateException ex) { System.out.println("size" + " " + message(ex, data)); }
+        try { JAVA_INT.withByteAlignment(3); } catch (IllegalArgumentException ex) { System.out.println("invalid" + " " + message(ex, data)); }
+        try { JAVA_LONG.withOrder(null); } catch (NullPointerException ex) { System.out.println("null" + " " + message(ex, data)); }
+        var aligned = JAVA_INT.withByteAlignment(8).withName("named").withOrder(ByteOrder.BIG_ENDIAN);
+        try { s.get(aligned, 1); } catch (IllegalArgumentException ex) { System.out.println("named" + " " + message(ex, data)); }
+        try { s.getAtIndex(aligned, 0); } catch (IllegalArgumentException ex) { System.out.println("indexed" + " " + message(ex, data)); }
+        try { s.asSlice(1).toArray(aligned); } catch (IllegalArgumentException ex) { System.out.println("wide" + " " + message(ex, data)); }
+        try { s.asSlice(1).toArray(JAVA_INT); } catch (IllegalArgumentException ex) { System.out.println("array" + " " + message(ex, data)); }
+        try { s.asSlice(1, 2).get(JAVA_INT, 0); } catch (IndexOutOfBoundsException ex) { System.out.println("short" + " " + message(ex, data)); }
         System.out.println(Arrays.toString(s.toArray(JAVA_BYTE)));
     }
 }

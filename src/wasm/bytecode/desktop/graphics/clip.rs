@@ -1,4 +1,5 @@
-//! Device-space rectangle clips and user-space bounds.
+//! Device-space clips and user-space shape snapshots.
+mod cursor;
 
 use super::*;
 use crate::wasm::archive_runtime::Import;
@@ -6,6 +7,9 @@ use wasm_encoder::RefType;
 pub(in crate::wasm::bytecode::desktop) const HANDLE: u32 = 4;
 pub(in crate::wasm::bytecode::desktop) const COMPLEX: u32 = 5;
 
+const FLAT: &str = "(Ljava/awt/geom/AffineTransform;D)Ljava/awt/geom/PathIterator;";
+const ITERATE: &str = "(Ljava/awt/geom/AffineTransform;)Ljava/awt/geom/PathIterator;";
+const SNAPSHOT: &str = "(Ljava/awt/Shape;)Ljava/awt/Shape;";
 const RECT: &str = "()Ljava/awt/Rectangle;";
 const INTO: &str = "(Ljava/awt/Rectangle;)Ljava/awt/Rectangle;";
 
@@ -17,6 +21,13 @@ pub(in crate::wasm::bytecode) enum Method {
     Alias,
     Hit(bool),
     Bounds,
+    PreciseBounds,
+    Snapshot,
+    Iterator(bool, bool),
+    Rule,
+    Done,
+    Next,
+    Read(bool),
     Contains,
     Transformed,
     Into,
@@ -28,10 +39,25 @@ impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
         (AffineTransform,"createTransformedShape","(Ljava/awt/Shape;)Ljava/awt/Shape;")=>Self::Transformed,
+        (Shape,"getPathIterator",ITERATE | FLAT)=>Self::Abstract,
+        (Rectangle2D,"getPathIterator",ITERATE)=>Self::Iterator(true,false),
+        (Rectangle2D,"getPathIterator",FLAT)=>Self::Iterator(true,true),
+        (ClipShape,"getPathIterator",ITERATE)=>Self::Iterator(false,false),
+        (ClipShape,"getPathIterator",FLAT)=>Self::Iterator(false,true),
+        (PathCursor,"getWindingRule","()I")=>Self::Rule,
+        (PathCursor,"isDone","()Z")=>Self::Done,
+        (PathCursor,"next","()V")=>Self::Next,
+        (PathCursor,"currentSegment","([D)I")=>Self::Read(false),
+        (PathCursor,"currentSegment","([F)I")=>Self::Read(true),
+        (PathIterator,"getWindingRule","()I")=>Self::Abstract,
+        (PathIterator,"isDone","()Z")=>Self::Abstract,
+        (PathIterator,"next","()V")=>Self::Abstract,
+        (PathIterator,"currentSegment","([D)I" | "([F)I")=>Self::Abstract,
+        (ClipShape,"snapshot",SNAPSHOT)=>Self::Snapshot,
         (Shape,"contains","(DD)Z")=>Self::Abstract,
         (ClipShape,"contains","(DD)Z")=>Self::Contains,
         (ClipShape,"getBounds",RECT)=>Self::Bounds,
-        (ClipShape,"getBounds2D","()Ljava/awt/geom/Rectangle2D;")=>Self::Bounds,
+        (ClipShape,"getBounds2D","()Ljava/awt/geom/Rectangle2D;")=>Self::PreciseBounds,
         (Graphics,"getClipRect",RECT)=>Self::Alias,
         (Graphics,"hitClip","(IIII)Z")=>Self::Hit(false),
         (SunGraphics2D,"hitClip","(IIII)Z")=>Self::Hit(true),
@@ -51,6 +77,9 @@ impl Method {
     }
 
     pub(in crate::wasm::bytecode::desktop) fn access(self) -> u16 {
+        if matches!(self, Self::Snapshot) {
+            return PUBLIC | STATIC;
+        }
         PUBLIC
             | if matches!(self, Self::Abstract) {
                 ABSTRACT
@@ -74,13 +103,27 @@ impl Method {
             Self::Hit(surface) => return hit(class, surface, linker, code),
             Self::Viewport => return viewport(linker, code),
             Self::Current(shape) => return Ok(current(class, shape, linker, code)),
+            Self::Iterator(rect, flat) => cursor::create(class, rect, flat, linker, code)?,
+            Self::Rule => rectangle::get(class, 0, 1, code),
+            Self::Done => cursor::done(class, code),
+            Self::Next => cursor::next(class, code),
+            Self::Read(float) => return cursor::read(class, float, linker, code),
+            Self::Snapshot => return snapshot(class, linker, code),
+            Self::PreciseBounds => {
+                rectangle::get(class, 0, HANDLE, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::Call(linker.import(Import::GraphicsPreciseBounds)),
+                    W::StructNew(linker.builtin_instance(rectangle::DOUBLE)),
+                ]);
+            }
             Self::Bounds => {
                 for i in 0..4 {
                     rectangle::get(class, 0, i, code)
                 }
                 code.push(W::StructNew(linker.builtin_instance(rectangle::OWNER)));
             }
-            Self::Transformed => return Ok(transformed(class, linker, code)),
+            Self::Transformed => return transformed(class, linker, code),
             Self::Contains => {
                 rectangle::get(class, 0, HANDLE, code);
                 code.extend([
@@ -92,7 +135,7 @@ impl Method {
             }
             Self::Into => return into(linker, code),
             Self::Resize(intersect) => return resize(class, intersect, linker, code),
-            Self::Shape(intersect) => shape(class, intersect, linker, code),
+            Self::Shape(intersect) => shape(class, intersect, linker, code)?,
         }
         Ok(Vec::new())
     }
@@ -218,7 +261,7 @@ fn resize<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    update(class, intersect, false, linker, code);
+    update(class, intersect, false, linker, code)?;
     Ok(vec![])
 }
 
@@ -227,13 +270,13 @@ fn shape<R: Read + Seek>(
     intersect: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
     if !intersect {
         set(class, CLIP, [W::LocalGet(1)], code);
     }
     code.extend([W::Return, W::End]);
-    update(class, intersect, true, linker, code);
+    update(class, intersect, true, linker, code)
 }
 
 fn transform(class: u32, code: &mut Vec<W<'static>>) {
@@ -248,7 +291,7 @@ fn update<R: Read + Seek>(
     object: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     let clip = linker.builtin_instance(Builtin::Desktop(DeviceClip));
     let rect = linker.classes.load_builtin(rectangle::OWNER);
     let mut value = Vec::new();
@@ -277,12 +320,12 @@ fn update<R: Read + Seek>(
         let old = std::mem::take(&mut value);
         value.extend([
             W::LocalGet(1),
-            W::RefTestNonNull(HeapType::Concrete(path)),
+            W::RefTestNonNull(HeapType::Concrete(rect)),
+            W::I32Eqz,
             W::If(BlockType::Result(PAYLOAD)),
         ]);
         value.extend(old.iter().cloned());
-        rectangle::get(path, 1, HANDLE, &mut value);
-        value.push(W::RefAsNonNull);
+        path_handle(path, linker, &mut value)?;
         transform(class, &mut value);
         value.extend([
             W::I32Const(0),
@@ -290,7 +333,7 @@ fn update<R: Read + Seek>(
             W::StructNew(clip),
             W::Else,
         ]);
-        require_rectangle(rect, linker, &mut value);
+
         value.extend(old);
     }
     transform(class, &mut value);
@@ -309,30 +352,69 @@ fn update<R: Read + Seek>(
         value.push(W::End)
     }
     set(class, CLIP, value, code);
+    Ok(())
 }
 
-pub(super) fn require_rectangle<R: Read + Seek>(
-    rect: u32,
+// Leave a non-null host path on the stack. Integer rectangles stay on
+// their existing direct drawing and clipping paths.
+pub(super) fn path_handle<R: Read + Seek>(
+    path: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
+    let rect = linker.classes.load_builtin(Builtin::Desktop(Rectangle2D));
     code.extend([
         W::LocalGet(1),
-        W::RefTestNonNull(HeapType::Concrete(rect)),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
+        W::RefTestNonNull(HeapType::Concrete(path)),
+        W::If(BlockType::Result(ValType::Ref(RefType::EXTERNREF))),
     ]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::UnsupportedOperationException),
-    ));
-    code.push(W::End);
+    rectangle::get(path, 1, HANDLE, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(rect)),
+        W::If(BlockType::Result(ValType::Ref(RefType::EXTERNREF))),
+    ]);
+    for name in ["getX", "getY", "getWidth", "getHeight"] {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                Builtin::Desktop(RectangularShape),
+                name,
+                "()D",
+                linker,
+            )?),
+        ]);
+    }
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release() == 8)),
+        W::Call(linker.import(Import::GraphicsRectanglePath)),
+        W::Else,
+        W::LocalGet(1),
+        W::Call(static_call(
+            path,
+            Builtin::Desktop(ClipShape),
+            "snapshot",
+            SNAPSHOT,
+            linker,
+        )?),
+        W::RefCastNonNull(HeapType::Concrete(path)),
+        W::StructGet {
+            struct_type_index: path,
+            field_index: HANDLE,
+        },
+        W::End,
+        W::End,
+        W::RefAsNonNull,
+    ]);
+    Ok(())
 }
 
 fn transformed<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Vec<ValType> {
+) -> Result<Vec<ValType>> {
     let path = linker.builtin_instance(Builtin::Desktop(ClipShape));
     let rect = linker.classes.load_builtin(rectangle::OWNER);
     code.extend([
@@ -352,13 +434,13 @@ fn transformed<R: Read + Seek>(
         W::LocalSet(3),
         W::LocalSet(2),
         W::LocalGet(1),
-        W::RefTestNonNull(HeapType::Concrete(path)),
+        W::RefTestNonNull(HeapType::Concrete(rect)),
+        W::I32Eqz,
         W::If(BlockType::Result(PAYLOAD)),
         W::RefNull(RefType::EXTERNREF.heap_type),
     ]);
-    rectangle::get(path, 1, HANDLE, code);
+    path_handle(path, linker, code)?;
     code.extend([
-        W::RefAsNonNull,
         W::LocalGet(2),
         W::LocalGet(3),
         W::LocalGet(4),
@@ -367,7 +449,7 @@ fn transformed<R: Read + Seek>(
         W::StructNew(path),
         W::Else,
     ]);
-    require_rectangle(rect, linker, code);
+
     code.extend([
         W::RefNull(RefType::EXTERNREF.heap_type),
         W::LocalGet(2),
@@ -382,7 +464,11 @@ fn transformed<R: Read + Seek>(
         W::StructNew(path),
         W::End,
     ]);
-    vec![ValType::Ref(RefType::EXTERNREF), ValType::I32, ValType::I32]
+    Ok(vec![
+        ValType::Ref(RefType::EXTERNREF),
+        ValType::I32,
+        ValType::I32,
+    ])
 }
 
 // SunGraphics2D uses a conservative bounds test against the drawable
@@ -483,4 +569,65 @@ fn hit<R: Read + Seek>(
         W::Call(intersects),
     ]);
     Ok(vec![PAYLOAD, PAYLOAD])
+}
+
+// Invoke Java's iterator once and reuse the coordinate buffer for every
+// segment. All subsequent rendering and transforms operate on this snapshot.
+fn snapshot<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let iterator = Builtin::Desktop(PathIterator);
+    let coords = linker.classes.load("[D")?;
+    let (cursor, buffer, builder) = (1, 2, 3);
+    code.extend([
+        W::LocalGet(0),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::Call(virtual_call(
+            Builtin::Desktop(Shape),
+            "getPathIterator",
+            ITERATE,
+            linker,
+        )?),
+        W::LocalTee(cursor),
+        W::Call(virtual_call(iterator, "getWindingRule", "()I", linker)?),
+        W::I32Const(i32::from(linker.classes.target_release() >= 21)),
+        W::Call(linker.import(Import::GraphicsBeginPath)),
+        W::LocalSet(builder),
+        W::I32Const(6),
+        W::ArrayNewDefault(coords),
+        W::LocalSet(buffer),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(cursor),
+        W::Call(virtual_call(iterator, "isDone", "()Z", linker)?),
+        W::BrIf(1),
+        W::LocalGet(builder),
+        W::RefAsNonNull,
+        W::LocalGet(cursor),
+        W::LocalGet(buffer),
+        W::Call(virtual_call(iterator, "currentSegment", "([D)I", linker)?),
+    ]);
+    for i in 0..6 {
+        code.extend([
+            W::LocalGet(buffer),
+            W::RefCastNonNull(HeapType::Concrete(coords)),
+            W::I32Const(i),
+            W::ArrayGet(coords),
+        ]);
+    }
+    code.extend([
+        W::Call(linker.import(Import::GraphicsAddSegment)),
+        W::LocalGet(cursor),
+        W::Call(virtual_call(iterator, "next", "()V", linker)?),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(builder),
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::GraphicsFinishPath)),
+        W::StructNew(class),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::Ref(RefType::EXTERNREF)])
 }

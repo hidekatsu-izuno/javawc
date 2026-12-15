@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# A single Java 8 classfile can exercise all supported guest releases.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=${JAVAWC_CLI:-target/debug/javawc-cli}
+java=${JAVAWC_REFERENCE_JAVA:-java}
+release=$("$java" -XX:-UsePerfData -XshowSettings:properties -version 2>&1 |
+    awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/classes"
+if (($# == 0)); then set -- Arrays Fields Allocate Native Runtime; fi
+for test in "$@"; do
+    case "$test" in
+        Arrays|Fields|Allocate|Native|Runtime) ;;
+        *) echo "Unknown comparison probe $test" >&2; exit 2 ;;
+    esac
+    probe="Unsafe${test}Probe"
+    # --release 8 omits the nonstandard sun.misc API.
+    flags=(-source 8 -target 8 -Xlint:-options)
+    if [[ $test == Runtime ]]; then
+        if ((release < 11)); then continue; fi
+        flags=(--release 11)
+    fi
+    javac -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "tests/fixtures/$probe.java" \
+        2>"$work/javac.log" || { cat "$work/javac.log" >&2; exit 1; }
+    jar -J-XX:-UsePerfData cfe "$work/probe.jar" "$probe" -C "$work/classes/$probe" .
+    "$java" -XX:-UsePerfData -jar "$work/probe.jar" >"$work/expected"
+    for target in ${JAVAWC_TEST_RELEASES:-$release}; do
+        if [[ $test == Runtime ]] && ((target < 11)); then continue; fi
+        "$cli" compile --java-version "$target" "$work/probe.jar" -o "$work/probe.wasm"
+        mv "$work/probe.jar" "$work/original.jar"
+        "$cli" run "$work/probe.wasm" >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        mv "$work/original.jar" "$work/probe.jar"
+        echo "PASS $probe (guest $target, OpenJDK $release)"
+    done
+done

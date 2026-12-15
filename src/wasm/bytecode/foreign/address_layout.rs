@@ -7,7 +7,7 @@ use wasm_encoder::HeapType;
 const ALIGN: u32 = 0;
 const LITTLE: u32 = 1;
 const NAME: u32 = 2;
-const TARGET: u32 = 3;
+pub(super) const TARGET: u32 = 3;
 const WITH_NAME: &str = "(Ljava/lang/String;)Ljava/lang/foreign/AddressLayout;";
 const ADDRESS_RESULT: &str = "()Ljava/lang/foreign/AddressLayout;";
 const ALIGNMENT: &str = "(J)Ljava/lang/foreign/AddressLayout;";

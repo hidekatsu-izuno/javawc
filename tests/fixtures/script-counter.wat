@@ -1,0 +1,11 @@
+(module
+  (import "bindings" "step" (global $step i32))
+  (global $value (mut i32) (i32.const 0))
+  (func (export "next") (result i32)
+    (global.set $value (i32.add (global.get $value) (global.get $step)))
+    (global.get $value))
+  (func (export "numbers") (param i32 i64 f32 f64) (result f64 f32 i64 i32)
+    local.get 3 local.get 2 local.get 1 local.get 0)
+  (func (export "nothing"))
+  (func (export "trap") unreachable)
+  (func (export "spin") (loop br 0)))

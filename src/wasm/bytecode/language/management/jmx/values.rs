@@ -20,7 +20,7 @@ use super::super::NAME;
 use super::{Class, Class::*, attribute_info, builtin, operation_info};
 
 const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
-const INFO_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanAttributeInfo;[Ljavax/management/MBeanConstructorInfo;[Ljavax/management/MBeanOperationInfo;[Ljavax/management/MBeanNotificationInfo;)V";
+pub(super) const INFO_INIT: &str = "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanAttributeInfo;[Ljavax/management/MBeanConstructorInfo;[Ljavax/management/MBeanOperationInfo;[Ljavax/management/MBeanNotificationInfo;)V";
 const INSTANCE_INIT: &str = "(Ljavax/management/ObjectName;Ljava/lang/String;)V";
 const INSTANCE_TEXT: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
 const ATTRIBUTE_INIT: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
@@ -37,7 +37,10 @@ pub(in crate::wasm::bytecode) enum Method {
     Init(u32),
     InstanceInit(bool),
     AttributeInfoInit,
-    OperationInfoInit,
+    ReflectAttribute,
+    OperationInfoInit(bool),
+    ReflectInfo(bool),
+    FeatureClone,
     OperationSignature,
     ParameterInfoInit,
     Get(u32),
@@ -45,6 +48,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ListInit(bool),
     TypedList(&'static str, &'static str, u32),
     AsList,
+    AttributeText,
     InstanceText,
     PairEquals,
     PairHash,
@@ -65,12 +69,17 @@ impl Method {
         (Feature, "getName", STRING) => Self::Get(0),
         (Feature, "<init>", INSTANCE_TEXT) => Self::Init(2),
         (AttributeInfo, "<init>", ATTRIBUTE_INFO_INIT) => Self::AttributeInfoInit,
+        (AttributeInfo, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V") => Self::ReflectAttribute,
         (AttributeInfo, "getType", STRING) => Self::Get(attribute_info::TYPE),
         (AttributeInfo, "isReadable", "()Z") => Self::Get(attribute_info::READABLE),
         (AttributeInfo, "isWritable", "()Z") => Self::Get(attribute_info::WRITABLE),
         (AttributeInfo, "isIs", "()Z") => Self::Get(attribute_info::IS_GETTER),
-        (OperationInfo, "<init>", OPERATION_INFO_INIT) => Self::OperationInfoInit,
-        (OperationInfo, "getSignature", GET_SIGNATURE) => Self::OperationSignature,
+        (OperationInfo, "<init>", OPERATION_INFO_INIT) => Self::OperationInfoInit(true),
+        (ConstructorInfo,"<init>","(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;)V") => Self::OperationInfoInit(false),
+        (ConstructorInfo, "<init>", "(Ljava/lang/String;Ljava/lang/reflect/Constructor;)V") => Self::ReflectInfo(false),
+        (OperationInfo, "<init>", "(Ljava/lang/String;Ljava/lang/reflect/Method;)V") => Self::ReflectInfo(true),
+        (Info | AttributeInfo | ConstructorInfo | OperationInfo | ParameterInfo,"clone",OBJECT) => Self::FeatureClone,
+        (OperationInfo | ConstructorInfo, "getSignature", GET_SIGNATURE) => Self::OperationSignature,
         (OperationInfo, "getReturnType", STRING) => Self::Get(operation_info::RETURN_TYPE),
         (OperationInfo, "getImpact", "()I") => Self::Get(operation_info::IMPACT),
         (ParameterInfo, "<init>", PARAMETER_INFO_INIT) => Self::ParameterInfoInit,
@@ -80,6 +89,7 @@ impl Method {
         (Info, "getOperations", "()[Ljavax/management/MBeanOperationInfo;") => Self::InfoArray(4, "[Ljavax/management/MBeanOperationInfo;"),
         (Info, "getNotifications", "()[Ljavax/management/MBeanNotificationInfo;") => Self::InfoArray(5, "[Ljavax/management/MBeanNotificationInfo;"),
         (Attribute, "<init>", ATTRIBUTE_INIT) => Self::Init(2),
+        (Attribute, "toString", STRING) => Self::AttributeText,
         (Attribute, "getName", STRING) => Self::Get(0),
         (Attribute, "getValue", OBJECT) => Self::Get(1),
         (AttributeList, "<init>", "()V" | "(I)V") => Self::ListInit(descriptor == "(I)V"),
@@ -124,7 +134,14 @@ impl Method {
             }
             Self::Get(index) => field(class, index, 0, code),
             Self::AttributeInfoInit => attribute_info::initialize(class, linker, code),
-            Self::OperationInfoInit => return operation_info::initialize(class, linker, code),
+            Self::ReflectAttribute => return attribute_info::reflect(class, linker, code),
+            Self::ReflectInfo(operation) => {
+                return operation_info::reflect(class, operation, linker, code);
+            }
+            Self::OperationInfoInit(operation) => {
+                return operation_info::initialize(class, operation, linker, code);
+            }
+            Self::FeatureClone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
             Self::OperationSignature => return operation_info::signature(class, linker, code),
             Self::ParameterInfoInit => {
                 for (member, local) in [(0, 1), (1, 3), (operation_info::PARAMETER_TYPE, 2)] {
@@ -180,6 +197,22 @@ impl Method {
                 }
             }
             Self::AsList => code.push(W::LocalGet(0)),
+            Self::AttributeText => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(builtin(Attribute), "getName", STRING, linker)?),
+                    W::Call(word(" = ", linker)),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        builtin(Attribute),
+                        "getValue",
+                        OBJECT,
+                        linker,
+                    )?),
+                    W::Call(linker.object_to_string()?),
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+            }
             Self::InstanceText => {
                 field(class, 1, 0, code);
                 code.push(W::Call(word("[", linker)));

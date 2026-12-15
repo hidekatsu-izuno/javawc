@@ -3,6 +3,7 @@ mod api;
 mod context;
 mod engine;
 mod manager;
+mod wasm;
 use super::{
     Body, concat,
     documents::{cast, field, nonnull, throw, virtual_call},
@@ -35,6 +36,9 @@ fn map() -> Builtin {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    WasmFactory,
+    WasmEngine,
+    WasmCompiled,
     Compilable,
     ScriptException,
     SimpleBindings,
@@ -50,6 +54,9 @@ pub(super) enum Class {
 }
 impl Class {
     pub(super) const ALL: &[Self] = &[
+        WasmFactory,
+        WasmEngine,
+        WasmCompiled,
         Compilable,
         ScriptException,
         SimpleBindings,
@@ -65,6 +72,9 @@ impl Class {
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
+            WasmFactory => "javawc/internal/script/WasmFactory",
+            WasmEngine => "javawc/internal/script/WasmEngine",
+            WasmCompiled => "javawc/internal/script/WasmCompiled",
             Compilable => "javax/script/Compilable",
             ScriptException => "javax/script/ScriptException",
             SimpleBindings => "javax/script/SimpleBindings",
@@ -84,20 +94,28 @@ impl Class {
     }
     pub(super) fn access(self) -> u16 {
         match self {
+            WasmFactory | WasmEngine | WasmCompiled => PUBLIC | crate::java::classfile::FINAL,
             SimpleScriptContext | SimpleBindings | ScriptEngineManager | ScriptException => PUBLIC,
             CompiledScript | AbstractScriptEngine => PUBLIC | ABSTRACT,
             _ => PUBLIC | ABSTRACT | INTERFACE,
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        if self == ScriptException {
-            Builtin::Exception
-        } else {
-            Builtin::Object
+        match self {
+            ScriptException => Builtin::Exception,
+            WasmEngine => Builtin::Script(AbstractScriptEngine),
+            WasmCompiled => Builtin::Script(CompiledScript),
+            _ => Builtin::Object,
         }
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
+            WasmFactory => vec![FACTORY],
+            WasmEngine => vec![
+                Builtin::Script(Compilable),
+                Builtin::Script(Invocable),
+                Builtin::AutoCloseable,
+            ],
             Bindings => vec![map()],
             SimpleBindings => vec![Builtin::Script(Bindings)],
             AbstractScriptEngine => vec![ENGINE],
@@ -123,6 +141,8 @@ impl Class {
             SimpleScriptContext | ScriptEngineManager => &[PAYLOAD; 5],
             SimpleBindings | AbstractScriptEngine => &[PAYLOAD],
             ScriptException => &[PAYLOAD, INT, INT],
+            WasmEngine => &[PAYLOAD, wasm::HANDLE],
+            WasmCompiled => &[PAYLOAD, wasm::HANDLE, INT],
             _ => &[],
         }
     }
@@ -179,6 +199,7 @@ impl Method {
                 SimpleBindings | Bindings => context::bindings(self, class, l, c)?,
                 SimpleScriptContext => context::emit(self, class, l, c)?,
                 ScriptEngineManager => manager::emit(self, class, l, c)?,
+                WasmFactory | WasmEngine | WasmCompiled => wasm::emit(self, class, l, c)?,
                 ScriptException => engine::exception(self, class, l, c)?,
                 _ => engine::emit(self, class, l, c)?,
             }

@@ -265,6 +265,13 @@ fn discover<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    // Registered and archive providers have priority over the built-in engine.
+    c.extend([
+        W::LocalGet(2),
+        W::StructNewDefault(l.builtin_instance(Builtin::Script(WasmFactory))),
+        call(list, "add", "(Ljava/lang/Object;)Z", l)?,
+        W::Drop,
+    ]);
     let mut locals = vec![PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD, INT];
     if !explicit {
         locals.insert(0, PAYLOAD)

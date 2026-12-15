@@ -11,13 +11,20 @@ pub(super) fn stereotypes<R: Read + Seek>(
     annotations: &[RuntimeAnnotation],
     linker: &mut Linker<R>,
 ) -> Result<Vec<RuntimeAnnotation>> {
-    Ok(stereotype_info(annotations, linker)?.0)
+    Ok(stereotype_info(annotations, linker)?.annotations)
+}
+
+pub(super) struct Stereotypes {
+    pub(super) annotations: Vec<RuntimeAnnotation>,
+    pub(super) names: Vec<String>,
+    pub(super) bean_defining: bool,
 }
 
 pub(super) fn stereotype_info<R: Read + Seek>(
     annotations: &[RuntimeAnnotation],
     linker: &mut Linker<R>,
-) -> Result<(Vec<RuntimeAnnotation>, Vec<String>)> {
+) -> Result<Stereotypes> {
+    let mut bean_defining = false;
     let mut names = Vec::new();
     let mut seen = HashSet::new();
     let mut pending: Vec<_> = annotations.iter().map(|a| a.descriptor.clone()).collect();
@@ -32,7 +39,7 @@ pub(super) fn stereotype_info<R: Read + Seek>(
         else {
             continue;
         };
-        let meta = match Builtin::by_name(name) {
+        let mut meta = match Builtin::by_name(name) {
             Some(Builtin::Annotation(kind)) => {
                 crate::wasm::bytecode::annotation::presence::platform_annotations(
                     kind,
@@ -42,13 +49,29 @@ pub(super) fn stereotype_info<R: Read + Seek>(
             }
             _ => linker.classes.classpath_annotations(name)?,
         };
+        // The initial archive scan sees only declared stereotypes. Newly
+        // registered ones affect classes already scanned or added explicitly.
+        if meta.iter().any(|a| {
+            matches!(
+                a.descriptor.as_str(),
+                STEREOTYPE | "Ljakarta/enterprise/context/NormalScope;"
+            )
+        }) && annotations.iter().any(|a| a.descriptor == descriptor)
+        {
+            bean_defining = true;
+        }
+        meta.extend_from_slice(linker.bean_discovery.meta(name));
         if meta.iter().any(|a| a.descriptor == STEREOTYPE) {
             names.push(name.to_owned());
             pending.extend(meta.iter().map(|a| a.descriptor.clone()));
             result.extend(meta);
         }
     }
-    Ok((result, names))
+    Ok(Stereotypes {
+        annotations: result,
+        names,
+        bean_defining,
+    })
 }
 
 pub(super) fn default_scope<R: Read + Seek>(
@@ -59,7 +82,10 @@ pub(super) fn default_scope<R: Read + Seek>(
         return Ok(BeanScope::Dependent);
     };
     let mut scope = None;
-    for annotation in stereotypes(&file.runtime_annotations(|_| true)?, linker)? {
+    for annotation in stereotypes(
+        &linker.bean_discovery.annotations(class, &file, |_| true)?,
+        linker,
+    )? {
         if let Some(value) = BeanScope::from_descriptor(&annotation.descriptor) {
             ensure!(
                 scope.is_none_or(|s| s == value),
@@ -91,6 +117,46 @@ pub(super) fn priority(annotations: &[RuntimeAnnotation]) -> Result<Option<i32>>
 pub(super) enum Rank {
     Ordinary,
     Alternative(i32),
+    Xml,
+}
+
+impl Rank {
+    // An XML-only alternative has no priority. Multiple alternatives
+    // cannot be disambiguated by priority if any one lacks a priority.
+    pub(super) fn ties(self, other: Self) -> bool {
+        self == other || (self == Self::Xml && other != Self::Ordinary)
+    }
+}
+
+pub(super) fn archive<R: Read + Seek>(class: u32, l: &Linker<R>) -> i32 {
+    l.classes
+        .archive_unit(class)
+        .map(|unit| (unit + 1) as i32)
+        .filter(|key| {
+            l.bean_discovery.xml_alternatives.contains_key(key)
+                || l.bean_discovery
+                    .xml_decorators
+                    .contains_key(&((*key - 1) as usize))
+        })
+        .unwrap_or(0)
+}
+
+pub(super) fn xml_enabled<R: Read + Seek>(
+    archive: i32,
+    owner: u32,
+    stereotypes: &[String],
+    l: &Linker<R>,
+) -> bool {
+    l.bean_discovery
+        .xml_alternatives
+        .iter()
+        .any(|(&unit, entries)| {
+            (archive == -1 || archive == unit)
+                && (entries.classes.contains(l.classes.name(owner))
+                    || stereotypes
+                        .iter()
+                        .any(|name| entries.stereotypes.contains(name)))
+        })
 }
 
 pub(super) fn rank<R: Read + Seek>(
@@ -98,18 +164,34 @@ pub(super) fn rank<R: Read + Seek>(
     ty: u32,
     linker: &mut Linker<R>,
 ) -> Result<Option<Rank>> {
+    rank_for(class, ty, -1, linker)
+}
+
+fn rank_for<R: Read + Seek>(
+    class: u32,
+    ty: u32,
+    archive: i32,
+    linker: &mut Linker<R>,
+) -> Result<Option<Rank>> {
     let Some(file) = linker.classes.file(class) else {
         return Ok(None);
     };
-    let annotations = file.runtime_annotations(|_| true)?;
-    let meta = stereotypes(&annotations, linker)?;
+    let annotations = linker.bean_discovery.annotations(class, &file, |_| true)?;
+    let meta = stereotype_info(&annotations, linker)?;
     if !linker
         .bean_discovery
-        .accepts(class, &annotations, &meta, linker)?
+        .accepts(class, &annotations, meta.bean_defining, linker)?
     {
         return Ok(None);
     }
-    member_rank(class, ty, &annotations, &meta, linker)
+    member_rank(
+        class,
+        ty,
+        &annotations,
+        &meta.annotations,
+        xml_enabled(archive, class, &meta.names, linker),
+        linker,
+    )
 }
 
 pub(super) fn member_rank<R: Read + Seek>(
@@ -117,6 +199,7 @@ pub(super) fn member_rank<R: Read + Seek>(
     ty: u32,
     annotations: &[RuntimeAnnotation],
     meta: &[RuntimeAnnotation],
+    xml: bool,
     linker: &mut Linker<R>,
 ) -> Result<Option<Rank>> {
     if let Some(typed) = annotations.iter().find(|a| a.descriptor == TYPED) {
@@ -155,39 +238,86 @@ pub(super) fn member_rank<R: Read + Seek>(
         Some(value) => Some(value),
         None => priority(meta)?,
     };
-    Ok(enabled.map(Rank::Alternative))
+    Ok(enabled
+        .map(Rank::Alternative)
+        .or_else(|| xml.then_some(Rank::Xml)))
 }
 
+type Candidate = (u32, Option<MethodRef>, Option<usize>);
+
+// Only an empty or tied candidate set can be repaired by a portable
+// injection point observer. Discovery and metadata errors are always fatal.
 pub(super) fn select<R: Read + Seek>(
     request: &Request,
+    deferred: bool,
     linker: &mut Linker<R>,
-) -> Result<(u32, Option<MethodRef>)> {
-    let ty = request.ty;
-    let name = linker.classes.name(ty).to_owned();
-    let mut winners = candidates(request, linker)?.into_iter();
-    let first = winners
-        .next()
-        .with_context(|| format!("unsatisfied injection for {name}"))?;
-    ensure!(winners.next().is_none(), "ambiguous injection for {name}");
-    Ok(first)
+) -> Result<Option<Candidate>> {
+    let mut matches = ranked(request, linker)?.into_iter();
+    let problem = match matches.next() {
+        None => "unsatisfied",
+        Some((rank, first)) => {
+            if matches.next().is_none_or(|(next, _)| !rank.ties(next)) {
+                return Ok(Some(first));
+            }
+            "ambiguous"
+        }
+    };
+    ensure!(
+        deferred,
+        "{problem} injection for {}",
+        linker.classes.name(request.ty)
+    );
+    Ok(None)
 }
 
 pub(super) fn discover<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
     if linker.bean_subtypes.is_none() {
-        linker.bean_subtypes = Some(
+        let owners: std::collections::HashMap<_, _> = linker
+            .bean_discovery
+            .enhanced_owners()
+            .map(|id| (linker.classes.name(id).to_owned(), id))
+            .collect();
+        linker.bean_subtypes = Some(linker.classes.bean_subtypes(|file| {
             linker
-                .classes
-                .bean_subtypes(|file| linker.bean_discovery.observe(file)),
-        );
+                .bean_discovery
+                .observe(file, owners.get(&file.name).copied());
+        }));
         disposer::resolve(linker)?;
     }
     Ok(())
 }
 
-pub(super) fn candidates<R: Read + Seek>(
+// Direct injection needs the highest rank. Instance.select can narrow a
+// lookup later, so keep all eligible candidates in descending rank order.
+pub(super) fn ranked<R: Read + Seek>(
     request: &Request,
     linker: &mut Linker<R>,
-) -> Result<Vec<(u32, Option<MethodRef>)>> {
+) -> Result<Vec<(Rank, Candidate)>> {
+    let mut eligible = eligible(request, linker)?
+        .into_iter()
+        .map(|(rank, class, member)| (rank, (class, member, None)))
+        .collect::<Vec<_>>();
+    for (index, component) in linker
+        .bean_discovery
+        .synthetic
+        .clone()
+        .into_iter()
+        .enumerate()
+    {
+        if component.matches(request, linker)? {
+            eligible.push((component.rank, (component.class, None, Some(index))));
+        }
+    }
+    eligible.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
+    Ok(eligible)
+}
+
+// Build-compatible extensions observe all enabled beans before ambiguous
+// dependency resolution eliminates lower-priority candidates.
+pub(super) fn eligible<R: Read + Seek>(
+    request: &Request,
+    linker: &mut Linker<R>,
+) -> Result<Vec<(Rank, u32, Option<MethodRef>)>> {
     discover(linker)?;
     let ty = request.ty;
     let name = linker.classes.name(ty).to_owned();
@@ -212,7 +342,7 @@ pub(super) fn candidates<R: Read + Seek>(
         };
         if linker
             .bean_discovery
-            .excluded(linker.classes.archive_unit(class))
+            .excluded(class, linker.classes.archive_unit(class))
             || linker.classes.access(class) & (INTERFACE | ABSTRACT) != 0
             || !linker.classes.is_assignable(class, ty)
         {
@@ -231,7 +361,7 @@ pub(super) fn candidates<R: Read + Seek>(
         if !request.qualifiers.matches(class, linker)? {
             continue;
         }
-        let Some(rank) = rank(class, ty, linker)? else {
+        let Some(rank) = rank_for(class, ty, request.archive, linker)? else {
             continue;
         };
         eligible.push((rank, class, None));
@@ -241,10 +371,5 @@ pub(super) fn candidates<R: Read + Seek>(
             eligible.push((rank, class, Some(target)));
         }
     }
-    let best = eligible.iter().map(|x| x.0).max();
-    Ok(eligible
-        .into_iter()
-        .filter(|x| Some(x.0) == best)
-        .map(|(_, class, producer)| (class, producer))
-        .collect())
+    Ok(eligible)
 }

@@ -126,3 +126,53 @@ fn data_int<R: Read + Seek>(
         code,
     )
 }
+
+pub(super) fn coll_ser<R: Read + Seek>(
+    stream: u32,
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (tag_value, size, items, index) = (2, 3, 4, 5);
+    let array = linker.classes.load(OBJECTS)?;
+    field(class, 0, 1, code);
+    code.push(W::LocalSet(tag_value));
+    data_int(stream, tag_value, linker, code)?;
+    field(class, 1, 1, code);
+    code.extend([
+        W::LocalTee(items),
+        cast(array),
+        W::ArrayLen,
+        W::LocalSet(size),
+    ]);
+    block_size(stream, size, linker, code)?;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(size),
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    write_member(
+        vec![
+            W::LocalGet(items),
+            cast(array),
+            W::LocalGet(index),
+            W::ArrayGet(array),
+        ],
+        linker,
+        code,
+    );
+    code.extend([
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    tag(stream, TC_ENDBLOCKDATA, linker, code)?;
+    Ok(vec![ValType::I32, ValType::I32, PAYLOAD, ValType::I32])
+}

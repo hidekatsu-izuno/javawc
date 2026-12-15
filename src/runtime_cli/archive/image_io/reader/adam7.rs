@@ -1,0 +1,200 @@
+//! Partial reads stop at the last requested Adam7 pass. PNG shares one
+//! Deflate stream across passes, so preceding pass rows must be consumed.
+use super::*;
+use gray_png::Gray;
+use javawc::wasm::archive_runtime::image_storage::{SPARSE_RGB, SPARSE_SAMPLE};
+use png::ColorType;
+
+// In sampled coordinates the source Adam7 pattern still repeats every
+// eight rows and columns, including after cropping and subsampling.
+fn pass_mask(x: &Axis, y: &Axis, min: i32, count: i32) -> [i32; 8] {
+    let mut mask = [0; 8];
+    for (pass, &(x0, y0, dx, dy)) in png_output::ADAM7.iter().enumerate() {
+        if (pass as i32) < min || pass as i32 >= min.saturating_add(count) {
+            continue;
+        }
+        for (row, bits) in mask.iter_mut().enumerate() {
+            let sy = (y.start + row * (y.step % 8)) % 8;
+            if sy % dy != y0 {
+                continue;
+            }
+            for col in 0..8 {
+                if (x.start + col * (x.step % 8)) % dx == x0 {
+                    *bits |= 1 << col;
+                }
+            }
+        }
+    }
+    mask
+}
+
+pub(super) fn read<T>(
+    c: &mut Caller<'_, T>,
+    template: GuestArray,
+    src: &Source,
+    options: &[i32; 14],
+    [min, count]: [i32; 2],
+    x: &Axis,
+    y: &Axis,
+) -> Result<ResultImage> {
+    let failed = || (template, 0, 0, 0, 0, -1);
+    let existing = options[10] > 0;
+    let target = options[12];
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
+    // Packed gray and 16-bit gray samples have a native Wasm raster.
+    if src.data[25] != 0 {
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+    }
+    let Ok(mut reader) = decoder.read_info() else {
+        return Ok(failed());
+    };
+    let info = reader.info();
+    let (width, height) = (src.width as usize, src.height as usize);
+    if info.size() != (width as u32, height as u32)
+        || !info.interlaced
+        || info.animation_control.is_some()
+    {
+        return Ok(failed());
+    }
+    let (color, depth) = reader.output_color_type();
+    let gray = color == ColorType::Grayscale && info.trns.is_none();
+    let transparency = info.trns.as_deref().and_then(|key| match key {
+        [v] => Some(i32::from(*v)),
+        [hi, lo] => Some(i32::from(u16::from_be_bytes([*hi, *lo]))),
+        _ => None,
+    });
+    let kind = if gray {
+        let kind = Gray::kind(depth);
+        if existing && !matches!(target, 10..=15) {
+            return Ok((template, 0, 0, 0, 0, -2));
+        }
+        if !existing && target != 0 && target != kind {
+            return Ok(failed());
+        }
+        kind
+    } else if !existing && src.data[24] == 8 && matches!(src.data[25], 2 | 6) && target != 0 {
+        match (src.data[25], target) {
+            (2, 1 | 4 | 5) | (6, 2 | 6) => target,
+            _ => return Ok(failed()),
+        }
+    } else if matches!(color, ColorType::Rgb) {
+        5
+    } else {
+        6
+    };
+    let (w, h) = if existing {
+        (x.count, y.count)
+    } else {
+        (x.dst + x.count, y.dst + y.count)
+    };
+    let ty = template.ty(&*c)?;
+    let pre = ArrayRefPre::new(&mut *c, ty);
+    let result = ArrayRef::new(
+        &mut *c,
+        &pre,
+        &Val::I32(0),
+        (w * h) as u32 + if existing { 8 } else { 0 },
+    )?;
+    if existing {
+        result.copy_i32_range_from_slice(&mut *c, (w * h) as u32, &pass_mask(x, y, min, count))?;
+    }
+    let mut chunk = [0i32; 4096];
+    for (pass, &(x0, y0, dx, dy)) in png_output::ADAM7.iter().enumerate() {
+        if pass as i32 >= min.saturating_add(count) {
+            break;
+        }
+        if width <= x0 {
+            continue;
+        }
+        let column = (0..dx.min(x.count)).find(|&i| (x.start + i * x.step) % dx == x0);
+        // Adam7 strides are powers of two. Intersect the pass grid with
+        // the requested sampling grid in output coordinates.
+        let step = (dx >> x.step.trailing_zeros().min(dx.trailing_zeros())).max(1);
+        for sy in (y0..height).step_by(dy) {
+            let Ok(Some(row)) = reader.next_row() else {
+                return Ok(failed());
+            };
+            if (pass as i32) < min || sy < y.start || !(sy - y.start).is_multiple_of(y.step) {
+                continue;
+            }
+            let Some(column) = column else {
+                continue;
+            };
+            let j = (sy - y.start) / y.step;
+            if j >= y.count {
+                continue;
+            }
+            let data = row.data();
+            let offset = if existing {
+                j * w
+            } else {
+                (j + y.dst) * w + x.dst
+            };
+            // Preserve samples from previous passes in the guest output.
+            // At most one short row segment is copied back at a time.
+            for first in (column..x.count).step_by(chunk.len()) {
+                let len = chunk.len().min(x.count - first);
+                let dst = (offset + first) as u32;
+                if step > 1 {
+                    if pass as i32 == min || y0 != 0 {
+                        chunk[..len].fill(0);
+                    } else {
+                        result.copy_i32_range_to_slice(&mut *c, dst, &mut chunk[..len])?;
+                    }
+                }
+                for i in (0..len).step_by(step) {
+                    let sx = x.start + (first + i) * x.step;
+                    let px = &mut chunk[i];
+                    let col = sx / dx;
+                    *px = if gray {
+                        let value = Gray::row_sample(kind, data, col);
+                        if existing {
+                            Gray::scale(kind, value, target)
+                        } else {
+                            value
+                        }
+                    } else {
+                        let pos = col * color.samples();
+                        let (r, g, b, a) = match color {
+                            ColorType::Rgb => (data[pos], data[pos + 1], data[pos + 2], 255),
+                            ColorType::Rgba => {
+                                (data[pos], data[pos + 1], data[pos + 2], data[pos + 3])
+                            }
+                            ColorType::GrayscaleAlpha => {
+                                (data[pos], data[pos], data[pos], data[pos + 1])
+                            }
+                            ColorType::Grayscale => {
+                                let value = Gray::row_sample(Gray::kind(depth), data, col);
+                                let transparent = transparency == Some(value);
+                                let v = Gray::scale(Gray::kind(depth), value, 10) as u8;
+                                (v, v, v, if transparent { 0 } else { 255 })
+                            }
+                            _ => return Ok(failed()),
+                        };
+                        match (existing, kind) {
+                            (false, 1 | 5) => i32::from_be_bytes([0, r, g, b]),
+                            (false, 4) => i32::from_be_bytes([0, b, g, r]),
+                            _ => i32::from_be_bytes([a, r, g, b]),
+                        }
+                    };
+                }
+                result.copy_i32_range_from_slice(&mut *c, dst, &chunk[..len])?;
+            }
+        }
+    }
+    let status = if !existing {
+        kind
+    } else if gray {
+        SPARSE_SAMPLE
+    } else {
+        SPARSE_RGB
+    };
+    Ok((
+        result,
+        x.dst as i32,
+        y.dst as i32,
+        w as i32,
+        h as i32,
+        status,
+    ))
+}

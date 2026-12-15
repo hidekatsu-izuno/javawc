@@ -8,6 +8,12 @@ probe=ImageIoProbe
 if [[ ${1:-} == --bitmap ]]; then
     shift
     probe=ImageIoBitmapProbe
+elif [[ ${1:-} == --passes ]]; then
+    shift
+    probe=ImagePngPassProbe
+elif [[ ${1:-} == --gray ]]; then
+    shift
+    probe=GrayPngWriterProbe
 elif [[ ${1:-} == --cache ]]; then
     shift
     probe=ImageIoCacheProbe
@@ -37,6 +43,14 @@ for java in "$@"; do
     if [[ $probe == ImageIoBitmapProbe ]]; then
         "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$runtime/sample.bmp" "$runtime/sample.wbmp" >"$work/expected"
         "$cli" run --dir "$ref::." "$work/app.wasm" -- sample.bmp sample.wbmp >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version)"
+        continue
+    fi
+    if [[ $probe == GrayPngWriterProbe || $probe == ImagePngPassProbe ]]; then
+        (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
         diff -u "$work/expected" "$work/actual"
         echo "PASS $probe (Java $version)"
         continue

@@ -1,5 +1,7 @@
 //! TIFF metadata. Each Wasm module materializes only the standard sets it references.
 pub(super) mod directory;
+mod node;
+mod parse;
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive,
@@ -49,6 +51,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Field(bool),
     Scalar,
     ValueString,
+    NativeNode,
+    FromNode,
     Numeric(ValType),
     Ints,
     Create,
@@ -81,6 +85,8 @@ impl Method {
         (TiffTagSet, "getTagNumbers", "()Ljava/util/SortedSet;") => Self::Keys(0),
         (TiffTagSet, "getTagNames", "()Ljava/util/SortedSet;") => Self::Keys(1),
         (TiffField, "getValueAsString", "(I)Ljava/lang/String;") => Self::ValueString,
+        (TiffField, "getAsNativeNode", "()Lorg/w3c/dom/Node;") => Self::NativeNode,
+        (TiffField, "createFromMetadataNode", "(Ljavax/imageio/plugins/tiff/TIFFTagSet;Lorg/w3c/dom/Node;)Ljavax/imageio/plugins/tiff/TIFFField;") => Self::FromNode,
         (TiffField, "getAsInts", "()[I") => Self::Ints,
         (TiffField, "getAsInt", "(I)I") => Self::Numeric(ValType::I32),
         (TiffField, "getAsLong", "(I)J") => Self::Numeric(ValType::I64),
@@ -119,9 +125,12 @@ impl Method {
     }
     pub(super) fn access(self) -> u16 {
         match self {
-            Self::Create | Self::Instance | Self::Size | Self::TypeName | Self::TypeByName => {
-                PUBLIC | STATIC
-            }
+            Self::FromNode
+            | Self::Create
+            | Self::Instance
+            | Self::Size
+            | Self::TypeName
+            | Self::TypeByName => PUBLIC | STATIC,
             Self::AddName => PROTECTED,
             _ => PUBLIC,
         }
@@ -135,6 +144,8 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         use self::Method::*;
         let locals = match self {
+            NativeNode => return node::emit(class, l, c),
+            FromNode => return parse::emit(class, l, c),
             ValueString => {
                 bounds(class, l, c);
                 for (i, desc) in ARRAYS.into_iter().enumerate() {

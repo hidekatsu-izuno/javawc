@@ -14,6 +14,7 @@ use crate::wasm::bytecode::{
 };
 
 use super::Class;
+pub(in crate::wasm::bytecode) mod loaded;
 
 pub(in crate::wasm::bytecode) const INTERFACE: Builtin = Builtin::Language(Class::Instrumentation);
 pub(in crate::wasm::bytecode) const IMPLEMENTATION: Builtin =
@@ -30,6 +31,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ModifiableClass,
     ModifiableModule,
     RedefineModule,
+    Loaded(bool),
     ObjectSize,
     AppendSearch,
     Unsupported(&'static str),
@@ -72,12 +74,12 @@ impl Method {
         (
             "getAllLoadedClasses",
             "()[Ljava/lang/Class;",
-            Self::Unsupported("getAllLoadedClasses"),
+            Self::Loaded(false),
         ),
         (
             "getInitiatedClasses",
             "(Ljava/lang/ClassLoader;)[Ljava/lang/Class;",
-            Self::Unsupported("getInitiatedClasses"),
+            Self::Loaded(true),
         ),
         ("getObjectSize", "(Ljava/lang/Object;)J", Self::ObjectSize),
         (
@@ -170,6 +172,7 @@ impl Method {
                 unsupported("redefineModule", linker, code);
                 code.push(W::End);
             }
+            Self::Loaded(initiated) => return loaded::snapshot(initiated, linker, code),
             Self::ObjectSize => {
                 require(
                     1,

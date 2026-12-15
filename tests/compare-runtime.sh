@@ -461,7 +461,7 @@ compare_probe() {
             sed -i 's/ when / \&\& /g' "$dir/$name.java"
         fi
         "$compiler" "${compiler_options[@]}" --release "$release" -d "$dir/classes" "$dir/$name.java"
-    elif [[ $name == PatternSwitch17Probe || ( $name == ScopedValue*Probe && $release == 21 ) ]]; then
+    elif [[ $name == PatternSwitch17Probe || $name == StructuredScope21*Probe || ( $name == ScopedValue*Probe && $release == 21 ) ]]; then
         local compiler=${JAVAWC_REFERENCE_JAVAC:-$(dirname "$(command -v "$reference_java")")/javac}
         vm_options+=(--enable-preview)
         compiler_options+=(--enable-preview)
@@ -485,6 +485,17 @@ compare_probe() {
     elif [[ $name == HandleInitializationTraceProbe ]]; then
         java tests/fixtures/GenerateHandleConstants.java "$dir/classes" initialization
         javac --release "$release" -Xlint:-options -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
+    elif [[ $name == JmxConnectorServerProbe ]]; then
+        javac --release "$release" -d "$dir/classes" "tests/fixtures/$name.java" \
+            tests/fixtures/jmx/mock/test_protocol/{Client,Server}Provider.java
+        mkdir -p "$dir/classes/META-INF/services"
+        echo "$name" > "$dir/classes/META-INF/services/javax.management.remote.JMXConnectorServerProvider"
+    elif [[ $name == JmxConnectorFactoryProbe ]]; then
+        javac --release "$release" -d "$dir/classes" "tests/fixtures/$name.java" \
+            tests/fixtures/jmx/*/test_protocol/ClientProvider.java
+        mkdir -p "$dir/classes/META-INF/services"
+        printf '%s\n' 'JmxConnectorFactoryProbe$First' 'JmxConnectorFactoryProbe$Second' > \
+            "$dir/classes/META-INF/services/javax.management.remote.JMXConnectorProvider"
     elif [[ $name == HandleConstantProbe ]]; then
         java tests/fixtures/GenerateHandleConstants.java "$dir/classes"
         javac --release "$release" -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
@@ -580,6 +591,9 @@ PROPERTIES
         printf 'dup=french\n' >"$dir/classes/PackedWords_fr.properties"
         printf 'name=é\n' >"$dir/classes/LocaleWords.properties"
         printf '%s\n' 'bad=\u00xx' >"$dir/classes/MalformedWords.properties"
+    fi
+    if [[ $name == JulLoggerProbe ]]; then
+        printf 'key=value\n' >"$dir/classes/JulProbeBundle.properties"
     fi
     if [[ $name == BundleCacheProbe ]]; then
         printf 'source=properties\n' >"$dir/classes/BundleCacheProbe\$Words.properties"
@@ -688,6 +702,32 @@ PYZIP
     "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
     case "$name" in
+        JmxStandardProbe)
+            # String literals can survive pruning. Count compiled Java frames instead.
+            python3 - "$dir/app.wasm" <<'PYJMX'
+import pathlib, sys
+frames = pathlib.Path(sys.argv[1]).read_bytes().count(b'["JmxStandardProbe$Child","<init>",')
+if frames != 1:
+    sys.exit(f"Expected only the called Child constructor in the frame table, found {frames}")
+PYJMX
+            ;;
+        JmxDynamicServerProbe)
+            if LC_ALL=C grep -aFq 'javax/management/timer/TimerMBean.setSendPastNotifications' "$dir/app.wasm"; then
+                echo "Dynamic MBean registration linked the standard timer adapter" >&2
+                return 1
+            fi ;;
+        JmxConnectorFactoryProbe|JmxConnectorServerProbe)
+            # Reflective construction is restricted to connector providers.
+            if LC_ALL=C grep -aFq 'servlet-request-control' "$dir/app.wasm"; then
+                echo "JMX client discovery pulled in the Servlet runtime" >&2
+                return 1
+            fi ;;
+        JmxNotificationProbe)
+            # Formatting an exception's simple name needs no hidden-member resolution.
+            if LC_ALL=C grep -aFq 'java/lang/Class.getDeclaringClass()Ljava/lang/Class;' "$dir/app.wasm"; then
+                echo "Class.getSimpleName pulled in hidden-member resolution" >&2
+                return 1
+            fi ;;
         IntFrequencyProbe)
             grep -aq 'max-int-frequency' "$dir/app.wasm"
             grep -aq 'int-set-scan' "$dir/app.wasm"
@@ -880,7 +920,11 @@ if [[ ${1:-} == --properties-load ]]; then
 fi
 
 if [[ ${1:-} == --structured-scope-metadata ]]; then
-    release=25 compare_probe StructuredScopeMetadataProbe
+    if [[ $version == 21 ]]; then
+        release=21 compare_probe StructuredScope21MetadataProbe
+    else
+        release=25 compare_probe StructuredScopeMetadataProbe
+    fi
     exit 0
 fi
 
@@ -890,7 +934,11 @@ if [[ ${1:-} == --scope-nesting ]]; then
 fi
 
 if [[ ${1:-} == --structured-scope ]]; then
-    release=25 compare_probe StructuredScopeProbe
+    if [[ $version == 21 ]]; then
+        release=21 compare_probe StructuredScope21Probe
+    else
+        release=25 compare_probe StructuredScopeProbe
+    fi
     exit 0
 fi
 
@@ -1525,6 +1573,8 @@ fi
 
 if [[ ${1:-} == --constant-descs ]]; then
     release="$version" compare_probe ConstantDescsProbe
+    release="$version" compare_probe ConstantBootstrapFieldsProbe
+    release="$version" compare_probe ConstantBootstrapResolveProbe
     if (( version >= 21 )); then
         release="$version" compare_probe ConstantDescs21Probe
     fi
@@ -2694,13 +2744,82 @@ if [[ ${1:-} == --object-filter ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --rmi-invoke ]]; then
+    release=8
+    compare_probe RmiInvocationProbe
+    compare_probe RmiReferenceProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --rmi-wire || ${1:-} == --jmx-wire || ${1:-} == --ssl-rmi-wire ]]; then
+    release=8
+    probe=RmiMarshalledProbe
+    if [[ $1 == --jmx-wire ]]; then
+        probe=JmxWireProbe
+    elif [[ $1 == --ssl-rmi-wire ]]; then
+        probe=SslRmiWireProbe
+    fi
+    compare_probe "$probe"
+    dir="$work/$probe"
+    # Exchange real object streams, independent of each runtime's local round trip.
+    jvm_bytes=$("$reference_java" -jar "$dir/app.jar" write)
+    guest_bytes=$("$cli" run "$dir/app.wasm" -- write)
+    "$reference_java" -jar "$dir/app.jar" "$jvm_bytes" >"$dir/expected"
+    "$reference_java" -jar "$dir/app.jar" "$guest_bytes" >"$dir/from-guest"
+    "$cli" run "$dir/app.wasm" -- "$jvm_bytes" >"$dir/from-jvm"
+    diff -u "$dir/expected" "$dir/from-guest"
+    diff -u "$dir/expected" "$dir/from-jvm"
+    echo "PASS $probe object stream exchange (Java $version)"
+    if [[ $1 == --rmi-wire ]] && ((version >= 11)); then
+        release=11
+        compare_probe RmiMarshalledFilterProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --standard-streams ]]; then
+    release=8
+    compare_probe StandardStreamBufferProbe
+    compare_probe JulErrorManagerProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --jul ]]; then
+    release=8
+    compare_probe JulErrorManagerProbe
+    compare_probe JulLoggerProbe
+    compare_probe JulFormatterProbe
+    compare_probe JulResetProbe
+    compare_probe JulConfigurationProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --jmx ]]; then
     release=17
+    if ((version < 17)); then release=8; fi
     compare_probe JmxServerListenerProbe
     compare_probe JmxNotificationProbe
     compare_probe JmxDynamicServerProbe
+    compare_probe JmxStandardProbe
+    compare_probe JmxReflectionProbe
+    compare_probe JmxDescriptorProbe
+    compare_probe JmxDescriptorValueProbe
     compare_probe JmxFactoryProbe
+    compare_probe JmxLoadingProbe
+    compare_probe JmxTimerProbe
+    compare_probe JmxServiceURLProbe
+    compare_probe JmxRemoteProbe
+    compare_probe JmxConnectorProbe
+    compare_probe JmxConnectorFactoryProbe
+    compare_probe JmxConnectorServerProbe
+    if (( version >= 23 )); then release=23 compare_probe JmxDelegationProbe; fi
     compare_probe RmiIdentityProbe
+    compare_probe RmiExceptionProbe
+    compare_probe RmiContractProbe
+    compare_probe RmiReferenceProbe
+    compare_probe RmiLogStreamProbe
+    compare_probe RmiServerProbe
+    compare_probe RmiServerLogPropertyProbe
     exit 0
 fi
 

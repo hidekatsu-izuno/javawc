@@ -153,6 +153,8 @@ public class ForeignAddressProbe {
         AddressLayout pointer = ADDRESS.withTargetLayout(JAVA_INT);
         try (Arena storage = Arena.ofConfined()) {
             MemorySegment slot = storage.allocate(ADDRESS);
+            var path = pointer.varHandle(MemoryLayout.PathElement.dereferenceElement());
+            attempt("path-unmapped", () -> path.get(slot, 0L));
             MemorySegment missing = slot.get(pointer, 0);
             attempt("unmapped", () -> missing.get(JAVA_INT, 0));
             attempt("buffer", missing::asByteBuffer);
@@ -168,6 +170,7 @@ public class ForeignAddressProbe {
             }
             attempt("closed", () -> alias.get(JAVA_INT, 0));
             attempt("reread", () -> slot.get(pointer, 0).set(JAVA_INT, 0, 1));
+            attempt("path-closed", () -> path.set(slot, 0L, 1));
         }
     }
 

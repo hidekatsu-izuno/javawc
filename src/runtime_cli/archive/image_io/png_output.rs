@@ -1,0 +1,133 @@
+//! Stream a single zlib datastream across all nonempty Adam7 passes.
+//! The PNG crate owns the header, chunk lengths, CRCs and end marker.
+use super::*;
+use std::io::Write;
+
+pub(super) const ADAM7: [(usize, usize, usize, usize); 7] = [
+    (0, 0, 8, 8),
+    (4, 0, 8, 8),
+    (0, 4, 4, 8),
+    (2, 0, 4, 4),
+    (0, 2, 2, 4),
+    (1, 0, 2, 2),
+    (0, 1, 1, 2),
+];
+
+pub(super) struct Output {
+    pub width: usize,
+    pub height: usize,
+    pub depth: png::BitDepth,
+    pub color: png::ColorType,
+    pub interlaced: bool,
+    pub compression: i32,
+    pub quality: i32,
+}
+
+impl Output {
+    pub fn encode(
+        &self,
+        mut fill: impl FnMut(usize, usize, usize, usize, &mut [u8]) -> Result<()>,
+    ) -> Result<Vec<u8>> {
+        use flate2::{Compression, write::ZlibEncoder};
+        let mut bytes = Vec::new();
+        let mut info = png::Info::with_size(self.width as u32, self.height as u32);
+        info.bit_depth = self.depth;
+        info.color_type = self.color;
+        info.interlaced = self.interlaced;
+        let mut writer = png::Encoder::with_info(&mut bytes, info)?.write_header()?;
+        let bits = self.depth as usize * self.color.samples();
+        if !self.interlaced && !matches!(self.compression, 0 | 2) {
+            let mut stream = writer.stream_writer()?;
+            let mut row = vec![0; (self.width * bits).div_ceil(8)];
+            for y in 0..self.height {
+                row.fill(0);
+                fill(0, y, 1, self.width, &mut row)?;
+                stream.write_all(&row)?;
+            }
+            stream.finish()?;
+        } else {
+            let level = match self.compression {
+                0 => 0,
+                2 => 9 - self.quality.clamp(0, 9) as u32,
+                _ => 4,
+            };
+            let mut stream = ZlibEncoder::new(Vec::new(), Compression::new(level));
+            let passes = if self.interlaced {
+                &ADAM7[..]
+            } else {
+                &[(0, 0, 1, 1)][..]
+            };
+            let mut row = Vec::new();
+            for &(x0, y0, dx, dy) in passes {
+                if x0 >= self.width || y0 >= self.height {
+                    continue;
+                }
+                let n = (self.width - x0).div_ceil(dx);
+                row.resize(1 + (n * bits).div_ceil(8), 0);
+                for y in (y0..self.height).step_by(dy) {
+                    row.fill(0);
+                    fill(x0, y, dx, n, &mut row[1..])?;
+                    // Sub filter. Walk backwards to preserve the left neighbor.
+                    if bits >= 8 && level != 0 {
+                        row[0] = 1;
+                        let stride = bits / 8;
+                        for i in (1 + stride..row.len()).rev() {
+                            row[i] = row[i].wrapping_sub(row[i - stride]);
+                        }
+                    }
+                    stream.write_all(&row)?;
+                    if stream.get_ref().len() >= 65536 {
+                        writer.write_chunk(png::chunk::IDAT, stream.get_ref())?;
+                        stream.get_mut().clear();
+                    }
+                }
+            }
+            let tail = stream.finish()?;
+            writer.write_chunk(png::chunk::IDAT, &tail)?;
+        }
+        writer.finish()?;
+        Ok(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_passes_and_multiple_idat_chunks() {
+        for (width, height) in [(1, 1), (2, 1), (1, 3), (5, 7), (513, 389)] {
+            let output = Output {
+                width,
+                height,
+                depth: png::BitDepth::Eight,
+                color: png::ColorType::Rgb,
+                interlaced: true,
+                compression: 0,
+                quality: 0,
+            };
+            let rgb = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8];
+            let data = output
+                .encode(|x, y, step, n, row| {
+                    assert_eq!(n * 3, row.len());
+                    for (i, pixel) in row.chunks_exact_mut(3).enumerate() {
+                        pixel.copy_from_slice(&rgb(x + i * step, y));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            if width == 513 {
+                assert!(data.windows(4).filter(|&s| s == b"IDAT").count() > 1);
+            }
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(data))
+                .read_info()
+                .unwrap();
+            assert!(decoder.info().interlaced);
+            let mut decoded = vec![0; width * height * 3];
+            decoder.next_frame(&mut decoded).unwrap();
+            for (i, pixel) in decoded.chunks_exact(3).enumerate() {
+                assert_eq!(pixel, rgb(i % width, i / width));
+            }
+        }
+    }
+}

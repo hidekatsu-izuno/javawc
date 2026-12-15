@@ -27,6 +27,7 @@ mod pkix_parameters;
 mod policy_qualifier;
 mod random;
 pub(super) mod revoked;
+mod rmi;
 pub(super) mod session;
 mod signature;
 mod sni;
@@ -342,6 +343,8 @@ pub(super) enum Class {
     Socket,
     SslSocket,
     SslSocketImpl,
+    SslRmiClient,
+    SslRmiServer,
     SocketFactory,
     SslSocketFactory,
     SslSocketFactoryImpl,
@@ -652,6 +655,8 @@ impl Class {
         Socket,
         SslSocket,
         SslSocketImpl,
+        SslRmiClient,
+        SslRmiServer,
         SocketFactory,
         SslSocketFactory,
         SslSocketFactoryImpl,
@@ -958,6 +963,8 @@ impl Class {
             Socket => "java/net/Socket",
             SslSocket => "javax/net/ssl/SSLSocket",
             SslSocketImpl => "javawc/internal/OpenSslSocket",
+            SslRmiClient => "javax/rmi/ssl/SslRMIClientSocketFactory",
+            SslRmiServer => "javax/rmi/ssl/SslRMIServerSocketFactory",
             SocketFactory => "javax/net/SocketFactory",
             SslSocketFactory => "javax/net/ssl/SSLSocketFactory",
             SslSocketFactoryImpl => "javawc/internal/OpenSslSocketFactory",
@@ -1312,6 +1319,14 @@ impl Class {
             Certificate | SocketAddress => &[Builtin::Serializable],
             X509Certificate => &[Api(X509Extension)],
             X500Principal => &[Api(Principal), Builtin::Serializable],
+            SslRmiClient => const {
+                use super::language::management::rmi::{builtin, Class::ClientSockets};
+                &[builtin(ClientSockets), Builtin::Serializable]
+            },
+            SslRmiServer => const {
+                use super::language::management::rmi::{builtin, Class::ServerSockets};
+                &[builtin(ServerSockets)]
+            },
             Socket | ServerSocket => &[Builtin::Closeable],
             _ => &[],
         }
@@ -1448,6 +1463,7 @@ impl Class {
                 ValType::I32,
                 ValType::I32,
             ],
+            SslRmiServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerSocket => &[EXTERN],
             SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
             SslServerSocket => &[
@@ -1523,6 +1539,7 @@ enum Op {
     PathBuilder(path_builder::Method),
     PolicyQualifier(policy_qualifier::Method),
     CertificateFactory(factory::Method),
+    Rmi(rmi::Method),
     Socket(socket::Op),
     Cipher(cipher::Op),
     Random(random::Method),
@@ -1796,6 +1813,12 @@ impl Method {
                     flags: method.access(),
                 });
             }
+            if let Some(method) = rmi::Method::operation(class, name, descriptor) {
+                return Some(Self {
+                    op: Op::Rmi(method),
+                    flags: method.flags(),
+                });
+            }
             let socket = socket::Op::find(class, name, descriptor)?;
             return Some(Self {
                 op: Op::Socket(socket),
@@ -1850,6 +1873,7 @@ impl Method {
             .chain(path_builder::Method::operation_signatures(class))
             .chain(policy_qualifier::Method::operation_signatures(class))
             .chain(factory::Method::operation_signatures(class))
+            .chain(rmi::Method::operation_signatures(class))
             .chain(socket::Op::operation_signatures(class))
     }
 
@@ -1925,6 +1949,7 @@ impl Method {
             Op::PathBuilder(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::PolicyQualifier(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::CertificateFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::Rmi(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::DigestOpen(family) => {
                 locals.extend([ValType::I32, EXTERN]);

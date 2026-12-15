@@ -142,5 +142,5 @@ fn create<R: Read + Seek>(
     c.extend([W::StructNewDefault(t), W::LocalTee(tmp), W::Call(ctor)]);
     Ok(())
 }
-pub(super) use registry::{names, scan};
+pub(super) use registry::{codecs, names, scan};
 pub(super) use streams::create_stream;

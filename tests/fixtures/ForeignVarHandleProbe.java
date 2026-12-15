@@ -152,8 +152,40 @@ public class ForeignVarHandleProbe {
         attempt("heap address", () -> pointer.set(segment, 0L, MemorySegment.ofArray(new byte[1])));
     }
 
+    private static void pointers() {
+        var values = sequenceLayout(4, JAVA_INT);
+        var pointer = ADDRESS.withOrder(ByteOrder.BIG_ENDIAN).withTargetLayout(values);
+        var row = structLayout(JAVA_LONG, pointer.withName("data"));
+        var table = sequenceLayout(2, row);
+        var path = table.varHandle(sequenceElement(), groupElement("data"),
+                dereferenceElement(), sequenceElement());
+        var outer = ADDRESS.withTargetLayout(table);
+        var chain = outer.arrayElementVarHandle(dereferenceElement(), sequenceElement(),
+                groupElement("data"), dereferenceElement(), sequenceElement(2));
+        describe(path);
+        describe(chain);
+        attempt("not pointer", () -> JAVA_INT.varHandle(dereferenceElement()));
+        attempt("missing target", () -> ADDRESS.varHandle(dereferenceElement()));
+        MemorySegment rows;
+        try (Arena arena = Arena.ofConfined()) {
+            rows = arena.allocate(table);
+            var data = arena.allocate(values);
+            var slots = arena.allocate(32, 8);
+            rows.set(pointer, 24, data);
+            slots.set(outer, 16, rows);
+            path.set(rows, 0L, 1L, 2L, 41);
+            System.out.println(data.getAtIndex(JAVA_INT, 2));
+            System.out.println((int) chain.getAndAdd(slots, 8L, 1L, 1L, 5));
+            System.out.println((int) path.get(rows, 0L, 1L, 2L));
+            attempt("outer index", () -> path.get(rows, 0L, 2L, 1L));
+            attempt("inner index", () -> path.get(rows, 0L, 1L, 4L));
+        }
+        attempt("closed pointer", () -> path.get(rows, 0L, 1L, 2L));
+    }
+
     public static void main(String[] args) throws Throwable {
         metadata();
+        pointers();
         VarHandle handle = JAVA_INT.varHandle();
         MemorySegment segment;
         try (Arena arena = Arena.ofConfined()) {

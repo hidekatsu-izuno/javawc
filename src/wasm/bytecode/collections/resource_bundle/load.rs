@@ -159,9 +159,7 @@ impl Request {
             // Java 8 limits discovery to installed extensions. Later releases
             // use the system loader for unnamed modules. Explicit controls
             // bypass this path, even when the provider cache is still empty.
-            if linker.classes.target_release() >= 9
-                && linker.classes.declares_bundle_control_provider()
-            {
+            if linker.classes.declares_bundle_control_provider() {
                 let select = linker.bundle_request(Scope::Archive, Request::DefaultControl);
                 let load = linker.bundle_request(Scope::Archive, Request::LoaderControl);
                 code.extend([

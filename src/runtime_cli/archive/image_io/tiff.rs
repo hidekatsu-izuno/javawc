@@ -7,46 +7,10 @@ pub(super) fn magic(b: &[u8]) -> bool {
     b.starts_with(b"II*\0") || b.starts_with(b"MM\0*")
 }
 
-// Single-strip chunky RGB or RGBA. Values up to four bytes reside in the
-// directory entry itself, larger arrays follow the next-IFD link.
-pub(super) fn encode(image: &Image, opaque: bool) -> Option<Vec<u8>> {
-    let (w, h) = image.dimensions();
-    let channels = if opaque { 3u32 } else { 4 };
-    let count = if opaque { 10u16 } else { 11 };
-    let bits = 8 + 2 + 12 * u32::from(count) + 4;
-    let pixels = bits + 2 * channels;
-    let len = w as u32 * h as u32 * channels;
-    let mut out = Vec::with_capacity((pixels + len) as usize);
-    out.extend_from_slice(b"II*\0\x08\0\0\0");
-    out.extend(count.to_le_bytes());
-    let mut entry = |tag: u16, kind: u16, n: u32, v: u32| {
-        out.extend(tag.to_le_bytes());
-        out.extend(kind.to_le_bytes());
-        out.extend(n.to_le_bytes());
-        out.extend(v.to_le_bytes());
-    };
-    entry(256, 4, 1, w as u32);
-    entry(257, 4, 1, h as u32);
-    entry(258, 3, channels, bits);
-    entry(259, 3, 1, 1);
-    entry(262, 3, 1, 2);
-    entry(273, 4, 1, pixels);
-    entry(277, 3, 1, channels);
-    entry(278, 4, 1, h as u32);
-    entry(279, 4, 1, len);
-    entry(284, 3, 1, 1);
-    if !opaque {
-        entry(338, 3, 1, 2)
-    }
-    out.extend([0; 4]);
-    for _ in 0..channels {
-        out.extend(8u16.to_le_bytes())
-    }
-    for pixel in image.peek_pixels()?.chunks_exact(4) {
-        out.extend_from_slice(&pixel[..channels as usize])
-    }
-    Some(out)
-}
+mod fax;
+use super::jpeg_tables::{self as shared, table_segments};
+mod write;
+pub(super) use write::encode;
 
 struct Directory<'a> {
     data: &'a [u8],
@@ -105,6 +69,24 @@ impl Directory<'_> {
             4 => self.long(&bytes[i * 4..]),
             _ => default,
         }))
+    }
+
+    // TIFF Technical Note #2 stores a JPEG tables-only stream in tag 347.
+    // No tag means each JPEG block is self-contained.
+    fn jpeg_tables(&self) -> Option<&[u8]> {
+        let Some(e) = self.entries.chunks_exact(12).find(|e| self.short(e) == 347) else {
+            return Some(&[]);
+        };
+        let len = self.long(&e[4..]) as usize;
+        if self.short(&e[2..]) != 7 || len < 4 {
+            return None;
+        }
+        let bytes = if len == 4 {
+            &e[8..]
+        } else {
+            self.data.get(self.long(&e[8..]) as usize..)?.get(..len)?
+        };
+        table_segments(bytes)
     }
 
     fn scalar(&self, tag: u16, default: u32) -> Option<u32> {
@@ -174,7 +156,7 @@ fn unpack(input: &[u8], len: usize, compression: u32) -> Option<Cow<'_, [u8]>> {
     }
 }
 
-pub(super) fn decode(data: &[u8]) -> Option<Image> {
+fn directory(data: &[u8], offset: usize) -> Option<Directory<'_>> {
     if !magic(data) {
         return None;
     }
@@ -183,10 +165,55 @@ pub(super) fn decode(data: &[u8]) -> Option<Image> {
         entries: &[],
         le: data[0] == b'I',
     };
-    let offset = d.long(data.get(4..8)?) as usize;
+    let offset = if offset == 0 {
+        d.long(data.get(4..8)?) as usize
+    } else {
+        offset
+    };
     let ifd = data.get(offset..)?;
     let n = d.short(ifd.get(..2)?) as usize;
     d.entries = ifd.get(2..2 + 12 * n)?;
+    Some(d)
+}
+
+// Directory offsets are absolute, including offsets to shared tag data.
+pub(super) fn pages(data: &[u8]) -> Option<Vec<usize>> {
+    let mut offsets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let first = directory(data, 0)?;
+    let mut pos = first.long(data.get(4..8)?) as usize;
+    while pos != 0 {
+        if !seen.insert(pos) {
+            return None;
+        }
+        let d = directory(data, pos)?;
+        offsets.push(pos);
+        let next = pos + 2 + d.entries.len();
+        pos = d.long(data.get(next..next + 4)?) as usize;
+    }
+    Some(offsets)
+}
+
+pub(super) fn block_size(data: &[u8], offset: usize) -> Option<(usize, usize)> {
+    let d = directory(data, offset)?;
+    let width = d.scalar(256, 0)?;
+    let height = d.scalar(257, 0)?;
+    let tiled = d.scalar(322, 0)?;
+    let (w, h) = if tiled != 0 {
+        (tiled, d.scalar(323, 0)?)
+    } else {
+        (width, d.scalar(278, height)?)
+    };
+    (w > 0 && h > 0).then_some((w.min(width) as usize, h.min(height) as usize))
+}
+
+pub(super) fn dimensions(data: &[u8], offset: usize) -> Option<(i32, i32)> {
+    let d = directory(data, offset)?;
+    Some((d.scalar(256, 0)? as i32, d.scalar(257, 0)? as i32))
+}
+
+pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
+    let d = directory(data, offset)?;
     let w = d.scalar(256, 0)? as i32;
     let h = d.scalar(257, 0)? as i32;
     if !valid_size(w, h) || d.scalar(284, 1)? != 1 || d.scalar(274, 1)? != 1 {
@@ -194,11 +221,29 @@ pub(super) fn decode(data: &[u8]) -> Option<Image> {
     }
     let channels = d.scalar(277, 1)? as usize;
     let photo = d.scalar(262, 0)?;
-    // Palette TIFF stores planar 16-bit tables, followed by packed indices
-    // whose bit position restarts at the beginning of each row.
-    let (bits, palette) = if (photo, channels) == (3, 1) {
+    let compression = d.scalar(259, 1)?;
+    let fax = matches!(compression, 2..=4);
+    let fill = d.scalar(266, 1)?;
+    let options = match compression {
+        3 => d.scalar(292, 0)?,
+        4 => d.scalar(293, 0)?,
+        _ => 0,
+    };
+    let (bits, palette) = if photo <= 1 && channels == 1 && d.scalar(258, 1)? == 1 {
+        if fill != 1 && !(fax && fill == 2) {
+            return None;
+        }
+        let mut colors = vec![[255; 4], [0, 0, 0, 255]];
+        if photo == 1 {
+            colors.reverse();
+        }
+        (1, colors)
+    } else if fax {
+        return None;
+    } else if (photo, channels) == (3, 1) {
+        // Palette TIFF stores planar 16-bit tables and packed indices.
         let bits = d.scalar(258, 1)? as usize;
-        if !matches!(bits, 1 | 2 | 4 | 8) || d.scalar(266, 1)? != 1 {
+        if !matches!(bits, 1 | 2 | 4 | 8) || fill != 1 {
             return None;
         }
         let colors = 1usize << bits;
@@ -212,14 +257,15 @@ pub(super) fn decode(data: &[u8]) -> Option<Image> {
         }
         (bits, palette)
     } else {
-        if !matches!((photo, channels), (2, 3 | 4) | (0 | 1, 1))
+        if !(matches!((photo, channels), (2, 3 | 4) | (0 | 1, 1))
+            || (compression == 7 && photo == 6 && channels == 3))
             || d.values(258, 4, 1)?.any(|n| n != 8)
         {
             return None;
         }
         (8, Vec::new())
     };
-    let compression = d.scalar(259, 1)?;
+
     let predictor = d.scalar(317, 1)?;
     if !(1..=2).contains(&predictor) || (bits != 8 && predictor == 2) {
         return None;
@@ -259,6 +305,12 @@ pub(super) fn decode(data: &[u8]) -> Option<Image> {
         return None;
     }
     let associated = channels == 4 && d.scalar(338, 2)? == 1;
+    let tables = if compression == 7 {
+        d.jpeg_tables()?
+    } else {
+        &[]
+    };
+    let mut jpeg = Vec::new();
     let mut rgba = vec![0; width * height * 4];
     let stride = (block_width * channels * bits).div_ceil(8);
     for (i, (offset, size)) in offsets.zip(sizes).enumerate() {
@@ -269,7 +321,57 @@ pub(super) fn decode(data: &[u8]) -> Option<Image> {
         let visible_width = block_width.min(width - x);
         // Edge tiles include padding, while the last strip ends at image height.
         let len = stride * if tiled { rows } else { visible_rows };
-        let mut block = unpack(input, len, compression)?;
+        if compression == 7 {
+            // Retain the same scratch allocation across tiles. Leave ordinary
+            // JPEG blocks borrowed and preserve any per-block table overrides.
+            let input = if tables.is_empty() {
+                input
+            } else {
+                let body = input.strip_prefix(&[0xff, 0xd8])?;
+                jpeg.clear();
+                jpeg.try_reserve(tables.len().checked_add(body.len())?)
+                    .ok()?;
+                jpeg.extend_from_slice(tables);
+                jpeg.extend_from_slice(body);
+                jpeg.as_slice()
+            };
+            let expected = (
+                block_width as i32,
+                if tiled { rows } else { visible_rows } as i32,
+            );
+            if channels != 3
+                || predictor != 1
+                || ImageFormat::from_magic(input) != ImageFormat::Jpeg
+                || get_image_dimensions(input).ok()? != expected
+            {
+                return None;
+            }
+            let image = decode_image(input).ok()?;
+            if image.dimensions() != expected || image.color_type() != ColorType::Rgba8888 {
+                return None;
+            }
+            let decoded = image.peek_pixels()?;
+            for dy in 0..visible_rows {
+                let start = ((y + dy) * width + x) * 4;
+                let row = decoded
+                    .get(dy * block_width * 4..)?
+                    .get(..visible_width * 4)?;
+                rgba[start..start + row.len()].copy_from_slice(row);
+            }
+            continue;
+        }
+        let mut block = if fax {
+            Cow::Owned(fax::decode(
+                input,
+                block_width,
+                len / stride,
+                compression,
+                options,
+                fill == 2,
+            )?)
+        } else {
+            unpack(input, len, compression)?
+        };
         let visible_bytes = (visible_width * channels * bits).div_ceil(8);
         if predictor == 2 {
             for row in block.to_mut().chunks_exact_mut(stride).take(visible_rows) {
@@ -332,6 +434,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn jpeg_tables_are_bounded_and_cannot_contain_image_data() {
+        let comment = [0xff, 0xd8, 0xff, 0xfe, 0, 4, 0xff, 0xd9, 0xff, 0xd9];
+        assert_eq!(table_segments(&comment), Some(&comment[..8]));
+        for n in 0..comment.len() {
+            assert!(table_segments(&comment[..n]).is_none());
+        }
+        for (marker, length) in [(0xda, 4), (0xc0, 4), (0xdb, 0), (0xc4, 1), (0xdb, 5)] {
+            let mut bad = comment;
+            bad[3] = marker;
+            bad[5] = length;
+            assert!(table_segments(&bad).is_none());
+        }
+    }
+
+    #[test]
+    fn page_offsets_reject_cycles_and_truncation() {
+        let mut data = b"II*\0\x08\0\0\0".to_vec();
+        for next in [26u32, 0] {
+            data.extend(1u16.to_le_bytes());
+            data.extend([0u8; 12]);
+            data.extend(next.to_le_bytes());
+        }
+        assert_eq!(pages(&data), Some(vec![8, 26]));
+        assert_eq!(pages(&data[..data.len() - 1]), None);
+        for next in [8u32, 26, u32::MAX] {
+            data[40..44].copy_from_slice(&next.to_le_bytes());
+            assert_eq!(pages(&data), None);
+        }
+    }
+
+    #[test]
     fn raw_blocks_borrow_and_packbits_checks_runs_before_expanding() {
         assert!(matches!(
             unpack(&[1, 2, 3], 2, 1),
@@ -390,7 +523,7 @@ mod tests {
             data.extend(value.to_le_bytes());
         }
         data.extend([250, 10, 30, 40, 100, 0, 120, 0]);
-        let image = decode(&data).unwrap();
+        let image = decode(&data, 0).unwrap();
         let gray: Vec<_> = image
             .peek_pixels()
             .unwrap()
@@ -399,12 +532,12 @@ mod tests {
             .collect();
         assert_eq!(gray, [250, 4, 100, 30, 70, 120]);
         for end in 0..data.len() {
-            assert!(decode(&data[..end]).is_none(), "prefix {end}");
+            assert!(decode(&data[..end], 0).is_none(), "prefix {end}");
         }
         // Zero and overflowing dimensions must fail before allocation.
         for size in [0u32, u32::MAX, MAX_PIXELS as u32] {
             data[78..82].copy_from_slice(&size.to_le_bytes());
-            assert!(decode(&data).is_none());
+            assert!(decode(&data, 0).is_none());
         }
     }
 }

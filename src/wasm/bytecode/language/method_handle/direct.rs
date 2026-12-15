@@ -6,8 +6,32 @@ use crate::wasm::bytecode::{
     constant_dynamic,
     exceptions::{self, LinkageFailure},
 };
+use wasm_encoder::HeapType;
 
-pub(in crate::wasm::bytecode) const BASE: i32 = LAYOUT_BASE + 3;
+const SYNTHETIC: i32 = LAYOUT_BASE + 3;
+pub(in crate::wasm::bytecode) const BASE: i32 = SYNTHETIC + 1;
+
+// Share the adapter dispatch table without exposing a fictitious Java member
+// through Lookup.revealDirect or MethodHandles.reflectAs.
+pub(in crate::wasm::bytecode) fn synthetic<R: Read + Seek>(
+    ty: u32,
+    owner: u32,
+    body: Body,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker.builtin_instance(HANDLE);
+    let adapter = linker.synthetic_adapter(owner, body);
+    code.extend([
+        W::Call(ty),
+        W::I32Const(BASE + adapter as i32),
+        W::RefI31,
+        W::I32Const(SYNTHETIC),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::StructNew(class),
+    ]);
+}
 
 pub(in crate::wasm::bytecode) fn literal<R: Read + Seek>(
     owner: u32,
@@ -90,9 +114,18 @@ pub(super) fn invoke<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     field(class, KIND, 0, code);
-    code.extend([W::I32Const(BASE), W::I32GeS, W::If(BlockType::Empty)]);
+    code.extend([W::I32Const(SYNTHETIC), W::I32GeS, W::If(BlockType::Empty)]);
     field(class, KIND, 0, code);
     code.extend([
+        W::I32Const(SYNTHETIC),
+        W::I32Eq,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(class, TARGET, 0, code);
+    code.extend([W::RefCastNonNull(HeapType::I31), W::I31GetU, W::Else]);
+    field(class, KIND, 0, code);
+    code.extend([
+        W::End,
         W::LocalGet(1),
         W::Call(linker.direct_handle_dispatch()),
         W::Return,

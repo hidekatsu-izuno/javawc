@@ -19,8 +19,36 @@ impl Dependents {
         }
     }
 
-    pub(super) fn register(&mut self, class: u32, callbacks: Vec<u32>, code: &mut Vec<W<'static>>) {
+    pub(super) fn attach(
+        &mut self,
+        class: u32,
+        callbacks: Vec<u32>,
+        owner: u32,
+        instance: u32,
+        code: &mut Vec<W<'static>>,
+    ) {
         self.callbacks.entry(class).or_insert(callbacks);
+        code.extend([
+            W::LocalGet(owner),
+            W::LocalGet(instance),
+            W::I32Const(class as i32),
+            W::RefI31,
+            W::GlobalGet(self.head),
+            W::ArrayNewFixed {
+                array_type_index: self.array,
+                array_size: 4,
+            },
+            W::GlobalSet(self.head),
+        ]);
+    }
+
+    pub(super) fn register(
+        &mut self,
+        class: u32,
+        callbacks: Vec<u32>,
+        product: u32,
+        code: &mut Vec<W<'static>>,
+    ) {
         // Factory locals are owner, optional provider queue, instance, record.
         // The deployment list owns one record per direct injection or active
         // provider. Provider results are appended to its private FIFO.
@@ -30,19 +58,13 @@ impl Dependents {
             array_type_index: array,
             array_size: 4,
         };
+        code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+        self.attach(class, callbacks, 0, 2, code);
         code.extend([
-            W::LocalGet(1),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::LocalGet(0),
-            W::LocalGet(2),
-            W::I32Const(class as i32),
-            W::RefI31,
-            W::GlobalGet(self.head),
-            record(),
-            W::GlobalSet(self.head),
             W::Else,
-            W::RefNull(NULL_REF),
+            // Queue entries use slot zero for the reference exposed to Java.
+            // A producer keeps a separate holder in slot one for disposal.
+            W::LocalGet(product),
             W::LocalGet(2),
             W::I32Const(class as i32),
             W::RefI31,

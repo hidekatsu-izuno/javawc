@@ -141,11 +141,13 @@ impl Catalogue {
                 std::mem::take(&mut route.system)
             };
             let mut system = Vec::new();
+            let mut installed = Vec::new();
             for (index, entry) in resources.entries.into_iter().enumerate() {
                 if linker.classes.resource_in_named_module(entry) {
                     continue;
                 }
                 let from_system = separate_application && index < resources.system_count;
+                let extension = index < resources.extension_count;
                 let (bytes, location) = match linker.classes.read_resource(entry) {
                     Ok((bytes, _, member, library)) => {
                         let location = match library {
@@ -163,6 +165,9 @@ impl Catalogue {
                         );
                         let id = catalogue.push(failure);
                         full.push(id);
+                        if extension {
+                            installed.push(id);
+                        }
                         if from_system {
                             system.push(id);
                         }
@@ -185,11 +190,31 @@ impl Catalogue {
                                 Location::ClassPath,
                                 linker,
                             ) {
-                                if from_system {
+                                let id = catalogue.push(provider);
+                                if extension {
+                                    // The system loader can resolve application providers,
+                                    // but its parent cannot see a child-only implementation.
+                                    let internal = provider_name.replace('.', "/");
+                                    let visible = linker.classes.extension_class(&internal)
+                                        || Builtin::by_name(&internal).is_some();
+                                    let parent = if visible {
+                                        id
+                                    } else {
+                                        catalogue.push(Provider::missing(
+                                            &name,
+                                            &provider_name,
+                                            linker,
+                                        ))
+                                    };
+                                    installed.push(parent);
+                                    if from_system {
+                                        system.push(parent);
+                                    }
+                                } else if from_system {
                                     let missing = Provider::missing(&name, &provider_name, linker);
                                     system.push(catalogue.push(missing));
                                 }
-                                full.push(catalogue.push(provider));
+                                full.push(id);
                             }
                         }
                     }
@@ -202,6 +227,9 @@ impl Catalogue {
                         );
                         let id = catalogue.push(failure);
                         full.push(id);
+                        if extension {
+                            installed.push(id);
+                        }
                         if from_system {
                             system.push(id);
                         }
@@ -212,6 +240,7 @@ impl Catalogue {
                 .routes
                 .get_mut(&service)
                 .expect("known service route");
+            route.installed.extend(installed);
             if separate_application {
                 route.system.extend(system);
                 route.application = Some(full);

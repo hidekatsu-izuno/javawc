@@ -76,6 +76,7 @@ pub enum Scope {
     Dependency,
     Provided,
     Launcher,
+    Extension,
     WebRoot,
 }
 
@@ -160,6 +161,7 @@ pub(crate) struct ResourceNames {
     pub entries: Vec<ResourceEntry>,
     /// The system loader's entries form the prefix inherited by the application loader.
     pub system_count: usize,
+    pub extension_count: usize,
 }
 
 // Cloning a library shares both the immutable ZIP index and its bytes.
@@ -178,6 +180,8 @@ enum Dependency {
 pub struct BinaryArchive<R> {
     /// Preserve Java assertion bytecode for runtime selection.
     pub keep_assertions: bool,
+    /// Honor archive-local CDI Full alternative declarations in beans.xml.
+    pub cdi_xml_alternatives: bool,
     release: u16,
     signing: HashMap<Option<usize>, Option<super::jar_signing::Plan>>,
     root: Option<ZipArchive<R>>,
@@ -241,6 +245,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             module_reads: HashMap::new(),
             resolved_system_modules: None,
             keep_assertions: false,
+            cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         })
     }
@@ -476,6 +481,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             module_reads: HashMap::new(),
             resolved_system_modules: None,
             keep_assertions: false,
+            cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         };
         archive.apply_class_path_options(ModuleOptions::default());
@@ -529,11 +535,25 @@ impl<R: Read + Seek> BinaryArchive<R> {
             .position(|u| u.scope == Scope::Launcher)
             .unwrap_or(self.units.len());
         let outer = self.units.len() - 1;
-        (start <= outer)
-            .then_some(outer)
-            .into_iter()
-            .chain(start..outer)
-            .chain(self.unit_order().filter(move |&unit| unit < start))
+        // Keep library IDs stable for resource reads. Installed extensions
+        // precede the system loader even when appended after Boot libraries.
+        let ext = self
+            .units
+            .iter()
+            .position(|u| u.scope == Scope::Extension)
+            .unwrap_or(self.units.len());
+        let end = ext
+            + self.units[ext..]
+                .iter()
+                .take_while(|u| u.scope == Scope::Extension)
+                .count();
+        (ext..end)
+            .chain((start <= outer).then_some(outer))
+            .chain((start..outer).filter(move |&id| id < ext || id >= end))
+            .chain(
+                self.unit_order()
+                    .filter(move |&id| id < start && (id < ext || id >= end)),
+            )
     }
 
     /// The explicit automatic module name in the root JAR manifest, if present.
@@ -613,7 +633,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
             || self.units.iter().enumerate().any(|(index, unit)| {
                 matches!(
                     unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
+                    Scope::Application
+                        | Scope::Dependency
+                        | Scope::Provided
+                        | Scope::Launcher
+                        | Scope::Extension
                 ) && !self.named_modules.contains_key(&index)
                     && contains(&unit.entries)
             })
@@ -696,6 +720,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     jar_fragment: library.is_some_and(|id| self.units[id + 1].jar_fragment),
                 });
                 names.system_count += usize::from(system);
+                names.extension_count += usize::from(
+                    library.is_some_and(|id| self.units[id + 1].scope == Scope::Extension),
+                );
             };
             let mut add = |name: &str, index, directory_alias, directory_listing| {
                 insert(name, index, directory_alias, directory_listing);
@@ -732,16 +759,21 @@ impl<R: Read + Seek> BinaryArchive<R> {
             }
         };
         // The launcher is the parent of Spring Boot's application loader.
-        add_unit(&self.outer_resources, None, true);
+        let mut outer = Some(self.outer_resources.as_slice());
         for index in self.class_unit_order() {
             let unit = &self.units[index];
+            if unit.scope != Scope::Extension
+                && let Some(entries) = outer.take()
+            {
+                add_unit(entries, None, true);
+            }
             // The complete outer archive has already been added above.
             if unit.scope == Scope::WebRoot
                 || unit.scope == Scope::Launcher && unit.library.is_none()
             {
                 continue;
             }
-            let system = !boot || unit.scope == Scope::Launcher;
+            let system = !boot || matches!(unit.scope, Scope::Launcher | Scope::Extension);
             add_unit(&unit.entries, unit.library, system);
             if !unit.version_resources.is_empty() {
                 add_unit(&unit.version_resources, unit.library, system);
@@ -1468,6 +1500,56 @@ mod tests {
             "example.providers"
         );
         assert!(plain.automatic_name("example-2x.jar", target).is_err());
+    }
+
+    #[test]
+    fn java8_extensions_precede_boot_and_war_without_reassigning_library_ids() {
+        let dirs = tempfile::tempdir().unwrap();
+        let first = dirs.path().join("first");
+        let last = dirs.path().join("last");
+        for folder in [&first, &last] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let jar = |value: &'static [u8]| zip(&[("order", value), ("pkg/Choice.class", value)]);
+        std::fs::write(first.join("z.jar"), jar(b"first")).unwrap();
+        std::fs::write(first.join("meta-index"), jar(b"ignored")).unwrap();
+        std::fs::write(last.join("a.zip"), jar(b"last")).unwrap();
+        std::fs::write(last.join("readme"), b"not a zip").unwrap();
+        let dirs = std::env::join_paths([&first, &last, &first]).unwrap();
+        let nested = jar(b"nested");
+        for (war, lib, classes) in [
+            (false, "BOOT-INF/lib/lib.jar", "BOOT-INF/classes/"),
+            (true, "WEB-INF/lib/lib.jar", "WEB-INF/classes/"),
+        ] {
+            let bytes = zip(&[
+                ("order", b"outer"),
+                (classes, b""),
+                (&format!("{classes}order"), b"app"),
+                (lib, &nested),
+            ]);
+            let mut archive =
+                BinaryArchive::open(Cursor::new(bytes), JavaVersion::Java8, war).unwrap();
+            archive.install_extensions(dirs.to_str().unwrap()).unwrap();
+            assert_eq!(archive.units()[1].path, lib);
+            assert_eq!(
+                archive.class_index().candidates("pkg/Choice"),
+                &[(2, 1), (3, 1), (1, 1)]
+            );
+            let names = archive.resource_names();
+            let rows = &names[&"order".encode_utf16().collect::<Vec<_>>()];
+            assert_eq!(rows.extension_count, 2);
+            let values: Vec<_> = rows
+                .entries
+                .iter()
+                .map(|&entry| archive.read_resource(entry).unwrap().0)
+                .collect();
+            let mut expected = vec![b"first".as_slice(), b"last"];
+            if !war {
+                expected.push(b"outer");
+            }
+            expected.extend([b"app".as_slice(), b"nested"]);
+            assert_eq!(values, expected);
+        }
     }
 
     #[test]

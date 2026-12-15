@@ -1340,7 +1340,11 @@ impl Method {
 }
 
 // The first getJavaMember entry is the covariant declaration, before the synthetic bridge.
-fn call<T: Read + Seek>(owner: Class, n: &str, l: &mut Linker<T>) -> Result<W<'static>> {
+pub(in crate::wasm::bytecode) fn call<T: Read + Seek>(
+    owner: Class,
+    n: &str,
+    l: &mut Linker<T>,
+) -> Result<W<'static>> {
     let d = owner
         .api()
         .iter()
@@ -1371,7 +1375,7 @@ fn ctor<T: Read + Seek>(
         .expect("CDI constructor"),
     ))
 }
-fn error<T: Read + Seek>(kind: Builtin, msg: &str, l: &mut Linker<T>, c: &mut Code) {
+pub(super) fn error<T: Read + Seek>(kind: Builtin, msg: &str, l: &mut Linker<T>, c: &mut Code) {
     let text = word(msg, l);
     exceptions::throw_new_with_message(l.exception(kind), W::Call(text), c);
 }

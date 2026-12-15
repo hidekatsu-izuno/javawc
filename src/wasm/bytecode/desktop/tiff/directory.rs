@@ -1,5 +1,8 @@
 //! Tag set lists, directory fields ordered by tag number and nested IFDs.
 use super::*;
+mod metadata;
+use metadata::PARSE;
+mod standard;
 use crate::java::classfile::{BRIDGE, SYNTHETIC};
 
 const READ_SETS: u32 = (image_params::BASE.len() + image_params::READ.len()) as u32;
@@ -21,6 +24,15 @@ const BRIDGE_COPY: &str = "()Ljava/lang/Object;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     InitRead,
+    ToMetadata,
+    FromMetadata,
+    Tree,
+    Reset,
+    Merge,
+    ParseIfd,
+    MergeStandard,
+    ReadOnly,
+    Standard(&'static str),
     Read(u32),
     Unknown,
     Modify(bool, bool),
@@ -46,6 +58,21 @@ impl Method {
         (TiffReadParam, "getAllowedTagSets", "()Ljava/util/List;") => Self::Read(READ_SETS),
         (TiffReadParam, "setReadUnknownTags", "(Z)V") => Self::Unknown,
         (TiffReadParam, "getReadUnknownTags", "()Z") => Self::Read(READ_SETS + 1),
+        (TiffDirectory, "getAsMetadata", "()Ljavax/imageio/metadata/IIOMetadata;") => Self::ToMetadata,
+        (TiffDirectory, "createFromMetadata", "(Ljavax/imageio/metadata/IIOMetadata;)Ljavax/imageio/plugins/tiff/TIFFDirectory;") => Self::FromMetadata,
+        (TiffMetadata, "getStandardChromaNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Chroma"),
+        (TiffMetadata, "getStandardCompressionNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Compression"),
+        (TiffMetadata, "getStandardDataNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Data"),
+        (TiffMetadata, "getStandardDimensionNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Dimension"),
+        (TiffMetadata, "getStandardDocumentNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Document"),
+        (TiffMetadata, "getStandardTransparencyNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Transparency"),
+        (TiffMetadata, "getStandardTextNode", "()Ljavax/imageio/metadata/IIOMetadataNode;") => Self::Standard("Text"),
+        (TiffMetadata, "getAsTree", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Tree,
+        (TiffMetadata, "reset", "()V") => Self::Reset,
+        (TiffMetadata, "isReadOnly", "()Z") => Self::ReadOnly,
+        (TiffMetadata, "mergeStandardTree", "(Lorg/w3c/dom/Node;)V") => Self::MergeStandard,
+        (TiffMetadata, "parseIFD", PARSE) => Self::ParseIfd,
+        (TiffMetadata, "mergeTree", "(Ljava/lang/String;Lorg/w3c/dom/Node;)V") => Self::Merge,
         (TiffDirectory, "<init>", DIRECTORY_CTOR) => Self::InitDir,
         (TiffDirectory, "getTagSets", SETS) => Self::Snapshot(false),
         (TiffDirectory, "addTagSet", "(Ljavax/imageio/plugins/tiff/TIFFTagSet;)V") => Self::Modify(false, true),
@@ -68,7 +95,9 @@ impl Method {
         (TiffField, "clone", BRIDGE_COPY) => Self::Copy(false, true),
     }
     pub(in crate::wasm::bytecode::desktop) fn access(self) -> u16 {
-        if matches!(self, Self::Copy(_, true)) {
+        if matches!(self, Self::FromMetadata | Self::ParseIfd) {
+            PUBLIC | STATIC
+        } else if matches!(self, Self::Copy(_, true)) {
             PUBLIC | BRIDGE | SYNTHETIC
         } else {
             PUBLIC
@@ -82,6 +111,11 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         use self::Method::*;
         match self {
+            Standard(section) => return standard::emit(section, class, l, c),
+            ReadOnly => c.push(W::I32Const(0)),
+            Tree => return node::tree(class, l, c),
+            MergeStandard => return metadata::standard_input::emit(class, l, c),
+            Reset | Merge | FromMetadata | ParseIfd => return metadata::emit(self, class, l, c),
             InitRead => {
                 let (_, init) =
                     collections::constructor(class, Builtin::Desktop(ImageReadParam), "()V", l)?;
@@ -323,7 +357,7 @@ impl Method {
                     W::Call(virtual_call(owner, "clone", sig, l)?),
                 ]);
             }
-            Copy(true, false) => {
+            Copy(true, false) | ToMetadata => {
                 let (dir, init) = collections::constructor(class, DIR, DIRECTORY_CTOR, l)?;
                 let array = l.classes.load(FIELD_ARRAY)?;
                 c.extend([
@@ -346,11 +380,19 @@ impl Method {
                     cast(array),
                     W::LocalGet(3),
                     W::ArrayGet(array),
-                    W::Call(virtual_call(FIELD, "clone", COPY_FIELD, l)?),
-                    W::Call(virtual_call(DIR, "addTIFFField", INSERT, l)?),
                 ]);
+                // A metadata snapshot owns its directory but shares ordinary
+                // fields with the caller. clone() deep-copies the values.
+                if matches!(self, Copy(..)) {
+                    c.push(W::Call(virtual_call(FIELD, "clone", COPY_FIELD, l)?));
+                }
+                c.push(W::Call(virtual_call(DIR, "addTIFFField", INSERT, l)?));
                 advance(3, c);
-                c.push(W::LocalGet(1));
+                if matches!(self, ToMetadata) {
+                    metadata::wrap(1, l, c);
+                } else {
+                    c.push(W::LocalGet(1));
+                }
                 return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
             }
             Copy(false, false) => {

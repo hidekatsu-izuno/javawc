@@ -480,6 +480,9 @@ impl Type {
 
 #[derive(Clone)]
 pub(super) struct Member {
+    // Serialization constructors retain the superclass declaration but
+    // allocate a concrete subclass before calling that declaration.
+    pub serialization_target: Option<u32>,
     pub kind: Kind,
     pub owner: u32,
     pub access: u16,
@@ -586,6 +589,7 @@ impl Member {
             name,
             owner_mirror,
             owner_major,
+            serialization_target: None,
             param_mirrors,
             result_mirror,
             scoped_resource,
@@ -768,6 +772,7 @@ struct Query {
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct BoundedQuery {
+    literal: Option<u32>,
     kind: Kind,
     base: u32,
     inherited: bool,
@@ -845,7 +850,7 @@ impl Registry {
         target: &MethodRef,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         let kind = if target.name == "<init>" {
             Kind::Constructor
         } else if target.descriptor.starts_with('(') {
@@ -862,7 +867,7 @@ impl Registry {
         let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
         let class = linker.builtin_instance(kind.builtin());
         method_object(kind, class, id, linker.linked_member_factory(kind), code);
-        Ok(())
+        Ok(id)
     }
 
     pub(super) fn force_method<R: Read + Seek>(
@@ -967,9 +972,11 @@ impl Registry {
         base: u32,
         inherited: bool,
         names: Option<BTreeSet<String>>,
+        literal: Option<u32>,
     ) {
         self.bounded_queries
             .entry(BoundedQuery {
+                literal,
                 kind,
                 base,
                 inherited,
@@ -989,7 +996,17 @@ impl Registry {
             }) {
                 continue;
             }
-            if linker.annotation_bound_is_open(query.base) {
+            // Built-in CDI literals store a fixed annotation mirror. Revisit
+            // this bound if a linked subclass can override annotationType().
+            let open = match query.literal {
+                Some(literal) => classes
+                    .java_types()
+                    .any(|id| classes.builtin(id).is_none() && classes.is_assignable(id, literal)),
+                None => linker.annotation_bound_is_open(query.base),
+            };
+            // A runtime-defined subtype can also inherit declarations from
+            // linked interfaces outside the known hierarchy. Keep the name filter.
+            if open || (query.inherited && linker.runtime_class_definition) {
                 self.query(query.kind, None, query.names.clone());
                 continue;
             }
@@ -1664,7 +1681,7 @@ fn declared_ids(
         .copied()
 }
 
-fn method_object(
+pub(super) fn method_object(
     kind: Kind,
     class: u32,
     id: u32,
@@ -1767,6 +1784,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::Naming(class) => {
             return methods(super::naming::Method::operation_signatures(class));
         }
+        Builtin::Unsupported(class) => return methods(super::unsupported::Method::operation_signatures(class)),
         Builtin::Prefs(class) => return methods(super::prefs::Method::operation_signatures(class)),
         Builtin::Beans(class) => return methods(super::beans::Method::signatures(class)),
         Builtin::Sql(super::sql::Class::Contract(contract)) => {

@@ -9,6 +9,8 @@ mod cleanup;
 mod descriptor;
 mod descriptor_text;
 mod descriptor_type;
+mod diagnostics;
+use diagnostics::{Error, reject_layout, reject_message};
 mod elements;
 mod group;
 mod group_text;
@@ -20,6 +22,7 @@ mod padding;
 mod path;
 mod pointers;
 mod primitive_storage;
+pub(super) use primitive_storage::emit as primitive_bytes;
 mod reinterpret;
 mod sequence;
 mod slicing;
@@ -76,6 +79,7 @@ pub(super) enum Class {
     AddressImpl,
     AddressEntry,
     CleanupEntry,
+    AutoCleanup,
     LiveEntry,
     SegmentSplit,
 }
@@ -99,6 +103,7 @@ impl Class {
             UnionImpl => "javawc/internal/UnionLayout",
             Address => "java/lang/foreign/AddressLayout",
             AddressImpl => "javawc/internal/AddressLayout",
+            AutoCleanup => "javawc/internal/AutoSegmentCleanup",
             CleanupEntry => "javawc/internal/SegmentCleanup",
             SegmentSplit => "javawc/internal/SegmentSpliterator",
             LiveEntry => "javawc/internal/LiveAllocation",
@@ -121,13 +126,14 @@ impl Class {
             | Struct | Union | Group | Path | Descriptor | Address => PUBLIC | INTERFACE | ABSTRACT,
             Heap | Impl(_) | HeapScope | ArenaImpl | SliceAllocator | PaddingImpl
             | SequenceImpl | StructImpl | UnionImpl | PathImpl | DescriptorImpl | AddressImpl
-            | AddressEntry | CleanupEntry | LiveEntry | SegmentSplit => FINAL,
+            | AddressEntry | CleanupEntry | AutoCleanup | LiveEntry | SegmentSplit => FINAL,
         }
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
             Segment | Layout | Scope | Allocator | Path | Descriptor | AddressEntry
             | CleanupEntry | LiveEntry => &[],
+            AutoCleanup => &[Builtin::Sam(super::sam::RUNNABLE)],
             SegmentSplit => &[Builtin::Collections(super::collections::Class::Spliterator)],
             AddressImpl => &[Builtin::Foreign(Address)],
             DescriptorImpl => &[Builtin::Foreign(Descriptor)],
@@ -169,7 +175,7 @@ impl Class {
                 PAYLOAD,      // first confined cleanup
                 ValType::I32, // first confined resource already registered
             ],
-            ArenaImpl => &[PAYLOAD],
+            ArenaImpl | AutoCleanup => &[PAYLOAD],
             SliceAllocator => &[PAYLOAD, ValType::I64],
             PaddingImpl => &[ValType::I64, ValType::I64, PAYLOAD],
             AddressImpl => &[ValType::I64, ValType::I32, PAYLOAD, PAYLOAD],
@@ -211,6 +217,8 @@ pub(super) enum Method {
     Alive,
     Equals(bool),
     Hash(bool),
+    SegmentText,
+    RunCleanup,
     Overlap,
     LayoutOp(layouts::Op),
     OfBuffer,
@@ -253,6 +261,7 @@ impl Method {
         (SliceAllocator,"allocate","(JJ)Ljava/lang/foreign/MemorySegment;")=>Self::Slicing(None),
         (Heap,"allocate","(JJ)Ljava/lang/foreign/MemorySegment;")=>Self::Prefix,
         (Layout | Impl(_) | PaddingImpl | SequenceImpl | StructImpl | UnionImpl | AddressImpl,"scale","(JJ)J")=>Self::Scale,
+        (AutoCleanup, "run", "()V") => Self::RunCleanup,
         (Segment, "ofBuffer", "(Ljava/nio/Buffer;)Ljava/lang/foreign/MemorySegment;") => Self::OfBuffer,
         (Segment, "mismatch", "(Ljava/lang/foreign/MemorySegment;JJLjava/lang/foreign/MemorySegment;JJ)J") => Self::RangeMismatch,
         (Segment | Heap, "asSlice", "(JLjava/lang/foreign/MemoryLayout;)Ljava/lang/foreign/MemorySegment;") => Self::LayoutSlice,
@@ -262,6 +271,7 @@ impl Method {
         (Segment | Heap, "asOverlappingSlice", "(Ljava/lang/foreign/MemorySegment;)Ljava/util/Optional;") => Self::Overlap,
         (Scope | HeapScope, "isAlive", "()Z") => Self::Alive,
         (Scope | HeapScope | Segment | Heap, "equals", "(Ljava/lang/Object;)Z") => Self::Equals(matches!(class, Scope | HeapScope)),
+        (Heap | Segment, "toString", "()Ljava/lang/String;") => Self::SegmentText,
         (Scope | HeapScope | Segment | Heap, "hashCode", "()I") => Self::Hash(matches!(class, Scope | HeapScope)),
         (Segment, "ofArray", "([B)Ljava/lang/foreign/MemorySegment;") => Self::Array(Primitive::Byte),
         (Segment, "ofArray", "([C)Ljava/lang/foreign/MemorySegment;") => Self::Array(Primitive::Char),
@@ -502,6 +512,8 @@ impl Method {
             Self::Slicing(factory) => locals = slicing::emit(factory, heap, linker, c)?,
             Self::ArenaOp(op) => locals = op.emit(heap, array, linker, c)?,
             Self::AllocateFrom(op) => locals = op.emit(class, linker, c)?,
+            Self::RunCleanup => locals = cleanup::drain(class, None, linker, c)?,
+            Self::SegmentText => diagnostics::segment_text(heap, linker, c)?,
             Self::Native => native(heap, 0, linker, c),
             Self::Abstract => c.push(W::Unreachable),
             Self::Array(p) => {
@@ -680,7 +692,12 @@ impl Method {
                     W::RefTestNonNull(wasm_encoder::HeapType::Concrete(array)),
                     W::I32Eqz,
                 ]);
-                reject(Builtin::UnsupportedOperationException, linker, c);
+                reject_message(
+                    Builtin::UnsupportedOperationException,
+                    "Not an address to an heap-allocated byte array",
+                    linker,
+                    c,
+                );
                 let buffer = Builtin::Nio(super::nio::Class::ByteBuffer);
                 locals.push(PAYLOAD);
                 for i in 0..3 {

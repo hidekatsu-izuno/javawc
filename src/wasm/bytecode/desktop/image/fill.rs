@@ -30,7 +30,9 @@ const SOURCE_ALPHA: u32 = 20;
 const TRANSLUCENT: u32 = 21;
 const FIRST: u32 = 22;
 const LAST: u32 = 23;
-const REGION: u32 = 24;
+const MULTIPLE: u32 = 24;
+const CURSOR: u32 = 25;
+const REGION: u32 = 26;
 const OPAQUE: i32 = 0xff00_0000u32 as i32;
 
 pub(super) fn emit<R: Read + Seek>(
@@ -80,7 +82,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     rectangle::get(region, CLIP, COMPLEX, code);
-    code.extend([W::If(BlockType::Empty)]);
+    code.extend([W::LocalTee(MULTIPLE), W::If(BlockType::Empty)]);
     rectangle::get(region, CLIP, HANDLE, code);
     code.extend([
         W::LocalSet(REGION),
@@ -88,7 +90,8 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
         W::End,
         W::LocalGet(LEFT),
-        W::LocalSet(FIRST),
+        W::LocalTee(FIRST),
+        W::LocalSet(CURSOR),
         W::LocalGet(RIGHT),
         W::LocalSet(LAST),
     ]);
@@ -128,7 +131,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(REGION),
         W::RefAsNonNull,
         W::LocalGet(ROW),
-        W::LocalGet(FIRST),
+        W::LocalGet(CURSOR),
         W::LocalGet(LAST),
         W::Call(linker.import(Import::GraphicsClipSpan)),
         W::LocalSet(RIGHT),
@@ -185,11 +188,38 @@ pub(super) fn emit<R: Read + Seek>(
 }
 
 fn advance_row(code: &mut Vec<W<'static>>) {
+    // Non-convex paths can cover more than one interval in a scanline.
+    code.extend([
+        W::LocalGet(MULTIPLE),
+        W::I32Const(2),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(RIGHT),
+        W::LocalGet(LEFT),
+        W::I32GtS,
+        W::LocalGet(RIGHT),
+        W::LocalGet(LAST),
+        W::I32LtS,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(RIGHT),
+        W::LocalSet(CURSOR),
+        W::Else,
+        W::LocalGet(FIRST),
+        W::LocalSet(CURSOR),
+        W::LocalGet(ROW),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(ROW),
+        W::End,
+        W::Else,
+    ]);
     code.extend([
         W::LocalGet(ROW),
         W::I32Const(1),
         W::I32Add,
         W::LocalSet(ROW),
+        W::End,
     ]);
 }
 

@@ -60,6 +60,8 @@ public class ScriptEngineProbe {
         System.out.println(c.eval());
         System.out.println(manager.getEngineByExtension("lookup").eval("key"));
         System.out.println(manager.getEngineByMimeType("text/lookup").eval("key"));
+        manager.registerEngineName("wasm", e.getFactory());
+        System.out.println(manager.getEngineByName("wasm").eval("key"));
         manager.registerEngineName("alias", e.getFactory());
         System.out.println(manager.getEngineByName("alias").eval("key"));
         System.out.println(manager.getEngineByName("unknown-engine") == null);

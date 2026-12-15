@@ -1,0 +1,6 @@
+# Keep development builds and test binaries usable on shared workstations.
+[build]
+jobs = 2
+
+[env]
+RUST_TEST_THREADS = "1"

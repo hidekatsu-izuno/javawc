@@ -22,6 +22,7 @@ pub(in crate::wasm::bytecode) enum Op {
     Lookup(bool, &'static str),
     Instance(Class),
     Chain,
+    Structured,
     Enabled(bool),
     NewSpan,
     SetParent(bool),
@@ -52,6 +53,8 @@ impl Op {
         (SpanBuilderImpl, "setNoParent", ROOT) => Self::SetParent(false),
         (SpanBuilder, "startSpan", SPAN) => Self::Abstract,
         (SpanBuilderImpl, "startSpan", SPAN) => Self::Start,
+        (Span, "setAttribute", "(Ljava/lang/String;Lio/opentelemetry/api/common/Value;)Lio/opentelemetry/api/trace/Span;") => Self::Structured,
+        (SpanImpl, "setAttribute", "(Ljava/lang/String;Lio/opentelemetry/api/common/Value;)Lio/opentelemetry/api/trace/Span;") => Self::Chain,
         (Span, "setAttribute", "(Lio/opentelemetry/api/common/AttributeKey;Ljava/lang/Object;)Lio/opentelemetry/api/trace/Span;") => Self::Abstract,
         (SpanImpl, "setAttribute", "(Lio/opentelemetry/api/common/AttributeKey;Ljava/lang/Object;)Lio/opentelemetry/api/trace/Span;") => Self::Chain,
         (Span | SpanImpl, "setAttribute", "(Lio/opentelemetry/api/common/AttributeKey;I)Lio/opentelemetry/api/trace/Span;") => Self::Chain,
@@ -98,6 +101,22 @@ impl Op {
             Self::Instance(k) => singleton(k, l, c),
             Self::Enabled(enabled) => c.push(W::I32Const(enabled as i32)),
             Self::Chain => c.push(W::LocalGet(0)),
+            Self::Structured => {
+                c.extend([
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::LocalGet(2),
+                    W::RefIsNull,
+                    W::I32Or,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(0),
+                ]);
+                attributes::key(8, 1, l, c);
+                c.extend([W::LocalGet(2),trace::call(Span,"setAttribute","(Lio/opentelemetry/api/common/AttributeKey;Ljava/lang/Object;)Lio/opentelemetry/api/trace/Span;",l)?]);
+            }
             Self::NewSpan => c.push(W::StructNewDefault(
                 l.builtin_instance(builtin(SpanBuilderImpl)),
             )),

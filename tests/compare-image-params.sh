@@ -15,3 +15,13 @@ mv "$work/app.jar" "$work/saved.jar"
 "$cli" run "$work/app.wasm" >"$work/out"
 diff -u "$work/ref" "$work/out"
 echo "PASS ImageParamsProbe (Java $version)"
+javac --release 8 -Xlint:-options -d "$work/writer" tests/fixtures/ImageWriterRegionProbe.java
+jar cfe "$work/region.jar" ImageWriterRegionProbe -C "$work/writer" .
+formats=(PNG BMP)
+if (( version >= 9 )); then formats+=(TIFF); fi
+"$java" -Djava.awt.headless=true -jar "$work/region.jar" "${formats[@]}" >"$work/ref"
+"$cli" compile --java-version "$version" "$work/region.jar" -o "$work/region.wasm"
+mv "$work/region.jar" "$work/writer-saved.jar"
+"$cli" run "$work/region.wasm" -- "${formats[@]}" >"$work/out"
+diff -u "$work/ref" "$work/out"
+echo "PASS ImageWriterRegionProbe (Java $version)"

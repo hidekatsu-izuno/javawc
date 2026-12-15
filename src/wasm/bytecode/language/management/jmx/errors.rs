@@ -31,6 +31,7 @@ const TARGET: u32 = THROWABLE_FIELDS.len() as u32;
 pub(in crate::wasm::bytecode) enum Method {
     Plain(bool),
     MessageCause,
+    RemoteCause,
     Wrap(Class, bool),
     Target,
 }
@@ -40,7 +41,9 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Exception | OperationsException | MalformedName | InstanceNotFound | AlreadyExists
             | NotCompliant | AttributeNotFound | InvalidAttribute | Introspection | ServiceNotFound
-            | ListenerNotFound | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
+            | ListenerNotFound | ProviderException | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
+        (ProviderException,"<init>", MESSAGE_CAUSE) => Self::RemoteCause,
+        (ServerErrorException,"<init>","(Ljava/lang/String;Ljava/lang/Error;)V") => Self::RemoteCause,
         (RuntimeBase, "<init>", MESSAGE_CAUSE) => Self::MessageCause,
         (MBeanException | RegistrationException | ReflectionException,
             "<init>", EXCEPTION | EXCEPTION_MESSAGE) => Self::Wrap(class, descriptor == EXCEPTION_MESSAGE),
@@ -54,7 +57,7 @@ impl Method {
             "()Ljava/lang/RuntimeException;") => Self::Target,
         (RuntimeErrorException, "getTargetError", "()Ljava/lang/Error;") => Self::Target,
         (MBeanException | ReflectionException | RuntimeOperationsException | RuntimeMBeanException
-            | RuntimeErrorException, "getCause", "()Ljava/lang/Throwable;") => Self::Target,
+            | ProviderException | ServerErrorException | RuntimeErrorException, "getCause", "()Ljava/lang/Throwable;") => Self::Target,
     }
 
     pub(super) fn flags(self) -> u16 {
@@ -83,7 +86,7 @@ impl Method {
             Self::Wrap(RegistrationException, false) => (EXCEPTION, &[1][..]),
             Self::Wrap(RegistrationException, true) => (EXCEPTION_MESSAGE, &[1, 2][..]),
             Self::Plain(false) | Self::Wrap(_, false) => (EMPTY, &[][..]),
-            Self::Plain(true) => (MESSAGE, &[1][..]),
+            Self::Plain(true) | Self::RemoteCause => (MESSAGE, &[1][..]),
             Self::MessageCause => (MESSAGE_CAUSE, &[1, 2][..]),
             Self::Wrap(_, true) => (MESSAGE, &[2][..]),
             Self::Target => unreachable!(),
@@ -99,11 +102,17 @@ impl Method {
         code.push(W::LocalGet(0));
         code.extend(args.iter().copied().map(W::LocalGet));
         code.push(W::Call(ctor));
-        if matches!(self, Self::Wrap(owner, _) if owner != RegistrationException) {
+        if matches!(self, Self::RemoteCause)
+            || matches!(self, Self::Wrap(owner, _) if owner != RegistrationException)
+        {
             code.extend([
                 W::LocalGet(0),
                 cast(class),
-                W::LocalGet(1),
+                W::LocalGet(if matches!(self, Self::RemoteCause) {
+                    2
+                } else {
+                    1
+                }),
                 W::StructSet {
                     struct_type_index: class,
                     field_index: TARGET,

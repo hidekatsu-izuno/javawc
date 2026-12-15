@@ -1,4 +1,5 @@
 //! JAXP XPath bridge. Compiled expressions are immutable fastxml syntax trees.
+mod bindings;
 mod results;
 use super::{
     Body,
@@ -116,8 +117,8 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             FactoryImpl => &[PAYLOAD, PAYLOAD, I, I, I, I],
-            PathImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
-            Compiled => &[EXT],
+            PathImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, I],
+            Compiled => &[EXT, PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD],
             EvaluationImpl => &[PAYLOAD; 2],
             Cursor => &[PAYLOAD, I],
             NodesImpl => &[PAYLOAD],
@@ -312,6 +313,9 @@ impl Method {
         })
     }
     pub(super) fn find(owner: Class, n: &str, d: &str) -> Option<Self> {
+        if owner == Compiled && n == "resolveBinding" && d == bindings::DESC {
+            return Some(Self(owner, "resolveBinding", bindings::DESC));
+        }
         Self::signatures(owner)
             .find(|&(a, b)| (n, d) == (a, b))
             .map(|(a, b)| Self(owner, a, b))
@@ -327,6 +331,9 @@ impl Method {
         }
     }
     pub(super) fn access(self) -> u16 {
+        if self.1 == "resolveBinding" {
+            return PUBLIC | STATIC | crate::java::classfile::SYNTHETIC;
+        }
         if self.1 == "<init>" {
             return crate::java::classfile::PROTECTED;
         }
@@ -356,6 +363,7 @@ impl Method {
             c.push(W::Unreachable)
         } else {
             match name {
+                "resolveBinding" => locals = bindings::callback(class, l, c)?,
                 "<init>" => {}
                 "getProperty" | "setProperty" => {
                     if owner == Factory {
@@ -409,7 +417,7 @@ impl Method {
                     for i in [0, 1] {
                         field(class, i, 0, c)
                     }
-                    for i in [3, 4] {
+                    for i in [3, 4, 2] {
                         field(class, i, 0, c)
                     }
                     c.push(W::StructNew(l.builtin_instance(Builtin::Xpath(PathImpl))))
@@ -445,6 +453,10 @@ impl Method {
                 "compile" => {
                     locals = vec![EXT, PAYLOAD, PAYLOAD];
                     compile(2, l, c)?;
+                    for i in [0, 1, 7] {
+                        field(class, i, 0, c);
+                    }
+                    c.extend([NIL, NIL]);
                     c.push(W::StructNew(l.builtin_instance(Builtin::Xpath(Compiled))))
                 }
                 "evaluate" | "evaluateExpression" => {
@@ -606,7 +618,7 @@ fn evaluate<R: Read + Seek>(
     } else {
         compile(status + 1, l, c)?
     }
-    c.push(W::RefAsNonNull);
+    c.push(W::LocalSet(mode + 9));
     if desc.contains("InputSource;") {
         nonnull(context, l, c);
         c.extend([
@@ -636,16 +648,9 @@ fn evaluate<R: Read + Seek>(
     throw(Builtin::ClassCastException, l, c);
     c.push(W::End);
     field(node, 0, context, c);
+    c.extend([W::End, W::LocalSet(mode + 10)]);
+    bindings::evaluate(owner, class, mode, context, l, c)?;
     c.extend([
-        W::End,
-        W::I32Const(0),
-        W::ArrayNewDefault(chars),
-        W::LocalGet(mode),
-        W::Call(l.import(Import::XPathEvaluate)),
-        W::LocalSet(status),
-        W::LocalSet(number),
-        W::LocalSet(text),
-        W::LocalSet(list),
         W::LocalGet(status),
         W::I32Const(0),
         W::I32LtS,
@@ -757,6 +762,10 @@ fn evaluate<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         I,
+        EXT,
+        EXT,
+        EXT,
+        PAYLOAD,
     ])
 }
 

@@ -4,17 +4,17 @@ use super::super::reflection::Hint;
 use super::*;
 
 const ARRAYS: Builtin = Builtin::Streams(super::super::streams::Class::Arrays);
-const TYPE_ID: u32 = 2;
-const METHODS: u32 = 3;
-const INDEX: u32 = 4;
-const MEMBER: u32 = 5;
-const NAME: u32 = 6;
-const VALUE: u32 = 7;
-const HASH: u32 = 8;
-const OUTPUT: u32 = 9;
-const TEXT_VALUE: u32 = 10;
-const POSITION: u32 = 11;
-const EMPTY_ARGS: u32 = 12;
+const TYPE_ID: u32 = 3;
+const METHODS: u32 = 4;
+const INDEX: u32 = 5;
+const MEMBER: u32 = 6;
+const NAME: u32 = 7;
+const VALUE: u32 = 8;
+const HASH: u32 = 9;
+const OUTPUT: u32 = 10;
+const TEXT_VALUE: u32 = 11;
+const POSITION: u32 = 12;
+const EMPTY_ARGS: u32 = 13;
 fn word<R: Read + Seek>(name: &str, l: &mut Linker<R>) -> W<'static> {
     W::Call(concat::word(name, l))
 }
@@ -36,38 +36,70 @@ pub(super) fn emit<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let equals = m.name == "equals";
-    let hash = m.name == "hashCode";
-    let mut locals = vec![];
-    if !equals {
-        locals.push(PAYLOAD)
-    }
+    walk(m.name, false, class, l, c)
+}
+
+pub(in crate::wasm::bytecode) fn binding_members<R: Read + Seek>(
+    equals: bool,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    walk(
+        if equals { "equals" } else { "hashCode" },
+        true,
+        class,
+        l,
+        c,
+    )
+}
+
+fn walk<R: Read + Seek>(
+    operation: &str,
+    binding: bool,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let equals = operation == "equals";
+    let hash = operation == "hashCode";
+    // BeanManager takes the annotations as arguments. AnnotationLiteral
+    // uses its receiver as the first operand. Keep scratch locals aligned.
+    let left = u32::from(binding);
+    let right = left + 1;
+    let params = right + u32::from(equals);
+    let mut locals = vec![PAYLOAD; (TYPE_ID - params) as usize];
     locals.extend([
         PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD, INT, PAYLOAD,
     ]);
     let annotation = l.classes.load_builtin(ANNOTATION);
     if equals {
         c.extend([
-            W::LocalGet(0),
-            W::LocalGet(1),
+            W::LocalGet(left),
+            W::LocalGet(right),
             W::RefEq,
             W::If(BlockType::Empty),
             W::I32Const(1),
             W::Return,
             W::End,
-            W::LocalGet(1),
+            W::LocalGet(right),
         ]);
         l.type_test(annotation, c);
         reject(c)
     }
     c.extend([
-        W::LocalGet(0),
-        call(A, "annotationType", CLASS, l)?,
+        W::LocalGet(left),
+        call(
+            if binding { ANNOTATION } else { A },
+            "annotationType",
+            CLASS,
+            l,
+        )?,
         W::LocalSet(TYPE_ID),
     ]);
     if equals {
         c.extend([
-            W::LocalGet(1),
+            W::LocalGet(right),
             call(ANNOTATION, "annotationType", CLASS, l)?,
             W::LocalGet(TYPE_ID),
             W::RefEq,
@@ -122,14 +154,33 @@ pub(super) fn emit<R: Read + Seek>(
         cast(methods),
         W::LocalGet(INDEX),
         W::ArrayGet(methods),
-        W::LocalTee(MEMBER),
+        W::LocalSet(MEMBER),
+    ]);
+    if binding {
+        // Skip before invoking the accessor. Nested annotation values keep
+        // Java annotation equality, including their own nonbinding members.
+        c.extend([
+            W::LocalGet(MEMBER),
+            mirror("jakarta/enterprise/util/Nonbinding", l)?,
+            call(
+                Builtin::Method,
+                "isAnnotationPresent",
+                "(Ljava/lang/Class;)Z",
+                l,
+            )?,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    c.extend([
+        W::LocalGet(MEMBER),
         call(Builtin::Method, "getName", TEXT, l)?,
         W::LocalSet(NAME),
         W::LocalGet(MEMBER),
         W::I32Const(1),
         call(Builtin::Method, "setAccessible", "(Z)V", l)?,
         W::LocalGet(MEMBER),
-        W::LocalGet(0),
+        W::LocalGet(left),
         W::LocalGet(EMPTY_ARGS),
         W::Call(invoke),
         W::LocalSet(VALUE),
@@ -138,7 +189,7 @@ pub(super) fn emit<R: Read + Seek>(
         c.extend([
             W::LocalGet(VALUE),
             W::LocalGet(MEMBER),
-            W::LocalGet(1),
+            W::LocalGet(right),
             W::LocalGet(EMPTY_ARGS),
             W::Call(invoke),
             W::Call(static_call(
@@ -150,6 +201,18 @@ pub(super) fn emit<R: Read + Seek>(
             )?),
         ]);
         reject(c)
+    } else if hash && binding {
+        // Weld hashes the binding members as a map keyed by member name.
+        c.extend([
+            W::LocalGet(HASH),
+            W::LocalGet(NAME),
+            call(Builtin::String, "hashCode", "()I", l)?,
+            W::LocalGet(VALUE),
+            call(Builtin::Object, "hashCode", "()I", l)?,
+            W::I32Xor,
+            W::I32Add,
+            W::LocalSet(HASH),
+        ]);
     } else if hash {
         // deepHashCode([v]) is 31 plus the member's annotation hash, including
         // primitive arrays whose identity hash would otherwise break equality.
@@ -194,6 +257,9 @@ pub(super) fn emit<R: Read + Seek>(
             W::LocalSet(OUTPUT),
         ])
     }
+    if binding {
+        c.push(W::End);
+    }
     c.extend([
         W::LocalGet(INDEX),
         W::I32Const(1),
@@ -205,6 +271,18 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     if equals {
         c.push(W::I32Const(1))
+    } else if hash && binding {
+        // Objects.hash(annotationType, bindingMembers)
+        c.extend([
+            W::I32Const(31),
+            W::LocalGet(TYPE_ID),
+            call(Builtin::Object, "hashCode", "()I", l)?,
+            W::I32Add,
+            W::I32Const(31),
+            W::I32Mul,
+            W::LocalGet(HASH),
+            W::I32Add,
+        ]);
     } else if hash {
         c.push(W::LocalGet(HASH))
     } else {

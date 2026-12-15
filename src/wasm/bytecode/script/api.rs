@@ -2,6 +2,7 @@ use super::{Class, Class::*};
 type Entry = (&'static str, &'static str, &'static [&'static str], u16);
 pub(super) fn entries(kind: Class) -> &'static [Entry] {
     match kind {
+        WasmFactory | WasmEngine | WasmCompiled => provider(kind),
         Compilable => &[
             (
                 "compile",
@@ -384,4 +385,45 @@ pub(super) fn entries(kind: Class) -> &'static [Entry] {
             ("getScopes", "()Ljava/util/List;", &[], 1),
         ],
     }
+}
+
+// Derive concrete signatures from the JSR 223 contracts. Convenience
+// overloads stay on AbstractScriptEngine and CompiledScript.
+fn provider(kind: Class) -> &'static [Entry] {
+    use std::sync::OnceLock;
+    static FACTORY: OnceLock<Vec<Entry>> = OnceLock::new();
+    static ENGINE: OnceLock<Vec<Entry>> = OnceLock::new();
+    static COMPILED: OnceLock<Vec<Entry>> = OnceLock::new();
+    let (cache, parents): (_, &[Class]) = match kind {
+        WasmFactory => (&FACTORY, &[ScriptEngineFactory]),
+        WasmEngine => (&ENGINE, &[AbstractScriptEngine, Compilable, Invocable]),
+        WasmCompiled => (&COMPILED, &[CompiledScript]),
+        _ => unreachable!(),
+    };
+    cache.get_or_init(|| {
+        let mut methods: Vec<Entry> = parents
+            .iter()
+            .flat_map(|&parent| entries(parent))
+            .filter(|entry| entry.3 & 1024 != 0)
+            .map(|&(n, d, e, a)| (n, d, e, a & !1024))
+            .collect();
+        if kind == WasmEngine {
+            methods.push(("getFactory", "()Ljavax/script/ScriptEngineFactory;", &[], 1));
+            methods.push(("createBindings", "()Ljavax/script/Bindings;", &[], 1));
+            methods.push((
+                "eval",
+                "(Ljava/lang/String;Ljavax/script/ScriptContext;)Ljava/lang/Object;",
+                &["javax/script/ScriptException"],
+                1,
+            ));
+            methods.push((
+                "eval",
+                "(Ljava/io/Reader;Ljavax/script/ScriptContext;)Ljava/lang/Object;",
+                &["javax/script/ScriptException"],
+                1,
+            ));
+            methods.push(("close", "()V", &[], 1));
+        }
+        methods
+    })
 }

@@ -1,12 +1,17 @@
-//! CDI programmatic lookup. Views contain an immutable prefix of candidate
-//! records. Iterators own their cursor and instantiate only on next().
+//! CDI programmatic lookup. Views retain every match for further selection.
+//! Only the leading group at the highest priority is visible to get and iteration.
+pub(in crate::wasm::bytecode) mod bindings;
+pub(super) mod configuration;
 mod context;
 pub(super) mod control;
 pub(super) mod conversation;
 mod handles;
-mod points;
+pub(super) mod manager;
+pub(super) mod points;
+mod registration;
 mod se;
 pub(super) mod spi;
+mod synthesis;
 use super::{
     Body,
     documents::{cast, field, nonnull, throw, virtual_call},
@@ -28,8 +33,49 @@ const E: BlockType = BlockType::Empty;
 pub(super) enum Class {
     SeContainer,
     SeContainerInitializer,
+    ScopeContext,
+    ResolvedObserver,
+    PhaseEvent(spi::Class),
+    FactoryBinding,
+    CreatedBean,
+    MemberFactory,
+    MemberProducer,
+    ProducerConfig,
+    PointConfig,
+    ConfiguredProducer,
+    TargetFactory,
+    TargetView,
+    Attributes,
+    CdiManager,
+    Creation,
+    SpiInvocation,
+    InvocationContext,
     Conversation,
     ConversationProxy,
+    ScannedClasses,
+    Messages,
+    MetaAnnotations,
+    SyntheticComponents,
+    SyntheticBeanBuilder,
+    SyntheticObserverBuilder,
+    SyntheticEventContext,
+    SyntheticEventMetadata,
+    Parameters,
+    ClassConfig,
+    FieldConfig,
+    MethodConfig,
+    ParameterConfig,
+    BuildInterceptorInfo,
+    BuildAnnotationInfo,
+    BuildObserverInfo,
+    BuildClassType,
+    BuildParameterizedType,
+    BuildBeanInfo,
+    BuildScopeInfo,
+    BuildParameterInfo,
+    BuildFieldInfo,
+    BuildMethodInfo,
+    BuildClassInfo,
     RequestContextController,
     Controller,
     Context,
@@ -40,8 +86,14 @@ pub(super) enum Class {
     LazyHandle,
     HandleView,
     HandleCursor,
+    InterceptorDescriptor,
+    DecoratorDescriptor,
     BeanDescriptor,
+    BeanMetadata,
+    SerializedBean,
+    SerializedManager,
     Point,
+    TypeSite,
     FieldSite,
     ParameterSite,
     MethodSite,
@@ -54,8 +106,61 @@ impl Class {
     pub(super) const ALL: &[Self] = &[
         SeContainer,
         SeContainerInitializer,
+        ScopeContext,
+        ResolvedObserver,
+        FactoryBinding,
+        PhaseEvent(spi::Class::BeforeBeanDiscovery),
+        PhaseEvent(spi::Class::ProcessAnnotatedType),
+        PhaseEvent(spi::Class::AfterTypeDiscovery),
+        PhaseEvent(spi::Class::ProcessBeanAttributes),
+        PhaseEvent(spi::Class::ProcessInjectionTarget),
+        PhaseEvent(spi::Class::ProcessProducer),
+        PhaseEvent(spi::Class::ProcessInjectionPoint),
+        PhaseEvent(spi::Class::ProcessManagedBean),
+        PhaseEvent(spi::Class::ProcessProducerField),
+        PhaseEvent(spi::Class::ProcessProducerMethod),
+        PhaseEvent(spi::Class::AfterBeanDiscovery),
+        PhaseEvent(spi::Class::AfterDeploymentValidation),
+        PhaseEvent(spi::Class::BeforeShutdown),
+        CreatedBean,
+        MemberFactory,
+        MemberProducer,
+        ProducerConfig,
+        PointConfig,
+        ConfiguredProducer,
+        TargetFactory,
+        TargetView,
+        Attributes,
+        CdiManager,
+        Creation,
+        SpiInvocation,
+        InvocationContext,
         Conversation,
         ConversationProxy,
+        ScannedClasses,
+        Messages,
+        MetaAnnotations,
+        SyntheticComponents,
+        SyntheticBeanBuilder,
+        SyntheticObserverBuilder,
+        SyntheticEventContext,
+        SyntheticEventMetadata,
+        Parameters,
+        ClassConfig,
+        FieldConfig,
+        MethodConfig,
+        ParameterConfig,
+        BuildInterceptorInfo,
+        BuildAnnotationInfo,
+        BuildObserverInfo,
+        BuildClassType,
+        BuildParameterizedType,
+        BuildBeanInfo,
+        BuildScopeInfo,
+        BuildParameterInfo,
+        BuildFieldInfo,
+        BuildMethodInfo,
+        BuildClassInfo,
         RequestContextController,
         Controller,
         Context,
@@ -69,8 +174,14 @@ impl Class {
         LazyHandle,
         HandleView,
         HandleCursor,
+        InterceptorDescriptor,
+        DecoratorDescriptor,
         BeanDescriptor,
+        BeanMetadata,
+        SerializedBean,
+        SerializedManager,
         Point,
+        TypeSite,
         FieldSite,
         ParameterSite,
         MethodSite,
@@ -78,9 +189,67 @@ impl Class {
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
+            ScopeContext => "javawc/internal/CdiScopeContext",
+            ResolvedObserver => "javawc/internal/CdiObserverMethod",
+            FactoryBinding => "javawc/internal/CdiFactoryBinding",
+            PhaseEvent(phase) => match phase {
+                spi::Class::ProcessAnnotatedType => "javawc/internal/CdiProcessAnnotatedType",
+                spi::Class::BeforeBeanDiscovery => "javawc/internal/CdiBeforeBeanDiscovery",
+                spi::Class::ProcessBeanAttributes => "javawc/internal/CdiProcessBeanAttributes",
+                spi::Class::ProcessInjectionTarget => "javawc/internal/CdiProcessInjectionTarget",
+                spi::Class::ProcessProducer => "javawc/internal/CdiProcessProducer",
+                spi::Class::ProcessInjectionPoint => "javawc/internal/CdiProcessInjectionPoint",
+                spi::Class::ProcessManagedBean => "javawc/internal/CdiProcessManagedBean",
+                spi::Class::ProcessProducerField => "javawc/internal/CdiProcessProducerField",
+                spi::Class::ProcessProducerMethod => "javawc/internal/CdiProcessProducerMethod",
+                spi::Class::AfterTypeDiscovery => "javawc/internal/CdiAfterTypeDiscovery",
+                spi::Class::AfterBeanDiscovery => "javawc/internal/CdiAfterBeanDiscovery",
+                spi::Class::AfterDeploymentValidation => {
+                    "javawc/internal/CdiAfterDeploymentValidation"
+                }
+                spi::Class::BeforeShutdown => "javawc/internal/CdiBeforeShutdown",
+                _ => unreachable!(),
+            },
+            CreatedBean => "javawc/internal/CdiCreatedBean",
+            MemberFactory => "javawc/internal/CdiMemberFactory",
+            MemberProducer => "javawc/internal/CdiMemberProducer",
+            ProducerConfig => "javawc/internal/CdiProducerConfig",
+            PointConfig => "javawc/internal/CdiPointConfig",
+            ConfiguredProducer => "javawc/internal/CdiConfiguredProducer",
+            TargetFactory => "javawc/internal/CdiTargetFactory",
+            TargetView => "javawc/internal/CdiTarget",
+            Attributes => "javawc/internal/CdiBeanAttributes",
+            CdiManager => "javawc/internal/CdiManager",
+            Creation => "javawc/internal/CdiCreation",
             SeContainer => "jakarta/enterprise/inject/se/SeContainer",
             SeContainerInitializer => "jakarta/enterprise/inject/se/SeContainerInitializer",
+            SpiInvocation => "javawc/internal/CdiSpiInvocation",
+            InvocationContext => "jakarta/interceptor/InvocationContext",
             Conversation => "jakarta/enterprise/context/Conversation",
+            MetaAnnotations => "javawc/internal/CdiMetaAnnotations",
+            SyntheticComponents => "javawc/internal/CdiSyntheticComponents",
+            SyntheticBeanBuilder => "javawc/internal/CdiSyntheticBeanBuilder",
+            SyntheticObserverBuilder => "javawc/internal/CdiSyntheticObserverBuilder",
+            SyntheticEventContext => "javawc/internal/CdiSyntheticEventContext",
+            SyntheticEventMetadata => "javawc/internal/CdiSyntheticEventMetadata",
+            Parameters => "javawc/internal/CdiParameters",
+            ClassConfig => "javawc/internal/CdiClassConfig",
+            FieldConfig => "javawc/internal/CdiFieldConfig",
+            MethodConfig => "javawc/internal/CdiMethodConfig",
+            ParameterConfig => "javawc/internal/CdiParameterConfig",
+            BuildInterceptorInfo => "javawc/internal/CdiBuildInterceptorInfo",
+            BuildAnnotationInfo => "javawc/internal/CdiBuildAnnotationInfo",
+            BuildObserverInfo => "javawc/internal/CdiBuildObserverInfo",
+            BuildClassType => "javawc/internal/CdiBuildClassType",
+            BuildParameterizedType => "javawc/internal/CdiBuildParameterizedType",
+            BuildBeanInfo => "javawc/internal/CdiBuildBeanInfo",
+            BuildScopeInfo => "javawc/internal/CdiBuildScopeInfo",
+            BuildParameterInfo => "javawc/internal/CdiBuildParameterInfo",
+            BuildFieldInfo => "javawc/internal/CdiBuildFieldInfo",
+            BuildMethodInfo => "javawc/internal/CdiBuildMethodInfo",
+            BuildClassInfo => "javawc/internal/CdiBuildClassInfo",
+            Messages => "javawc/internal/CdiMessages",
+            ScannedClasses => "javawc/internal/CdiScannedClasses",
             ConversationProxy => "javawc/internal/CdiConversation",
             RequestContextController => {
                 "jakarta/enterprise/context/control/RequestContextController"
@@ -92,11 +261,17 @@ impl Class {
             HandleView => "javawc/internal/CdiHandles",
             HandleCursor => "javawc/internal/CdiHandleIterator",
             Point => "javawc/internal/CdiPoint",
+            TypeSite => "javawc/internal/CdiTypeSite",
             FieldSite => "javawc/internal/CdiFieldSite",
             ParameterSite => "javawc/internal/CdiParameterSite",
             MethodSite => "javawc/internal/CdiMethodSite",
             ConstructorSite => "javawc/internal/CdiConstructorSite",
+            InterceptorDescriptor => "javawc/internal/CdiInterceptor",
+            DecoratorDescriptor => "javawc/internal/CdiDecorator",
             BeanDescriptor => "javawc/internal/CdiBean",
+            BeanMetadata => "javawc/internal/CdiBeanMetadata",
+            SerializedBean => "javawc/cdi/SerializedBean",
+            SerializedManager => "javawc/cdi/SerializedManager",
             Instance => "jakarta/enterprise/inject/Instance",
             View => "javawc/internal/CdiInstance",
             Cursor => "javawc/internal/CdiIterator",
@@ -114,7 +289,8 @@ impl Class {
         }
         if matches!(
             self,
-            Conversation
+            InvocationContext
+                | Conversation
                 | RequestContextController
                 | Context
                 | AlterableContext
@@ -133,9 +309,56 @@ impl Class {
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
+            ScopeContext => vec![B(AlterableContext)],
+            ResolvedObserver => vec![Builtin::CdiSpi(spi::Class::ObserverMethod)],
+            FactoryBinding => vec![],
+            PhaseEvent(phase) => vec![Builtin::CdiSpi(phase)],
+            CreatedBean => vec![Builtin::CdiSpi(spi::Class::Bean)],
+            MemberFactory => vec![Builtin::CdiSpi(spi::Class::ProducerFactory)],
+            MemberProducer | ConfiguredProducer => vec![Builtin::CdiSpi(spi::Class::Producer)],
+            ProducerConfig => vec![Builtin::CdiSpi(spi::Class::ProducerConfigurator)],
+            PointConfig => vec![Builtin::CdiSpi(spi::Class::InjectionPointConfigurator)],
+            TargetFactory => vec![Builtin::CdiSpi(spi::Class::InjectionTargetFactory)],
+            TargetView => vec![Builtin::CdiSpi(spi::Class::InjectionTarget)],
+            Attributes => vec![Builtin::CdiSpi(spi::Class::BeanAttributes)],
+            CdiManager => vec![
+                Builtin::CdiSpi(spi::Class::BeanManager),
+                Builtin::Serializable,
+            ],
+            Creation => vec![B(CreationalContext)],
             SeContainerInitializer => vec![],
             SeContainer => vec![B(Instance), Builtin::AutoCloseable],
-            Conversation | RequestContextController => vec![],
+            SpiInvocation => vec![B(InvocationContext)],
+            InvocationContext | Conversation | RequestContextController => vec![],
+            MetaAnnotations => vec![Builtin::CdiSpi(spi::Class::BceMetaAnnotations)],
+            SyntheticComponents => vec![Builtin::CdiSpi(spi::Class::BceSyntheticComponents)],
+            SyntheticBeanBuilder => vec![Builtin::CdiSpi(spi::Class::BceSyntheticBeanBuilder)],
+            SyntheticObserverBuilder => {
+                vec![Builtin::CdiSpi(spi::Class::BceSyntheticObserverBuilder)]
+            }
+            SyntheticEventContext => vec![Builtin::CdiSpi(spi::Class::EventContext)],
+            SyntheticEventMetadata => vec![Builtin::CdiSpi(spi::Class::EventMetadata)],
+            Parameters => vec![Builtin::CdiSpi(spi::Class::BceParameters)],
+            ClassConfig => vec![Builtin::CdiSpi(spi::Class::BceClassConfig)],
+            FieldConfig => vec![Builtin::CdiSpi(spi::Class::BceFieldConfig)],
+            MethodConfig => vec![Builtin::CdiSpi(spi::Class::BceMethodConfig)],
+            ParameterConfig => vec![Builtin::CdiSpi(spi::Class::BceParameterConfig)],
+            BuildInterceptorInfo => vec![Builtin::CdiSpi(spi::Class::BceInterceptorInfo)],
+            BuildAnnotationInfo => vec![Builtin::CdiSpi(spi::Class::ModelAnnotationInfo)],
+            BuildObserverInfo => vec![Builtin::CdiSpi(spi::Class::BceObserverInfo)],
+            BuildClassType => vec![Builtin::CdiSpi(spi::Class::ModelClassType)],
+            BuildParameterizedType => vec![Builtin::CdiSpi(spi::Class::ModelParameterizedType)],
+            BuildBeanInfo => vec![Builtin::CdiSpi(spi::Class::BceBeanInfo)],
+            BuildScopeInfo => vec![Builtin::CdiSpi(spi::Class::BceScopeInfo)],
+            BuildParameterInfo => vec![Builtin::CdiSpi(spi::Class::ModelParameterInfo)],
+            BuildFieldInfo => vec![Builtin::CdiSpi(spi::Class::ModelFieldInfo)],
+            BuildMethodInfo => vec![Builtin::CdiSpi(spi::Class::ModelMethodInfo)],
+            BuildClassInfo => vec![Builtin::CdiSpi(spi::Class::ModelClassInfo)],
+            Messages => vec![Builtin::CdiSpi(spi::Class::BceMessages)],
+            ScannedClasses => vec![
+                Builtin::by_name("jakarta/enterprise/inject/build/compatible/spi/ScannedClasses")
+                    .unwrap(),
+            ],
             ConversationProxy => vec![
                 B(Conversation),
                 Builtin::by_name("java/io/Serializable").unwrap(),
@@ -155,6 +378,9 @@ impl Class {
             Point => {
                 vec![Builtin::by_name("jakarta/enterprise/inject/spi/InjectionPoint").unwrap()]
             }
+            TypeSite => {
+                vec![Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedType").unwrap()]
+            }
             FieldSite => {
                 vec![Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedField").unwrap()]
             }
@@ -167,7 +393,18 @@ impl Class {
             ConstructorSite => vec![
                 Builtin::by_name("jakarta/enterprise/inject/spi/AnnotatedConstructor").unwrap(),
             ],
+            InterceptorDescriptor => vec![
+                Builtin::CdiSpi(spi::Class::Interceptor),
+                Builtin::CdiSpi(spi::Class::PassivationCapable),
+            ],
+            DecoratorDescriptor => vec![
+                Builtin::CdiSpi(spi::Class::Decorator),
+                Builtin::CdiSpi(spi::Class::PassivationCapable),
+            ],
+            BeanMetadata => vec![Builtin::CdiSpi(spi::Class::Bean), Builtin::Serializable],
+            SerializedBean | SerializedManager => vec![Builtin::Serializable],
             BeanDescriptor => vec![
+                Builtin::CdiSpi(spi::Class::PassivationCapable),
                 Builtin::by_name("jakarta/enterprise/inject/spi/Bean").unwrap(),
                 Builtin::by_name(PROVIDER).unwrap(),
             ],
@@ -177,9 +414,44 @@ impl Class {
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            ResolvedObserver => &[
+                I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I,
+            ],
+            BeanMetadata => &[PAYLOAD, I],
+            SerializedBean => &[I, PAYLOAD],
+            SerializedManager => &[I],
+            // Dependent queue, incomplete instance and owning Contextual.
+            Creation => &[PAYLOAD; 4],
+            ScopeContext => &[PAYLOAD],
+            SpiInvocation => &[PAYLOAD, PAYLOAD, PAYLOAD, I, I],
+            PhaseEvent(
+                spi::Class::ProcessManagedBean
+                | spi::Class::ProcessProducerField
+                | spi::Class::ProcessProducerMethod,
+            ) => &[PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD],
+            PhaseEvent(spi::Class::ProcessBeanAttributes | spi::Class::ProcessInjectionTarget) => {
+                &[PAYLOAD, I, PAYLOAD, PAYLOAD]
+            }
+            PhaseEvent(spi::Class::ProcessProducer) => &[PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD, I],
+            ProducerConfig | ConfiguredProducer => &[PAYLOAD; 4],
+            PhaseEvent(spi::Class::ProcessInjectionPoint) => &[PAYLOAD, I, PAYLOAD, PAYLOAD, I],
+            PointConfig => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
+            PhaseEvent(_) => &[PAYLOAD, I],
+            FactoryBinding => &[PAYLOAD],
+            CreatedBean => &[PAYLOAD, PAYLOAD, PAYLOAD, I],
+            MemberFactory => &[PAYLOAD, PAYLOAD, PAYLOAD, I],
+            MemberProducer => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
+            TargetFactory => &[PAYLOAD, PAYLOAD],
+            TargetView => &[PAYLOAD; 5],
+            Attributes => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I],
+            CdiManager => &[I, PAYLOAD],
             SeContainer | SeContainerInitializer => &[],
-            Conversation
+            InvocationContext
+            | Conversation
             | ConversationProxy
+            | ScannedClasses
+            | Messages
+            | MetaAnnotations
             | RequestContextController
             | Controller
             | Context
@@ -188,17 +460,67 @@ impl Class {
             | CreationalContext
             | Instance
             | Handle => &[],
-            Point => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I],
-            FieldSite | ParameterSite | MethodSite | ConstructorSite => {
-                &[PAYLOAD, PAYLOAD, I, PAYLOAD]
+            ClassConfig
+            | FieldConfig
+            | MethodConfig
+            | BuildFieldInfo
+            | BuildMethodInfo
+            | BuildClassInfo
+            | ParameterConfig
+            | BuildAnnotationInfo
+            | BuildInterceptorInfo
+            | BuildObserverInfo
+            | BuildClassType
+            | BuildParameterizedType
+            | BuildBeanInfo
+            | BuildScopeInfo
+            | BuildParameterInfo => &[I],
+            SyntheticComponents => &[PAYLOAD],
+            SyntheticBeanBuilder | SyntheticObserverBuilder => &[I],
+            SyntheticEventContext => &[PAYLOAD; 2],
+            SyntheticEventMetadata => &[PAYLOAD, PAYLOAD, I],
+            Parameters => &[PAYLOAD],
+            Point => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, I, PAYLOAD],
+            TypeSite => &[PAYLOAD; 7],
+            ParameterSite => &[PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD],
+            FieldSite | MethodSite | ConstructorSite => {
+                &[PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
             }
-            BeanDescriptor => &[
-                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD, PAYLOAD, I,
-                PAYLOAD,
-            ],
-            LazyHandle => &[PAYLOAD, PAYLOAD, I],
-            HandleView | View => &[PAYLOAD, I],
-            HandleCursor | Cursor => &[PAYLOAD, I, I],
+            // Internal descriptors share the Bean accessors, including the
+            // injection point cache and provider queue, in their first 15 slots.
+            DecoratorDescriptor | InterceptorDescriptor | BeanDescriptor => {
+                const FIELDS: &[ValType] = &[
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    I,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    I,
+                    PAYLOAD,
+                    I,
+                    ValType::I64,
+                    I,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                    PAYLOAD,
+                ];
+                match self {
+                    // Bean fields 17 and 18 hold the extension manager and optional client.
+                    InterceptorDescriptor => &FIELDS[..17],
+                    DecoratorDescriptor => &FIELDS[..18],
+                    _ => FIELDS,
+                }
+            }
+            LazyHandle => &[PAYLOAD, PAYLOAD, I, PAYLOAD],
+            HandleView => &[PAYLOAD, I, PAYLOAD],
+            View => &[PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD],
+            HandleCursor | Cursor => &[PAYLOAD, I, I, PAYLOAD],
         }
     }
 }
@@ -207,8 +529,160 @@ pub(super) struct Method(Class, &'static str, &'static str);
 impl Method {
     pub(super) fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         let api: &[(&str, &str)] = match class {
+            ScopeContext => manager::contexts::API,
+            ResolvedObserver | FactoryBinding | PointConfig => &[],
+            CreatedBean => context::signatures(Contextual),
+            PhaseEvent(_) | MemberFactory | MemberProducer | ProducerConfig
+            | ConfiguredProducer | TargetFactory | Attributes => &[],
+            TargetView => &[
+                (
+                    "produce",
+                    "(Ljakarta/enterprise/context/spi/CreationalContext;)Ljava/lang/Object;",
+                ),
+                ("dispose", "(Ljava/lang/Object;)V"),
+                ("getInjectionPoints", "()Ljava/util/Set;"),
+            ],
+            CdiManager => &[
+                (
+                    "getExtension",
+                    "(Ljava/lang/Class;)Ljakarta/enterprise/inject/spi/Extension;",
+                ),
+                (
+                    "createBean",
+                    "(Ljakarta/enterprise/inject/spi/BeanAttributes;Ljava/lang/Class;Ljakarta/enterprise/inject/spi/InjectionTargetFactory;)Ljakarta/enterprise/inject/spi/Bean;",
+                ),
+                (
+                    "createBean",
+                    "(Ljakarta/enterprise/inject/spi/BeanAttributes;Ljava/lang/Class;Ljakarta/enterprise/inject/spi/ProducerFactory;)Ljakarta/enterprise/inject/spi/Bean;",
+                ),
+                (
+                    "getProducerFactory",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedField;Ljakarta/enterprise/inject/spi/Bean;)Ljakarta/enterprise/inject/spi/ProducerFactory;",
+                ),
+                (
+                    "getProducerFactory",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedMethod;Ljakarta/enterprise/inject/spi/Bean;)Ljakarta/enterprise/inject/spi/ProducerFactory;",
+                ),
+                (
+                    "getInjectionTargetFactory",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedType;)Ljakarta/enterprise/inject/spi/InjectionTargetFactory;",
+                ),
+                (
+                    "createBeanAttributes",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedType;)Ljakarta/enterprise/inject/spi/BeanAttributes;",
+                ),
+                (
+                    "createBeanAttributes",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedMember;)Ljakarta/enterprise/inject/spi/BeanAttributes;",
+                ),
+                (
+                    "resolveInterceptors",
+                    "(Ljakarta/enterprise/inject/spi/InterceptionType;[Ljava/lang/annotation/Annotation;)Ljava/util/List;",
+                ),
+                (
+                    "resolveDecorators",
+                    "(Ljava/util/Set;[Ljava/lang/annotation/Annotation;)Ljava/util/List;",
+                ),
+                (
+                    "matchesDelegate",
+                    "(Ljava/util/Set;Ljava/util/Set;Ljava/lang/reflect/Type;Ljava/util/Set;)Z",
+                ),
+                (
+                    "getPassivationCapableBean",
+                    "(Ljava/lang/String;)Ljakarta/enterprise/inject/spi/Bean;",
+                ),
+                (
+                    "validate",
+                    "(Ljakarta/enterprise/inject/spi/InjectionPoint;)V",
+                ),
+                (
+                    "createInjectionPoint",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedField;)Ljakarta/enterprise/inject/spi/InjectionPoint;",
+                ),
+                (
+                    "createInjectionPoint",
+                    "(Ljakarta/enterprise/inject/spi/AnnotatedParameter;)Ljakarta/enterprise/inject/spi/InjectionPoint;",
+                ),
+                (
+                    "getInjectableReference",
+                    "(Ljakarta/enterprise/inject/spi/InjectionPoint;Ljakarta/enterprise/context/spi/CreationalContext;)Ljava/lang/Object;",
+                ),
+                (
+                    "createAnnotatedType",
+                    "(Ljava/lang/Class;)Ljakarta/enterprise/inject/spi/AnnotatedType;",
+                ),
+                (
+                    "getStereotypeDefinition",
+                    "(Ljava/lang/Class;)Ljava/util/Set;",
+                ),
+                (
+                    "getInterceptorBindingDefinition",
+                    "(Ljava/lang/Class;)Ljava/util/Set;",
+                ),
+                ("isPassivatingScope", "(Ljava/lang/Class;)Z"),
+                (
+                    "areQualifiersEquivalent",
+                    "(Ljava/lang/annotation/Annotation;Ljava/lang/annotation/Annotation;)Z",
+                ),
+                (
+                    "areInterceptorBindingsEquivalent",
+                    "(Ljava/lang/annotation/Annotation;Ljava/lang/annotation/Annotation;)Z",
+                ),
+                (
+                    "getQualifierHashCode",
+                    "(Ljava/lang/annotation/Annotation;)I",
+                ),
+                (
+                    "getInterceptorBindingHashCode",
+                    "(Ljava/lang/annotation/Annotation;)I",
+                ),
+            ],
+            Creation => context::signatures(CreationalContext),
             SeContainer | SeContainerInitializer => se::signatures(class),
+            SpiInvocation | InvocationContext => &[
+                ("getTarget", GET),
+                ("getTimer", GET),
+                ("getMethod", "()Ljava/lang/reflect/Method;"),
+                ("getConstructor", "()Ljava/lang/reflect/Constructor;"),
+                ("getParameters", "()[Ljava/lang/Object;"),
+                ("setParameters", "([Ljava/lang/Object;)V"),
+                ("getContextData", "()Ljava/util/Map;"),
+                ("proceed", GET),
+                ("getInterceptorBindings", "()Ljava/util/Set;"),
+                (
+                    "getInterceptorBinding",
+                    "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;",
+                ),
+                (
+                    "getInterceptorBindings",
+                    "(Ljava/lang/Class;)Ljava/util/Set;",
+                ),
+            ],
             Conversation | ConversationProxy => conversation::METHODS,
+            SyntheticComponents
+            | SyntheticBeanBuilder
+            | SyntheticObserverBuilder
+            | SyntheticEventContext
+            | SyntheticEventMetadata
+            | Parameters
+            | Messages
+            | MetaAnnotations
+            | ClassConfig
+            | FieldConfig
+            | MethodConfig
+            | BuildFieldInfo
+            | BuildMethodInfo
+            | BuildClassInfo
+            | ParameterConfig
+            | BuildAnnotationInfo
+            | BuildInterceptorInfo
+            | BuildObserverInfo
+            | BuildClassType
+            | BuildParameterizedType
+            | BuildBeanInfo
+            | BuildScopeInfo
+            | BuildParameterInfo => &[],
+            ScannedClasses => &[("add", "(Ljava/lang/String;)V")],
             RequestContextController | Controller => &[("activate", "()Z"), ("deactivate", "()V")],
             Context | AlterableContext | Contextual | CreationalContext => {
                 context::signatures(class)
@@ -241,22 +715,156 @@ impl Method {
                 ("destroy", "()V"),
                 ("close", "()V"),
             ],
-            Point | FieldSite | ParameterSite | MethodSite | ConstructorSite => points::api(class),
-            BeanDescriptor => handles::BEAN_API,
+            Point | TypeSite | FieldSite | ParameterSite | MethodSite | ConstructorSite => {
+                points::api(class)
+            }
+            BeanMetadata => &handles::BEAN_API[2..],
+            SerializedBean | SerializedManager => &[("readResolve", GET)],
+            InterceptorDescriptor | DecoratorDescriptor | BeanDescriptor => handles::BEAN_API,
             HandleView => &[("iterator", ITER)],
             HandleCursor | Cursor => &[("hasNext", "()Z"), ("next", GET)],
         };
         api.iter()
             .copied()
             .chain(
+                [("writeReplace", GET)]
+                    .into_iter()
+                    .filter(move |_| matches!(class, BeanMetadata | CdiManager)),
+            )
+            .chain(
+                [("equals", "(Ljava/lang/Object;)Z"), ("hashCode", "()I")]
+                    .into_iter()
+                    .filter(move |_| matches!(class, BeanMetadata | BeanDescriptor)),
+            )
+            .chain(
                 [("get", GET), ("iterator", ITER)]
                     .into_iter()
                     .filter(move |_| class == View),
             )
+            .chain(
+                match class {
+                    InterceptorDescriptor => Some(spi::Class::Interceptor),
+                    DecoratorDescriptor => Some(spi::Class::Decorator),
+                    ResolvedObserver => Some(spi::Class::ObserverMethod),
+                    MemberFactory => Some(spi::Class::ProducerFactory),
+                    MemberProducer | ConfiguredProducer => Some(spi::Class::Producer),
+                    ProducerConfig => Some(spi::Class::ProducerConfigurator),
+                    PointConfig => Some(spi::Class::InjectionPointConfigurator),
+                    TargetFactory => Some(spi::Class::InjectionTargetFactory),
+                    TargetView => Some(spi::Class::InjectionTarget),
+                    PhaseEvent(phase) => Some(phase),
+                    Attributes | CreatedBean => Some(spi::Class::BeanAttributes),
+                    CdiManager => Some(spi::Class::BeanContainer),
+                    Messages => Some(spi::Class::BceMessages),
+                    MetaAnnotations => Some(spi::Class::BceMetaAnnotations),
+                    SyntheticComponents => Some(spi::Class::BceSyntheticComponents),
+                    SyntheticBeanBuilder => Some(spi::Class::BceSyntheticBeanBuilder),
+                    SyntheticObserverBuilder => Some(spi::Class::BceSyntheticObserverBuilder),
+                    SyntheticEventContext => Some(spi::Class::EventContext),
+                    SyntheticEventMetadata => Some(spi::Class::EventMetadata),
+                    Parameters => Some(spi::Class::BceParameters),
+                    ClassConfig => Some(spi::Class::BceClassConfig),
+                    FieldConfig => Some(spi::Class::BceFieldConfig),
+                    MethodConfig => Some(spi::Class::BceMethodConfig),
+                    ParameterConfig => Some(spi::Class::BceParameterConfig),
+                    BuildInterceptorInfo => Some(spi::Class::BceBeanInfo),
+                    BuildAnnotationInfo => Some(spi::Class::ModelAnnotationInfo),
+                    BuildObserverInfo => Some(spi::Class::BceObserverInfo),
+                    BuildClassType => Some(spi::Class::ModelClassType),
+                    BuildParameterizedType => Some(spi::Class::ModelParameterizedType),
+                    BuildBeanInfo => Some(spi::Class::BceBeanInfo),
+                    BuildScopeInfo => Some(spi::Class::BceScopeInfo),
+                    BuildParameterInfo => Some(spi::Class::ModelParameterInfo),
+                    BuildFieldInfo => Some(spi::Class::ModelFieldInfo),
+                    BuildMethodInfo => Some(spi::Class::ModelMethodInfo),
+                    BuildClassInfo => Some(spi::Class::ModelClassInfo),
+                    _ => None,
+                }
+                .into_iter()
+                .flat_map(spi::Method::signatures)
+                .filter(move |&(name, desc)| match class {
+                    CdiManager => {
+                        manager::is_role_query(name)
+                            || matches!(
+                                name,
+                                "createInstance"
+                                    | "resolveObserverMethods"
+                                    | "isMatchingBean"
+                                    | "isMatchingEvent"
+                                    | "getContext"
+                                    | "getContexts"
+                                    | "createCreationalContext"
+                                    | "getReference"
+                                    | "getBeans"
+                                    | "resolve"
+                                    | "getEvent"
+                            )
+                    }
+                    TargetFactory => name != "configure",
+                    MetaAnnotations => name != "addContext",
+                    BuildAnnotationInfo => name == "declaration",
+                    BuildObserverInfo => name != "qualifiers",
+                    BuildClassType => name == "declaration",
+                    BuildParameterizedType => name == "genericClass",
+                    BuildBeanInfo | BuildInterceptorInfo => matches!(
+                        name,
+                        "scope"
+                            | "name"
+                            | "declaringClass"
+                            | "isClassBean"
+                            | "isProducerMethod"
+                            | "isProducerField"
+                            | "isSynthetic"
+                            | "producerMethod"
+                            | "producerField"
+                            | "isAlternative"
+                            | "priority"
+                            | "isInterceptor"
+                    ),
+                    BuildParameterInfo => matches!(name, "name" | "declaringMethod"),
+                    BuildFieldInfo | BuildMethodInfo if name == "declaringClass" => true,
+                    BuildMethodInfo | MethodConfig if name == "parameters" => true,
+                    BuildClassInfo | BuildFieldInfo | BuildMethodInfo => matches!(
+                        name,
+                        "name"
+                            | "isConstructor"
+                            | "isStatic"
+                            | "isAbstract"
+                            | "isFinal"
+                            | "modifiers"
+                            | "isInterface"
+                            | "isEnum"
+                            | "isAnnotation"
+                    ),
+                    ClassConfig | FieldConfig | MethodConfig | ParameterConfig => {
+                        name == "info"
+                            || name == "addAnnotation" && desc.starts_with("(Ljava/lang/Class;)")
+                    }
+                    _ => true,
+                }),
+            )
+            .chain(
+                spi::Method::signatures(spi::Class::ProcessBean).filter(move |_| {
+                    matches!(
+                        class,
+                        PhaseEvent(
+                            spi::Class::ProcessManagedBean
+                                | spi::Class::ProcessProducerField
+                                | spi::Class::ProcessProducerMethod
+                        )
+                    )
+                }),
+            )
+            .chain(spi::Method::signatures(spi::Class::Bean).filter(move |_| class == CreatedBean))
+            .chain(
+                spi::Method::signatures(spi::Class::BceInterceptorInfo).filter(
+                    move |&(name, _)| class == BuildInterceptorInfo && name != "isInterceptor",
+                ),
+            )
             .chain(points::ANNOTATED.iter().copied().filter(move |_| {
                 matches!(
                     class,
-                    FieldSite | ParameterSite | ConstructorSite | MethodSite
+                    TypeSite | FieldSite | ParameterSite | ConstructorSite | MethodSite
                 )
             }))
     }
@@ -272,10 +880,23 @@ impl Method {
         if matches!(self.0, SeContainer | SeContainerInitializer) {
             return se::access(self.1);
         }
+        if self.0 == InvocationContext
+            && matches!(self.1, "getInterceptorBinding" | "getInterceptorBindings")
+        {
+            return PUBLIC;
+        }
+        if matches!(
+            (self.0, self.1),
+            (BeanMetadata | CdiManager, "writeReplace")
+                | (SerializedBean | SerializedManager, "readResolve")
+        ) {
+            return crate::java::classfile::PRIVATE;
+        }
         let mut flags = PUBLIC;
         if matches!(
             self.0,
-            Conversation
+            InvocationContext
+                | Conversation
                 | RequestContextController
                 | Context
                 | AlterableContext
@@ -302,10 +923,81 @@ impl Method {
         if matches!(owner, SeContainer | SeContainerInitializer) {
             return se::emit(n, class, l, code);
         }
+        if matches!(
+            owner,
+            SyntheticComponents
+                | SyntheticBeanBuilder
+                | SyntheticObserverBuilder
+                | SyntheticEventContext
+                | SyntheticEventMetadata
+                | Parameters
+        ) {
+            return synthesis::emit(self, class, l, code);
+        }
+        if owner == InvocationContext && self.access() & ABSTRACT == 0 {
+            return bindings::emit(class, n, descriptor, l, code);
+        }
         let c = &mut code;
         let mut locals = vec![];
         let array = l.classes.load("[Ljava/lang/Object;")?;
         match (owner, n) {
+            (PointConfig, _) => configuration::point::emit(n, descriptor, class, l, c)?,
+            (ProducerConfig | ConfiguredProducer, _) => configuration::emit(n, class, l, c)?,
+            (PhaseEvent(_), _) => {
+                // Container lifecycle methods are only legal during notification.
+                field(class, 1, 0, c);
+                c.push(W::If(E));
+                throw(Builtin::IllegalStateException, l, c);
+                c.push(W::End);
+                if n == "getAnnotatedType" && owner == PhaseEvent(spi::Class::ProcessAnnotatedType)
+                {
+                    field(class, 0, 0, c);
+                } else if matches!(
+                    n,
+                    "getAnnotated"
+                        | "getInjectionPoint"
+                        | "getAnnotatedType"
+                        | "getAnnotatedMember"
+                        | "getAnnotatedBeanClass"
+                        | "getAnnotatedProducerField"
+                        | "getAnnotatedProducerMethod"
+                ) {
+                    field(class, 2, 0, c);
+                } else if matches!(n, "getBean" | "getBeanAttributes") {
+                    field(class, 3, 0, c);
+                } else if matches!(n, "getProducer" | "getInjectionTarget") {
+                    configuration::current(class, l, c);
+                } else if matches!(n, "setInjectionPoint" | "configureInjectionPoint") {
+                    locals = configuration::point::event(n, class, l, c)?;
+                } else if n == "setInjectionTarget" {
+                    configuration::replace(class, l, c);
+                } else if matches!(n, "setProducer" | "configureProducer") {
+                    configuration::event(n, class, l, c)?;
+                } else if n == "getAnnotatedDisposedParameter" {
+                    field(class, 4, 0, c);
+                } else if n == "addScope" {
+                    super::servlet::deployment::injection::kinds::add_scope(l, c)?;
+                } else if n == "addContext" {
+                    locals = manager::contexts::register(class, l, c)?;
+                } else if matches!(n, "addDeploymentProblem" | "addDefinitionError") {
+                    nonnull(1, l, c);
+                    field(class, 0, 0, c);
+                    c.extend([
+                        W::RefIsNull,
+                        W::If(E),
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(1),
+                        W::StructSet {
+                            struct_type_index: class,
+                            field_index: 0,
+                        },
+                        W::End,
+                    ]);
+                } else {
+                    throw(Builtin::UnsupportedOperationException, l, c);
+                }
+            }
             (Instance, "isResolvable") => {
                 c.extend([
                     W::LocalGet(0),
@@ -320,10 +1012,236 @@ impl Method {
                 ]);
             }
             (View | Instance, "stream" | "handlesStream") => handles::stream(n, class, l, c)?,
+            (MethodConfig | BuildMethodInfo, "parameters")
+            | (BuildInterceptorInfo, "interceptorBindings") => {
+                use crate::wasm::archive_runtime::Import;
+                let bindings = owner == BuildInterceptorInfo;
+                let parameter = match owner {
+                    MethodConfig => ParameterConfig,
+                    BuildInterceptorInfo => BuildAnnotationInfo,
+                    _ => BuildParameterInfo,
+                };
+                let layout = l.builtin_instance(B(parameter));
+                locals.extend([PAYLOAD, I, I]);
+                field(class, 0, 0, c);
+                c.extend([
+                    W::I32Const(if bindings { 23 } else { 3 }),
+                    W::Call(l.import(Import::CdiTargetInfo)),
+                    W::LocalTee(2),
+                    W::ArrayNewDefault(array),
+                    W::LocalSet(1),
+                    W::Block(E),
+                    W::Loop(E),
+                    W::LocalGet(3),
+                    W::LocalGet(2),
+                    W::I32GeU,
+                    W::BrIf(1),
+                    W::LocalGet(1),
+                    cast(array),
+                    W::LocalGet(3),
+                ]);
+                field(class, 0, 0, c);
+                c.push(W::LocalGet(3));
+                if bindings {
+                    c.extend([
+                        W::I32Const(24),
+                        W::I32Add,
+                        W::Call(l.import(Import::CdiTargetInfo)),
+                    ]);
+                } else {
+                    c.push(W::Call(l.import(Import::CdiParameter)));
+                }
+                c.extend([
+                    W::StructNew(layout),
+                    W::ArraySet(array),
+                    W::LocalGet(3),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(3),
+                    W::Br(0),
+                    W::End,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(super::instant::static_call(
+                        class,
+                        Builtin::by_name("java/util/List").unwrap(),
+                        "of",
+                        "([Ljava/lang/Object;)Ljava/util/List;",
+                        l,
+                    )?),
+                ]);
+            }
+            (BuildFieldInfo | BuildMethodInfo, "declaringClass") => {
+                field(class, 0, 0, c);
+                c.extend([
+                    W::I32Const(5),
+                    W::Call(l.import(crate::wasm::archive_runtime::Import::CdiTargetInfo)),
+                    W::StructNew(l.builtin_instance(B(BuildClassInfo))),
+                ]);
+            }
+            (BuildParameterInfo, "declaringMethod") => {
+                field(class, 0, 0, c);
+                c.extend([
+                    W::I32Const(4),
+                    W::Call(l.import(crate::wasm::archive_runtime::Import::CdiTargetInfo)),
+                    W::StructNew(l.builtin_instance(B(BuildMethodInfo))),
+                ]);
+            }
+            (ClassConfig | FieldConfig | MethodConfig | ParameterConfig, "info") => {
+                let info = match owner {
+                    ClassConfig => BuildClassInfo,
+                    FieldConfig => BuildFieldInfo,
+                    ParameterConfig => BuildParameterInfo,
+                    _ => BuildMethodInfo,
+                };
+                field(class, 0, 0, c);
+                c.push(W::StructNew(l.builtin_instance(B(info))));
+            }
+            (
+                BuildAnnotationInfo | BuildObserverInfo | BuildClassType | BuildParameterizedType,
+                _,
+            ) => {
+                registration::emit(owner, n, class, l, c)?;
+            }
+            (BuildScopeInfo | BuildBeanInfo | BuildInterceptorInfo, _)
+                if n != "name" || owner == BuildScopeInfo =>
+            {
+                registration::emit(owner, n, class, l, c)?;
+            }
+            (
+                BuildClassInfo | BuildFieldInfo | BuildMethodInfo | BuildParameterInfo
+                | BuildBeanInfo | BuildInterceptorInfo,
+                operation,
+            ) => {
+                use crate::wasm::archive_runtime::Import;
+                field(class, 0, 0, c);
+                let query = match operation {
+                    "name" => 0,
+                    "isConstructor" => 2,
+                    _ => 1,
+                };
+                c.extend([W::I32Const(query), W::Call(l.import(Import::CdiTargetInfo))]);
+                if operation == "name" {
+                    let chars = l.classes.load("[C")?;
+                    if matches!(owner, BuildBeanInfo | BuildInterceptorInfo) {
+                        locals.push(I);
+                        c.extend([
+                            W::LocalTee(2),
+                            W::I32Const(-1),
+                            W::I32Eq,
+                            W::If(BlockType::Empty),
+                            W::RefNull(super::link::NULL_REF),
+                            W::Return,
+                            W::End,
+                            W::LocalGet(2),
+                        ]);
+                    }
+                    locals.insert(0, PAYLOAD);
+                    c.extend([W::ArrayNewDefault(chars), W::LocalSet(1)]);
+                    field(class, 0, 0, c);
+                    c.extend([
+                        W::LocalGet(1),
+                        cast(chars),
+                        W::Call(l.import(Import::CdiTargetName)),
+                        W::LocalGet(1),
+                        W::StructNew(l.runtime_string()),
+                    ]);
+                } else if !matches!(operation, "modifiers" | "isConstructor") {
+                    use crate::java::classfile::{ANNOTATION, ENUM, STATIC};
+                    let flag = match operation {
+                        "isStatic" => STATIC,
+                        "isFinal" => FINAL,
+                        "isAbstract" => ABSTRACT,
+                        "isEnum" => ENUM,
+                        "isInterface" => INTERFACE,
+                        "isAnnotation" => ANNOTATION,
+                        _ => unreachable!(),
+                    };
+                    c.extend([W::I32Const(flag.into()), W::I32And, W::I32Eqz, W::I32Eqz]);
+                }
+            }
+            (
+                MetaAnnotations | ClassConfig | FieldConfig | MethodConfig | ParameterConfig,
+                operation,
+            ) => {
+                use crate::wasm::archive_runtime::Import;
+                nonnull(1, l, c);
+                if owner != MetaAnnotations {
+                    field(class, 0, 0, c);
+                } else {
+                    c.push(W::I32Const(match operation {
+                        "addQualifier" => 0,
+                        "addStereotype" => 1,
+                        "addInterceptorBinding" => 2,
+                        _ => unreachable!(),
+                    }));
+                }
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Class,
+                        "getName",
+                        "()Ljava/lang/String;",
+                        l,
+                    )?),
+                ]);
+                let chars = l.classes.load("[C")?;
+                c.extend(super::standard::backing(l.runtime_string(), chars));
+                if owner != MetaAnnotations {
+                    c.extend([W::Call(l.import(Import::CdiMetaAdd)), W::LocalGet(0)]);
+                } else {
+                    c.extend([
+                        W::Call(l.import(Import::CdiMetaRegister)),
+                        W::StructNew(l.builtin_instance(B(ClassConfig))),
+                    ]);
+                }
+            }
+            (Messages, level) => {
+                nonnull(1, l, c);
+                c.push(W::I32Const(match level {
+                    "info" => 0,
+                    "warn" => 1,
+                    "error" => 2,
+                    _ => unreachable!(),
+                }));
+                c.push(W::LocalGet(1));
+                if descriptor == "(Ljava/lang/Exception;)V" {
+                    locals.push(PAYLOAD);
+                    c.extend([
+                        W::Call(virtual_call(
+                            Builtin::Throwable,
+                            "getMessage",
+                            "()Ljava/lang/String;",
+                            l,
+                        )?),
+                        W::LocalTee(2),
+                        W::RefIsNull,
+                        W::If(BlockType::Result(PAYLOAD)),
+                        W::Call(super::concat::word("java.lang.Exception", l)),
+                        W::Else,
+                        W::LocalGet(2),
+                        W::End,
+                    ]);
+                }
+                let chars = l.classes.load("[C")?;
+                c.extend(super::standard::backing(l.runtime_string(), chars));
+                c.push(W::Call(
+                    l.import(crate::wasm::archive_runtime::Import::CdiMessage),
+                ));
+            }
+            (ScannedClasses, "add") => {
+                nonnull(1, l, c);
+                let chars = l.classes.load("[C")?;
+                c.extend(super::standard::text(1, l.runtime_string(), chars));
+                c.push(W::Call(
+                    l.import(crate::wasm::archive_runtime::Import::CdiScannedAdd),
+                ));
+            }
             (ConversationProxy, _) => return conversation::emit(n, descriptor, l, code),
             (Controller, _) => return control::emit(n, l, code),
             (
-                Conversation
+                InvocationContext
+                | Conversation
                 | RequestContextController
                 | Context
                 | AlterableContext
@@ -333,8 +1251,44 @@ impl Method {
                 | Handle,
                 _,
             ) => c.push(W::Unreachable),
-            (Point | FieldSite | ParameterSite | MethodSite | ConstructorSite, _) => {
-                points::emit(owner, n, descriptor, class, l, c)?;
+            (Point | TypeSite | FieldSite | ParameterSite | MethodSite | ConstructorSite, _) => {
+                locals = points::emit(owner, n, descriptor, class, l, c)?;
+            }
+            (CdiManager, "writeReplace") => {
+                // The second field holds a cached lookup view shared across
+                // callers. Only the archive selection belongs in the stream.
+                field(class, 0, 0, c);
+                c.push(W::StructNew(l.builtin_instance(B(SerializedManager))));
+            }
+            (SerializedManager, "readResolve") => handles::read_manager(class, l, c),
+            (
+                ScopeContext | CdiManager | Creation | ResolvedObserver | SpiInvocation
+                | Attributes | TargetFactory | TargetView | MemberFactory | MemberProducer
+                | CreatedBean,
+                _,
+            ) => {
+                locals = manager::emit(owner, n, descriptor, class, l, c)?;
+            }
+            (BeanMetadata, "writeReplace") => {
+                handles::write_metadata(class, l, c);
+                locals.push(PAYLOAD);
+            }
+            (SerializedBean, "readResolve") => {
+                handles::read_metadata(class, l, c)?;
+                locals.push(PAYLOAD);
+            }
+            (BeanMetadata, _) | (BeanDescriptor, "equals" | "hashCode") => {
+                handles::metadata(owner, n, descriptor, class, l, c)?;
+            }
+            (DecoratorDescriptor, "getDelegateType") => field(class, 15, 0, c),
+            (DecoratorDescriptor, "getDelegateQualifiers") => field(class, 16, 0, c),
+            (DecoratorDescriptor, "getDecoratedTypes") => field(class, 17, 0, c),
+            (DecoratorDescriptor, "get" | "create") => throw(Builtin::CreationException, l, c),
+            (InterceptorDescriptor, "getInterceptorBindings" | "intercepts" | "intercept") => {
+                locals = manager::emit(owner, n, descriptor, class, l, c)?;
+            }
+            (DecoratorDescriptor | InterceptorDescriptor, _) => {
+                locals = handles::emit(BeanDescriptor, n, class, array, l, c)?;
             }
             (BeanDescriptor | LazyHandle, _) | (View, "destroy" | "handles") => {
                 locals = handles::emit(owner, n, class, array, l, c)?;
@@ -350,14 +1304,17 @@ impl Method {
             (View | HandleView, "iterator") => {
                 field(class, 0, 0, c);
                 field(class, 1, 0, c);
-                c.extend([
-                    W::I32Const(0),
-                    W::StructNew(l.builtin_instance(B(if owner == View {
-                        Cursor
-                    } else {
-                        HandleCursor
-                    }))),
-                ]);
+                c.push(W::I32Const(0));
+                if owner == View {
+                    c.push(W::LocalGet(0));
+                } else {
+                    field(class, 2, 0, c);
+                }
+                c.extend([W::StructNew(l.builtin_instance(B(if owner == View {
+                    Cursor
+                } else {
+                    HandleCursor
+                })))]);
             }
             (Cursor | HandleCursor, "hasNext") => {
                 field(class, 2, 0, c);
@@ -402,41 +1359,53 @@ impl Method {
                     W::I32Const(0),
                     W::ArrayGet(array),
                 ]);
-                if n == "getHandle" || owner == HandleCursor {
-                    c.extend([
-                        W::RefNull(super::link::NULL_REF),
-                        W::I32Const(0),
-                        W::StructNew(l.builtin_instance(B(LazyHandle))),
-                    ]);
+                let handle = n == "getHandle" || owner == HandleCursor;
+                if handle {
+                    c.extend([W::RefNull(super::link::NULL_REF), W::I32Const(0)]);
+                }
+                if owner == View {
+                    c.push(W::LocalGet(0));
                 } else {
-                    c.push(W::Call(virtual_call(
-                        Builtin::by_name(PROVIDER).unwrap(),
-                        "get",
-                        GET,
-                        l,
-                    )?));
+                    field(class, 3, 0, c);
+                }
+                if handle {
+                    c.push(W::StructNew(l.builtin_instance(B(LazyHandle))));
+                } else {
+                    c.push(W::Call(l.cdi_lookup()));
                 }
             }
             (View, "select") => {
                 nonnull(1, l, c);
                 let extras = l.classes.load("[Ljava/lang/annotation/Annotation;")?;
-                if descriptor.starts_with("([") {
+                let qualifier_only = descriptor.starts_with("([");
+                let literal = descriptor.starts_with("(Ljakarta/enterprise/util/");
+                // Keep the reflected selection type separate from the literal
+                // subclass mirror used by the candidate matcher.
+                if qualifier_only {
+                    field(class, 4, 0, c);
+                } else {
+                    c.push(W::LocalGet(1));
+                    if literal {
+                        c.push(W::Call(virtual_call(
+                            Builtin::CdiLiteral(super::cdiliteral::Class::TypeLiteral),
+                            "getType",
+                            "()Ljava/lang/reflect/Type;",
+                            l,
+                        )?));
+                    }
+                }
+                c.push(W::LocalSet(11));
+                if qualifier_only {
                     locals.push(PAYLOAD);
-                    let root = l.classes.load_builtin(Builtin::Object);
-                    c.extend([
-                        W::LocalGet(1),
-                        W::LocalSet(2),
-                        W::Call(l.class_mirror(root).1),
-                        W::LocalSet(1),
-                    ]);
+                    c.extend([W::LocalGet(1), W::LocalSet(2)]);
                 } else {
                     nonnull(2, l, c);
-                    if descriptor.starts_with("(Ljakarta/enterprise/util/") {
+                    if literal {
                         c.extend([
                             W::LocalGet(1),
                             W::Call(virtual_call(
-                                Builtin::by_name("jakarta/enterprise/util/TypeLiteral").unwrap(),
-                                "getRawType",
+                                Builtin::Object,
+                                "getClass",
                                 "()Ljava/lang/Class;",
                                 l,
                             )?),
@@ -444,8 +1413,14 @@ impl Method {
                         ]);
                     }
                 }
-                locals.extend([PAYLOAD, I, I, PAYLOAD, I]);
-                field(class, 1, 0, c);
+                // Qualifier history belongs to the selection even when it
+                // contains no beans. A child must never change its parent.
+                c.push(W::LocalGet(2));
+                field(class, 3, 0, c);
+                c.extend([W::Call(l.merge_cdi_qualifiers()), W::LocalSet(10)]);
+                // Locals 8 and 9 hold the first matching group and its size.
+                locals.extend([PAYLOAD, I, I, PAYLOAD, I, I, I, PAYLOAD, PAYLOAD]);
+                field(class, 2, 0, c);
                 c.extend([
                     W::ArrayNewDefault(array),
                     W::LocalSet(3),
@@ -453,23 +1428,52 @@ impl Method {
                     W::Loop(E),
                     W::LocalGet(4),
                 ]);
-                field(class, 1, 0, c);
-                c.extend([W::I32GeU, W::BrIf(1), W::LocalGet(1)]);
+                field(class, 2, 0, c);
+                c.extend([W::I32GeU, W::BrIf(1)]);
                 field(class, 0, 0, c);
                 c.extend([
                     cast(array),
                     W::LocalGet(4),
                     W::ArrayGet(array),
-                    W::LocalTee(6),
-                    cast(array),
-                    W::I32Const(1),
-                    W::ArrayGet(array),
-                    W::Call(virtual_call(
-                        Builtin::by_name("java/lang/Class").unwrap(),
-                        "isAssignableFrom",
-                        "(Ljava/lang/Class;)Z",
-                        l,
-                    )?),
+                    W::LocalSet(6),
+                ]);
+                if qualifier_only {
+                    c.push(W::I32Const(1));
+                } else {
+                    if !literal {
+                        c.extend([
+                            W::LocalGet(1),
+                            W::LocalGet(6),
+                            cast(array),
+                            W::I32Const(1),
+                            W::ArrayGet(array),
+                            W::Call(virtual_call(
+                                Builtin::Class,
+                                "isAssignableFrom",
+                                "(Ljava/lang/Class;)Z",
+                                l,
+                            )?),
+                        ]);
+                    }
+                    let bean = l.builtin_instance(B(BeanDescriptor));
+                    c.extend([
+                        W::LocalGet(1),
+                        W::LocalGet(6),
+                        cast(array),
+                        W::I32Const(0),
+                        W::ArrayGet(array),
+                        cast(bean),
+                        W::StructGet {
+                            struct_type_index: bean,
+                            field_index: 11,
+                        },
+                        W::Call(l.instance_type_check(literal)),
+                    ]);
+                    if !literal {
+                        c.push(W::I32And);
+                    }
+                }
+                c.extend([
                     W::If(E),
                     W::I32Const(0),
                     W::LocalSet(7),
@@ -504,6 +1508,35 @@ impl Method {
                     W::Br(0),
                     W::End,
                     W::End,
+                    // A stable filter preserves the rank ordering. The first
+                    // match establishes the winning group of the new view.
+                    W::LocalGet(6),
+                    cast(array),
+                    W::I32Const(3),
+                    W::ArrayGet(array),
+                    W::RefCastNonNull(wasm_encoder::HeapType::I31),
+                    W::I31GetU,
+                    W::LocalSet(7),
+                    W::LocalGet(5),
+                    W::I32Eqz,
+                    W::If(E),
+                    W::LocalGet(7),
+                    W::LocalSet(8),
+                    W::End,
+                    W::LocalGet(9),
+                    W::LocalGet(7),
+                    W::LocalGet(8),
+                    W::I32Eq,
+                    // Group zero selects every alternative, excluding ordinary beans.
+                    W::LocalGet(8),
+                    W::I32Eqz,
+                    W::LocalGet(7),
+                    W::I32Const(0x3fff_ffff),
+                    W::I32Ne,
+                    W::I32And,
+                    W::I32Or,
+                    W::I32Add,
+                    W::LocalSet(9),
                     W::LocalGet(3),
                     cast(array),
                     W::LocalGet(5),
@@ -522,9 +1555,13 @@ impl Method {
                     W::End,
                     W::End,
                     W::LocalGet(3),
+                    W::LocalGet(9),
                     W::LocalGet(5),
-                    W::StructNew(class),
+                    W::LocalGet(10),
+                    W::LocalGet(11),
                 ]);
+                field(class, 5, 0, c);
+                c.push(W::StructNew(class));
             }
             _ => unreachable!(),
         }

@@ -27,7 +27,7 @@ fi
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 probes=(
     ForeignPrimitiveProbe ForeignSegmentProbe ForeignRangeProbe ForeignBufferProbe ForeignLayoutProbe
-    ForeignArenaProbe ForeignAllocateFromProbe ForeignStringProbe ForeignSlicingProbe
+    ForeignArenaProbe ForeignAutoCleanupProbe ForeignAllocateFromProbe ForeignStringProbe ForeignSlicingProbe
     ForeignArrayCopyProbe ForeignLayoutCopyProbe ForeignValueNameProbe
     ForeignPaddingProbe ForeignSequenceProbe ForeignGroupProbe ForeignPathProbe
     ForeignDescriptorProbe ForeignHandlesProbe ForeignVarHandleProbe ForeignAddressProbe ForeignReinterpretProbe
@@ -47,11 +47,13 @@ for probe in "${probes[@]}"; do
         if [[ $probe == ForeignAddressProbe ]]; then
             "$cli" run "$work/$probe.wasm" -- --guest-guards >"$work/actual"
             cat >"$work/expected" <<'EXPECTED'
+path-unmapped java.lang.UnsupportedOperationException
 unmapped java.lang.UnsupportedOperationException
 buffer java.lang.UnsupportedOperationException
 unrelated java.lang.UnsupportedOperationException
 closed java.lang.IllegalStateException
 reread java.lang.IllegalStateException
+path-closed java.lang.IllegalStateException
 EXPECTED
             diff -u "$work/expected" "$work/actual"
         fi

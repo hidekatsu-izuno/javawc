@@ -37,7 +37,8 @@ impl Adapter {
             return field::adapter(member, call, signature, linker);
         }
         let constructing = call == Call::Construct;
-        let owner_flags = linker.classes.access(member.owner);
+        let allocation = member.serialization_target.unwrap_or(member.owner);
+        let owner_flags = linker.classes.access(allocation);
         if constructing && owner_flags & (ENUM | ABSTRACT) != 0 {
             let error = if owner_flags & ENUM != 0 {
                 Builtin::IllegalArgumentException
@@ -56,7 +57,7 @@ impl Adapter {
         let array = linker.classes.reference_array().unwrap();
         let target = target.unwrap_or_else(|| linker.reflect_target(member));
         let instance = member.access & STATIC == 0;
-        let initializer = linker.initialize(member.owner);
+        let initializer = linker.initialize(allocation);
         // OpenJDK initializes the declaring class when it creates the accessor.
         let mut code = vec![W::Call(initializer)];
         let mut locals = Vec::new();
@@ -95,8 +96,8 @@ impl Adapter {
             code.push(W::LocalSet(first_local + index as u32));
         }
         if constructing {
-            linker.reflect_allocate(member.owner)?;
-            code.extend([W::StructNewDefault(member.owner), W::LocalSet(0)]);
+            linker.reflect_allocate(allocation)?;
+            code.extend([linker.new_object(allocation), W::LocalSet(0)]);
         }
         let result = member.result.value().map(|kind| {
             let index = first_local + locals.len() as u32;

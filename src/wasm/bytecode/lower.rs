@@ -280,7 +280,10 @@ pub(super) fn compile<R: Read + Seek>(
     }
     let labels: BTreeMap<_, _> = leaders.iter().copied().zip(0_u32..).collect();
     let mut literal_proxies = BTreeSet::new();
-    for (interfaces, call) in literal_arrays::proxy_interfaces(instructions, &starts) {
+    let proxies = literal_arrays::proxy_interfaces(instructions, &starts, |names| {
+        link.register_proxy_interfaces(names.iter().map(String::as_str));
+    });
+    for (interfaces, call) in proxies {
         if link.register_proxy_interfaces(interfaces.into_iter())
             && let Some(offset) = call
         {

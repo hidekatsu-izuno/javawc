@@ -25,7 +25,18 @@ pub(super) fn select<R: Read + Seek>(linker: &mut Linker<R>) -> Result<(Signatur
         linker,
     )?;
     let mut code = vec![W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)];
-    services::module_loader(ty, TEMP, linker, &mut code);
+    if linker.classes.target_release() == 8 {
+        code.push(W::Call(linker.class_mirror(ty).1));
+        code.push(W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            loader,
+            "loadInstalled",
+            "(Ljava/lang/Class;)Ljava/util/ServiceLoader;",
+            linker,
+        )?));
+    } else {
+        services::module_loader(ty, TEMP, linker, &mut code);
+    }
     code.extend([
         W::LocalTee(TEMP),
         W::Call(iterator),

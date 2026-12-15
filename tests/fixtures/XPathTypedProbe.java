@@ -12,6 +12,11 @@ public class XPathTypedProbe {
         factory.setProperty("jdk.xml.xpathExprOpLimit", "150");
         System.out.println(factory.getProperty("jdk.xml.xpathExprOpLimit"));
         XPath path = factory.newXPath();
+        path.setXPathVariableResolver(name -> 2.5);
+        XPathExpression dynamic = path.compile("$value + 1");
+        System.out.println(dynamic.evaluateExpression(doc, Double.class));
+        System.out.println(dynamic.evaluateExpression(doc).type());
+        System.out.println(path.evaluateExpression("/r/a[. < $value]", doc, XPathNodes.class).size());
         XPathExpression expr = path.compile("//a");
         XPathNodes nodes = expr.evaluateExpression(doc, XPathNodes.class);
         System.out.println(nodes.size());

@@ -213,11 +213,31 @@ public class ForeignMappingProbe {
         }
     }
 
-    public static void main(String[] args) throws IOException {
+    private static final java.util.concurrent.LinkedBlockingQueue<Byte> events =
+            new java.util.concurrent.LinkedBlockingQueue<>();
+
+    private static void automatic(Path path) throws IOException {
+        try (FileChannel reader = FileChannel.open(path, READ)) {
+            Arena arena = Arena.ofAuto();
+            MemorySegment segment = reader.map(READ_ONLY, 2, 8, arena);
+            // The later registration runs before the mapping is released.
+            segment.reinterpret(arena, view -> events.add(view.get(JAVA_BYTE, 3)));
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
         Path path = Path.of("mapped.bin");
         byte[] initial = new byte[48];
         for (int i = 0; i < initial.length; i++) initial[i] = (byte) i;
         Files.write(path, initial);
+        automatic(path);
+        Byte result = null;
+        for (int i = 0; i < 20 && result == null; i++) {
+            System.gc();
+            result = events.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
+        if (result == null || result != 5) throw new AssertionError("automatic mapping");
+        System.out.println("automatic " + result);
         sharing(path);
         validation(path);
     }

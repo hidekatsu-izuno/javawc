@@ -1,6 +1,7 @@
 //! Default palettes for binary and indexed headless images.
 
 use super::*;
+pub(super) use crate::wasm::archive_runtime::image_storage::{GRAY2, GRAY4};
 
 pub(super) const BINARY: i32 = 12;
 pub(super) const INDEXED: i32 = 13;
@@ -20,11 +21,11 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
     const GRAY: u32 = 8;
     const DISTANCE: u32 = 9;
 
-    // The two-color palette uses integer luminance to select its nearest level.
+    // Packed gray palettes use integer luminance to select the nearest level.
     code.extend([
         W::LocalGet(1),
-        W::I32Const(BINARY),
-        W::I32Eq,
+        W::I32Const(INDEXED),
+        W::I32Ne,
         W::If(BlockType::Empty),
     ]);
     for (index, (shift, weight)) in [(16, 77), (8, 150), (0, 29)].into_iter().enumerate() {
@@ -37,11 +38,26 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
     code.extend([
         W::I32Const(128),
         W::I32Add,
-        W::I32Const(15),
+        W::I32Const(8),
         W::I32ShrU,
-        W::Return,
-        W::End,
+        W::LocalSet(GRAY),
     ]);
+    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17)] {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(kind),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(GRAY),
+            W::I32Const(step / 2),
+            W::I32Add,
+            W::I32Const(step),
+            W::I32DivU,
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.push(W::End);
 
     // Each axis of the 6-by-6-by-6 cube can be rounded independently.
     for ((shift, component), nearest) in [16, 8, 0].into_iter().zip(RGB).zip(CUBE) {
@@ -120,18 +136,22 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
 }
 
 pub(super) fn decode(code: &mut Vec<W<'static>>) {
+    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17)] {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(kind),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::I32Const(step * 0x010101),
+            W::I32Mul,
+            W::I32Const(OPAQUE),
+            W::I32Or,
+            W::Return,
+            W::End,
+        ]);
+    }
     code.extend([
-        W::LocalGet(1),
-        W::I32Const(BINARY),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-        W::LocalGet(0),
-        W::I32Const(-1),
-        W::I32Mul,
-        W::I32Const(OPAQUE),
-        W::I32Or,
-        W::Return,
-        W::End,
         W::LocalGet(0),
         W::I32Const(CUBE_SIZE),
         W::I32LtU,

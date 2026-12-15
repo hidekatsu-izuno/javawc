@@ -158,6 +158,9 @@ pub(super) fn compare<R: Read + Seek>(
 
 pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::language::management::telemetry::values::TYPE => {
+            Some(super::language::management::telemetry::values::TYPES)
+        }
         super::language::management::telemetry::attributes::TYPE =>
             Some(super::language::management::telemetry::attributes::TYPES),
         super::language::management::telemetry::signals::SEVERITY =>
@@ -233,7 +236,7 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Http(http::Class::Version) => Some(http::VERSIONS),
         Builtin::Http(http::Class::ProxyType) => Some(http::proxy::TYPES),
         Builtin::Http(http::Class::RequestorType) => Some(http::authentication::TYPES),
-        Builtin::Concurrent(concurrent::Class::SubtaskState) if release >= 25 => {
+        Builtin::Concurrent(concurrent::Class::SubtaskState) if release >= 21 => {
             Some(&concurrent::structured::STATES)
         }
         Builtin::Concurrent(concurrent::Class::FutureState) if release >= 19 => {
@@ -254,6 +257,19 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         }
         Builtin::NioPath(super::filesystem::path::Class::PosixPermission) => {
             Some(super::filesystem::path::attributes::PERMISSIONS)
+        }
+        Builtin::NioPath(super::filesystem::path::Class::ExtendedOpenOption) => {
+            const NAMES: &[&str] = &["NOSHARE_READ", "NOSHARE_WRITE", "NOSHARE_DELETE", "DIRECT"];
+            Some(if release < 10 { &NAMES[..3] } else { NAMES })
+        }
+        Builtin::NioPath(super::filesystem::path::Class::ExtendedCopyOption) => {
+            Some(&["INTERRUPTIBLE"])
+        }
+        Builtin::NioPath(super::filesystem::path::Class::ExtendedWatchEventModifier) => {
+            Some(&["FILE_TREE"])
+        }
+        Builtin::NioPath(super::filesystem::path::Class::SensitivityWatchEventModifier) => {
+            Some(&["HIGH", "MEDIUM", "LOW"])
         }
         Builtin::NioPath(super::filesystem::path::Class::StandardOpenOption) => {
             Some(crate::wasm::archive_runtime::filesystem::output::STANDARD_OPTIONS)

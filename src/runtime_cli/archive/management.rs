@@ -1,6 +1,7 @@
 mod baggage;
 pub(super) mod memory;
 mod object_name;
+mod service_url;
 mod rmi;
 mod trace;
 pub(super) mod runtime;
@@ -39,6 +40,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     object_name::link(linker)?;
+    service_url::link(linker)?;
     rmi::link(linker)?;
     trace::link(linker)?;
     baggage::link(linker)?;
@@ -307,10 +309,15 @@ fn unix_identity() -> &'static Option<(String, String)> {
 impl Measurements {
     fn load(&mut self, which: i32) -> f64 {
         match which {
-            LOAD_AVERAGE => {
+            LOAD_AVERAGE | LOAD_AVERAGE_FIVE | LOAD_AVERAGE_FIFTEEN => {
+                let index = match which {
+                    LOAD_AVERAGE => 0,
+                    LOAD_AVERAGE_FIVE => 1,
+                    _ => 2,
+                };
                 let mut sample = [-1.0; 3];
-                read_load_average(&mut sample, 1);
-                sample[0]
+                read_load_average(&mut sample, index + 1);
+                sample[index as usize]
             }
             #[cfg(target_os = "linux")]
             SYSTEM_CPU_LOAD => self.system_load().unwrap_or(-1.0),

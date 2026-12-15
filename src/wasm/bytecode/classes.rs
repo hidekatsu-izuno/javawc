@@ -166,6 +166,10 @@ pub(super) struct Classes<R> {
 }
 
 impl<R: Read + Seek> Classes<R> {
+    pub(super) fn into_archive(self) -> BinaryArchive<R> {
+        self.archive
+    }
+
     pub fn new(archive: BinaryArchive<R>, target: JavaVersion, preview: bool) -> Self {
         let mut module_names: Vec<_> = system_modules(target.release())
             .into_iter()
@@ -185,7 +189,7 @@ impl<R: Read + Seek> Classes<R> {
             for (index, unit) in archive.units().iter().enumerate() {
                 if !matches!(
                     unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
+                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher | Scope::Extension
                 ) || archive.named_modules().contains_key(&index)
                 {
                     continue;
@@ -376,6 +380,14 @@ impl<R: Read + Seek> Classes<R> {
         !self.defined_types.is_empty()
     }
 
+    pub fn extension_class(&self, name: &str) -> bool {
+        self.target_release() == 8
+            && self
+                .origins
+                .get(name)
+                .is_some_and(|&(unit, _)| self.archive.units()[unit].scope == Scope::Extension)
+    }
+
     pub fn launcher_class(&self, name: &str) -> bool {
         self.separate_application_loader()
             && self
@@ -388,6 +400,7 @@ impl<R: Read + Seek> Classes<R> {
         self.defined.get(left).map(|class| class.loader)
             == self.defined.get(right).map(|class| class.loader)
             && self.launcher_class(left) == self.launcher_class(right)
+            && self.extension_class(left) == self.extension_class(right)
     }
 
     pub(super) fn has_external_boot_paths(&self) -> bool {
@@ -445,7 +458,11 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn archive_unit(&self, class: u32) -> Option<usize> {
-        self.origins.get(self.name(class)).map(|&(unit, _)| unit)
+        self.class_source_unit(self.name(class))
+    }
+
+    pub(super) fn class_source_unit(&self, name: &str) -> Option<usize> {
+        self.origins.get(name).map(|&(unit, _)| unit)
     }
 
     pub fn archive_signer_chains(&self, class: u32) -> Option<&[Vec<openssl::x509::X509>]> {
@@ -571,7 +588,7 @@ impl<R: Read + Seek> Classes<R> {
             let scope = self.archive.units()[unit].scope;
             if matches!(
                 scope,
-                Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher
+                Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher | Scope::Extension
             ) && !self.archive.named_modules().contains_key(&unit)
                 && let Some(annotations) = self.archive_annotations(unit, class)?
             {
@@ -929,9 +946,10 @@ impl<R: Read + Seek> Classes<R> {
         let from_unit = self.origins.get(from).map(|&(unit, _)| unit);
         // A class defined by the outer archive cannot link against a class
         // that exists only in the child application loader.
-        if self.launcher_class(from)
-            && self.archive_unit(target).is_some()
-            && !self.launcher_class(target_name)
+        if self.archive_unit(target).is_some()
+            && !self.extension_class(target_name)
+            && (self.extension_class(from)
+                || (self.launcher_class(from) && !self.launcher_class(target_name)))
         {
             return Err(LinkageFailure::missing_class(target_name).into());
         }
@@ -1169,6 +1187,14 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn declares_bundle_control_provider(&self) -> bool {
+        if self.target_release() == 8 {
+            return self.archive.units().iter().any(|unit| {
+                unit.scope == Scope::Extension
+                    && unit.entries.binary_search_by(|entry| {
+                        entry.name.as_str().cmp("META-INF/services/java.util.spi.ResourceBundleControlProvider")
+                    }).is_ok()
+            });
+        }
         self.archive
             .has_classpath_resource("META-INF/services/java.util.spi.ResourceBundleControlProvider")
             || self.archive.named_modules().values().any(|module| {
@@ -1215,6 +1241,41 @@ impl<R: Read + Seek> Classes<R> {
         })
     }
 
+    /// Only runtime definitions can produce a hidden *member* class.
+    /// Generated lambdas and proxies never have both nesting flags.
+    pub(super) fn may_define_hidden_member(&mut self) -> bool {
+        if !self.archive_linkage_enabled() || crate::wasm::split::enabled() {
+            return true;
+        }
+        let names = self.classpath_class_names();
+        // Bound the additional class-file scan for large deployments.
+        if names.is_empty() || names.len() > 128 {
+            return true;
+        }
+        names.into_iter().any(|name| self.requires_class_lookup(&name, None))
+    }
+
+    fn requires_class_lookup(&mut self, name: &str, provider: Option<&str>) -> bool {
+        let requires_lookup = |file: &ClassFile| {
+            let parent = file.super_class.as_deref();
+            (provider.is_some() && parent == provider)
+                || matches!(
+                    parent,
+                    Some(
+                        "java/lang/ClassLoader"
+                            | "java/security/SecureClassLoader"
+                            | "java/net/URLClassLoader"
+                    )
+                )
+                || file.may_define_classes()
+        };
+        if let Some(file) = self.loaded(name).and_then(|id| self.file(id)) {
+            requires_lookup(&file)
+        } else {
+            self.read(name).as_ref().map_or(true, requires_lookup)
+        }
+    }
+
     pub(super) fn can_configure_json_provider(&mut self) -> bool {
         if let Some(possible) = self.json_provider_possible {
             return possible;
@@ -1222,25 +1283,8 @@ impl<R: Read + Seek> Classes<R> {
         let possible = self.declares_json_provider()
             || self.classpath_class_names().into_iter().any(|name| {
                 // Classpath definitions for builtins are replaced during loading.
-                if Builtin::by_name(&name).is_some() {
-                    return false;
-                }
-                let requires_lookup = |file: &ClassFile| {
-                    matches!(
-                        file.super_class.as_deref(),
-                        Some(
-                            "jakarta/json/spi/JsonProvider"
-                                | "java/lang/ClassLoader"
-                                | "java/security/SecureClassLoader"
-                                | "java/net/URLClassLoader"
-                        )
-                    ) || file.may_define_classes()
-                };
-                if let Some(file) = self.loaded(&name).and_then(|id| self.file(id)) {
-                    requires_lookup(&file)
-                } else {
-                    self.read(&name).as_ref().map_or(true, requires_lookup)
-                }
+                Builtin::by_name(&name).is_none()
+                    && self.requires_class_lookup(&name, Some("jakarta/json/spi/JsonProvider"))
             });
         self.json_provider_possible = Some(possible);
         possible
@@ -1283,6 +1327,12 @@ impl<R: Read + Seek> Classes<R> {
         Ok(())
     }
 
+    pub(super) fn bean_file(&mut self, name: &str) -> Option<Rc<ClassFile>> {
+        self.loaded(name)
+            .and_then(|class| self.file(class))
+            .or_else(|| self.read(name).ok().map(Rc::new))
+    }
+
     // Index classfile edges without linking every unrelated dependency in a WAR.
     pub fn bean_subtypes(
         &mut self,
@@ -1290,11 +1340,7 @@ impl<R: Read + Seek> Classes<R> {
     ) -> HashMap<String, Vec<String>> {
         let mut children = HashMap::<String, Vec<String>>::new();
         for name in self.classpath_class_names() {
-            let Some(file) = self
-                .loaded(&name)
-                .and_then(|class| self.file(class))
-                .or_else(|| self.read(&name).ok().map(Rc::new))
-            else {
+            let Some(file) = self.bean_file(&name) else {
                 continue;
             };
             observe(&file);
@@ -1878,7 +1924,7 @@ impl<R: Read + Seek> Classes<R> {
 
     /// A CDI client proxy is assignable to the concrete bean as well as
     /// its interfaces. Only forwarded methods access contextual state.
-    pub fn define_product_holder(&mut self, owner: u32) -> u32 {
+    pub fn define_product_holder(&mut self, owner: u32, with_context: bool) -> u32 {
         if self.shared_builtin_state() {
             self.define_nominal_type_marker(&format!(
                 "{}#product#{}",
@@ -1886,8 +1932,23 @@ impl<R: Read + Seek> Classes<R> {
                 self.count()
             ));
         }
-        let class = self.define_hidden(owner, "ProductContext", vec![], &[Value::Ref(OBJECT)]);
-        self.layouts[class as usize].fields[0].mutable = true;
+        let fields = [Value::Ref(OBJECT); 2];
+        let count = if with_context { 2 } else { 1 };
+        let class = self.define_hidden(owner, "ProductContext", vec![], &fields[..count]);
+        for field in &mut self.layouts[class as usize].fields {
+            field.mutable = true;
+        }
+        class
+    }
+
+    pub fn define_intercepted_bean(&mut self, parent: u32, count: usize) -> u32 {
+        let class = self.define_client_proxy(parent);
+        self.layouts[class as usize]
+            .fields
+            .extend((0..count).map(|_| FieldType {
+                element_type: StorageType::Val(Value::Ref(OBJECT).wasm()),
+                mutable: true,
+            }));
         class
     }
 
@@ -1899,12 +1960,15 @@ impl<R: Read + Seek> Classes<R> {
                 self.count()
             ));
         }
+        // A normal-scoped reference is passivation capable independently
+        // of the contextual target's class.
+        let serializable = self.load_builtin(Builtin::Serializable);
         if self.is_interface(parent) {
-            return self.define_hidden(parent, "ClientProxy", vec![parent], &[]);
+            return self.define_hidden(parent, "ClientProxy", vec![parent, serializable], &[]);
         }
-        let class = self.define_hidden(parent, "ClientProxy", vec![], &[]);
+        let class = self.define_hidden(parent, "ClientProxy", vec![serializable], &[]);
         let fields = self.layouts[parent as usize].fields.clone();
-        let interfaces = self.collect_superinterfaces(parent, &[]);
+        let interfaces = self.collect_superinterfaces(parent, &[serializable]);
         let layout = &mut self.layouts[class as usize];
         layout.parent = Some(parent);
         layout.fields = fields;
@@ -2651,6 +2715,7 @@ impl<R> Classes<R> {
             Builtin::Streams(class) => class.fields(),
             Builtin::Base64(class) => class.fields(),
             Builtin::Naming(class) => class.fields(),
+            Builtin::Unsupported(class) => class.fields(),
             Builtin::Prefs(class) => class.fields(),
             Builtin::Beans(class) => class.fields(),
             Builtin::Sql(class) => class.fields(),
@@ -2698,6 +2763,9 @@ impl<R> Classes<R> {
             Builtin::ZipReader(class) => class.fields(),
             Builtin::Services(class) => class.fields(),
             Builtin::Http(class) => class.fields(),
+            Builtin::Concurrent(super::concurrent::Class::Scope) if self.target.release() == 21 => {
+                super::concurrent::structured::LEGACY_FIELDS
+            }
             Builtin::Concurrent(class) => class.fields(),
             Builtin::Servlet(class) => class.fields(),
             Builtin::Document(class) => class.fields(),
@@ -2984,6 +3052,11 @@ impl<R> Classes<R> {
 
     pub fn is_interface(&self, class: u32) -> bool {
         let layout = &self.layouts[class as usize];
+        if self.target.release() == 21
+            && layout.builtin == Some(Builtin::Concurrent(super::concurrent::Class::Scope))
+        {
+            return false;
+        }
         layout.builtin.is_some_and(Builtin::is_interface)
             || layout
                 .file

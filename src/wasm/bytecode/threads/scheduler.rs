@@ -731,7 +731,7 @@ fn worker<R: Read + Seek>(thread: u32, globals: Globals, linker: &mut Linker<R>)
     dispatch_uncaught(0, 1, 2, linker, &mut code)?;
     code.push(W::End);
     // Join leaked children on the owner's continuation before publishing termination.
-    if linker.classes.target_release() >= 25 {
+    if linker.classes.target_release() >= 21 {
         field(thread, SCOPES, 1, &mut code);
         code.extend([
             W::RefIsNull,

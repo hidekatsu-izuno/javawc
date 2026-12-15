@@ -33,6 +33,13 @@ public class TelemetryAttributesProbe {
         Attributes arrays = Attributes.builder().put("long", 1L, -2L).put("double", 1.5, 2.5)
                 .put("bool", true, false).put("str", "a", "b").put(AttributeKey.longArrayKey("ints"), 3L, 4L).build();
         arrays.forEach((k, v) -> System.out.println(k + "/" + k.getType() + "=" + v));
+        String[] strings = {"one"};
+        long[] longs = {1L};
+        Attributes values = Attributes.builder().put("s", strings).put("l", longs).build();
+        strings[0] = "two";
+        longs[0] = 2L;
+        System.out.println(values.get(AttributeKey.stringArrayKey("s")).set(0, "three") + "/" + strings[0]);
+        System.out.println(values.get(AttributeKey.longArrayKey("l")).set(0, 3L) + "/" + longs[0]);
         OpenTelemetry api = OpenTelemetry.noop();
         api.getTracer("test").spanBuilder("work").setAttribute(number, 2).setAllAttributes(first)
                 .startSpan().setAttribute(text, "ok").setAllAttributes(attrs).addEvent("event", attrs).end();

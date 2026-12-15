@@ -191,7 +191,7 @@ pub(super) fn defaults<R: Read + Seek>(
     Ok(vec![PAYLOAD, ValType::I32, PAYLOAD])
 }
 
-fn bound<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn bound<R: Read + Seek>(
     metadata: u32,
     member: u32,
     field: &crate::java::classfile::Field,

@@ -4,7 +4,8 @@ use super::*;
 
 const SEGMENT: Builtin = Builtin::Foreign(Segment);
 const STORAGE: Builtin = Builtin::Foreign(Heap);
-const GET: &str = "(Ljava/lang/foreign/AddressLayout;J)Ljava/lang/foreign/MemorySegment;";
+pub(super) const GET: &str =
+    "(Ljava/lang/foreign/AddressLayout;J)Ljava/lang/foreign/MemorySegment;";
 const SET: &str = "(Ljava/lang/foreign/AddressLayout;JLjava/lang/foreign/MemorySegment;)V";
 const GET_LONG: &str = "(Ljava/lang/foreign/ValueLayout$OfLong;J)J";
 const SET_LONG: &str = "(Ljava/lang/foreign/ValueLayout$OfLong;JJ)V";

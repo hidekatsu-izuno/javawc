@@ -58,7 +58,7 @@ pub(super) fn lookup(
 fn registered_signatures_parse_for_each_profile() {
     use crate::java::classfile::signatures;
 
-    for (release, expected) in [(8, 910), (11, 1025), (17, 1094), (21, 1172), (25, 1212)] {
+    for (release, expected) in [(8, 910), (11, 1025), (17, 1094), (21, 1191), (25, 1212)] {
         let mut collections = 0;
         for &(owner, name, descriptor) in SIGNATURES.keys() {
             let Some(signature) = lookup(owner, name, descriptor, release) else {

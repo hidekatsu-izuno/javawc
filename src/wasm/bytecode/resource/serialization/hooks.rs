@@ -8,9 +8,11 @@ use crate::java::classfile::{ABSTRACT, BRIDGE, MethodRef, PRIVATE, PROTECTED, PU
 use crate::wasm::bytecode::{
     Body, Signature, Value,
     arrays::Helper as ArrayHelper,
+    cdi::Class::{BeanMetadata, CdiManager, SerializedBean, SerializedManager},
     classes::OBJECT,
     collections::{Class as Collection, enum_set::wire as enum_set},
     concat,
+    concurrent::Class as Atomic,
     documents::field,
     exceptions::{self, Builtin, PAYLOAD},
     language::comparator::order,
@@ -74,14 +76,50 @@ impl Kind {
                     && matches!(
                         builtin,
                         Some(
-                            Builtin::Collections(Collection::EmptyList)
+                            Builtin::Collections(
+                                Collection::EmptyList
+                                    | Collection::CollSer
+                                    | Collection::EmptyNavigableMap
+                                    | Collection::EmptyNavigableSet
+                            ) | Builtin::Cdi(SerializedBean | SerializedManager)
                                 | super::lambda::PROXY
                                 | enum_set::PROXY
                                 | order::REVERSE_NATURAL
                                 | order::CASE_INSENSITIVE
                         )
                     );
-                if enum_set_replacement || resolve {
+                let accumulator_hook = owner == class
+                    && matches!(
+                        (self, builtin),
+                        (
+                            Self::WriteReplace,
+                            Some(Builtin::Concurrent(
+                                Atomic::LongAccumulator | Atomic::DoubleAccumulator
+                            ))
+                        ) | (
+                            Self::ReadResolve,
+                            Some(Builtin::Concurrent(
+                                Atomic::LongAccumulatorProxy | Atomic::DoubleAccumulatorProxy
+                            ))
+                        )
+                    );
+                let map_replacement = self == Self::WriteReplace
+                    && owner == class
+                    && matches!(
+                        builtin,
+                        Some(Builtin::Collections(
+                            Collection::ImmutableMap1 | Collection::ImmutableMapN
+                        ))
+                    );
+                let bean_replacement = self == Self::WriteReplace
+                    && owner == class
+                    && matches!(builtin, Some(Builtin::Cdi(BeanMetadata | CdiManager)));
+                if enum_set_replacement
+                    || resolve
+                    || accumulator_hook
+                    || map_replacement
+                    || bean_replacement
+                {
                     return Some(MethodRef {
                         class: linker.classes.name(owner).into(),
                         name: self.name().into(),
@@ -117,7 +155,83 @@ impl Kind {
     }
 }
 
+// The wire form carries the declaration ID and archive selection only.
+// Wasm globals and function indices never leave this deployment.
+pub(in crate::wasm::bytecode) struct Client {
+    pub identifier: u32,
+    pub archive: i32,
+    pub global: u32,
+    pub factory: u32,
+}
+
+enum Clients {
+    Write {
+        wire: u32,
+    },
+    Read {
+        wire: u32,
+        equals: u32,
+        invalid: u32,
+    },
+}
+
+impl Clients {
+    fn emit(&self, clients: &[Client], code: &mut Vec<W<'static>>) {
+        match *self {
+            Self::Write { wire } => {
+                for client in clients {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::GlobalGet(client.global),
+                        W::RefEq,
+                        W::If(BlockType::Empty),
+                        W::I32Const(client.archive),
+                        W::Call(client.identifier),
+                        W::StructNew(wire),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+            }
+            Self::Read {
+                wire,
+                equals,
+                invalid,
+            } => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(wire)),
+                    W::If(BlockType::Empty),
+                ]);
+                for client in clients {
+                    field(wire, 0, 0, code);
+                    code.extend([
+                        W::I32Const(client.archive),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::Call(client.identifier),
+                    ]);
+                    field(wire, 1, 0, code);
+                    code.extend([
+                        W::Call(equals),
+                        W::If(BlockType::Empty),
+                        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+                        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+                        W::Call(client.factory),
+                        W::Return,
+                        W::End,
+                        W::End,
+                    ]);
+                }
+                code.extend(exceptions::throw_new(invalid));
+                code.push(W::End);
+            }
+        }
+    }
+}
+
 pub(in crate::wasm::bytecode) struct Dispatch {
+    clients: Option<Clients>,
     class: u32,
     object_class: u32,
     passthrough: [u32; 3],
@@ -126,7 +240,19 @@ pub(in crate::wasm::bytecode) struct Dispatch {
 }
 
 impl Dispatch {
-    pub fn new<R: Read + Seek>(linker: &mut Linker<R>) -> Self {
+    pub fn new<R: Read + Seek>(linker: &mut Linker<R>, kind: Kind) -> Self {
+        let clients = linker.servlet_deployment().is_some().then(|| {
+            let wire = linker.builtin_instance(Builtin::Serialization(super::Class::CdiClient));
+            match kind {
+                Kind::WriteReplace => Clients::Write { wire },
+                Kind::ReadResolve => Clients::Read {
+                    wire,
+                    equals: linker.string_equals(),
+                    invalid: linker
+                        .exception(Builtin::IoException(exceptions::io::Class::InvalidObject)),
+                },
+            }
+        });
         let passthrough = [
             Builtin::RuntimeException,
             Builtin::Error,
@@ -139,22 +265,28 @@ impl Dispatch {
         Self {
             class: linker.builtin_instance(Builtin::Class),
             object_class: linker.object_class_function(),
+            clients,
             passthrough,
             io: linker.exception(Builtin::IOException),
             unexpected: concat::word("unexpected exception type", linker),
         }
     }
 
-    pub fn emit(self, targets: &[(u32, u32)]) -> (Signature, Body) {
+    pub fn emit(self, targets: &[(u32, u32)], clients: &[Client]) -> (Signature, Body) {
+        let mut code = vec![];
+        if let Some(wire) = self.clients {
+            wire.emit(clients, &mut code);
+        }
         if targets.is_empty() {
-            return (signature(), Body::new([], vec![W::LocalGet(0), W::End]));
+            code.extend([W::LocalGet(0), W::End]);
+            return (signature(), Body::new([], code));
         }
         let state = 1;
-        let mut code = vec![
+        code.extend([
             W::LocalGet(0),
             W::Call(self.object_class),
             W::LocalSet(state),
-        ];
+        ]);
         field(self.class, CLASS_ID, state, &mut code);
         code.push(W::LocalSet(2));
         exceptions::open_catch(&mut code);

@@ -84,13 +84,178 @@ impl Op {
     }
 }
 
+// Locals shared by make and compile_runs.
+const PLAN: u32 = 3;
+const SELECTED: u32 = 4;
+const DIMENSIONS: u32 = 11;
+// A dereference ends a run of ordinary layout steps. Compile each run once,
+// linking [root, address layout, strides, next] to the next run. Keep the
+// original three-slot plan for the last run and for paths without pointers.
+fn compile_runs<R: Read + Seek>(
+    class: u32,
+    objects: u32,
+    longs: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const CURSOR: u32 = 12;
+    const START: u32 = 13;
+    const ROOT: u32 = 14;
+    const PART: u32 = 15;
+    const RUN: u32 = 16;
+    const PREVIOUS: u32 = 17;
+    const END: u32 = 18;
+    let elements = l.classes.load(path::ELEMENTS)?;
+    let element = l.builtin_instance(OWNER);
+    let address = l.builtin_instance(Builtin::Foreign(AddressImpl));
+    let get = |slot| {
+        [
+            W::LocalGet(RUN),
+            cast(objects),
+            W::I32Const(slot),
+            W::ArrayGet(objects),
+        ]
+    };
+    nonnull(1, l, c);
+    c.extend([
+        W::LocalGet(0),
+        W::LocalSet(ROOT),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(CURSOR),
+        W::LocalGet(1),
+        cast(elements),
+        W::ArrayLen,
+        W::I32Eq,
+        W::LocalTee(END),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        cast(elements),
+        W::LocalGet(CURSOR),
+        W::ArrayGet(elements),
+        W::LocalSet(PART),
+    ]);
+    nonnull(PART, l, c);
+    field(element, path::KIND, PART, c);
+    c.extend([
+        W::I32Const(path::DEREFERENCE),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+        W::LocalGet(CURSOR),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(CURSOR),
+        W::Br(2),
+        W::End,
+        W::End,
+    ]);
+    // Reuse the caller's array for the common, unsplit path.
+    c.extend([
+        W::LocalGet(ROOT),
+        W::LocalGet(END),
+        W::LocalGet(START),
+        W::I32Eqz,
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Else,
+        W::LocalGet(CURSOR),
+        W::LocalGet(START),
+        W::I32Sub,
+        W::ArrayNewDefault(elements),
+        W::LocalTee(PART),
+        cast(elements),
+        W::I32Const(0),
+        W::LocalGet(1),
+        cast(elements),
+        W::LocalGet(START),
+        W::LocalGet(CURSOR),
+        W::LocalGet(START),
+        W::I32Sub,
+        W::ArrayCopy {
+            array_type_index_dst: elements,
+            array_type_index_src: elements,
+        },
+        W::LocalGet(PART),
+        W::End,
+        W::Call(static_call(class, OWNER, "compilePath", handles::PLAN, l)?),
+        W::LocalSet(RUN),
+    ]);
+    c.extend(get(1));
+    c.push(W::LocalSet(SELECTED));
+    c.extend(get(2));
+    c.extend([
+        cast(longs),
+        W::ArrayLen,
+        W::I32Const(1),
+        W::I32ShrU,
+        W::LocalGet(DIMENSIONS),
+        W::I32Add,
+        W::LocalSet(DIMENSIONS),
+        W::LocalGet(END),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(SELECTED),
+        W::RefTestNonNull(HeapType::Concrete(address)),
+        W::I32Eqz,
+    ]);
+    reject(Builtin::IllegalArgumentException, l, c);
+    field(address, address_layout::TARGET, SELECTED, c);
+    c.extend([W::LocalTee(ROOT), W::RefIsNull]);
+    reject(Builtin::IllegalArgumentException, l, c);
+    for slot in 0..3 {
+        c.extend(get(slot));
+    }
+    c.extend([
+        W::RefNull(NULL_REF),
+        W::ArrayNewFixed {
+            array_type_index: objects,
+            array_size: 4,
+        },
+        W::LocalSet(RUN),
+        W::End,
+        W::LocalGet(PREVIOUS),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(RUN),
+        W::LocalSet(PLAN),
+        W::Else,
+        W::LocalGet(PREVIOUS),
+        cast(objects),
+        W::I32Const(3),
+        W::LocalGet(RUN),
+        W::ArraySet(objects),
+        W::End,
+        W::LocalGet(END),
+        W::BrIf(1),
+        W::LocalGet(RUN),
+        W::LocalSet(PREVIOUS),
+        W::LocalGet(CURSOR),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(CURSOR),
+        W::LocalSet(START),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(vec![
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
+}
+
 fn make<R: Read + Seek>(
     class: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const PLAN: u32 = 3;
-    const SELECTED: u32 = 4;
     const COORDS: u32 = 5;
     const KIND: u32 = 6;
     const LITTLE: u32 = 7;
@@ -102,17 +267,8 @@ fn make<R: Read + Seek>(
     let classes = l.classes.load("[Ljava/lang/Class;")?;
     let segment = l.classes.load_builtin(SEGMENT);
     let vh = l.builtin_instance(SEGMENT_HANDLE);
-    c.extend([
-        W::LocalGet(0),
-        W::LocalGet(1),
-        W::Call(static_call(class, OWNER, "compilePath", handles::PLAN, l)?),
-        W::LocalTee(PLAN),
-        cast(objects),
-        W::I32Const(1),
-        W::ArrayGet(objects),
-        W::LocalSet(SELECTED),
-        W::Block(BlockType::Empty),
-    ]);
+    let run_locals = compile_runs(class, objects, longs, l, c)?;
+    c.push(W::Block(BlockType::Empty));
     // The support mask is indexed by VarHandle.AccessMode ordinal.
     for p in Primitive::VALUES.into_iter().chain([Primitive::Void]) {
         use Primitive::*;
@@ -196,14 +352,7 @@ fn make<R: Read + Seek>(
     ]);
     c.extend([
         W::Call(l.primitive_mirror(Primitive::Long).1),
-        W::LocalGet(PLAN),
-        cast(objects),
-        W::I32Const(2),
-        W::ArrayGet(objects),
-        cast(longs),
-        W::ArrayLen,
-        W::I32Const(1),
-        W::I32ShrU,
+        W::LocalGet(DIMENSIONS),
         W::I32Const(2),
         W::I32Add,
         W::LocalGet(2),
@@ -240,7 +389,7 @@ fn make<R: Read + Seek>(
         W::End,
         W::LocalGet(RESULT),
     ]);
-    Ok(vec![
+    let mut locals = vec![
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,
@@ -249,7 +398,10 @@ fn make<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         PAYLOAD,
-    ])
+        ValType::I32,
+    ];
+    locals.extend(run_locals);
+    Ok(locals)
 }
 
 pub(in crate::wasm::bytecode) fn call_site<R: Read + Seek>(
@@ -333,6 +485,7 @@ fn access<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
     const OFFSET: u32 = 15;
     const INDEX: u32 = 16;
     const FIRST: u32 = 17;
+    const RUN: u32 = 18;
     let ty = l.classes.load_builtin(SEGMENT_HANDLE);
     let args = l.classes.load("[Ljava/lang/Object;")?;
     let longs = l.classes.load("[J")?;
@@ -348,9 +501,15 @@ fn access<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
         ]
     };
     let part = |i, c: &mut Vec<W<'static>>| {
-        field(ty, 3, 0, c);
-        c.extend([cast(args), W::I32Const(i), W::ArrayGet(args)]);
+        c.extend([
+            W::LocalGet(RUN),
+            cast(args),
+            W::I32Const(i),
+            W::ArrayGet(args),
+        ]);
     };
+    field(ty, 3, 0, c);
+    c.push(W::LocalSet(RUN));
     part(0, c);
     c.push(W::LocalSet(ROOT));
     part(1, c);
@@ -377,6 +536,7 @@ fn access<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
         W::End,
         W::LocalSet(FIRST),
     ]);
+    c.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
     part(2, c);
     handles::evaluate(
         args,
@@ -400,6 +560,40 @@ fn access<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
             "(JLjava/lang/foreign/MemoryLayout;)Ljava/lang/foreign/MemorySegment;",
             l,
         )?),
+        W::LocalSet(VIEW),
+        W::LocalGet(RUN),
+        cast(args),
+        W::ArrayLen,
+        W::I32Const(3),
+        W::I32Eq,
+        W::BrIf(1),
+        // Resolve only through the guest address table, preserving the
+        // address layout's byte order and the target allocation's guards.
+        W::LocalGet(VIEW),
+        W::LocalGet(SELECTED),
+        W::LocalGet(OFFSET),
+        W::Call(virtual_call(SEGMENT, "get", address_io::GET, l)?),
+        W::LocalSet(VIEW),
+        W::LocalGet(FIRST),
+        W::LocalGet(CURSOR),
+        W::I32Const(1),
+        W::I32ShrU,
+        W::I32Add,
+        W::LocalSet(FIRST),
+        W::I64Const(0),
+        W::LocalSet(BASE),
+    ]);
+    part(3, c);
+    c.push(W::LocalSet(RUN));
+    part(0, c);
+    c.push(W::LocalSet(ROOT));
+    part(1, c);
+    c.extend([
+        W::LocalSet(SELECTED),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(VIEW),
         W::LocalGet(OFFSET),
         W::LocalGet(SELECTED),
         W::Call(virtual_call(LAYOUT, "byteSize", "()J", l)?),
@@ -421,6 +615,7 @@ fn access<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<
         ValType::I64,
         ValType::I64,
         ValType::I32,
+        PAYLOAD,
     ]);
     Ok(locals)
 }

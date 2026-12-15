@@ -698,6 +698,7 @@ pub(in crate::wasm::bytecode) struct ArrayClass {
     invalid_component: u32,
     unsupported: u32,
     invalid_detail: u32,
+    registry: Option<language::instrumentation::loaded::Registry>,
 }
 
 impl ArrayClass {
@@ -716,6 +717,7 @@ impl ArrayClass {
                 .map(|value| (value, concat::word(value.descriptor(), linker))),
             invalid_component: linker.exception(Builtin::IllegalArgumentException),
             unsupported: linker.exception(Builtin::UnsupportedOperationException),
+            registry: linker.agent_classes,
             invalid_detail: concat::word("java.lang.IllegalArgumentException", linker),
         }
     }
@@ -846,9 +848,11 @@ impl ArrayClass {
                 struct_type_index: self.mirror,
                 field_index: ARRAY_CACHE,
             },
-            W::LocalGet(array),
-            W::End,
         ]);
+        if let Some(registry) = self.registry {
+            registry.record(W::LocalGet(array), &mut code);
+        }
+        code.extend([W::LocalGet(array), W::End]);
         Body::new([ValType::I32, PAYLOAD, PAYLOAD], code)
     }
 }

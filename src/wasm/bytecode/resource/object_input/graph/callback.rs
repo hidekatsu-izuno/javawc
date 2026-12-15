@@ -146,10 +146,14 @@ pub(super) fn slots<R: Read + Seek>(
         (Collection::EnumMap, Helper::ReadEnumMap),
         (Collection::BitSet, Helper::ReadBitSet),
         (Collection::PriorityQueue, Helper::ReadPriorityQueue),
+        (Collection::CollSer, Helper::ReadCollSer),
         (Collection::ArrayDeque, Helper::ReadArrayDeque),
         (Collection::HashSet, Helper::ReadHashSet),
         (Collection::Vector, Helper::ReadVector),
     ] {
+        if class == Collection::CollSer && linker.classes.target_release() < 9 {
+            continue;
+        }
         let class = linker.classes.load_builtin(Builtin::Collections(class));
         field(wire, wire_values::MIRROR, 1, &mut code);
         code.extend([
@@ -168,6 +172,7 @@ pub(super) fn slots<R: Read + Seek>(
                 | Helper::ReadIdentityHashMap
                 | Helper::ReadBitSet
                 | Helper::ReadPriorityQueue
+                | Helper::ReadCollSer
                 | Helper::ReadArrayDeque
                 | Helper::ReadHashSet
                 | Helper::ReadVector
@@ -209,6 +214,65 @@ pub(super) fn slots<R: Read + Seek>(
         commit(slot_value, 2, linker, &mut code);
     }
     code.extend([null(), W::LocalSet(slot_value), W::End, W::End]);
+    // ObjectName has no persistent fields. Its custom data is a single String.
+    let mut locals = vec![PAYLOAD, PAYLOAD, ValType::I32];
+    if let Some(class) = linker
+        .classes
+        .loaded(serialization::platform::OBJECT_NAME.name())
+    {
+        use crate::wasm::{
+            archive_runtime::Import,
+            bytecode::{arrays::ARRAY_HEAP, standard},
+        };
+        let handle = 7;
+        locals.push(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
+        let string = linker.runtime_string();
+        field(wire, wire_values::MIRROR, 1, &mut code);
+        code.extend([
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::I32And,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::I32Const(0),
+            W::Call(linker.object_graph(Helper::Read)),
+            W::LocalTee(slot_value),
+            W::RefTestNonNull(HeapType::Concrete(string)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        fail(
+            INVALID_OBJECT,
+            "Expected ObjectName string",
+            linker,
+            &mut code,
+        );
+        code.extend([W::End, W::LocalGet(slot_value)]);
+        code.extend(standard::backing(string, linker.classes.load("[C")?));
+        code.extend([
+            W::RefNull(ARRAY_HEAP),
+            W::Call(linker.import(Import::JmxNameParse)),
+            W::LocalTee(handle),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        fail(INVALID_OBJECT, "Invalid ObjectName", linker, &mut code);
+        code.extend([
+            W::End,
+            W::LocalGet(2),
+            cast(class),
+            W::LocalGet(handle),
+            W::StructSet {
+                struct_type_index: class,
+                field_index: 0,
+            },
+            W::LocalGet(parent),
+            W::LocalSet(slot_value),
+            W::End,
+        ]);
+    }
     field(wire, wire_values::FLAGS, 1, &mut code);
     code.extend([
         W::I32Const(wire_values::WRITE_METHOD),
@@ -231,7 +295,7 @@ pub(super) fn slots<R: Read + Seek>(
             ],
             result: Some(Value::Ref(slot)),
         },
-        Body::new([PAYLOAD, PAYLOAD, ValType::I32], code),
+        Body::new(locals, code),
     ))
 }
 

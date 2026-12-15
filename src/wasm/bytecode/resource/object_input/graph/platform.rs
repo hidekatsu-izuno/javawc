@@ -24,6 +24,7 @@ pub(super) use vectors::read as read_vector;
 
 use super::*;
 use crate::java::classfile::MethodRef;
+use crate::wasm::bytecode::language::management::rmi::wire::Projection;
 use crate::wasm::bytecode::{collections::Class as Collection, resource::serialization::platform};
 
 // Report the Java backing array before allocation, even when the guest
@@ -127,6 +128,13 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
                 _ => vec![W::LocalGet(PRIMITIVE), W::I32WrapI64],
             };
             put(class, slot, INSTANCE, value, &mut code);
+            // Notification.readObject also restores the transient EventObject source.
+            if builtin == platform::NOTIFICATION && name == "source" {
+                use crate::wasm::bytecode::language::management::jmx::notifications::SOURCE;
+                put(class, SOURCE, INSTANCE, [W::LocalGet(VALUE)], &mut code);
+            }
+        } else if let Some(projection) = Projection::find(builtin, name) {
+            projection.decode(class, INSTANCE, VALUE, linker, &mut code)?;
         } else if builtin == INVALID_CLASS && name == "classname" {
             code.extend([
                 W::LocalGet(VALUE),
@@ -425,4 +433,67 @@ fn begin_custom<R: Read + Seek>(
         W::Call(virtual_call(STREAM, "readInt", "()I", linker)?),
     ]);
     Ok(())
+}
+
+pub(super) fn read_coll_ser<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let class = linker.builtin_instance(Builtin::Collections(Collection::CollSer));
+    let block = linker.classes.load_builtin(BLOCK);
+    let array = linker.classes.load(OBJECT_ARRAY)?;
+    let (input, size, data, index) = (3, 4, 5, 6);
+    let mut code = vec![
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        null(),
+        W::Call(linker.object_graph(Helper::ReadSlot)),
+        W::LocalSet(input),
+    ];
+    callback::commit(input, 2, linker, &mut code);
+    begin_custom(stream, block, input, linker, &mut code)?;
+    code.extend([
+        W::LocalTee(size),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    fail(INVALID_OBJECT, "negative length", linker, &mut code);
+    code.push(W::End);
+    code.extend(check_array(OBJECT_ARRAY, [W::LocalGet(size)], linker)?);
+    code.extend([
+        W::LocalGet(size),
+        W::ArrayNewDefault(array),
+        W::LocalSet(data),
+    ]);
+    fields::loop_over(index, size, &mut code);
+    code.extend([
+        W::LocalGet(data),
+        cast(array),
+        W::LocalGet(index),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            STREAM,
+            "readObject",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+        W::ArraySet(array),
+    ]);
+    fields::next(index, &mut code);
+    put(class, 1, 2, [W::LocalGet(data)], &mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(linker.object_graph(Helper::SkipCustom)),
+        W::End,
+    ]);
+    Ok((
+        Signature {
+            params: vec![Value::Ref(stream), Value::Ref(wire), Value::Ref(class)],
+            result: None,
+        },
+        Body::new([PAYLOAD, ValType::I32, PAYLOAD, ValType::I32], code),
+    ))
 }

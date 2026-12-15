@@ -5,6 +5,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=TiffProbe
+if [[ ${1:-} == --node ]]; then probe=TiffNodeProbe; shift; fi
 if [[ ${1:-} == --directory ]]; then probe=TiffDirectoryProbe; shift; fi
 javac --release 11 -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .

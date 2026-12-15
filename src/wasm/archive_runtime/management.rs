@@ -10,6 +10,8 @@ pub const TOTAL_MEMORY: i32 = 5;
 pub const LOAD_AVERAGE: i32 = 0;
 pub const SYSTEM_CPU_LOAD: i32 = 1;
 pub const PROCESS_CPU_LOAD: i32 = 2;
+pub const LOAD_AVERAGE_FIVE: i32 = 3;
+pub const LOAD_AVERAGE_FIFTEEN: i32 = 4;
 
 pub const GC_COLLECTION_COUNT: i32 = 0;
 pub const GC_COLLECTION_TIME: i32 = 1;

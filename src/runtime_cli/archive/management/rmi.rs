@@ -1,5 +1,5 @@
 //! Process-local RMI identities. These value operations open no sockets.
-use crate::runtime_cli::archive::http::{GuestArray, char_array};
+use crate::runtime_cli::archive::http::{GuestArray, char_array, string};
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use std::{
     sync::Mutex,
@@ -51,6 +51,19 @@ fn next(kind: i32) -> Result<(i32, i64, i32, i64)> {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::RmiMethodHash.name(),
+        |mut caller: Caller<'_, T>, signature: GuestArray| -> Result<i64> {
+            // JRMP hashes the writeUTF record, including its big-endian length.
+            let mut bytes = Vec::new();
+            javawc::java::append_write_utf(&mut bytes, &string(&mut caller, &signature)?)
+                .map_err(|e| wasmtime::format_err!("{e}"))?;
+            Ok(i64::from_le_bytes(
+                openssl::sha::sha1(&bytes)[..8].try_into().unwrap(),
+            ))
+        },
+    )?;
     linker.func_wrap(MODULE, Import::RmiIdentity.name(), next)?;
     linker.func_wrap(
         MODULE,

@@ -89,6 +89,9 @@ impl Constructor {
             });
         }
 
+        if matches!(class, Language(LanguageClass::Management(ManagementClass::Rmi(_)))) {
+            return None;
+        }
         if matches!(class, Language(LanguageClass::Management(ManagementClass::Jmx(class)))
             if class.exception_constructors().next().is_some())
         {

@@ -298,14 +298,19 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             let war = module
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("war"));
+            let properties = archive::launch_properties(&environment);
+            let extensions = properties.get("java.ext.dirs").cloned();
             let mut archive = BinaryArchive::open_deployment(
                 input,
                 version,
                 war,
-                archive::launch_properties(&environment),
+                properties,
                 &environment.iter().cloned().collect(),
                 module_path.is_none().then_some(module.as_path()),
             )?;
+            if let Some(dirs) = extensions {
+                archive.install_extensions(&dirs)?;
+            }
             archive.keep_assertions = keep_assertions;
             crate::configure_modules(
                 &mut archive,

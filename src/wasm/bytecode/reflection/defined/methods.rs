@@ -2,8 +2,6 @@
 
 use super::*;
 
-const METHODS: &str = "()[Ljava/lang/reflect/Method;";
-
 pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     search: bool,
     public: bool,
@@ -15,11 +13,7 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     let parameters = linker.classes.load("[Ljava/lang/Class;")?;
     let method = linker.builtin_instance(Builtin::Method);
     let methods = linker.classes.load("[Ljava/lang/reflect/Method;")?;
-    let declared = if public {
-        linker.declared_public_methods()
-    } else {
-        documents::virtual_call(Builtin::Class, "getDeclaredMethods", METHODS, linker)?
-    };
+    let declared = linker.scoped_declared_methods(public);
     let superclass = documents::virtual_call(
         Builtin::Class,
         "getSuperclass",

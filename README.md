@@ -83,6 +83,23 @@ JavaWC uses the manifest's `Main-Class` for ordinary JARs and `Start-Class`
 for Spring Boot executable archives. Choose the Java version when compiling
 or running the archive. The compiled Wasm artifact retains that choice.
 
+### Java 8 installed extensions
+
+Pass `-Djava.ext.dirs=PATHS` to `compile` or to `run` with a Java 8 archive.
+Use the host path separator between directories. JavaWC searches the listed
+directories in order, sorting archive filenames within each directory. The
+extension loader precedes the application loader. Only extension providers
+are visible to `ServiceLoader.loadInstalled`.
+
+```sh
+javawc-cli compile --java-version 8 -Djava.ext.dirs=./extensions app.jar -o app.wasm
+javawc-cli run app.wasm
+```
+
+The compiler includes the selected archives in the deployment. Running the
+compiled Wasm does not rescan these directories. JavaWC does not import
+extensions from the build host's JDK automatically.
+
 ### Java assertions
 
 By default, archive conversion strips recognized `javac` assertion checks,
@@ -171,6 +188,50 @@ mkdir -p data
 javawc-cli run --dir "$PWD/data::/data" -Dapp.home=/data --env APP_MODE=local app.wasm
 ```
 
+### Run Wasm from Java
+
+The built-in `javax.script` engine accepts WAT through `eval` and `compile`
+with a `String` or `Reader`. Look it up by name or extension `wasm`, or by
+MIME type `application/wasm`. Explicit registrations and archive providers
+take precedence.
+
+```java
+ScriptEngine engine = new ScriptEngineManager().getEngineByName("wasm");
+Invocable calls = (Invocable) engine;
+engine.eval("(module (func (export \"answer\") (result i32) i32.const 42))");
+System.out.println(calls.invokeFunction("answer")); // 42
+
+try (InputStream in = Main.class.getResourceAsStream("/counter.wasm")) {
+    CompiledScript counter = (CompiledScript) calls.invokeMethod(in, "compile");
+    engine.put("step", 3);
+    counter.eval();
+    System.out.println(calls.invokeFunction("next"));
+}
+((AutoCloseable) engine).close();
+```
+
+For binary input, pass a `byte[]` or `InputStream` to the engine-specific
+`invokeMethod(source, "compile")` or `invokeMethod(source, "eval")` operation.
+The caller owns the stream. Each successful evaluation returns `null` and
+installs a fresh instance on that engine. A failed evaluation leaves the
+previous instance in place. Calls share state until the next evaluation or
+`close()`. Closing releases the active instance reference. Compiled scripts
+remain reusable and the GC reclaims unreachable handles.
+
+Only immutable numeric globals from the import module `bindings` are
+accepted. Each name is read from the evaluation context, with engine
+bindings taking priority over global bindings. Use `Integer`, `Long`,
+`Float` and `Double` for `i32`, `i64`, `f32` and `f64` respectively.
+A function returns `null`, one boxed value or an `Object[]` in result order.
+Missing functions throw `NoSuchMethodException`. Compilation, linking
+and execution failures throw `ScriptException` with a cause.
+
+Scripts have no WASI or host function imports. Each instance has up to
+16 MiB of linear memory, one table of up to 16,384 entries and 10 million
+Wasmtime fuel units shared by startup and all calls. Source and binary
+modules are limited to 1 MiB each. These limits do not cover compiler
+memory or the combined size of all instances.
+
 ### Headless printing and sound
 
 Set the host environment variable `JAVAWC_IPP_URI` to expose one printer to
@@ -227,9 +288,10 @@ packages, desktop controls, windowing types and desktop operations on
 `Toolkit`, `GraphicsDevice` and `GraphicsConfiguration`.
 
 The inventory includes [RMI](docs/COMPATIBILITY.md#rmi). JavaWC supports local
-RMI identifiers and leases, local JMX server management, and
+RMI identifiers, leases, exceptions, explicit and dynamic stubs,
+`MarshalledObject`, `javax.rmi.ssl` socket factories, local JMX server management, and
 [OpenTelemetry context, W3C propagation, no-op metrics and logs](docs/COMPATIBILITY.md#local-jmx-and-opentelemetry).
-Remote JMX, RMI transport and telemetry export remain pending.
+Remote JMX, JRMP and telemetry export remain pending.
 
 Headless rendering, image processing, fonts, print output and JavaBeans
 remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
@@ -237,7 +299,10 @@ for the boundaries and [the inventory](docs/JAVA_SE_25.md) for counting rules.
 
 The references are [OpenJDK 25](docs/JAVA_SE_25.md) and Jakarta Servlet 6.1, Annotations 3.0,
 Dependency Injection 2.0, JSON Processing 2.1 and CDI 4.1. The CDI counts
-include the full API. JavaWC targets CDI Lite.
+include the full API. JavaWC targets CDI Lite. For Servlet archives that
+select alternatives in `beans.xml`, use
+`javawc-cli compile --cdi-xml-alternatives app.war -o app.wasm`.
+This enables XML class and stereotype selections per bean archive.
 
 Every registered `jakarta.*` runtime type also accepts its `javax.*` name
 by default. Both names resolve to the same class. For additional Jakarta
@@ -246,32 +311,34 @@ package takes precedence. See [namespace compatibility](docs/COMPATIBILITY.md#ja
 Use `--no-javax-to-jakarta` to disable this mapping when compiling or running
 an archive. Java SE packages such as `javax.crypto` retain their original names.
 
+### Java SE and Jakarta packages
+
 <!-- api-support:start -->
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,342/3,115 | 19,323/27,521 | 3,306/5,429 | 147/157 packages have at least one matching type. |
+| **Java SE 25 total** | 2,420/3,115 | 19,715/27,521 | 3,348/5,429 | 152/157 packages have at least one matching type. |
 | **Jakarta total** | 340/340 | 1,940/1,940 | 216/216 | 27/27 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
-| `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Supports priority and beans.xml ordering. |
+| `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Injection and `BeanManager.resolveDecorators` share priority and `beans.xml` ordering. |
 | `jakarta.enterprise.context` | 22/22 | 38/38 | 17/17 | WAR conversations are isolated by HTTP session and retained across async dispatch. |
 | `jakarta.enterprise.context.control` | 2/2 | 2/2 | — | Manual activation tracks the Java thread and owning controller. |
-| `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | The application supplies the context and lifecycle callbacks. |
-| `jakarta.enterprise.event` | 10/10 | 27/27 | 7/7 | WAR-local observers. Async notification can run inline when the host cannot schedule workers. |
-| `jakarta.enterprise.inject` | 29/29 | 52/52 | 7/7 | WAR lookup is lazy. Explicit destruction releases dependent objects and the current instance behind a normal-scope proxy. |
-| `jakarta.enterprise.inject.build.compatible.spi` | 36/36 | 270/270 | — | Applications can call extensions directly. The WAR compiler does not yet run the extension phases automatically. |
+| `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | WAR contexts share storage and destruction callbacks with injected proxies. Portable extensions register contexts with `AfterBeanDiscovery.addContext`. Managed beans and producers use the active custom pseudo-scope at injection or lookup. Custom normal-scope proxies select the active context on each method call. Explicit proxy destruction delegates to `AlterableContext`. Custom passivating scopes check managed beans, dependencies and producer results. Object streams reconnect normal-scope client proxies within a deployment. Automatic context persistence remains unsupported. Application-defined `Contextual` keys use Java equality or a passivation ID. Manager-created contexts release dependents obtained via `getInjectableReference`, including lazy provider lookups. |
+| `jakarta.enterprise.event` | 10/10 | 27/27 | 7/7 | WAR-local observers support repeatable qualifiers and `EventMetadata`. The linker resolves generic event types across class and interface hierarchies and for `Event.select(TypeLiteral)`. Async notification can run inline when the host cannot schedule workers. |
+| `jakarta.enterprise.inject` | 29/29 | 52/52 | 7/7 | Lazy WAR lookup supports repeatable qualifiers, `@Typed` and `Instance.select(TypeLiteral)` for parameterized bean and producer types. Chained selections check qualifier conflicts, reapply alternative priorities and expose the selected type and qualifiers through `InjectionPoint`. XML alternatives are opt-in per deployment. Explicit destruction releases dependent objects, producer arguments and the current instance behind a normal-scope proxy. |
+| `jakarta.enterprise.inject.build.compatible.spi` | 36/36 | 270/270 | — | The WAR compiler honors `@SkipIfPortableExtensionPresent` and runs `@Discovery`, `@Enhancement`, `@Registration`, `@Synthesis` and `@Validation` in an isolated Wasmtime store. Enhancements configure classes, inherited and declared members, and parameters per selected bean. Supports `ScannedClasses`, `Messages`, partial `MetaAnnotations` and marker annotations via `addAnnotation(Class)`. Registration exposes partial `BeanInfo`, `ObserverInfo` and `InterceptorInfo`. CDI class beans support `@AroundConstruct`, `@AroundInvoke`, repeatable bindings, runtime binding lookup and lifecycle interception (`@PostConstruct`, `@PreDestroy`). Synthetic beans support class-based types, marker qualifiers, creators and disposers. Both callbacks receive string, boolean, int, long, double and class parameters. Synthetic observers share event matching and priority ordering with ordinary observers. Event metadata exposes the runtime class, qualifiers and original injection point across selection and asynchronous delivery. |
 | `jakarta.enterprise.inject.literal` | 4/4 | 5/5 | 4/4 |  |
 | `jakarta.enterprise.inject.se` | 2/2 | 22/22 | — | Service discovery uses the application archive. A container provider is required. |
-| `jakarta.enterprise.inject.spi` | 54/54 | 213/213 | 14/14 | CDI subclasses share provider state. WAR handles expose bean attributes and injection points. Extension lifecycle support is incomplete. |
-| `jakarta.enterprise.inject.spi.configurator` | 11/11 | 106/106 | — | The runtime supplies default methods. Applications implement the configurators. |
+| `jakarta.enterprise.inject.spi` | 54/54 | 213/213 | 14/14 | CDI subclasses share provider state. `BeforeBeanDiscovery.addScope` updates manager queries at startup. WAR injection follows constant registrations through locals, statically bound helpers in the same class and constant branches. WAR handles expose bean attributes, injection points and passivation IDs. Managed beans and producer methods can inject their own `Bean<T>` metadata. Object streams restore these references by archive and bean ID, and reconnect injected managers to their archive. Dependent beans and producers retain injection metadata across direct injection, lazy selection and `BeanManager.getInjectableReference`. `BeanManager` resolves managed and producer beans by ID. `BeanManager` creates annotated views, derives class and producer attributes and validates scopes, `@Typed` entries and injection points without instantiating beans. Bean and event matching use linked generic signatures and wildcard bounds. `createBean` supports injection targets and producer factories without registering the resulting beans. Standalone producer factories track dependent receivers separately from injected arguments. WAR injection targets use linked class hierarchy order for injection and lifecycle callbacks on application-created instances. `Unmanaged` uses the supplied manager. WARs can resolve observers and interceptors. Direct SPI calls chain inherited interceptor callbacks. Injected `BeanManager` and `BeanContainer` support lookup, resolution, annotation role queries, built-in scope contexts, dependent references and events. `BeanManager` ignores `@Nonbinding` in comparisons and hashes. Its stereotype and interceptor binding definitions include extension markers while Java reflection retains the original declarations. Portable extensions receive five startup and shutdown phases and filtered notifications for annotated types, injection points, injection targets, producers, bean attributes and bean registration. Extensions can retain injection targets and producers for later use. Producers obtained from `ProcessProducer` call linked `@Disposes` methods. `ProcessProducer.setProducer` overrides production and disposal for a linked declaration. `ProcessInjectionTarget.setInjectionTarget` replaces managed bean lifecycle callbacks within the original scope. `Bean.getInjectionPoints()` reflects replacements immediately. `ProcessInjectionPoint.setInjectionPoint` redirects individual linked injection sites through the manager using replacement types and qualifiers. Portable injection point observers can repair missing or ambiguous direct dependencies before startup validation. |
+| `jakarta.enterprise.inject.spi.configurator` | 11/11 | 106/106 | — | `ProcessProducer.configureProducer` supplies `produceWith` and `disposeWith` callbacks per observer. Unchanged operations delegate to the previous producer. `configureInjectionPoint` supports all eight configurator methods. The runtime publishes the updated injection point when the observer returns. |
 | `jakarta.enterprise.invoke` | 2/2 | 4/4 | — | Applications supply invoker implementations. |
 | `jakarta.enterprise.lang.model` | 4/4 | 49/49 | 14/14 | Default methods use the extension’s annotation and type views. |
 | `jakarta.enterprise.lang.model.declarations` | 8/8 | 78/78 | 6/6 |  |
 | `jakarta.enterprise.lang.model.types` | 10/10 | 57/57 | 15/15 |  |
 | `jakarta.enterprise.util` | 4/4 | 12/12 | 1/1 | WasmGC literals use runtime annotation metadata and class-file generic signatures. |
-| `jakarta.inject` | 6/6 | 2/2 | — | The compiler resolves injection points across WAR classes and libraries. |
+| `jakarta.inject` | 6/6 | 2/2 | — | The compiler links injection points across WAR classes and libraries. CDI providers report missing or ambiguous beans at `get()`. |
 | `jakarta.json` | 23/23 | 192/192 | 22/22 | The Rust runtime uses `sonic-rs` and preserves JSON number text. |
 | `jakarta.json.spi` | 1/1 | 35/35 | 1/1 | The built-in provider can be replaced through `ServiceLoader`. |
 | `jakarta.json.stream` | 9/9 | 69/69 | 11/11 | The parser uses `sonic-rs` for JSON values. |
@@ -279,11 +346,11 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
 | `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
 | `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. |
-| `java.awt` | 18/54 | 177/586 | 99/385 | Headless only. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Rotated rectangle clips use per-row polygon coverage. |
+| `java.awt` | 18/54 | 180/586 | 99/385 | Headless only. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
 | `java.awt.font` | 4/20 | 42/216 | 5/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
-| `java.awt.geom` | 7/36 | 101/602 | 14/106 | WasmGC stores double-precision transforms. Coordinate arrays are processed in place. |
-| `java.awt.image` | 15/54 | 140/774 | 31/86 | In-memory raster operations only. |
+| `java.awt.geom` | 10/36 | 129/602 | 14/106 | WasmGC stores double-precision transforms. Shape snapshots retain fractional bounds and support path iteration. |
+| `java.awt.image` | 15/54 | 141/774 | 31/86 | In-memory raster operations only. |
 | `java.awt.image.renderable` | 7/7 | 98/98 | 3/3 | Headless rendering through application factories. |
 | `java.awt.print` | 10/10 | 68/68 | 6/6 | Headless rasterization at 72 dpi. Each page is an IPP Print-Job. |
 | `java.beans` | 24/41 | 158/274 | 4/8 |  |
@@ -295,9 +362,9 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.classfile.attribute` | 38/55 | 19/246 | 0/16 |  |
 | `java.lang.classfile.constantpool` | 14/26 | 35/111 | 0/17 |  |
 | `java.lang.classfile.instruction` | 37/37 | 125/125 | 9/9 | WasmGC objects share the opcode model used by the Rust bytecode decoder. |
-| `java.lang.constant` | 9/12 | 60/91 | 52/77 | WasmGC stores shared descriptor constants and caches parsed class descriptors. Bootstrap handle constants are missing. |
+| `java.lang.constant` | 9/12 | 60/91 | 64/77 | All 64 Java 25 ConstantDescs fields are available, including bootstrap handles and the symbolic null and boolean constants. |
 | `java.lang.foreign` | 22/25 | 228/244 | 17/17 | WasmGC shares seven primitive array types with heap segments and backs direct buffers and arenas. File-backed segments share NIO mappings up to `Integer.MAX_VALUE` bytes. Address loads use the storing scope. `reinterpret` can resolve live explicit and global arena allocations by guest address. Layout VarHandles use the same guest bounds and scope checks. Native calls and GC-triggered cleanup remain unsupported. |
-| `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup and transformer registration. No bytecode rewriting. |
+| `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup, guest class enumeration and transformer registration. No bytecode rewriting. |
 | `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. |
 | `java.lang.management` | 16/20 | 135/159 | 9/13 | Compilation counters include Wasmtime compilation. |
 | `java.lang.module` | 16/19 | 86/136 | 12/12 |  |
@@ -316,9 +383,10 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.nio.file` | 44/47 | 216/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
-| `java.rmi` | 1/20 | 0/42 | 0/1 |  |
-| `java.rmi.dgc` | 2/3 | 8/10 | — |  |
-| `java.rmi.server` | 2/27 | 14/114 | 3/12 |  |
+| `java.rmi` | 19/20 | 37/42 | 1/1 |  |
+| `java.rmi.dgc` | 3/3 | 10/10 | — |  |
+| `java.rmi.registry` | 2/3 | 7/14 | 1/1 |  |
+| `java.rmi.server` | 26/27 | 104/114 | 12/12 |  |
 | `java.security` | 65/94 | 327/615 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
@@ -349,19 +417,22 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.crypto` | 9/35 | 58/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
 | `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
 | `javax.crypto.spec` | 9/22 | 41/97 | 0/4 |  |
-| `javax.imageio` | 11/11 | 242/273 | 26/61 | `skia-rs-codec` provides PNG, JPEG, BMP and WBMP read/write and GIF decoding. A Rust adapter handles classic TIFF on Java 11 and later profiles. Explicit cache directories must be preopened. |
+| `javax.imageio` | 11/11 | 259/273 | 26/61 | ImageIO reads and writes PNG, JPEG, BMP, WBMP, GIF and classic TIFF (Java 11+). ImageReader supports multiple GIF, JPEG and TIFF images. Writers produce single images. Explicit cache directories must be preopened. |
 | `javax.imageio.event` | 5/5 | 24/24 | — | Guest listeners run on the codec caller’s thread. |
 | `javax.imageio.metadata` | 6/6 | 165/165 | 31/31 | WasmGC metadata trees implement DOM interfaces. Codec-specific metadata is incomplete. |
 | `javax.imageio.plugins.bmp` | 1/1 | 4/4 | — | BMP write parameters are stored in WasmGC. The default writer uses the 24-bit skia-rs-codec path. |
-| `javax.imageio.plugins.jpeg` | 4/4 | 28/28 | 8/8 | JPEG tables and parameters live in WasmGC. The default skia-rs-codec encoder does not consume custom tables. |
-| `javax.imageio.plugins.tiff` | 12/12 | 80/84 | 392/392 | Rust handles classic TIFF strips on Skia raster images. The metadata API is separate from pixel decoding. |
-| `javax.imageio.spi` | 11/11 | 81/81 | 24/24 | Guest-side service registry. The built-in codec list is separate from registered Java providers. |
+| `javax.imageio.plugins.jpeg` | 4/4 | 28/28 | 8/8 | JPEG output supports quality, progressive scans and Huffman optimization. Explicit readers and writers support external quantization and Huffman tables for RGB JPEG. |
+| `javax.imageio.plugins.tiff` | 12/12 | 84/84 | 392/392 | TIFF writers support strips and tiles with raw, LZW, PackBits, ZLib, Deflate, JPEG (opaque RGB, optional shared tables) or CCITT RLE, T.4 and T.6 (1-bit) data. The metadata API is separate from pixel decoding. |
+| `javax.imageio.spi` | 11/11 | 81/81 | 24/24 | ImageIO queries registered Java readers and writers alongside built-in codecs. |
 | `javax.imageio.stream` | 11/11 | 205/205 | 4/4 | Seekable stream caches use guest buffers. |
 | `javax.lang.model` | 3/3 | 15/15 | 26/26 |  |
 | `javax.lang.model.element` | 29/29 | 143/143 | 44/44 |  |
 | `javax.lang.model.type` | 18/18 | 48/48 | 22/22 |  |
 | `javax.lang.model.util` | 50/50 | 262/262 | 9/9 | Visitors dispatch to archive-defined methods through the runtime language model. |
-| `javax.management` | 45/73 | 203/477 | 5/31 |  |
+| `javax.management` | 49/73 | 258/477 | 6/31 | Dynamic and Standard MBeans, reflection-based metadata and immutable descriptor fields and union. Annotation-derived fields and MXBean conversion remain incomplete. |
+| `javax.management.loading` | 3/3 | 6/6 | — |  |
+| `javax.management.remote` | 18/18 | 75/75 | 13/13 | Client and server provider discovery, connection tracking and notifications. Local MBean registration is supported. Built-in RMI transport is pending. |
+| `javax.management.timer` | 3/3 | 54/54 | 5/5 | Local timers, listeners and management through MBeanServer. |
 | `javax.naming` | 41/41 | 273/273 | 36/36 | Rust parses composite and compound names. Initial contexts use application providers. |
 | `javax.naming.directory` | 18/18 | 165/165 | 10/10 | In-memory attributes and search controls. Directory operations require an application provider. |
 | `javax.naming.event` | 7/7 | 24/24 | 11/11 | Listener dispatch uses application-supplied contexts. |
@@ -374,7 +445,8 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.print.attribute` | 26/26 | 139/139 | 4/4 | WasmGC attribute sets indexed by category. |
 | `javax.print.attribute.standard` | 74/77 | 318/338 | 339/339 | IPP submission currently uses job names and copy counts. |
 | `javax.print.event` | 8/8 | 26/26 | 6/6 | Local job listeners. No remote job monitoring. |
-| `javax.script` | 12/12 | 119/119 | 15/15 | Application-provided engines. The Wasmtime script engine is planned. |
+| `javax.rmi.ssl` | 2/2 | 13/13 | — |  |
+| `javax.script` | 12/12 | 119/119 | 15/15 | Archive providers and a built-in [Wasmtime engine](#run-wasm-from-java). |
 | `javax.security.auth` | 8/8 | 41/41 | — | Subject scope follows the guest thread. Credential sets enforce read-only state. |
 | `javax.security.auth.callback` | 10/10 | 47/47 | 14/14 |  |
 | `javax.security.auth.kerberos` | 8/8 | 91/91 | 7/7 | In-memory tickets and keys. No KDC refresh or keytab file loading. |
@@ -414,7 +486,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
 | `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
 | `javax.xml.validation` | 3/7 | 16/56 | — | Validators share a local XSD compiled by `fastxml`. Inputs are buffered. No external schema retrieval. |
-| `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Custom variables and extension functions are pending. Operator limits approximate JDK counting. |
+| `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
 | `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
 | `org.w3c.dom` | 18/29 | 122/177 | 36/48 | The runtime stores a mutable tree in a Rust arena populated by `fastxml`. |
 | `org.w3c.dom.bootstrap` | 1/1 | 4/4 | 1/1 | Built-in feature lookup and explicitly registered sources. |
@@ -428,24 +500,31 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `org.xml.sax.helpers` | 1/10 | 18/160 | 0/2 |  |
 
 <details>
-<summary>Packages with no matching declarations (10)</summary>
+<summary>Packages with no matching declarations (5)</summary>
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `java.rmi.registry` | 0/3 | 0/14 | 0/1 |  |
-| `javax.management.loading` | 0/3 | 0/6 | — |  |
 | `javax.management.modelmbean` | 0/12 | 0/125 | — |  |
 | `javax.management.monitor` | 0/10 | 0/129 | 0/21 |  |
 | `javax.management.openmbean` | 0/25 | 0/212 | 0/16 |  |
 | `javax.management.relation` | 0/27 | 0/223 | 0/14 |  |
-| `javax.management.remote` | 0/18 | 0/75 | 0/13 |  |
 | `javax.management.remote.rmi` | 0/9 | 0/137 | 0/5 |  |
-| `javax.management.timer` | 0/3 | 0/54 | 0/5 |  |
-| `javax.rmi.ssl` | 0/2 | 0/13 | — |  |
 
 </details>
 
 <!-- api-support:end -->
+
+### JDK compatibility extensions
+
+The following counts cover public declarations in the three packages exported
+by OpenJDK 25's `jdk.unsupported` module. They are separate from the Java SE
+inventory. See [JDK compatibility limits](docs/COMPATIBILITY.md#jdkunsupported).
+
+| Package | Types | Methods + constructors | Fields | Runtime notes |
+| --- | ---: | ---: | ---: | --- |
+| `com.sun.nio.file` | 4/4 | 9/9 | 9/9 | Linux watch registration accepts sensitivity hints. File providers can still reject individual options. |
+| `sun.misc` | 3/3 | 96/96 | 22/22 | Signal handlers run asynchronously on guest daemon threads. `Unsafe` uses checked guest addresses, shared arena storage on Java 25 and the same park permits as `LockSupport`. |
+| `sun.reflect` | 1/1 | 14/14 | — | Serialization constructors invoke the selected superclass constructor. Java 25 default serialization handles use guest stream callbacks for linked application classes. |
 
 ## Testing
 
@@ -457,6 +536,19 @@ cargo test --locked
 cargo build --locked --bin javawc-cli
 bash tests/compare-runtime.sh --checksums
 bash tests/compare-java-se.sh
+```
+
+Cargo defaults to two build jobs and one Rust test thread in this checkout.
+On shared Linux or WSL machines, prefix each heavy command with
+`tools/low-load`. It queues commands across sessions in the same checkout,
+uses at most two allowed logical CPUs at reduced priority, and sets one
+Cargo job, one Rust test thread and one Rayon worker. Development and test
+builds omit debug information in this mode. Commands run outside the wrapper
+do not participate in the queue.
+
+```sh
+tools/low-load cargo build --locked --bin javawc-cli
+tools/low-load bash tests/compare-runtime.sh --checksums
 ```
 
 To refresh both the package counts above and `docs/JAVA_SE_25.md`, run

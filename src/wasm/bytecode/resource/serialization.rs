@@ -100,11 +100,12 @@ pub(in crate::wasm::bytecode) enum Class {
     PutField,
     PutValues,
     EnumSetProxy,
+    CdiClient,
     Lambda,
 }
 
 impl Class {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::PatternFilter,
         Self::FilterConfig,
         Self::Filter,
@@ -120,6 +121,7 @@ impl Class {
         Self::PutField,
         Self::PutValues,
         Self::EnumSetProxy,
+        Self::CdiClient,
         Self::Lambda,
     ];
 
@@ -139,6 +141,7 @@ impl Class {
             Self::GetField => "java/io/ObjectInputStream$GetField",
             Self::PutField => "java/io/ObjectOutputStream$PutField",
             Self::PutValues => "javawc/internal/StreamPutFieldValues",
+            Self::CdiClient => "javawc/cdi/SerializedClient",
             Self::Lambda => "java/lang/invoke/SerializedLambda",
             Self::EnumSetProxy => "java/util/EnumSet$SerializationProxy",
         }
@@ -147,7 +150,7 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Filter | Self::FilterInfo => PUBLIC | INTERFACE | ABSTRACT,
-            Self::PatternFilter | Self::FilterValues => FINAL,
+            Self::PatternFilter | Self::FilterValues | Self::CdiClient => FINAL,
             Self::FilterStatus => PUBLIC | FINAL | crate::java::classfile::ENUM,
             Self::FilterConfig | Self::Descriptor | Self::Lambda => PUBLIC | FINAL,
             Self::Field => PUBLIC,
@@ -170,7 +173,9 @@ impl Class {
         match self {
             Self::PatternFilter => &[Builtin::Serialization(Self::Filter)],
             Self::FilterValues => &[Builtin::Serialization(Self::FilterInfo)],
-            Self::Descriptor | Self::Lambda | Self::EnumSetProxy => &[Builtin::Serializable],
+            Self::Descriptor | Self::Lambda | Self::EnumSetProxy | Self::CdiClient => {
+                &[Builtin::Serializable]
+            }
             Self::Field => &[Builtin::Sam(sam::COMPARABLE)],
             _ => &[],
         }
@@ -200,6 +205,7 @@ impl Class {
             Self::WireValues => super::object_input::graph::fields::VALUE_FIELDS,
             Self::PutValues => named::PUT_FIELDS,
             Self::EnumSetProxy => &[PAYLOAD; 2],
+            Self::CdiClient => &[ValType::I32, PAYLOAD],
             Self::Lambda => &[
                 ValType::I32,
                 PAYLOAD,
@@ -241,7 +247,10 @@ pub(in crate::wasm::bytecode) enum Method {
     Lambda(lambda::Method),
 }
 
-pub(super) fn get_serial_filter<R: Read + Seek>(caller: u32, linker: &mut Linker<R>) -> Result<u32> {
+pub(super) fn get_serial_filter<R: Read + Seek>(
+    caller: u32,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
     crate::wasm::bytecode::instant::static_call(
         caller,
         Builtin::Serialization(Class::FilterConfig),

@@ -123,6 +123,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Sorted(Class),
     EmptyKeys,
     ResolveList,
+    ResolveNavigable(Class),
     Int(i32),
     Null,
     Noop,
@@ -158,6 +159,7 @@ impl Method {
         (EmptyMap | EmptySet | EmptyList, "size", "()I") => Self::Int(0),
         (EmptyMap | EmptySet | EmptyList, "isEmpty", "()Z") => Self::Int(1),
         (EmptyMap | EmptySet | EmptyList, "clear", "()V") => Self::Noop,
+        (EmptyNavigableMap | EmptyNavigableSet, "readResolve", NEXT) => Self::ResolveNavigable(class),
         (EmptyList, "readResolve", NEXT) => Self::ResolveList,
         (EmptyMap | EmptySet, "hashCode", "()I") => Self::Int(0),
         (EmptyList, "hashCode", "()I") => Self::Int(1),
@@ -223,7 +225,7 @@ impl Method {
                 PUBLIC | STATIC | FINAL
             }
             Self::Factory(..) => PUBLIC | STATIC,
-            Self::ResolveList => PRIVATE,
+            Self::ResolveList | Self::ResolveNavigable(_) => PRIVATE,
             _ => PUBLIC,
         }
     }
@@ -242,10 +244,13 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Sorted(_) | Self::EmptyKeys => {
+            Self::Sorted(_) | Self::ResolveNavigable(_) | Self::EmptyKeys => {
                 // Only the navigable factory owns the singleton. The sorted
                 // alias and the empty map's key view share the same instance.
-                let (name, descriptor) = if matches!(self, Self::Sorted(EmptyNavigableMap)) {
+                let (name, descriptor) = if matches!(
+                    self,
+                    Self::Sorted(EmptyNavigableMap) | Self::ResolveNavigable(EmptyNavigableMap)
+                ) {
                     ("emptyNavigableMap", NAV_MAP)
                 } else {
                     ("emptyNavigableSet", NAV_SET)

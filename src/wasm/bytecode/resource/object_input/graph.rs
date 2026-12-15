@@ -9,7 +9,7 @@ mod filter;
 mod handles;
 pub(in crate::wasm::bytecode) mod named_fields;
 mod platform;
-pub(super) mod proxy;
+pub(in crate::wasm::bytecode) mod proxy;
 pub(in crate::wasm::bytecode) mod record;
 mod wire_values;
 
@@ -97,6 +97,7 @@ pub(in crate::wasm::bytecode) enum Helper {
     ReadEnumMap,
     ReadBitSet,
     ReadPriorityQueue,
+    ReadCollSer,
     ReadArrayDeque,
     ReadHashSet,
     ReadVector,
@@ -160,6 +161,7 @@ impl Helper {
             Self::ReadEnumMap => platform::read_enum_map(stream, linker),
             Self::ReadBitSet => platform::read_bit_set(stream, wire, linker),
             Self::ReadPriorityQueue => platform::read_priority_queue(stream, wire, linker),
+            Self::ReadCollSer => platform::read_coll_ser(stream, wire, linker),
             Self::ReadArrayDeque => platform::read_array_deque(stream, wire, linker),
             Self::ReadHashSet => platform::read_hash_set(stream, wire, linker),
             Self::ReadVector => platform::read_vector(stream, wire, linker),
@@ -406,6 +408,27 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
         W::Call(linker.object_graph(Helper::Allocate)),
         W::LocalSet(value),
     ]);
+    // MarshalledObject.readObject captures the enclosing stream filter.
+    // The nested stream opened later by get() must run the same checks.
+    if linker.classes.target_release() >= 9 {
+        use crate::wasm::bytecode::language::management::rmi::marshalled;
+        let wrapper = linker.classes.load_builtin(marshalled::OWNER);
+        code.extend([
+            W::LocalGet(value),
+            W::RefTestNonNull(HeapType::Concrete(wrapper)),
+            W::If(BlockType::Empty),
+            W::LocalGet(value),
+            cast(wrapper),
+        ]);
+        field(stream, FILTER, 0, &mut code);
+        code.extend([
+            W::StructSet {
+                struct_type_index: wrapper,
+                field_index: marshalled::FILTER,
+            },
+            W::End,
+        ]);
+    }
     handles::save(
         stream,
         value,

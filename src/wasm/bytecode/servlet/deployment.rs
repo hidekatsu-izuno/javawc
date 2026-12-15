@@ -1025,6 +1025,9 @@ impl Plan {
             }
             code.extend([W::RefNull(NULL_REF), W::GlobalSet(*global), W::End]);
         }
+        if !self.cdi_lifecycle.shutdown.is_empty() {
+            remember_failure(self.cdi_lifecycle.shutdown.iter().cloned(), &mut code);
+        }
         code.extend([W::RefNull(NULL_REF), W::GlobalSet(self.context.global)]);
         throw_failure(&mut code);
         code.push(W::End);

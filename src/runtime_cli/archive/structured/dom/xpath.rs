@@ -1,5 +1,6 @@
 //! Evaluate a compiled expression on a snapshot of the current Java DOM.
 //! Keep result nodes alive through their original locations, including after detach.
+mod bindings;
 use super::*;
 use fastxml::xpath::lexer::{Lexer, Token};
 use fastxml::{
@@ -12,6 +13,7 @@ use std::collections::HashMap;
 // published, the expression no longer refers to that mutable Java object.
 struct Compiled {
     expr: Expr,
+    dynamic: bool,
     names: Vec<String>,
     bindings: Mutex<Vec<String>>,
 }
@@ -19,7 +21,12 @@ impl Compiled {
     fn parse(s: &str, op_limit: i32, group_limit: i32) -> Option<Self> {
         let mut names = Vec::new();
         let (mut ops, mut groups) = (0, 0);
-        for token in Lexer::new(s).tokenize().ok()? {
+        let tokens = Lexer::new(s).tokenize().ok()?;
+        let dynamic = tokens.iter().any(|t| matches!(t, Token::Dollar))
+            || tokens
+                .windows(2)
+                .any(|w| matches!(w,[Token::Name(n),Token::LeftParen] if n.contains(':')));
+        for token in tokens {
             use Token::*;
             match &token {
                 LeftParen => groups += 1,
@@ -41,6 +48,7 @@ impl Compiled {
         }
         Some(Self {
             expr: parse_xpath(s).ok()?,
+            dynamic,
             names,
             bindings: Mutex::default(),
         })
@@ -49,80 +57,9 @@ impl Compiled {
 
 fn evaluate(root: &Xml, compiled: &Compiled, mode: i32) -> Option<(XPathValue, Vec<Xml>)> {
     root.with_tree(|at, tree| {
-        let context_element = tree.nodes[at.id]
-            .attribute()
-            .and_then(|attr| attr.owner)
-            .unwrap_or(at.id);
-        let mut top = context_element;
-        let mut context_key = None;
-        while let Some(parent) = tree.nodes[top].parent {
-            top = parent;
-        }
-        let mut builder = DocumentBuilder::new();
-        let mut ids = HashMap::new();
-        let mut stack = vec![(top, false)];
-        while let Some((id, close)) = stack.pop() {
-            if close {
-                builder.end_element();
-                continue;
-            }
-            let entry = &tree.nodes[id];
-            let key = match &entry.kind {
-                Kind::Document | Kind::Fragment => 0,
-                Kind::Element(name, attrs) => {
-                    let values: Vec<_> = attrs
-                        .iter()
-                        .map(|&i| String::from_utf16_lossy(&tree.attribute_value(i)))
-                        .collect();
-                    let attributes = attrs
-                        .iter()
-                        .zip(&values)
-                        .map(|(&i, v)| (tree.nodes[i].node_name(), v.as_str()))
-                        .collect();
-                    let ns = attrs
-                        .iter()
-                        .filter_map(|&i| {
-                            let n = tree.nodes[i].name()?;
-                            Some((n.local()?, n.prefix()?, n.namespace.as_deref()?))
-                        })
-                        .collect();
-                    stack.push((id, true));
-                    builder.start_element(
-                        name.local().unwrap_or(&name.qualified),
-                        name.prefix(),
-                        name.namespace.as_deref(),
-                        attributes,
-                        ns,
-                        vec![],
-                        None,
-                        None,
-                    )
-                }
-                Kind::Characters(kind, value) => {
-                    let s = String::from_utf16_lossy(value);
-                    match *kind {
-                        doc::XML_COMMENT => builder.comment(&s),
-                        doc::XML_CDATA => builder.cdata(&s),
-                        _ => builder.text(&s),
-                    }
-                }
-                Kind::Instruction(target, value) => {
-                    builder.processing_instruction(target, Some(&String::from_utf16_lossy(value)))
-                }
-                _ => return None,
-            };
-            if id == context_element {
-                context_key = Some(key)
-            }
-            ids.insert(key, id);
-            let mut last = entry.last;
-            while let Some(child) = last {
-                stack.push((child, false));
-                last = tree.nodes[child].previous;
-            }
-        }
-        let document = builder.build();
-        let mut context = document.get_node(context_key?)?;
+        let (document, mut ids, context_key, context_element) = snapshot(at, tree)?;
+
+        let mut context = document.get_node(context_key)?;
         let mut evaluator = XPathEvaluator::new(&document);
         evaluator.register_namespace("xml", XML_NS);
         for (p, u) in compiled
@@ -193,6 +130,7 @@ fn evaluate(root: &Xml, compiled: &Compiled, mode: i32) -> Option<(XPathValue, V
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    bindings::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::XPathCompile.name(),
@@ -242,48 +180,138 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let Some((value, nodes)) = evaluate(&root, expr, mode) else {
                 return Ok((None, None, 0., -1));
             };
-            let infer = mode == 5;
-            let mode = if infer {
-                match &value {
-                    XPathValue::NodeSet(_) => 3,
-                    XPathValue::String(_) => 0,
-                    XPathValue::Number(_) => 1,
-                    XPathValue::Boolean(_) => 2,
-                }
-            } else {
-                mode
-            };
-            let (list, text, number, status) = match mode {
-                0 => (
-                    None,
-                    Some(char_array(
-                        &mut caller,
-                        &template,
-                        value.to_string_value().encode_utf16(),
-                    )?),
-                    0.,
-                    0,
-                ),
-                1 | 6 | 7 => (None, None, value.to_number(), 0),
-                2 => (None, None, 0., i32::from(value.to_boolean())),
-                3 | 4 if value.is_nodeset() => {
-                    let list = List::new(root, Selector::Snapshot(nodes));
-                    (
-                        Some(ExternRef::new(&mut caller, Node::XmlChildren(list))?),
-                        None,
-                        0.,
-                        0,
-                    )
-                }
-                _ => (None, None, 0., -1),
-            };
-            Ok((
-                list,
-                text,
-                number,
-                if infer { (mode << 1) | status } else { status },
-            ))
+            output(&mut caller, root, &template, mode, value, nodes)
         },
     )?;
     Ok(())
+}
+
+type Output = (Option<Handle>, Option<GuestArray>, f64, i32);
+fn output<T: 'static>(
+    caller: &mut Caller<'_, T>,
+    root: Xml,
+    template: &GuestArray,
+    mode: i32,
+    value: XPathValue,
+    nodes: Vec<Xml>,
+) -> Result<Output> {
+    let infer = mode == 5;
+    let mode = if infer {
+        match &value {
+            XPathValue::NodeSet(_) => 3,
+            XPathValue::String(_) => 0,
+            XPathValue::Number(_) => 1,
+            XPathValue::Boolean(_) => 2,
+        }
+    } else {
+        mode
+    };
+    let (list, text, number, status) = match mode {
+        0 => (
+            None,
+            Some(char_array(
+                &mut *caller,
+                template,
+                value.to_string_value().encode_utf16(),
+            )?),
+            0.,
+            0,
+        ),
+        1 | 6 | 7 => (None, None, value.to_number(), 0),
+        2 => (None, None, 0., i32::from(value.to_boolean())),
+        3 | 4 if value.is_nodeset() => {
+            let list = List::new(root, Selector::Snapshot(nodes));
+            (
+                Some(ExternRef::new(&mut *caller, Node::XmlChildren(list))?),
+                None,
+                0.,
+                0,
+            )
+        }
+        _ => (None, None, 0., -1),
+    };
+    Ok((
+        list,
+        text,
+        number,
+        if infer { (mode << 1) | status } else { status },
+    ))
+}
+fn snapshot(
+    at: &Location,
+    tree: &Tree,
+) -> Option<(fastxml::XmlDocument, HashMap<usize, Id>, usize, Id)> {
+    let context_element = tree.nodes[at.id]
+        .attribute()
+        .and_then(|attr| attr.owner)
+        .unwrap_or(at.id);
+    let mut top = context_element;
+    let mut context_key = None;
+    while let Some(parent) = tree.nodes[top].parent {
+        top = parent;
+    }
+    let mut builder = DocumentBuilder::new();
+    let mut ids = HashMap::new();
+    let mut stack = vec![(top, false)];
+    while let Some((id, close)) = stack.pop() {
+        if close {
+            builder.end_element();
+            continue;
+        }
+        let entry = &tree.nodes[id];
+        let key = match &entry.kind {
+            Kind::Document | Kind::Fragment => 0,
+            Kind::Element(name, attrs) => {
+                let values: Vec<_> = attrs
+                    .iter()
+                    .map(|&i| String::from_utf16_lossy(&tree.attribute_value(i)))
+                    .collect();
+                let attributes = attrs
+                    .iter()
+                    .zip(&values)
+                    .map(|(&i, v)| (tree.nodes[i].node_name(), v.as_str()))
+                    .collect();
+                let ns = attrs
+                    .iter()
+                    .filter_map(|&i| {
+                        let n = tree.nodes[i].name()?;
+                        Some((n.local()?, n.prefix()?, n.namespace.as_deref()?))
+                    })
+                    .collect();
+                stack.push((id, true));
+                builder.start_element(
+                    name.local().unwrap_or(&name.qualified),
+                    name.prefix(),
+                    name.namespace.as_deref(),
+                    attributes,
+                    ns,
+                    vec![],
+                    None,
+                    None,
+                )
+            }
+            Kind::Characters(kind, value) => {
+                let s = String::from_utf16_lossy(value);
+                match *kind {
+                    doc::XML_COMMENT => builder.comment(&s),
+                    doc::XML_CDATA => builder.cdata(&s),
+                    _ => builder.text(&s),
+                }
+            }
+            Kind::Instruction(target, value) => {
+                builder.processing_instruction(target, Some(&String::from_utf16_lossy(value)))
+            }
+            _ => return None,
+        };
+        if id == context_element {
+            context_key = Some(key)
+        }
+        ids.insert(key, id);
+        let mut last = entry.last;
+        while let Some(child) = last {
+            stack.push((child, false));
+            last = tree.nodes[child].previous;
+        }
+    }
+    Some((builder.build(), ids, context_key?, context_element))
 }

@@ -817,6 +817,9 @@ impl DefinitionInput {
             cast(class),
             W::Call(linker.import(Import::PublishDefinedClass)),
         ]);
+        if let Some(registry) = linker.agent_classes {
+            registry.record(W::LocalGet(mirror), code);
+        }
         if linker.classes.target_release() >= 9 {
             let module_class =
                 linker.builtin_instance(Builtin::Language(super::super::language::Class::Module));

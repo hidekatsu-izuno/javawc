@@ -1,10 +1,14 @@
 //! JMX contracts and the archive's in-process dynamic MBean server.
 
 mod attribute_info;
+mod descriptor;
 mod errors;
 pub(in crate::wasm::bytecode) mod notifications;
 mod operation_info;
 mod registry;
+mod remote;
+mod service_url;
+mod timer;
 mod values;
 
 use std::io::{Read, Seek};
@@ -25,8 +29,14 @@ use super::{Class as Management, LanguageClass};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    LoaderRepo,
+    PrivateLoader,
+    DefaultRepo,
+    LegacyRepo,
+    RepoImpl,
     ServerFactory,
     PlatformAdapter,
+    StandardAdapter,
     ServerConnection,
     Server,
     ServerImpl,
@@ -35,6 +45,9 @@ pub(in crate::wasm::bytecode) enum Class {
     Registration,
     Instance,
     Record,
+    Descriptor,
+    DescriptorRead,
+    ImmutableDescriptor,
     Feature,
     Info,
     Attribute,
@@ -45,6 +58,30 @@ pub(in crate::wasm::bytecode) enum Class {
     ParameterInfo,
     NotificationInfo,
     Notification,
+    Addressable,
+    Authenticator,
+    ConnectionNotification,
+    JmxPrincipal,
+    ProviderException,
+    ServerErrorException,
+    TargetedNotification,
+    NotificationResult,
+    Connector,
+    ConnectorServer,
+    ConnectorServerFactory,
+    ConnectorServerProvider,
+    SubjectPermission,
+    ConnectorFactory,
+    ProviderLoader,
+    ConnectorProvider,
+    ConnectorServerMBean,
+    ServerForwarder,
+    ServiceUrl,
+    Timer,
+    TimerMBean,
+    TimerNotification,
+    TimerEntry,
+    TimerAlarm,
     NotificationListener,
     NotificationFilter,
     NotificationBroadcaster,
@@ -86,6 +123,7 @@ const SERVER_API: &[Builtin] = &[builtin(Server)];
 const EMITTER_PARENT: &[Builtin] = &[builtin(NotificationBroadcaster)];
 const EMITTER_API: &[Builtin] = &[builtin(NotificationEmitter)];
 
+pub(in crate::wasm::bytecode) const IMMUTABLE_DESCRIPTOR: Builtin = builtin(ImmutableDescriptor);
 pub(super) const fn builtin(class: Class) -> Builtin {
     Builtin::Language(LanguageClass::Management(Management::Jmx(class)))
 }
@@ -93,7 +131,13 @@ pub(super) const fn builtin(class: Class) -> Builtin {
 impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
+            LoaderRepo => "javax/management/loading/ClassLoaderRepository",
+            PrivateLoader => "javax/management/loading/PrivateClassLoader",
+            DefaultRepo => "javax/management/loading/DefaultLoaderRepository",
+            LegacyRepo => "javax/management/DefaultLoaderRepository",
+            RepoImpl => "javawc/internal/JmxLoaderRepository",
             ServerFactory => "javax/management/MBeanServerFactory",
+            StandardAdapter => "javawc/internal/StandardMBeanAdapter",
             PlatformAdapter => "javawc/internal/PlatformMBean",
             ServerConnection => "javax/management/MBeanServerConnection",
             Server => "javax/management/MBeanServer",
@@ -103,6 +147,9 @@ impl Class {
             Registration => "javax/management/MBeanRegistration",
             Instance => "javax/management/ObjectInstance",
             Record => "javawc/internal/MBeanRecord",
+            Descriptor => "javax/management/Descriptor",
+            DescriptorRead => "javax/management/DescriptorRead",
+            ImmutableDescriptor => "javax/management/ImmutableDescriptor",
             Feature => "javax/management/MBeanFeatureInfo",
             Info => "javax/management/MBeanInfo",
             Attribute => "javax/management/Attribute",
@@ -113,6 +160,31 @@ impl Class {
             ParameterInfo => "javax/management/MBeanParameterInfo",
             NotificationInfo => "javax/management/MBeanNotificationInfo",
             Notification => "javax/management/Notification",
+            Addressable => "javax/management/remote/JMXAddressable",
+            Authenticator => "javax/management/remote/JMXAuthenticator",
+            ConnectionNotification => "javax/management/remote/JMXConnectionNotification",
+            JmxPrincipal => "javax/management/remote/JMXPrincipal",
+            ProviderException => "javax/management/remote/JMXProviderException",
+            ServerErrorException => "javax/management/remote/JMXServerErrorException",
+            TargetedNotification => "javax/management/remote/TargetedNotification",
+            NotificationResult => "javax/management/remote/NotificationResult",
+            ProviderLoader => "javawc/internal/JmxProviderLoader",
+            ConnectorServer => "javax/management/remote/JMXConnectorServer",
+            ConnectorServerFactory => "javax/management/remote/JMXConnectorServerFactory",
+            ConnectorServerProvider => "javax/management/remote/JMXConnectorServerProvider",
+            SubjectPermission => "javax/management/remote/SubjectDelegationPermission",
+            ConnectorFactory => "javax/management/remote/JMXConnectorFactory",
+            Connector => "javax/management/remote/JMXConnector",
+            ConnectorProvider => "javax/management/remote/JMXConnectorProvider",
+            ConnectorServerMBean => "javax/management/remote/JMXConnectorServerMBean",
+            ServerForwarder => "javax/management/remote/MBeanServerForwarder",
+            ServiceUrl => "javax/management/remote/JMXServiceURL",
+            Timer => "javax/management/timer/Timer",
+            TimerMBean => "javax/management/timer/TimerMBean",
+            TimerNotification => "javax/management/timer/TimerNotification",
+            TimerEntry => "javawc/internal/JmxTimerEntry",
+            TimerAlarm => "javawc/internal/JmxTimerAlarm",
+
             NotificationListener => "javax/management/NotificationListener",
             NotificationFilter => "javax/management/NotificationFilter",
             NotificationBroadcaster => "javax/management/NotificationBroadcaster",
@@ -149,16 +221,31 @@ impl Class {
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            ServerConnection
+            SubjectPermission => PUBLIC | FINAL,
+            ConnectorServer => PUBLIC | ABSTRACT,
+            ConnectorServerProvider
+            | Connector
+            | ConnectorProvider
+            | ConnectorServerMBean
+            | ServerForwarder
+            | Addressable
+            | Authenticator
+            | TimerMBean
+            | LoaderRepo
+            | PrivateLoader
+            | ServerConnection
             | Server
             | Query
+            | Descriptor
+            | DescriptorRead
             | Dynamic
             | Registration
             | NotificationListener
             | NotificationFilter
             | NotificationBroadcaster
             | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
-            PlatformAdapter | ServerImpl | ServerListener | Record | NotificationEntry
+            ProviderLoader | TimerAlarm | TimerEntry | RepoImpl | PlatformAdapter
+            | StandardAdapter | ServerImpl | ServerListener | Record | NotificationEntry
             | NotificationMatch | NotificationJob => FINAL,
             _ => PUBLIC,
         }
@@ -179,6 +266,14 @@ impl Class {
                 builtin(RuntimeBase)
             }
             AttributeList => Builtin::Collections(collections::Class::ArrayList),
+            Timer | ConnectorServer => builtin(NotificationSupport),
+            SubjectPermission => Builtin::SecurityDomain(
+                crate::wasm::bytecode::security_domain::Class::BasicPermission,
+            ),
+            TimerNotification | ConnectionNotification => builtin(Notification),
+            ProviderException | ServerErrorException => Builtin::IOException,
+            ProviderLoader => Builtin::ClassLoader,
+            TimerAlarm => Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimerTask),
             Notification => Builtin::Beans(crate::wasm::bytecode::beans::Class::EventObject),
             AttributeInfo | ConstructorInfo | OperationInfo | ParameterInfo | NotificationInfo => {
                 builtin(Feature)
@@ -189,11 +284,30 @@ impl Class {
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Timer => const { &[builtin(TimerMBean), builtin(Registration)] },
+            ConnectorServer => {
+                const {
+                    &[
+                        builtin(ConnectorServerMBean),
+                        builtin(Registration),
+                        builtin(Addressable),
+                    ]
+                }
+            }
+            Connector => &[Builtin::Closeable],
+            ServerForwarder => const { &[builtin(Server)] },
             Server => SERVER_PARENT,
+            RepoImpl => const { &[builtin(LoaderRepo)] },
             ServerImpl => SERVER_API,
-            PlatformAdapter => const { &[builtin(Dynamic)] },
+            PlatformAdapter | StandardAdapter => const { &[builtin(Dynamic)] },
             ServerListener => LISTENER_API,
-            Query | NotificationFilter => &[Builtin::Serializable],
+            JmxPrincipal => &[
+                Builtin::Crypto(crate::wasm::bytecode::crypto::Class::Principal),
+                Builtin::Serializable,
+            ],
+            TargetedNotification | NotificationResult | ServiceUrl | Query | NotificationFilter => {
+                &[Builtin::Serializable]
+            }
             NotificationListener => &[Builtin::Beans(
                 crate::wasm::bytecode::beans::Class::EventListener,
             )],
@@ -201,25 +315,55 @@ impl Class {
             NotificationSupport => EMITTER_API,
             NotificationJob => &[Builtin::Sam(crate::wasm::bytecode::sam::RUNNABLE)],
             NotificationMatch => &[Builtin::Sam(crate::wasm::bytecode::sam::PREDICATE)],
-            NotificationInfo => &[Builtin::Cloneable],
+            ConstructorInfo | OperationInfo | ParameterInfo | NotificationInfo => {
+                &[Builtin::Cloneable]
+            }
             Attribute | Instance => &[Builtin::Serializable],
-            Info | Feature => &[Builtin::Serializable, Builtin::Cloneable],
+            Descriptor => &[Builtin::Serializable, Builtin::Cloneable],
+            ImmutableDescriptor => const { &[builtin(Descriptor)] },
+            Feature => const { &[Builtin::Serializable, builtin(DescriptorRead)] },
+            AttributeInfo => &[Builtin::Cloneable],
+            Info => {
+                const {
+                    &[
+                        Builtin::Serializable,
+                        Builtin::Cloneable,
+                        builtin(DescriptorRead),
+                    ]
+                }
+            }
             _ => &[],
         }
     }
 
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            Record => &[PAYLOAD; 3],
+            Record => &[PAYLOAD; 4],
             ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
-            ServerImpl => &[PAYLOAD; 3],
-            PlatformAdapter => &[PAYLOAD],
-            Attribute | Instance | Feature => &[PAYLOAD; 2],
-            Info => &[PAYLOAD; 6],
+            ServerImpl => &[PAYLOAD; 4],
+            RepoImpl => &[PAYLOAD],
+            PlatformAdapter | StandardAdapter => &[PAYLOAD],
+            Attribute | Instance => &[PAYLOAD; 2],
+            ImmutableDescriptor => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Feature => &[PAYLOAD; 3],
+            Info => &[PAYLOAD; 7],
             AttributeInfo => attribute_info::FIELDS,
+            ConstructorInfo => &[PAYLOAD],
             OperationInfo => operation_info::FIELDS,
             ParameterInfo => operation_info::PARAMETER_FIELDS,
             NotificationInfo => &[PAYLOAD],
+            ServiceUrl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Timer => timer::FIELDS,
+            ConnectorServer => &[PAYLOAD; 3],
+            TimerAlarm => &[PAYLOAD; 2],
+            TimerEntry => timer::ENTRY_FIELDS,
+            TimerNotification
+            | ConnectionNotification
+            | JmxPrincipal
+            | ProviderException
+            | ServerErrorException => &[PAYLOAD],
+            TargetedNotification => &[PAYLOAD; 2],
+            NotificationResult => &[ValType::I64, ValType::I64, PAYLOAD],
             Notification => notifications::VALUE_FIELDS,
             NotificationSupport => notifications::SUPPORT_FIELDS,
             NotificationEntry => notifications::ENTRY_FIELDS,
@@ -251,7 +395,12 @@ impl Class {
     pub(in crate::wasm::bytecode) fn constructors(self) -> impl Iterator<Item = &'static str> {
         self.exception_constructors().chain(
             values::Method::operation_signatures(self)
+                .chain(descriptor::Method::operation_signatures(self))
                 .chain(notifications::Method::operation_signatures(self))
+                .chain(registry::loading_signatures(self))
+                .chain(timer::Method::operation_signatures(self))
+                .chain(remote::Method::operation_signatures(self))
+                .chain(service_url::Method::operation_signatures(self))
                 .filter_map(|(name, descriptor)| (name == "<init>").then_some(descriptor)),
         )
     }
@@ -268,10 +417,16 @@ impl Class {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Value(values::Method),
+    DescriptorOp(descriptor::Method),
+    AbstractVarargs,
     Notification(notifications::Method),
     Error(errors::Method),
     Server(registry::Method),
     Factory(registry::factory::Method),
+    Loading(registry::loading::Method),
+    TimerOp(timer::Method),
+    Remote(remote::Method),
+    Url(service_url::Method),
     Platform,
 }
 
@@ -287,6 +442,45 @@ impl Method {
         };
         registry::factory::Method::operation(class, name, descriptor)
             .map(Self::Factory)
+            .or_else(|| {
+                remote::Method::operation(class, name, descriptor).map(|op| {
+                    if matches!(op, remote::Method::Contract) {
+                        Self::Abstract
+                    } else {
+                        Self::Remote(op)
+                    }
+                })
+            })
+            .or_else(|| service_url::Method::operation(class, name, descriptor).map(Self::Url))
+            .or_else(|| {
+                timer::Method::operation(class, name, descriptor).map(|op| {
+                    if class == TimerMBean {
+                        Self::Abstract
+                    } else {
+                        Self::TimerOp(op)
+                    }
+                })
+            })
+            .or_else(|| {
+                registry::loading::Method::operation(class, name, descriptor).map(|op| {
+                    if class.flags() & INTERFACE != 0 {
+                        Self::Abstract
+                    } else {
+                        Self::Loading(op)
+                    }
+                })
+            })
+            .or_else(|| {
+                descriptor::Method::operation(class, name, descriptor).map(|m| {
+                    if class == Descriptor && matches!(m, descriptor::Method::Values) {
+                        Self::AbstractVarargs
+                    } else if class.flags() & INTERFACE != 0 {
+                        Self::Abstract
+                    } else {
+                        Self::DescriptorOp(m)
+                    }
+                })
+            })
             .or_else(|| values::Method::operation(class, name, descriptor).map(Self::Value))
             .or_else(|| {
                 notifications::Method::operation(class, name, descriptor).map(Self::Notification)
@@ -315,7 +509,23 @@ impl Method {
         };
         platform
             .into_iter()
+            .chain(
+                class
+                    .into_iter()
+                    .flat_map(remote::Method::operation_signatures),
+            )
             .chain(class.into_iter().flat_map(registry::factory_signatures))
+            .chain(class.into_iter().flat_map(registry::loading_signatures))
+            .chain(
+                class
+                    .into_iter()
+                    .flat_map(service_url::Method::operation_signatures),
+            )
+            .chain(
+                class
+                    .into_iter()
+                    .flat_map(timer::Method::operation_signatures),
+            )
             .chain(
                 class
                     .into_iter()
@@ -336,10 +546,21 @@ impl Method {
                     .into_iter()
                     .flat_map(notifications::Method::operation_signatures),
             )
+            .chain(
+                class
+                    .into_iter()
+                    .flat_map(descriptor::Method::operation_signatures),
+            )
             .chain(class.into_iter().flat_map(Interface::operation_signatures))
     }
 
-    pub(super) fn flags(self) -> u16 {
+    pub(super) fn flags(self, release: u16) -> u16 {
+        if let Self::Remote(remote::Method::Server(m)) = self {
+            return m.flags();
+        }
+        if matches!(self, Self::Remote(remote::Method::Delegate)) && release < 23 {
+            return PUBLIC | ABSTRACT;
+        }
         if let Self::Error(operation) = self {
             return operation.flags();
         }
@@ -349,8 +570,12 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::Platform => STATIC,
+                Self::AbstractVarargs => ABSTRACT | crate::java::classfile::VARARGS,
+                Self::DescriptorOp(m) => m.access(),
+                Self::Platform | Self::Remote(remote::Method::Factory(..)) => STATIC,
                 Self::Factory(m) => m.access(),
+                Self::Loading(m) => m.access(),
+                Self::TimerOp(m) => m.access(),
                 _ => 0,
             }
     }
@@ -364,14 +589,19 @@ impl Method {
         match self {
             Self::Platform => registry::platform(class, linker, code),
             Self::Factory(m) => m.emit(class, linker, code),
+            Self::Loading(m) => m.emit(class, linker, code),
+            Self::TimerOp(m) => m.emit(class, linker, code),
+            Self::Remote(m) => m.emit(class, linker, code),
+            Self::Url(m) => m.emit(class, linker, code),
             Self::Server(operation) => operation.emit(class, linker, code),
+            Self::DescriptorOp(m) => m.emit(class, linker, code),
             Self::Value(operation) => operation.emit(class, linker, code),
             Self::Notification(operation) => operation.emit(class, linker, code),
             Self::Error(operation) => {
                 operation.emit(class, linker, code)?;
                 Ok(Vec::new())
             }
-            Self::Abstract => {
+            Self::Abstract | Self::AbstractVarargs => {
                 code.push(W::Unreachable);
                 Ok(Vec::new())
             }
@@ -397,5 +627,62 @@ impl Interface {
         (Registration, "preRegister", "(Ljavax/management/MBeanServer;Ljavax/management/ObjectName;)Ljavax/management/ObjectName;") => Self::Method,
         (Registration, "postRegister", "(Ljava/lang/Boolean;)V") => Self::Method,
         (Registration, "preDeregister" | "postDeregister", "()V") => Self::Method,
+    }
+}
+
+pub(in crate::wasm::bytecode) fn checked_exceptions(
+    owner: &str,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    match (owner, name) {
+        ("javax/management/remote/JMXConnectorServer", "preDeregister") => {
+            Some(&["java/lang/Exception"])
+        }
+        ("javax/management/remote/JMXConnectorServer", "toJMXConnector")
+        | (
+            "javax/management/remote/JMXConnectorServerFactory"
+            | "javax/management/remote/JMXConnectorServerProvider",
+            "newJMXConnectorServer",
+        )
+        | ("javax/management/remote/JMXConnectorFactory", "connect" | "newJMXConnector") => {
+            Some(&["java/io/IOException"])
+        }
+        ("javax/management/remote/JMXConnector", "removeConnectionNotificationListener") => {
+            Some(&["javax/management/ListenerNotFoundException"])
+        }
+        (
+            "javax/management/remote/JMXConnector",
+            "connect" | "close" | "getConnectionId" | "getMBeanServerConnection",
+        )
+        | ("javax/management/remote/JMXConnectorProvider", "newJMXConnector")
+        | (
+            "javax/management/remote/JMXConnectorServerMBean",
+            "start" | "stop" | "toJMXConnector",
+        ) => Some(&["java/io/IOException"]),
+        ("javax/management/remote/JMXServiceURL", "<init>") => {
+            Some(&["java/net/MalformedURLException"])
+        }
+        (
+            "javax/management/timer/Timer" | "javax/management/timer/TimerMBean",
+            "removeNotification" | "removeNotifications",
+        ) => Some(&["javax/management/InstanceNotFoundException"]),
+        (
+            "javax/management/timer/Timer" | "javax/management/timer/TimerMBean",
+            "addNotification",
+        ) => Some(&["java/lang/IllegalArgumentException"]),
+        ("javax/management/timer/Timer", "preRegister" | "preDeregister") => {
+            Some(&["java/lang/Exception"])
+        }
+        (
+            "javax/management/DefaultLoaderRepository"
+            | "javax/management/loading/DefaultLoaderRepository"
+            | "javax/management/loading/ClassLoaderRepository",
+            "loadClass" | "loadClassWithout" | "loadClassBefore",
+        ) => Some(&["java/lang/ClassNotFoundException"]),
+        ("javax/management/MBeanServer", "getClassLoader" | "getClassLoaderFor") => {
+            Some(&["javax/management/InstanceNotFoundException"])
+        }
+        _ => notifications::checked_exceptions(owner, name, descriptor),
     }
 }

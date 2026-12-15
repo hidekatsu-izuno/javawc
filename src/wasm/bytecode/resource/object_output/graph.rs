@@ -4,7 +4,7 @@ mod array;
 pub(in crate::wasm::bytecode) mod callback;
 pub(in crate::wasm::bytecode) mod class_values;
 pub(in crate::wasm::bytecode) mod named_fields;
-mod persistent_fields;
+pub(in crate::wasm::bytecode) mod persistent_fields;
 mod platform;
 mod proxy;
 mod text;

@@ -100,8 +100,11 @@ impl Op {
             let cleanup = length + 1;
             locals.push(PAYLOAD);
             c.extend([W::LocalGet(action), W::RefIsNull, W::I32Eqz]);
-            field(sc, 3, scope, c);
+            c.push(W::LocalGet(scope));
+            pointers::global_scope(l, c)?;
             c.extend([
+                W::RefEq,
+                W::I32Eqz,
                 W::I32And,
                 W::If(BlockType::Empty),
                 W::LocalGet(0),
@@ -109,8 +112,33 @@ impl Op {
             ]);
             pointers::global_scope(l, c)?;
             c.extend([W::I32Const(0), W::Call(make), W::LocalSet(cleanup)]);
+            field(sc, 3, scope, c);
+            c.push(W::If(BlockType::Empty));
             cleanup::register(sc, scope, Some(action), cleanup, l, c);
+            c.push(W::Else);
+            // A view of this arena's own allocation would otherwise retain the
+            // referent through its allocation guard. Detach only this fresh
+            // cleanup view. Its backing array, bounds and status are unchanged.
+            let guard = cleanup + 1;
+            locals.push(PAYLOAD);
+            field(heap, SCOPE, cleanup, c);
+            c.push(W::LocalSet(guard));
+            field(sc, pointers::OWNER, guard, c);
+            c.extend([W::LocalGet(scope), W::RefEq, W::If(BlockType::Empty)]);
+            for slot in [pointers::OWNER, pointers::TARGETS] {
+                c.extend([
+                    W::LocalGet(guard),
+                    cast(sc),
+                    W::RefNull(NULL_REF),
+                    W::StructSet {
+                        struct_type_index: sc,
+                        field_index: slot,
+                    },
+                ]);
+            }
             c.push(W::End);
+            cleanup::register_auto(sc, scope, Some(action), cleanup, l, c)?;
+            c.extend([W::End, W::End]);
         }
         c.extend([W::LocalGet(0), W::LocalGet(length), W::LocalGet(scope)]);
         field(heap, READ_ONLY, 0, c);

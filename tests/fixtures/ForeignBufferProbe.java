@@ -40,7 +40,7 @@ public class ForeignBufferProbe {
                 segment.asByteBuffer();
                 throw new AssertionError();
             } catch (UnsupportedOperationException expected) {
-                System.out.println("non-byte-array");
+                System.out.println("non-byte-array" + " " + expected.getMessage());
             }
             segment.fill((byte) 0);
         }
@@ -55,7 +55,7 @@ public class ForeignBufferProbe {
             MemorySegment.ofBuffer(CharBuffer.wrap("ABC"));
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {
-            System.out.println("sequence");
+            System.out.println("sequence" + " " + expected.getMessage());
         }
     }
 
@@ -101,7 +101,7 @@ public class ForeignBufferProbe {
                     words.duplicate().get(0);
                     System.out.println("unexpected typed access");
                 } catch (WrongThreadException expected) {
-                    System.out.println("typed-wrong-thread");
+                    System.out.println("typed-wrong-thread" + " " + expected.getMessage());
                 }
             });
             other.start();
@@ -114,25 +114,25 @@ public class ForeignBufferProbe {
             words.get(0);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-int");
+            System.out.println("closed-int" + " " + closed.getMessage());
         }
         try {
             chars.get(0);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-char");
+            System.out.println("closed-char" + " " + closed.getMessage());
         }
         try {
             destination.clear().put(words);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-source");
+            System.out.println("closed-source" + " " + closed.getMessage());
         }
         try {
             words.put(destination.clear());
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-destination");
+            System.out.println("closed-destination" + " " + closed.getMessage());
         }
     }
 
@@ -185,7 +185,7 @@ public class ForeignBufferProbe {
                     view.get(0);
                     System.out.println("unexpected access");
                 } catch (WrongThreadException expected) {
-                    System.out.println("wrong-thread");
+                    System.out.println("wrong-thread" + " " + expected.getMessage());
                 }
             });
             other.start();
@@ -196,19 +196,19 @@ public class ForeignBufferProbe {
             view.get(0);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-get");
+            System.out.println("closed-get" + " " + closed.getMessage());
         }
         try {
             view.putInt(0, 1);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-put");
+            System.out.println("closed-put" + " " + closed.getMessage());
         }
         try {
             view.get(new byte[2]);
             throw new AssertionError();
         } catch (IllegalStateException closed) {
-            System.out.println("closed-bulk");
+            System.out.println("closed-bulk" + " " + closed.getMessage());
         }
     }
 
@@ -251,7 +251,7 @@ public class ForeignBufferProbe {
             ro.set(JAVA_BYTE, 0, (byte) 1);
             throw new AssertionError();
         } catch (IllegalArgumentException expected) {
-            System.out.println("readonly");
+            System.out.println("readonly" + " " + expected.getMessage());
         }
 
         ByteBuffer roundTrip = ro.asByteBuffer();
@@ -267,7 +267,7 @@ public class ForeignBufferProbe {
             MemorySegment.ofBuffer(null);
             throw new AssertionError();
         } catch (NullPointerException expected) {
-            System.out.println("null");
+            System.out.println("null" + " " + expected.getMessage());
         }
     }
 }

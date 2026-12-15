@@ -8,24 +8,29 @@ pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
         let owner = linker.classes.load(&target.class)?;
         if linker
             .bean_discovery
-            .excluded(linker.classes.archive_unit(owner))
+            .excluded(owner, linker.classes.archive_unit(owner))
         {
             continue;
         }
         let Some(file) = linker.classes.file(owner) else {
             continue;
         };
-        let declaring = file.runtime_annotations(|_| true)?;
-        let meta = selection::stereotypes(&declaring, linker)?;
+        let declaring = linker.bean_discovery.annotations(owner, &file, |_| true)?;
+        let meta = selection::stereotype_info(&declaring, linker)?;
         if !linker
             .bean_discovery
-            .accepts(owner, &declaring, &meta, linker)?
+            .accepts(owner, &declaring, meta.bean_defining, linker)?
             || !Qualifiers::included(owner, &declaring, linker)?
         {
             continue;
         }
         let (access, generic) = producer::metadata(owner, &target, linker)?;
-        let attrs = file.runtime_member_annotations(&target.name, &target.descriptor, false)?;
+        let attrs = linker.bean_discovery.member_annotations(
+            owner,
+            &file,
+            &target.name,
+            &target.descriptor,
+        )?;
         ensure!(
             target.name != "<init>"
                 && access & ABSTRACT == 0
@@ -37,9 +42,12 @@ pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
             target.class,
             target.name
         );
-        let annotations = file
-            .runtime_parameter_annotations(&target.name, &target.descriptor)?
-            .unwrap_or_default();
+        let annotations = linker.bean_discovery.parameter_annotations(
+            owner,
+            &file,
+            &target.name,
+            &target.descriptor,
+        )?;
         let mut parameters = target
             .descriptor
             .strip_prefix('(')
@@ -74,6 +82,7 @@ pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
                 _ => vec![],
             };
             disposed = Some(Request {
+                archive: -1,
                 ty: ty.class,
                 qualifiers: Qualifiers::read(annotations, linker)?,
                 arguments,
@@ -113,24 +122,25 @@ pub(super) fn resolve<R: Read + Seek>(linker: &mut Linker<R>) -> Result<()> {
     Ok(())
 }
 
-// Local 0 is the product holder. Locals 1 and 2 preserve the first exception,
+// Local 0 is a contextual product holder or the direct Producer.dispose argument.
+// Locals 1 and 2 preserve the first exception,
 // 3 holds the product and 4 owns dependent objects for this invocation.
 pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
-    holder: u32,
+    holder: Option<u32>,
     target: &MethodRef,
     linker: &mut Linker<R>,
 ) -> Result<Body> {
-    let mut code = vec![
-        W::LocalGet(0),
-        W::RefCastNonNull(HeapType::Concrete(holder)),
-        W::StructGet {
-            struct_type_index: holder,
-            field_index: 0,
-        },
-        W::LocalSet(3),
-        linker.new_object(OBJECT),
-        W::LocalSet(4),
-    ];
+    let mut code = vec![W::LocalGet(0)];
+    if let Some(holder) = holder {
+        code.extend([
+            W::RefCastNonNull(HeapType::Concrete(holder)),
+            W::StructGet {
+                struct_type_index: holder,
+                field_index: 0,
+            },
+        ]);
+    }
+    code.extend([W::LocalSet(3), linker.new_object(OBJECT), W::LocalSet(4)]);
     let mut call = Vec::new();
     let owner = linker.classes.load(&target.class)?;
     let (access, generic) = producer::metadata(owner, target, linker)?;
@@ -142,6 +152,8 @@ pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
             class: owner,
             arguments: Default::default(),
             producer: None,
+            synthetic: None,
+            origin: None,
             delegate: None,
         };
         build(declaring.clone(), linker)?;
@@ -156,10 +168,12 @@ pub(in crate::wasm::bytecode) fn dispose<R: Read + Seek>(
         }
     };
     let (args, _, result) = injection_arguments(
+        owner,
         target,
         generic.as_deref(),
         &generics::Bindings::default(),
         None,
+        &[],
         linker,
     )?;
     call.extend(bind_owner(&args, 4));

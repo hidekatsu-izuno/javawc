@@ -59,19 +59,23 @@ use super::{
 };
 
 mod batches;
-mod launcher_agent;
+pub(super) mod builder_join;
 mod class_names;
+mod discovery;
+mod discovery_vm;
 mod enum_view;
 mod final_methods;
-mod module_linkage;
-mod shared_mirrors;
-pub(super) mod builder_join;
 pub(super) mod immediate;
+mod launcher_agent;
 mod literal_hash;
+mod module_linkage;
 mod remainder;
+mod shared_mirrors;
 mod simple_methods;
 mod sparse_switch;
 mod validation;
+pub(super) use discovery_vm::Param as SyntheticParam;
+mod invocation;
 
 use batches::Batches;
 
@@ -150,15 +154,37 @@ enum Task {
     HandleInvoke(u32, MethodRef),
     ReleaseDependents,
     ReleaseRequestBean,
+    CdiAnnotationRoles,
+    ValidateCdiQualifiers,
+    MergeCdiQualifiers,
+    CdiLookup,
+    SelectedPoint,
+    ContextAccess,
     DestroyClient,
+    CdiTypedReferences,
+    CdiAnnotatedTypes,
     InjectionPoints,
+    EventPoints,
+    EventTypes,
+    EventLiterals,
+    InstanceWildcards,
+    CdiMatchingTypes,
+    InstanceLiterals,
+    InstanceClasses,
     BeanSession,
     ClientProxy(u32, u32),
+    ExtensionClient(u32, u32, i32, u32),
     ClientInvoke(u32, u32, MethodRef),
+    AroundInvoke(u32, u32, MethodRef),
+    LifecycleInvoke(u32),
+    InvocationContext(u32, MethodRef),
     BeanFactory(Bean),
     TransientInjection(usize),
+    OverrideInjection,
+    Discovery(usize),
+    SyntheticDispose(usize),
     QualifierPredicate(usize),
-    Dispose(u32, MethodRef),
+    Dispose(Option<u32>, MethodRef),
     UnboxInjection(Primitive),
     ProviderTarget(Bean),
     DirectHandleAdapter(usize),
@@ -198,7 +224,9 @@ enum Task {
     LiteralHash(u32),
     LiteralHashSet(u32, u32),
     KnownStringEncoding(i32),
-    KnownStringDecoding { range: bool },
+    KnownStringDecoding {
+        range: bool,
+    },
     CompactMatch([i64; 3]),
     MethodType(super::language::method_type::Constant),
     MethodHandlesLookup(u32),
@@ -263,7 +291,9 @@ enum Task {
     LoadVerificationClass,
     ThrowVerifyError,
     ThrowNegativeArraySize,
-    DecimalOverflow { boundary: bool },
+    DecimalOverflow {
+        boundary: bool,
+    },
     DatePatternPreset(i32, bool),
     FloatingRemainder(Value),
     SingleThreadedScan,
@@ -491,7 +521,7 @@ struct DirectAdapter {
     reference_kind: u8,
     body: Option<Body>,
     owner: u32,
-    target: MethodRef,
+    target: Option<MethodRef>,
 }
 
 pub(super) struct FieldSlot {
@@ -534,8 +564,21 @@ pub(super) struct Linker<R> {
     bean_factories: HashMap<Bean, Body>,
     injection_bodies: Vec<Option<Body>>,
     client_proxies: HashMap<Bean, u32>,
+    extension_clients: HashMap<(u32, i32), u32>,
+    serialized_clients: Vec<resource::serialization::hooks::Client>,
+    interception: invocation::Plans,
     pub(super) client_factories: HashMap<u32, (u32, bool)>,
     pub(super) points: deployment::injection::Points,
+    pub(super) event_points: deployment::injection::EventPoints,
+    pub(super) event_types: deployment::injection::event::EventTypes,
+    event_literals: deployment::injection::event::EventLiterals,
+    pub(super) typed_references: deployment::injection::TypedReferences,
+    pub(super) matching_types: deployment::injection::MatchingTypes,
+    pub(super) instance_types: deployment::injection::InstanceTypes,
+    pub(super) cdi_managers: HashMap<i32, u32>,
+    pub(super) cdi_contexts: HashMap<&'static str, u32>,
+    context_ids: HashMap<Bean, i32>,
+    pub(super) context_operations: Vec<W<'static>>,
     pub(super) client_destruction: Vec<W<'static>>,
     pub(super) contextual_callbacks: Vec<Vec<u32>>,
     pub(super) bean_path: Vec<Bean>,
@@ -569,6 +612,7 @@ pub(super) struct Linker<R> {
     logging_registry: Option<super::logging::jul::logger::Registry>,
     system_policy: Option<u32>,
     log_record_sequence: Option<u32>,
+    jmx_connection_sequence: Option<u32>,
     verification_failures: HashMap<u32, VerificationFailure>,
     checked_verification: HashSet<u32>,
     deferred_archive_verification: BTreeSet<u32>,
@@ -580,11 +624,13 @@ pub(super) struct Linker<R> {
     standard_line_input: Option<u32>,
     serial_filter: Option<u32>,
     common_fork_pool: Option<u32>,
-    foreign_memory: Option<(u32,u32)>,
+    foreign_memory: Option<(u32, u32)>,
     pub(super) image_registry: Option<u32>,
     ipp_service: Option<u32>,
     image_io_cache: Option<(u32, u32)>,
     ssl_default: Option<u32>,
+    pub(super) agent_classes: Option<super::language::instrumentation::loaded::Registry>,
+    pub(super) signal_handlers: Option<u32>,
     jdbc_settings: Option<super::sql::manager::Settings>,
     proxy_default: Option<(u32, u32)>,
     url_connection_default_interaction: Option<u32>,
@@ -619,7 +665,8 @@ pub(super) struct Linker<R> {
     mirrors: BTreeMap<u32, u32>,
     class_lookup: bool,
     application_image: bool,
-    runtime_class_definition: bool,
+    discovery_image: bool,
+    pub(super) runtime_class_definition: bool,
     reflection_requester: Option<String>,
     reflection_executable: Option<(u32, u32)>,
     owns_module_graph: bool,
@@ -669,6 +716,8 @@ impl<R: Read + Seek> Linker<R> {
     }
 
     fn new(archive: BinaryArchive<R>, target: JavaVersion, preview: bool) -> Self {
+        let mut bean_discovery = deployment::injection::Discovery::default();
+        bean_discovery.xml_selection = archive.cdi_xml_alternatives;
         Self {
             classes: Classes::new(archive, target, preview),
             queue: Vec::new(),
@@ -680,12 +729,25 @@ impl<R: Read + Seek> Linker<R> {
             bean_factories: HashMap::new(),
             injection_bodies: Vec::new(),
             client_proxies: HashMap::new(),
+            extension_clients: HashMap::new(),
+            serialized_clients: Vec::new(),
+            interception: invocation::Plans::default(),
             client_factories: HashMap::new(),
             points: Default::default(),
+            event_points: Default::default(),
+            event_types: Default::default(),
+            event_literals: Default::default(),
+            typed_references: Default::default(),
+            matching_types: Default::default(),
+            instance_types: Default::default(),
+            cdi_managers: HashMap::new(),
+            cdi_contexts: HashMap::new(),
+            context_ids: HashMap::new(),
+            context_operations: Vec::new(),
             client_destruction: Vec::new(),
             contextual_callbacks: Vec::new(),
             bean_path: Vec::new(),
-            bean_discovery: Default::default(),
+            bean_discovery,
             bean_subtypes: None,
             bean_bindings: HashMap::new(),
             servlet_singletons: Vec::new(),
@@ -714,6 +776,7 @@ impl<R: Read + Seek> Linker<R> {
             logging_registry: None,
             system_policy: None,
             log_record_sequence: None,
+            jmx_connection_sequence: None,
             verification_failures: HashMap::new(),
             checked_verification: HashSet::new(),
             deferred_archive_verification: BTreeSet::new(),
@@ -730,6 +793,8 @@ impl<R: Read + Seek> Linker<R> {
             image_io_cache: None,
             foreign_memory: None,
             ssl_default: None,
+            agent_classes: None,
+            signal_handlers: None,
             jdbc_settings: None,
             proxy_default: None,
             url_connection_default_interaction: None,
@@ -764,6 +829,7 @@ impl<R: Read + Seek> Linker<R> {
             mirrors: BTreeMap::new(),
             class_lookup: false,
             application_image: false,
+            discovery_image: false,
             runtime_class_definition: false,
             reflection_requester: None,
             reflection_executable: None,
@@ -1119,6 +1185,18 @@ impl<R: Read + Seek> Linker<R> {
         }
         let sequence = self.builtin_global("java/util/logging/LogRecord/sequence", Value::Long);
         self.log_record_sequence = Some(sequence);
+        sequence
+    }
+
+    pub fn jmx_connection_sequence(&mut self) -> u32 {
+        if let Some(sequence) = self.jmx_connection_sequence {
+            return sequence;
+        }
+        let sequence = self.builtin_global(
+            "javax/management/remote/JMXConnectorServer/sequence",
+            Value::Long,
+        );
+        self.jmx_connection_sequence = Some(sequence);
         sequence
     }
 
@@ -1515,7 +1593,10 @@ impl<R: Read + Seek> Linker<R> {
         let class = self.classes.load_builtin(Builtin::Serialization(
             super::resource::serialization::Class::Filter,
         ));
-        let index = self.builtin_global("java/io/ObjectInputFilter$Config/serialFilter", Value::Ref(class));
+        let index = self.builtin_global(
+            "java/io/ObjectInputFilter$Config/serialFilter",
+            Value::Ref(class),
+        );
         self.serial_filter = Some(index);
         index
     }
@@ -1524,7 +1605,8 @@ impl<R: Read + Seek> Linker<R> {
         if let Some(index) = self.common_fork_pool {
             return index;
         }
-        let index = self.builtin_global("java/util/concurrent/ForkJoinPool/common", Value::Ref(pool));
+        let index =
+            self.builtin_global("java/util/concurrent/ForkJoinPool/common", Value::Ref(pool));
         self.common_fork_pool = Some(index);
         index
     }
@@ -1533,7 +1615,9 @@ impl<R: Read + Seek> Linker<R> {
         if let Some(slots) = self.foreign_memory {
             return slots;
         }
-        let arena = self.classes.load_builtin(Builtin::Foreign(super::foreign::Class::ArenaImpl));
+        let arena = self
+            .classes
+            .load_builtin(Builtin::Foreign(super::foreign::Class::ArenaImpl));
         let slots = (
             self.builtin_global("java/lang/foreign/nextAddress", Value::Long),
             self.builtin_global("java/lang/foreign/globalArena", Value::Ref(arena)),
@@ -1543,7 +1627,9 @@ impl<R: Read + Seek> Linker<R> {
     }
 
     pub fn printer_service(&mut self) -> u32 {
-        if let Some(slot) = self.ipp_service { return slot; }
+        if let Some(slot) = self.ipp_service {
+            return slot;
+        }
         let slot = self.builtin_global("javax/print/ippService", Value::Ref(OBJECT));
         self.ipp_service = Some(slot);
         slot
@@ -2113,6 +2199,46 @@ impl<R: Read + Seek> Linker<R> {
         self.request(Task::BeanSession)
     }
 
+    pub(super) fn cdi_matching_types(&mut self) -> u32 {
+        self.request(Task::CdiMatchingTypes)
+    }
+
+    pub(super) fn instance_wildcards(&mut self) -> u32 {
+        self.request(Task::InstanceWildcards)
+    }
+
+    pub(super) fn instance_type_check(&mut self, literal: bool) -> u32 {
+        self.request(if literal {
+            Task::InstanceLiterals
+        } else {
+            Task::InstanceClasses
+        })
+    }
+
+    pub(super) fn event_literal_lookup(&mut self) -> u32 {
+        self.request(Task::EventLiterals)
+    }
+
+    pub(super) fn event_type_lookup(&mut self) -> u32 {
+        self.request(Task::EventTypes)
+    }
+
+    pub(super) fn event_point_lookup(&mut self) -> u32 {
+        self.request(Task::EventPoints)
+    }
+
+    pub(super) fn cdi_typed_references(&mut self) -> u32 {
+        self.request(Task::CdiTypedReferences)
+    }
+
+    pub(super) fn cdi_annotated_types(&mut self) -> u32 {
+        self.request(Task::CdiAnnotatedTypes)
+    }
+
+    pub(super) fn override_injection(&mut self) -> u32 {
+        self.request(Task::OverrideInjection)
+    }
+
     pub(super) fn injection_points(&mut self) -> u32 {
         self.request(Task::InjectionPoints)
     }
@@ -2122,7 +2248,7 @@ impl<R: Read + Seek> Linker<R> {
         owner: u32,
         target: &MethodRef,
         code: &mut Vec<W<'static>>,
-    ) -> Result<()> {
+    ) -> Result<u32> {
         self.enable_reflection()?;
         let mut registry = std::mem::take(&mut self.reflection);
         let result = registry.injection_member(owner, target, self, code);
@@ -2130,8 +2256,85 @@ impl<R: Read + Seek> Linker<R> {
         result
     }
 
+    pub(super) fn serialization_constructor(
+        &mut self, original: u32, target: u32, code: &mut Vec<W<'static>>,
+    ) {
+        let mut member = self.reflection.members[original as usize].clone();
+        member.serialization_target = Some(target);
+        member.adapters.clear();
+        // Keep this adapter out of getDeclaredConstructors and normal lookup.
+        let id = self.reflection.members.len() as u32;
+        self.reflection.members.push(member);
+        let kind = MemberKind::Constructor;
+        let class = self.builtin_instance(kind.builtin());
+        reflection::method_object(kind, class, id, self.linked_member_factory(kind), code);
+    }
+
+    pub(super) fn context_id(&mut self, bean: &Bean) -> i32 {
+        let next = self.context_ids.len() as i32;
+        *self.context_ids.entry(bean.clone()).or_insert(next)
+    }
+
+    pub(super) fn context_factory(&mut self, bean: &Bean) -> u32 {
+        self.request(Task::BeanFactory(bean.clone()))
+    }
+
+    pub(super) fn cdi_lookup(&mut self) -> u32 {
+        self.request(Task::CdiLookup)
+    }
+
+    pub(super) fn selected_point(&mut self) -> u32 {
+        self.request(Task::SelectedPoint)
+    }
+
+    pub(super) fn merge_cdi_qualifiers(&mut self) -> u32 {
+        self.request(Task::MergeCdiQualifiers)
+    }
+
+    pub(super) fn validate_cdi_qualifiers(&mut self) -> u32 {
+        self.request(Task::ValidateCdiQualifiers)
+    }
+
+    pub(super) fn cdi_annotation_roles(&mut self) -> u32 {
+        self.request(Task::CdiAnnotationRoles)
+    }
+
+    pub(super) fn context_access(&mut self) -> u32 {
+        self.request(Task::ContextAccess)
+    }
+
     pub(super) fn destroy_client(&mut self) -> u32 {
         self.request(Task::DestroyClient)
+    }
+
+    // Extension-owned scopes must keep their raw factory available to
+    // Contextual.create. Cache only the client by declaration and archive.
+    pub(super) fn extension_client(
+        &mut self,
+        ty: u32,
+        identifier: u32,
+        archive: i32,
+        produced: bool,
+    ) -> u32 {
+        if let Some(&factory) = self.extension_clients.get(&(identifier, archive)) {
+            return factory;
+        }
+        let class = self.classes.define_client_proxy(ty);
+        self.allocated.insert(class);
+        let global = self.global(Value::Ref(class));
+        let factory = self.request(Task::ClientProxy(class, global));
+        let actual = self.request(Task::ExtensionClient(ty, identifier, archive, global));
+        self.client_factories.insert(class, (actual, produced));
+        self.serialized_clients
+            .push(resource::serialization::hooks::Client {
+                identifier,
+                archive,
+                global,
+                factory,
+            });
+        self.extension_clients
+            .insert((identifier, archive), factory);
+        factory
     }
 
     pub(super) fn client_proxy(&mut self, bean: &Bean) -> (u32, u32, u32) {
@@ -2139,6 +2342,14 @@ impl<R: Read + Seek> Linker<R> {
         self.allocated.insert(class);
         let global = self.global(Value::Ref(class));
         let factory = self.request(Task::ClientProxy(class, global));
+        let identifier = bean.passivation_id(self);
+        self.serialized_clients
+            .push(resource::serialization::hooks::Client {
+                identifier,
+                archive: 0,
+                global,
+                factory,
+            });
         self.client_proxies.insert(bean.clone(), factory);
         (class, factory, global)
     }
@@ -2159,7 +2370,17 @@ impl<R: Read + Seek> Linker<R> {
     }
 
     pub(super) fn disposer(&mut self, holder: u32, method: MethodRef) -> u32 {
-        self.request(Task::Dispose(holder, method))
+        self.request(Task::Dispose(Some(holder), method))
+    }
+
+    pub(super) fn direct_disposer(&mut self, method: MethodRef) -> u32 {
+        self.request(Task::Dispose(None, method))
+    }
+
+    pub(super) fn synthetic_disposer(&mut self, body: Body) -> u32 {
+        let id = self.injection_bodies.len();
+        self.injection_bodies.push(Some(body));
+        self.request(Task::SyntheticDispose(id))
     }
 
     pub(super) fn qualifier_predicate(&mut self, body: Body) -> u32 {
@@ -2194,12 +2415,26 @@ impl<R: Read + Seek> Linker<R> {
         handle: &crate::java::classfile::MethodHandle,
         body: Body,
     ) -> u32 {
+        self.register_adapter(owner, handle.kind, Some(handle.target.clone()), body)
+    }
+
+    pub(super) fn synthetic_adapter(&mut self, owner: u32, body: Body) -> u32 {
+        self.register_adapter(owner, 0, None, body)
+    }
+
+    fn register_adapter(
+        &mut self,
+        owner: u32,
+        reference_kind: u8,
+        target: Option<MethodRef>,
+        body: Body,
+    ) -> u32 {
         let index = self.handle_adapters.len();
         self.handle_adapters.push(DirectAdapter {
-            reference_kind: handle.kind,
+            reference_kind,
             body: Some(body),
             owner,
-            target: handle.target.clone(),
+            target,
         });
         self.request(Task::DirectHandleAdapter(index));
         index as u32
@@ -2263,11 +2498,7 @@ impl<R: Read + Seek> Linker<R> {
         self.enable_reflection()?;
         self.reflection
             .query(MemberKind::Field, owners, self.member_names(name));
-        let enumerator = self.request(Task::ScopedReflectLookup(MethodRef {
-            class: Builtin::Class.name().into(),
-            name: "getDeclaredFields".into(),
-            descriptor: "()[Ljava/lang/reflect/Field;".into(),
-        }));
+        let enumerator = self.scoped_declared_fields(false);
         Ok(self.request(Task::HandleFieldSearch(enumerator)))
     }
 
@@ -2457,7 +2688,8 @@ impl<R: Read + Seek> Linker<R> {
 
     fn package_name_registration(&self, class: u32) -> Option<Task> {
         let release = self.classes.target_release();
-        if release < 9
+        if self.discovery_image
+            || release < 9
             || self.classes.component(class).is_some()
             || self.classes.defined_identity(class).is_some()
             || self.classes.is_linked_proxy(class)
@@ -2690,6 +2922,19 @@ impl<R: Read + Seek> Linker<R> {
 
     fn cross_image_classes(&self) -> bool {
         self.classes.archive_linkage_enabled() || self.runtime_class_definition
+    }
+
+    pub(super) fn image_codec_reachable(&mut self, read: bool) -> bool {
+        use super::imagespi::Class::{ImageReaderSpi, ImageWriterSpi};
+        let category = Builtin::ImageSpi(if read { ImageReaderSpi } else { ImageWriterSpi });
+        if self.classes.declares_service(category) {
+            return true;
+        }
+        if !self.image_registry_reachable() {
+            return false;
+        }
+        let ty = self.classes.load_builtin(category);
+        self.allocated.iter().any(|&id| self.classes.is_subclass(id, ty))
     }
 
     pub(super) fn image_registry_reachable(&self) -> bool {
@@ -2937,6 +3182,7 @@ impl<R: Read + Seek> Linker<R> {
         };
         let lookup = self
             .scoped_reflection_lookup(
+                caller,
                 Operation::Lookup {
                     kind: MemberKind::Constructor,
                     public: false,
@@ -3654,6 +3900,9 @@ impl<R: Read + Seek> Linker<R> {
     pub(super) fn class_scope(&self, element: Option<u32>) -> (u8, Option<NamedModule>) {
         if let Some(class) = element.filter(|&class| self.is_application_class(class)) {
             let owner = self.classes.defining_class(class);
+            if self.classes.extension_class(self.classes.name(owner)) {
+                return (resource::PLATFORM, None);
+            }
             if self.classes.launcher_class(self.classes.name(owner)) {
                 return (resource::SYSTEM, None);
             }
@@ -3944,10 +4193,11 @@ impl<R: Read + Seek> Linker<R> {
                     struct_type_index: mirror,
                     field_index: cache,
                 },
-                W::End,
-                W::LocalGet(1),
-                W::End,
             ]);
+            if let Some(registry) = self.agent_classes {
+                registry.record(W::LocalGet(1), &mut code);
+            }
+            code.extend([W::End, W::LocalGet(1), W::End]);
             return Ok(Definition::Method(
                 Signature {
                     params: Vec::new(),
@@ -4017,10 +4267,11 @@ impl<R: Read + Seek> Linker<R> {
                     params: Vec::new(),
                     result: Some(Value::Ref(mirror)),
                 },
-                resource::registered_singleton(mirror, global, fields, registration),
+                self.registered_mirror(class, mirror, global, fields, registration),
             ));
         }
-        if self.classes.target_release() >= 11
+        if !self.discovery_image
+            && self.classes.target_release() >= 11
             && let Some(file) = self.classes.file(class)
             && (file.nest_host.is_some() || !file.nest_members.is_empty())
         {
@@ -4042,7 +4293,7 @@ impl<R: Read + Seek> Linker<R> {
                     params: Vec::new(),
                     result: Some(kind),
                 },
-                resource::registered_singleton(mirror, global, fields, registration),
+                self.registered_mirror(class, mirror, global, fields, registration),
             ));
         }
         if self.cross_image_classes() {
@@ -4158,10 +4409,55 @@ impl<R: Read + Seek> Linker<R> {
                     params: Vec::new(),
                     result: Some(kind),
                 },
-                resource::registered_singleton(mirror, global, fields, registration),
+                self.registered_mirror(class, mirror, global, fields, registration),
             ));
         }
-        Ok(self.singleton(Builtin::Class, fields))
+        let mirror = self.builtin_instance(Builtin::Class);
+        let kind = Value::Ref(mirror);
+        let global = self.global(kind);
+        Ok(Definition::Method(
+            Signature {
+                params: Vec::new(),
+                result: Some(kind),
+            },
+            self.registered_mirror(class, mirror, global, fields, Vec::new()),
+        ))
+    }
+
+    fn registered_mirror(
+        &mut self,
+        class: u32,
+        mirror: u32,
+        global: u32,
+        fields: impl IntoIterator<Item = W<'static>>,
+        mut registration: Vec<W<'static>>,
+    ) -> Body {
+        if let Some(registry) = self.agent_classes {
+            // Loading an archive class resolves its direct supertypes using
+            // its defining loader. A Boot parent may own the actual class.
+            if self.classes.file(class).is_some() {
+                let scope = self.caller_loader_scope(class);
+                let parents: Vec<_> = self.classes.parent(class).into_iter()
+                    .chain(self.classes.interfaces(class).iter().copied())
+                    .collect();
+                for parent in parents {
+                    let function = self.class_mirror(parent).1;
+                    if self.caller_loader_scope(parent) != scope && scope != 0 {
+                        let name = self.classes.binary_name(parent);
+                        registration.extend([
+                            W::Call(self.loader(scope)),
+                            W::Call(concat::word(&name, self)),
+                            W::Call(function),
+                            W::Call(self.record_class_initiation()),
+                        ]);
+                    } else {
+                        registration.extend([W::Call(function), W::Drop]);
+                    }
+                }
+            }
+            registry.record(W::GlobalGet(global), &mut registration);
+        }
+        resource::registered_singleton(mirror, global, fields, registration)
     }
 
     fn synthetic_methods(&mut self, class: u32) -> BTreeMap<String, u32> {
@@ -4366,6 +4662,19 @@ impl<R: Read + Seek> Linker<R> {
         {
             return;
         }
+        // A WAR can receive metadata written earlier in the deployment,
+        // even when this entry point only reads object streams.
+        if !self.cdi_managers.is_empty() {
+            use super::cdi::Class::{BeanMetadata, SerializedBean, SerializedManager};
+            self.classes.load_builtin(Builtin::Cdi(SerializedManager));
+            if self
+                .allocated
+                .iter()
+                .any(|&ty| self.classes.builtin(ty) == Some(Builtin::Cdi(BeanMetadata)))
+            {
+                self.classes.load_builtin(Builtin::Cdi(SerializedBean));
+            }
+        }
         // An input stream can contain lambdas even in a read-only application.
         self.classes.load_builtin(Builtin::Serialization(
             resource::serialization::Class::Lambda,
@@ -4564,7 +4873,9 @@ impl<R: Read + Seek> Linker<R> {
             let application = self.application_loader();
             for name in self.classes.classpath_class_names() {
                 if let Err(error) = self.classes.load(&name) {
-                    let scope = if self.classes.launcher_class(&name) {
+                    let scope = if self.classes.extension_class(&name) {
+                        resource::PLATFORM
+                    } else if self.classes.launcher_class(&name) {
                         resource::SYSTEM
                     } else {
                         application
@@ -5223,34 +5534,39 @@ impl<R: Read + Seek> Linker<R> {
             return Ok(self.request(Task::BundleRequest(scope, operation)));
         }
         let check = self.member_constraint(from, method.owner, &target.descriptor);
-        let function = self.request(if let Some(Hint::StringLiteral(literal)) = first_argument
-            && target.name == "ofPattern"
-            && let Some(BuiltinMethod::ZonedDateTime(
-                super::zoned_date_time::Class::Formatter,
-                super::zoned_date_time::Method::Pattern(with_locale),
-            )) = self.classes.builtin_method(method.owner, &target.name, &target.descriptor)
-            && let Some(id) = self.literal_units(literal)
-                .and_then(archive_runtime::zoned_date_time::pattern::Preset::id)
-        {
-            Task::DatePatternPreset(id, with_locale)
-        } else if literal_proxy {
-            Task::LiteralProxyClass(method.method)
-        } else if let Some(proof) = proof
-            && check.is_none()
-            && method.method == *target
-            && lower::needs_array_entry(target, proof, self)
-        {
-            // Request the ordinary entry only if another caller actually
-            // needs it. Reflection and indirect calls still use Task::Method.
-            Task::ArrayMethod(method.method, proof)
-        } else if let Some(reduction) = reduction
-            && check.is_none()
-            && method.method == *target
-        {
-            Task::InternalMethod(method.method, reduction)
-        } else {
-            Task::Method(method.method)
-        });
+        let function = self.request(
+            if let Some(Hint::StringLiteral(literal)) = first_argument
+                && target.name == "ofPattern"
+                && let Some(BuiltinMethod::ZonedDateTime(
+                    super::zoned_date_time::Class::Formatter,
+                    super::zoned_date_time::Method::Pattern(with_locale),
+                )) = self
+                    .classes
+                    .builtin_method(method.owner, &target.name, &target.descriptor)
+                && let Some(id) = self
+                    .literal_units(literal)
+                    .and_then(archive_runtime::zoned_date_time::pattern::Preset::id)
+            {
+                Task::DatePatternPreset(id, with_locale)
+            } else if literal_proxy {
+                Task::LiteralProxyClass(method.method)
+            } else if let Some(proof) = proof
+                && check.is_none()
+                && method.method == *target
+                && lower::needs_array_entry(target, proof, self)
+            {
+                // Request the ordinary entry only if another caller actually
+                // needs it. Reflection and indirect calls still use Task::Method.
+                Task::ArrayMethod(method.method, proof)
+            } else if let Some(reduction) = reduction
+                && check.is_none()
+                && method.method == *target
+            {
+                Task::InternalMethod(method.method, reduction)
+            } else {
+                Task::Method(method.method)
+            },
+        );
         Ok(self.constrained_call(function, &target.descriptor, None, check))
     }
 
@@ -5421,7 +5737,9 @@ impl<R: Read + Seek> Linker<R> {
             && target.name == "matches"
             && target.descriptor == "(Ljava/lang/String;)Z"
             && let Some(Hint::StringLiteral(id)) = first_argument
-            && let Some(plan) = self.literal_units(id).and_then(archive_runtime::regex::compact::compile)
+            && let Some(plan) = self
+                .literal_units(id)
+                .and_then(archive_runtime::regex::compact::compile)
         {
             return Ok((self.request(Task::CompactMatch(plan)), receiver));
         }
@@ -5568,6 +5886,7 @@ impl<R: Read + Seek> Linker<R> {
             }
             if builtin == Builtin::Class
                 && let Some(function) = self.scoped_reflection_lookup(
+                    from,
                     operation,
                     &method.method,
                     receiver_hint,
@@ -5619,7 +5938,8 @@ impl<R: Read + Seek> Linker<R> {
     pub(super) fn annotation_bound_is_open(&self, base: u32) -> bool {
         // A user implementation (including Proxy) can return any Class despite
         // the generic signature. Recheck as the set of receivers grows.
-        self.classes.builtin(base) == Some(Builtin::Annotation(super::annotation::Class::Annotation))
+        self.classes.builtin(base)
+            == Some(Builtin::Annotation(super::annotation::Class::Annotation))
             && (!self.application_image
                 || self.uses_runtime_modules()
                 || self.allocated.iter().any(|&id| {
@@ -5702,6 +6022,7 @@ impl<R: Read + Seek> Linker<R> {
 
     fn scoped_reflection_lookup(
         &mut self,
+        from: u32,
         operation: Operation,
         method: &MethodRef,
         receiver: Option<Hint>,
@@ -5720,8 +6041,13 @@ impl<R: Read + Seek> Linker<R> {
             };
         let inherited = public && kind != MemberKind::Constructor;
         if let Some(Hint::ClassBound(base)) = receiver {
+            let literal = (self.classes.builtin(from)
+                == Some(Builtin::CdiLiteral(
+                    super::cdiliteral::Class::AnnotationLiteral,
+                )))
+            .then_some(from);
             self.reflection
-                .query_subclasses(kind, base, inherited, names);
+                .query_subclasses(kind, base, inherited, names, literal);
         } else {
             let owners = receiver
                 .as_ref()
@@ -5951,12 +6277,29 @@ impl<R: Read + Seek> Linker<R> {
         ))
     }
 
-    pub(super) fn declared_public_methods(&mut self) -> u32 {
-        self.request(Task::DeclaredPublicMethods)
+    // A Class lookup registers its owners and names before requesting these
+    // callbacks. An ordinary getDeclaredMethods/Fields call here would turn
+    // even a single literal lookup into an unfiltered query.
+    pub(super) fn scoped_declared_methods(&mut self, public: bool) -> u32 {
+        if public {
+            return self.request(Task::DeclaredPublicMethods);
+        }
+        self.request(Task::ScopedReflectLookup(MethodRef {
+            class: Builtin::Class.name().into(),
+            name: "getDeclaredMethods".into(),
+            descriptor: "()[Ljava/lang/reflect/Method;".into(),
+        }))
     }
 
-    pub(super) fn declared_public_fields(&mut self) -> u32 {
-        self.request(Task::DeclaredPublicFields)
+    pub(super) fn scoped_declared_fields(&mut self, public: bool) -> u32 {
+        if public {
+            return self.request(Task::DeclaredPublicFields);
+        }
+        self.request(Task::ScopedReflectLookup(MethodRef {
+            class: Builtin::Class.name().into(),
+            name: "getDeclaredFields".into(),
+            descriptor: "()[Ljava/lang/reflect/Field;".into(),
+        }))
     }
 
     pub(super) fn check_defined_member_access(&mut self) -> u32 {
@@ -5969,6 +6312,8 @@ impl<R: Read + Seek> Linker<R> {
 
     pub(super) fn public_method_lookup(&mut self) -> Result<u32> {
         self.enable_reflection()?;
+        // Proxy default dispatch bypasses Class.getMethod and its query registration.
+        self.reflection.query(MemberKind::Method, None, None);
         Ok(self.request(Task::QueryDefinedMethods(true, true)))
     }
 
@@ -6747,22 +7092,44 @@ impl<R: Read + Seek> Linker<R> {
             reference.name.as_str(),
             reference.descriptor.as_str(),
         ) {
-            (builtin @ (Builtin::Midi(_) | Builtin::Sampled(_) | Builtin::JndiEvent(_) | Builtin::JndiName(super::jndiname::Class::ResolveResult) | Builtin::Jndi(super::jndi::Class::Basic | super::jndi::Class::Initial) | Builtin::JndiDir(_) | Builtin::ImageSpi(_) | Builtin::ImageMeta(_) | Builtin::ImageStream(_) | Builtin::Accessibility(_)), name, descriptor) => {
+            (
+                builtin @ (Builtin::Midi(_)
+                | Builtin::Sampled(_)
+                | Builtin::JndiEvent(_)
+                | Builtin::JndiName(super::jndiname::Class::ResolveResult)
+                | Builtin::Jndi(super::jndi::Class::Basic | super::jndi::Class::Initial)
+                | Builtin::JndiDir(_)
+                | Builtin::ImageSpi(_)
+                | Builtin::ImageMeta(_)
+                | Builtin::ImageStream(_)
+                | Builtin::Accessibility(_)),
+                name,
+                descriptor,
+            ) => {
                 let (fields, offset) = match builtin {
-                    Builtin::Midi(k) => (k.instance_fields(),0),
-                    Builtin::Sampled(k) => (k.instance_fields(),0),
-                    Builtin::JndiEvent(k) => (k.instance_fields(),1),
-                    Builtin::JndiName(_) => (super::jndi::RESOLVE_FIELDS,0),
-                    Builtin::Jndi(super::jndi::Class::Basic) => (super::jndi::CONTROL_FIELDS,0),
-                    Builtin::Jndi(_) => (super::jndi::FIELDS,0),
-                    Builtin::JndiDir(k) => (k.instance_fields(),0),
+                    Builtin::Midi(k) => (k.instance_fields(), 0),
+                    Builtin::Sampled(k) => (k.instance_fields(), 0),
+                    Builtin::JndiEvent(k) => (k.instance_fields(), 1),
+                    Builtin::JndiName(_) => (super::jndi::RESOLVE_FIELDS, 0),
+                    Builtin::Jndi(super::jndi::Class::Basic) => (super::jndi::CONTROL_FIELDS, 0),
+                    Builtin::Jndi(_) => (super::jndi::FIELDS, 0),
+                    Builtin::JndiDir(k) => (k.instance_fields(), 0),
                     Builtin::ImageSpi(k) => (k.instance_fields(), k.offset()),
-                    Builtin::ImageMeta(k) => (k.instance_fields(), if k == super::imagemeta::Class::InvalidTree {5} else {0}),
+                    Builtin::ImageMeta(k) => (
+                        k.instance_fields(),
+                        if k == super::imagemeta::Class::InvalidTree {
+                            5
+                        } else {
+                            0
+                        },
+                    ),
                     Builtin::ImageStream(k) => (k.instance_fields(), 0),
                     Builtin::Accessibility(k) => (k.instance_fields(), 0),
                     _ => unreachable!(),
                 };
-                let (index, &(access, _, _)) = fields.iter().enumerate()
+                let (index, &(access, _, _)) = fields
+                    .iter()
+                    .enumerate()
                     .find(|(_, (_, field, ty))| name == *field && descriptor == *ty)?;
                 let value = if descriptor == "Ljavax/swing/text/AttributeSet;" {
                     Value::Ref(OBJECT)
@@ -6773,7 +7140,10 @@ impl<R: Read + Seek> Linker<R> {
             }
             (Builtin::BeanContext(kind), name, descriptor) => {
                 use super::beancontext::Class::*;
-                let (index, &(access, _, _)) = kind.instance_fields().iter().enumerate()
+                let (index, &(access, _, _)) = kind
+                    .instance_fields()
+                    .iter()
+                    .enumerate()
                     .find(|(_, (_, field, ty))| name == *field && descriptor == *ty)?;
                 let inherited = match kind {
                     Event => 1,
@@ -6784,15 +7154,26 @@ impl<R: Read + Seek> Linker<R> {
                 };
                 let value = match descriptor {
                     "Z" | "I" => Value::Int,
-                    _ => Value::Ref(self.classes.load(descriptor.strip_prefix('L')?.strip_suffix(';')?).ok()?),
+                    _ => Value::Ref(
+                        self.classes
+                            .load(descriptor.strip_prefix('L')?.strip_suffix(';')?)
+                            .ok()?,
+                    ),
                 };
                 ((inherited + index) as u32, value, access)
             }
             (Builtin::Script(kind), name, descriptor) => {
-                let (index, &(access, _, _)) = kind.instance_fields().iter().enumerate()
+                let (index, &(access, _, _)) = kind
+                    .instance_fields()
+                    .iter()
+                    .enumerate()
                     .find(|(_, (_, field, ty))| name == *field && descriptor == *ty)?;
                 let ty = descriptor.strip_prefix('L')?.strip_suffix(';')?;
-                (index as u32, Value::Ref(self.classes.load(ty).ok()?), access)
+                (
+                    index as u32,
+                    Value::Ref(self.classes.load(ty).ok()?),
+                    access,
+                )
             }
             (Builtin::RowBase(super::rowbase::Class::Base), name, descriptor) => {
                 let index = match (name, descriptor) {
@@ -7188,6 +7569,12 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::Collections(collections::Class::Uuid), "leastSigBits", "J") => {
                 (collections::uuid::LEAST, Value::Long, PRIVATE | FINAL)
             }
+            (super::desktop::rectangle::FLOAT, name, "F") => {
+                (super::desktop::rectangle::slot(name)?, Value::Float, PUBLIC)
+            }
+            (super::desktop::rectangle::DOUBLE, name, "D") => {
+                (super::desktop::rectangle::slot(name)?, Value::Double, PUBLIC)
+            }
             (super::desktop::rectangle::OWNER, name, "I") => {
                 (super::desktop::rectangle::slot(name)?, Value::Int, PUBLIC)
             }
@@ -7209,8 +7596,15 @@ impl<R: Read + Seek> Linker<R> {
                 let kind = field_type(descriptor, |name| self.classes.load(name)).ok()?;
                 (index, kind, access)
             }
-            (Builtin::JndiName(super::jndiname::Class::CompoundName),"mySyntax","Ljava/util/Properties;") =>
-                (0,Value::Ref(self.classes.load("java/util/Properties").ok()?),crate::java::classfile::PROTECTED|0x80),
+            (
+                Builtin::JndiName(super::jndiname::Class::CompoundName),
+                "mySyntax",
+                "Ljava/util/Properties;",
+            ) => (
+                0,
+                Value::Ref(self.classes.load("java/util/Properties").ok()?),
+                crate::java::classfile::PROTECTED | 0x80,
+            ),
             (Builtin::Naming(class), name, descriptor) => {
                 let &(index, access, _, _) = class.instance_fields().iter().find(
                     |&&(_, _, field_name, field_descriptor)| {
@@ -7247,13 +7641,7 @@ impl<R: Read + Seek> Linker<R> {
                 let kind = field_type(descriptor, |name| self.classes.load(name)).ok()?;
                 (index, kind, access)
             }
-            (
-                Builtin::Language(super::language::Class::Management(
-                    super::language::management::Class::Jmx(class),
-                )),
-                name,
-                descriptor,
-            ) => {
+            (Builtin::Language(super::language::Class::Management(class)), name, descriptor) => {
                 let &(index, access, _, _) = class.instance_fields().iter().find(
                     |&&(_, _, field_name, field_descriptor)| {
                         field_name == name && field_descriptor == descriptor
@@ -7620,7 +8008,8 @@ impl<R: Read + Seek> Linker<R> {
             name
         };
         let constant_type = object_constant_declared_type(builtin, name);
-        let owner = if builtin == Builtin::Document(super::documents::Class::Value)
+        let owner = if builtin == Builtin::Unsupported(super::unsupported::Class::Handler)
+            || builtin == Builtin::Document(super::documents::Class::Value)
             || builtin == Builtin::Language(super::language::Class::Template)
         {
             self.classes.load_builtin(builtin)
@@ -7633,7 +8022,11 @@ impl<R: Read + Seek> Linker<R> {
             descriptor: super::declarations::object_descriptor(builtin, name),
         };
         let kind = if reference.descriptor.starts_with('[') {
-            Value::Ref(self.classes.load(&reference.descriptor).expect("platform constant array"))
+            Value::Ref(
+                self.classes
+                    .load(&reference.descriptor)
+                    .expect("platform constant array"),
+            )
         } else {
             Value::Ref(self.classes.load_builtin(constant_type))
         };
@@ -7874,6 +8267,15 @@ impl<R: Read + Seek> Linker<R> {
                 {
                     self.request(Task::ArchiveClassId(class));
                 }
+                if overridable && owner != OBJECT && self.interception.contexts.contains_key(&class)
+                {
+                    let body = self.request(Task::InvocationContext(class, call.method.clone()));
+                    self.implementations
+                        .entry(call.clone())
+                        .or_default()
+                        .insert(class, DispatchTarget::Method(body));
+                    continue;
+                }
                 if overridable
                     && let Some((owner, method)) =
                         self.proxies
@@ -7929,6 +8331,7 @@ impl<R: Read + Seek> Linker<R> {
                         self.virtual_target(parent, owner, interface, &call.method)?
                     };
                     if let DispatchTarget::Method(method) = target {
+                        let method = self.intercept_method(class, method, &call.method);
                         let invoke =
                             self.request(Task::ClientInvoke(factory, method, call.method.clone()));
                         self.implementations
@@ -7938,7 +8341,11 @@ impl<R: Read + Seek> Linker<R> {
                         continue;
                     }
                 }
-                let target = self.virtual_target(class, owner, interface, &call.method)?;
+                let mut target = self.virtual_target(class, owner, interface, &call.method)?;
+                if overridable && let DispatchTarget::Method(method) = target {
+                    target =
+                        DispatchTarget::Method(self.intercept_method(class, method, &call.method));
+                }
                 self.implementations
                     .entry(call.clone())
                     .or_default()
@@ -8163,28 +8570,39 @@ impl<R: Read + Seek> Linker<R> {
                 }
                 let field = self.object_constant(builtin, name).index;
                 if builtin == super::class_file::constants::OWNER {
-                    super::class_file::constants::emit(name, self, &mut code);
+                    super::class_file::constants::emit(name, self, &mut code)?;
                 } else if let Builtin::CdiLiteral(k) = builtin {
-                    super::cdiliteral::emit_constant(k,name,self,&mut code)?;
+                    super::cdiliteral::emit_constant(k, name, self, &mut code)?;
                 } else if let Builtin::PrintDoc(k) = builtin {
-                    super::printdoc::emit_constant(k,name,self,&mut code)?;
+                    super::printdoc::emit_constant(k, name, self, &mut code)?;
                 } else if let Builtin::PrintAttr(k) = builtin {
-                    super::printattr::emit_constant(k,name,self,&mut code)?;
+                    super::printattr::emit_constant(k, name, self, &mut code)?;
+                } else if builtin == Builtin::Unsupported(super::unsupported::Class::Unsafe) {
+                    code.push(W::StructNewDefault(self.builtin_instance(builtin)));
+                } else if builtin == Builtin::Unsupported(super::unsupported::Class::Handler) {
+                    let handler = self.builtin_instance(Builtin::Unsupported(super::unsupported::Class::NativeHandler));
+                    code.push(W::StructNewDefault(handler));
                 } else if let Builtin::Midi(k) = builtin {
-                    super::midi::emit_constant(k,name,self,&mut code)?;
+                    super::midi::emit_constant(k, name, self, &mut code)?;
                 } else if let Builtin::Sampled(k) = builtin {
-                    super::sampled::emit_constant(k,name,self,&mut code)?;
+                    super::sampled::emit_constant(k, name, self, &mut code)?;
                 } else if let Builtin::Accessibility(kind) = builtin {
-                    super::accessibility::emit_constant(kind,name,self,&mut code)?;
+                    super::accessibility::emit_constant(kind, name, self, &mut code)?;
                 } else if let Builtin::ImageSpi(kind) = builtin {
-                    let stream = self.classes.load_builtin(Builtin::ImageStream(if kind==super::imagespi::Class::ImageReaderSpi {
-                        super::imagestream::Class::ImageInputStream
-                    } else {
-                        super::imagestream::Class::ImageOutputStream
-                    }));
-                    code.extend([W::Call(self.class_mirror(stream).1), W::ArrayNewFixed {
-                        array_type_index: self.classes.load("[Ljava/lang/Class;")?, array_size: 1
-                    }]);
+                    let stream = self.classes.load_builtin(Builtin::ImageStream(
+                        if kind == super::imagespi::Class::ImageReaderSpi {
+                            super::imagestream::Class::ImageInputStream
+                        } else {
+                            super::imagestream::Class::ImageOutputStream
+                        },
+                    ));
+                    code.extend([
+                        W::Call(self.class_mirror(stream).1),
+                        W::ArrayNewFixed {
+                            array_type_index: self.classes.load("[Ljava/lang/Class;")?,
+                            array_size: 1,
+                        },
+                    ]);
                 } else if builtin == Builtin::BeanContext(super::beancontext::Class::Context) {
                     code.push(W::StructNewDefault(self.builtin_instance(Builtin::Object)));
                 } else if builtin == super::filesystem::path::watch::STANDARD {
@@ -8242,12 +8660,16 @@ impl<R: Read + Seek> Linker<R> {
                     super::local_date::emit_constant(class, name, &mut code);
                 } else if builtin == Builtin::LocalTime {
                     super::local_time::emit_constant(class, name, &mut code);
-                } else if builtin==Builtin::Login(super::login::Class::Flag){
-                    super::login::emit_constant(name,self,&mut code);
+                } else if builtin == Builtin::Login(super::login::Class::Flag) {
+                    super::login::emit_constant(name, self, &mut code);
                 } else if builtin == Builtin::Jgss(super::jgss::Class::Name) {
-                    super::jgss::emit_constant(name,self,&mut code)?;
-                } else if matches!(builtin,Builtin::Datatype(super::datatype::Class::Constants) | Builtin::Xpath(super::xpath::Class::Constants)) {
-                    super::xml_constants::emit(builtin,name,self,&mut code);
+                    super::jgss::emit_constant(name, self, &mut code)?;
+                } else if matches!(
+                    builtin,
+                    Builtin::Datatype(super::datatype::Class::Constants)
+                        | Builtin::Xpath(super::xpath::Class::Constants)
+                ) {
+                    super::xml_constants::emit(builtin, name, self, &mut code);
                 } else if builtin == Builtin::Foreign(super::foreign::Class::Segment) {
                     code.extend([
                         W::I64Const(0),
@@ -8315,6 +8737,15 @@ impl<R: Read + Seek> Linker<R> {
                 ) = builtin
                 {
                     super::http::proxy::constant(proxy, class, self, &mut code)?;
+                } else if builtin == super::language::management::jmx::IMMUTABLE_DESCRIPTOR {
+                    for ty in ["[Ljava/lang/String;", "[Ljava/lang/Object;"] {
+                        code.push(W::ArrayNewFixed {
+                            array_type_index: self.classes.load(ty)?,
+                            array_size: 0,
+                        });
+                    }
+                    code.push(W::I32Const(0));
+                    code.push(W::StructNew(self.builtin_instance(builtin)));
                 } else if builtin == Builtin::Text(super::text::Class::NumberField) {
                     let field = self.builtin_instance(builtin);
                     let label = if name == "PERMILLE" {
@@ -8421,6 +8852,9 @@ impl<R: Read + Seek> Linker<R> {
                 body: None,
                 failure: None,
             });
+        }
+        if self.agent_classes.is_some() && file.is_some() {
+            self.class_mirror(class);
         }
         let mut prerequisites = if self.classes.is_interface(class) {
             Vec::new()
@@ -8573,7 +9007,8 @@ impl<R: Read + Seek> Linker<R> {
             else {
                 continue;
             };
-            if self.verification_failures.contains_key(&class)
+            if (self.agent_classes.is_some() && self.classes.file(class).is_some())
+                || self.verification_failures.contains_key(&class)
                 || self.classes.defined_identity(class).is_some()
                 || self.deferred_archive_verification.contains(&class)
                 || matches!(self.package_registrations.get(&class), Some(Some(_)))
@@ -8986,7 +9421,9 @@ impl<R: Read + Seek> Linker<R> {
             // Test its exact mirror before using a local target, so subclasses
             // defined by another loader still reach their overrides.
             let archive = self.classes.archive_linkage_enabled();
-            if (archive || !self.callback_receivers.is_empty())
+            if (archive
+                || self.classes.shared_builtin_state()
+                || !self.callback_receivers.is_empty())
                 && let Some(&read) = self
                     .indices
                     .get(&Task::Import(Import::ReadTransferredObjectClass))
@@ -8998,6 +9435,22 @@ impl<R: Read + Seek> Linker<R> {
                     .then(|| self.classes.loaded(Builtin::Throwable.name()))
                     .flatten();
                 for (&class, &target) in targets {
+                    // Publishing a standard stream also registers each wrapped
+                    // delegate. Exact class matches keep byte buffers and
+                    // filters local without bypassing a foreign override.
+                    let stream_target = self.classes.shared_builtin_state()
+                        && matches!(
+                            self.classes.builtin(class),
+                            Some(
+                                Builtin::PrintStream
+                                    | Builtin::FilterOutputStream
+                                    | Builtin::BufferedOutputStream
+                                    | Builtin::Document(super::documents::Class::ByteArrayOutput)
+                                    | Builtin::FilterInputStream
+                                    | Builtin::BufferedInputStream
+                                    | Builtin::ByteArrayInputStream
+                            )
+                        );
                     let archive_target = archive
                         && (self.loader_receiver(class)
                             || throwable.is_some_and(|base| self.classes.is_subclass(class, base))
@@ -9031,7 +9484,9 @@ impl<R: Read + Seek> Linker<R> {
                                 )
                             ));
                     if self.classes.builtin(class).is_none()
-                        || (!archive_target && !self.callback_receivers.contains(&class))
+                        || (!archive_target
+                            && !stream_target
+                            && !self.callback_receivers.contains(&class))
                     {
                         continue;
                     }
@@ -9109,6 +9564,7 @@ impl<R: Read + Seek> Linker<R> {
                         | Builtin::ContentHandlerFactory
                         | Builtin::ContentHandler
                         | Builtin::InputStream
+                        | Builtin::OutputStream
                         | Builtin::Sam(super::sam::EXECUTOR)
                         | Builtin::PrintStream
                         | Builtin::Http(super::http::Class::CookieHandler)
@@ -9239,8 +9695,19 @@ enum Definition {
     ServletStop,
     ReleaseDependents,
     ReleaseRequestBean,
+    CdiAnnotationRoles(Vec<W<'static>>),
+    ContextAccess,
     DestroyClient,
+    CdiTypedReferences,
+    CdiAnnotatedTypes,
     InjectionPoints,
+    EventPoints,
+    EventTypes,
+    EventLiterals,
+    InstanceWildcards(u32),
+    CdiMatchingTypes,
+    InstanceLiterals,
+    InstanceClasses,
     ServletAllow(servlet::methods::Allow),
     StackCapture(stack_trace::Capture, u32),
     MonitorAcquisitionDepth,
@@ -10357,6 +10824,7 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
                 .any(|entry| entry.name.ends_with(".java")),
         "archive contains no compiled Java classes"
     );
+    let (archive, discovery, pending) = discovery::run(archive, target, preview, remap)?;
     let mut linker = Linker::application(archive, target, preview);
     linker
         .classes
@@ -10365,6 +10833,22 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
     let mut registrations = linker.classes.servlet_registrations(servlet)?;
     let asynchronous = registrations.may_dispatch_async();
     linker.classes.enable_archive_linkage()?;
+    discovery::apply_metadata(
+        &mut linker,
+        discovery.metadata,
+        discovery.enhanced,
+        discovery.parameters,
+    )?;
+    for name in discovery.names {
+        let name = linker
+            .classes
+            .canonical_archive_name(name.replace('.', "/"));
+        let class = linker
+            .classes
+            .load(&name)
+            .with_context(|| format!("CDI discovery added missing class {name}"))?;
+        linker.bean_discovery.include(class);
+    }
     deployment::collect_security(&mut registrations, &mut linker)?;
     let mappings = registrations.mappings.encode()?;
     let web_data = std::mem::take(&mut registrations.web);
@@ -10373,6 +10857,7 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
     linker
         .classes
         .bean_descriptors(|unit, bytes| linker.bean_discovery.descriptor(unit, bytes))?;
+    let validation = pending.register(&mut linker)?;
     linker.servlet = Some(deployment::Plan::new(registrations, &mut linker)?);
     let mut exports = [
         (SERVLET_START, Phase::Start),
@@ -10406,14 +10891,18 @@ pub fn compile_binary_web_archive<R: Read + Seek>(
         archive_runtime::SERVLET_RELEASE_REQUEST_BEAN,
         linker.request(Task::ReleaseRequestBean),
     ));
-    emit_archive(
+    let bytes = emit_archive(
         linker,
         &exports,
         &[
             (SERVLET_SECTION, &mappings),
             (archive_runtime::web::SECTION, &web),
         ],
-    )
+    )?;
+    if let Some(validation) = validation {
+        validation.run().context("executing CDI @Validation")?;
+    }
+    Ok(bytes)
 }
 
 #[derive(Default)]
@@ -10491,10 +10980,19 @@ fn defer_code<R: Read + Seek>(
 }
 
 fn emit_archive<R: Read + Seek>(
-    mut linker: Linker<R>,
+    linker: Linker<R>,
     entry_points: &[(&str, u32)],
     sections: &[(&str, &[u8])],
 ) -> Result<Vec<u8>> {
+    Ok(emit_with_archive(linker, entry_points, sections)?.0)
+}
+
+// Discovery borrows the same deployment index and ZIP reader as the final link.
+fn emit_with_archive<R: Read + Seek>(
+    mut linker: Linker<R>,
+    entry_points: &[(&str, u32)],
+    sections: &[(&str, &[u8])],
+) -> Result<(Vec<u8>, BinaryArchive<R>)> {
     use deployment::Phase;
     let proxy_index = linker
         .classes
@@ -10510,9 +11008,10 @@ fn emit_archive<R: Read + Seek>(
         None
     };
     let mut definitions = Vec::new();
-    let mut pending_image_names = Vec::new();
+    let mut pending_image_methods = Vec::new();
     let mut deferred = HashMap::new();
     let mut loader_callbacks = Vec::new();
+    let mut annotated_types = deployment::injection::AnnotatedTypes::default();
     let mut direct_member_code = Vec::new();
     let mut reflected_adapters = 0;
     let mut emitted_handle_features = None;
@@ -10562,13 +11061,17 @@ fn emit_archive<R: Read + Seek>(
                     Definition::Method(signature, body)
                 }
                 Task::DatePatternPreset(id, with_locale) => {
-                    let (class, body) = super::zoned_date_time::preset(id, with_locale, &mut linker);
+                    let (class, body) =
+                        super::zoned_date_time::preset(id, with_locale, &mut linker);
                     let mut params = vec![Value::Ref(linker.runtime_string())];
                     if with_locale {
                         params.push(Value::Ref(linker.classes.load("java/util/Locale")?));
                     }
                     Definition::Method(
-                        Signature { params, result: Some(Value::Ref(class)) },
+                        Signature {
+                            params,
+                            result: Some(Value::Ref(class)),
+                        },
                         body,
                     )
                 }
@@ -10582,7 +11085,10 @@ fn emit_archive<R: Read + Seek>(
                     );
                     code.push(W::End);
                     Definition::Method(
-                        Signature { params: Vec::new(), result: None },
+                        Signature {
+                            params: Vec::new(),
+                            result: None,
+                        },
                         Body::new([], code),
                     )
                 }
@@ -10630,13 +11136,96 @@ fn emit_archive<R: Read + Seek>(
                     },
                     Body::new([], vec![W::Unreachable, W::End]),
                 ),
+                Task::CdiTypedReferences => Definition::CdiTypedReferences,
+                Task::CdiAnnotatedTypes => Definition::CdiAnnotatedTypes,
+                Task::OverrideInjection => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT); 3],
+                        result: Some(Value::Ref(OBJECT)),
+                    },
+                    deployment::injection::override_injection(&mut linker)?,
+                ),
                 Task::InjectionPoints => Definition::InjectionPoints,
+                Task::EventPoints => Definition::EventPoints,
+                Task::EventTypes => Definition::EventTypes,
+                Task::EventLiterals => Definition::EventLiterals,
+                Task::InstanceWildcards => {
+                    Definition::InstanceWildcards(super::documents::virtual_call(
+                        Builtin::Object,
+                        "equals",
+                        "(Ljava/lang/Object;)Z",
+                        &mut linker,
+                    )?)
+                }
+                Task::CdiMatchingTypes => Definition::CdiMatchingTypes,
+                Task::InstanceLiterals => Definition::InstanceLiterals,
+                Task::InstanceClasses => Definition::InstanceClasses,
+                Task::CdiLookup | Task::SelectedPoint => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT); 2],
+                        result: Some(Value::Ref(OBJECT)),
+                    },
+                    deployment::injection::lookup::body(
+                        matches!(task, Task::SelectedPoint),
+                        &mut linker,
+                    )?,
+                ),
+                Task::MergeCdiQualifiers => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT); 2],
+                        result: Some(Value::Ref(OBJECT)),
+                    },
+                    deployment::injection::kinds::merge_qualifiers(&mut linker)?,
+                ),
+                Task::ValidateCdiQualifiers => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT)],
+                        result: None,
+                    },
+                    deployment::injection::kinds::validate_qualifiers(&mut linker)?,
+                ),
+                Task::CdiAnnotationRoles => Definition::CdiAnnotationRoles(
+                    deployment::injection::kinds::platform(&mut linker)?,
+                ),
+                Task::ContextAccess => Definition::ContextAccess,
                 Task::DestroyClient => Definition::DestroyClient,
                 Task::ReleaseRequestBean => Definition::ReleaseRequestBean,
                 Task::BeanSession => {
                     let context = linker.servlet.as_ref().unwrap().context_global();
                     let (signature, body) = servlet::bean_session(context, &mut linker)?;
                     Definition::Method(signature, body)
+                }
+                Task::ExtensionClient(class, identifier, archive, proxy) => {
+                    use super::cdi::{
+                        manager::contexts,
+                        spi::{Class::BeanManager, call},
+                    };
+                    // Only the declaration is stable. Consult the active context
+                    // on every invocation, even after a successful lookup.
+                    let slot = linker.global(Value::Ref(OBJECT));
+                    let mut code = vec![W::GlobalGet(slot), W::RefIsNull, W::If(BlockType::Empty)];
+                    code.extend(deployment::injection::manager_reference(
+                        archive,
+                        &mut linker,
+                    ));
+                    code.extend([
+                        W::Call(identifier),
+                        call(BeanManager, "getPassivationCapableBean", &mut linker)?,
+                        W::GlobalSet(slot),
+                        W::End,
+                        W::GlobalGet(slot),
+                    ]);
+                    contexts::extension_destroy(proxy, &code, &mut linker)?;
+                    code.push(W::LocalSet(0));
+                    contexts::proxy_target(&mut linker, &mut code)?;
+                    code.push(W::End);
+                    Definition::Method(
+                        Signature {
+                            params: vec![Value::Ref(OBJECT); 2],
+                            result: Some(Value::Ref(class)),
+                        },
+                        Body::new([PAYLOAD], code),
+                    )
                 }
                 Task::ClientProxy(class, global) => Definition::Method(
                     Signature {
@@ -10657,6 +11246,13 @@ fn emit_archive<R: Read + Seek>(
                         ],
                     ),
                 ),
+                Task::AroundInvoke(class, method, reference) => {
+                    invocation::around(class, method, &reference, &mut linker)?
+                }
+                Task::LifecycleInvoke(ctx) => invocation::wrapper(ctx, &mut linker)?,
+                Task::InvocationContext(class, reference) => {
+                    invocation::invoke(class, &reference, &mut linker)?
+                }
                 Task::ClientInvoke(factory, method, reference) => {
                     let mut signature = linker.signature(&reference.descriptor)?;
                     signature.params.insert(0, Value::Ref(OBJECT));
@@ -10701,16 +11297,36 @@ fn emit_archive<R: Read + Seek>(
                         body,
                     )
                 }
+                Task::SyntheticDispose(index) => Definition::Method(
+                    Signature {
+                        params: vec![Value::Ref(OBJECT)],
+                        result: None,
+                    },
+                    linker.injection_bodies[index]
+                        .take()
+                        .context("missing CDI synthetic disposer")?,
+                ),
                 Task::QualifierPredicate(index) => Definition::Method(
                     Signature {
                         params: vec![Value::Ref(OBJECT)],
                         result: Some(Value::Int),
                     },
-                    linker.injection_bodies[index].take().context("missing CDI qualifier matcher")?,
+                    linker.injection_bodies[index]
+                        .take()
+                        .context("missing CDI qualifier matcher")?,
+                ),
+                Task::Discovery(index) => Definition::Method(
+                    Signature {
+                        params: vec![],
+                        result: None,
+                    },
+                    linker.injection_bodies[index]
+                        .take()
+                        .context("missing CDI discovery driver")?,
                 ),
                 Task::TransientInjection(index) => Definition::Method(
                     Signature {
-                        params: vec![Value::Ref(OBJECT); 2],
+                        params: vec![Value::Ref(OBJECT); 3],
                         result: None,
                     },
                     linker.injection_bodies[index]
@@ -11536,7 +12152,7 @@ fn emit_archive<R: Read + Seek>(
                     Definition::Method(command::signature(), Body::new([], code))
                 }
                 Task::ScheduleMain(main) => {
-                    let main = if linker.classes.target_release() >= 25 {
+                    let main = if linker.classes.target_release() >= 21 {
                         linker.request(Task::MainWithScopes(main))
                     } else {
                         main
@@ -11580,7 +12196,9 @@ fn emit_archive<R: Read + Seek>(
                 Task::CompactMatch(plan) => {
                     let string = linker.runtime_string();
                     let chars = linker.classes.load("[C")?;
-                    let pattern = linker.classes.load_builtin(Builtin::Text(super::text::Class::RegexPattern));
+                    let pattern = linker
+                        .classes
+                        .load_builtin(Builtin::Text(super::text::Class::RegexPattern));
                     let mut code = Vec::new();
                     super::documents::nonnull(0, &mut linker, &mut code);
                     code.push(W::Call(linker.initialize(pattern)));
@@ -11589,7 +12207,10 @@ fn emit_archive<R: Read + Seek>(
                     code.extend(plan.map(W::I64Const));
                     code.extend([W::Call(linker.import(Import::RegexCompactMatch)), W::End]);
                     Definition::Method(
-                        Signature { params: vec![Value::Ref(string); 2], result: Some(Value::Int) },
+                        Signature {
+                            params: vec![Value::Ref(string); 2],
+                            result: Some(Value::Int),
+                        },
                         Body::new([], code),
                     )
                 }
@@ -11716,7 +12337,7 @@ fn emit_archive<R: Read + Seek>(
                 }
                 Task::SerializationHook(kind) => Definition::SerializationHook(
                     kind,
-                    resource::serialization::hooks::Dispatch::new(&mut linker),
+                    resource::serialization::hooks::Dispatch::new(&mut linker, kind),
                 ),
                 Task::SerializationHookTarget(kind, target) => {
                     let function = if kind == resource::serialization::hooks::Kind::WriteReplace
@@ -13043,7 +13664,6 @@ fn emit_archive<R: Read + Seek>(
                 Task::DeclaredPublicFields => {
                     let owner = linker.builtin_instance(Builtin::Class);
                     let array = linker.classes.load("[Ljava/lang/reflect/Field;")?;
-                    linker.reflection.query(MemberKind::Field, None, None);
                     Definition::Reflection(
                         Signature {
                             params: vec![Value::Ref(owner)],
@@ -13134,7 +13754,6 @@ fn emit_archive<R: Read + Seek>(
                 Task::DeclaredPublicMethods => {
                     let owner = linker.builtin_instance(Builtin::Class);
                     let array = linker.classes.load("[Ljava/lang/reflect/Method;")?;
-                    linker.reflection.query(MemberKind::Method, None, None);
                     let signature = Signature {
                         params: vec![Value::Ref(owner)],
                         result: Some(Value::Ref(array)),
@@ -13610,11 +14229,14 @@ fn emit_archive<R: Read + Seek>(
                         _ => unreachable!(),
                     };
                     if requested.class == "javax/imageio/ImageIO"
-                        && requested.descriptor == "()[Ljava/lang/String;"
-                        && !linker.image_registry_reachable()
+                        && (matches!(requested.name.as_str(), "read" | "write" | "getImageWriters")
+                            || ((requested.descriptor == "()[Ljava/lang/String;"
+                                || requested.descriptor == "(Ljava/lang/String;)Ljava/util/Iterator;"
+                                || requested.descriptor == "(Ljava/lang/Object;)Ljava/util/Iterator;")
+                                && !linker.image_registry_reachable()))
                         && matches!(mode, MethodMode::Ordinary)
                     {
-                        pending_image_names.push(definitions.len());
+                        pending_image_methods.push(definitions.len());
                     }
                     let definition =
                         if let Some((owner, query)) = linker.linked_reflection_query(&requested) {
@@ -13674,10 +14296,10 @@ fn emit_archive<R: Read + Seek>(
             }
             definitions.push(definition);
         }
-        // Manual registration may be discovered after the ImageIO getters.
-        // Revisit just those getters once, before finalizing virtual calls.
-        if !pending_image_names.is_empty() && linker.image_registry_reachable() {
-            for index in pending_image_names.drain(..) {
+        // Manual registration may be discovered after ImageIO methods.
+        // Revisit just those methods once, before finalizing virtual calls.
+        if !pending_image_methods.is_empty() && linker.image_registry_reachable() {
+            for index in pending_image_methods.drain(..) {
                 let Task::Method(method) = linker.queue[index].clone() else {
                     continue;
                 };
@@ -13736,10 +14358,45 @@ fn emit_archive<R: Read + Seek>(
         linker.expand_sealed_subtype_names();
         linker.expand_member_class_names();
         linker.expand_enum_lookup()?;
+        let literals = linker.indices.contains_key(&Task::EventLiterals);
+        let events = linker.indices.contains_key(&Task::EventTypes);
+        let instance_literals = linker.indices.contains_key(&Task::InstanceLiterals);
+        let instance_classes = linker.indices.contains_key(&Task::InstanceClasses);
+        if literals || events || instance_literals || instance_classes {
+            let allocated = linker.allocated.iter().copied().collect::<Vec<_>>();
+            if instance_literals || instance_classes {
+                let mut types = std::mem::take(&mut linker.instance_types);
+                types.expand(&allocated, instance_literals, &mut linker)?;
+                linker.instance_types = types;
+            }
+            if literals {
+                let mut selections = std::mem::take(&mut linker.event_literals);
+                selections.expand(&allocated, &mut linker)?;
+                linker.event_literals = selections;
+            }
+            if events {
+                let mut types = std::mem::take(&mut linker.event_types);
+                types.expand(&allocated, &mut linker)?;
+                linker.event_types = types;
+            }
+        }
+        if linker.indices.contains_key(&Task::EventPoints) {
+            let mut sites = std::mem::take(&mut linker.event_points);
+            sites.expand(&mut linker)?;
+            linker.event_points = sites;
+        }
+        if linker.indices.contains_key(&Task::CdiAnnotatedTypes) {
+            annotated_types.expand(&mut linker)?;
+        }
         if linker.indices.contains_key(&Task::InjectionPoints) {
             let mut points = std::mem::take(&mut linker.points);
             points.expand(&mut linker)?;
             linker.points = points;
+        }
+        if linker.indices.contains_key(&Task::CdiTypedReferences) {
+            let mut references = std::mem::take(&mut linker.typed_references);
+            references.expand(&mut linker)?;
+            linker.typed_references = references;
         }
         let mut reflection = std::mem::take(&mut linker.reflection);
         let mut generic_queries = std::mem::take(&mut linker.generic_queries);
@@ -13757,7 +14414,7 @@ fn emit_archive<R: Read + Seek>(
                 reflected_adapters += 1;
                 let adapter = &linker.handle_adapters[index];
                 let owner = adapter.owner;
-                let target = adapter.target.clone();
+                let Some(target) = adapter.target.clone() else { continue };
                 let kind = match adapter.reference_kind {
                     1..=4 => MemberKind::Field,
                     8 => MemberKind::Constructor,
@@ -13799,6 +14456,16 @@ fn emit_archive<R: Read + Seek>(
         }
         linker.generic_queries = generic_queries;
         linker.reflection = reflection;
+        if linker.indices.contains_key(&Task::CdiMatchingTypes) {
+            let mut types = std::mem::take(&mut linker.matching_types);
+            types.expand(&mut linker)?;
+            linker.matching_types = types;
+        }
+        if linker.indices.contains_key(&Task::InstanceWildcards) {
+            let mut types = std::mem::take(&mut linker.instance_types);
+            types.expand_wildcards(&mut linker)?;
+            linker.instance_types = types;
+        }
         if let Some(mut catalogue) = linker.service_catalogue.take() {
             if linker
                 .indices
@@ -14293,7 +14960,7 @@ fn emit_archive<R: Read + Seek>(
     let mut function_references = BTreeSet::new();
     let mut imports = ImportSection::new();
     // Keep accessor implementations in their originating split modules.
-    let summaries = if crate::wasm::split::enabled() {
+    let summaries = if !linker.discovery_image && crate::wasm::split::enabled() {
         simple_methods::Summaries::collect(&[], &[])
     } else {
         simple_methods::Summaries::collect(&linker.queue, &definitions)
@@ -14477,7 +15144,8 @@ fn emit_archive<R: Read + Seek>(
                 imports.import(
                     archive_runtime::MODULE,
                     if matches!(import, Import::ArrayListStep | Import::CharacterLoop) {
-                        step_name = format!("{}/{}", import.name(), linker.classes.target_release());
+                        step_name =
+                            format!("{}/{}", import.name(), linker.classes.target_release());
                         &step_name
                     } else if linker.classes.target_release() <= 11 {
                         import.legacy_utf16_name().unwrap_or_else(|| import.name())
@@ -14516,8 +15184,14 @@ fn emit_archive<R: Read + Seek>(
             ),
             Definition::Method(signature, body) => (signature, body),
             Definition::SingleThreadedScan => (
-                Signature { params: vec![], result: Some(Value::Int) },
-                Body::new([], vec![W::I32Const(i32::from(!linker.thread_scheduling)), W::End]),
+                Signature {
+                    params: vec![],
+                    result: Some(Value::Int),
+                },
+                Body::new(
+                    [],
+                    vec![W::I32Const(i32::from(!linker.thread_scheduling)), W::End],
+                ),
             ),
             Definition::LiteralHash(id) => {
                 let Task::Literal(units) = &linker.queue[id as usize] else {
@@ -14598,7 +15272,32 @@ fn emit_archive<R: Read + Seek>(
                 (signature, body)
             }
             Definition::ServletDispatch => linker.servlet.as_ref().unwrap().emit(Phase::Dispatch),
+            Definition::CdiTypedReferences => linker.typed_references.body(),
+            Definition::CdiAnnotatedTypes => annotated_types.body(),
             Definition::InjectionPoints => linker.points.body(),
+            Definition::EventPoints => linker.event_points.body(),
+            Definition::EventTypes => linker.event_types.body(),
+            Definition::EventLiterals => linker.event_literals.body(),
+            Definition::InstanceWildcards(equals) => linker.instance_types.wildcard_body(equals),
+            Definition::CdiMatchingTypes => linker.matching_types.body(),
+            Definition::InstanceLiterals => linker.instance_types.literal_body(),
+            Definition::InstanceClasses => linker.instance_types.raw_body(),
+            Definition::CdiAnnotationRoles(code) => {
+                deployment::injection::kinds::body(&linker, code)?
+            }
+            Definition::ContextAccess => {
+                // Assemble after discovery so descriptors linked before their
+                // factories still address the same contextual storage.
+                let mut code = std::mem::take(&mut linker.context_operations);
+                code.extend([W::RefNull(NULL_REF), W::End]);
+                (
+                    Signature {
+                        params: vec![Value::Int; 2],
+                        result: Some(Value::Ref(OBJECT)),
+                    },
+                    Body::new([PAYLOAD; 3], code),
+                )
+            }
             Definition::DestroyClient => {
                 let mut code = vec![
                     W::LocalGet(0),
@@ -14790,7 +15489,8 @@ fn emit_archive<R: Read + Seek>(
                 let targets: Vec<_> = linker
                     .object_graph_linked_classes()
                     .filter_map(|class| {
-                        let name: Vec<_> = linker.classes.binary_name(class).encode_utf16().collect();
+                        let name: Vec<_> =
+                            linker.classes.binary_name(class).encode_utf16().collect();
                         let literal = *linker.literal_indices.get(name.as_slice())?;
                         let mirror = *linker.indices.get(&Task::Mirror(class))?;
                         Some((literal, mirror))
@@ -14810,7 +15510,7 @@ fn emit_archive<R: Read + Seek>(
                     })
                     .collect();
                 targets.sort_unstable_by_key(|&(target, _)| target);
-                dispatch.emit(&targets)
+                dispatch.emit(&targets, &linker.serialized_clients)
             }
             Definition::ObjectGraphRecordDispatch(dispatch) => {
                 let mut targets: Vec<_> = linker
@@ -15344,6 +16044,9 @@ fn emit_archive<R: Read + Seek>(
                 } else {
                     let mut body =
                         linker.initializer(class, state, prerequisites, body, failure)?;
+                    if linker.agent_classes.is_some() && linker.classes.file(class).is_some() {
+                        body.prepend([W::Call(linker.indices[&Task::Mirror(class)]), W::Drop]);
+                    }
                     if let Some(package) = package {
                         body.prepend([W::Call(package), W::Drop]);
                     }
@@ -15596,16 +16299,24 @@ fn emit_archive<R: Read + Seek>(
                             25 => 3616,
                             _ => -1,
                         };
-                        let frame = |class, name, delta| resource::lookup::platform_frame(
-                            release, class, name,
-                            (line != -1).then(|| "BigDecimal.java".to_owned()),
-                            if line == -1 { -1 } else { line + delta },
-                        );
+                        let frame = |class, name, delta| {
+                            resource::lookup::platform_frame(
+                                release,
+                                class,
+                                name,
+                                (line != -1).then(|| "BigDecimal.java".to_owned()),
+                                if line == -1 { -1 } else { line + delta },
+                            )
+                        };
                         let mut frames = Vec::new();
                         if *boundary {
                             frames.push(frame("java.math.BigDecimal$LongOverflow", "check", 20));
                         }
-                        frames.push(frame("java.math.BigDecimal", "longValueExact", if *boundary { 5 } else { 0 }));
+                        frames.push(frame(
+                            "java.math.BigDecimal",
+                            "longValueExact",
+                            if *boundary { 5 } else { 0 },
+                        ));
                         frames
                     }
                     Task::ArchiveClassMissingDependency(_, depth, scope) => {
@@ -15630,8 +16341,10 @@ fn emit_archive<R: Read + Seek>(
                         frames.extend(step.frames(release));
                         frames
                     }
-                    Task::Method(method) if method.class == Builtin::Thread.name()
-                        && matches!(method.name.as_str(), "dumpStack" | "getStackTrace") => {
+                    Task::Method(method)
+                        if method.class == Builtin::Thread.name()
+                            && matches!(method.name.as_str(), "dumpStack" | "getStackTrace") =>
+                    {
                         let line = match (release, method.name.as_str()) {
                             (25, "dumpStack") => 2018,
                             (25, _) => 2193,
@@ -15640,8 +16353,11 @@ fn emit_archive<R: Read + Seek>(
                             _ => -1,
                         };
                         vec![resource::lookup::platform_frame(
-                            release, "java.lang.Thread", &method.name,
-                            (line > 0).then(|| "Thread.java".into()), line,
+                            release,
+                            "java.lang.Thread",
+                            &method.name,
+                            (line > 0).then(|| "Thread.java".into()),
+                            line,
                         )]
                     }
                     Task::Method(method) => resource::delegation::method_frame(method, release)
@@ -15889,7 +16605,7 @@ fn emit_archive<R: Read + Seek>(
         &linker.queue,
         &linker.classes,
     )?;
-    if crate::wasm::split::enabled() {
+    if !linker.discovery_image && crate::wasm::split::enabled() {
         for (task, target) in linker.queue.iter().zip(&targets) {
             let class = match task {
                 Task::Method(m) | Task::LiteralProxyClass(m) | Task::MonitorBody(m) => {
@@ -15905,7 +16621,7 @@ fn emit_archive<R: Read + Seek>(
             );
         }
     }
-    Ok(bytes)
+    Ok((bytes, linker.classes.into_archive()))
 }
 
 enum MethodMode {
@@ -16644,6 +17360,12 @@ fn compile_method<R: Read + Seek>(
                     method.emit(owner, class, linker, code)?,
                 ));
             }
+            BuiltinMethod::Unsupported(method) => {
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
+            }
             BuiltinMethod::Prefs(method) => {
                 return Ok(Definition::Method(
                     signature,
@@ -16663,121 +17385,238 @@ fn compile_method<R: Read + Seek>(
                 ));
             }
             BuiltinMethod::Jgss(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Catalog(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Datatype(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Xpath(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Auth(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Login(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Sasl(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Kerberos(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::LegacyCert(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::RowMeta(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::RowBase(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::RowSerial(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::RowSet(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Script(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Renderable(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::BeanContext(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Opcodes(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Instruction(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::MemberEntry(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::ImageSpi(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::ImageMeta(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::ImageStream(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Accessibility(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::CdiEvent(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::CdiLiteral(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::CdiSpi(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Cdi(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::JndiName(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::JndiDir(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Jndi(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::JndiEvent(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::JndiLdap(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::PrintService(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::PrintDoc(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::PrintAttr(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::AwtPrint(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::SoundClip(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Sampled(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Midi(method) => {
-                return Ok(Definition::Method(signature, method.emit(class, linker, code)?));
+                return Ok(Definition::Method(
+                    signature,
+                    method.emit(class, linker, code)?,
+                ));
             }
             BuiltinMethod::Foreign(method) => {
                 return Ok(Definition::Method(

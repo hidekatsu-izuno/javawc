@@ -1,0 +1,313 @@
+use super::*;
+use crate::wasm::bytecode::{
+    collections::{self, Class as Coll},
+    documents::field,
+    imagespi::Class as Spi,
+};
+const LIST: Builtin = Builtin::Collections(Coll::ArrayList);
+pub(super) fn lookup<R: Read + Seek>(
+    class: u32,
+    by: &str,
+    read: bool,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let typed = by == "canEncodeImage";
+    if typed {
+        require(0, "type == null!", l, b);
+        b.extend([
+            W::LocalGet(0),
+            W::LocalSet(8),
+            W::LocalGet(1),
+            W::LocalSet(0),
+        ]);
+    }
+    require(
+        0,
+        match by {
+            "canDecodeInput" => "input == null!",
+            "getMIMETypes" => "MIMEType == null!",
+            "getFileSuffixes" => "fileSuffix == null!",
+            _ => "formatName == null!",
+        },
+        l,
+        b,
+    );
+    let (list, init) = collections::constructor(class, LIST, "()V", l)?;
+    let codec = l.builtin_instance(Builtin::Desktop(if read {
+        CodecReader
+    } else {
+        CodecWriter
+    }));
+    let same = virtual_call(
+        Builtin::String,
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        l,
+    )?;
+    let add = virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", l)?;
+    b.extend([W::StructNewDefault(list), W::LocalTee(1), W::Call(init)]);
+    let sniff = by == "canDecodeInput";
+    if sniff {
+        detect(l, b)?;
+    }
+    for (id, (format, aliases, mime)) in [
+        ("tiff", &["tiff", "tif"][..], &["image/tiff"][..]),
+        ("png", &["png"], &["image/png", "image/x-png"]),
+        ("gif", &["gif"], &["image/gif"]),
+        ("bmp", &["bmp"], &["image/bmp"]),
+        ("jpeg", &["jpeg", "jpg"], &["image/jpeg"]),
+        ("wbmp", &["wbmp"], &["image/vnd.wap.wbmp"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if format == "tiff" && l.classes.target_release() < 9 {
+            continue;
+        }
+        if sniff {
+            b.extend([W::LocalGet(6), W::I32Const(id as i32 + 1), W::I32Eq]);
+        } else {
+            b.push(W::I32Const(0));
+            for alias in if by == "getMIMETypes" { mime } else { aliases } {
+                if typed {
+                    // getImageWriters(type, name) tests exact advertised names.
+                    for name in [alias.to_string(), alias.to_ascii_uppercase()] {
+                        b.extend([
+                            W::LocalGet(0),
+                            literal(&name, l),
+                            W::Call(l.string_equals()),
+                            W::I32Or,
+                        ]);
+                    }
+                } else {
+                    b.extend([W::LocalGet(0), literal(alias, l), W::Call(same), W::I32Or]);
+                }
+            }
+        }
+        if typed {
+            let ty = l.classes.load_builtin(Builtin::Desktop(ImageTypeSpecifier));
+            if matches!(format, "jpeg" | "bmp") {
+                // Neither codec accepts 16-bit grayscale.
+                field(ty, 0, 8, b);
+                b.extend([W::I32Const(11), W::I32Ne, W::I32And]);
+            }
+            match format {
+                "wbmp" => {
+                    field(ty, 0, 8, b);
+                    b.extend([W::I32Const(12), W::I32Eq, W::I32And]);
+                }
+                "bmp" | "jpeg" if format == "bmp" || l.classes.target_release() > 8 => {
+                    field(ty, 1, 8, b);
+                    b.extend([
+                        W::Call(virtual_call(
+                            Builtin::Desktop(ColorModel),
+                            "hasAlpha",
+                            "()Z",
+                            l,
+                        )?),
+                        W::I32Eqz,
+                        W::I32And,
+                    ]);
+                }
+                _ => {}
+            }
+        }
+        b.extend([
+            W::If(BlockType::Empty),
+            W::StructNewDefault(codec),
+            W::LocalTee(2),
+            cast(codec),
+            literal(format, l),
+            W::StructSet {
+                struct_type_index: codec,
+                field_index: if read { 12 } else { 8 },
+            },
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::Call(add),
+            W::Drop,
+            W::End,
+        ]);
+    }
+    let custom = crate::wasm::bytecode::imagespi::codecs(class, by, read, l, b)?;
+    b.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(LIST, "iterator", "()Ljava/util/Iterator;", l)?),
+    ]);
+    if custom {
+        b.push(W::StructNew(l.builtin_instance(Builtin::Desktop(
+            if read { ReaderIterator } else { WriterIterator },
+        ))));
+    }
+    if typed {
+        Ok(vec![
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
+            PAYLOAD,
+        ])
+    } else if sniff || custom {
+        Ok(vec![
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
+        ])
+    } else {
+        Ok(vec![PAYLOAD, PAYLOAD])
+    }
+}
+
+// Read at most a signature and two WBMP dimensions. Restore both byte and
+// bit position before the first registered provider sees the stream.
+fn detect<R: Read + Seek>(l: &mut Linker<R>, b: &mut Vec<W<'static>>) -> Result<()> {
+    let input = Builtin::ImageStream(crate::wasm::bytecode::imagestream::Class::ImageInputStream);
+    let ty = l.classes.load_builtin(input);
+    b.extend([
+        W::Call(l.class_mirror(ty).1),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "isInstance",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+    ]);
+    sniff(input, [3, 6, 7], l, b)?;
+    b.push(W::End);
+    Ok(())
+}
+
+pub(super) fn sniff<R: Read + Seek>(
+    input: Builtin,
+    [buffer, format, count]: [u32; 3],
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let bytes = l.classes.load("[B")?;
+    let reset = virtual_call(input, "reset", "()V", l)?;
+    // ImageIO treats an IOException from probing or resetting as a
+    // negative result. Preserve other exceptions after restoring the mark.
+    b.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(b);
+    b.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(input, "mark", "()V", l)?),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(b);
+    b.extend([
+        W::I32Const(12),
+        W::ArrayNewDefault(bytes),
+        W::LocalSet(buffer),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(format),
+        W::I32Const(12),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(buffer),
+        W::LocalGet(format),
+        W::I32Const(12),
+        W::LocalGet(format),
+        W::I32Sub,
+        W::Call(virtual_call(input, "read", "([BII)I", l)?),
+        W::LocalTee(count),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(1),
+        W::LocalGet(format),
+        W::LocalGet(count),
+        W::I32Add,
+        W::LocalSet(format),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(buffer),
+        cast(bytes),
+        W::LocalGet(format),
+        W::Call(l.import(Import::ImageSniff)),
+        W::LocalSet(format),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(b);
+    b.extend([
+        W::LocalGet(0),
+        W::Call(reset),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(0),
+        W::Call(reset),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(b);
+    b.extend([
+        W::LocalTee(buffer),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::IOException),
+        )),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::I32Const(0),
+        W::LocalSet(format),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn iter<R: Read + Seek>(
+    class: u32,
+    next: bool,
+    read: bool,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let iter = Builtin::Collections(Coll::Iterator);
+    let factory = Builtin::ImageSpi(if read {
+        Spi::ImageReaderSpi
+    } else {
+        Spi::ImageWriterSpi
+    });
+    field(class, 0, 0, b);
+    if !next {
+        b.push(W::Call(virtual_call(iter, "hasNext", "()Z", l)?));
+        return Ok(vec![]);
+    }
+    b.extend([
+        W::Call(virtual_call(iter, "next", "()Ljava/lang/Object;", l)?),
+        W::LocalTee(1),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(factory))),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            factory,
+            if read {
+                "createReaderInstance"
+            } else {
+                "createWriterInstance"
+            },
+            if read {
+                "()Ljavax/imageio/ImageReader;"
+            } else {
+                "()Ljavax/imageio/ImageWriter;"
+            },
+            l,
+        )?),
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+    ]);
+    Ok(vec![PAYLOAD])
+}

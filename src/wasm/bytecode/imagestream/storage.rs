@@ -117,6 +117,32 @@ fn increment(class: u32, slot: u32, c: &mut Vec<W<'static>>) {
     field(class, slot, 0, c);
     c.extend([W::I64Const(1), W::I64Add, store(class, slot)])
 }
+fn flush_bits<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, BIT, 0, c);
+    c.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(
+            l.virtual_call(
+                class,
+                &crate::java::classfile::MethodRef {
+                    class: OUTPUT.name().into(),
+                    name: "flushBits".into(),
+                    descriptor: "()V".into(),
+                },
+                false,
+            )?
+            .0,
+        ),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn emit<R: Read + Seek>(
     m: Method,
     class: u32,
@@ -177,7 +203,7 @@ pub(super) fn emit<R: Read + Seek>(
             field(class, POS, 0, c);
             c.push(W::I64GtS);
             reject(BOUNDS, l, c);
-            if k.output() {
+            if k.output() && (k.memory() || k.cached_file()) {
                 if k.cached_file() {
                     seek_file(class, FLUSHED, l, c)?
                 }
@@ -228,9 +254,9 @@ pub(super) fn emit<R: Read + Seek>(
             }
         }
         "read" | "write" if d.starts_with("([B") => {
-            nonnull(1, l, c);
             let read = n == "read";
             if d.starts_with("([B)") {
+                nonnull(1, l, c);
                 c.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
@@ -244,6 +270,46 @@ pub(super) fn emit<R: Read + Seek>(
                         call(OUTPUT, "write", "([BII)V", l)?
                     },
                 ]);
+                return Ok(vec![]);
+            }
+            // Direct file streams have no cache to synchronize. Flush
+            // pending bits even before an empty or invalid range write.
+            if matches!(k, FileImageInputStream | FileImageOutputStream) {
+                if read {
+                    set(class, BIT, W::I32Const(0), c);
+                } else {
+                    flush_bits(class, l, c)?;
+                }
+                field(class, FILE, 0, c);
+                c.extend([
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::LocalGet(3),
+                    call(raf(), n, d, l)?,
+                ]);
+                if read {
+                    c.extend([
+                        W::LocalTee(4),
+                        W::I32Const(0),
+                        W::I32LtS,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(4),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                c.extend([W::LocalGet(0), cast(class)]);
+                field(class, POS, 0, c);
+                c.extend([
+                    W::LocalGet(if read { 4 } else { 3 }),
+                    W::I64ExtendI32U,
+                    W::I64Add,
+                    store(class, POS),
+                ]);
+                if read {
+                    c.push(W::LocalGet(4));
+                    return Ok(vec![INT]);
+                }
                 return Ok(vec![]);
             }
             scalar::bounds(bytes, l, c);
@@ -344,24 +410,7 @@ pub(super) fn emit<R: Read + Seek>(
             return Ok(vec![INT, PAYLOAD]);
         }
         "write" => {
-            field(class, BIT, 0, c);
-            c.extend([
-                W::If(BlockType::Empty),
-                W::LocalGet(0),
-                W::Call(
-                    l.virtual_call(
-                        class,
-                        &crate::java::classfile::MethodRef {
-                            class: OUTPUT.name().into(),
-                            name: "flushBits".into(),
-                            descriptor: "()V".into(),
-                        },
-                        false,
-                    )?
-                    .0,
-                ),
-                W::End,
-            ]);
+            flush_bits(class, l, c)?;
             if k.cached_file() {
                 seek_file(class, POS, l, c)?
             }

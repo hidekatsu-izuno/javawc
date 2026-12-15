@@ -102,13 +102,23 @@ pub(super) enum Class {
     GeoTiffTagSet,
     TiffReadParam,
     TiffDirectory,
+    TiffMetadata,
     DeviceClip,
+    PathIterator,
+    PathCursor,
     ClipShape,
+    RectangleFloat,
+    RectangleDouble,
     Rectangle2D,
     RectangularShape,
     Shape,
     Image,
     ImageIo,
+    CodecReader,
+    ReaderIterator,
+    CodecWriter,
+    WriterIterator,
+    TiffWriteParam,
     IIOParam,
     IIOParamController,
     ImageReadParam,
@@ -191,13 +201,23 @@ impl Class {
         Self::GeoTiffTagSet,
         Self::TiffReadParam,
         Self::TiffDirectory,
+        Self::TiffMetadata,
         Self::DeviceClip,
+        Self::PathIterator,
+        Self::PathCursor,
         Self::ClipShape,
+        Self::RectangleFloat,
+        Self::RectangleDouble,
         Self::Rectangle2D,
         Self::RectangularShape,
         Self::Shape,
         Self::Image,
         Self::ImageIo,
+        Self::CodecReader,
+        Self::ReaderIterator,
+        Self::CodecWriter,
+        Self::WriterIterator,
+        Self::TiffWriteParam,
         Self::IIOParam,
         Self::IIOParamController,
         Self::ImageReadParam,
@@ -283,13 +303,23 @@ impl Class {
             Self::FaxTiffTagSet => "javax/imageio/plugins/tiff/FaxTIFFTagSet",
             Self::GeoTiffTagSet => "javax/imageio/plugins/tiff/GeoTIFFTagSet",
             Self::TiffReadParam => "javax/imageio/plugins/tiff/TIFFImageReadParam",
+            Self::TiffMetadata => "com/sun/imageio/plugins/tiff/TIFFImageMetadata",
             Self::TiffDirectory => "javax/imageio/plugins/tiff/TIFFDirectory",
             Self::DeviceClip => "javawc/internal/DeviceClip",
+            Self::PathCursor => "javawc/internal/PathCursor",
+            Self::PathIterator => "java/awt/geom/PathIterator",
             Self::ClipShape => "javawc/internal/ClipShape",
+            Self::RectangleDouble => "java/awt/geom/Rectangle2D$Double",
+            Self::RectangleFloat => "java/awt/geom/Rectangle2D$Float",
             Self::Rectangle2D => "java/awt/geom/Rectangle2D",
             Self::RectangularShape => "java/awt/geom/RectangularShape",
             Self::Shape => "java/awt/Shape",
             Self::Image => "java/awt/Image",
+            Self::WriterIterator => "javawc/internal/WriterIterator",
+            Self::CodecReader => "javawc/internal/CodecReader",
+            Self::ReaderIterator => "javawc/internal/ReaderIterator",
+            Self::CodecWriter => "javawc/internal/CodecWriter",
+            Self::TiffWriteParam => "com/sun/imageio/plugins/tiff/TIFFImageWriteParam",
             Self::ImageIo => "javax/imageio/ImageIO",
             Self::IIOParam => "javax/imageio/IIOParam",
             Self::IIOParamController => "javax/imageio/IIOParamController",
@@ -337,6 +367,10 @@ impl Class {
             Self::SunHintKey => Builtin::Desktop(Self::HintKey),
             Self::NoninvertibleTransformException | Self::FontFormatException => Builtin::Exception,
             Self::ImageIoException => Builtin::IOException,
+            Self::CodecReader => Builtin::ImageSpi(super::imagespi::Class::ImageReader),
+            Self::CodecWriter => Builtin::ImageSpi(super::imagespi::Class::ImageWriter),
+            Self::TiffMetadata => Builtin::ImageMeta(super::imagemeta::Class::Metadata),
+            Self::TiffWriteParam => Builtin::Desktop(Self::ImageWriteParam),
             Self::ImageReadParam | Self::ImageWriteParam => Builtin::Desktop(Self::IIOParam),
             Self::JPEGImageReadParam => Builtin::Desktop(Self::ImageReadParam),
             Self::JPEGImageWriteParam | Self::BMPImageWriteParam => {
@@ -350,7 +384,9 @@ impl Class {
             Self::Point | Self::Point2DFloat | Self::Point2DDouble => {
                 Builtin::Desktop(Self::Point2D)
             }
-            Self::Rectangle => Builtin::Desktop(Self::Rectangle2D),
+            Self::Rectangle | Self::RectangleDouble | Self::RectangleFloat => {
+                Builtin::Desktop(Self::Rectangle2D)
+            }
             Self::BaselineTiffTagSet
             | Self::ExifGpsTagSet
             | Self::ExifInteroperabilityTagSet
@@ -386,6 +422,16 @@ impl Class {
             Self::IIOParam => image_params::BASE,
             Self::ImageReadParam => image_params::READ,
             Self::ImageWriteParam => image_params::WRITE,
+            Self::ImageTypeSpecifier => &[ValType::I32, PAYLOAD],
+            Self::CodecReader => &[
+                PAYLOAD,
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                ValType::I32,
+                ValType::I32,
+                ValType::I32, // image count after a search
+            ],
+            Self::ReaderIterator | Self::WriterIterator | Self::CodecWriter => &[PAYLOAD],
+            Self::TiffWriteParam => &[ValType::I32; 3],
             Self::JPEGImageReadParam | Self::JPEGImageWriteParam => &[PAYLOAD; 3],
             Self::Font => font::FONT,
             Self::RenderingHints => &[PAYLOAD],
@@ -404,6 +450,14 @@ impl Class {
             Self::Color => color::FIELDS,
             Self::SunGraphics2D => graphics::FIELDS,
             Self::Rectangle => rectangle::FIELDS,
+            Self::RectangleDouble => &[ValType::F64; 4],
+            Self::RectangleFloat => &[ValType::F32; 4],
+            Self::PathCursor => &[
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                ValType::I32,
+                ValType::I32,
+                ValType::I32,
+            ],
             Self::ClipShape => &[
                 ValType::I32,
                 ValType::I32,
@@ -431,6 +485,7 @@ impl Class {
             Self::TiffTagSet => &[PAYLOAD, PAYLOAD],
             Self::TiffReadParam => &[PAYLOAD, ValType::I32],
             Self::TiffDirectory => &[PAYLOAD; 3],
+            Self::TiffMetadata => &[PAYLOAD],
             Self::DeviceClip => &[ValType::Ref(wasm_encoder::RefType::EXTERNREF), ValType::I32],
             Self::Point => point::FIELDS,
             Self::Point2DFloat => &[ValType::F32; 2],
@@ -459,6 +514,7 @@ impl Class {
                 | Self::PackedColorModel
                 | Self::Image => ABSTRACT,
                 Self::IIOParamController
+                | Self::PathIterator
                 | Self::Shape
                 | Self::ImageObserver
                 | Self::TileObserver
@@ -489,6 +545,10 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
             Self::TiffField | Self::TiffDirectory => &[Builtin::Cloneable],
+            Self::ReaderIterator | Self::WriterIterator => {
+                &[Builtin::Collections(super::collections::Class::Iterator)]
+            }
+            Self::PathCursor => &[Builtin::Desktop(Self::PathIterator)],
             Self::ClipShape => &[Builtin::Desktop(Self::Shape)],
             Self::RenderingHints => &[
                 Builtin::Collections(super::collections::Class::Map),
@@ -501,6 +561,8 @@ impl Class {
             | Self::Point
             | Self::Point2DFloat
             | Self::Point2DDouble
+            | Self::RectangleFloat
+            | Self::RectangleDouble
             | Self::Rectangle => &[Builtin::Serializable],
             Self::Point2D => &[Builtin::Cloneable],
             Self::RectangularShape => &[Builtin::Desktop(Self::Shape), Builtin::Cloneable],

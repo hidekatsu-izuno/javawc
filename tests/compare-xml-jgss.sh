@@ -7,8 +7,10 @@ java=${JAVAWC_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- 25; fi
+reference_release=$("$java" -XshowSettings:properties -version 2>&1 |
+    awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 for release in "$@"; do
-    probes=(XPathProbe XmlDatatypeProbe XmlDatatypeCalendarProbe XmlDatatypePrecisionProbe JgssProbe)
+    probes=(XPathProbe XPathBindingsProbe XmlDatatypeProbe XmlDatatypeCalendarProbe XmlDatatypePrecisionProbe JgssProbe)
     # XPathTypedProbe uses XPathFactory.setProperty, available since Java 18.
     if (( release >= 18 )); then probes+=(XPathTypedProbe); fi
     for probe in "${probes[@]}"; do
@@ -19,6 +21,12 @@ for release in "$@"; do
         "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/$probe.wasm"
         "$cli" run "$work/$probe.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"
+        # Secure processing differs between the JDK 8–21 and JDK 25 profiles.
+        if [[ $probe == XPathBindingsProbe && $release == "$reference_release" ]]; then
+            "$java" -jar "$work/app.jar" secure >"$work/expected"
+            "$cli" run "$work/$probe.wasm" -- secure >"$work/actual"
+            diff -u "$work/expected" "$work/actual"
+        fi
         echo "PASS $probe (Java $release)"
     done
 done

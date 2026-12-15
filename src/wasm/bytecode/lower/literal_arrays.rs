@@ -21,6 +21,7 @@ pub(super) struct LiteralArray<'a> {
 pub(super) fn proxy_interfaces<'a>(
     instructions: &'a [(usize, Op)],
     starts: &[usize],
+    mut register_rmi: impl FnMut(Vec<String>),
 ) -> Vec<(Vec<&'a str>, Option<usize>)> {
     let mut lists = Vec::new();
     for (start, end) in starts.iter().copied().zip(
@@ -32,6 +33,11 @@ pub(super) fn proxy_interfaces<'a>(
     ) {
         let block = &instructions[start..end];
         for index in 0..block.len() {
+            if matches!(block[index].1, Op::Call { ref method, .. } if method.name == "loadProxyClass")
+                && let Some(names) = rmi_proxy(&block[..=index])
+            {
+                register_rmi(names);
+            }
             if let Some(interfaces) = class_initializer(&block[index..]) {
                 // A complete fresh array passed immediately in this block has no
                 // escaping alias and cannot be mutated before getProxyClass.
@@ -250,6 +256,22 @@ pub(super) fn analyze<'a>(
 }
 
 fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray<'_>)> {
+    let names = string_literals(instructions)?;
+    let (assignment, Op::Store(Value::Ref(_), slot)) = instructions.get(2 + names.len() * 4)?
+    else {
+        return None;
+    };
+    Some((
+        *slot,
+        LiteralArray {
+            assignment: *assignment,
+            names,
+            reads: Vec::new(),
+        },
+    ))
+}
+
+fn string_literals(instructions: &[(usize, Op)]) -> Option<Vec<&[u16]>> {
     let [
         (_, Op::Constant(Number::Int(count))),
         (_, Op::NewReferenceArray { component, .. }),
@@ -262,11 +284,9 @@ fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray<'_>)> 
     if component != "java/lang/String" || !(1..=MAX_NAMES).contains(&count) {
         return None;
     }
-    let (assignment, Op::Store(Value::Ref(_), slot)) = contents.get(count * 4)? else {
-        return None;
-    };
+    let contents = contents.get(..count * 4)?;
     let mut names = Vec::with_capacity(count);
-    for (index, entry) in contents[..count * 4].chunks_exact(4).enumerate() {
+    for (index, entry) in contents.chunks_exact(4).enumerate() {
         let [
             (
                 _,
@@ -293,12 +313,46 @@ fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray<'_>)> 
         }
         names.push(name.as_slice());
     }
-    Some((
-        *slot,
-        LiteralArray {
-            assignment: *assignment,
-            names,
-            reads: Vec::new(),
-        },
-    ))
+    Some(names)
+}
+
+/// Register a candidate shape only. The RMI provider still chooses the actual
+/// loader and verifies visibility, interface identity and order at runtime.
+fn rmi_proxy(instructions: &[(usize, Op)]) -> Option<Vec<String>> {
+    let [
+        prefix @ ..,
+        (_, Op::Null | Op::Load(Value::Ref(_), _)),
+        (_, Op::Call { method, .. }),
+    ] = instructions
+    else {
+        return None;
+    };
+    if !matches!(
+        method.class.as_str(),
+        "java/rmi/server/RMIClassLoader" | "java/rmi/server/RMIClassLoaderSpi"
+    ) || method.name != "loadProxyClass"
+        || method.descriptor
+            != "(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class;"
+    {
+        return None;
+    }
+    let start = prefix.len().saturating_sub(2 + 4 * MAX_NAMES);
+    let pos = prefix[start..]
+        .iter()
+        .rposition(|(_, op)| matches!(op, Op::NewReferenceArray { .. }))?;
+    let array = &prefix[(start + pos).checked_sub(1)?..];
+    let names = string_literals(array)?;
+    if array.len() != 2 + names.len() * 4 {
+        return None;
+    }
+    names
+        .into_iter()
+        .map(|units| {
+            let name = String::from_utf16(units).ok()?;
+            if name.is_empty() || name.contains(['/', ';', '[']) {
+                return None;
+            }
+            Some(name.replace('.', "/"))
+        })
+        .collect()
 }

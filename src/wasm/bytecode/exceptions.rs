@@ -13,6 +13,7 @@ use wasm_encoder::{BlockType, Catch, HeapType, Instruction as W, RefType, ValTyp
 
 use super::foreign;
 use super::{
+    unsupported,
     prefs,
     annotation, base64, beans,
     boxing::{self, Primitive},
@@ -53,6 +54,7 @@ pub(super) enum Builtin {
     Document(super::documents::Class),
     Writer(super::writers::Class),
     Base64(base64::Class),
+    Unsupported(unsupported::Class),
     Prefs(prefs::Class),
     Beans(beans::Class),
     Naming(naming::Class),
@@ -350,6 +352,7 @@ impl Builtin {
             Self::Writer(class) => class.name(),
             Self::Base64(class) => class.name(),
             Self::Naming(class) => class.name(),
+            Self::Unsupported(class) => class.name(),
             Self::Prefs(class) => class.name(),
             Self::Beans(class) => class.name(),
             Self::Sql(class) => class.name(),
@@ -938,7 +941,7 @@ impl Builtin {
     }
 
     fn additional_classes() -> impl Iterator<Item = Self> {
-        super::temporal::Class::ALL.into_iter().map(Self::Temporal)
+        let libraries = super::temporal::Class::ALL.into_iter().map(Self::Temporal)
             .chain(
                 crate::wasm::archive_runtime::formatter::Error::ALL
                     .into_iter()
@@ -950,6 +953,7 @@ impl Builtin {
             .chain(super::writers::Class::ALL.into_iter().map(Self::Writer))
             .chain(base64::Class::ALL.iter().copied().map(Self::Base64))
             .chain(naming::Class::ALL.iter().copied().map(Self::Naming))
+            .chain(unsupported::Class::ALL.iter().copied().map(Self::Unsupported))
             .chain(prefs::Class::ALL.iter().copied().map(Self::Prefs))
             .chain(beans::Class::ALL.iter().copied().map(Self::Beans))
             .chain(sql::Class::ALL.iter().copied().map(Self::Sql))
@@ -965,8 +969,8 @@ impl Builtin {
             .chain(super::rowmeta::Class::ALL.iter().copied().map(Self::RowMeta))
             .chain(super::rowbase::Class::ALL.iter().copied().map(Self::RowBase))
             .chain(super::rowserial::Class::ALL.iter().copied().map(Self::RowSerial))
-            .chain(super::rowset::Class::ALL.iter().copied().map(Self::RowSet))
-            .chain(super::script::Class::ALL.iter().copied().map(Self::Script))
+            .chain(super::rowset::Class::ALL.iter().copied().map(Self::RowSet));
+        let extensions = super::script::Class::ALL.iter().copied().map(Self::Script)
             .chain(super::renderable::Class::ALL.iter().copied().map(Self::Renderable))
             .chain(super::beancontext::Class::ALL.iter().copied().map(Self::BeanContext))
             .chain(super::opcodes::Class::ALL.iter().copied().map(Self::Opcodes))
@@ -1006,7 +1010,8 @@ impl Builtin {
                     .iter()
                     .copied()
                     .map(Self::Document),
-            )
+            );
+        libraries.chain(extensions)
     }
 
     pub fn by_name(name: &str) -> Option<Self> {
@@ -1021,7 +1026,16 @@ impl Builtin {
     }
 
     pub fn available(self, release: u16) -> bool {
-        if self.is_template() {
+        if self.is_template()
+            || matches!(
+                self,
+                Self::Concurrent(
+                    concurrent::Class::ShutdownOnFailure
+                        | concurrent::Class::ShutdownOnSuccess
+                        | concurrent::Class::LegacySubtask
+                )
+            )
+        {
             return release == 21;
         }
         self.since() <= release && !(self == Self::FactoryUrlClassLoader && release >= 24)
@@ -1106,23 +1120,32 @@ impl Builtin {
         if self == Self::ZipReader(super::zip_reader::Class::Crc32c) {
             return 9;
         }
-        if self.is_template() {
+        if self.is_template()
+            || matches!(
+                self,
+                Self::StructureViolation
+                    | Self::Concurrent(
+                        concurrent::Class::Scope
+                            | concurrent::Class::Subtask
+                            | concurrent::Class::SubtaskState
+                            | concurrent::Class::LegacySubtask
+                            | concurrent::Class::ShutdownOnSuccess
+                            | concurrent::Class::ShutdownOnFailure
+                    )
+            )
+        {
             return 21;
         }
         if matches!(
             self,
             Self::ScopeFailed
                 | Self::ScopeTimeout
-                | Self::StructureViolation
                 | Self::Concurrent(
-                    concurrent::Class::Scope
-                        | concurrent::Class::ScopeConfig
+                    concurrent::Class::ScopeConfig
                         | concurrent::Class::ScopeConfigImpl
                         | concurrent::Class::ScopeTimer
                         | concurrent::Class::ScopeImpl
-                        | concurrent::Class::Subtask
                         | concurrent::Class::SubtaskImpl
-                        | concurrent::Class::SubtaskState
                         | concurrent::Class::Joiner
                         | concurrent::Class::JoinerImpl
                 )
@@ -1181,7 +1204,7 @@ impl Builtin {
             use super::class_file::Class::*;
             return match class {
                 ClassDesc | MethodTypeDesc | ClassSymbol | MethodSymbol | ConstantDesc
-                | ConstantDescs | DynamicConstantDesc | NullDescriptor | NullBootstrap
+                | ConstantDescs | DynamicConstantDesc | AnonymousDescriptor | DirectDescriptor
                 | Constable | TypeDescriptor | OfField | OfMethod => 12,
                 _ => 24,
             };
@@ -1322,7 +1345,7 @@ impl Builtin {
             Self::Annotation(class) => Some(class.parent()),
             Self::Generic(class) => Some(class.parent()),
             Self::Compiler(class) => Some(class.parent()),
-            Self::ClassFileApi(super::class_file::Class::NullDescriptor) => {
+            Self::ClassFileApi(super::class_file::Class::AnonymousDescriptor) => {
                 Some(Self::ClassFileApi(super::class_file::Class::DynamicConstantDesc))
             }
             Self::ClassFileApi(_) => Some(Self::Object),
@@ -1351,6 +1374,7 @@ impl Builtin {
             Self::Writer(class) => Some(class.parent()),
             Self::Base64(class) => Some(class.parent()),
             Self::Naming(class) => Some(class.parent()),
+            Self::Unsupported(_) => Some(Builtin::Object),
             Self::Prefs(class) => Some(class.parent()),
             Self::Beans(class) => Some(class.parent()),
             Self::Sql(class) => Some(class.parent()),
@@ -1878,6 +1902,9 @@ impl Builtin {
         if let Self::Naming(class) = self {
             return naming::Method::operation(class, name, descriptor)
                 .map(|method| BuiltinMethod::Naming(class, method));
+        }
+        if let Self::Unsupported(class) = self {
+            return unsupported::Method::find(class, name, descriptor).map(BuiltinMethod::Unsupported);
         }
         if let Self::Prefs(class) = self {
             return prefs::Method::find(class, name, descriptor).map(BuiltinMethod::Prefs);
@@ -2460,6 +2487,7 @@ impl Builtin {
                 Self::SystemLogging(super::logging::system::Class::Logger)
             )
             || matches!(self, Self::Naming(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Unsupported(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Prefs(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Beans(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Http(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2662,6 +2690,7 @@ pub(super) enum BuiltinMethod {
     Writer(super::writers::Method),
     Base64(base64::Class, base64::Method),
     Naming(naming::Class, naming::Method),
+    Unsupported(unsupported::Method),
     Prefs(prefs::Method),
     Beans(beans::Method),
     Sql(sql::Method),
@@ -2749,11 +2778,13 @@ impl BuiltinMethod {
             }
         }
         self.since() <= release
+            && !matches!(self, Self::Concurrent(method) if !method.available(release))
             && !matches!(self, Self::Language(language::Method::Scoped(method)) if method.preview_only() && release >= 25)
     }
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::Unsupported(method) => method.since(),
             Self::Jgss(method) => method.since(),
             Self::Catalog(method) => method.since(),
             Self::Datatype(method) => method.since(),
@@ -3129,7 +3160,7 @@ impl BuiltinMethod {
             return method.flags;
         }
         if let Self::Concurrent(method) = self {
-            return method.flags;
+            return method.access(release);
         }
         if let Self::Servlet(method) = self {
             return method.flags;
@@ -3150,6 +3181,9 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::Naming(_, method) = self {
+            return method.access();
+        }
+        if let Self::Unsupported(method) = self {
             return method.access();
         }
         if let Self::Prefs(method) = self {

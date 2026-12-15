@@ -3,6 +3,7 @@ mod api;
 mod operation;
 mod parameters;
 mod producer;
+pub(super) mod url_image;
 use super::{
     Body,
     boxing::Primitive,
@@ -44,6 +45,8 @@ pub(super) enum Class {
     Context,
     Factory,
     ImageProducer,
+    UrlSource,
+    ToolkitImage,
     Consumer,
 }
 impl Class {
@@ -73,13 +76,18 @@ impl Class {
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        Builtin::Object
+        if self == ToolkitImage {
+            Builtin::Desktop(Desktop::Image)
+        } else {
+            Builtin::Object
+        }
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
             ContextFactory => vec![B(Factory)],
             Parameters => vec![Builtin::Cloneable, Builtin::Serializable],
             Operation => vec![B(Image)],
+            UrlSource => vec![B(ImageProducer)],
             Producer => vec![B(ImageProducer), Builtin::Sam(sam::RUNNABLE)],
             Context => vec![Builtin::Cloneable],
             _ => vec![],
@@ -88,7 +96,8 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             Parameters => &[R, R],
-            Operation | Producer | Context => &[R, R, R],
+            ToolkitImage => &[R],
+            UrlSource | Operation | Producer | Context => &[R, R, R],
             _ => &[],
         }
     }
@@ -126,6 +135,7 @@ impl Method {
             Parameters => parameters::emit(self, class, l, &mut code)?,
             Context => context(self, class, l, &mut code)?,
             Operation => operation::emit(self, class, l, &mut code)?,
+            UrlSource | ToolkitImage => url_image::emit(self, class, l, &mut code)?,
             Producer => producer::emit(self, class, l, &mut code)?,
             _ => {
                 code.extend(super::exceptions::throw_new(

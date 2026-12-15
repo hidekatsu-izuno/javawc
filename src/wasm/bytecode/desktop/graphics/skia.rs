@@ -90,11 +90,10 @@ pub(super) fn draw<R: Read + Seek>(
             let rect = linker.classes.load_builtin(rectangle::OWNER);
             code.extend([
                 W::LocalGet(1),
-                W::RefTestNonNull(HeapType::Concrete(path)),
-                W::I32Eqz,
+                W::RefTestNonNull(HeapType::Concrete(rect)),
                 W::If(BlockType::Empty),
             ]);
-            clip::require_rectangle(rect, linker, code);
+
             code.push(W::LocalGet(0));
             for i in 0..4 {
                 rectangle::get(rect, 1, i, code)
@@ -109,8 +108,7 @@ pub(super) fn draw<R: Read + Seek>(
                 W::Return,
                 W::End,
             ]);
-            field(path, clip::HANDLE, 1, code);
-            code.push(W::RefAsNonNull);
+            clip::path_handle(path, linker, code)?;
             get(class, TRANSLATE_X, code);
             get(class, TRANSLATE_Y, code);
             code.extend([
@@ -125,6 +123,28 @@ pub(super) fn draw<R: Read + Seek>(
                 W::If(BlockType::Empty),
                 W::I32Const(1),
                 W::Return,
+                W::End,
+            ]);
+            // Loading the type for a test must not mark it allocated. Keep
+            // URL decoding unreachable in programs that only draw rasters.
+            use crate::wasm::bytecode::renderable::{Class as Renderable, url_image};
+            let toolkit = linker
+                .classes
+                .load_builtin(Builtin::Renderable(Renderable::ToolkitImage));
+            code.extend([
+                W::LocalGet(1),
+                W::RefTestNonNull(HeapType::Concrete(toolkit)),
+                W::If(BlockType::Empty),
+            ]);
+            field(toolkit, 0, 1, code);
+            code.extend([
+                W::Call(virtual_call(
+                    Builtin::Renderable(Renderable::UrlSource),
+                    "decode",
+                    url_image::DECODE,
+                    linker,
+                )?),
+                W::LocalSet(1),
                 W::End,
                 W::LocalGet(1),
                 W::RefTestNonNull(HeapType::Concrete(image)),

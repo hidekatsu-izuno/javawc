@@ -352,21 +352,47 @@ fn register<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     throw(Builtin::IllegalArgumentException, linker, code);
+    // Linux uses inotify. Sensitivity hints are valid but do not change
+    // delivery timing. Check every modifier, including entries after a hint.
+    let sensitivity = linker
+        .classes
+        .load_builtin(Builtin::NioPath(Class::SensitivityWatchEventModifier));
     code.extend([
         W::End,
+        W::I32Const(0),
+        W::LocalSet(INDEX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
         W::LocalGet(3),
         cast(modifiers),
         W::ArrayLen,
-        W::If(BlockType::Empty),
+        W::I32GeU,
+        W::BrIf(1),
         W::LocalGet(3),
         cast(modifiers),
-        W::I32Const(0),
+        W::LocalGet(INDEX),
         W::ArrayGet(modifiers),
         W::LocalSet(ITEM),
     ]);
     nonnull(ITEM, linker, code);
+    code.extend([
+        W::LocalGet(ITEM),
+        W::RefTestNonNull(HeapType::Concrete(sensitivity)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
     throw(Builtin::UnsupportedOperationException, linker, code);
-    code.push(W::End);
+    code.extend([
+        W::End,
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
     code.extend(field(service, 1, 0));
     code.push(W::RefAsNonNull);
     let layout = Layout::new(linker)?;

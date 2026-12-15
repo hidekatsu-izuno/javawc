@@ -89,7 +89,7 @@ impl Class {
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            Emitter => &[R; 4],
+            Emitter => &[R, R, R, R, R, ValType::I32, R, ValType::I32],
             Options | OptionsBuilder | AsyncTask => &[R; 2],
             _ => &[],
         }
@@ -250,6 +250,7 @@ impl Method {
                     nonnull(2, l, c)
                 }
                 let array = l.classes.load("[Ljava/lang/annotation/Annotation;")?;
+                c.extend([W::LocalGet(arg), W::Call(l.validate_cdi_qualifiers())]);
                 let qualifiers = arg + 1;
                 let subtype = arg + 2;
                 locals.extend([R, R]);
@@ -272,25 +273,26 @@ impl Method {
                         array_type_index_src: array,
                     },
                 ]);
+                if d.starts_with("(Ljakarta/") {
+                    c.extend([
+                        W::LocalGet(0),
+                        W::LocalGet(1),
+                        W::Call(virtual_call(
+                            Builtin::Object,
+                            "getClass",
+                            "()Ljava/lang/Class;",
+                            l,
+                        )?),
+                        W::LocalGet(qualifiers),
+                        W::Call(l.event_literal_lookup()),
+                        W::End,
+                    ]);
+                    return Ok(Body::new(locals, code));
+                }
                 if arg == 1 {
                     field(class, 3, 0, c)
                 } else {
                     c.push(W::LocalGet(1));
-                    if d.starts_with("(Ljakarta/") {
-                        let ty = l.classes.load("jakarta/enterprise/util/TypeLiteral")?;
-                        c.push(W::Call(
-                            l.virtual_call(
-                                ty,
-                                &MethodRef {
-                                    class: "jakarta/enterprise/util/TypeLiteral".into(),
-                                    name: "getRawType".into(),
-                                    descriptor: "()Ljava/lang/Class;".into(),
-                                },
-                                false,
-                            )?
-                            .0,
-                        ))
-                    }
                 }
                 c.push(W::LocalSet(subtype));
                 if arg == 2 {
@@ -316,8 +318,17 @@ impl Method {
                     W::LocalGet(0),
                     W::LocalGet(qualifiers),
                     W::LocalGet(subtype),
-                    W::StructNew(class),
                 ]);
+                // Selections share the original injection point qualifiers.
+                field(class, 4, 0, c);
+                field(class, 5, 0, c);
+                if arg == 1 {
+                    field(class, 6, 0, c);
+                } else {
+                    c.push(NIL);
+                }
+                field(class, 7, 0, c);
+                c.push(W::StructNew(class));
             }
             (Emitter, "fire") | (AsyncTask, "get") => {
                 locals = event::dispatch(owner == AsyncTask, class, l, c)?

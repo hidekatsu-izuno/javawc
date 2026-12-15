@@ -8,7 +8,13 @@ pub(super) fn of_buffer<R: Read + Seek>(
     linker: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    nonnull(0, linker, c);
+    c.extend([W::LocalGet(0), W::RefIsNull]);
+    reject_message(
+        Builtin::NullPointerException,
+        r#"Cannot invoke "java.nio.Buffer.scaleShifts()" because "buffer" is null"#,
+        linker,
+        c,
+    );
     use nio::Class::*;
     const START: u32 = 1;
     const LENGTH: u32 = 2;
@@ -36,7 +42,12 @@ pub(super) fn of_buffer<R: Read + Seek>(
         ]);
         if kind == CharBuffer {
             layout.flag(0, nio::SEQUENCE, c);
-            reject(Builtin::IllegalArgumentException, linker, c);
+            reject_message(
+                Builtin::IllegalArgumentException,
+                "The provided heap buffer is not backed by an array.",
+                linker,
+                c,
+            );
         }
         // Slice offsets count elements for array storage and bytes for a
         // ByteBuffer view. Positions and limits always count elements.
@@ -132,7 +143,7 @@ pub(super) fn as_direct<R: Read + Seek>(
             field(heap, slot, 0, c);
         }
         c.push(W::I32Const(
-            nio::DIRECT | if read_only { nio::READ_ONLY } else { 0 },
+            nio::DIRECT | nio::ATTACHED | if read_only { nio::READ_ONLY } else { 0 },
         ));
         field(heap, SCOPE, 0, c);
         field(heap, BASE, 0, c);

@@ -4,6 +4,8 @@ use super::*;
 use crate::wasm::bytecode::documents::cast;
 
 pub(in crate::wasm::bytecode) const OWNER: Builtin = Builtin::Desktop(Rectangle);
+pub(in crate::wasm::bytecode) const FLOAT: Builtin = Builtin::Desktop(RectangleFloat);
+pub(in crate::wasm::bytecode) const DOUBLE: Builtin = Builtin::Desktop(RectangleDouble);
 pub(super) const FIELDS: &[ValType] = &[ValType::I32; 4];
 pub(super) const X: u32 = 0;
 pub(super) const Y: u32 = 1;
@@ -23,6 +25,13 @@ pub(in crate::wasm::bytecode) fn slot(name: &str) -> Option<u32> {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    RealSet(bool),
+    DefaultReal,
+    RealGet(u32),
+    RealCopy,
+    RealBounds,
+    RealEmpty,
+    RealContains,
     Init(u8),
     Bounds,
     Coordinate(u32),
@@ -37,6 +46,20 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (RectangleFloat | RectangleDouble, "<init>", "()V") => Self::DefaultReal,
+        (RectangleFloat, "<init>" | "setRect", "(FFFF)V") => Self::RealSet(true),
+        (RectangleDouble, "<init>", "(DDDD)V") => Self::RealSet(false),
+        (RectangleDouble | RectangleFloat, "setRect" | "setFrame", "(DDDD)V") => Self::RealSet(false),
+        (Rectangle2D, "setRect", "(DDDD)V") => Self::Abstract,
+        (RectangularShape, "setFrame", "(DDDD)V") => Self::Abstract,
+        (RectangleDouble | RectangleFloat, "getX", "()D") => Self::RealGet(X),
+        (RectangleDouble | RectangleFloat, "getY", "()D") => Self::RealGet(Y),
+        (RectangleDouble | RectangleFloat, "getWidth", "()D") => Self::RealGet(WIDTH),
+        (RectangleDouble | RectangleFloat, "getHeight", "()D") => Self::RealGet(HEIGHT),
+        (RectangleDouble | RectangleFloat, "getBounds2D", "()Ljava/awt/geom/Rectangle2D;") => Self::RealCopy,
+        (RectangleDouble | RectangleFloat, "getBounds", RECTANGLE) => Self::RealBounds,
+        (RectangleDouble | RectangleFloat, "isEmpty", "()Z") => Self::RealEmpty,
+        (RectangleDouble | RectangleFloat, "contains", "(DD)Z") => Self::RealContains,
         (Rectangle, "<init>", "()V") => Self::Init(0),
         (Rectangle, "<init>", "(II)V") => Self::Init(2),
         (Rectangle, "<init>" | "reshape", "(IIII)V") => Self::Init(4),
@@ -77,7 +100,77 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        let float = linker.classes.builtin(class) == Some(FLOAT);
+        let coordinate = |i, code: &mut Vec<W<'static>>| {
+            get(class, 0, i, code);
+            if float {
+                code.push(W::F64PromoteF32);
+            }
+        };
         match self {
+            Self::DefaultReal => {}
+            Self::RealSet(single) => {
+                for i in 0..4 {
+                    code.extend([W::LocalGet(0), cast(class), W::LocalGet(i + 1)]);
+                    if float && !single {
+                        code.push(W::F32DemoteF64);
+                    }
+                    code.push(W::StructSet {
+                        struct_type_index: class,
+                        field_index: i,
+                    });
+                }
+            }
+            Self::RealGet(i) => coordinate(i, code),
+            Self::RealCopy => {
+                for i in 0..4 {
+                    get(class, 0, i, code);
+                }
+                code.push(W::StructNew(class));
+            }
+            Self::RealBounds | Self::RealEmpty => {
+                let bounds = matches!(self, Self::RealBounds);
+                for i in [WIDTH, HEIGHT] {
+                    coordinate(i, code);
+                    code.extend([
+                        W::F64Const(0.0.into()),
+                        if bounds { W::F64Lt } else { W::F64Le },
+                    ]);
+                }
+                code.push(W::I32Or);
+                if bounds {
+                    let rect = linker.builtin_instance(OWNER);
+                    code.extend([
+                        W::If(BlockType::Empty),
+                        W::StructNewDefault(rect),
+                        W::Return,
+                        W::End,
+                    ]);
+                    for origin in [X, Y] {
+                        coordinate(origin, code);
+                        code.extend([W::F64Floor, W::I32TruncSatF64S]);
+                    }
+                    for origin in [X, Y] {
+                        coordinate(origin, code);
+                        coordinate(origin + 2, code);
+                        code.extend([W::F64Add, W::F64Ceil]);
+                        coordinate(origin, code);
+                        code.extend([W::F64Floor, W::F64Sub, W::I32TruncSatF64S]);
+                    }
+                    code.push(W::StructNew(rect));
+                }
+            }
+            Self::RealContains => {
+                for origin in [X, Y] {
+                    code.push(W::LocalGet(origin + 1));
+                    coordinate(origin, code);
+                    code.extend([W::F64Ge, W::LocalGet(origin + 1)]);
+                    coordinate(origin, code);
+                    coordinate(origin + 2, code);
+                    code.extend([W::F64Add, W::F64Lt, W::I32And]);
+                }
+                code.push(W::I32And);
+            }
             Self::Abstract => code.push(W::Unreachable),
             Self::Init(mode) => initialize(class, mode, linker, code),
             Self::Bounds => {

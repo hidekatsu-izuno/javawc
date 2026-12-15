@@ -1022,7 +1022,7 @@ fn next_name<R: Read + Seek>(
 pub(super) fn main_fields(loader: u32, name: u32, group: u32) -> [W<'static>; THREAD_FIELD_COUNT] {
     initial_fields(
         W::Call(loader),
-        name,
+        W::Call(name),
         W::I64Const(1),
         false,
         group,
@@ -1032,6 +1032,15 @@ pub(super) fn main_fields(loader: u32, name: u32, group: u32) -> [W<'static>; TH
 
 pub(super) fn daemon_fields(
     name: u32,
+    identifiers: u32,
+    group: u32,
+    priority: i32,
+) -> [W<'static>; THREAD_FIELD_COUNT] {
+    system_worker_fields(W::Call(name), identifiers, group, priority)
+}
+
+pub(super) fn system_worker_fields(
+    name: W<'static>,
     identifiers: u32,
     group: u32,
     priority: i32,
@@ -1048,7 +1057,7 @@ pub(super) fn daemon_fields(
 
 fn initial_fields(
     loader: W<'static>,
-    name: u32,
+    name: W<'static>,
     id: W<'static>,
     daemon: bool,
     group: u32,
@@ -1056,7 +1065,7 @@ fn initial_fields(
 ) -> [W<'static>; THREAD_FIELD_COUNT] {
     [
         loader,
-        W::Call(name),
+        name,
         W::RefNull(NULL_REF),
         id,
         W::I32Const(i32::from(daemon)),

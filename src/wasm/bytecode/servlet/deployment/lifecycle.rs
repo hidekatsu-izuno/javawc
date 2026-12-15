@@ -6,7 +6,7 @@ use crate::java::classfile::{PRIVATE, STATIC};
 pub(super) struct Callbacks {
     injections: Vec<Vec<W<'static>>>,
     release: Option<u32>,
-    post: Vec<u32>,
+    pub(super) post: Vec<u32>,
     pre: Vec<(u32, u32)>,
 }
 
@@ -22,6 +22,7 @@ impl Callbacks {
         if !callbacks.injections.is_empty() {
             callbacks.release = Some(linker.dependents()?.release);
         }
+        let interceptor = injection::is_interceptor(class, linker);
         let mut current = Some(class);
         while let Some(owner) = current {
             current = linker.classes.parent(owner);
@@ -34,6 +35,16 @@ impl Callbacks {
             let mut post = None;
             let mut pre = None;
             for method in &file.methods {
+                // Interceptor callbacks run on the target's lifecycle chain.
+                // Weld also skips zero-argument lifecycle annotations when
+                // creating and destroying the interceptor instance itself.
+                if interceptor
+                    && method
+                        .descriptor
+                        .starts_with("(Ljakarta/interceptor/InvocationContext;)")
+                {
+                    continue;
+                }
                 let annotations =
                     file.runtime_member_annotations(&method.name, &method.descriptor, false)?;
                 for (configured, descriptor, slot) in [
@@ -43,7 +54,9 @@ impl Callbacks {
                     // A descriptor overrides annotations only in its declaring class and phase.
                     let selected = match configured {
                         Some(callback) => callback == &method.name,
-                        None => annotations.iter().any(|a| a.descriptor == descriptor),
+                        None => {
+                            !interceptor && annotations.iter().any(|a| a.descriptor == descriptor)
+                        }
                     };
                     if !selected {
                         continue;

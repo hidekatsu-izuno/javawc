@@ -154,7 +154,12 @@ buffer and layout comparisons. The `--profiles` option checks class
 availability across all five targets. `tests/compare-foreign-archives.sh`
 checks a binary resource read through an application-defined decoder.
 Passing a Spring Boot loader JAR adds executable JAR and WAR tests with
-the decoder and data in a nested dependency. The resource starts with a
+the decoder and data in a nested dependency. The decoder loads
+`sun.misc.Unsafe` through its class loader and checks the Java 25 classfile
+header of the corresponding resource. It then reads the application's
+confined arena slice through numeric guest addresses and copies it into
+a primitive array for comparison with `MemorySegment.copy`.
+The resource starts with a
 count followed by a sequence of records. Each record contains a union of a
 big-endian integer and four bytes. The decoder uses `select` and `byteOffset`
 to find the field and checks its position against `scale`. The comparison
@@ -226,21 +231,172 @@ Behavioral tests are listed by topic below.
 
 ## RMI
 
-The Java SE inventory includes the entire `java.rmi` module. The runtime supports
-the `Remote` marker, `UID`, `ObjID`, `VMID` and `Lease`. The [identity test](../tests/fixtures/RmiIdentityProbe.java)
-covers explicit UID and ObjID reads and writes. Registry lookup, JRMP, distributed
-collection, TLS sockets and remote JMX connections are still pending.
+The Java SE inventory includes the entire `java.rmi` module. Local code can
+use the `Remote` marker, `UID`, `ObjID`, `VMID` and `Lease`. The [identity
+test](../tests/fixtures/RmiIdentityProbe.java) covers explicit UID and ObjID
+reads and writes. [RMI exceptions](../tests/fixtures/RmiExceptionProbe.java)
+include the mutable `detail` fields of `RemoteException` and
+`ServerCloneException`. Changing the field updates both the reported cause
+and the nested message. Calling `initCause` on these types is rejected.
+
+Applications can supply [implementations](../tests/fixtures/RmiContractProbe.java)
+of `Registry`, `RegistryHandler`, `DGC`, `Unreferenced` and the RMI socket factory
+interfaces. Applications can also implement `ServerRef` to supply their own
+export and client-host operations. These calls use ordinary Java dispatch.
+The runtime does not start a registry or a distributed collector.
+
+[`RMIClassLoader`](../tests/fixtures/RmiClassLoaderProbe.java) validates
+codebase URLs locally. Its default provider tries the supplied loader first,
+then the current thread's context loader. It does not initialize classes
+during lookup or download classes from the codebase. The default annotation
+uses `java.rmi.server.codebase` and is null for primitive arrays. When an
+application-defined `URLClassLoader` supplies a nonempty search path,
+the annotation uses the external forms of those URLs in their original
+order, separated by spaces.
+
+[Provider selection](../tests/fixtures/RmiProviderProbe.java) honors the
+`java.rmi.server.RMIClassLoaderSpi` property, including the value `default`.
+With no property, a service declared by the application can supply the SPI.
+The selected provider is cached separately from the default implementation.
+
+[Explicit stubs](../tests/fixtures/RmiReferenceProbe.java) can extend
+`RemoteStub` and supply a `RemoteRef`. `RemoteObject` delegates equality,
+hashing and text formatting to that reference. Without a reference it uses
+object identity. `RemoteObject.toStub` recognizes both explicit stubs and
+proxies backed by `RemoteObjectInvocationHandler`. It throws
+`NoSuchObjectException` for other unexported objects.
+
+[Dynamic RMI stubs](../tests/fixtures/RmiInvocationProbe.java) handle
+`equals`, `hashCode` and `toString` locally. For remote methods the handler
+passes the proxy, method, arguments and JRMP method hash to an
+application-supplied `RemoteRef`. It checks the proxy method's declared exceptions before
+wrapping an unexpected checked exception in `UnexpectedException`.
+No network connection is opened by the handler itself. Exporting objects,
+JRMP transport and remote JMX remain pending.
+
+[`RemoteServer`](../tests/fixtures/RmiServerProbe.java) supports both
+protected constructors. Outside a remote call, `getClientHost()` throws
+`ServerNotActiveException`. The call log sends complete lines to the JUL
+logger `sun.rmi.server.call` and honors `java.rmi.server.logCalls` on first
+log access. The runtime uses its own date format for the output prefix.
+Creating an `RMISecurityManager` leaves `System.getSecurityManager()` null.
+
+[`LogStream`](../tests/fixtures/RmiLogStreamProbe.java) shares streams by
+name. A new stream inherits the current default output. Each LF sends the
+buffered bytes to the current destination with a date, log name and thread
+name. An I/O failure sets the stream's error flag and discards that line.
+
+[`RMISocketFactory`](../tests/fixtures/RmiSocketFactoryProbe.java) supplies a
+default TCP factory. An application can install a non-null replacement once
+and change or clear its `RMIFailureHandler`. Factory lookup opens no sockets.
+Explicit calls to `createSocket` and `createServerSocket` use the normal
+socket implementation unless the application supplies its own.
+
+`SslRMIClientSocketFactory` and `SslRMIServerSocketFactory` use the runtime's
+OpenSSL sockets. The listener is an `SSLServerSocket`. By default the client
+uses HTTPS endpoint identification on all targets, including older JDK
+updates with different defaults. The system property
+`jdk.rmi.ssl.client.enableEndpointIdentification` controls this behavior.
+The [socket comparison](../tests/compare-ssl-rmi.sh) covers explicit local
+connections, cipher suites, protocols and the client authentication setting.
+The [handshake test](../tests/compare-ssl-rmi-handshake.sh) checks TLS 1.2
+and 1.3 with separate client and server certificates, peer identities, data
+transfer in both directions and rejection of clients without certificates.
+It pairs JavaWC and OpenJDK in both roles and also runs JavaWC at both ends.
+The [client serialization test](../tests/fixtures/SslRmiWireProbe.java)
+runs separately with `bash tests/compare-runtime.sh --ssl-rmi-wire` and
+does not open sockets.
+
+[`MarshalledObject`](../tests/fixtures/RmiMarshalledProbe.java) captures the
+serialized data at construction and reads it through a fresh stream on each
+`get()`. On Java 9 and later the inner stream inherits the enclosing input
+stream's [deserialization filter](../tests/fixtures/RmiMarshalledFilterProbe.java).
+Classes must be available locally. Remote codebase loading and replacement of
+exported objects with stubs are unsupported. The runtime accepts eight-byte
+`VMID` addresses. Run `bash tests/compare-runtime.sh --rmi-wire` to exchange
+serialized objects with the reference JVM in both directions.
 
 ### Local JMX and OpenTelemetry
+
+[`JMXServiceURL`](../tests/fixtures/JmxServiceURLProbe.java) parses and
+formats service addresses locally, including bracketed IPv6 addresses and
+numeric scope IDs. Named network interfaces, serialized service URLs and
+built-in remote transports remain unsupported.
+
+[Remote JMX values](../tests/fixtures/JmxRemoteProbe.java) include
+`JMXPrincipal`, connection notifications, targeted notifications, notification
+results and the provider and server error exceptions. Applications can
+implement `JMXAddressable` and `JMXAuthenticator`. These operations run locally.
+Notification results copy nonempty arrays on input and output while retaining
+the notification objects and listener IDs.
+
+[Application-defined connectors](../tests/fixtures/JmxConnectorProbe.java)
+can supply a `JMXConnectorProvider` and a `JMXConnector`. The connector server
+MBean and server forwarder interfaces are available. Starting with Java 23,
+the [default Subject overload](../tests/fixtures/JmxDelegationProbe.java)
+forwards a null subject to the no-argument method and rejects a non-null
+subject with `UnsupportedOperationException`. Earlier targets require the
+application to implement the overload.
+
+[`JMXConnectorFactory`](../tests/fixtures/JmxConnectorFactoryProbe.java)
+checks explicit protocol packages before service descriptors. It passes an
+unmodifiable copy to a package provider and the original map to `connect`.
+Java 8 ends service discovery when a provider returns null. Later targets try
+the next provider. When a parent defines the selected provider, the factory
+passes a child of the requested loader in the copied environment.
+
+[Connector servers](../tests/fixtures/JmxConnectorServerProbe.java) use the
+same provider search with `ServerProvider` and `JMXConnectorServerProvider`.
+Application-defined servers can track connection IDs, send notifications,
+handle registration callbacks and create clients for an active endpoint.
+`SubjectDelegationPermission` supports basic permission name matching.
+The test covers both direct callbacks and registration through an MBean
+server. The built-in RMI transport remains pending.
 
 `MBeanServerFactory` supports creation, lookup and release. Each local server
 registers its delegate. The platform server also exposes selected Memory
 attributes backed by the same `MemoryMXBean` used by `ManagementFactory`.
 [The lifecycle test](../tests/fixtures/JmxFactoryProbe.java) checks both access paths.
+Each server has a [class loader repository](../tests/fixtures/JmxLoadingProbe.java).
+Search follows the bootstrap and system loaders, then registered class loaders
+in registration order. Private loaders remain accessible by object name.
+The default repositories search servers retained by the factory. Class loading
+uses the archive's class resolution rules and does not initialize the class.
+[Standard MBeans](../tests/fixtures/JmxStandardProbe.java) can expose a public
+`FooMBean` interface on `Foo` or inherit it through a superclass. The compiler
+generates calls for attributes and operations, including overloads selected
+by signature. Registration callbacks and listeners use the original object.
+Public constructor signatures are taken from the concrete archive class
+without retaining unused constructor bodies. [Reflection-based metadata](../tests/fixtures/JmxReflectionProbe.java)
+supports constructors, operations and attributes, including validation of
+getter and setter signatures. [Descriptor tests](../tests/fixtures/JmxDescriptorProbe.java)
+cover explicit metadata descriptors, the shared empty descriptor, immutable
+field lookup and update errors. Standard MBeans expose the management
+interface name, MXBean flag and metadata immutability flag. [Descriptor value tests](../tests/fixtures/JmxDescriptorValueProbe.java)
+cover case-insensitive field names, nested arrays, cached hashes, formatting,
+union conflicts and reuse of immutable inputs. Annotation-derived fields and
+MXBean type conversion remain incomplete.
+Local servers support [DynamicMBean registration, attribute access, invocation
+and queries](../tests/fixtures/JmxDynamicServerProbe.java). The notification tests
+cover [notification fields](../tests/fixtures/JmxNotificationProbe.java) and
+[listener registration, filtering and removal](../tests/fixtures/JmxServerListenerProbe.java).
+[Local JMX timers](../tests/fixtures/JmxTimerProbe.java) use the guest
+`java.util.Timer` scheduler and JMX listeners. Direct calls through `Timer`
+and `TimerMBean` support one-shot, fixed-delay and fixed-rate notifications,
+including expiration while stopped. Local MBean servers also support registering
+and controlling timers. Remote delivery remains unsupported.
+
+[Object streams](../tests/fixtures/JmxWireProbe.java) support the default
+serialized forms of `ObjectName`, `Attribute` and `Notification`. The
+`--jmx-wire` option of `tests/compare-runtime.sh` checks property order,
+canonical names, shared sources and circular user data against OpenJDK.
 
 The runtime supplies a subset of the OpenTelemetry Java API. It supports
-`GlobalOpenTelemetry`, thread-local `Context` and `Scope`, `Runnable` wrapping,
-and non-recording spans. The default tracer retains the parent span context.
+`GlobalOpenTelemetry`, thread-local `Context` and `Scope`, and non-recording
+spans. [Context wrappers](../tests/fixtures/otel/TelemetryFunctionProbe.java)
+cover `Runnable`, `Callable`, `Supplier`, `Function`, `BiFunction`, `Consumer`
+and `BiConsumer`. They restore the calling thread's context on return or
+exception. The default tracer retains the parent span context.
 It creates no new trace IDs and starts no SDK or exporter.
 
 The default text map propagator leaves the carrier unchanged. With
@@ -257,6 +413,22 @@ multiple header lines through `TextMapGetter.getAll`. It applies the
 64-entry and 8,192-byte limits across the header values and preserves
 entry metadata. Use `TextMapPropagator.composite(trace, baggage)` to run
 both propagators in order. The default configuration sends neither header.
+
+The built-in `AttributesBuilder` replaces entries by name. For example, after
+writing a string over a long named `x`, the string key retrieves the new value
+and the long key returns `null`. Each `build()` snapshots the mapping in key
+order. Array values follow the Java API's sharing rules. Reference varargs
+retain the supplied array, while primitive varargs are boxed into a new array.
+Both lists support element replacement.
+
+[Structured values](../tests/fixtures/otel/TelemetryValueProbe.java) can be
+used as log bodies and as span or log attributes. `Value.of(List)` exposes
+a read-only view of the supplied list. The varargs, map and byte array
+overloads take snapshots. A binary value returns a fresh read-only
+`ByteBuffer` on each call to `getValue()`. Its text form uses Base64.
+Nested values use JSON syntax and preserve the order of repeated keys in
+a `KeyValue` sequence. An empty value renders as an empty string on its
+own and as `null` inside a container.
 
 With telemetry disabled, the runtime supplies meters, synchronous and
 observable instruments, loggers, log record builders and the severity enum.
@@ -302,39 +474,85 @@ headless status. Display-dependent screen and window bounds queries raise
 
 `ImageIO` reads PNG, JPEG, BMP and WBMP with `skia-rs-codec`. It writes
 PNG, opaque JPEG, 24-bit BMP and binary WBMP from `BufferedImage`,
-including subimages. The `gif` codec reads the first frame and writes
+including subimages. The `gif` codec reads individual frames and writes
 single-frame GIFs. It treats alpha values below 255 as transparent and
 reduces truecolor input to at most 256 palette entries. It reads every row
-of interlaced images, including short images where OpenJDK can omit rows.
+of interlaced images. [A short GIF probe](../tests/fixtures/ImageInterlacedGifProbe.java)
+identifies missing or reordered rows in OpenJDK for heights 2 through 4.
 See the [GIF exchange test](../tests/compare-image-gif.sh).
 The Java 11, 17, 21 and 25 profiles
 also support classic TIFF through a Rust adapter over Skia raster images.
-It reads the first image from strips or tiles with 8-bit grayscale, RGB or
+It reads individual pages from strips or tiles with 8-bit grayscale, RGB or
 RGBA samples, or 1-, 2-, 4- or 8-bit palette indices. Input supports raw,
-PackBits, Deflate and TIFF LZW blocks. Edge tiles are cropped to the image
-bounds and indexed colors are expanded to RGB. Output uses a single
-uncompressed RGB or RGBA strip. BigTIFF and metadata round trips are
+PackBits, Deflate, TIFF LZW and JPEG blocks with local or shared tables. Edge tiles are cropped to the image
+bounds and indexed colors are expanded to RGB. Default output uses a single
+uncompressed RGB or RGBA strip. Explicit TIFF writers support strips or
+tiles with raw, PackBits, LZW, ZLib or Deflate data. Tile dimensions round
+to the nearest positive multiple of 16. For opaque RGB output the JPEG
+option uses YCbCr 4:2:0 subsampling. By default each strip or tile is
+self-contained. To share tables, pass an `IIOImage` with metadata from
+`TIFFDirectory.getAsMetadata()` containing `JPEGTables` (tag 347).
+An empty field requests tables generated for the selected quality.
+The writer accepts a pair of 8-bit quantization tables (IDs 0 and 1)
+and a complete set of DC and AC Huffman tables for both IDs. When the
+Huffman codes differ, the runtime recodes the scan without changing the
+quantized coefficients. For one-bit images, CCITT RLE,
+T.4 and T.6 are supported in both directions. Explicit CCITT encoding
+requires a binary source and uses WhiteIsZero. T.4 output alternates
+one- and two-dimensional rows. The reader also accepts one-dimensional
+T.4, aligned end-of-line markers and reversed bit order. The optional
+uncompressed fax extension remains unsupported.
+BigTIFF and metadata round trips are
 outside this path. Run `tests/compare-image-tiff.sh` to
 exchange images with OpenJDK. The parameter and table APIs are separate
 from the default encoders used by `ImageIO.write`.
 The format name, MIME type
 and suffix lists reflect the codecs available for each direction.
-The stream overloads leave caller-owned streams open. Cache use defaults to
+The byte stream overloads leave caller-owned streams open.
+When no built-in reader recognizes the signature, `ImageIO.read(ImageInputStream)`
+returns null with the original byte and bit positions and earlier marks intact.
+Once a reader is selected, it closes the input on success, a decoding error
+or a subsequent read error. The [custom stream test](../tests/fixtures/ImageCustomStreamProbe.java)
+also covers short reads and writing PNG to an application-defined stream.
+An IOException during format detection counts as a failed probe. On a PNG
+write error, ImageIO still flushes the stream. A flush failure takes precedence
+over the write exception.
+`ImageIO.write` flushes an explicit `ImageOutputStream` and leaves it open. Cache use defaults to
 enabled. With an explicit `ImageIO.setCacheDirectory`, stream operations
 stage encoded bytes in temporary files under a preopened directory. Disabling
 the cache or leaving the directory unset keeps those bytes in memory.
 The file overloads use the runtime's preopened directories directly.
+Array reads on `FileImageInputStream` and `FileImageOutputStream` delegate
+the requested range to `RandomAccessFile` without reading ahead.
+`FileImageOutputStream` flushes pending bits before passing a byte range
+to `RandomAccessFile.write`, including empty or invalid ranges.
 The URL overload reads through Java
 `URL.openStream()`, so it also accepts resources bundled inside an archive.
 The adapter buffers the complete input, limits decoded images to 67,108,864
-pixels and stores WBMP as a binary raster and other formats as 8-bit RGB or RGBA. Indexed palettes,
-higher bit depths and metadata do not survive normalization.
+pixels. It stores WBMP as a binary raster. For nonanimated grayscale PNG
+without a transparent color key, the `png` decoder preserves samples at
+1, 2, 4, 8 and 16 bits. Packed grayscale images expose `TYPE_BYTE_BINARY`
+with 2, 4 or 16 colors. Byte and ushort gray rasters retain their native
+precision. [Grayscale PNG output](../tests/fixtures/GrayPngWriterProbe.java)
+streams rows directly from the raster, including translated subimages
+and subsampled regions. Run `tests/compare-image-io.sh --gray` to exchange
+these files with OpenJDK.
+Explicit PNG writers use Adam7 for `MODE_DEFAULT` and sequential output
+for `MODE_DISABLED` or `MODE_COPY_FROM_METADATA` without metadata. Java 11
+and later profiles expose Deflate compression controls. Run
+`tests/compare-image-io.sh --passes` for the [pass selection and
+compression comparison](../tests/fixtures/ImagePngPassProbe.java).
+The RGBA8 conversion used by other decoders can lose palette indices,
+higher bit depths and metadata.
 `ImageIO` includes reader and writer names, MIME types and suffixes from
 providers registered manually or through `META-INF/services`. The
 [plugin comparison](../tests/compare-image-plugins.sh) covers removal,
 rescanning and both convenience overloads of an explicit `ImageWriter`.
-Automatic codec selection for third-party providers and support for other
-`RenderedImage` implementations remain in progress.
+Reader and writer lookup by name, suffix or MIME type includes registered
+providers. Each iterator creates matching plug-ins on `next()`. Automatic
+selection restores the stream position after probing a reader and checks
+the image type with each matching writer provider. Built-in codecs precede
+registered providers. Custom `RenderedImage` implementations remain unsupported.
 [Stream and file comparison](../tests/compare-image-io.sh)
 · [Archive resource comparison](../tests/fixtures/ImageIoResourceProbe.java)
 · [BMP and WBMP comparison](../tests/fixtures/ImageIoBitmapProbe.java)
@@ -346,8 +564,45 @@ in WasmGC. The BMP and JPEG subclasses expose top-down output, progressive
 mode, quality settings and JPEG tables as applicable. The
 [parameter comparison](../tests/compare-image-params.sh) checks defensive
 copies and invalid combinations. These objects are independent of the
-`ImageIO.read` and `ImageIO.write` convenience methods. Integration with
-configurable `ImageReader` and `ImageWriter` instances remains open.
+`ImageIO.read` and `ImageIO.write` convenience methods. Explicit writers use the
+source region, subsampling periods and offsets, BMP row order, JPEG quality and TIFF
+tiling and compression settings. The [writer region probe](../tests/fixtures/ImageWriterRegionProbe.java)
+compares PNG, BMP and TIFF pixels with the source and checks the effect of JPEG
+quality on encoded size. The [JPEG comparison](../tests/compare-image-jpeg.sh)
+checks sequential and progressive output with and without optimized Huffman
+tables. The [external table probe](../tests/fixtures/JpegExternalTablesProbe.java)
+exchanges abbreviated JPEG files using `setEncodeTables` and `setDecodeTables`.
+RGB output uses two quantization tables in copy-from-metadata mode.
+External 8-bit and 16-bit tables support divisors from 1 to 32767 in
+both directions. For DC divisors above 2048, the writer compensates for
+the encoder's limit on blocks whose component samples are all zero. Sequential output uses SOF1 when
+any divisor exceeds 255.
+Explicit quality overrides these values. Progressive and optimized outputs
+retain their generated Huffman tables. Sequential output with optimization
+disabled uses the supplied DC and AC tables for IDs 0 and 1.
+The encoder accepts RGBA directly. The JPEG writer still calls `getRGB` on the whole image.
+Only selected pixels enter the host RGBA buffer.
+
+`ImageIO.read` returns the first image. [Explicit readers](../tests/compare-image-sequences.sh)
+can count and seek to individual GIF frames, concatenated JPEG images and
+classic TIFF pages. The reader indexes compressed offsets on the first
+search or nonzero index request. GIF frames are returned individually
+without compositing. [Region reads](../tests/compare-image-readers.sh)
+support source regions, subsampling, destination offsets and clipping to an
+existing destination. They retain compressed data until input replacement,
+reset or disposal. Except for partial Adam7 reads, decoding still uses a full
+intermediate raster.
+For 8-bit truecolor PNG, explicit readers accept RGB, BGR and 3-byte BGR
+destinations for RGB input, and ARGB and 4-byte ABGR for RGBA input.
+For grayscale PNG a requested destination type must match the input's
+sample depth and palette. The default binary specifier has only two colors. With an existing single-band destination the reader scales
+samples to its bit depth and writes the raster directly.
+For interlaced PNG, partial `setSourceProgressivePasses` reads consume
+the shared Deflate stream through the last requested Adam7 pass. The reader
+discards earlier passes and transfers selected pixels in blocks of up to
+4,096 pixels. Unselected pixels in a supplied destination are preserved.
+Noninterlaced PNG reads ignore this setting. Other destination type requests,
+band selection and progressive reads for other codecs remain incomplete.
 
 The Java 11, 17, 21 and 25 profiles provide all seven standard TIFF tag sets.
 The compiler uses [176 tag definitions](../src/runtime_data/tiff-tags.tsv)
@@ -360,10 +615,33 @@ nested directories. Run `tests/compare-tiff.sh --directory` to check the
 [read parameters and directory operations](../tests/fixtures/TiffDirectoryProbe.java),
 including replacement, ordering, removal and cloning. Both probes match
 OpenJDK 11, 17, 21 and 25.
-Four conversions remain open. `TIFFDirectory` lacks
-`createFromMetadata` and `getAsMetadata` for `IIOMetadata`. `TIFFField` lacks
-`createFromMetadataNode` and `getAsNativeNode` for DOM nodes. The TIFF
-codec does not yet apply these settings.
+The [metadata tree comparison](../tests/fixtures/TiffNodeProbe.java)
+(`bash tests/compare-tiff.sh --node`) covers conversion between
+`TIFFField` and DOM nodes for all 13 field types. `TIFFDirectory.getAsMetadata()`
+takes a snapshot of directory membership and shares ordinary fields.
+`createFromMetadata` returns the backing directory for this implementation
+and accepts application metadata with native TIFF trees, including the
+extra format list. Nested directories resolve the seven built-in tag sets
+independently. A failed native tree parse leaves the target unchanged.
+Invalid roots, children and unrelated SDK types retain the offending DOM
+node. Missing tag set classes and missing factories are reported as
+`RuntimeException` with a `ClassNotFoundException` or `NoSuchMethodException`
+cause, respectively. The TIFF reader for metadata trees uses the SDK class
+catalogue. An application-defined tag set is invisible to the bootstrap
+loader used by OpenJDK 11, 17, 21 and 25.
+Standard tree conversion covers common color, compression, sample,
+orientation, text, alpha, dimension, palette and date tags. Palette channels
+are reduced from 16 to 8 bits by integer division by 257. Import multiplies
+by 257, fills gaps with black and uses the last entry for a repeated index.
+The importer rejects palette indices outside 0–65535 before allocating the
+color map. Explicit TIFF keywords take precedence over title, description
+and author.
+The standard tree exposes subimage flags. OpenJDK rejects their reverse
+conversion because NewSubfileType requires LONG and the importer uses SHORT.
+For inch-based positions,
+OpenJDK 11 through 25 report 127 mm for a 0.5-inch offset. This differs
+from the physical value of 12.7 mm. Application-defined tag set factories
+are not invoked. Integration with file codecs remains incomplete.
 
 `BufferedImage` supports pixel and rectangular RGB reads and writes in the
 13 predefined image formats, including packed, grayscale, and indexed images.
@@ -413,13 +691,25 @@ operations run in Wasm and handle overlapping source and destination ranges.
 either context changes them. The device transform applies to shape masks,
 glyph outlines and image sampling. The font context uses only the linear
 part. Integer translations retain the original pixel loops. The runtime stores
-transformed rectangle clips as convex polygons in device space. It
-intersects the polygons before deriving each row’s visible pixel span.
-The same clip applies to images, text and primitives. `getClip()` and
-`AffineTransform.createTransformedShape` can return an internal shape
-that preserves the polygon for reuse. It supports bounds, point containment,
-drawing, filling and clipping. General user-defined shapes, curves as clips,
-and exact fractional `getBounds2D()` results remain in progress.
+transformed rectangle clips as convex polygons in device space. For other
+shapes it reads the application's `PathIterator` once, keeping each contour,
+the winding rule and quadratic and cubic controls. A scanline can cover
+multiple disjoint spans. Intersections with convex rectangle clips retain
+curve segments. Intersections between two arbitrary paths use polygonal
+approximations, as does point containment close to a curve.
+
+`getClip()` and `AffineTransform.createTransformedShape` can return an internal
+shape with double-precision coordinates. It supports bounds, point containment,
+drawing, filling, clipping and iteration with an optional transform and flatness.
+`getBounds2D()` uses control points on targets 8, 11 and 17 and curve extrema on
+21 and 25. `Rectangle2D.Float` and `Rectangle2D.Double` retain fractional fields.
+For axis-aligned fractional rectangle clips, target 8 rounds outwards.
+Targets 11 and later select pixels by their centers.
+[The path comparison](../tests/fixtures/GraphicsPathProbe.java) checks the
+intersection within 0.000001 coordinate units and compares pixels exactly.
+Pass an argument to the probe to also print integer bounds. The last crop
+starts at x=2 in javawc. OpenJDK rounds one intersection just below 2, so
+its integer bounds start at x=1 despite identical pixels in this case.
 `RenderingHints` validates keys and supports map operations. A weak registry
 rejects duplicate live key IDs within a subclass and permits reuse after GC.
 [Matrix comparison](../tests/compare-affine.sh)
@@ -588,8 +878,17 @@ The instrumentation object tracks transformer registrations and removals
 by identity. Registered transformers do not receive class bytes. JavaWC
 reports no redefinition, retransformation or native-prefix capabilities.
 Class and module eligibility queries do not grant those capabilities.
-Loaded-class enumeration, object sizing, class path changes and named
-module changes remain unsupported. A failed agent prevents application
+For a two-argument launcher agent, `getAllLoadedClasses()` returns a fresh
+array of class mirrors published in the guest. `getInitiatedClasses(loader)`
+includes classes defined by the requested loader and recorded delegations.
+Pass `null` to query the bootstrap loader. These queries do not initialize
+the classes they return. The registry retains mirrors for the deployment's
+lifetime. It cannot reproduce HotSpot's internal class inventory, class
+unloading or every implicit resolution performed during JVM verification.
+Run [the agent class comparison](../tests/compare-agent-classes.sh) with
+a Spring Boot loader JAR to include nested dependencies in JARs and WARs.
+
+Object sizing, class path changes and named module changes remain unsupported. A failed agent prevents application
 startup. JavaWC omits the JVM's native instrumentation diagnostics and
 some reflection frames. Run [the launcher agent comparison](../tests/compare-launcher-agent.sh)
 with a Spring Boot loader JAR to include executable JAR and WAR layouts.
@@ -2487,8 +2786,16 @@ and adds the violation as a suppressed exception. Run
 to compare these cases, including the first binding transition on a fresh
 thread. Both worker threads and the main thread wait for unfinished scopes
 on return. The main thread finishes this wait before shutdown hooks run.
-Java 21's earlier structured concurrency API remains unsupported.
-[Scope comparison](../tests/fixtures/StructuredScopeProbe.java)
+[Java 25 comparison](../tests/fixtures/StructuredScopeProbe.java)
+
+The [Java 21 preview API](../tests/fixtures/StructuredScope21Probe.java)
+provides an extensible scope class, `ShutdownOnFailure`, `ShutdownOnSuccess`
+and `Subtask.task()`. The owner can fork more tasks after a join and retry
+after a deadline expires. Workers inherit scoped bindings and run on the
+cooperative scheduler. With JDK 21 on PATH, use the same
+`--structured-scope` option for the Java 21 behavior and
+[`--structured-scope-metadata`](../tests/fixtures/StructuredScope21MetadataProbe.java)
+for public method signatures and class modifiers.
 
 Run `bash tests/compare-fork-task.sh` to exercise `RecursiveTask`,
 `RecursiveAction`, the three `ForkJoinTask.adapt` overloads and direct pool
@@ -5375,13 +5682,23 @@ an `@Inject` constructor or a no-argument constructor. The linker resolves
 interfaces against deployment classes and accepts explicit `@Named` values
 and application annotations marked with `@Qualifier`. Candidates must match
 all requested qualifiers, including defaulted annotation members.
-The compiler reports missing and ambiguous bindings and eager cycles.
+For standalone servlet injection the compiler reports missing and ambiguous
+bindings and eager cycles.
 
 For a field, constructor parameter or method parameter of type `Provider<T>`,
 the compiler reads the target from the class file's generic signature.
 Calling `get()` creates an unscoped instance or retrieves the deployment
 singleton. This supports a dependency cycle through a provider when the
 application calls `get()` after initialization.
+With CDI discovery active, an injected `Provider<T>` uses the same candidate
+selection as `Instance<T>`. Each `get()` throws `UnsatisfiedResolutionException`
+for an empty selection or `AmbiguousResolutionException` for a tie. The
+owning creational context releases dependent instances returned by the
+provider. For an initializer parameter marked `@TransientReference`, this
+lifetime ends when the initializer returns. Run
+`bash tests/compare-servlet-cdi-provider-resolution.sh` to compare these
+cases with Weld.
+
 Unscoped dependencies are constructed per injection. `@Singleton` instances
 are shared within the deployment and receive `@PreDestroy` at shutdown.
 
@@ -5404,7 +5721,11 @@ bounds in requests such as `Codec<? extends CharSequence>` and
 inside `Provider<?>` remain unsupported.
 
 Servlet injection recognizes implicit and explicit `@Default`, `@Any` and
-qualifier members marked `@Nonbinding`. It skips classes and packages marked
+qualifier members marked `@Nonbinding`. For repeatable qualifiers, an injection
+point matches when the bean supplies every required value, regardless of order.
+The same rule applies to producer methods, producer fields and event observers.
+Run `bash tests/compare-servlet-cdi-repeat-qualifiers.sh` to compare these
+cases against Weld. The linker skips classes and packages marked
 `@Vetoed` during dependency selection. Run `bash tests/compare-servlet-cdi.sh`
 with the jars listed in the script in the local Maven repository. The
 reference process uses Weld SE 6.0.3.Final on OpenJDK. The WAR contains only
@@ -5414,10 +5735,10 @@ The linker indexes superclass and interface relationships across the WAR.
 It considers subclasses for concrete injection points and applies `@Typed`
 to restrict the bean types available for injection. Among matching classes,
 an enabled `@Alternative` takes precedence over ordinary beans. The highest
-`@Priority` wins. A tie at the highest priority fails compilation. Nested
+`@Priority` wins. A tie at a direct injection point fails compilation. Nested
 `@Stereotype` annotations can supply the alternative marker, priority and
 default scope. A class can override the priority or scope directly.
-Alternatives without a priority are disabled.
+Alternatives without a priority are disabled unless explicitly selected with XML alternatives enabled.
 
 For interface injection, the linker wraps the selected bean in enabled
 concrete `@Decorator` classes. Lower `@Priority` values run first, followed by
@@ -5429,11 +5750,51 @@ mechanism do not participate in selection. Injection through a concrete class
 and automatic subclass generation for abstract decorators remain unsupported
 for decoration.
 
+`BeanManager.resolveDecorators` matches a set of exposed types and delegate
+qualifiers without instantiating the decorators. An empty qualifier list
+supplies `@Default`. Explicit `@Any` participates in matching like other
+qualifiers. Descriptors expose the delegate type and qualifiers, decorated
+interfaces and injection points. Calling `create` directly on a decorator
+descriptor without a delegate raises `CreationException`. See
+`tests/compare-servlet-cdi-manager-decorators.sh` for the Weld comparison.
+
 Run `bash tests/compare-servlet-decorator.sh` for the
 [Weld SE comparison](../tests/fixtures/ServletDecoratorProbe.java).
 It covers `jakarta.decorator` and its `javax.decorator` aliases, direct
 injection and `Provider.get()`, dependent and application-scoped state,
 and rejection of missing or duplicate delegates.
+
+`Instance.select(TypeLiteral, ...)` matches the exposed bean types, including
+generic interfaces inherited through a superclass and parameterized producer
+results. Both class and literal selection honor `@Typed`. The linker records
+matching type sets without invoking bean constructors or producers. Further
+qualifier selections narrow the current view. Run
+`bash tests/compare-servlet-cdi-instance-selection.sh` for the Weld comparison
+of exact types, wildcard matches, ambiguity and unsatisfied selections.
+
+`Instance.select`, `Event.select` and `BeanManager.getBeans(Type, ...)`
+validate the supplied qualifier array even when no bean matches. A null
+element raises `NullPointerException`. A non-qualifier or two occurrences
+of a non-repeatable qualifier type in the same call raise
+`IllegalArgumentException`, regardless of member values. Repeated
+`@Repeatable` qualifiers are accepted. Run
+`bash tests/compare-servlet-cdi-select-validation.sh` for the Weld comparison.
+Across chained `Instance.select` calls, a non-repeatable qualifier must
+equal its earlier value, including any value supplied at the injection
+point. This comparison uses Java annotation equality, including
+`@Nonbinding` members. Bean matching itself still ignores those members.
+Selection retains the annotations independently of the caller's array
+and checks conflicts even when no candidates remain. Separate
+`Event.select` calls can add different values of the same qualifier type.
+
+Each `Instance.select` filters all eligible beans before applying alternative
+priorities. Further selections can therefore resolve an ordinary bean or a
+lower-priority alternative. Iteration and handles expose only the highest
+matching group. When several beans share that priority, `isAmbiguous()`
+returns true and `get()` throws `AmbiguousResolutionException`. Dependent
+objects obtained through a child selection can be destroyed through its
+parent. Run `bash tests/compare-servlet-cdi-instance-alternatives.sh` to
+compare these cases with Weld.
 
 The linker considers static and
 instance `@Produces` fields and methods alongside managed beans. It matches
@@ -5485,11 +5846,299 @@ for the WAR classes and each library's own `META-INF/beans.xml`. Empty
 descriptors and the default `annotated` mode select classes with supported
 CDI scopes or stereotypes and an injectable or no-argument constructor.
 The `none` mode excludes beans from that archive. The compiler rejects
-`all` and ignores XML selections of alternatives. Run
+`all` and ignores XML selections of alternatives by default.
+`compile --cdi-xml-alternatives` opts a Servlet deployment into archive-local
+`<alternatives>` selection by class or stereotype. The archive containing
+the injection site controls selection for direct injection, providers,
+`Instance` and injected bean managers. An XML-only alternative has no
+numeric priority. When several alternatives match, all need priorities
+for priority-based disambiguation. Selecting a producer's declaring class
+affects resolution without adding `@Alternative` to the member.
+See `tests/compare-servlet-cdi-xml-alternatives.sh` for a WAR and nested
+JAR with different selections. This option does not enable CDI Full.
+Run
 `bash tests/compare-servlet-bean-discovery.sh` to compare library selection
 with Weld SE. For deployments without descriptors, the compiler detects
 CDI from context, stereotype or alternative annotations on classes.
 Other deployments retain standalone Jakarta Inject resolution.
+
+WAR components can inject `BeanManager` or `BeanContainer`. Both support
+`createInstance()`, `getBeans` by type or name, `resolve`, `getReference`,
+`createCreationalContext` and `getEvent()`. Lookup returns all eligible
+beans before alternative resolution. An empty set resolves to null and
+a tie at the highest priority raises `AmbiguousResolutionException`.
+`getBeans(Type, ...)` and `getReference` check exact type equality first.
+For linked bean descriptors, they also match unbounded, upper-bounded
+and lower-bounded wildcard arguments recorded from reflective signatures.
+`TypeLiteral.getType()` and `Field.getGenericType()` use the same matching
+rules as `Instance.select`. Wildcards on custom beans and signatures
+created only at runtime still require an exact match.
+
+A linked managed bean can inject its own `@Default Bean<T>` in a field,
+constructor or initializer. For a producer method, `T` is the declared
+return type. The compiler rejects raw, wildcard and mismatched declarations.
+Each site receives a distinct reference that compares equal to the bean
+returned by manager lookup and exposes the same injection points.
+`BeanManager.validate` rejects a metadata injection point without a
+declaring bean. `getInjectableReference` uses the bean passed to
+`createCreationalContext` and throws `IllegalArgumentException` if the
+context has no owner. Run `bash tests/compare-servlet-cdi-self-bean.sh`
+to compare both namespace variants with Weld.
+
+Object streams can also restore self-injected `Bean<T>` references and
+metadata returned by `BeanManager.getInjectableReference`. The stream
+stores the archive selection and bean ID. Reading the reference reconnects
+it to the linked declaration within the same deployment. The restored
+reference exposes the declaration's injection points and delegates
+`create` and `destroy` to its factory. Unknown IDs raise
+`InvalidObjectException`. This representation is specific to javawc.
+
+Injected `BeanManager` and `BeanContainer` references serialize only the
+archive selection. Deserialization reconnects each reference to the
+manager for that archive in the current deployment. Cached lookups and
+dependent instances stay with the runtime. An unknown archive selection
+raises `InvalidObjectException`. Run
+`bash tests/compare-servlet-cdi-metadata-serialization.sh` to compare
+managed and producer metadata, manager lookups and dependent lifetimes
+with Weld.
+
+Managed and producer bean descriptors implement `PassivationCapable`.
+Within a deployment, `BeanManager.getPassivationCapableBean` returns the
+same descriptor as lookup by type or name. It returns null for unknown IDs
+and throws `NullPointerException` for a null ID. Producer IDs distinguish
+the declaring class, member name and JVM descriptor. IDs are specific to
+javawc. Resolving an ID does not serialize or restore the bean instance.
+Run `bash tests/compare-servlet-cdi-manager-passivation.sh` to compare
+lookup and contextual instance reuse with Weld.
+
+`BeanContainer.isMatchingBean` checks the supplied bean types plus
+`Object`. `isMatchingEvent` also follows the event's class and interface
+hierarchy. Both validate the supplied qualifiers and ignore `@Nonbinding`
+members when comparing them. Beans with only `@Named` or `@Any` receive
+an implicit `@Default`. Events receive it only for an empty qualifier set.
+Both operations use the linked generic signatures for wildcard matching.
+
+In a WAR, `BeanContainer.resolveObserverMethods` returns matching synchronous
+and asynchronous observers without instantiating their declaring beans.
+The descriptors expose the observed type, explicit qualifiers, declaring
+bean, priority, reception and transaction phase. Direct `notify` runs just
+the selected callback on the calling thread and releases its dependents.
+For ordinary methods, `notify(EventContext)` forwards the event payload as
+in Weld. Transaction phases are metadata only. The runtime does not schedule
+callbacks against a transaction manager.
+
+`BeanManager.createAnnotatedType` exposes linked archive classes, including
+classes without a bean-defining annotation. A fresh view uses the original
+annotations, before CDI enhancement. Inherited fields and methods report the
+queried type as their CDI declaring type. Their reflection objects retain
+the original Java declaring class. Constructors come from the queried
+class only. The current implementation requires linked classfile metadata.
+Runtime-only platform classes, array types and dynamically defined classes
+without linked metadata are unsupported.
+
+Both `BeanManager.createBeanAttributes` overloads read the annotated view.
+Classes need no bean registration. Producer fields and methods supply their
+own type closure and annotations. The runtime follows nested stereotypes
+and gives direct scopes precedence. A stereotype can supply a default name
+without adding a `@Named` qualifier. Direct `@Named` qualifiers carry the
+resolved name. The runtime filters types for `@Typed` and includes `Object`.
+Multiple direct scopes raise `DefinitionException`. Conflicting stereotype
+defaults raise the same exception unless a direct scope overrides them.
+A type listed by `@Typed` must match a raw class in the type closure.
+The result retains generic arguments and ignores repeated entries.
+An unmatched type raises `DefinitionException`.
+
+Both `BeanManager.createBean` overloads create standalone beans without
+adding them to the deployment's lookup results. The factory receives the
+same bean that the caller receives. Its attributes and supplied bean class
+are available during factory invocation. Class beans run production,
+injection and post-construction in sequence. On destruction they invoke
+pre-destruction before disposal. Producer beans delegate directly to
+`produce` and `dispose`. Both paths release the creational context even
+when a destruction callback fails. These comparisons cover dependent beans
+and application-supplied factories. They do not establish passivation or
+decorator support for programmatically created beans.
+
+Both `BeanManager.getProducerFactory` overloads support linked WAR members.
+A static member needs no declaring bean. For instance members,
+`createProducer` rejects a missing declaring bean. Method parameters use
+the caller's creational context. A dependent declaring bean has a separate
+context that is released before `produce` returns, including on failure.
+Field reads on normal scopes use the contextual instance. Unchecked method
+exceptions propagate and checked exceptions become the cause of
+`CreationException`. As in Weld, standalone `Producer.dispose` does not
+inherit the disposer of a discovered producer bean. The container handles
+`@Disposes` for products created through the managed bean lifecycle.
+
+For linked WAR classes, `BeanManager.getInjectionTargetFactory` creates
+injection targets from annotated views. An `@Inject` constructor takes
+precedence over a no-argument constructor. `inject` also accepts instances
+constructed by the application. For annotated types created by the manager,
+the linker orders injection sites from superclass to subclass. Each class
+receives field injection before its initializer methods. Overrides suppress
+inherited initializers, including when the override has no `@Inject`.
+Private methods remain independent. Direct calls to `postConstruct` and
+`preDestroy` both run superclass callbacks first, as observed in Weld 6.
+Application-provided annotated views use their own member sets and lack
+the linked hierarchy ordering.
+
+Creating an injection target with multiple `@Inject` constructors or an
+injected final instance field raises `IllegalArgumentException`. A missing
+injectable constructor raises `CreationException` only on `produce`.
+The target can still inject an existing instance. Dependent objects live
+until the supplied creational context is released. `Unmanaged` with an
+explicit manager uses the same targets and releases its context on disposal.
+Target configuration and interceptor chains on these targets remain incomplete.
+
+Both `BeanManager.createInjectionPoint` overloads read the supplied annotated
+field or parameter. These points have no declaring bean. They retain the
+base type, annotated site, Java member and qualifiers, including an implicit
+`@Default` when no qualifiers are present. `getInjectableReference` resolves
+ordinary beans using the point's type and qualifiers and associates dependent
+references with the caller's creational context. Dependent beans and
+producers receiving `InjectionPoint` can inspect the supplied site. Direct
+and lazy references retain the declaring bean, member and annotated
+declaration. A later `Instance.select` changes the lookup type and
+qualifiers without mutating the caller's point. Resolving a decorator
+delegate or requesting the metadata bean itself remains unsupported.
+
+`BeanManager.validate` checks ordinary injection points against the same
+priorities as `resolve` without instantiating a bean. Missing or ambiguous
+candidates raise `InjectionException`. A standalone injection point for
+`InjectionPoint` metadata raises `DefinitionException`. Creating a point
+for a raw `Instance`, `Provider` or `Event` raises `IllegalArgumentException`.
+
+`getInjectableReference` also supplies the injected manager or container
+and supports `Instance<T>`, `Provider<T>` and `Event<T>` for classes,
+interfaces and parameterized payloads recorded from linked injection
+points and annotated declarations. When the caller passes a creational
+context from the manager, it owns the dependent instances returned by
+`Provider.get()` and `Instance.get()`. Calling `Instance.destroy()` removes
+that instance from the context before its destruction callbacks run.
+The comparison in `tests/compare-servlet-cdi-manager-provider.sh` exercises
+two independent contexts for each injection point.
+
+For example, `Instance<Service<?>>`
+can retain multiple candidates while a qualifier narrows
+`Instance<Service<String>>`. Generic events preserve the payload type in
+`EventMetadata`. A dynamically supplied parameterized signature absent from
+the linked declarations, an unresolved type variable or a top-level
+wildcard payload is unsupported. Validation does not yet cover all scope,
+proxyability and passivation constraints.
+
+Both injected interfaces classify annotation types via `isScope`,
+`isNormalScope`, `isQualifier`, `isStereotype` and `isInterceptorBinding`.
+`BeanManager.isPassivatingScope` reads the `passivating` member of
+`@NormalScope`. These queries include qualifiers, stereotypes and interceptor
+bindings registered by build-compatible extensions. Recognizing a custom
+scope annotation does not register a context for that scope.
+
+`BeanManager.getStereotypeDefinition` and `getInterceptorBindingDefinition`
+return the direct meta-annotations, including their member values. Nested
+stereotypes and bindings remain unexpanded. The returned sets include
+markers added by build-compatible extensions without changing the results
+of Java reflection. An annotation of the wrong role raises
+`IllegalArgumentException`.
+
+`BeanManager` compares qualifiers and interceptor bindings by annotation
+type and binding member values. The corresponding hash codes include the
+annotation class and a map of binding members. Both operations skip
+`@Nonbinding` members and reject annotations of the wrong role with
+`IllegalArgumentException`. Ordinary `AnnotationLiteral.equals` and
+`hashCode` include all members.
+
+Portable extensions can register scopes through `BeforeBeanDiscovery.addScope`.
+The manager reports the scope, normal and passivating flags from executed
+registrations. Java reflection still sees the original annotation type.
+For injection and bean metadata the WAR linker tracks class and flag
+constants through local variables, constant integer branches and statically
+bound helper calls in the observer class. It stops at unresolved branches,
+loops or protected regions. Registrations only determined at runtime affect
+manager queries. In an `annotated`
+archive the registered marker alone does not trigger discovery. Use a
+bean-defining annotation such as a stereotype on the class.
+Run `bash tests/compare-servlet-cdi-before-scope.sh` to compare both
+namespace variants with Weld.
+
+For the built-in application, singleton, request, session, conversation
+and dependent scopes, the manager supplies a stable context per scope.
+Portable extensions can register additional contexts with
+`AfterBeanDiscovery.addContext`. `getContexts` returns an unmodifiable
+list in registration order, including inactive contexts. Unregistered
+scopes return an empty list. `getContext` checks activity on every call.
+It throws `ContextNotActiveException` when no context is active and
+`IllegalStateException` when multiple contexts are active for the scope.
+Run `bash tests/compare-servlet-cdi-extension-context.sh` to compare
+registration and selection with Weld.
+
+For scoped beans, `Context.get(bean)` returns the existing instance or null.
+Passing a non-null creational context enables creation. Client proxies
+share that instance. `AlterableContext.destroy` detaches the instance
+before running destruction callbacks. A direct dependent lookup creates a
+fresh object without registering it for destruction on the caller's release.
+For a linked bean and a manager-created context, an explicit
+`Bean.destroy(instance, context)` still invokes destruction callbacks
+after `context.release()`.
+
+WAR contexts store application-defined `Contextual` instances separately
+for each active scope. Lookup uses Java equality for ordinary keys and
+`PassivationCapable.getId()` for passivation-capable keys. A null result or
+an exception from `create` leaves no entry. Explicit destruction and scope
+shutdown call `destroy` with the instance and its original creational context.
+The custom context probe covers application and request storage.
+
+A discovered managed bean or producer with a directly declared custom
+pseudo-scope (`@Scope`) uses the active context registered by an extension.
+Direct injection, `Instance.get()` and `BeanManager.getReference()` delegate
+to that context. Each creation has its own dependent queue. The context can
+call `Contextual.destroy` to run destruction callbacks and release children.
+In annotated archives a pseudo-scope alone does not enable discovery.
+The managed class in `tests/compare-servlet-cdi-extension-scope.sh` also
+declares a stereotype.
+
+A custom `@NormalScope` annotation enables discovery in annotated archives.
+Direct injection, `Instance.get()` and `BeanManager.getReference()` supply
+client proxies for managed classes and producer results. The proxy can be
+obtained before the context becomes active. Each business method call
+selects the active context, so switching contexts or destroying the target
+does not invalidate the proxy. With no active context, invocation raises
+`ContextNotActiveException`. The proxy checks `Context.get(bean)` before
+allocating a creational context. `Instance.destroy(proxy)` and destruction
+of a resolved handle call `AlterableContext.destroy(bean)` on the currently
+active context, even if the target has never been created. A context that
+does not implement `AlterableContext` raises `UnsupportedOperationException`
+on destruction. Run `bash tests/compare-servlet-cdi-extension-normal.sh`
+for the Weld comparison.
+
+For directly declared custom `@NormalScope(passivating = true)` scopes,
+the linker checks whether managed beans and non-transient dependent
+injection targets implement `Serializable`. A normal-scoped dependency
+uses a serializable client proxy even when its target class does not
+implement `Serializable`. The runtime checks the actual producer result
+and raises `IllegalProductException` for null or non-serializable values.
+Run `bash tests/compare-servlet-cdi-extension-passivation.sh` for the
+deployment and product checks.
+
+A WAR can explicitly serialize a managed instance with `ObjectOutputStream`
+and restore it with `ObjectInputStream` in the same deployment. For a CDI
+client proxy, the stream records the bean ID and archive selection. Reading
+the proxy reconnects it to the deployment's client factory. Its next method
+call uses the active context. An unknown ID raises `InvalidObjectException`.
+The proxy representation is specific to javawc. The comparison with Weld
+checks observable behavior, including shared references, transient fields
+and context switching. Run
+`bash tests/compare-servlet-cdi-extension-serialization.sh` to exercise it.
+The application or extension still owns storage and reactivation. Automatic
+session persistence and restoration across deployments remain unsupported.
+
+A runtime creational context tracks dependent references separately from
+the originating handle. Explicit destruction removes the object from the
+context before callbacks run. Releasing the context destroys its remaining
+dependent objects and their children. Repeated release is safe.
+`getEvent()` supplies an `Event<Object>` injection point without a declaring
+member. Run `bash tests/compare-servlet-cdi-manager.sh` for the comparison
+with Weld. Circular creation and the remaining
+manager SPI methods are incomplete.
 
 Applications can implement the CDI context interfaces and supply their own
 `Contextual` and `CreationalContext` implementations. The runtime dispatches
@@ -5508,9 +6157,351 @@ the application archive and removes the input JAR before running Wasm.
 Run `bash tests/compare-cdi-build.sh` to compare application calls to
 build-compatible extensions against CDI 4.1. The test application loads
 the extension with `ServiceLoader` and invokes its discovery method.
-The compiler does not yet run extension phases during WAR analysis.
 The reference JVM uses the CDI and language model JARs. The Wasm application
 uses the runtime declarations and the extension classes from the input JAR.
+
+WAR startup constructs portable `Extension` providers from service
+descriptors before firing CDI startup events. `BeanManager.getExtension`
+matches the exact registered class and returns the same instance across
+requests. Missing registrations, superclasses and the marker interface
+raise `IllegalArgumentException`. With namespace remapping enabled the
+compiler also reads `META-INF/services/javax.enterprise.inject.spi.Extension`.
+Repeated provider lines create separate instances. javawc returns the last
+one. Weld 6.0.3 selected different instances as the provider set changed.
+
+Portable extensions receive synchronous `@Observes` notifications for
+`BeforeBeanDiscovery`, `AfterTypeDiscovery`, `AfterBeanDiscovery`,
+`AfterDeploymentValidation` and `BeforeShutdown` in the deployed WAR.
+The linker resolves inherited and private observers and orders them by
+parameter `@Priority`. Additional parameters must be `BeanManager`.
+`addDefinitionError` and `addDeploymentProblem` retain the first reported
+problem until the phase ends. Calls on an expired event raise
+`IllegalStateException`.
+Between `BeforeBeanDiscovery` and `AfterTypeDiscovery`, portable observers
+can inspect `ProcessAnnotatedType.getAnnotatedType()`. An exact class
+argument selects that class alone. An upper-bounded wildcard also selects
+discovered subclasses. `@WithAnnotations` checks class and member annotations,
+including constructors, parameters and one level of archive-defined
+meta-annotations. The linker preselects the observer list for each type.
+Nested generic arguments are not distinguished. The deployment graph is
+linked before startup, so vetoing, replacing and configuring these types
+remain unsupported.
+
+Between `AfterTypeDiscovery` and `AfterBeanDiscovery`, observers can inspect
+linked managed beans, producer methods and producer fields.
+`ProcessInjectionPoint<X, T>` matches the declaring class and injection type.
+For a producer method parameter, the injection point refers to the producer
+bean. Field, constructor and initializer injection points refer to the managed
+bean. After injection point discovery, `ProcessInjectionTarget<X>` exposes
+the annotated class and its injection target. `ProcessProducer<X, T>` matches
+the declaring class first and the product type second. It exposes the
+annotated member and its deployment-bound producer.
+Extensions can retain these targets and producers for use after startup.
+Calling `Producer.dispose` on this producer invokes the matching
+`@Disposes` method with the supplied product. The runtime releases dependent
+objects created for that invocation before returning. The caller retains
+ownership of the creational context passed to `produce` and releases it
+separately.
+
+`ProcessProducer.setProducer` changes the producer used by the linked
+declaration. Subsequent observers see the replacement. The container uses
+its `produce` and `dispose` methods and releases the product's creational
+context after disposal. A wrapper can delegate either operation to the
+original producer. A replacement that handles disposal itself bypasses
+the original `@Disposes` method.
+
+`ProcessProducer.configureProducer()` returns one configurator per observer.
+During that observer, `getProducer()` still returns the previous producer.
+On return, the runtime publishes a snapshot of the callbacks for subsequent
+observers. The snapshot retains the previous injection points. If an observer
+sets only `produceWith` or only `disposeWith`, the other operation delegates
+to the previous producer. Using both `setProducer` and `configureProducer`
+in one observer raises `IllegalStateException`. Null callbacks and null
+producer arguments raise `IllegalArgumentException` within their respective
+modes.
+
+`ProcessInjectionTarget.setInjectionTarget` changes the lifecycle of linked
+managed beans. The replacement receives the same creational context for
+`produce` and `inject`, followed by `postConstruct`. On destruction the
+container calls `preDestroy` and `dispose` before releasing the dependencies
+owned by that context. A wrapper can delegate these operations to the
+original injection target. The bean retains its original scope.
+
+`Bean.getInjectionPoints()` delegates to the current injection target or
+producer as soon as either setter returns. This also applies to a bean
+retained from `ProcessInjectionPoint` and to separate views obtained through
+`Instance.Handle`. A configured producer takes effect when its observer
+returns. The linker still resolves dependencies from the original declaration.
+Changing the reported set alone does not rewire those dependencies.
+
+`ProcessInjectionPoint.setInjectionPoint` replaces an individual site.
+For linked fields, constructors, initializers and producer parameters,
+the runtime uses the replacement's type and qualifiers through
+`BeanManager.getInjectableReference`. Each new reference has a creational
+context tied to the original owner. `Bean.getInjectionPoints()` exposes
+the replacement after notification. A custom target or producer that
+performs its own injection controls that operation.
+
+For declarations covered by portable injection point observers, the linker
+can defer missing or ambiguous direct dependencies until startup. The
+container validates the final injection points after `AfterBeanDiscovery`
+and before `AfterDeploymentValidation`, including beans that have never
+been instantiated. Missing or ambiguous dependencies at that stage fail
+deployment. CDI provider lookups defer resolution to `get()`. Invalid class
+metadata still fails at link time.
+
+`ProcessInjectionPoint.configureInjectionPoint()` copies the current point
+once per observer. The type, qualifiers, delegate flag and transient flag
+can change. Adding qualifiers removes the implicit `@Default`. The next
+observer sees the updated point, while observer matching still uses the
+original type. The declaring bean, member and annotated site are preserved.
+Calling both `setInjectionPoint` and `configureInjectionPoint` in the same
+observer raises `IllegalStateException`.
+
+These notifications precede the corresponding `ProcessBeanAttributes<T>`,
+which matches the managed class or product type and exposes the annotated
+declaration and its attributes. Attribute replacement and configuration
+and bean vetoes remain unsupported.
+
+Bean registration notifications follow attribute discovery. `ProcessBean<T>`
+matches the declaring class, including for producers. `ProcessManagedBean<T>`
+selects class beans. `ProcessProducerMethod` and `ProcessProducerField`
+match the product type first and the declaring class second. Events expose
+the manager's cached bean, its annotated declaration and the disposed
+parameter when one exists. These checks cover ordinary WAR beans. Synthetic
+beans, session beans and invoker configuration remain outside this path.
+
+A build-compatible extension annotated with
+`@SkipIfPortableExtensionPresent` is skipped when the named portable
+extension is registered. Without that registration its callbacks run as usual.
+
+For WARs, the compiler reads `BuildCompatibleExtension` service descriptors
+and calls `@Discovery` methods in ascending priority order before resolving
+injection points. Each provider has one instance during discovery. Methods
+can take no arguments or combine `ScannedClasses`, `Messages` and
+`MetaAnnotations` in any order. Adding one class from a library with
+discovery disabled leaves its other classes excluded.
+
+`MetaAnnotations.addQualifier` enables qualifier matching, including member
+values. A stereotype registered by `addStereotype` can supply a scope via
+`ClassConfig.addAnnotation(Class)` for a bean already discovered or explicitly
+added to the scan. The compiler keeps these changes separate from Java
+reflection. Interceptor metadata includes bindings added with
+`addInterceptorBinding`. Custom contexts, configuration inspection, annotation
+removal and annotation instances as configuration arguments are unsupported.
+
+After discovery, the compiler invokes `@Enhancement` methods in priority
+order on the same extension instances. Each callback takes a class, field
+or method configuration or its corresponding language model interface,
+plus optional `Messages`. The compiler matches `types`, `withSubtypes` and
+`withAnnotations` against scanned classes. An annotation on a member
+can select its class or a subclass. Member callbacks visit fields and
+methods in the application superclass chain, including private members,
+hidden fields and overridden methods. Only the selected class contributes
+constructors. Synthetic members are excluded. `FieldInfo.declaringClass()`
+and `MethodInfo.declaringClass()` identify the original declaration.
+
+The injector tracks each enhanced member by selected bean, declaring class,
+name and JVM descriptor. A child-specific injection marker or parameter
+qualifier leaves the parent and sibling beans unchanged. Run
+`bash tests/compare-servlet-cdi-inherited.sh` for the Weld comparison.
+
+`ClassConfig`, `FieldConfig` and `MethodConfig` support `info()` and
+`addAnnotation(Class)`. Declaration information covers names, access flags
+and constructor identification. Added markers participate in CDI injection,
+scope and qualifier resolution. Overloads have separate configurations
+keyed by JVM descriptor. Enhanced producer, observer and disposer
+registration on inherited members and full language model navigation
+remain unsupported.
+
+`MethodConfig.parameters()` and `MethodInfo.parameters()` return parameters
+in declaration order for methods and constructors. Parameter names come from
+the class file's `MethodParameters` attribute and fall back to `arg0`, `arg1`
+and so on. `ParameterConfig.info()` exposes `name()` and `declaringMethod()`.
+Use `ParameterConfig.addAnnotation(Class)` to add a marker qualifier at one
+position. The compiler keeps other parameters and overloads independent.
+Run `bash tests/compare-servlet-cdi-parameters.sh` for the Weld comparison
+with and without `javac -parameters`.
+
+For enhanced injection points, `getAnnotation(Class)`, `isAnnotationPresent`
+and `getAnnotations()` on the CDI field, declaring callable and declaring
+type include markers added by the extension. The underlying Java reflection
+objects keep their original annotations. As in Weld 6.0.3, the CDI default
+method `getAnnotations(Class)` delegates to reflection and returns only
+annotations visible there. Adding a marker to a method leaves the annotations
+on its parameters unchanged.
+
+The compiler runs these methods in a temporary Wasm module with bounded
+fuel, memory and output. Calls requiring application host services or WASI
+trap during compilation. The CLI prints information and warnings to stderr.
+The compiler collects errors across extension callbacks and rejects the WAR
+if any were reported. For `error(Exception)` it reports the
+exception message. It does not render source locations for overloads with
+an annotation target, bean or observer.
+
+After applying enhancements and reading bean descriptors, the compiler runs
+`@Registration(types = ...)` methods with one `BeanInfo`, `InterceptorInfo`
+or `ObserverInfo` and optional `Messages`.
+Each matching class bean, producer method or producer field is reported once
+per callback. Selection respects `@Typed`. Registration exposes the bean kind,
+declaring class, producer member, name, scope, alternative flag and priority.
+A callback can keep this metadata for validation without creating the bean.
+Run `bash tests/compare-servlet-cdi-registration.sh` to compare against Weld.
+
+After the first registration pass, `@Synthesis` callbacks receive
+`SyntheticComponents` and optional `Messages`. The compiler passes new
+beans to matching `@Registration` callbacks before validation. Class-based
+`addBean`, `type`, `scope`, marker qualifiers, names, alternatives, priorities,
+`createWith` and `disposeWith` are supported. The creator and optional
+disposer must each have a no-argument constructor. Both receive an
+`Instance<Object>` lookup and parameters from `withParam` for `String`,
+`boolean`, `int`, `long`, `double` and `Class`. Use wrapper classes such as
+`Long.class` to retrieve primitive values.
+
+Run `bash tests/compare-servlet-cdi-synthesis.sh` to check the phase order,
+creation, qualified injection, lookup and scope behavior. For generated
+beans javawc returns true from `BeanInfo.isSynthetic()`. Weld 6.0.3 returns
+false in this test, so the script checks this flag separately.
+
+Run `bash tests/compare-servlet-cdi-synthetic-disposal.sh` to compare
+parameter values during creation and disposal, reverse-order destruction
+of dependent products and destruction through an application-scoped proxy.
+Language-model builder arguments, stereotypes and array, enum, annotation
+and invoker parameters remain unsupported.
+
+`SyntheticComponents.addObserver(Class)` accepts a declaring class, marker
+qualifiers, priority, async flag, transaction phase, scalar parameters and
+an `observeWith` callback. The default declaring class is the extension.
+The second registration pass includes new observers. At delivery,
+`EventContext` carries the event and metadata with its runtime class and
+qualifiers, including those supplied by `Event.select`.
+`EventMetadata.getInjectionPoint()` resolves the original injected field or
+parameter. Selected emitters and asynchronous notifications retain that site.
+Container lifecycle events have no injection point. The linker includes the
+reflection lookup only when the getter is reachable.
+Run `bash tests/compare-servlet-cdi-synthetic-observer.sh` to compare
+registration, synchronous delivery and `fireAsync` with Weld. The test uses
+a direct executor and does not require worker threads.
+
+Methods with `@Observes` or `@ObservesAsync` can take `EventMetadata`
+alongside injected dependencies. An injected `Event<Box<String>>` reports
+a `ParameterizedType` when the payload class is `Box`. Run
+`bash tests/compare-servlet-cdi-event-metadata.sh` to compare typed event
+routing, qualifiers and injection sites against Weld.
+
+The linker follows superclass and interface signatures to infer a subclass's
+type arguments from the injected event type. It uses these arguments for
+both observer matching and `EventMetadata.getType()`. For example, firing a
+`Reverse<X, Y> implements Pair<Y, X>` through `Event<Pair<Integer, String>>`
+reports `Reverse<String, Integer>`. Concrete subclasses with fixed arguments
+can reach parameterized observers even through `Event<Object>`. When the
+signature leaves variables unbound, the runtime cannot recover them from
+the erased object. Run `bash tests/compare-servlet-cdi-event-inheritance.sh`
+for the Weld comparison.
+
+`Event.select(TypeLiteral, ...)` uses the class file signature of the
+literal subclass to recompute observer matches and the selected event type.
+Further selections retain the original injection site and accumulate
+qualifiers without changing sibling selections. Literals whose type
+variables remain unresolved are rejected at selection time. Run
+`bash tests/compare-servlet-cdi-event-selection.sh` for generic, wildcard
+and inherited events, including asynchronous delivery with a direct executor.
+
+Observer callbacks match the raw observed event class and its supertypes.
+Ordinary synchronous and asynchronous observers expose the declaring bean,
+method, event parameter, priority, reception and transaction phase. The
+event type view supports class declarations and the generic class of a
+parameterized event. Reporting the phase does not schedule a transaction.
+Run `bash tests/compare-servlet-cdi-observers.sh` to compare registration
+and synchronous event delivery against Weld.
+
+Interceptors enabled by `@Priority` or by the archive's `beans.xml` participate
+in both `BeanInfo` and `InterceptorInfo` callbacks. The extension can inspect
+interception types and binding annotation names and declarations. Run
+`bash tests/compare-servlet-cdi-interceptors.sh` to compare this metadata
+against Weld. Build-time binding member values, qualifier and type argument collections,
+and `InvokerFactory` parameters remain unsupported.
+
+`BeanManager.resolveInterceptors` filters enabled interceptors by interception
+type and supplied bindings. It preserves priority and XML ordering. Descriptor
+lookups expose binding annotations without instantiating interceptors.
+Bindings declared on other binding annotations are expanded during linking.
+The comparison in `tests/compare-servlet-cdi-manager-interceptors.sh`
+covers direct `AROUND_INVOKE` and `POST_CONSTRUCT` calls.
+
+`Interceptor.intercept` runs inherited callbacks on the supplied instance,
+starting with the superclass. The callbacks share a wrapper that forwards
+parameters, target, timer and context data to the caller's `InvocationContext`.
+After the last callback, `proceed()` invokes the caller's continuation.
+Returning early skips the remaining callbacks. Repeating `proceed()` replays
+the remaining chain, including after a caught Java exception. Run
+`tests/compare-servlet-cdi-interceptor-chain.sh` for the Weld comparison.
+Checked exceptions can propagate directly from the SPI call. The runtime
+does not implement Weld's vendor-specific exception wrapper.
+
+For injected class beans, the compiler links `@AroundInvoke` methods to
+matching business methods using class and method bindings. Prioritized
+interceptors run before those selected by the archive's `beans.xml`.
+Each contextual instance owns its interceptor instances. Each invocation
+has its own parameter array, context data map and position in the chain.
+An interceptor can change the parameters, call `proceed()`, handle a Java
+exception or return directly. Run `bash tests/compare-servlet-cdi-invoke.sh`
+to compare application-scoped and dependent beans with Weld over two requests.
+
+At invocation time, `getInterceptorBindings()` exposes the effective binding
+annotations as an immutable set. A method annotation replaces the same
+class annotation, including its defaults. Members marked `@Nonbinding`
+are readable but do not affect interceptor selection. The typed lookups
+return null or an empty set when no binding matches. Run
+`bash tests/compare-servlet-cdi-bindings.sh` to compare these results and
+application-defined invocation contexts with Weld.
+
+For repeatable bindings, the linker checks the container declared by
+`@Repeatable` before expanding its contents. All distinct required values
+must match. A method binding replaces all class bindings of the same type.
+The invocation context retains the other binding types and collapses equal
+annotations. Run `bash tests/compare-servlet-cdi-repeatable.sh` for the Weld
+comparison, including unrelated annotation arrays.
+
+Class bindings also select `@PostConstruct` and `@PreDestroy` interceptors,
+including for beans without their own callbacks. Field and initializer
+injection precede the post-construct chain. The same interceptor instance
+can participate in initialization, business calls and destruction.
+Lifecycle `proceed()` runs the next interceptor or the bean callbacks and
+returns null for void callbacks. Method, constructor and timer queries
+return null. Reading or replacing parameters throws `IllegalStateException`.
+Run `bash tests/compare-servlet-cdi-life-intercept.sh` to compare dependent
+instance creation and explicit destruction with Weld.
+
+For class beans, `@AroundConstruct` wraps the constructor selected by CDI.
+Constructor-level bindings override class bindings for this phase. The
+context exposes the selected constructor and its injectable arguments.
+The target becomes visible only after the constructor returns. Field
+injection and post-construct callbacks run after the chain completes.
+Returning without constructing the target causes a `CreationException`.
+Run `bash tests/compare-servlet-cdi-construct.sh` to compare constructor
+metadata, argument replacement, initialization order and failed creation
+against Weld.
+
+Primitive argument
+replacement currently requires the corresponding wrapper type. The
+comparison does not cover self-invocation, producer results or passivation.
+
+After linking the WAR and before returning the Wasm bytes, the compiler
+runs `@Validation` methods in ascending priority order. These methods take
+no arguments or receive `Messages`. They share the earlier extension
+instances and the same execution budget. Deployment metadata is frozen
+during validation. A reported discovery error still permits validation
+to run if linking succeeds. The CLI combines diagnostics and rejects the
+deployment when any phase reports errors.
+
+Run `bash tests/compare-servlet-cdi-validation.sh` for the Weld comparison
+of phase order, a validation-only provider and error aggregation.
+
+Run `bash tests/compare-servlet-cdi-discovery.sh` to compare WAR behavior
+with Weld SE both with and without a registered provider. The failure case
+checks that errors from two callbacks are reported together and that the
+compiler does not create a Wasm file for the rejected deployment.
 
 Each `@Dependent` injection or provider lookup creates a separate instance.
 When the owning component shuts down, javawc invokes its `@PreDestroy`
@@ -5534,6 +6525,35 @@ objects for parameterized supertypes. Run
 `bash tests/compare-servlet-cdi-metadata.sh` to compare managed beans and
 producer methods with Weld.
 
+For a dependent producer, `Instance.destroy(product)` and
+`Instance.Handle.close()` match the returned Java reference and dispose
+the associated producer arguments. Closing a handle before its first
+successful lookup leaves it available. A null result also allows a retry.
+The owning context retains the null result for its disposer until release.
+Once the handle has destroyed a non-null reference, further calls to
+`get()` throw `IllegalStateException`.
+
+A dependent bean or producer can receive the current
+`InjectionPoint`. The linker specializes factories that need the caller's
+metadata. Nested producer calls retain distinct sites, even when two
+sites differ only in a `@Nonbinding` qualifier member. The metadata
+includes the declaring bean, resolved type, member, annotated field or
+parameter, qualifiers and transient flag. This path covers direct field,
+constructor and initializer injection. It also covers lookups through an
+injected `Provider<T>` or `Instance<T>`, including iterators and handles.
+In these lookups, `InjectionPoint.getType()` describes `T` while
+`getAnnotated().getBaseType()` describes the declared wrapper type.
+A child of an injected `Instance` reports the type selected by class or
+`TypeLiteral` and the merged qualifier set. Its annotated member still
+describes the original injection site. Iterators and handles retain that
+selection. Parent and sibling views share the dependent destruction queue
+and keep independent metadata. A standalone `BeanManager.createInstance()`
+selection reports its type and qualifiers with no declaring bean, member
+or annotated declaration. `BeanManager.getReference()` supplies a null
+injection point. Run `bash tests/compare-servlet-cdi-current-point.sh`,
+`bash tests/compare-servlet-cdi-selected-point.sh` and
+`bash tests/compare-servlet-cdi-manager-current-point.sh` to compare with Weld.
+
 `Bean.getInjectionPoints()` returns a cached set for each descriptor. For a
 managed bean it includes injected fields, constructor parameters and
 initializer parameters. For a producer method it includes the method's
@@ -5541,8 +6561,14 @@ parameters. Inherited fields use the resolved generic type. The linker emits
 these reflection records only when the getter is reachable. Run
 `bash tests/compare-servlet-cdi-points.sh` to compare the owner, members,
 qualifiers, field annotations, flags and parameter positions with Weld.
-The annotated model is partial. In particular, the site views do not yet
-implement `getTypeClosure()` or `getDeclaringType()`.
+The annotated view keeps the declaration's original generic type. For
+example, an inherited field declared as `T` has a type variable as its
+annotated base type, while its injection point reports the resolved type.
+`getTypeClosure()` includes parameterized supertypes. `getDeclaringType()`
+links back to the declaring class and exposes its fields, methods and
+constructors, including private members. The annotated member lists cover
+the application class hierarchy and exclude synthetic declarations.
+The injector still omits overridden initializers from the injection points.
 Declaring conflicting scopes on one bean is a deployment error.
 
 The WAR runtime injects a `Conversation` proxy. A transient conversation
@@ -8899,3 +9925,85 @@ bytes for the [file output probe](../tests/fixtures/PrintFileProbe.java) and
 `bash tests/compare-runtime.sh --print-writer` to check stream output,
 formatting and error handling.
 [Java PrintWriter](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/io/PrintWriter.html)
+
+## jdk.unsupported
+
+The Rust runtime supplies compatibility classes for the three packages
+exported by this module. The deployment does not link an OpenJDK image.
+`com.sun.nio.file` options are enum values. Linux watch registration accepts
+sensitivity modifiers and rejects recursive `FILE_TREE` registration.
+`DIRECT` is omitted for Java 8.
+
+`sun.misc.Signal` uses Linux guest signal numbers. Each handled `raise`
+schedules a separate guest daemon in the system thread group. It captures
+the handler and signal object registered at the time of the call. Delivery
+uses cooperative scheduling and follows the guest thread's uncaught exception
+path. The runtime does not send or intercept host OS signals, coalesce pending
+signals or model all of HotSpot's reserved signals.
+Run `bash tests/compare-signal-thread.sh` to compare the current JDK with
+the corresponding target. Pass target versions as arguments to compare
+multiple targets with one reference JDK.
+
+`Unsafe` layout constants describe a 64-bit guest with
+compressed references. Application calls to `getUnsafe()` throw
+`SecurityException`. The private `theUnsafe` field supports reflective access.
+Aligned accesses use the array element type directly. Other numeric views
+use little-endian byte offsets into primitive array storage. Instance and
+static field offsets are opaque tokens scoped to the singleton. They refer
+to the same storage used by ordinary Java field accesses. Reflection rules
+still constrain writes to final fields. The runtime supports plain, volatile
+and ordered accesses, compare-and-swap, get-and-set and integer addition.
+Fences rely on cooperative guest scheduling. These tests do not establish
+cross-thread memory ordering.
+
+`allocateMemory`, `reallocateMemory` and `freeMemory` operate on WasmGC byte
+arrays. Guest addresses are checked against live allocations before use.
+Each allocation fits in a signed 32-bit length. Java 25 uses a shared arena
+per allocation and supports numeric access to live byte-backed arena storage.
+`copyMemory` handles overlapping ranges and primitive array storage.
+The address space does not expose host pointers. Mapped regions and direct
+buffers outside the arena registry are not general-purpose Unsafe addresses.
+
+`park` and `unpark` share permits with `LockSupport`. `getLoadAverage` uses
+host OS metrics. `invokeCleaner` detaches the backing of an owning direct
+buffer and rejects heap buffers and borrowed views. Outstanding views retain
+their storage until collection. Immediate OS unmapping is not guaranteed.
+
+`allocateInstance` initializes linked concrete application classes and
+allocates zeroed objects without calling their constructors. Availability
+for runtime-defined and platform classes depends on the linked metadata.
+Run `bash tests/compare-unsafe.sh` for the array, field, allocation, native
+memory and runtime probes. The runtime probe requires Java 11 or newer.
+`JAVAWC_TEST_RELEASES="8 11 17 21 25"` compares all guest targets against
+the selected reference JVM. The first four probes use Java 8 classfiles.
+Run `bash tests/compare-unsafe-foreign.sh` for Java 25 arena interoperability
+and `bash tests/compare-unsafe-declarations.sh` for public Unsafe signatures.
+`bash tests/check-unsafe-guest-bounds.sh` checks range errors, failed resize
+and retired addresses in the guest only. These invalid address cases are
+excluded from the OpenJDK comparison.
+
+`sun.reflect.ReflectionFactory` uses linked class metadata for externalization,
+serialization hooks, static initializer detection and persistent fields.
+For linked application classes, both `newConstructorForSerialization`
+overloads can create an instance while bypassing serializable subclass
+constructors. Automatic selection uses the first non-serializable superclass
+and its accessible no-argument constructor. Explicit selection accepts
+ancestor constructors with arguments and preserves the identity of a
+constructor declared by the target itself. Generated constructors are
+excluded from ordinary reflective lookup. Runtime-defined classes and
+platform classes beyond `Object` are outside this path.
+Run `bash tests/compare-serialization-constructor.sh` to compare with OpenJDK.
+
+On the Java 25 target, `defaultReadObjectForSerialization` and
+`defaultWriteObjectForSerialization` create typed handles for linked
+serializable application classes. They call the guest stream's overridable
+`readFields`, `putFields` and `writeFields` methods. Reads stage the values
+before updating the receiver. Records, enums, interfaces, arrays,
+externalizable classes and classes with unmatched persistent fields return
+`null`. The handles do not cover runtime-defined or platform classes.
+Run `bash tests/compare-serialization-defaults.sh` with JDK 25 to compare
+stream callbacks, field values, exceptions and the virtual class's public
+declarations.
+
+Run `bash tests/compare-jdk-unsupported.sh` and
+`bash tests/compare-extended-watch.sh` on Linux to compare with OpenJDK.

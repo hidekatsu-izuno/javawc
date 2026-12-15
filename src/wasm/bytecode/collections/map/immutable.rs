@@ -2,6 +2,7 @@
 
 mod factory;
 mod view;
+mod wire;
 
 use super::*;
 use crate::{
@@ -45,6 +46,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Entry(bool),
     Singleton,
     Init,
+    Replace,
+    Resolve,
     Lookup(Key, Class),
     ContainsValue(Class),
     Hash(Class),
@@ -65,6 +68,8 @@ impl Method {
         (Map, "entry", ENTRY_PAIR) => Self::Entry(false),
         (MapEntry, "copyOf", COPY_ENTRY) => Self::Entry(true),
         (Collections, "singletonMap", PAIR_MAP) => Self::Singleton,
+        (ImmutableMap1 | ImmutableMapN, "writeReplace", NEXT) => Self::Replace,
+        (CollSer, "readResolve", NEXT) => Self::Resolve,
         (ImmutableMapN, "<init>", PAIRS) => Self::Init,
         (ImmutableMap1 | ImmutableMapN | SingletonMap, "get", GET) => Self::Lookup(Key::Get, class),
         (ImmutableMap1 | ImmutableMapN | SingletonMap, "getOrDefault", PAIR) => Self::Lookup(Key::Default, class),
@@ -119,6 +124,7 @@ impl Method {
         match self {
             Self::OfEntries => PUBLIC | STATIC | VARARGS,
             Self::Of(_) | Self::Entry(_) | Self::CopyMap | Self::Singleton => PUBLIC | STATIC,
+            Self::Replace | Self::Resolve => crate::java::classfile::PRIVATE,
             Self::Init => 0,
             _ => PUBLIC,
         }
@@ -151,6 +157,8 @@ impl Method {
                 code.push(W::StructNew(map));
                 vec![]
             }
+            Self::Replace => wire::replace(class, linker, &mut code)?,
+            Self::Resolve => wire::resolve(class, linker, &mut code)?,
             Self::Init => factory::initialize(class, linker, &mut code)?,
             Self::Lookup(operation, kind) => lookup(class, kind, operation, linker, &mut code)?,
             Self::ContainsValue(kind) => contains_value(class, kind, linker, &mut code)?,

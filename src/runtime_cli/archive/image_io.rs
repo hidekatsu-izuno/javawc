@@ -1,14 +1,20 @@
 //! Keep encoded bytes and straight-alpha RGBA on the host only for the duration
 //! of one codec call. Java retains the resulting packed pixels in WasmGC.
 mod gif_codec;
+mod gray_png;
+mod jpeg;
+mod jpeg_huffman;
+mod jpeg_tables;
+mod png_output;
+mod reader;
 mod tiff;
 use super::http::{GuestArray, string};
 use crate::runtime_cli::http_io::bytes_array;
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use skia_rs::core::{AlphaType, ColorType};
 use skia_rs_codec::{
-    BmpEncoder, EncoderQuality, Image, ImageEncoder, ImageFormat, ImageInfo, JpegEncoder,
-    PngEncoder, WbmpEncoder, decode_image, get_image_dimensions,
+    BmpEncoder, Image, ImageEncoder, ImageFormat, ImageInfo, PngEncoder, WbmpEncoder, decode_image,
+    get_image_dimensions,
 };
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, Val};
 
@@ -18,7 +24,23 @@ fn valid_size(width: i32, height: i32) -> bool {
     width > 0 && height > 0 && width.checked_mul(height).is_some_and(|n| n <= MAX_PIXELS)
 }
 
+// Intersect the source region with the raster before applying offsets.
+// Avoid adding an untrusted extent to its origin or rounding up with step-1.
+fn samples(origin: i32, extent: i32, limit: i32, offset: i32, step: i32) -> Option<(i32, i32)> {
+    if origin < 0 || origin >= limit || step <= 0 || !(0..step).contains(&offset) {
+        return None;
+    }
+    let available = extent.min(limit - origin);
+    if available <= offset {
+        return None;
+    }
+    Some((origin + offset, 1 + (available - offset - 1) / step))
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    reader::link(linker)?;
+    jpeg::link(linker)?;
+    gray_png::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::ImageDecode.name(),
@@ -41,8 +63,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             {
                 return Ok((template, 0, 0, 0));
             }
+            if format == ImageFormat::Png
+                && let Some(gray) = gray_png::Gray::decode(&bytes)
+            {
+                return gray.into_guest(&mut caller, template);
+            }
             let image = if tiff {
-                tiff::decode(&bytes)
+                tiff::decode(&bytes, 0)
             } else {
                 get_image_dimensions(&bytes)
                     .ok()
@@ -101,6 +128,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          height: i32,
          kind: i32,
          release: i32,
+         options: Option<GuestArray>,
          template: GuestArray|
          -> Result<(GuestArray, i32)> {
             let name = string(&mut caller, &name)?;
@@ -110,10 +138,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 None
             } else {
                 Some(match name.as_str() {
-                    "jpeg" | "jpg" | "JPEG" | "JPG" if opaque => ImageFormat::Jpeg,
+                    "jpeg" | "jpg" | "JPEG" | "JPG" if opaque && kind != 11 => ImageFormat::Jpeg,
                     // Java 8 tries the writer and reports a codec failure. Later
                     // releases reject images with alpha during writer selection.
-                    "jpeg" | "jpg" | "JPEG" | "JPG" if release == 8 => return Ok((template, -1)),
+                    "jpeg" | "jpg" | "JPEG" | "JPG" if release == 8 && !opaque => {
+                        return Ok((template, -1));
+                    }
                     "gif" | "GIF" => ImageFormat::Gif,
                     "png" | "PNG" => ImageFormat::Png,
                     "bmp" | "BMP" if opaque && kind != 11 => ImageFormat::Bmp,
@@ -124,22 +154,156 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if !valid_size(width, height) || pixels.len(&caller)? != (width * height) as u32 {
                 return Ok((template, -1));
             }
+            let stride = width;
+            let mut params = [1, 0, 0, 0, 0, width, height, 1, 1, 0, 0, 75, 0, 0, 0, 0, 3];
+            if let Some(options) = options {
+                // Older compiled writers have no BMP orientation slot.
+                let len = (options.len(&caller)? as usize).clamp(12, params.len());
+                options.copy_i32_range_to_slice(&mut caller, 0, &mut params[..len])?;
+            }
+            let [
+                compression,
+                tile_width,
+                tile_height,
+                x,
+                y,
+                w,
+                h,
+                dx,
+                dy,
+                ox,
+                oy,
+                quality,
+                orientation,
+                progressive,
+                optimize,
+                share_tables,
+                compression_mode,
+            ] = params;
+            if format.is_none() && matches!(compression, 2..=4) && kind != 12 {
+                // CCITT requires a one-bit sample. Do not quantize RGB silently.
+                return Ok((template, -1));
+            }
+            let top_down = format == Some(ImageFormat::Bmp) && orientation != 0;
+            let Some((x, width)) = samples(x, w, width, ox, dx) else {
+                return Ok((template, -1));
+            };
+            let Some((y, height)) = samples(y, h, height, oy, dy) else {
+                return Ok((template, -1));
+            };
             let mut rgba = Vec::with_capacity((width * height * 4) as usize);
             let mut packed = [0i32; 4096];
-            let mut offset = 0;
-            while offset < width * height {
-                let n = packed.len().min((width * height - offset) as usize);
-                pixels.copy_i32_range_to_slice(&mut caller, offset as u32, &mut packed[..n])?;
-                for pixel in &packed[..n] {
-                    let [a, r, g, b] = pixel.to_be_bytes();
-                    rgba.extend_from_slice(&[r, g, b, a]);
+            let mut copy = |mut offset: i32, mut count: i32| -> Result<()> {
+                while count > 0 {
+                    let n = count.min(1 + (packed.len() as i32 - 1) / dx);
+                    let span = ((n - 1) * dx + 1) as usize;
+                    pixels.copy_i32_range_to_slice(
+                        &mut caller,
+                        offset as u32,
+                        &mut packed[..span],
+                    )?;
+                    for pixel in packed[..span].iter().step_by(dx as usize) {
+                        let [a, r, g, b] = pixel.to_be_bytes();
+                        rgba.extend_from_slice(&[r, g, b, a]);
+                    }
+                    count -= n;
+                    if count > 0 {
+                        offset += n * dx;
+                    }
                 }
-                offset += n as i32;
+                Ok(())
+            };
+            // The BMP encoder reverses rows. Reverse the sampled input once
+            // during transfer so a negative DIB height needs no extra buffer.
+            if top_down {
+                for i in (0..height).rev() {
+                    copy((y + i * dy) * stride + x, width)?;
+                }
+            } else if width == stride && dy == 1 {
+                copy(y * stride, width * height)?;
+            } else {
+                for i in 0..height {
+                    copy((y + i * dy) * stride + x, width)?;
+                }
             }
             if format == Some(ImageFormat::Gif) {
                 let Some(bytes) = gif_codec::encode(width, height, rgba) else {
                     return Ok((template, -1));
                 };
+                return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
+            }
+            let quality = quality.clamp(0, 100) as u8;
+            if format == Some(ImageFormat::Jpeg) {
+                let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
+                    return Ok((template, -1));
+                };
+                if compression_mode == 0 {
+                    return Ok((template, -1));
+                }
+                let tables = if let Some(opts) = options {
+                    jpeg::tables(&mut caller, opts, 17)?
+                } else {
+                    vec![]
+                };
+                let mut bytes = Vec::new();
+                let mut encoder = jpeg_encoder::Encoder::new(&mut bytes, quality);
+                let mut wide = false;
+                let mut color = jpeg_encoder::ColorType::Rgba;
+                if !tables.is_empty() && compression_mode == 3 {
+                    let Some(q) = jpeg_tables::read_quantizers(&tables, true) else {
+                        return Ok((template, -1));
+                    };
+                    wide = q.iter().flatten().any(|&v| v > 255);
+                    color =
+                        jpeg_tables::prepare_pixels(&mut rgba, w, h, &q, encoder.sampling_factor());
+                    jpeg_tables::configure(&mut encoder, &q);
+                }
+                encoder.set_progressive(progressive != 0);
+                encoder.set_optimized_huffman_tables(optimize != 0);
+                if encoder.encode(&rgba, w, h, color).is_err() {
+                    return Ok((template, -1));
+                }
+                if !tables.is_empty() {
+                    let mut emitted = Vec::new();
+                    let keep = progressive != 0 || optimize != 0;
+                    if jpeg_tables::separate(&mut bytes, 0, &mut emitted, keep, wide).is_none()
+                        || (!keep
+                            && jpeg_huffman::Recode::new(&emitted, &tables)
+                                .and_then(|map| map.apply(&mut bytes, 0))
+                                .is_none())
+                    {
+                        return Ok((template, -1));
+                    }
+                }
+                return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
+            }
+            if format == Some(ImageFormat::Png)
+                && (progressive != 0 || matches!(compression_mode, 0 | 2))
+            {
+                let output = png_output::Output {
+                    width: width as usize,
+                    height: height as usize,
+                    depth: png::BitDepth::Eight,
+                    color: if opaque {
+                        png::ColorType::Rgb
+                    } else {
+                        png::ColorType::Rgba
+                    },
+                    interlaced: progressive != 0,
+                    compression: compression_mode,
+                    quality: quality.into(),
+                };
+                let channels = output.color.samples();
+                let bytes = output.encode(|x, y, step, _, row| {
+                    let start = (y * output.width + x) * 4;
+                    for (dst, src) in row
+                        .chunks_exact_mut(channels)
+                        .zip(rgba[start..].chunks_exact(4).step_by(step))
+                    {
+                        dst.copy_from_slice(&src[..channels]);
+                    }
+                    Ok(())
+                })?;
                 return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
             }
             let info = ImageInfo::new(
@@ -156,18 +320,33 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok((template, -1));
             };
             let Some(format) = format else {
-                let Some(bytes) = tiff::encode(&image, opaque) else {
+                let tables = if compression == 7 && share_tables != 0 {
+                    let mut data = vec![0u8; template.len(&caller)? as usize];
+                    template.copy_i8_range_to_slice(&mut caller, 0, &mut data)?;
+                    Some(data)
+                } else {
+                    None
+                };
+                let Some(bytes) = tiff::encode(
+                    &image,
+                    opaque,
+                    compression,
+                    tile_width,
+                    tile_height,
+                    quality,
+                    tables.as_deref(),
+                ) else {
                     return Ok((template, -1));
                 };
                 return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
             };
             let encoded = match format {
-                ImageFormat::Jpeg => {
-                    JpegEncoder::with_quality(EncoderQuality::new(75)).encode_bytes(&image)
-                }
                 ImageFormat::Png => PngEncoder::new().encode_bytes(&image),
                 ImageFormat::Bmp => BmpEncoder::new().encode_bytes(&image).map(|mut bytes| {
                     opaque_bmp(&mut bytes, width as usize, height as usize);
+                    if top_down {
+                        bytes[22..26].copy_from_slice(&(-height).to_le_bytes());
+                    }
                     bytes
                 }),
                 ImageFormat::Wbmp => WbmpEncoder::new().encode_bytes(&image),

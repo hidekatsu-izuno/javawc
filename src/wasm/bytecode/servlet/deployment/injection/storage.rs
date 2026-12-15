@@ -1,6 +1,7 @@
 //! Storage shared by managed beans and producer results. Slot numbers are
 //! allocated after linking dependencies, before emitting the factory body.
 use super::*;
+pub(in crate::wasm::bytecode) mod custom;
 
 pub(super) enum Storage {
     Dependent,
@@ -117,14 +118,65 @@ impl Storage {
 
     pub(super) fn publish<R: Read + Seek>(
         self,
+        bean: &Bean,
+        unwrap: &[W<'static>],
         callbacks: Vec<u32>,
         proxy: Option<u32>,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
-        if let Some(proxy) = proxy {
+        if !matches!(self, Self::Dependent) {
             let release = linker.dependents()?.release;
-            self.destroy(proxy, &callbacks, release, &mut linker.client_destruction);
+            if let Some(proxy) = proxy {
+                let code = &mut linker.client_destruction;
+                code.extend([
+                    W::LocalGet(0),
+                    W::GlobalGet(proxy),
+                    W::RefEq,
+                    W::If(BlockType::Empty),
+                ]);
+                self.destroy(&callbacks, release, 1, code);
+                code.extend([W::Return, W::End]);
+            }
+            let id = linker.context_id(bean);
+            let factory = linker.context_factory(bean);
+            let code = &mut linker.context_operations;
+            code.extend([
+                W::LocalGet(0),
+                W::I32Const(id),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+            ]);
+            // Peek at the existing instance without invoking its factory.
+            self.read(false, code);
+            code.extend([
+                W::LocalTee(2),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::RefNull(NULL_REF),
+                W::Return,
+                W::End,
+                W::LocalGet(2),
+            ]);
+            code.extend_from_slice(unwrap);
+            code.extend([
+                W::Return,
+                W::End,
+                W::LocalGet(1),
+                W::I32Const(1),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::RefNull(NULL_REF),
+                W::RefNull(NULL_REF),
+                W::Call(factory),
+                W::Return,
+                W::End,
+            ]);
+            self.destroy(&callbacks, release, 2, code);
+            code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
         }
         match self {
             Self::Dependent => {}
@@ -157,22 +209,15 @@ impl Storage {
         Ok(())
     }
 
-    // One branch per normal-scoped bean, keyed by the canonical client proxy.
-    // Detach before running callbacks so reentrant lookups see a fresh instance.
-    fn destroy(&self, proxy: u32, callbacks: &[u32], release: u32, code: &mut Vec<W<'static>>) {
-        code.extend([
-            W::LocalGet(0),
-            W::GlobalGet(proxy),
-            W::RefEq,
-            W::If(BlockType::Empty),
-        ]);
+    fn read(&self, take: bool, code: &mut Vec<W<'static>>) {
         match self {
             Self::Dependent => unreachable!(),
-            Self::Global { index, .. } => code.extend([
-                W::GlobalGet(*index),
-                W::RefNull(NULL_REF),
-                W::GlobalSet(*index),
-            ]),
+            Self::Global { index, .. } => {
+                code.push(W::GlobalGet(*index));
+                if take {
+                    code.extend([W::RefNull(NULL_REF), W::GlobalSet(*index)]);
+                }
+            }
             Self::Context {
                 guard,
                 thread,
@@ -187,27 +232,41 @@ impl Storage {
                     code.push(W::Call(*get));
                 }
                 // Negative slots request an atomic take from the host context.
-                code.extend([W::I32Const(!*slot), W::RefNull(NULL_REF), W::Call(*access)]);
+                code.extend([
+                    W::I32Const(if take { !*slot } else { *slot }),
+                    W::RefNull(NULL_REF),
+                    W::Call(*access),
+                ]);
             }
         }
+    }
+
+    // Detach before running callbacks so reentrant lookups see a fresh instance.
+    fn destroy(&self, callbacks: &[u32], release: u32, instance: u32, code: &mut Vec<W<'static>>) {
+        self.read(true, code);
+        let failure = instance + 1;
         code.extend([
-            W::LocalTee(1),
+            W::LocalTee(instance),
             W::RefIsNull,
+            W::I32Eqz,
             W::If(BlockType::Empty),
-            W::Return,
-            W::End,
         ]);
         for &method in callbacks.iter().chain(std::iter::once(&release)) {
-            remember_failure_at([W::LocalGet(1), W::Call(method)], 2, 3, code);
+            remember_failure_at(
+                [W::LocalGet(instance), W::Call(method)],
+                failure,
+                failure + 1,
+                code,
+            );
         }
         code.extend([
-            W::LocalGet(2),
+            W::LocalGet(failure),
             W::RefIsNull,
+            W::I32Eqz,
             W::If(BlockType::Empty),
-            W::Return,
-            W::End,
-            W::LocalGet(2),
+            W::LocalGet(failure),
             W::Throw(TAG),
+            W::End,
             W::End,
         ]);
     }

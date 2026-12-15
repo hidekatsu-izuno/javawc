@@ -68,6 +68,41 @@ pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
             }]
         });
     }
+    if builtin == Builtin::Unsupported(super::super::unsupported::Class::Unsafe) {
+        // Guest offsets follow the reference 64-bit VM with compressed oops.
+        // They are never host pointers or offsets into a Wasmtime object.
+        static LAYOUT: OnceLock<[Field; 20]> = OnceLock::new();
+        return LAYOUT.get_or_init(|| {
+            [
+                ("INVALID_FIELD_OFFSET", -1),
+                ("ARRAY_BOOLEAN_BASE_OFFSET", 16),
+                ("ARRAY_BYTE_BASE_OFFSET", 16),
+                ("ARRAY_SHORT_BASE_OFFSET", 16),
+                ("ARRAY_CHAR_BASE_OFFSET", 16),
+                ("ARRAY_INT_BASE_OFFSET", 16),
+                ("ARRAY_LONG_BASE_OFFSET", 16),
+                ("ARRAY_FLOAT_BASE_OFFSET", 16),
+                ("ARRAY_DOUBLE_BASE_OFFSET", 16),
+                ("ARRAY_OBJECT_BASE_OFFSET", 16),
+                ("ARRAY_BOOLEAN_INDEX_SCALE", 1),
+                ("ARRAY_BYTE_INDEX_SCALE", 1),
+                ("ARRAY_SHORT_INDEX_SCALE", 2),
+                ("ARRAY_CHAR_INDEX_SCALE", 2),
+                ("ARRAY_INT_INDEX_SCALE", 4),
+                ("ARRAY_LONG_INDEX_SCALE", 8),
+                ("ARRAY_FLOAT_INDEX_SCALE", 4),
+                ("ARRAY_DOUBLE_INDEX_SCALE", 8),
+                ("ARRAY_OBJECT_INDEX_SCALE", 4),
+                ("ADDRESS_SIZE", 8),
+            ]
+            .map(|(name, value)| Field {
+                name,
+                descriptor: "I",
+                access: PUBLIC | STATIC | FINAL,
+                value: Literal::Number(Number::Int(value)),
+            })
+        });
+    }
     if builtin != Builtin::File {
         return &[];
     }

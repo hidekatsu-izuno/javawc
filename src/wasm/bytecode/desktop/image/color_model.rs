@@ -68,7 +68,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; 13] = [
+const FORMATS: [Format; 15] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -82,6 +82,8 @@ const FORMATS: [Format; 13] = [
     Format::other(ComponentColorModel, 16, 1, &[16], false),
     Format::other(IndexColorModel, 1, 0, RGB, false),
     Format::other(IndexColorModel, 8, 0, RGB, false),
+    Format::other(IndexColorModel, 2, 0, RGB, false),
+    Format::other(IndexColorModel, 4, 0, RGB, false),
 ];
 
 #[derive(Clone, Copy)]
@@ -421,9 +423,25 @@ fn indexed_value<R: Read + Seek>(
 }
 
 fn map_size(class: u32, code: &mut Vec<W<'static>>) {
+    for (kind, size) in [(palette::GRAY2, 4), (palette::GRAY4, 16)] {
+        read(class, FORMAT, code);
+        code.extend([
+            W::I32Const(kind),
+            W::I32Eq,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(size),
+            W::Else,
+        ]);
+    }
     code.extend([W::I32Const(2), W::I32Const(256)]);
     read(class, FORMAT, code);
-    code.extend([W::I32Const(palette::BINARY), W::I32Eq, W::Select]);
+    code.extend([
+        W::I32Const(palette::BINARY),
+        W::I32Eq,
+        W::Select,
+        W::End,
+        W::End,
+    ]);
 }
 
 fn palette_colors<R: Read + Seek>(

@@ -36,6 +36,7 @@ const DIRECT_SCOPE: u32 = 7;
 const DIRECT_BASE: u32 = 8;
 pub(super) const READ_ONLY: i32 = 1;
 pub(super) const DIRECT: i32 = 2;
+pub(super) const ATTACHED: i32 = 32;
 const LITTLE_ENDIAN: i32 = 4;
 pub(super) const SEQUENCE: i32 = 8;
 pub(super) const BYTE_BACKED: i32 = integral_buffer::BYTE_BACKED;
@@ -1385,6 +1386,10 @@ impl Layout {
             code.extend([W::Return, W::End]);
         }
         fields.push(W::LocalGet(flags));
+        if !self.character {
+            // Slices and duplicates borrow the original buffer's storage.
+            fields.extend([W::I32Const(ATTACHED), W::I32Or]);
+        }
         let (cases, otherwise): (&[(i32, Class)], Class) = if self.character {
             (
                 &[(0, HeapCharBuffer), (READ_ONLY, HeapCharBufferR)],
@@ -1507,4 +1512,27 @@ fn reject<R: Read + Seek>(exception: Builtin, linker: &mut Linker<R>, code: &mut
 
 fn cast(class: u32) -> W<'static> {
     W::RefCastNonNull(HeapType::Concrete(class))
+}
+
+// Direct buffers own packed WasmGC storage. Detach the owner's reference
+// on cleanup. Outstanding views keep their own references until collected.
+pub(super) fn clean_direct<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let layout = Layout::load(l)?;
+    super::documents::nonnull(1, l, c);
+    layout.flag(1, DIRECT | ATTACHED, c);
+    c.extend([W::I32Const(DIRECT), W::I32Ne, W::If(BlockType::Empty)]);
+    super::documents::throw(Builtin::IllegalArgumentException, l, c);
+    c.push(W::End);
+    layout.set(1, CONTENT, c, |c| {
+        c.extend([W::I32Const(0), W::ArrayNewDefault(layout.array)])
+    });
+    for slot in [MARK, POSITION, LIMIT, CAPACITY, OFFSET] {
+        layout.set(1, slot, c, |c| {
+            c.push(W::I32Const(if slot == MARK { -1 } else { 0 }))
+        });
+    }
+    Ok(())
 }

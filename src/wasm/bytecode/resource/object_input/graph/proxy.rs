@@ -9,14 +9,28 @@ pub(in crate::wasm::bytecode::resource::object_input) fn resolve<R: Read + Seek>
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let (length, index, interfaces, loader, nonpublic, interface, temporary) =
-        (2, 3, 4, 5, 6, 7, 8);
+    let app = linker.application_loader();
+    let loader = W::Call(linker.loader(app));
+    resolve_interfaces(stream, 1, 2, loader, linker, code)
+}
+
+// Both object streams and RMI resolve a complete list with one loader.
+// The generated path returns the proxy class directly, or throws.
+pub(in crate::wasm::bytecode) fn resolve_interfaces<R: Read + Seek>(
+    stream: u32,
+    names: u32,
+    base: u32,
+    use_loader: W<'static>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let [length, index, interfaces, loader, nonpublic, interface, temporary] =
+        std::array::from_fn(|i| base + i as u32);
     let classes = linker.classes.load(CLASSES)?;
     let array = linker
         .classes
         .reference_array()
         .expect("proxy interface storage");
-    let app = linker.application_loader();
     let loader_of = virtual_call(
         Builtin::Class,
         "getClassLoader",
@@ -30,20 +44,20 @@ pub(in crate::wasm::bytecode::resource::object_input) fn resolve<R: Read + Seek>
         "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
         linker,
     )?;
-    nonnull(1, linker, code);
+    nonnull(names, linker, code);
     code.extend([
-        W::LocalGet(1),
+        W::LocalGet(names),
         cast(array),
         W::ArrayLen,
         W::LocalTee(length),
         linker.new_array(classes),
         W::LocalSet(interfaces),
-        W::Call(linker.loader(app)),
+        use_loader,
         W::LocalSet(loader),
     ]);
     fields::loop_over(index, length, code);
     code.extend([
-        W::LocalGet(1),
+        W::LocalGet(names),
         cast(array),
         W::LocalGet(index),
         W::ArrayGet(array),

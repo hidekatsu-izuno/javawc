@@ -6,6 +6,7 @@ import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.plugins.tiff.*;
 import javax.imageio.stream.ImageOutputStream;
 
 public class TiffStripWriter {
@@ -39,6 +40,14 @@ public class TiffStripWriter {
                 image = indexed(Integer.parseInt(compression.substring(7)));
                 compression = "LZW";
             }
+            boolean tables = compression.equals("Tables");
+            if (tables) {
+                compression = "JPEG";
+                image = new BufferedImage(96, 64, BufferedImage.TYPE_INT_RGB);
+                for (int y = 0; y < image.getHeight(); y++)
+                    for (int x = 0; x < image.getWidth(); x++)
+                        image.setRGB(x, y, (x / 16 + y / 16) * 0x181818);
+            }
             ImageWriter writer = ImageIO.getImageWritersByFormatName("TIFF").next();
             try (ImageOutputStream out = ImageIO.createImageOutputStream(new File(name + ".tif"))) {
                 writer.setOutput(out);
@@ -53,9 +62,31 @@ public class TiffStripWriter {
                     params.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
                     params.setCompressionType(compression);
                 }
-                writer.write(null, new IIOImage(image, null, null), params);
+                IIOImage page = new IIOImage(image, null, null);
+                if (tables) {
+                    // Match the default quantization tables in the generated
+                    // tables-only stream instead of the TIFF quality default.
+                    params.setCompressionQuality(0.75f);
+                    var base = BaselineTIFFTagSet.getInstance();
+                    var dir = new TIFFDirectory(new TIFFTagSet[]{base}, null);
+                    dir.addTIFFField(new TIFFField(base.getTag(347), TIFFTag.TIFF_UNDEFINED, 0, new byte[0]));
+                    page.setMetadata(dir.getAsMetadata());
+                }
+                writer.write(null, page, params);
             } finally {
                 writer.dispose();
+            }
+            if (tables) {
+                var reader = ImageIO.getImageReadersByFormatName("TIFF").next();
+                try (var in = ImageIO.createImageInputStream(new File(name + ".tif"))) {
+                    reader.setInput(in);
+                    var dir = TIFFDirectory.createFromMetadata(reader.getImageMetadata(0));
+                    if (!dir.containsTIFFField(347) || dir.getTIFFField(347).getCount() <= 4 ||
+                            dir.getTIFFField(tiled ? 324 : 273).getCount() < 2)
+                        throw new AssertionError("Missing shared JPEG tables or multiple blocks");
+                } finally {
+                    reader.dispose();
+                }
             }
         }
     }

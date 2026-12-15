@@ -500,7 +500,11 @@ fn simple_name<R: Read + Seek>(
     )?;
     let suffix = concat::word("[]", linker);
     let concat = linker.concatenate_strings(2);
-    if linker.classes.target_release() >= 17 {
+    // Preserve the declaring-class linkage error for hidden members, but
+    // avoid pulling class-loader dispatch into closed applications.
+    if linker.classes.target_release() >= 17
+        && (linker.uses_runtime_modules() || linker.classes.may_define_hidden_member())
+    {
         use crate::wasm::dynamic_class::{HIDDEN_CLASS_KIND, MEMBER_CLASS_KIND};
         let declaring = virtual_call(
             Builtin::Class,

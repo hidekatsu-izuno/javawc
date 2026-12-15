@@ -179,15 +179,14 @@ fn write_element(
     if count > 1 {
         code.extend([W::I32Const(SHIFTS[index]), W::I32Shl, W::I32Or]);
     } else if transfer == 0 {
-        code.extend([
-            W::I32Const(1),
-            W::I32Const(255),
-            W::LocalGet(IMAGE_KIND),
-            W::I32Const(palette::BINARY),
-            W::I32Eq,
-            W::Select,
-            W::I32And,
-        ]);
+        by_kind(
+            IMAGE_KIND,
+            BlockType::Result(ValType::I32),
+            FORMATS.map(|format| (1 << format.bands[0].1.min(8)) - 1),
+            code,
+            emit_number,
+        );
+        code.push(W::I32And);
     }
     code.push(W::ArraySet(storage));
 }

@@ -77,6 +77,7 @@ public class ForeignArchiveProbe {
                         NetworkDecoder.WORD, 0, count);
                 int[] values = new int[count];
                 MemorySegment.copy(nativeRecords, ValueLayout.JAVA_INT, 0, values, 0, count);
+                network.verifyNativeRecords(nativeRecords, values);
                 System.out.println(label.getString(0) + " " + Arrays.toString(values));
                 // Decode through a primitive array shared with a sliced NIO buffer.
                 MemorySegment heapRecords = MemorySegment.ofArray(values);
@@ -182,6 +183,33 @@ final class NetworkDecoder implements Decoder {
             .withName("data")).withName("record");
     private final SequenceLayout layout;
     NetworkDecoder(SequenceLayout layout) { this.layout = layout; }
+    // In executable archives this decoder and records.bin live in the nested
+    // library. Resolve the runtime singleton from that class loader and read
+    // the caller's confined arena slice at its nonzero allocation offset.
+    @SuppressWarnings("removal")
+    void verifyNativeRecords(MemorySegment records, int[] values) throws Exception {
+        ClassLoader loader = NetworkDecoder.class.getClassLoader();
+        Class<?> type = loader.loadClass("sun.misc.Unsafe");
+        if (type != sun.misc.Unsafe.class) throw new AssertionError("runtime class identity");
+        try (InputStream resource = loader.getResourceAsStream("sun/misc/Unsafe.class")) {
+            if (resource == null) throw new AssertionError("runtime class resource");
+            byte[] header = resource.readNBytes(8);
+            if (header.length != 8 || ByteBuffer.wrap(header).getInt() != 0xcafebabe
+                    || ByteBuffer.wrap(header).getShort(6) != 69)
+                throw new AssertionError("Java 25 class header");
+        }
+        var field = type.getDeclaredField("theUnsafe");
+        field.setAccessible(true);
+        var unsafe = (sun.misc.Unsafe) field.get(null);
+        for (int i = 0; i < values.length; i++) {
+            if (unsafe.getInt(records.address() + 4L * i) != values[i])
+                throw new AssertionError("native record " + i);
+        }
+        int[] copy = new int[values.length];
+        unsafe.copyMemory(null, records.address(), copy, unsafe.arrayBaseOffset(int[].class), records.byteSize());
+        if (!Arrays.equals(values, copy)) throw new AssertionError("native array copy");
+    }
+
     public int read(MemorySegment records, long index) {
         long offset = layout.byteOffset(sequenceElement(index), groupElement("data"), groupElement("word"));
         if (offset != WORD.scale(0, index)) throw new AssertionError();

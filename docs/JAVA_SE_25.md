@@ -27,17 +27,17 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1300/1622 | 11316/15164 | 1206/2268 |
+| java.base | 1300/1622 | 11316/15164 | 1218/2268 |
 | java.compiler | 119/137 | 567/672 | 127/134 |
-| java.desktop | 401/548 | 3043/4973 | 1339/2168 |
+| java.desktop | 404/548 | 3096/4973 | 1339/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
-| java.management | 61/191 | 338/1460 | 14/113 |
+| java.management | 89/191 | 528/1460 | 33/113 |
 | java.management.rmi | 0/9 | 0/137 | 0/5 |
 | java.naming | 85/102 | 548/617 | 66/73 |
 | java.net.http | 22/22 | 162/162 | 7/7 |
 | java.prefs | 8/9 | 54/104 | 3/5 |
-| java.rmi | 5/55 | 22/193 | 3/14 |
+| java.rmi | 52/55 | 171/193 | 14/14 |
 | java.scripting | 12/12 | 119/119 | 15/15 |
 | java.security.jgss | 16/16 | 206/206 | 42/42 |
 | java.security.sasl | 10/10 | 43/43 | 14/14 |
@@ -46,7 +46,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
 | java.xml | 153/194 | 985/1494 | 179/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 2342/3115 | 19323/27521 | 3306/5429 |
+| Total | 2420/3115 | 19715/27521 | 3348/5429 |
 
 ## java.base
 
@@ -59,7 +59,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.lang.classfile.attribute | 38/55 | 19/246 | 0/16 |
 | java.lang.classfile.constantpool | 14/26 | 35/111 | 0/17 |
 | java.lang.classfile.instruction | 37/37 | 125/125 | 9/9 |
-| java.lang.constant | 9/12 | 60/91 | 52/77 |
+| java.lang.constant | 9/12 | 60/91 | 64/77 |
 | java.lang.foreign | 22/25 | 228/244 | 17/17 |
 | java.lang.invoke | 21/25 | 255/279 | 49/52 |
 | java.lang.module | 16/19 | 86/136 | 12/12 |
@@ -126,22 +126,22 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.awt | 18/54 | 177/586 | 99/385 |
+| java.awt | 18/54 | 180/586 | 99/385 |
 | java.awt.color | 2/7 | 9/45 | 0/152 |
 | java.awt.font | 4/20 | 42/216 | 5/199 |
-| java.awt.geom | 7/36 | 101/602 | 14/106 |
-| java.awt.image | 15/54 | 140/774 | 31/86 |
+| java.awt.geom | 10/36 | 129/602 | 14/106 |
+| java.awt.image | 15/54 | 141/774 | 31/86 |
 | java.awt.image.renderable | 7/7 | 98/98 | 3/3 |
 | java.awt.print | 10/10 | 68/68 | 6/6 |
 | java.beans | 24/41 | 158/274 | 4/8 |
 | java.beans.beancontext | 23/23 | 168/168 | 20/20 |
 | javax.accessibility | 28/28 | 186/186 | 163/163 |
-| javax.imageio | 11/11 | 242/273 | 26/61 |
+| javax.imageio | 11/11 | 259/273 | 26/61 |
 | javax.imageio.event | 5/5 | 24/24 | 0/0 |
 | javax.imageio.metadata | 6/6 | 165/165 | 31/31 |
 | javax.imageio.plugins.bmp | 1/1 | 4/4 | 0/0 |
 | javax.imageio.plugins.jpeg | 4/4 | 28/28 | 8/8 |
-| javax.imageio.plugins.tiff | 12/12 | 80/84 | 392/392 |
+| javax.imageio.plugins.tiff | 12/12 | 84/84 | 392/392 |
 | javax.imageio.spi | 11/11 | 81/81 | 24/24 |
 | javax.imageio.stream | 11/11 | 205/205 | 4/4 |
 | javax.print | 23/25 | 85/90 | 67/78 |
@@ -171,14 +171,14 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.lang.management | 16/20 | 135/159 | 9/13 |
-| javax.management | 45/73 | 203/477 | 5/31 |
-| javax.management.loading | 0/3 | 0/6 | 0/0 |
+| javax.management | 49/73 | 258/477 | 6/31 |
+| javax.management.loading | 3/3 | 6/6 | 0/0 |
 | javax.management.modelmbean | 0/12 | 0/125 | 0/0 |
 | javax.management.monitor | 0/10 | 0/129 | 0/21 |
 | javax.management.openmbean | 0/25 | 0/212 | 0/16 |
 | javax.management.relation | 0/27 | 0/223 | 0/14 |
-| javax.management.remote | 0/18 | 0/75 | 0/13 |
-| javax.management.timer | 0/3 | 0/54 | 0/5 |
+| javax.management.remote | 18/18 | 75/75 | 13/13 |
+| javax.management.timer | 3/3 | 54/54 | 5/5 |
 
 ## java.management.rmi
 
@@ -213,11 +213,11 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.rmi | 1/20 | 0/42 | 0/1 |
-| java.rmi.dgc | 2/3 | 8/10 | 0/0 |
-| java.rmi.registry | 0/3 | 0/14 | 0/1 |
-| java.rmi.server | 2/27 | 14/114 | 3/12 |
-| javax.rmi.ssl | 0/2 | 0/13 | 0/0 |
+| java.rmi | 19/20 | 37/42 | 1/1 |
+| java.rmi.dgc | 3/3 | 10/10 | 0/0 |
+| java.rmi.registry | 2/3 | 7/14 | 1/1 |
+| java.rmi.server | 26/27 | 104/114 | 12/12 |
+| javax.rmi.ssl | 2/2 | 13/13 | 0/0 |
 
 ## java.scripting
 

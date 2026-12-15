@@ -359,6 +359,9 @@ fn empty<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     push_constant(ImmutableMapN, IMMUTABLE_MAP_FIELD, linker, code);
 }
 
-fn constructor<R: Read + Seek>(caller: u32, linker: &mut Linker<R>) -> Result<(u32, u32)> {
+pub(super) fn constructor<R: Read + Seek>(
+    caller: u32,
+    linker: &mut Linker<R>,
+) -> Result<(u32, u32)> {
     super::super::super::constructor(caller, Builtin::Collections(ImmutableMapN), PAIRS, linker)
 }

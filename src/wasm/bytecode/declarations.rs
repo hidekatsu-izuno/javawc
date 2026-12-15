@@ -49,6 +49,9 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
     if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
         return Some(signature);
     }
+    if owner == "java/rmi/MarshalledObject" {
+        return Some("<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/io/Serializable;");
+    }
     if owner == "jakarta/inject/Provider" {
         return Some("<T:Ljava/lang/Object;>Ljava/lang/Object;");
     }
@@ -107,6 +110,45 @@ pub(crate) fn platform_method_signature(
     descriptor: &str,
     release: u16,
 ) -> Option<&'static str> {
+    if owner == "sun/reflect/ReflectionFactory" {
+        return match descriptor {
+            "(Ljava/lang/Class;)Ljava/lang/reflect/Constructor;" =>
+                Some("(Ljava/lang/Class<*>;)Ljava/lang/reflect/Constructor<*>;"),
+            "(Ljava/lang/Class;Ljava/lang/reflect/Constructor;)Ljava/lang/reflect/Constructor;" =>
+                Some("(Ljava/lang/Class<*>;Ljava/lang/reflect/Constructor<*>;)Ljava/lang/reflect/Constructor<*>;"),
+            "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;" =>
+                Some("(Ljava/lang/Class<*>;)Ljava/lang/invoke/MethodHandle;"),
+            "(Ljava/lang/Class;)Z" => Some("(Ljava/lang/Class<*>;)Z"),
+            "(Ljava/lang/Class;)[Ljava/io/ObjectStreamField;" =>
+                Some("(Ljava/lang/Class<*>;)[Ljava/io/ObjectStreamField;"),
+            _ => None,
+        };
+    }
+    if owner == "sun/misc/Unsafe" {
+        return match (name, descriptor) {
+            ("arrayBaseOffset" | "arrayIndexScale", "(Ljava/lang/Class;)I") => Some("(Ljava/lang/Class<*>;)I"),
+            ("allocateInstance", "(Ljava/lang/Class;)Ljava/lang/Object;") => Some("(Ljava/lang/Class<*>;)Ljava/lang/Object;"),
+            _ => None,
+        };
+    }
+    if matches!(owner, "java/rmi/server/LoaderHandler" | "java/rmi/server/RMIClassLoader" | "java/rmi/server/RMIClassLoaderSpi") {
+        return match (name, descriptor) {
+            ("loadClass", "(Ljava/lang/String;)Ljava/lang/Class;") => Some("(Ljava/lang/String;)Ljava/lang/Class<*>;"),
+            ("loadClass", "(Ljava/net/URL;Ljava/lang/String;)Ljava/lang/Class;") => Some("(Ljava/net/URL;Ljava/lang/String;)Ljava/lang/Class<*>;"),
+            ("loadClass", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;") => Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class<*>;"),
+            ("loadClass", _) => Some("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class<*>;"),
+            ("loadProxyClass", _) => Some("(Ljava/lang/String;[Ljava/lang/String;Ljava/lang/ClassLoader;)Ljava/lang/Class<*>;"),
+            ("getClassAnnotation", _) => Some("(Ljava/lang/Class<*>;)Ljava/lang/String;"),
+            _ => None,
+        };
+    }
+    if owner == "java/rmi/MarshalledObject" {
+        return match (name, descriptor) {
+            ("<init>", "(Ljava/lang/Object;)V") => Some("(TT;)V"),
+            ("get", "()Ljava/lang/Object;") => Some("()TT;"),
+            _ => None,
+        };
+    }
     if let Some(signature) = super::language::scoped::signature(owner, name, descriptor) {
         return Some(signature);
     }
@@ -1043,8 +1085,59 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if owner == "sun/misc/Unsafe" && name == "allocateInstance" {
+        return &["java/lang/InstantiationException"];
+    }
+    if owner == "sun/misc/Signal" && matches!(name, "handle" | "raise") {
+        return &["java/lang/IllegalArgumentException"];
+    }
     const IO: &[&str] = &["java/io/IOException"];
     const INTERRUPTED: &[&str] = &["java/lang/InterruptedException"];
+    if let Some(factory) = owner.strip_prefix("javax/rmi/ssl/") {
+        return match (factory, name) {
+            ("SslRMIClientSocketFactory", "createSocket")
+            | ("SslRMIServerSocketFactory", "createServerSocket") => IO,
+            ("SslRMIServerSocketFactory", "<init>") if descriptor != "()V" =>
+                &["java/lang/IllegalArgumentException"],
+            _ => &[],
+        };
+    }
+    if let Some(owner) = owner.strip_prefix("java/rmi/") {
+        const REMOTE: &str = "java/rmi/RemoteException";
+        const ACCESS: &str = "java/rmi/AccessException";
+        return match (owner, name) {
+            ("MarshalledObject", "<init>") => IO,
+            ("MarshalledObject", "get") => &["java/io/IOException", "java/lang/ClassNotFoundException"],
+            ("registry/Registry", "lookup" | "unbind") =>
+                &[REMOTE, "java/rmi/NotBoundException", ACCESS],
+            ("registry/Registry", "bind") => &[REMOTE, "java/rmi/AlreadyBoundException", ACCESS],
+            ("registry/Registry", "list" | "rebind") => &[REMOTE, ACCESS],
+            ("registry/RegistryHandler", "registryStub") => &[REMOTE, "java/rmi/UnknownHostException"],
+            ("registry/RegistryHandler", "registryImpl") | ("dgc/DGC", "clean" | "dirty") => &[REMOTE],
+            ("server/RemoteObjectInvocationHandler", "invoke") => &["java/lang/Throwable"],
+            ("server/RemoteObject", "toStub") => &["java/rmi/NoSuchObjectException"],
+            ("server/RMIClassLoader" | "server/RMIClassLoaderSpi", "getClassLoader") =>
+                &["java/net/MalformedURLException"],
+            ("server/RMIClassLoader", "loadProxyClass") =>
+                &["java/lang/ClassNotFoundException", "java/net/MalformedURLException"],
+            ("server/RMIClassLoaderSpi", "loadProxyClass")
+            | ("server/RMIClassLoader" | "server/RMIClassLoaderSpi" | "server/LoaderHandler", "loadClass") =>
+                &["java/net/MalformedURLException", "java/lang/ClassNotFoundException"],
+            ("server/ServerRef" | "server/RemoteServer", "getClientHost") => &["java/rmi/server/ServerNotActiveException"],
+            ("server/ServerRef", "exportObject") | ("server/RemoteRef", "newCall" | "done") => &[REMOTE],
+            ("server/RMISocketFactory", "createSocket" | "createServerSocket" | "setSocketFactory") => IO,
+            ("server/RemoteRef", "invoke") | ("server/RemoteCall", "executeCall")
+            | ("server/Skeleton", "dispatch") => &["java/lang/Exception"],
+            ("server/RemoteCall", "getResultStream") =>
+                &["java/io/IOException", "java/io/StreamCorruptedException"],
+            ("server/RemoteCall", "getOutputStream" | "releaseOutputStream" | "getInputStream"
+                | "releaseInputStream" | "done")
+            | ("server/UID" | "server/ObjID", "read" | "write")
+            | ("server/RMIClientSocketFactory", "createSocket")
+            | ("server/RMIServerSocketFactory", "createServerSocket") => IO,
+            _ => &[],
+        };
+    }
     match (owner,name){
         ("java/lang/Thread", "clone") => return &["java/lang/CloneNotSupportedException"],
         ("javax/security/auth/Refreshable","refresh")=>return &["javax/security/auth/RefreshFailedException"],
@@ -1094,7 +1187,29 @@ pub(crate) fn platform_method_exceptions(
         ("java/security/interfaces/DSAKeyPairGenerator", "initialize", _) if release < 20 => {
             return &["java/security/InvalidParameterException"];
         }
-        ("java/util/concurrent/StructuredTaskScope", "join", _) => return INTERRUPTED,
+        (
+            "java/util/concurrent/StructuredTaskScope"
+            | "java/util/concurrent/StructuredTaskScope$ShutdownOnSuccess"
+            | "java/util/concurrent/StructuredTaskScope$ShutdownOnFailure",
+            "join",
+            _,
+        ) => return INTERRUPTED,
+        (
+            "java/util/concurrent/StructuredTaskScope"
+            | "java/util/concurrent/StructuredTaskScope$ShutdownOnSuccess"
+            | "java/util/concurrent/StructuredTaskScope$ShutdownOnFailure",
+            "joinUntil",
+            _,
+        ) => {
+            return &[
+                "java/lang/InterruptedException",
+                "java/util/concurrent/TimeoutException",
+            ];
+        }
+        ("java/util/concurrent/StructuredTaskScope$ShutdownOnSuccess", "result", _)
+        | ("java/util/concurrent/StructuredTaskScope$ShutdownOnFailure", "throwIfFailed", _) => {
+            return if descriptor.starts_with("()") { &["java/util/concurrent/ExecutionException"] } else { &["java/lang/Throwable"] };
+        }
         ("java/util/concurrent/StructuredTaskScope$Joiner", "result", _) => {
             return &["java/lang/Throwable"];
         }
@@ -1347,7 +1462,7 @@ pub(crate) fn platform_method_exceptions(
         return exceptions;
     }
     if let Some(exceptions) =
-        super::language::management::jmx::notifications::checked_exceptions(owner, name, descriptor)
+        super::language::management::jmx::checked_exceptions(owner, name, descriptor)
     {
         return exceptions;
     }
@@ -2031,6 +2146,11 @@ pub(crate) fn platform_class_names(
         .map(Builtin::name)
 }
 
+pub(crate) fn platform_class_exists(release: u16, name: &str) -> bool {
+    Builtin::by_name(name)
+        .is_some_and(|ty| !application_class(ty) && platform_module(ty, release).is_some())
+}
+
 pub(crate) fn platform_class(release: u16, module: &str, name: &str) -> Option<PlatformClass> {
     let builtin = Builtin::all().find(|builtin| builtin.name() == name)?;
     let owner = platform_module(builtin, release).filter(|&owner| owner == module)?;
@@ -2046,6 +2166,7 @@ fn platform_module(builtin: Builtin, release: u16) -> Option<&'static str> {
     }
     let name = builtin.name();
     if release == 8 {
+        if matches!(builtin, Builtin::Unsupported(_)) || name.starts_with("com/sun/nio/file/") { return Some(""); }
         let standard = [
             "java/",
             "javax/",
@@ -2250,6 +2371,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return class.access();
     }
     if let Builtin::Concurrent(class) = builtin {
+        if class == concurrent::Class::Scope && release == 21 {
+            return PUBLIC;
+        }
         return class.access()
             | if class == concurrent::Class::Executors && release >= 25 {
                 FINAL
@@ -2267,6 +2391,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return class.access();
     }
     if let Builtin::Naming(class) = builtin {
+        return class.access();
+    }
+    if let Builtin::Unsupported(class) = builtin {
         return class.access();
     }
     if let Builtin::Prefs(class) = builtin {
@@ -2575,6 +2702,8 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             vec![Builtin::Sam(super::sam::COMPARABLE)]
         }
         Builtin::Naming(class) => class.interfaces().to_vec(),
+        Builtin::Unsupported(super::unsupported::Class::SignalTask) => vec![Builtin::Sam(super::sam::RUNNABLE)],
+        Builtin::Unsupported(super::unsupported::Class::NativeHandler) => vec![Builtin::Unsupported(super::unsupported::Class::Handler)],
         Builtin::Prefs(class) => class.interfaces().to_vec(),
         Builtin::Beans(class) => class.interfaces().to_vec(),
         Builtin::Sql(class) => class.interfaces(),
@@ -2886,9 +3015,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Beans(class) => class.instance_fields(),
             Builtin::Renderable(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
-            Builtin::Language(super::language::Class::Management(
-                super::language::management::Class::Jmx(class),
-            )) => class.instance_fields(),
+            Builtin::Language(super::language::Class::Management(class)) => class.instance_fields(),
             _ => &[],
         };
         let instance_fields = instance_fields
@@ -3141,6 +3268,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .collect();
         let descriptors: Vec<String> = match builtin {
             Builtin::Naming(class) => super::naming::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Unsupported(class) => super::unsupported::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
@@ -3578,7 +3709,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .into_iter()
             .filter_map(|descriptor| {
                 let method = builtin.method(CONSTRUCTOR, &descriptor)?;
-                if method.since() > release {
+                if !method.available(release) {
                     return None;
                 }
                 Some((
@@ -3621,6 +3752,9 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        super::language::management::jmx::IMMUTABLE_DESCRIPTOR => Some(&["EMPTY_DESCRIPTOR"]),
+        Builtin::Unsupported(super::unsupported::Class::Unsafe) => Some(&["theUnsafe"]),
+        Builtin::Unsupported(super::unsupported::Class::Handler) => Some(&["SIG_DFL","SIG_IGN"]),
         super::class_file::constants::OWNER => Some(super::class_file::constants::names(release)),
         concurrent::thread_pool::FORK_POOL => Some(&["defaultForkJoinWorkerThreadFactory"]),
         Builtin::Language(super::language::Class::FormatProcessor) if release == 21 => {
@@ -3807,6 +3941,9 @@ pub(super) fn object_constant_declared_type(builtin: Builtin, name: &str) -> Bui
 }
 
 pub(super) fn object_constant_access(builtin: Builtin) -> u16 {
+    if builtin == Builtin::Unsupported(super::unsupported::Class::Unsafe) {
+        return PRIVATE | STATIC | FINAL;
+    }
     use collections::Class::{
         EmptyEnumeration, EmptyIterator, EmptyListIterator, ImmutableCollections,
     };

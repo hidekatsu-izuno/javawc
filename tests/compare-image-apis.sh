@@ -6,7 +6,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 java=${JAVAWC_REFERENCE_JAVA:-java}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for probe in AccessibilityProbe ImageStreamProbe ImageFileProbe ImageSpiProbe ImageEventProbe ImageStreamCodecProbe ImageMetadataNodeProbe ImageMetadataProbe ImageMetadataFormatProbe; do
+for probe in AccessibilityProbe ImageStreamProbe ImageFileProbe ImageSpiProbe ImageEventProbe ImageStreamCodecProbe ImageCustomStreamProbe ImageMetadataNodeProbe ImageMetadataProbe ImageMetadataFormatProbe; do
     javac --release 25 -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     reference_args=()

@@ -79,6 +79,9 @@ pub(super) fn resolve<R: Read + Seek>(
         let is_static = method.access & STATIC != 0;
         let instrumentation = (instrumented && is_static)
             .then(|| linker.builtin_instance(language::instrumentation::IMPLEMENTATION));
+        if instrumentation.is_some() {
+            linker.agent_classes = Some(language::instrumentation::loaded::Registry::new(linker)?);
+        }
         let function = is_static.then(|| {
             linker.request(Task::Method(MethodRef {
                 class: binary,

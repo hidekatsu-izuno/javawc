@@ -2,7 +2,7 @@
 
 mod error_manager;
 mod formatter;
-mod handler;
+pub(in crate::wasm::bytecode) mod handler;
 pub(in crate::wasm::bytecode) mod logger;
 mod manager;
 mod record;
@@ -197,7 +197,11 @@ fn put(
     });
 }
 
-fn level_constant<R: Read + Seek>(name: &str, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(in crate::wasm::bytecode) fn level_constant<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let slot = linker.object_constant(Builtin::LoggingLevel, name);
     code.extend([
         W::Call(linker.initialize(slot.owner)),

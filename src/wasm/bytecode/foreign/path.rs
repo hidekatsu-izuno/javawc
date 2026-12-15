@@ -8,7 +8,7 @@ use crate::wasm::bytecode::{
 };
 use wasm_encoder::HeapType;
 
-const KIND: u32 = 0;
+pub(super) const KIND: u32 = 0;
 const NAME: u32 = 1;
 const INDEX: u32 = 2;
 const STEP: u32 = 3;
@@ -17,9 +17,9 @@ const GROUP_INDEX: i32 = 1;
 const SEQUENCE_INDEX: i32 = 2;
 const SEQUENCE_RANGE: i32 = 3;
 const SEQUENCE_OPEN: i32 = 4;
-const DEREFERENCE: i32 = 5;
+pub(super) const DEREFERENCE: i32 = 5;
 const INVALID: Builtin = Builtin::IllegalArgumentException;
-const ELEMENTS: &str = "[Ljava/lang/foreign/MemoryLayout$PathElement;";
+pub(super) const ELEMENTS: &str = "[Ljava/lang/foreign/MemoryLayout$PathElement;";
 const NULLARY: &str = "()Ljava/lang/foreign/MemoryLayout$PathElement;";
 const INDEXED: &str = "(J)Ljava/lang/foreign/MemoryLayout$PathElement;";
 const OFFSET_SIG: &str = "([Ljava/lang/foreign/MemoryLayout$PathElement;)J";
@@ -499,7 +499,7 @@ fn walk<R: Read + Seek>(
         W::Else,
     ]);
 
-    // Only handles accept ranges. All three operations reject dereferences.
+    // Only handles accept ranges. VarHandle splits paths at dereferences before this walk.
     c.push(W::LocalGet(TAG));
     match mode {
         Resolution::Offset => c.extend([W::I32Const(SEQUENCE_INDEX), W::I32Ne]),

@@ -1,7 +1,12 @@
 //! Link reflection members only when Bean.getInjectionPoints() is reachable.
 //! Class discovery and lazy provider linking may add candidates in later rounds.
+mod events;
+mod sites;
 use super::*;
 use crate::wasm::bytecode::cdi::Class as C;
+pub(in crate::wasm::bytecode) use events::EventPoints;
+pub(in crate::wasm::bytecode) use sites::AnnotatedTypes;
+use sites::{Sites, cast};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -45,11 +50,13 @@ impl Points {
             if let Some(target) = producer {
                 if target.descriptor.starts_with('(') {
                     let owner = l.classes.load(&target.class)?;
-                    let (access, signature) = producer::metadata(owner, &target, l)?;
+                    let (_, signature) = producer::metadata(owner, &target, l)?;
+                    let sites = Sites::build(owner, array, l, c)?;
                     count = callable(
                         owner,
+                        owner,
                         &target,
-                        access,
+                        &sites,
                         signature.as_deref(),
                         &generics::Bindings::default(),
                         array,
@@ -58,7 +65,7 @@ impl Points {
                     )?;
                 }
             } else {
-                let mut child_methods = std::collections::HashSet::new();
+                let sites = Sites::build(class, array, l, c)?;
                 let mut current = Some(class);
                 while let Some(owner) = current {
                     current = l.classes.parent(owner);
@@ -68,8 +75,12 @@ impl Points {
                     let bindings = generics::Bindings::for_owner(class, &args, owner, l)?;
                     let name = l.classes.name(owner).to_owned();
                     for field in &file.fields {
-                        let annotations =
-                            file.runtime_member_annotations(&field.name, &field.descriptor, true)?;
+                        let annotations = l.bean_discovery.member_annotations(
+                            class,
+                            &file,
+                            &field.name,
+                            &field.descriptor,
+                        )?;
                         if !injected(&annotations) {
                             continue;
                         }
@@ -78,14 +89,24 @@ impl Points {
                             name: field.name.clone(),
                             descriptor: field.descriptor.clone(),
                         };
-                        l.injection_member(owner, &target, c)?;
-                        c.push(W::LocalSet(MEMBER));
+                        sites.load(&target, array, c)?;
+                        let site = l.builtin_instance(Builtin::Cdi(C::FieldSite));
+                        c.extend([
+                            W::LocalTee(CALLABLE),
+                            cast(site),
+                            W::StructGet {
+                                struct_type_index: site,
+                                field_index: 0,
+                            },
+                            W::LocalSet(MEMBER),
+                        ]);
                         let mut ty = signatures::field(
                             field.signature.as_deref().unwrap_or(&field.descriptor),
                         )
                         .context("invalid CDI field signature")?;
                         bindings.apply(&mut ty)?;
                         point(
+                            Some((class, &target)),
                             owner,
                             &ty,
                             &annotations,
@@ -102,16 +123,23 @@ impl Points {
                             if owner != class {
                                 continue;
                             }
-                        } else if method.access & (PRIVATE | STATIC) == 0
-                            && !child_methods
-                                .insert((method.name.clone(), method.descriptor.clone()))
+                        } else if method.access & crate::java::classfile::SYNTHETIC != 0
+                            || overridden(
+                                class,
+                                owner,
+                                &method.name,
+                                &method.descriptor,
+                                method.access,
+                                l,
+                            )
                         {
                             continue;
                         }
-                        if !injected(&file.runtime_member_annotations(
+                        if !injected(&l.bean_discovery.member_annotations(
+                            class,
+                            &file,
                             &method.name,
                             &method.descriptor,
-                            false,
                         )?) {
                             continue;
                         }
@@ -121,9 +149,10 @@ impl Points {
                             descriptor: method.descriptor.clone(),
                         };
                         count += callable(
+                            class,
                             owner,
                             &target,
-                            method.access,
+                            &sites,
                             method.signature.as_deref(),
                             &bindings,
                             array,
@@ -153,7 +182,7 @@ impl Points {
                 params: vec![Value::Ref(OBJECT), Value::Int],
                 result: Some(Value::Ref(OBJECT)),
             },
-            Body::new([PAYLOAD; 4], code),
+            Body::new([PAYLOAD; 8], code),
         )
     }
 }
@@ -163,12 +192,13 @@ const CALLABLE: u32 = 3;
 const PARAMETERS: u32 = 4;
 const TYPE: u32 = 5;
 
-fn emit_type<R: Read + Seek>(
+pub(super) fn emit_type<R: Read + Seek>(
     owner: u32,
     ty: &Type,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    l.typed_references.register(ty);
     let mut plan = std::mem::take(&mut l.generic_queries);
     let result = plan.bean_type(ty, owner, l);
     l.generic_queries = plan;
@@ -177,9 +207,10 @@ fn emit_type<R: Read + Seek>(
 }
 
 fn callable<R: Read + Seek>(
+    class: u32,
     owner: u32,
     target: &MethodRef,
-    access: u16,
+    sites: &Sites,
     signature: Option<&str>,
     bindings: &generics::Bindings,
     array: u32,
@@ -192,29 +223,31 @@ fn callable<R: Read + Seek>(
     if count == 0 {
         return Ok(0);
     }
-    let annotations = l
-        .classes
-        .file(owner)
-        .context("missing CDI callable")?
-        .runtime_parameter_annotations(&target.name, &target.descriptor)?
-        .unwrap_or_default();
-    l.injection_member(owner, target, c)?;
-    c.push(W::LocalTee(MEMBER));
-    let site = if target.name == CONSTRUCTOR {
-        c.push(W::Call(l.class_mirror(owner).1));
+    let file = l.classes.file(owner).context("missing CDI callable")?;
+    let annotations =
+        l.bean_discovery
+            .parameter_annotations(class, &file, &target.name, &target.descriptor)?;
+    sites.load(target, array, c)?;
+    let site = l.builtin_instance(Builtin::Cdi(if target.name == CONSTRUCTOR {
         C::ConstructorSite
     } else {
-        bindings.apply(&mut sig.result)?;
-        emit_type(owner, &sig.result, l, c)?;
         C::MethodSite
-    };
+    }));
     c.extend([
-        W::I32Const(i32::from(access & STATIC != 0)),
-        W::I32Const(count as i32),
-        W::ArrayNewDefault(array),
-        W::LocalTee(PARAMETERS),
-        W::StructNew(l.builtin_instance(Builtin::Cdi(site))),
-        W::LocalSet(CALLABLE),
+        W::LocalTee(CALLABLE),
+        cast(site),
+        W::StructGet {
+            struct_type_index: site,
+            field_index: 0,
+        },
+        W::LocalSet(MEMBER),
+        W::LocalGet(CALLABLE),
+        cast(site),
+        W::StructGet {
+            struct_type_index: site,
+            field_index: 3,
+        },
+        W::LocalSet(PARAMETERS),
     ]);
     for (index, ty) in sig.formals.iter_mut().enumerate() {
         bindings.apply(ty)?;
@@ -223,6 +256,7 @@ fn callable<R: Read + Seek>(
             .map(Vec::as_slice)
             .unwrap_or_default();
         point(
+            Some((class, target)),
             owner,
             ty,
             annotations,
@@ -236,7 +270,26 @@ fn callable<R: Read + Seek>(
     Ok(count)
 }
 
+pub(super) fn slot<R: Read + Seek>(
+    class: u32,
+    target: &MethodRef,
+    position: Option<usize>,
+    l: &mut Linker<R>,
+) -> Result<Option<u32>> {
+    if !event::observes_points(class, l)? {
+        return Ok(None);
+    }
+    let key = (class, target.clone(), position);
+    if let Some(&slot) = l.bean_discovery.point_overrides.get(&key) {
+        return Ok(Some(slot));
+    }
+    let slot = l.global(Value::Ref(OBJECT));
+    l.bean_discovery.point_overrides.insert(key, slot);
+    Ok(Some(slot))
+}
+
 fn point<R: Read + Seek>(
+    declaration: Option<(u32, &MethodRef)>,
     owner: u32,
     ty: &Type,
     annotations: &[RuntimeAnnotation],
@@ -246,33 +299,48 @@ fn point<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let binding = if let Some((class, target)) = declaration {
+        slot(class, target, position.map(|i| i as usize), l)?
+    } else {
+        None
+    };
+    if let Some(slot) = binding {
+        let cell = l.builtin_instance(Builtin::Cdi(C::FactoryBinding));
+        c.extend([
+            W::GlobalGet(slot),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::StructNewDefault(cell),
+            W::GlobalSet(slot),
+            W::End,
+        ]);
+        let read = || {
+            [
+                W::GlobalGet(slot),
+                cast(cell),
+                W::StructGet {
+                    struct_type_index: cell,
+                    field_index: 0,
+                },
+            ]
+        };
+        c.extend(read());
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Result(PAYLOAD))]);
+        c.extend(read());
+        c.push(W::Else);
+    }
     c.push(W::LocalGet(0));
     emit_type(owner, ty, l, c)?;
-    c.extend([W::LocalTee(TYPE), W::LocalGet(MEMBER)]);
+    c.push(W::LocalGet(MEMBER));
     if let Some(index) = position {
         c.extend([
             W::LocalGet(PARAMETERS),
-            W::RefCastNonNull(HeapType::Concrete(array)),
-            W::I32Const(index),
-            W::LocalGet(MEMBER),
-            W::LocalGet(TYPE),
-            W::I32Const(index),
-            W::LocalGet(CALLABLE),
-            W::StructNew(l.builtin_instance(Builtin::Cdi(C::ParameterSite))),
-            W::ArraySet(array),
-            W::LocalGet(PARAMETERS),
-            W::RefCastNonNull(HeapType::Concrete(array)),
+            cast(array),
             W::I32Const(index),
             W::ArrayGet(array),
         ]);
     } else {
-        c.extend([
-            W::LocalGet(MEMBER),
-            W::LocalGet(TYPE),
-            W::I32Const(0),
-            W::RefNull(NULL_REF),
-            W::StructNew(l.builtin_instance(Builtin::Cdi(C::FieldSite))),
-        ]);
+        c.push(W::LocalGet(CALLABLE));
     }
     qualifiers::point(annotations, array, l, c)?;
     let delegate = annotations
@@ -281,7 +349,11 @@ fn point<R: Read + Seek>(
     c.extend([
         W::I32Const(i32::from(delegate)),
         W::I32Const(i32::from(transient)),
+        binding.map(W::GlobalGet).unwrap_or(W::RefNull(NULL_REF)),
         W::StructNew(l.builtin_instance(Builtin::Cdi(C::Point))),
     ]);
+    if binding.is_some() {
+        c.push(W::End);
+    }
     Ok(())
 }

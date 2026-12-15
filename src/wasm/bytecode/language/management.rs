@@ -203,6 +203,16 @@ impl Class {
         }
     }
 
+    pub(in crate::wasm::bytecode) fn instance_fields(
+        self,
+    ) -> &'static [(u32, u16, &'static str, &'static str)] {
+        match self {
+            Jmx(k) => k.instance_fields(),
+            Rmi(k) => k.instance_fields(),
+            _ => &[],
+        }
+    }
+
     pub fn fields(self) -> &'static [ValType] {
         match self {
             ObjectName => object_name::FIELDS,
@@ -389,7 +399,7 @@ impl Method {
             Self::PlatformLogging(method) => return method.flags(),
             Self::Memory(method) => return method.flags(),
             Self::MemoryPool(method) => return method.flags(),
-            Self::Jmx(method) => return method.flags(),
+            Self::Jmx(method) => return method.flags(release),
             Self::Telemetry(method) => return method.flags(),
             Self::Rmi(method) => return method.flags(),
             Self::Name(method) => return method.flags(),
