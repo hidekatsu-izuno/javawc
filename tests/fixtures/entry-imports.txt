@@ -30,7 +30,7 @@ empty.war servlet-set-response-text
 empty.war servlet-static-header
 empty.war servlet-static-part
 empty.war servlet-static-redispatch
-empty.war servlet-static-text
+empty.war servlet-static-text-chunk
 empty.war servlet-status
 empty.war servlet-text
 empty.war servlet-write

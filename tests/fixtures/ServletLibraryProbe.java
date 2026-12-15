@@ -98,6 +98,13 @@ public final class ServletLibraryProbe extends HttpServlet {
             URL source = getServletContext().getResource(path);
             out.println("origin " + path + " " + source.toExternalForm().contains("!/META-INF/resources/"));
         }
+        Set<String> assets = getServletContext().getResourcePaths("/assets/");
+        Set<String> tree = getServletContext().getResourcePaths("/assets/tree/");
+        out.println("immediate " + assets.contains("/assets/tree/") + " "
+                + assets.contains("/assets/tree.txt") + " " + assets.contains("/assets/tree0") + " "
+                + !assets.contains("/assets/tree/deep/leaf.txt") + " " + tree.size() + " "
+                + tree.contains("/assets/tree/deep/") + " " + tree.contains("/assets/tree/deep0") + " "
+                + tree.contains("/assets/tree/日本語.txt"));
         Set<String> libraries = getServletContext().getResourcePaths("/WEB-INF/lib/");
         out.println("children " + libraries.size() + " " + libraries.contains("/WEB-INF/lib/sub/")
                 + " " + libraries.contains("/WEB-INF/lib/sub/nested.jar"));

@@ -116,6 +116,9 @@ public final class JarRuntimeFragmentProbe {
         } catch (IllegalStateException expected) {
             System.out.println("root connected");
         }
+        long rootSize = root.getContentLengthLong();
+        root.getJarFile().close();
+        System.out.println("root length " + (rootSize > 0 && root.getContentLengthLong() == rootSize));
         URL physical = new URL("jar:file:" + args[0] + "!/marker.txt");
         open(physical, "value.txt", false);
         open(physical, "value.txt#runtime", false);

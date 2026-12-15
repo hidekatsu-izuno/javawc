@@ -453,10 +453,20 @@ fn write_text<R: Read + Seek>(
             "()Ljava/io/PrintWriter;",
             linker,
         )?),
-        W::LocalGet(ENTRY),
+        W::LocalSet(STREAM),
+        W::I32Const(0),
+        W::LocalSet(POSITION),
         W::I32Const(0),
         W::ArrayNewDefault(chars),
-        W::Call(linker.import(Import::ServletStaticText)),
+        W::LocalSet(CHARS),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(STREAM),
+        W::LocalGet(ENTRY),
+        W::LocalGet(POSITION),
+        W::LocalGet(CHARS),
+        emit::cast(chars),
+        W::Call(linker.import(Import::ServletStaticTextChunk)),
+        W::LocalSet(POSITION),
         W::RefCastNonNull(HeapType::Concrete(chars)),
         W::StructNew(string),
         W::Call(super::super::writers::call(
@@ -466,6 +476,9 @@ fn write_text<R: Read + Seek>(
             "(Ljava/lang/String;)V",
             linker,
         )?),
+        W::LocalGet(POSITION),
+        W::BrIf(0),
+        W::End,
     ]);
     Ok(())
 }

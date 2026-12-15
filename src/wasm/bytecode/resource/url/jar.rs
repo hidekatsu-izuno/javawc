@@ -32,6 +32,7 @@ const ENTRY: u32 = ARCHIVE_URL + 1;
 const FILE: u32 = ENTRY + 1;
 const MIME: u32 = FILE + 1;
 const RESOLVED_ENTRY: u32 = MIME + 1;
+const ARCHIVE_LENGTH: u32 = RESOLVED_ENTRY + 1;
 // ZipFile's name, native handle and count are the inherited fields of JarFile.
 const HANDLE: u32 = 1;
 
@@ -523,18 +524,15 @@ fn content_length<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    const ARCHIVE: u32 = 1;
+    const ERROR: u32 = 1;
     const MEMBER: u32 = 2;
-    let zip = linker.classes.load_builtin(ZIP);
     exceptions::open_catch(code);
     file(linker, code)?;
-    code.push(W::LocalSet(ARCHIVE));
+    code.push(W::Drop);
     field(class, RESOLVED_ENTRY, 0, code);
     code.extend([W::LocalTee(MEMBER), W::RefIsNull, W::If(BlockType::Empty)]);
-    field(zip, HANDLE, ARCHIVE, code);
+    field(class, ARCHIVE_LENGTH, 0, code);
     code.extend([
-        W::RefAsNonNull,
-        W::Call(linker.import(Import::ZipFileArchiveSize)),
         W::Return,
         W::End,
         W::LocalGet(MEMBER),
@@ -548,13 +546,13 @@ fn content_length<R: Read + Seek>(
     ]);
     exceptions::close_catch(code);
     code.extend([
-        W::LocalTee(ARCHIVE),
+        W::LocalTee(ERROR),
         W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
         W::If(BlockType::Empty),
         W::I64Const(-1),
         W::Return,
         W::End,
-        W::LocalGet(ARCHIVE),
+        W::LocalGet(ERROR),
         W::Throw(TAG),
     ]);
     Ok(vec![PAYLOAD; 2])
@@ -834,10 +832,7 @@ pub(in crate::wasm::bytecode) fn close_jar_stream<R: Read + Seek>(
     field(class, USE_CACHES, connection, code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     field(class, FILE, connection, code);
-    code.extend([
-        W::Call(virtual_call(ZIP, "close", "()V", linker)?),
-        W::End,
-    ]);
+    code.extend([W::Call(virtual_call(ZIP, "close", "()V", linker)?), W::End]);
     Ok(())
 }
 
@@ -873,7 +868,18 @@ fn check_entry<R: Read + Seek>(
         ]);
     }
     throw(Builtin::FileNotFoundException, linker, code);
-    code.extend([W::End, W::End]);
+    // Root metadata must survive JarFile.close(), which clears HANDLE.
+    code.extend([W::End, W::Else, W::LocalGet(0), cast(class)]);
+    field(linker.classes.load_builtin(ZIP), HANDLE, 2, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::ZipFileArchiveSize)),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: ARCHIVE_LENGTH,
+        },
+        W::End,
+    ]);
     Ok(())
 }
 

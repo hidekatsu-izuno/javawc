@@ -1,6 +1,7 @@
 import java.util.Arrays;
 import javax.management.*;
 import javax.management.monitor.*;
+import javax.management.openmbean.*;
 
 @SuppressWarnings("deprecation")
 public class JmxMonitorProbe {
@@ -63,6 +64,128 @@ public class JmxMonitorProbe {
         System.out.println(counter.getDerivedGauge(sensor) + "/" + counter.getDerivedGaugeTimeStamp());
     }
 
+    public interface MutableMBean {
+        int getCount();
+        String getState();
+        int[] getValues();
+        Detail getDetail();
+        CompositeData getData();
+    }
+
+    public static class Detail {
+        public int getSize() { return 15; }
+        public int getFailed() { throw new IllegalStateException("unavailable"); }
+        public Integer getAbsent() { return null; }
+    }
+
+    public static class Mutable implements MutableMBean {
+        volatile int count = 37;
+        volatile String state = "ready";
+        private final CompositeData data;
+
+        Mutable() throws OpenDataException {
+            String[] keys = {"amount"};
+            CompositeType type = new CompositeType("Stats", "Stats", keys, keys,
+                    new OpenType<?>[]{SimpleType.INTEGER});
+            data = new CompositeDataSupport(type, keys, new Object[]{21});
+        }
+
+        public int getCount() { return count; }
+        public String getState() { return state; }
+        public int[] getValues() { return new int[12]; }
+        public Detail getDetail() { return new Detail(); }
+        public CompositeData getData() { return data; }
+    }
+
+    private static class Events implements NotificationListener {
+        private volatile MonitorNotification last;
+        public void handleNotification(Notification notification, Object handback) {
+            last = (MonitorNotification) notification;
+        }
+        void await(Monitor monitor, long sequence) throws Exception {
+            for (int i = 0; i < 200; i++) {
+                MonitorNotification n = last;
+                if (n != null && n.getSequenceNumber() >= sequence) {
+                    if (n.getSequenceNumber() != sequence || n.getSource() != monitor)
+                        throw new AssertionError(n);
+                    System.out.println(sequence + "/" + n.getType() + "/" + n.getObservedObject()
+                            + "/" + n.getObservedAttribute() + "/" + n.getDerivedGauge()
+                            + "/" + n.getTrigger() + "/" + n.getMessage());
+                    return;
+                }
+                Thread.sleep(20);
+            }
+            throw new AssertionError(monitor.getObservedAttribute() + "/" + sequence);
+        }
+    }
+
+    private static void alarms() throws Exception {
+        MBeanServer server = MBeanServerFactory.newMBeanServer();
+        ObjectName sensor = new ObjectName("beans:type=Mutable");
+        ObjectName name = new ObjectName("beans:type=Alarm");
+        Mutable bean = new Mutable();
+        server.registerMBean(bean, sensor);
+        CounterMonitor counter = new CounterMonitor();
+        counter.setInitThreshold(10);
+        counter.setOffset(5);
+        counter.setNotify(true);
+        GaugeMonitor gauge = new GaugeMonitor();
+        gauge.setNotifyHigh(true);
+        gauge.setNotifyLow(true);
+        gauge.setThresholds(8, 3);
+        StringMonitor strings = new StringMonitor();
+        strings.setStringToCompare("ready");
+        strings.setNotifyMatch(true);
+        strings.setNotifyDiffer(true);
+        for (Monitor m : new Monitor[]{counter, gauge, strings}) {
+            Events listener = new Events();
+            m.addNotificationListener(listener, null, null);
+            m.addObservedObject(sensor);
+            m.setGranularityPeriod(20);
+            m.setObservedAttribute(m == strings ? "State" : "Count");
+            server.registerMBean(m, name);
+            try {
+                m.start();
+                listener.await(m, 0);
+                if (m == counter) {
+                    System.out.println(counter.getThreshold(sensor));
+                    bean.count = 40;
+                    listener.await(m, 1);
+                    System.out.println(counter.getThreshold(sensor));
+                } else if (m == gauge) {
+                    bean.count = 2;
+                    listener.await(m, 1);
+                    m.setObservedAttribute("Values.length");
+                    listener.await(m, 2);
+                    m.setObservedAttribute("Data.missing");
+                    listener.await(m, 3);
+                    m.setObservedAttribute("Data.amount");
+                    listener.await(m, 4);
+                    m.setObservedAttribute("State");
+                    listener.await(m, 5);
+                    m.setObservedAttribute("Detail.size");
+                    listener.await(m, 6);
+                    gauge.setThresholds(8L, 3L);
+                    listener.await(m, 7);
+                    gauge.setThresholds(8, 3);
+                    listener.await(m, 8);
+                    m.setObservedAttribute("Detail.failed");
+                    listener.await(m, 9);
+                    m.setObservedAttribute("Detail.absent");
+                    listener.await(m, 10);
+                } else {
+                    bean.state = "busy";
+                    listener.await(m, 1);
+                    bean.state = "ready";
+                    listener.await(m, 2);
+                }
+            } finally {
+                m.stop();
+                server.unregisterMBean(name);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         ObjectName a = new ObjectName("beans:type=A");
         ObjectName b = new ObjectName("beans:type=B");
@@ -112,5 +235,6 @@ public class JmxMonitorProbe {
         try { strings.setStringToCompare(null); } catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
         System.out.println(new MonitorSettingException("bad").getMessage());
         sample();
+        alarms();
     }
 }

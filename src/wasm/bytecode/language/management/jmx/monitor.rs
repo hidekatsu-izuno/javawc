@@ -87,7 +87,16 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn fields(self) -> &'static [ValType] {
         match self {
-            Monitor => &[PAYLOAD, PAYLOAD, ValType::I64, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
+            Monitor => &[
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+                PAYLOAD,
+            ],
             PollTask => &[PAYLOAD, PAYLOAD],
             Reading => &[PAYLOAD, ValType::I64, PAYLOAD, INT, PAYLOAD, PAYLOAD, INT],
             CounterMonitor => &[PAYLOAD, PAYLOAD, PAYLOAD, INT, INT],
@@ -104,8 +113,13 @@ const PERIOD: u32 = 5;
 const SERVER: u32 = 6;
 const CLOCK: u32 = 7;
 const READINGS: u32 = 8;
-const SEQUENCE:u32=9;
-const FIRST: u32 = 10;
+const SEQUENCE: u32 = 9;
+const ROOT: u32 = 10;
+const FIRST: u32 = 11;
+const SECOND: u32 = FIRST + 1;
+const THIRD: u32 = FIRST + 2;
+const FOURTH: u32 = FIRST + 3;
+const DIFFERENCE: u32 = FIRST + 4;
 const NUMBER: &str = "()Ljava/lang/Number;";
 const SET_NUMBER: &str = "(Ljava/lang/Number;)V";
 const OBJECT: &str = "()Ljavax/management/ObjectName;";
@@ -170,27 +184,27 @@ impl Method {
     (CounterMonitor|CounterMonitorMBean,"getThreshold",NUMBER|NUMBER_FOR)=>Self::Threshold(descriptor==NUMBER_FOR),
     (CounterMonitor|CounterMonitorMBean,"getInitThreshold",NUMBER)=>Self::Get(FIRST),
     (CounterMonitor|CounterMonitorMBean,"setThreshold"|"setInitThreshold",SET_NUMBER)=>Self::CheckNumber(FIRST),
-    (CounterMonitor|CounterMonitorMBean,"getOffset",NUMBER)=>Self::Get(11),
-    (CounterMonitor|CounterMonitorMBean,"setOffset",SET_NUMBER)=>Self::CheckNumber(11),
-    (CounterMonitor|CounterMonitorMBean,"getModulus",NUMBER)=>Self::Get(12),
-    (CounterMonitor|CounterMonitorMBean,"setModulus",SET_NUMBER)=>Self::CheckNumber(12),
-    (CounterMonitor|CounterMonitorMBean,"getNotify","()Z")=>Self::Get(13),
-    (CounterMonitor|CounterMonitorMBean,"setNotify","(Z)V")=>Self::Set(13),
-    (CounterMonitor|CounterMonitorMBean|GaugeMonitor|GaugeMonitorMBean,"getDifferenceMode","()Z")=>Self::Get(14),
-    (CounterMonitor|CounterMonitorMBean|GaugeMonitor|GaugeMonitorMBean,"setDifferenceMode","(Z)V")=>Self::Set(14),
+    (CounterMonitor|CounterMonitorMBean,"getOffset",NUMBER)=>Self::Get(SECOND),
+    (CounterMonitor|CounterMonitorMBean,"setOffset",SET_NUMBER)=>Self::CheckNumber(SECOND),
+    (CounterMonitor|CounterMonitorMBean,"getModulus",NUMBER)=>Self::Get(THIRD),
+    (CounterMonitor|CounterMonitorMBean,"setModulus",SET_NUMBER)=>Self::CheckNumber(THIRD),
+    (CounterMonitor|CounterMonitorMBean,"getNotify","()Z")=>Self::Get(FOURTH),
+    (CounterMonitor|CounterMonitorMBean,"setNotify","(Z)V")=>Self::Set(FOURTH),
+    (CounterMonitor|CounterMonitorMBean|GaugeMonitor|GaugeMonitorMBean,"getDifferenceMode","()Z")=>Self::Get(DIFFERENCE),
+    (CounterMonitor|CounterMonitorMBean|GaugeMonitor|GaugeMonitorMBean,"setDifferenceMode","(Z)V")=>Self::Set(DIFFERENCE),
     (GaugeMonitor|GaugeMonitorMBean,"getHighThreshold",NUMBER)=>Self::Get(FIRST),
-    (GaugeMonitor|GaugeMonitorMBean,"getLowThreshold",NUMBER)=>Self::Get(11),
+    (GaugeMonitor|GaugeMonitorMBean,"getLowThreshold",NUMBER)=>Self::Get(SECOND),
     (GaugeMonitor|GaugeMonitorMBean,"setThresholds","(Ljava/lang/Number;Ljava/lang/Number;)V")=>Self::Limits,
-    (GaugeMonitor|GaugeMonitorMBean,"getNotifyHigh","()Z")=>Self::Get(12),
-    (GaugeMonitor|GaugeMonitorMBean,"setNotifyHigh","(Z)V")=>Self::Set(12),
-    (GaugeMonitor|GaugeMonitorMBean,"getNotifyLow","()Z")=>Self::Get(13),
-    (GaugeMonitor|GaugeMonitorMBean,"setNotifyLow","(Z)V")=>Self::Set(13),
+    (GaugeMonitor|GaugeMonitorMBean,"getNotifyHigh","()Z")=>Self::Get(THIRD),
+    (GaugeMonitor|GaugeMonitorMBean,"setNotifyHigh","(Z)V")=>Self::Set(THIRD),
+    (GaugeMonitor|GaugeMonitorMBean,"getNotifyLow","()Z")=>Self::Get(FOURTH),
+    (GaugeMonitor|GaugeMonitorMBean,"setNotifyLow","(Z)V")=>Self::Set(FOURTH),
     (StringMonitor|StringMonitorMBean,"getStringToCompare",STR)=>Self::Get(FIRST),
     (StringMonitor|StringMonitorMBean,"setStringToCompare",TEXT)=>Self::Text(FIRST),
-    (StringMonitor|StringMonitorMBean,"getNotifyMatch","()Z")=>Self::Get(11),
-    (StringMonitor|StringMonitorMBean,"setNotifyMatch","(Z)V")=>Self::Set(11),
-    (StringMonitor|StringMonitorMBean,"getNotifyDiffer","()Z")=>Self::Get(12),
-    (StringMonitor|StringMonitorMBean,"setNotifyDiffer","(Z)V")=>Self::Set(12),
+    (StringMonitor|StringMonitorMBean,"getNotifyMatch","()Z")=>Self::Get(SECOND),
+    (StringMonitor|StringMonitorMBean,"setNotifyMatch","(Z)V")=>Self::Set(SECOND),
+    (StringMonitor|StringMonitorMBean,"getNotifyDiffer","()Z")=>Self::Get(THIRD),
+    (StringMonitor|StringMonitorMBean,"setNotifyDiffer","(Z)V")=>Self::Set(THIRD),
     (CounterMonitorMBean|GaugeMonitorMBean,"getDerivedGauge",NUMBER|NUMBER_FOR)=>Self::Abstract,
     (StringMonitorMBean,"getDerivedGauge",STR|"(Ljavax/management/ObjectName;)Ljava/lang/String;")=>Self::Abstract,
     (CounterMonitorMBean|GaugeMonitorMBean|StringMonitorMBean,"getDerivedGaugeTimeStamp","()J"|"(Ljavax/management/ObjectName;)J")=>Self::Abstract,
@@ -290,7 +304,11 @@ impl Method {
                         c.push(W::Call(ctor));
                     }
                     CounterMonitor | GaugeMonitor => {
-                        for index in FIRST..=if owner == CounterMonitor { 12 } else { 11 } {
+                        for index in FIRST..=if owner == CounterMonitor {
+                            THIRD
+                        } else {
+                            SECOND
+                        } {
                             c.extend([
                                 W::LocalGet(0),
                                 cast(class),
@@ -314,8 +332,8 @@ impl Method {
             Self::Post => {}
             Self::ClearServer => store(SERVER, W::RefNull(NULL_REF), c),
             Self::Get(index) => field(class, index, 0, c),
-            Self::Set(14) => {
-                field(class, 14, 0, c);
+            Self::Set(DIFFERENCE) => {
+                field(class, DIFFERENCE, 0, c);
                 c.extend([
                     W::LocalGet(1),
                     W::I32Eq,
@@ -323,8 +341,8 @@ impl Method {
                     W::Return,
                     W::End,
                 ]);
-                store(14, W::LocalGet(1), c);
-                return sampling::reset(class,sampling::Reset::Series,l,c);
+                store(DIFFERENCE, W::LocalGet(1), c);
+                return sampling::reset(class, sampling::Reset::Series, l, c);
             }
             Self::Set(index) => store(index, W::LocalGet(1), c),
             Self::Text(index) => {
@@ -338,23 +356,41 @@ impl Method {
                     l,
                     c,
                 );
-                field(class,index,0,c);
-                c.extend([W::RefIsNull,W::I32Eqz,W::If(BlockType::Empty)]);
-                sampling::unchanged(class,index,1,l,c)?;
-                c.extend([W::If(BlockType::Empty),W::Return,W::End,W::End]);
+                field(class, index, 0, c);
+                c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                sampling::unchanged(class, index, 1, l, c)?;
+                c.extend([W::If(BlockType::Empty), W::Return, W::End, W::End]);
                 store(index, W::LocalGet(1), c);
-                return sampling::reset(class,if index==ATTRIBUTE{sampling::Reset::Attribute}else{sampling::Reset::Compare},l,c);
+                if index == ATTRIBUTE {
+                    store(ROOT, W::RefNull(NULL_REF), c);
+                }
+                return sampling::reset(
+                    class,
+                    if index == ATTRIBUTE {
+                        sampling::Reset::Attribute
+                    } else {
+                        sampling::Reset::Compare
+                    },
+                    l,
+                    c,
+                );
             }
             Self::Period => {
                 c.extend([W::LocalGet(1), W::I64Const(0), W::I64LeS]);
                 reject("Nonpositive granularity period", l, c);
-                field(class,PERIOD,0,c);
-                c.extend([W::LocalGet(1),W::I64Eq,W::If(BlockType::Empty),W::Return,W::End]);
+                field(class, PERIOD, 0, c);
+                c.extend([
+                    W::LocalGet(1),
+                    W::I64Eq,
+                    W::If(BlockType::Empty),
+                    W::Return,
+                    W::End,
+                ]);
                 store(PERIOD, W::LocalGet(1), c);
                 field(class, CLOCK, 0, c);
                 c.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
                 sampling::stop(class, l, c)?;
-                sampling::schedule(class,2,l,c)?;
+                sampling::schedule(class, 2, l, c)?;
                 return Ok(vec![PAYLOAD]);
             }
             Self::First => {
@@ -430,11 +466,11 @@ impl Method {
                 ]);
             }
             Self::Contains => contains(l, c)?,
-            Self::Threshold(named) => return sampling::threshold(class,named,l,c),
+            Self::Threshold(named) => return sampling::threshold(class, named, l, c),
             Self::CheckNumber(index) => {
                 let (null, negative) = match index {
                     FIRST => ("Null threshold", "Negative threshold"),
-                    11 => ("Null offset", "Negative offset"),
+                    SECOND => ("Null offset", "Negative offset"),
                     _ => ("Null modulus", "Negative modulus"),
                 };
                 check_null(1, null, l, c);
@@ -445,10 +481,19 @@ impl Method {
                     W::I64LtS,
                 ]);
                 reject(negative, l, c);
-                sampling::unchanged(class,index,1,l,c)?;
-                c.extend([W::If(BlockType::Empty),W::Return,W::End]);
+                sampling::unchanged(class, index, 1, l, c)?;
+                c.extend([W::If(BlockType::Empty), W::Return, W::End]);
                 store(index, W::LocalGet(1), c);
-                return sampling::reset(class,match index{FIRST=>sampling::Reset::Threshold,11=>sampling::Reset::Offset,_=>sampling::Reset::Modulus},l,c);
+                return sampling::reset(
+                    class,
+                    match index {
+                        FIRST => sampling::Reset::Threshold,
+                        SECOND => sampling::Reset::Offset,
+                        _ => sampling::Reset::Modulus,
+                    },
+                    l,
+                    c,
+                );
             }
             Self::Limits => {
                 for i in 1..=2 {
@@ -489,12 +534,12 @@ impl Method {
                     });
                 }
                 reject("High threshold less than low threshold", l, c);
-                sampling::unchanged(class,FIRST,1,l,c)?;
-                sampling::unchanged(class,11,2,l,c)?;
-                c.extend([W::I32And,W::If(BlockType::Empty),W::Return,W::End]);
+                sampling::unchanged(class, FIRST, 1, l, c)?;
+                sampling::unchanged(class, SECOND, 2, l, c)?;
+                c.extend([W::I32And, W::If(BlockType::Empty), W::Return, W::End]);
                 store(FIRST, W::LocalGet(1), c);
-                store(11, W::LocalGet(2), c);
-                return sampling::reset(class,sampling::Reset::Limits,l,c);
+                store(SECOND, W::LocalGet(2), c);
+                return sampling::reset(class, sampling::Reset::Limits, l, c);
             }
             Self::Info(owner) => {
                 let (types, description): (&[&str], &str) = match owner {

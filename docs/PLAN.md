@@ -73,7 +73,7 @@ JMX の登録状態と管理操作は `MBeanServer` が管理する。メモリ�
 | パッケージと比較試験 | 追加した処理 | 主な残課題 |
 |---|---|---|
 | [modelmbean](../tests/fixtures/JmxModelProbe.java) | ModelMBean、ModelMBeanInfo、通知用インターフェース、PersistentMBean、関連例外、DescriptorSupport の更新・検証・複製・等価判定 | 記述子の XML 入出力、各情報クラス、RequiredModelMBean の操作と永続化 |
-| [monitor](../tests/fixtures/JmxMonitorProbe.java) | 監視対象一覧、Counter・Gauge・String の設定と閾値検証、標準 MBean 登録、周期実行と停止、対象ごとの派生ゲージ・時刻・差分計算、通知情報 | 通知発火、閾値の自動更新、複合属性パス |
+| [monitor](../tests/fixtures/JmxMonitorProbe.java) | 監視対象一覧、Counter・Gauge・String の設定と閾値検証、標準 MBean 登録、周期実行と停止、対象ごとの派生ゲージ・時刻・差分計算、通知情報と発火、エラー通知の重複抑止、閾値の自動更新、複合属性パス（配列長・CompositeData・JavaBeans） | OpenJDK との比較未実行。数値上限付近の閾値更新、getter 例外時の通知内容を要検証 |
 | [openmbean](../tests/fixtures/JmxOpenProbe.java) | OpenType の許可クラス一覧（読み取り専用リストと独立した旧配列）、SimpleType の14定数と値検証、CompositeData、CompositeDataView、CompositeType と関連例外、CompositeDataSupport の配列／Map 入力・型検証・検索・読み取り専用ビュー・等価比較・ハッシュ・文字列表現、TabularType の索引検証・行型の互換性、TabularData と TabularDataSupport の複合キー・検索・一括登録時の事前検証・Map 操作・複製・等価比較、ArrayType の生成・多次元型の正規化・プリミティブ配列・複合型と表形式の配列検証、Open MBean 情報の5インターフェース、OpenMBeanConstructorInfoSupport と OpenMBeanOperationInfoSupport の引数・戻り値・記述子・比較、OpenMBeanInfoSupport の防御的コピーと順序・重複を無視した比較、OpenMBeanAttributeInfoSupport と OpenMBeanParameterInfoSupport の既定値・許容集合・上下限・記述子の検証と比較、記述子の文字列・多次元文字列配列の変換と例外の連鎖、[Date(String) と Date.parse](../tests/fixtures/LegacyDateParseProbe.java) を使った日付変換 | 直列化の互換性 |
 | [relation](../tests/fixtures/JmxRelationProbe.java) | Role、RoleInfo、RoleUnresolved、RoleStatus、RoleList、RoleUnresolvedList、RoleResult、RelationType、RelationTypeSupport のロール検証・複製・検索と関連例外、RelationService の標準 MBean 登録・関係型の登録と変更制限・検索・削除、ロールの読み書き権限・参照数・参照先の登録と型の検証（MBeanServer.isInstanceOf）、RelationNotification の生成・検証とリストの複製、RelationSupport の生成・標準 MBean 登録・参照先集計・ロール単一／一括取得、基本関係の作成・検索・削除、関係型削除時の連動削除、作成・削除通知と sendRoleUpdateNotification、参照先ごとの索引と updateRoleMap、関係型とロールで絞り込む参照・関連検索、setRole・setRoles による検証・更新通知・索引反映と部分成功、MBeanServerNotification の購読による登録解除検知、即時処理と purgeRelations による保留分の処理、最小参照数に応じたロール更新・関係削除、外部の関係 MBean の登録・双方向検索・ロール操作の委譲・通知・登録解除（実行未検証） | 外部 MBean の例外変換の互換性確認、通知の直列化 |
 | [remote.rmi](../tests/fixtures/JmxRmiContractProbe.java) | RMIServer と RMIConnection のインターフェース、RMIConnector の生成、接続先の取得 | 通信、認証と認可、切断、接続・サーバー実装、JConsole との相互運用 |
@@ -918,7 +918,7 @@ PKCS#12 の秘密鍵はエントリー単位で保持し、`KeyStore.getKey()` �
 
 **✅ 比較済み** [Spring Boot の実行可能 JAR・WAR](../tests/compare-boot.sh) では、外側のマニフェストの `Class-Path` が参照するローカル JAR とディレクトリを親ローダーの探索対象に含める。外側の本体、マニフェスト依存先、アプリ側の順でクラスとリソースを探索する。OpenJDK 21・25 の実ランチャーと、同名クラスの選択、リソースの列挙順、重複・循環参照、外部 JAR からのディレクトリ参照を比較した。元の実行ファイルと外部依存先を移動してから生成済み Wasm を実行し、直接実行とも出力が一致した。
 
-**実装済み・比較待ち** `JarURLConnection` のキャッシュを Wasmtime ストアごとに管理し、埋め込み JAR とマウント先の JAR で共有処理を使う。配備物の URL と Spring Boot の nested: 別名を[索引](../src/wasm/archive_runtime/resources/jar_urls.rs)に格納し、Wasm 側の検索をホスト呼び出し 1 回にまとめた。Rust 側は既存のブロックキャッシュを使って二分探索する。6,000 件の依存 JAR を想定した索引テストを追加した。接続時に取得した JarEntry は接続ごとに保持し、サイズ変更が同じ接続の getContentLengthLong に反映されるようにした。`--jar-runtime-fragment` で異なるエントリ間の同一性、存在しない項目へのアクセス、キャッシュを無効にしたストリームの終了、明示的な close 後の再取得を比較する。
+**実装済み・比較待ち** `JarURLConnection` のキャッシュを Wasmtime ストアごとに管理し、埋め込み JAR とマウント先の JAR で共有処理を使う。配備物の URL と Spring Boot の nested: 別名を[索引](../src/wasm/archive_runtime/resources/jar_urls.rs)に格納し、Wasm 側の検索をホスト呼び出し 1 回にまとめた。Rust 側は既存のブロックキャッシュを使って二分探索する。6,000 件の依存 JAR を想定した索引テストを追加した。接続時に取得した JarEntry は接続ごとに保持し、サイズ変更が同じ接続の getContentLengthLong に反映されるようにした。ルートのサイズは接続時に保持し、JAR を閉じた後も参照できる。ストリームを閉じるたびに useCaches の現在値を確認する。`--jar-runtime-fragment` で異なるエントリ間の同一性、存在しない項目へのアクセス、キャッシュを無効にしたストリームの終了、明示的な close 後の再取得を比較する。
 
 **実装済み・比較待ち** `JarURLConnection` は Java 9 以降で `#runtime` をアーカイブ URL に引き継ぎ、マルチリリース JAR の実行バージョンを選択する。埋め込み JAR のキャッシュを基本版と実行版で分けた。[比較用 JAR](../tests/fixtures/JarRuntimeFragmentProbe.java) と `tests/compare-runtime.sh --jar-runtime-fragment` でアーカイブの同一性、選択した内容、キャッシュの再利用、マウントしたファイルの読み出しを確認する。
 
@@ -2116,6 +2116,10 @@ Servlet 2.2 と 2.3 の DTD 形式の配備記述子を読み込み、実効バ�
 **✅ 実装・比較済み** [Servlet のクラスリソース](../tests/fixtures/ServletLibraryProbe.java) で、`WEB-INF/classes` 内のクラスを `ServletContext` と `ClassLoader` から取得すると、実装を識別するダイジェストを含め同じ仮想クラスを返す。クラスローダーの同一性、URL とストリームの内容、依存 JAR 内の相対 URL も比較した。`bash tests/compare-servlet.sh --libraries` で OpenJDK 25・Tomcat 11.0.27 と通常の Wasm、WASI HTTP コンポーネントの各 11 リクエストを照合した。うち `WEB-INF` のクラスと JAR への直接リクエスト 2 件は HTTP ステータス 404 を検証した。
 
 **✅ 比較済み** 通常の WAR のクラスパスと Web フラグメント探索では `WEB-INF/lib/` 直下の小文字の `.jar` だけを選ぶ。サブディレクトリの JAR、大文字の `.JAR`、`.zip`、`WEB-INF/lib-provided/` の JAR も `ServletContext` でファイルとして取得できる。`bash tests/compare-servlet.sh --libraries` で[同じ WAR](../tests/fixtures/ServletLibraryProbe.java) を OpenJDK 25 と Tomcat 11.0.27、javawc の core Wasm と WASI HTTP 0.2 コンポーネントで実行し、クラスロード、クラスパス上のリソース取得、ディレクトリ列挙、静的ファイル配信を照合した。
+
+**実装済み・比較待ち** デフォルト Servlet の PrintWriter 出力と Content-Length の判定を最大 8 KiB の範囲読み取りに変更した。UTF-8 の途中で分割しないようにし、先頭の BOM だけを除く。旧 Wasm の一括取得用インポートも維持する。`--default-missing` のラッパー経由で 8 KiB 境界にまたがる絵文字と日本語を Tomcat と比較する。
+
+**実装済み・追加比較待ち** `ServletContext.getResourcePaths` はパス順の索引で孫以下をまとめて飛ばす。索引とエントリで名前を共有し、Java 文字列の作成には一覧ごとに UTF-16 バッファを再利用する。`--libraries` に WAR と依存 JAR にまたがる階層、tree.txt・tree/・tree0 の並び、日本語のファイル名を追加した。
 
 **✅ 比較済み** WAR 直下と依存 JAR の `META-INF/resources` で同じパスにファイルとディレクトリがある場合、`ServletContext.getResourcePaths` は両方の名前を列挙する。WAR 側のファイルを優先しつつ、依存 JAR の同名ディレクトリ配下のファイルも取得できる。Servlet API は空白、`+`、`%`、`;`、`#`、`?` をファイル名として扱い、HTTP のリクエストパスは URL デコードする。`bash tests/compare-servlet.sh --libraries` で OpenJDK 25・Tomcat 11.0.27 の応答と core Wasm・WASI HTTP 0.2 コンポーネントの各 9 リクエストが一致した。
 

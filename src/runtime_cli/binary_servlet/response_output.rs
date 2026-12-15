@@ -491,13 +491,14 @@ impl Exchange {
     }
 
     pub(super) fn write_bytes(&mut self, bytes: &[u8]) -> bool {
-        self.write_body(bytes.len(), |body, count| {
-            body.extend_from_slice(&bytes[..count])
+        self.write_body(bytes.len(), |exchange, count| {
+            exchange.body.extend_from_slice(&bytes[..count])
         })
     }
 
     pub(super) fn write_owned_bytes(&mut self, mut bytes: Vec<u8>) -> bool {
-        self.write_body(bytes.len(), |body, count| {
+        self.write_body(bytes.len(), |exchange, count| {
+            let body = &mut exchange.body;
             if body.is_empty() {
                 bytes.truncate(count);
                 *body = bytes;
@@ -507,7 +508,30 @@ impl Exchange {
         })
     }
 
-    fn write_body(&mut self, size: usize, append: impl FnOnce(&mut Vec<u8>, usize)) -> bool {
+    // A ready blocking response can hand a shared archive slice to HTTP.
+    // On backpressure keep the bytes in the normal buffer so callbacks
+    // serviced by flush_pending observe the correct output order.
+    pub(super) fn write_static_bytes(&mut self, bytes: Bytes) -> bool {
+        self.write_body(bytes.len(), |exchange, count| {
+            if count == 0 {
+                return;
+            }
+            if exchange.body.is_empty()
+                && exchange.write_listener.is_none()
+                && !exchange.response_trailers.collecting
+                && let Delivery::Streaming(stream) = &exchange.delivery
+                && stream.pending.is_empty()
+                && let Ok(permit) = stream.frames.try_reserve()
+            {
+                permit.send(bytes.slice(..count));
+                exchange.body_sent += count;
+            } else {
+                exchange.body.extend_from_slice(&bytes[..count]);
+            }
+        })
+    }
+
+    fn write_body(&mut self, size: usize, append: impl FnOnce(&mut Self, usize)) -> bool {
         if self.pending_error.is_some() {
             return true;
         }
@@ -520,7 +544,7 @@ impl Exchange {
         let length = self.content_length();
         let written = self.body_sent + self.body.len();
         let count = length.map_or(size, |limit| size.min(limit.saturating_sub(written)));
-        append(&mut self.body, count);
+        append(self, count);
         if length == Some(written + count) && !self.has_response_trailers() {
             if self.write_listener.is_some() && !self.commit_if_full() {
                 return false;

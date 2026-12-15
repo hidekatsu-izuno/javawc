@@ -3249,10 +3249,12 @@ Within a Wasmtime store, cached connections to embedded and mounted JARs
 share a Java `JarFile` for the same archive URL, resource identity and
 WasmGC type. Each connection retains its own `JarEntry` even after close.
 Its content length reflects edits to that entry alone. Asking for the entry
-of an archive root connects and returns null.
+of an archive root connects and returns null. The root length is recorded
+when the connection opens and remains available after the file closes.
 The base and runtime views use separate cache keys. Closing
-a shared file removes it from the cache. A stream opened with caching
-disabled closes its private file independently. The comparison in
+a shared file removes it from the cache. Each stream close checks the current
+`useCaches` value. Disabling caching after opening a stream therefore
+closes the underlying file on stream close, even for a shared file. The comparison in
 `tests/compare-runtime.sh --jar-runtime-fragment` covers both sources,
 missing entries, cache invalidation and reopening. Execution is pending.
 

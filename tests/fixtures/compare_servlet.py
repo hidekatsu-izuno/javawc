@@ -412,7 +412,7 @@ if event_source_probe:
 if options == ["--default-missing"]:
     cases = [("GET", path) for path in (
         "/assets/missing.txt", "/plain/missing.txt", "/assets/virtual",
-        "/forward", "/include", "/include-dir", "/assets/present.txt",
+        "/forward", "/include", "/include-dir", "/assets/present.txt", "/assets/writer.txt",
     )]
 
 if header_octets_probe:
@@ -748,6 +748,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             (200, None, b"start " + missing + b" /assets/missing.txt REQUEST"),
             (200, None, b"start /assets/ REQUEST"),
             (200, "REQUEST", b"present"),
+            (200, "REQUEST", b"x" * 8191 + "😀日本語".encode() + b"y" * 8192),
         ]
         if expected != results:
             raise AssertionError((results, expected))
@@ -1001,6 +1002,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
         if (any(result[0] != 200 for result in expected[:-len(private_paths)])
                 or b"loader true true" not in expected[0][6]
                 or b"class URL true true true" not in expected[0][6]
+                or b"immediate true true true true 3 true true true" not in expected[0][6]
                 or b"Direct class Direct" not in expected[0][6]
                 or b"application class true true true" not in expected[0][6]
                 or b"dependency class true true" not in expected[0][6]):

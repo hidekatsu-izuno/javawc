@@ -2,7 +2,11 @@
 
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    ops::Bound::{Included, Unbounded},
+    sync::Arc,
+};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, web};
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Rooted, StructRef, Val};
@@ -12,14 +16,14 @@ use crate::runtime_cli::servlet_path;
 
 #[derive(Default)]
 pub(super) struct Catalogue {
-    paths: BTreeMap<String, i32>,
+    paths: BTreeMap<Arc<str>, i32>,
     entries: Vec<Entry>,
     // Only a shadowed directory needs a second lookup ID for a trailing slash.
     alternates: BTreeMap<String, Option<i32>>,
 }
 
 struct Entry {
-    path: String,
+    path: Arc<str>,
     range: (i32, i32),
     validators: Option<Validators>,
 }
@@ -31,17 +35,23 @@ impl Catalogue {
         for (path, file) in &web.files {
             let length = i32::try_from(file.len())?;
             let validators = file.static_file.then(|| Validators::new(file));
-            catalogue.insert(path.clone(), (offset, length), validators)?;
+            catalogue.insert(Arc::from(path.as_str()), (offset, length), validators)?;
             offset = offset
                 .checked_add(length)
                 .ok_or_else(|| anyhow::anyhow!("web resource index exceeds JVM limits"))?;
         }
         for path in &web.directories {
-            catalogue.insert(path.clone(), (-1, 0), None)?;
+            catalogue.insert(Arc::from(path.as_str()), (-1, 0), None)?;
         }
         for path in &web.collisions {
             let directory = if web.files.contains_key(path) {
-                Some(catalogue.push(path.clone(), (-1, 0), None)?)
+                let name = catalogue
+                    .paths
+                    .get_key_value(path.as_str())
+                    .unwrap()
+                    .0
+                    .clone();
+                Some(catalogue.push(name, (-1, 0), None)?)
             } else {
                 None
             };
@@ -52,7 +62,7 @@ impl Catalogue {
 
     fn insert(
         &mut self,
-        path: String,
+        path: Arc<str>,
         range: (i32, i32),
         validators: Option<Validators>,
     ) -> anyhow::Result<()> {
@@ -73,7 +83,7 @@ impl Catalogue {
 
     fn push(
         &mut self,
-        path: String,
+        path: Arc<str>,
         range: (i32, i32),
         validators: Option<Validators>,
     ) -> anyhow::Result<i32> {
@@ -98,7 +108,7 @@ impl Catalogue {
     pub(super) fn file_path(&self, id: i32) -> Option<&str> {
         self.entry(id)
             .filter(|entry| entry.range.0 >= 0)
-            .map(|entry| entry.path.as_str())
+            .map(|entry| entry.path.as_ref())
     }
 
     pub(super) fn static_metadata(&self, id: i32) -> Option<(i32, &Validators)> {
@@ -106,29 +116,39 @@ impl Catalogue {
         Some((entry.range.0, entry.validators.as_ref()?))
     }
 
-    fn children(&self, path: &str) -> Vec<String> {
-        let prefix = if path == "/" {
-            "/".to_owned()
-        } else {
-            format!("{}/", path.trim_end_matches('/'))
-        };
+    fn children(&self, path: &str) -> Vec<(Arc<str>, bool)> {
+        let prefix = format!("{}/", path.trim_end_matches('/'));
         let mut children = Vec::new();
-        for (path, id) in self
+        let mut lower = prefix.clone();
+        let mut entries = self
             .paths
-            .range(prefix.clone()..)
-            .take_while(|(p, _)| p.starts_with(&prefix))
-        {
-            let suffix = &path[prefix.len()..];
-            if suffix.is_empty() || suffix.contains('/') {
+            .range::<str, _>((Included(lower.as_str()), Unbounded));
+        while let Some((name, id)) = entries.next() {
+            let Some(suffix) = name.strip_prefix(prefix.as_str()) else {
+                break;
+            };
+            if suffix.is_empty() {
+                continue;
+            }
+            if let Some(slash) = suffix.find('/') {
+                // All descendants have the same byte prefix through '/'.
+                // Seek past it without skipping siblings like "lib0" or
+                // assuming legacy images have explicit directory entries.
+                lower.truncate(prefix.len());
+                lower.push_str(&suffix[..slash]);
+                lower.push('0'); // ASCII successor of '/'
+                entries = self
+                    .paths
+                    .range::<str, _>((Included(lower.as_str()), Unbounded));
                 continue;
             }
             let directory = self.entry(*id).is_some_and(|entry| entry.range.0 < 0);
-            let both = self.alternates.contains_key(path);
+            let both = self.alternates.contains_key(name.as_ref());
             if !directory || both {
-                children.push(path.clone());
+                children.push((name.clone(), false));
             }
             if directory || both {
-                children.push(format!("{path}/"));
+                children.push((name.clone(), true));
             }
         }
         children
@@ -209,7 +229,7 @@ fn text(
     let entry = host.resources.entry(id);
     let value = match field {
         web::ADDRESS | web::ENTRY_PATH => entry.map(|entry| {
-            let mut path = std::borrow::Cow::Borrowed(entry.path.as_str());
+            let mut path = std::borrow::Cow::Borrowed(entry.path.as_ref());
             if entry.range.0 < 0 && !path.ends_with('/') {
                 path.to_mut().push('/');
             }
@@ -235,7 +255,7 @@ fn text(
         web::MIME_TYPE => host.routing.web.as_ref().and_then(|web| {
             let path = input
                 .as_deref()
-                .or_else(|| entry.map(|entry| entry.path.as_str()))?;
+                .or_else(|| entry.map(|entry| entry.path.as_ref()))?;
             let mime = web.mime_type(path);
             (!mime.is_empty()).then(|| mime.to_owned())
         }),
@@ -269,8 +289,16 @@ fn paths(
     let strings = PayloadAllocator::new(&mut caller, string_type);
     let arrays = ArrayRefPre::new(&mut caller, array_type);
     let mut values = Vec::with_capacity(children.len());
-    for child in children {
-        let text = char_array(&mut caller, &chars, child.encode_utf16())?;
+    let char_type = chars.ty(&caller)?;
+    let char_arrays = ArrayRefPre::new(&mut caller, char_type);
+    let mut units = Vec::new();
+    for (child, directory) in children {
+        units.clear();
+        units.extend(child.encode_utf16());
+        if directory {
+            units.push(u16::from(b'/'));
+        }
+        let text = ArrayRef::new_from_i16_slice(&mut caller, &char_arrays, &units)?;
         let value = PayloadAllocator::allocate(
             &mut caller,
             &strings,
@@ -282,4 +310,57 @@ fn paths(
         web::NO_RESOURCE,
         Some(ArrayRef::new_fixed(&mut caller, &arrays, &values)?),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listing_skips_subtrees_without_losing_siblings() -> anyhow::Result<()> {
+        let mut catalogue = Catalogue::default();
+        for dir in ["/", "/lib", "/lib/sub", "/日本語"] {
+            catalogue.insert(Arc::from(dir), (-1, 0), None)?;
+        }
+        for file in [
+            "/lib.txt",
+            "/lib/sub/item",
+            "/lib/sub0",
+            "/lib0",
+            "/日本語/😀",
+            "/日本語0",
+            "/legacy/missing-parent/item",
+        ] {
+            catalogue.insert(Arc::from(file), (0, 1), None)?;
+        }
+        catalogue.alternates.insert("/lib".into(), None);
+        let list = |prefix| {
+            catalogue
+                .children(prefix)
+                .into_iter()
+                .map(|(name, dir)| {
+                    if dir {
+                        format!("{name}/")
+                    } else {
+                        name.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            list("/"),
+            ["/lib", "/lib/", "/lib.txt", "/lib0", "/日本語/", "/日本語0"]
+        );
+        assert_eq!(list("/lib"), ["/lib/sub/", "/lib/sub0"]);
+        assert_eq!(list("/lib/"), list("/lib"));
+        assert_eq!(list("/lib/sub/"), ["/lib/sub/item"]);
+        assert_eq!(list("/日本語/"), ["/日本語/😀"]);
+        assert_eq!(
+            list("/legacy/missing-parent"),
+            ["/legacy/missing-parent/item"]
+        );
+        assert!(list("/legacy").is_empty());
+        assert!(list("/lib0").is_empty());
+        Ok(())
+    }
 }

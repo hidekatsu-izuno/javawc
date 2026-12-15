@@ -207,6 +207,12 @@ elif [[ ${1:-} == --libraries ]]; then
     echo semi >"$assets/a;b.txt"
     echo hash >"$assets/a#b.txt"
     echo query >"$assets/a?b.txt"
+    mkdir -p "$assets/tree/deep" "$work/app/assets/tree"
+    echo deep >"$assets/tree/deep/leaf.txt"
+    echo sibling >"$work/app/assets/tree0"
+    echo before >"$assets/tree.txt"
+    echo next >"$work/app/assets/tree/deep0"
+    echo unicode >"$assets/tree/日本語.txt"
     for i in "${!names[@]}"; do
         name=${names[i]}
         mkdir -p "$work/$name/META-INF/resources"
@@ -420,6 +426,7 @@ elif [[ ${1:-} == --default-missing ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDefaultMissingProbe.java
     mkdir -p "$work/app/assets"
     printf 'present' >"$work/app/assets/present.txt"
+    python3 -c 'import sys; sys.stdout.buffer.write(b"x" * 8191 + "😀日本語".encode() + b"y" * 8192)' >"$work/app/assets/writer.txt"
     cat >"$work/app/WEB-INF/web.xml" <<'XML'
 <web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
   <error-page><error-code>404</error-code><location>/plain-error</location></error-page>

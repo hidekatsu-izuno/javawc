@@ -28,6 +28,10 @@ public final class ServletDefaultMissingProbe extends HttpServlet {
                 response.getWriter().print("filter provided a resource");
             } else if (request.getServletPath().startsWith("/assets/")) {
                 response.setHeader("X-Static", request.getDispatcherType().toString());
+                if (request.getServletPath().equals("/assets/writer.txt")) {
+                    response.setCharacterEncoding("UTF-8");
+                    response.getWriter();
+                }
                 chain.doFilter(request, new HttpServletResponseWrapper(response) {
                     @Override
                     public void sendError(int status, String message) throws IOException {

@@ -29,6 +29,11 @@ pub(super) fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     linker.func_wrap(abi::MODULE, Import::ServletStaticText.name(), text)?;
     linker.func_wrap(
         abi::MODULE,
+        Import::ServletStaticTextChunk.name(),
+        text_chunk,
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ServletStaticPlan.name(),
         prepare_plan::<false, false>,
     )?;
@@ -275,7 +280,7 @@ fn write_plan(
             else {
                 return Ok(());
             };
-            let bytes = match part {
+            let accepted = match part {
                 Part::File(range) => {
                     let path = resources
                         .file_path(resource)
@@ -285,13 +290,13 @@ fn write_plan(
                         .as_ref()
                         .and_then(|web| web.static_file(path))
                         .context("missing static file data")?;
-                    file.range(archive.resources(), range.start + start..range.start + end)
-                        .map_err(|e| wasmtime::format_err!("{e:#}"))?
+                    let bytes = file.range(archive.resources(), range.start + start..range.start + end)
+                        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+                    exchange.write_static_bytes(bytes)
                 }
-                Part::Framing(bytes) => bytes::Bytes::copy_from_slice(&bytes[start..end]),
+                Part::Framing(bytes) => exchange.write_bytes(&bytes[start..end]),
             };
-            exchange.write_bytes(&bytes);
-            if !flush_pending(caller, token)? {
+            if !accepted || !flush_pending(caller, token)? {
                 return Ok(());
             }
         }
@@ -299,18 +304,18 @@ fn write_plan(
     Ok(())
 }
 
+// Older modules use the same bounded output path, without range negotiation.
 fn service(mut caller: Caller<'_, Host>, token: i64) -> wasmtime::Result<()> {
-    let Host {
-        routing,
-        exchange,
-        archive,
-        ..
-    } = caller.data_mut();
+    let Host { routing, exchange, resources, .. } = caller.data_mut();
     if let (Some(web), Some(exchange)) = (routing.web.as_ref(), exchange.as_mut())
         && exchange.token == token
+        && let Some((path, file, head)) = select(web, exchange)
     {
-        if let Some((_, file, head)) = select(web, exchange) {
-            serve_direct(file, head, exchange, archive.resources())?;
+        let entry = resources.id(path).context("missing static file catalogue entry")?;
+        let plan = Plan::full(file.len());
+        apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
+        if !head && !file.is_empty() {
+            return write_plan(&mut caller, token, entry, &plan);
         }
     }
     flush_pending(&mut caller, token)?;
@@ -335,11 +340,15 @@ fn prepare(mut caller: Caller<'_, Host>, token: i64, direct: i32) -> wasmtime::R
         return Ok((0, 0));
     };
     if direct != 0 && (head || file.is_empty() || exchange.output != Mode::Writer) {
+        let plan = Plan::full(file.len());
+        apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
         if !head && !file.is_empty() {
             exchange.output = Mode::Stream;
+            let entry = resources.id(path).context("missing static file catalogue entry")?;
+            write_plan(&mut caller, token, entry, &plan)?;
+        } else {
+            flush_pending(&mut caller, token)?;
         }
-        serve_direct(file, head, exchange, archive.resources())?;
-        flush_pending(&mut caller, token)?;
         return Ok((0, 0));
     }
     let length = exchange.body.is_empty() && !exchange.including() && !exchange.is_committed();
@@ -370,12 +379,7 @@ fn response_flags(
         if flags & abi::SERVLET_STATIC_LENGTH != 0
             && exchange.output == Mode::Writer
             && !head
-            && writer_preserves_length(
-                &file
-                    .range(store, 0..file.len())
-                    .map_err(|e| wasmtime::format_err!("{e:#}"))?,
-                exchange.encoding.writer(),
-            )
+            && writer_preserves_length(file, store, exchange.encoding.writer())?
         {
             flags |= abi::SERVLET_STATIC_WRITER_LENGTH;
         }
@@ -383,15 +387,89 @@ fn response_flags(
     Ok(flags)
 }
 
-fn writer_preserves_length(bytes: &[u8], encoding: Option<TextEncoding>) -> bool {
-    !bytes.starts_with(&UTF8_BOM)
-        && match encoding {
-            Some(TextEncoding::Utf8) => std::str::from_utf8(bytes).is_ok(),
-            Some(TextEncoding::Latin1 | TextEncoding::Ascii) => bytes.is_ascii(),
-            _ => false,
+// Keep a potentially incomplete UTF-8 sequence for the next request.
+// Malformed sequences and a truncated final character are left for the
+// same lossy decoder used by the original whole-file import.
+fn text_window(
+    file: &File,
+    store: &mut abi::resources::Store,
+    start: usize,
+) -> wasmtime::Result<bytes::Bytes> {
+    let end = start.saturating_add(COPY_SIZE).min(file.len());
+    let mut bytes = file
+        .range(store, start..end)
+        .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+    if end < file.len() {
+        for offset in (bytes.len() - 3..bytes.len()).rev() {
+            if bytes[offset] & 0xc0 == 0x80 {
+                continue;
+            }
+            if std::str::from_utf8(&bytes[offset..]).is_err_and(|e| e.error_len().is_none()) {
+                bytes.truncate(offset);
+            }
+            break;
         }
+    }
+    Ok(bytes)
 }
 
+fn writer_preserves_length(
+    file: &File,
+    store: &mut abi::resources::Store,
+    encoding: Option<TextEncoding>,
+) -> wasmtime::Result<bool> {
+    let utf8 = match encoding {
+        Some(TextEncoding::Utf8) => true,
+        Some(TextEncoding::Latin1 | TextEncoding::Ascii) => false,
+        _ => return Ok(false),
+    };
+    let mut start = 0;
+    while start < file.len() {
+        let bytes = text_window(file, store, start)?;
+        if (start == 0 && bytes.starts_with(&UTF8_BOM))
+            || (!bytes.is_ascii() && (!utf8 || std::str::from_utf8(&bytes).is_err()))
+        {
+            return Ok(false);
+        }
+        start += bytes.len();
+    }
+    Ok(true)
+}
+
+fn text_chunk(
+    mut caller: Caller<'_, Host>,
+    id: i32,
+    start: i32,
+    template: GuestArray,
+) -> wasmtime::Result<(GuestArray, i32)> {
+    let data = caller.data_mut();
+    let file = data
+        .routing
+        .web
+        .as_ref()
+        .and_then(|web| web.static_file(data.resources.file_path(id)?))
+        .context("missing static text resource")?;
+    let start = usize::try_from(start)?;
+    let content = text_window(file, data.archive.resources(), start)?;
+    let end = start + content.len();
+    let next = if end == file.len() {
+        0
+    } else {
+        i32::try_from(end)?
+    };
+    let bytes = if start == 0 {
+        content.strip_prefix(&UTF8_BOM).unwrap_or(&content)
+    } else {
+        &content[..]
+    };
+    let text = String::from_utf8_lossy(bytes);
+    Ok((
+        char_array(&mut caller, &template, text.encode_utf16())?,
+        next,
+    ))
+}
+
+// Compatibility for modules compiled before chunked writer output.
 fn text(
     mut caller: Caller<'_, Host>,
     id: i32,
@@ -410,7 +488,7 @@ fn text(
         .range(data.archive.resources(), 0..file.len())
         .map_err(|e| wasmtime::format_err!("{e:#}"))?;
     let bytes = content.strip_prefix(&UTF8_BOM).unwrap_or(&content);
-    let text = String::from_utf8_lossy(bytes).into_owned();
+    let text = String::from_utf8_lossy(bytes);
     char_array(&mut caller, &template, text.encode_utf16()).map(Some)
 }
 
@@ -487,30 +565,84 @@ fn select<'a>(web: &'a Resources, exchange: &mut Exchange) -> Option<(&'a str, &
     Some((path.as_str(), file, *method == Method::HEAD))
 }
 
-fn serve_direct(
-    file: &File,
-    head: bool,
-    exchange: &mut Exchange,
-    store: &mut abi::resources::Store,
-) -> wasmtime::Result<()> {
-    if !exchange.including() && !exchange.is_committed() {
-        if !exchange.headers.contains_key(header::CONTENT_TYPE)
-            && !file.content_type.is_empty()
-            && let Ok(value) = HeaderValue::from_str(&file.content_type)
-        {
-            exchange.headers.insert(header::CONTENT_TYPE, value);
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn writer_windows_match_whole_file_decoding() -> wasmtime::Result<()> {
+        let mut store = abi::resources::Store::default();
+        for tail in [
+            "é".as_bytes(),
+            "日".as_bytes(),
+            "😀".as_bytes(),
+            b"\xf0\x90x",
+            b"\xe2\x82",
+            b"\x80\xff",
+        ] {
+            for split in 1..=tail.len() {
+                let mut bytes = vec![b'x'; COPY_SIZE - split];
+                bytes.extend_from_slice(tail);
+                if tail != b"\xe2\x82" {
+                    bytes.extend_from_slice(b"end");
+                }
+                let file = File {
+                    bytes,
+                    content_type: "text/plain".into(),
+                    packed: None,
+                    static_file: true,
+                    modified: None,
+                };
+                let mut offset = 0;
+                let mut text = String::new();
+                while offset < file.len() {
+                    let chunk = text_window(&file, &mut store, offset)?;
+                    assert!((1..=COPY_SIZE).contains(&chunk.len()));
+                    text.push_str(&String::from_utf8_lossy(&chunk));
+                    offset += chunk.len();
+                }
+                assert_eq!(text, String::from_utf8_lossy(&file.bytes));
+                assert_eq!(
+                    writer_preserves_length(&file, &mut store, Some(TextEncoding::Utf8))?,
+                    std::str::from_utf8(&file.bytes).is_ok()
+                );
+                assert!(!writer_preserves_length(
+                    &file,
+                    &mut store,
+                    Some(TextEncoding::Latin1)
+                )?);
+            }
         }
-        if exchange.body.is_empty() {
-            exchange
-                .headers
-                .insert(header::CONTENT_LENGTH, HeaderValue::from(file.len()));
-        }
+        Ok(())
     }
-    if !head && !file.is_empty() {
-        let content = file
-            .range(store, 0..file.len())
-            .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-        exchange.write_bytes(&content);
+
+    #[test]
+    fn writer_length_accounts_for_initial_bom() -> wasmtime::Result<()> {
+        let mut store = abi::resources::Store::default();
+        let mut file = File {
+            bytes: vec![b'a'; COPY_SIZE * 2],
+            packed: None,
+            content_type: "text/plain".into(),
+            static_file: true,
+            modified: None,
+        };
+        assert!(writer_preserves_length(
+            &file,
+            &mut store,
+            Some(TextEncoding::Ascii)
+        )?);
+        file.bytes.extend(UTF8_BOM);
+        assert!(writer_preserves_length(
+            &file,
+            &mut store,
+            Some(TextEncoding::Utf8)
+        )?);
+        file.bytes[..3].copy_from_slice(&UTF8_BOM);
+        assert!(!writer_preserves_length(
+            &file,
+            &mut store,
+            Some(TextEncoding::Utf8)
+        )?);
+        Ok(())
     }
-    Ok(())
 }

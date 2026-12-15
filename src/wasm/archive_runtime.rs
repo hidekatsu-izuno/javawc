@@ -2511,6 +2511,7 @@ pub enum Import {
     ServletStaticHeader,
     ServletStaticPart,
     ServletStaticText,
+    ServletStaticTextChunk,
     ServletResource,
     ServletResourceRange,
     ServletResourceText,
@@ -3861,6 +3862,7 @@ impl Import {
             Self::ServletStaticHeader => "servlet-static-header",
             Self::ServletStaticPart => "servlet-static-part",
             Self::ServletStaticText => "servlet-static-text",
+            Self::ServletStaticTextChunk => "servlet-static-text-chunk",
             Self::ServletResource => "servlet-resource",
             Self::ServletResourceRange => "servlet-resource-range",
             Self::ServletResourceText => "servlet-resource-text",
@@ -6485,6 +6487,7 @@ impl Import {
             ),
             Self::ServletStaticPart => (&[EXTERN_REF, I32, ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
             Self::ServletStaticText => (&[I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ServletStaticTextChunk => (&[I32, I32, ARRAY_REF], &[ARRAY_REF, I32]),
             Self::ServletResource => (&[NULLABLE_ARRAY], &[I32]),
             Self::ServletResourceRange => (&[I32], &[I32, I32]),
             Self::ServletResourceText => {
