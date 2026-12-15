@@ -1,4 +1,6 @@
 //! Java 21 preview string templates. Keep typed values separate until processing.
+mod linkage;
+
 use super::*;
 use crate::java::classfile::{ClassFile, DynamicCall, Literal};
 use crate::wasm::bytecode::{
@@ -17,6 +19,8 @@ const PROCESSOR: Builtin = Builtin::Language(Class::TemplateProcessor);
 const LIST: Builtin = Builtin::Collections(C::List);
 const GET: &str = "()Ljava/util/List;";
 const TEXT: &str = "()Ljava/lang/String;";
+const LINKAGE: &str =
+    "(Ljava/util/List;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
 const PROCESS: &str = "(Ljava/lang/StringTemplate;)Ljava/lang/Object;";
 const INTERPOLATE: &str = "(Ljava/util/List;Ljava/util/List;)Ljava/lang/String;";
 const DESCRIBE: &str = "(Ljava/lang/StringTemplate;)Ljava/lang/String;";
@@ -106,6 +110,10 @@ pub(in crate::wasm::bytecode) fn compile<R: Read + Seek>(
         site.arguments.len() == signature.params.len() + 1,
         "invalid template fragment count"
     );
+    if format {
+        let body = linkage::bind(owner, file, site, &signature, fragments, linker)?;
+        return Ok((signature, body));
+    }
     let array = linker.classes.load("[Ljava/lang/Object;")?;
     let list = linker.classes.load_builtin(LIST);
     let slot = linker.global(Value::Ref(list));
@@ -132,17 +140,11 @@ pub(in crate::wasm::bytecode) fn compile<R: Read + Seek>(
         W::GlobalSet(slot),
         W::End,
     ]);
-    if format {
-        code.push(W::LocalGet(0));
-    }
     code.push(W::GlobalGet(slot));
     let (mut descriptors, _) = site.descriptor[1..].split_once(')').unwrap();
     for (i, kind) in signature.params.iter().enumerate() {
         let first = descriptors.as_bytes()[0];
         read_value(&mut descriptors, &mut |_| Ok(OBJECT))?;
-        if i == 0 && format {
-            continue;
-        }
         code.push(W::LocalGet(i as u32));
         if !matches!(kind, Value::Ref(_)) {
             code.push(W::Call(linker.wrapper_factory(
@@ -157,14 +159,6 @@ pub(in crate::wasm::bytecode) fn compile<R: Read + Seek>(
         },
         W::StructNew(linker.builtin_instance(Builtin::Language(Class::TemplateImpl))),
     ]);
-    if format {
-        code.push(W::Call(virtual_call(
-            Builtin::Language(Class::FormatProcessor),
-            "process",
-            DESCRIBE,
-            linker,
-        )?));
-    }
     code.push(W::End);
     Ok((signature, Body::new([], code)))
 }
@@ -175,6 +169,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Hash(bool),
     Combine(bool),
     CreateFormat,
+    Linkage,
     Format,
     Abstract,
     Get(u32),
@@ -196,6 +191,8 @@ impl Method {
         (Class::Template, "combine", "([Ljava/lang/StringTemplate;)Ljava/lang/StringTemplate;") => Self::Combine(false),
         (Class::Template, "combine", "(Ljava/util/List;)Ljava/lang/StringTemplate;") => Self::Combine(true),
         (Class::FormatProcessor, "create", "(Ljava/util/Locale;)Ljava/util/FormatProcessor;") => Self::CreateFormat,
+        (Class::TemplateLinkage, "linkage", LINKAGE) => Self::Abstract,
+        (Class::FormatProcessor, "linkage", LINKAGE) => Self::Linkage,
         (Class::FormatProcessor, "process", DESCRIBE | PROCESS) => Self::Format,
         (Class::Template, "fragments" | "values", GET) => Self::Abstract,
         (Class::TemplateImpl | Class::SimpleTemplate, "fragments", GET) => Self::Get(0),
@@ -240,7 +237,9 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let mut locals = vec![];
         match self {
-            Self::Format => return format_template(class, linker, code),
+            Self::Format | Self::Linkage => {
+                return format_template(class, matches!(self, Self::Linkage), linker, code);
+            }
             Self::CreateFormat => {
                 crate::wasm::bytecode::documents::nonnull(0, linker, code);
                 code.extend([
@@ -758,6 +757,7 @@ fn combine<R: Read + Seek>(
 // Escaped percents and platform newlines are passed through to Formatter.
 fn format_template<R: Read + Seek>(
     class: u32,
+    link: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -775,6 +775,11 @@ fn format_template<R: Read + Seek>(
     const LAST: u32 = 9;
     const MESSAGE: u32 = 10;
     nonnull(1, linker, code);
+    if link {
+        nonnull(2, linker, code);
+        // Save the requested MethodType before reusing its argument slot.
+        code.extend([W::LocalGet(2), W::LocalSet(MESSAGE)]);
+    }
     formatter::new_builder(class, BUILDER, linker, code)?;
     let append = virtual_call(
         Builtin::StringBuilder,
@@ -783,19 +788,17 @@ fn format_template<R: Read + Seek>(
         linker,
     )?;
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([W::Drop, W::LocalGet(1)]);
+    if !link {
+        code.push(W::Call(virtual_call(TEMPLATE, "fragments", GET, linker)?));
+    }
     code.extend([
-        W::Drop,
-        W::LocalGet(1),
-        W::Call(virtual_call(TEMPLATE, "fragments", GET, linker)?),
         W::LocalTee(PARTS),
         W::Call(virtual_call(LIST, "size", "()I", linker)?),
         W::I32Const(1),
         W::I32Sub,
         W::LocalSet(LAST),
-        W::Call(word(
-            r"%(?:[0-9]+\$)?[-#+ 0,(<]*[0-9]*(?:\.[0-9]+)?[tT]?[a-zA-Z%]",
-            linker,
-        )),
+        W::Call(word(linkage::SPECIFIER, linker)),
         W::Call(static_call(
             class,
             PATTERN,
@@ -901,23 +904,37 @@ fn format_template<R: Read + Seek>(
             TEXT,
             linker,
         )?),
-        W::LocalGet(1),
-        W::Call(virtual_call(TEMPLATE, "values", GET, linker)?),
-        W::Call(virtual_call(
-            LIST,
-            "toArray",
-            "()[Ljava/lang/Object;",
-            linker,
-        )?),
-        W::Call(static_call(
-            class,
-            Builtin::String,
-            "format",
-            "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
-            linker,
-        )?),
     ]);
-    Ok(vec![
+    if link {
+        code.push(W::LocalTee(PART));
+        crate::wasm::bytecode::standard::formatter::check_template(
+            PART,
+            MESSAGE,
+            [MATCH, GROUP, INDEX, LAST],
+            linker,
+            code,
+        )?;
+        linkage::handle(BUILDER, MESSAGE, linker, code)?;
+    } else {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(virtual_call(TEMPLATE, "values", GET, linker)?),
+            W::Call(virtual_call(
+                LIST,
+                "toArray",
+                "()[Ljava/lang/Object;",
+                linker,
+            )?),
+            W::Call(static_call(
+                class,
+                Builtin::String,
+                "format",
+                "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;",
+                linker,
+            )?),
+        ]);
+    }
+    let locals = [
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,
@@ -927,5 +944,8 @@ fn format_template<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         PAYLOAD,
-    ])
+    ];
+    Ok(locals[usize::from(link)..].to_vec())
 }
+
+pub(super) use linkage::invoke_format;

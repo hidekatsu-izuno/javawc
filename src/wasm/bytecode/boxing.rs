@@ -203,7 +203,7 @@ pub(super) enum Method {
         unsigned: bool,
     },
     ParseNarrow(Primitive, bool),
-    NarrowConstructor(Primitive),
+    StringConstructor(Primitive),
     ParseSequence(bool),
     ParseFloating(Primitive),
     BoxParsed {
@@ -428,8 +428,10 @@ impl Method {
             ) => {
                 return Some(Self::ParseNarrow(source, descriptor.contains(";I)")));
             }
-            (Primitive::Byte | Primitive::Short, "<init>", "(Ljava/lang/String;)V") => {
-                return Some(Self::NarrowConstructor(source));
+            (_, "<init>", "(Ljava/lang/String;)V")
+                if source.number() || source == Primitive::Boolean =>
+            {
+                return Some(Self::StringConstructor(source));
             }
             (
                 Primitive::Int,
@@ -673,8 +675,8 @@ impl Method {
             Self::ParseNarrow(primitive, explicit_radix) => {
                 parse_narrow(primitive, explicit_radix, class, linker, &mut code)?
             }
-            Self::NarrowConstructor(primitive) => {
-                let parse = narrow_parser(primitive, false, class, linker)?;
+            Self::StringConstructor(primitive) => {
+                let parse = string_parser(primitive, class, linker)?;
                 code.extend([
                     W::LocalGet(0),
                     W::RefCastNonNull(heap),
@@ -1327,24 +1329,27 @@ fn factory<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD])
 }
 
-fn narrow_parser<R: Read + Seek>(
+fn string_parser<R: Read + Seek>(
     primitive: Primitive,
-    explicit_radix: bool,
     caller: u32,
     linker: &mut Linker<R>,
 ) -> Result<u32> {
-    let name = if primitive == Primitive::Byte {
-        "parseByte"
-    } else {
-        "parseShort"
+    let name = match primitive {
+        Primitive::Boolean => "parseBoolean",
+        Primitive::Byte => "parseByte",
+        Primitive::Short => "parseShort",
+        Primitive::Int => "parseInt",
+        Primitive::Long => "parseLong",
+        Primitive::Float => "parseFloat",
+        Primitive::Double => "parseDouble",
+        Primitive::Char | Primitive::Void => unreachable!(),
     };
-    let radix = if explicit_radix { "I" } else { "" };
     linker.call(
         caller,
         &MethodRef {
             class: primitive.wrapper().into(),
             name: name.into(),
-            descriptor: format!("(Ljava/lang/String;{radix}){}", primitive.descriptor()),
+            descriptor: format!("(Ljava/lang/String;){}", primitive.descriptor()),
         },
         false,
     )

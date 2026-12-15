@@ -67,7 +67,7 @@ impl Trie {
 #[derive(Default)]
 struct Checkpoint {
     shared: Option<usize>,
-    removed: Vec<usize>,
+    removed: Vec<i32>,
 }
 
 impl Checkpoint {
@@ -76,7 +76,7 @@ impl Checkpoint {
         self.removed.clear();
     }
 
-    fn popped(&mut self, len: usize, position: usize) {
+    fn popped(&mut self, len: usize, position: i32) {
         if let Some(shared) = &mut self.shared
             && len < *shared
         {
@@ -85,7 +85,7 @@ impl Checkpoint {
         }
     }
 
-    fn restore(&mut self, output: &mut Vec<usize>) {
+    fn restore(&mut self, output: &mut Vec<i32>) {
         let shared = self.shared.expect("saved Thai boundary path");
         output.truncate(shared);
         output.extend(self.removed.drain(..).rev());
@@ -95,8 +95,8 @@ impl Checkpoint {
 
 pub(super) struct Dictionary {
     trie: Trie,
-    choices: Vec<usize>,
-    rejected: HashSet<usize>,
+    choices: Vec<i32>,
+    rejected: HashSet<i32>,
     best: Checkpoint,
 }
 
@@ -116,7 +116,7 @@ impl Dictionary {
         text: &[u16],
         start: usize,
         end: usize,
-        output: &mut Vec<usize>,
+        output: &mut Vec<i32>,
     ) {
         let mut cursor = start;
         while cursor < end {
@@ -142,7 +142,7 @@ impl Dictionary {
         let mut state = 0;
         loop {
             if trie.next_state(state, 0) == -1 {
-                choices.push(cursor);
+                choices.push(cursor as i32);
             }
             let (point, width) = if cursor < text.len() {
                 point_at(text, cursor)
@@ -152,7 +152,7 @@ impl Dictionary {
             let column = category(trie.bmp_index, trie.bmp, trie.supplementary, point);
             let next = trie.next_state(state, usize::from(column));
             if next == -1 {
-                output.push(cursor);
+                output.push(cursor as i32);
                 break;
             }
             state = next as usize;
@@ -180,7 +180,7 @@ impl Dictionary {
                     rejected.insert(position);
                 }
                 output.push(retry);
-                cursor = retry;
+                cursor = retry as usize;
             } else if best.shared.is_some() {
                 if farthest >= end {
                     break;
@@ -188,11 +188,11 @@ impl Dictionary {
                 best.restore(output);
                 cursor = farthest + 1;
             } else {
-                if cursor != start && output[base..].last() != Some(&cursor) {
-                    output.push(cursor);
+                if cursor != start && output[base..].last() != Some(&(cursor as i32)) {
+                    output.push(cursor as i32);
                 }
                 cursor += width;
-                output.push(cursor);
+                output.push(cursor as i32);
             }
             if cursor >= end {
                 break;
@@ -201,7 +201,7 @@ impl Dictionary {
         if output.len() > base {
             output.pop();
         }
-        output.push(end);
+        output.push(end as i32);
     }
 }
 

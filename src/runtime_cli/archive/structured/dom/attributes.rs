@@ -1,9 +1,11 @@
-use super::{DomResult, Id, Kind, Name, Tree, doc};
+use super::{DomResult, Id, Kind, Name, Tree, doc, dtd};
 
 pub(super) struct Attribute {
     pub(super) name: Name,
     pub(super) owner: Option<Id>,
     pub(super) is_id: bool,
+    pub(super) specified: bool,
+    pub(super) type_name: Option<&'static str>,
     // The ID type stays on adopted attributes. Registration belongs to the document.
     pub(super) id_registered: bool,
     value: Value,
@@ -22,6 +24,8 @@ impl Attribute {
             name,
             owner,
             is_id: false,
+            specified: true,
+            type_name: None,
             id_registered: false,
             value: value.map_or(Value::Unset, Value::Inline),
         }
@@ -44,6 +48,8 @@ impl Attribute {
             name: self.name.clone(),
             owner: None,
             is_id: retain_id && self.is_id,
+            specified: !retain_id || self.specified,
+            type_name: if retain_id { self.type_name } else { None },
             id_registered: false,
             value: self.value.clone(),
         }
@@ -80,6 +86,7 @@ impl Tree {
             self.unlink(first);
         }
         let attribute = self.attribute_mut(id);
+        attribute.specified = true;
         attribute.id_registered = attribute.is_id && attribute.owner.is_some();
         attribute.value = value.map_or(Value::Unset, Value::Inline);
     }
@@ -162,8 +169,100 @@ impl Tree {
         let attribute = self.attribute_mut(attribute);
         attribute.owner = None;
         attribute.id_registered = false;
+        attribute.specified = true;
         if clear_id {
             attribute.is_id = false;
+            let name = attribute.name.clone();
+            self.restore_defaults(element, Some(&name));
+        }
+    }
+
+    // Xerces copies default attributes from the document's element definition
+    // when creating an element or removing one of its declared attributes.
+    pub(super) fn restore_defaults(&mut self, element: Id, removed: Option<&Name>) {
+        let Some(lists) = self.children(0).find_map(|id| match &self.nodes[id].kind {
+            Kind::Dtd(info) if info.kind == doc::XML_DOCTYPE => Some(info.attributes.clone()),
+            _ => None,
+        }) else {
+            return;
+        };
+        let Kind::Element(name, _) = &self.nodes[element].kind else {
+            return;
+        };
+        let Some(rules) = lists.get(name.qualified.as_ref()) else {
+            return;
+        };
+        let aware = name.local().is_some();
+        for rule in rules {
+            let Some(value) = &rule.default else { continue };
+            if removed.is_some_and(|old| old.qualified != rule.name)
+                || self
+                    .find_attribute(element, &rule.name, None, false)
+                    .is_some()
+            {
+                continue;
+            }
+            let name = if let Some(old) = removed {
+                old.clone()
+            } else if aware {
+                Name::namespaced(rule.name.clone(), None)
+            } else {
+                Name::plain(rule.name.clone())
+            };
+            let mut attr =
+                Attribute::new(name, Some(value.encode_utf16().collect()), Some(element));
+            attr.specified = false;
+            let id = self.add(Kind::Attribute(attr));
+            self.insert_sorted(element, id);
+        }
+    }
+
+    pub(super) fn apply_declarations(
+        &mut self,
+        element: Id,
+        attrs: &mut Vec<Id>,
+        rules: &[dtd::AttributeRule],
+        deferred: bool,
+        mut make_name: impl FnMut(std::sync::Arc<str>, bool) -> Name,
+    ) {
+        for rule in rules {
+            let id = attrs
+                .iter()
+                .copied()
+                .find(|&id| self.attribute(id).name.qualified == rule.name);
+            let id = if let Some(id) = id {
+                if rule.kind != "CDATA" {
+                    let text = String::from_utf16_lossy(&self.attribute_value(id));
+                    let normalized = dtd::normalize(rule.kind, text);
+                    self.set_attribute_value(id, Some(normalized.encode_utf16().collect()));
+                }
+                id
+            } else if let Some(value) = &rule.default {
+                let name = make_name(rule.name.clone(), true);
+                let mut attr =
+                    Attribute::new(name, Some(value.encode_utf16().collect()), Some(element));
+                attr.specified = false;
+                let id = self.add(Kind::Attribute(attr));
+                attrs.push(id);
+                id
+            } else {
+                continue;
+            };
+            let attr = self.attribute_mut(id);
+            attr.type_name = Some(rule.kind);
+            attr.is_id = rule.kind == "ID";
+            attr.id_registered = attr.is_id;
+        }
+        if deferred {
+            // In OpenJDK's deferred builder, a reverse pass carries the most
+            // recent declared type over undeclared attributes. The ID flag
+            // is still determined independently for every attribute.
+            let mut last = None;
+            for &id in attrs.iter().rev() {
+                let attr = self.attribute_mut(id);
+                last = attr.type_name.or(last);
+                attr.type_name = last;
+            }
         }
     }
 
@@ -207,7 +306,7 @@ impl Tree {
         self.insert_sorted(element, attribute);
     }
 
-    fn attach_attribute(&mut self, element: Id, id: Id, aware: bool) -> DomResult<Option<Id>> {
+    pub(super) fn attach_attribute(&mut self, element: Id, id: Id, aware: bool) -> DomResult<Option<Id>> {
         if self.nodes[id].code() == doc::DOCUMENT {
             return Err(doc::DOM_WRONG_DOCUMENT_ERR);
         }

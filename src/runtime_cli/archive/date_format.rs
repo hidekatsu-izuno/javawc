@@ -162,15 +162,7 @@ pub(super) fn link<T: 'static>(
                     .unwrap_or_else(|| {
                         locale::default_format_locale(runtime(caller.data_mut()), true)
                     });
-                let symbols = symbols(release, &location);
-                let zone = default_zone(runtime(caller.data_mut()));
-                let (time, year) = super::calendar::parse::century_start(&zone, symbols);
-                let context = DateContext {
-                    symbols,
-                    zero: message_format::formatter_symbols(release, &location).0,
-                    zone,
-                };
-                (context, (time, year as i32))
+                date_context(runtime(caller.data_mut()), release, &location)
             };
             let pattern = if default_pattern != 0 {
                 char_array(
@@ -273,6 +265,95 @@ pub(super) fn describe(runtime: &super::Runtime, release: i32, value: i64) -> Ve
     text
 }
 
+fn date_context(
+    runtime: &Runtime,
+    release: i32,
+    location: &[String; 4],
+) -> (DateContext, (i64, i32)) {
+    let symbols = symbols(release, location);
+    let zone = default_zone(runtime);
+    let (time, year) = super::calendar::parse::century_start(&zone, symbols);
+    (
+        DateContext {
+            symbols,
+            zero: message_format::formatter_symbols(release, location).0,
+            zone,
+        },
+        (time, year as i32),
+    )
+}
+
+pub(super) struct MessageDate {
+    pub raw: Vec<u16>,
+    program: Program,
+    pub pattern: Vec<u16>,
+}
+
+impl MessageDate {
+    pub fn new(
+        runtime: &Runtime,
+        release: i32,
+        location: &[String; 4],
+        time: Option<bool>,
+        style: &[u16],
+    ) -> Result<Self, String> {
+        let (context, century) = date_context(runtime, release, location);
+        let styles = &context.symbols.styles;
+        let keyword = String::from_utf16_lossy(style)
+            .trim_ascii()
+            .to_ascii_lowercase();
+        let index = match time {
+            None => Some(23), // Plain Date uses SHORT date and SHORT time.
+            Some(time) => ["full", "long", "medium", "short"]
+                .iter()
+                .position(|&s| s == keyword || (keyword.is_empty() && s == "medium"))
+                .map(|i| i + if time { 4 } else { 0 }),
+        };
+        let raw: Vec<u16> = match index {
+            Some(i) => styles[i].encode_utf16().collect(),
+            None => style.to_vec(),
+        };
+        let parts = compile(&raw)?;
+        // JDK 25 walks DateFormat.Style in declaration order. Earlier
+        // releases try DEFAULT (MEDIUM), SHORT, MEDIUM, LONG, FULL.
+        // Each style checks date first, then time.
+        let order = if release >= 25 {
+            [0, 1, 2, 3]
+        } else {
+            [2, 3, 1, 0]
+        };
+        let mut pattern = Vec::new();
+        if let Some(i) = order
+            .into_iter()
+            .flat_map(|i| [i, i + 4])
+            .find(|&i| styles[i].encode_utf16().eq(raw.iter().copied()))
+        {
+            pattern.extend(if i < 4 { ",date" } else { ",time" }.encode_utf16());
+            pattern.extend([",full", ",long", "", ",short"][i % 4].encode_utf16());
+        } else {
+            pattern.extend(",date,".encode_utf16());
+            pattern.extend_from_slice(&raw);
+        }
+        Ok(Self {
+            program: Program {
+                context,
+                century,
+                parts,
+            },
+            pattern,
+            raw,
+        })
+    }
+
+    pub fn render(&self, millis: i64) -> Vec<u16> {
+        self.program.render(millis, -1).0
+    }
+
+    pub fn parse(&self, input: &[u16]) -> Option<(i64, usize)> {
+        parse::parse_message(&self.program, input).filter(|&(_, n)| n > 0)
+    }
+}
+
 fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Program> {
     handle
         .data(caller)?
@@ -293,7 +374,7 @@ pub(super) struct DateZone {
     pub(super) fixed_name: Option<String>,
 }
 
-struct Program {
+pub(super) struct Program {
     century: (i64, i32),
     parts: Vec<Part>,
     context: DateContext,

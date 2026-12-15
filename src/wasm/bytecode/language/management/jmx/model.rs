@@ -1,3 +1,5 @@
+mod info;
+mod required;
 mod support;
 use super::{Class as Jmx, builtin as jmx};
 use crate::{
@@ -9,9 +11,16 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    ModelMBeanAttributeInfo,
+    ModelMBeanConstructorInfo,
+    ModelMBeanOperationInfo,
+    ModelMBeanNotificationInfo,
+    DescriptorAccess,
     DescriptorSupport,
     ModelMBean,
+    RequiredModelMBean,
     ModelMBeanInfo,
+    ModelMBeanInfoSupport,
     ModelMBeanNotificationBroadcaster,
     PersistentMBean,
     XMLParseException,
@@ -23,9 +32,16 @@ const fn builtin(k: Class) -> Builtin {
 }
 impl Class {
     pub(in crate::wasm::bytecode) const ALL: &'static [Self] = &[
+        ModelMBeanAttributeInfo,
+        ModelMBeanConstructorInfo,
+        ModelMBeanOperationInfo,
+        ModelMBeanNotificationInfo,
+        DescriptorAccess,
         DescriptorSupport,
         ModelMBean,
+        RequiredModelMBean,
         ModelMBeanInfo,
+        ModelMBeanInfoSupport,
         ModelMBeanNotificationBroadcaster,
         PersistentMBean,
         XMLParseException,
@@ -33,8 +49,15 @@ impl Class {
     ];
     pub(in crate::wasm::bytecode) fn name(self) -> &'static str {
         match self {
+            ModelMBeanAttributeInfo => "javax/management/modelmbean/ModelMBeanAttributeInfo",
+            ModelMBeanConstructorInfo => "javax/management/modelmbean/ModelMBeanConstructorInfo",
+            ModelMBeanOperationInfo => "javax/management/modelmbean/ModelMBeanOperationInfo",
+            ModelMBeanNotificationInfo => "javax/management/modelmbean/ModelMBeanNotificationInfo",
+            DescriptorAccess => "javax/management/DescriptorAccess",
             DescriptorSupport => "javax/management/modelmbean/DescriptorSupport",
+            RequiredModelMBean => "javax/management/modelmbean/RequiredModelMBean",
             ModelMBean => "javax/management/modelmbean/ModelMBean",
+            ModelMBeanInfoSupport => "javax/management/modelmbean/ModelMBeanInfoSupport",
             ModelMBeanInfo => "javax/management/modelmbean/ModelMBeanInfo",
             ModelMBeanNotificationBroadcaster => {
                 "javax/management/modelmbean/ModelMBeanNotificationBroadcaster"
@@ -48,20 +71,42 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn flags(self) -> u16 {
         match self {
-            ModelMBean | ModelMBeanInfo | ModelMBeanNotificationBroadcaster | PersistentMBean => {
-                PUBLIC | INTERFACE | ABSTRACT
-            }
+            DescriptorAccess
+            | ModelMBean
+            | ModelMBeanInfo
+            | ModelMBeanNotificationBroadcaster
+            | PersistentMBean => PUBLIC | INTERFACE | ABSTRACT,
             _ => PUBLIC,
         }
     }
     pub(in crate::wasm::bytecode) fn parent(self) -> Builtin {
         match self {
             XMLParseException | InvalidTargetObjectTypeException => Builtin::Exception,
+            ModelMBeanInfoSupport => jmx(Jmx::Info),
+            ModelMBeanAttributeInfo => jmx(Jmx::AttributeInfo),
+            ModelMBeanConstructorInfo => jmx(Jmx::ConstructorInfo),
+            ModelMBeanOperationInfo => jmx(Jmx::OperationInfo),
+            ModelMBeanNotificationInfo => jmx(Jmx::NotificationInfo),
             _ => Builtin::Object,
         }
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            RequiredModelMBean => {
+                const {
+                    &[
+                        builtin(ModelMBean),
+                        jmx(Jmx::Registration),
+                        jmx(Jmx::NotificationEmitter),
+                    ]
+                }
+            }
+            ModelMBeanInfoSupport => const { &[builtin(ModelMBeanInfo)] },
+            DescriptorAccess => const { &[jmx(Jmx::DescriptorRead)] },
+            ModelMBeanAttributeInfo
+            | ModelMBeanConstructorInfo
+            | ModelMBeanOperationInfo
+            | ModelMBeanNotificationInfo => const { &[builtin(DescriptorAccess)] },
             DescriptorSupport => const { &[jmx(Jmx::Descriptor)] },
             ModelMBean => {
                 const {
@@ -77,7 +122,9 @@ impl Class {
         }
     }
     pub(in crate::wasm::bytecode) fn fields(self) -> &'static [ValType] {
-        if matches!(self, DescriptorSupport | InvalidTargetObjectTypeException) {
+        if self == RequiredModelMBean {
+            required::FIELDS
+        } else if matches!(self, DescriptorSupport | InvalidTargetObjectTypeException) {
             &[super::PAYLOAD]
         } else {
             &[]
@@ -86,8 +133,422 @@ impl Class {
 }
 // Keep checked exception declarations alongside the remote or management signature.
 type Signature = (Class, &'static str, &'static str, &'static [&'static str]);
+const MODEL_ERRORS: &[&str] = &[
+    "javax/management/MBeanException",
+    "javax/management/RuntimeOperationsException",
+];
 const METHODS: &[Signature] = &[
+    (
+        RequiredModelMBean,
+        "getClassLoaderRepository",
+        required::REPO,
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "getAttribute",
+        "(Ljava/lang/String;)Ljava/lang/Object;",
+        &[
+            "javax/management/AttributeNotFoundException",
+            "javax/management/MBeanException",
+            "javax/management/ReflectionException",
+        ],
+    ),
+    (
+        RequiredModelMBean,
+        "setAttribute",
+        "(Ljavax/management/Attribute;)V",
+        &[
+            "javax/management/AttributeNotFoundException",
+            "javax/management/InvalidAttributeValueException",
+            "javax/management/MBeanException",
+            "javax/management/ReflectionException",
+        ],
+    ),
+    (
+        RequiredModelMBean,
+        "getAttributes",
+        "([Ljava/lang/String;)Ljavax/management/AttributeList;",
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "setAttributes",
+        "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;",
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "invoke",
+        "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;",
+        &[
+            "javax/management/MBeanException",
+            "javax/management/ReflectionException",
+        ],
+    ),
+    (
+        RequiredModelMBean,
+        "addNotificationListener",
+        super::notifications::ENTRY,
+        &["java/lang/IllegalArgumentException"],
+    ),
+    (
+        RequiredModelMBean,
+        "removeNotificationListener",
+        super::notifications::ENTRY,
+        &["javax/management/ListenerNotFoundException"],
+    ),
+    (
+        RequiredModelMBean,
+        "removeNotificationListener",
+        super::notifications::LISTENER,
+        &["javax/management/ListenerNotFoundException"],
+    ),
+    (RequiredModelMBean, "<init>", "()V", MODEL_ERRORS),
+    (RequiredModelMBean, "<init>", required::SET, MODEL_ERRORS),
+    (
+        RequiredModelMBean,
+        "getMBeanInfo",
+        "()Ljavax/management/MBeanInfo;",
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "getNotificationInfo",
+        "()[Ljavax/management/MBeanNotificationInfo;",
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "preRegister",
+        "(Ljavax/management/MBeanServer;Ljavax/management/ObjectName;)Ljavax/management/ObjectName;",
+        &["java/lang/Exception"],
+    ),
+    (
+        RequiredModelMBean,
+        "postRegister",
+        "(Ljava/lang/Boolean;)V",
+        &[],
+    ),
+    (
+        RequiredModelMBean,
+        "preDeregister",
+        "()V",
+        &["java/lang/Exception"],
+    ),
+    (RequiredModelMBean, "postDeregister", "()V", &[]),
+    (
+        ModelMBeanInfoSupport,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/modelmbean/ModelMBeanAttributeInfo;[Ljavax/management/modelmbean/ModelMBeanConstructorInfo;[Ljavax/management/modelmbean/ModelMBeanOperationInfo;[Ljavax/management/modelmbean/ModelMBeanNotificationInfo;)V",
+        &[],
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/modelmbean/ModelMBeanAttributeInfo;[Ljavax/management/modelmbean/ModelMBeanConstructorInfo;[Ljavax/management/modelmbean/ModelMBeanOperationInfo;[Ljavax/management/modelmbean/ModelMBeanNotificationInfo;Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "<init>",
+        "(Ljavax/management/modelmbean/ModelMBeanInfo;)V",
+        &[],
+    ),
+    (ModelMBeanInfoSupport, "clone", "()Ljava/lang/Object;", &[]),
+    (
+        ModelMBeanInfoSupport,
+        "getDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &[],
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getMBeanDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &["javax/management/MBeanException"],
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getDescriptor",
+        "(Ljava/lang/String;)Ljavax/management/Descriptor;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getDescriptor",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljavax/management/Descriptor;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getDescriptors",
+        "(Ljava/lang/String;)[Ljavax/management/Descriptor;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;Ljava/lang/String;)V",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "setDescriptors",
+        "([Ljavax/management/Descriptor;)V",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "setMBeanDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getAttribute",
+        "(Ljava/lang/String;)Ljavax/management/modelmbean/ModelMBeanAttributeInfo;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getOperation",
+        "(Ljava/lang/String;)Ljavax/management/modelmbean/ModelMBeanOperationInfo;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getConstructor",
+        "(Ljava/lang/String;)Ljavax/management/modelmbean/ModelMBeanConstructorInfo;",
+        MODEL_ERRORS,
+    ),
+    (
+        ModelMBeanInfoSupport,
+        "getNotification",
+        "(Ljava/lang/String;)Ljavax/management/modelmbean/ModelMBeanNotificationInfo;",
+        MODEL_ERRORS,
+    ),
+    (
+        DescriptorAccess,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZ)V",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZZLjavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V",
+        &["javax/management/IntrospectionException"],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljavax/management/Descriptor;)V",
+        &["javax/management/IntrospectionException"],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "<init>",
+        "(Ljavax/management/modelmbean/ModelMBeanAttributeInfo;)V",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "getDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "clone",
+        "()Ljava/lang/Object;",
+        &[],
+    ),
+    (
+        ModelMBeanAttributeInfo,
+        "toString",
+        "()Ljava/lang/String;",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;)V",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/reflect/Constructor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/reflect/Constructor;Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "getDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "clone",
+        "()Ljava/lang/Object;",
+        &[],
+    ),
+    (
+        ModelMBeanConstructorInfo,
+        "toString",
+        "()Ljava/lang/String;",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;Ljava/lang/String;I)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;Ljava/lang/String;ILjavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/reflect/Method;)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "<init>",
+        "(Ljava/lang/String;Ljava/lang/reflect/Method;Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "<init>",
+        "(Ljavax/management/modelmbean/ModelMBeanOperationInfo;)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "getDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "clone",
+        "()Ljava/lang/Object;",
+        &[],
+    ),
+    (
+        ModelMBeanOperationInfo,
+        "toString",
+        "()Ljava/lang/String;",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "<init>",
+        "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "<init>",
+        "([Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "<init>",
+        "(Ljavax/management/modelmbean/ModelMBeanNotificationInfo;)V",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "getDescriptor",
+        "()Ljavax/management/Descriptor;",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "setDescriptor",
+        "(Ljavax/management/Descriptor;)V",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "clone",
+        "()Ljava/lang/Object;",
+        &[],
+    ),
+    (
+        ModelMBeanNotificationInfo,
+        "toString",
+        "()Ljava/lang/String;",
+        &[],
+    ),
     (DescriptorSupport, "<init>", "()V", &[]),
+    (
+        DescriptorSupport,
+        "<init>",
+        "(Ljava/lang/String;)V",
+        &[
+            "javax/management/MBeanException",
+            "javax/management/RuntimeOperationsException",
+            "javax/management/modelmbean/XMLParseException",
+        ],
+    ),
+    (
+        DescriptorSupport,
+        "toXMLString",
+        "()Ljava/lang/String;",
+        &[],
+    ),
     (
         DescriptorSupport,
         "<init>",
@@ -393,35 +854,55 @@ const METHODS: &[Signature] = &[
         &[],
     ),
 ];
+fn signatures_for(k: Class) -> impl Iterator<Item = &'static Signature> {
+    METHODS.iter().filter(move |s| {
+        s.0 == k
+            || (k == RequiredModelMBean
+                && matches!(
+                    s.0,
+                    ModelMBean | PersistentMBean | ModelMBeanNotificationBroadcaster
+                ))
+    })
+}
 pub(super) fn checked(owner: &str, name: &str, desc: &str) -> Option<&'static [&'static str]> {
-    METHODS
-        .iter()
-        .find(|(k, n, d, _)| k.name() == owner && *n == name && *d == desc)
+    signatures_for(*Class::ALL.iter().find(|k| k.name() == owner)?)
+        .find(|(_, n, d, _)| *n == name && *d == desc)
         .map(|s| s.3)
 }
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Required(&'static str, &'static str),
+    Info(Class, &'static str, &'static str),
     Init(Class, &'static str),
     Support(&'static str, &'static str),
 }
 impl Method {
     pub(in crate::wasm::bytecode) fn find(k: Class, n: &str, d: &str) -> Option<Self> {
-        let row = METHODS.iter().find(|s| s.0 == k && s.1 == n && s.2 == d)?;
-        Some(if k == DescriptorSupport {
+        let row = signatures_for(k).find(|s| s.1 == n && s.2 == d)?;
+        Some(if k == RequiredModelMBean {
+            Self::Required(row.1, row.2)
+        } else if k == DescriptorSupport {
             Self::Support(row.1, row.2)
         } else if k.flags() & INTERFACE != 0 {
             Self::Abstract
         } else {
-            Self::Init(k, row.2)
+            if matches!(k, XMLParseException | InvalidTargetObjectTypeException) {
+                Self::Init(k, row.2)
+            } else {
+                Self::Info(k, row.1, row.2)
+            }
         })
     }
     pub(in crate::wasm::bytecode) fn signatures(
         k: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
-        METHODS.iter().filter(move |s| s.0 == k).map(|s| (s.1, s.2))
+        signatures_for(k).map(|s| (s.1, s.2))
     }
     pub(in crate::wasm::bytecode) fn flags(self) -> u16 {
+        if matches!(self, Self::Required("getClassLoaderRepository", _)) {
+            return crate::java::classfile::PROTECTED;
+        }
         if let Self::Support(n, d) = self {
             return support::flags(n, d);
         }
@@ -445,6 +926,12 @@ impl Method {
         };
         if let Self::Support(n, d) = self {
             return support::emit(n, d, class, l, c);
+        }
+        if let Self::Required(n, d) = self {
+            return required::emit(n, d, class, l, c);
+        }
+        if let Self::Info(k, n, d) = self {
+            return info::emit(k, n, d, class, l, c);
         }
         let Self::Init(kind, desc) = self else {
             c.push(W::Unreachable);
@@ -525,4 +1012,10 @@ impl Method {
         }
         Ok(vec![])
     }
+}
+
+// Both base and ModelMBean feature arrays can be returned by the copy source.
+fn reference_array<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
+    l.classes.load("[Ljava/lang/Object;")?;
+    Ok(l.classes.reference_array().expect("JMX reference array"))
 }

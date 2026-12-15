@@ -154,6 +154,10 @@ pub(super) fn parse_message<R: Read + Seek>(
     const RESULT: u32 = 3;
     const END: u32 = 4;
     const FAILED: u32 = 5;
+    const STEP: u32 = 6;
+    const TABLE: u32 = 7;
+    const CURSOR: u32 = 8;
+    const VALUE: u32 = 9;
     let args = linker.classes.load("[Ljava/lang/Object;")?;
     let position = linker.classes.load_builtin(ParsePosition.builtin());
     let string = linker.runtime_string();
@@ -173,24 +177,56 @@ pub(super) fn parse_message<R: Read + Seek>(
         W::End,
     ]);
     nonnull(2, linker, code);
+    let array = linker.classes.reference_array().unwrap();
+    let parse = virtual_call(Format.builtin(), "parseObject", PARSE_OBJECT, linker)?;
+    read(position, 2, INDEX, code);
+    code.push(W::LocalSet(END));
+    read(class, 0, message::TABLE, code);
+    code.extend([
+        W::LocalSet(TABLE),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+    ]);
     read(class, 0, message::PROGRAM, code);
     code.push(W::RefAsNonNull);
     code.extend(standard::text(1, string, chars));
-    read(position, 2, INDEX, code);
     code.extend([
+        W::LocalGet(END),
         W::StructNewDefault(string),
         W::I32Const(0),
         W::ArrayNewDefault(chars),
         W::StructNewDefault(long),
         W::StructNewDefault(double),
-        W::I32Const(0),
-        W::ArrayNewDefault(args),
+        W::StructNewDefault(linker.builtin_instance(Builtin::Date)),
     ]);
+    if linker.classes.target_release() >= 25 {
+        // The array is a type witness. Supply the result layouts
+        // here to keep the existing MessageParse import signature.
+        use crate::wasm::bytecode::zoned_date_time::Class::{Parsed, ZoneOffset, ZoneRegion};
+        for kind in [Parsed, ZoneRegion, ZoneOffset] {
+            code.push(W::StructNewDefault(linker.builtin_instance(kind.builtin())));
+        }
+        code.push(W::StructNewDefault(
+            linker.builtin_instance(Builtin::Collections(Collection::ArraysList)),
+        ));
+        code.push(W::ArrayNewFixed {
+            array_type_index: args,
+            array_size: 4,
+        });
+    } else {
+        code.extend([W::I32Const(0), W::ArrayNewDefault(args)]);
+    }
     read(class, 0, message::PATTERN_LOCALE, code);
     code.extend([
         W::RefCastNullable(HeapType::Concrete(locale)),
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::MessageParse)),
+        W::LocalGet(TABLE),
+        W::RefCastNullable(HeapType::Concrete(array)),
+        W::LocalGet(RESULT),
+        W::RefCastNullable(HeapType::Concrete(array)),
+        W::LocalGet(STEP),
+        W::Call(linker.import(Import::MessageParseRange)),
+        W::LocalSet(STEP),
         W::LocalSet(FAILED),
         W::LocalSet(END),
         W::LocalTee(RESULT),
@@ -198,8 +234,65 @@ pub(super) fn parse_message<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     put(position, 2, ERROR, W::LocalGet(FAILED), code);
-    code.push(W::Else);
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(STEP),
+        W::I32Const(0),
+        W::I32LtS,
+        W::BrIf(1),
+        W::LocalGet(END),
+        W::I32Const(-1),
+        W::StructNew(linker.builtin_instance(ParsePosition.builtin())),
+        W::LocalSet(CURSOR),
+        W::LocalGet(TABLE),
+        cast(array),
+        W::LocalGet(STEP),
+        W::ArrayGet(array),
+        W::LocalGet(1),
+        W::LocalGet(CURSOR),
+        W::Call(parse),
+        W::LocalSet(VALUE),
+    ]);
+    read(position, CURSOR, INDEX, code);
+    code.extend([W::LocalGet(END), W::I32Eq, W::If(BlockType::Empty)]);
+    put(position, 2, ERROR, W::LocalGet(END), code);
+    code.extend([
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(RESULT),
+        cast(array),
+    ]);
+    read(class, 0, message::PROGRAM, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::LocalGet(STEP),
+        W::Call(linker.import(Import::MessageSlot)),
+        W::LocalGet(VALUE),
+        W::ArraySet(array),
+    ]);
+    read(position, CURSOR, INDEX, code);
+    code.extend([
+        W::LocalSet(END),
+        W::LocalGet(STEP),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(STEP),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
     put(position, 2, INDEX, W::LocalGet(END), code);
-    code.extend([W::End, W::LocalGet(RESULT)]);
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32])
+    code.push(W::LocalGet(RESULT));
+    Ok(vec![
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+    ])
 }

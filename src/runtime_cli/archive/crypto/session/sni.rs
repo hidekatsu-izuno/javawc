@@ -4,8 +4,8 @@ use crate::runtime_cli::archive::object::{Payload as _, PayloadAllocator};
 
 use std::fmt::Write;
 
+use crate::runtime_cli::archive::regex::CompleteMatch;
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
-use regex::{Regex, RegexBuilder};
 use wasmtime::{
     ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, StructRef, Val,
     error::Context,
@@ -83,18 +83,26 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::SniRegexCompile.name(),
         |mut caller: Caller<'_, T>, expression: GuestArray| {
-            let expression = string(&mut caller, &expression)?;
-            // Validate the pattern by itself before adding the full-match anchors.
-            if Regex::new(&expression).is_err() {
-                return Ok(None);
-            }
-            let regex = RegexBuilder::new(&format!(r"\A(?:{expression})\z"))
-                .case_insensitive(true)
-                .build()
-                .ok();
-            regex
+            // Earlier modules did not pass the target Java release.
+            let source = units(&mut caller, &expression)?;
+            CompleteMatch::new(&source, abi::regex::CASE_INSENSITIVE, 25)
+                .ok()
                 .map(|regex| ExternRef::new(&mut caller, regex))
                 .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SniRegexCompileVersioned.name(),
+        |mut caller: Caller<'_, T>, expression: GuestArray, release: i32| {
+            let source = units(&mut caller, &expression)?;
+            match CompleteMatch::new(&source, abi::regex::CASE_INSENSITIVE, release) {
+                Ok(regex) => Ok((Some(ExternRef::new(&mut caller, regex)?), None, -1)),
+                Err((reason, index)) => {
+                    let reason = char_array(&mut caller, &expression, reason.encode_utf16())?;
+                    Ok((None, Some(reason), index))
+                }
+            }
         },
     )?;
     linker.func_wrap(
@@ -105,12 +113,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let Some(name) = std::str::from_utf8(&value).ok().and_then(ascii_host) else {
                 return Ok(0);
             };
-            let regex = super::data::<Regex, _>(&caller, &handle)?;
+            let regex = super::data::<CompleteMatch, _>(&caller, &handle)?;
+            let matches = |text: &str| regex.matches(&text.encode_utf16().collect::<Vec<_>>());
             let unicode = || {
                 let (decoded, status) = idna::domain_to_unicode(&name);
-                status.is_ok() && regex.is_match(&decoded)
+                status.is_ok() && decoded != name && matches(&decoded)
             };
-            Ok(i32::from(regex.is_match(&name) || unicode()))
+            Ok(i32::from(matches(&name) || unicode()))
         },
     )?;
     linker.func_wrap(

@@ -7,7 +7,7 @@ use hyper::{
 use javawc::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
-use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, uri};
+use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_uri, valid_escapes};
 
 pub(super) const DEFAULT_ATTEMPTS: usize = 5;
 
@@ -100,7 +100,7 @@ pub(super) fn next(
         return Ok(None);
     }
     let (target, target_form) = if url_connection {
-        uri(&address).map(|uri| (uri, super::TargetForm::default()))
+        url_uri(&address).map(|uri| (uri, super::TargetForm::default()))
     } else {
         use super::super::uri::{TargetError, http_target};
         let (target, form) =
@@ -191,7 +191,7 @@ pub(super) fn same_origin(left: &str, right: &str) -> bool {
 }
 
 fn resolve(base: &str, location: &str, url_connection: bool) -> Option<String> {
-    if !valid_location(location) {
+    if !valid_location(location, url_connection) {
         return None;
     }
     let (scheme, rest) = base.split_once("://")?;
@@ -265,15 +265,14 @@ pub(super) fn normalize(path: &str) -> String {
     result
 }
 
-fn valid_location(location: &str) -> bool {
-    let bytes = location.as_bytes();
-    bytes.iter().enumerate().all(|(index, &byte)| match byte {
-        0..=32 | 127 | b'\\' | b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`' => false,
-        b'%' => bytes
-            .get(index + 1..index + 3)
-            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)),
-        _ => true,
-    })
+fn valid_location(location: &str, url_connection: bool) -> bool {
+    (url_connection || valid_escapes(location))
+        && !location.bytes().any(|byte| {
+            matches!(
+                byte,
+                0..=32 | 127 | b'\\' | b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`'
+            )
+        })
 }
 
 #[cfg(test)]

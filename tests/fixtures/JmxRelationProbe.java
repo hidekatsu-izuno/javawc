@@ -7,6 +7,8 @@ import javax.management.AttributeList;
 import javax.management.DynamicMBean;
 import javax.management.InstanceNotFoundException;
 import javax.management.MBeanInfo;
+import javax.management.MBeanException;
+import javax.management.ReflectionException;
 import javax.management.MBeanServer;
 import javax.management.MBeanServerNotification;
 import javax.management.NotificationListener;
@@ -297,6 +299,80 @@ public class JmxRelationProbe {
         System.out.println(api.findReferencingRelations(b, null, null).isEmpty() + "/" +
                 api.findAssociatedMBeans(a, null, null).isEmpty());
         for (ObjectName member : new ObjectName[]{a, b, c, name}) server.unregisterMBean(member);
+    }
+
+    // The outer exception deliberately has a different message from the cause.
+    public static class FailingRelation implements DynamicMBean {
+        final ObjectName service;
+        boolean registered;
+        boolean rejectId = true;
+        FailingRelation(ObjectName service) { this.service = service; }
+        public MBeanInfo getMBeanInfo() {
+            return new MBeanInfo("javax.management.relation.Relation", "test", null, null, null, null);
+        }
+        public Object getAttribute(String key) throws MBeanException {
+            if ("RelationId".equals(key) && !rejectId) return "faulty";
+            if ("RelationServiceName".equals(key)) return service;
+            if ("RelationTypeName".equals(key) && !registered) return "group";
+            throw new MBeanException(new Exception("cause-" + key), "wrapper-" + key);
+        }
+        public void setAttribute(Attribute attr) throws MBeanException {
+            if ("Role".equals(attr.getName()))
+                throw new MBeanException(new InvalidRoleValueException("invalid"), "wrapper");
+        }
+        public AttributeList getAttributes(String[] names) { return new AttributeList(); }
+        public AttributeList setAttributes(AttributeList values) { return new AttributeList(); }
+        public Object invoke(String op, Object[] args, String[] signature)
+                throws MBeanException, ReflectionException {
+            if ("retrieveAllRoles".equals(op)) {
+                RoleList roles = new RoleList();
+                roles.add(new Role("members", new ArrayList<ObjectName>()));
+                return roles;
+            }
+            if ("getRole".equals(op) || "getRoleCardinality".equals(op))
+                throw new MBeanException(new RoleNotFoundException("absent-" + op), "wrapper");
+            if ("getRoles".equals(op))
+                throw new ReflectionException(new NoSuchMethodException(op), "reflection");
+            throw new MBeanException(new Exception("cause-" + op), "wrapper-" + op);
+        }
+    }
+
+    private static void externalFailures() throws Exception {
+        MBeanServer server = MBeanServerFactory.newMBeanServer();
+        RelationService service = new RelationService(false);
+        ObjectName owner = new ObjectName("test:type=FailureService");
+        ObjectName name = new ObjectName("test:type=FailingRelation");
+        server.registerMBean(service, owner);
+        service.createRelationType("group", new RoleInfo[]{
+                new RoleInfo("members", "java.lang.Object", true, true, 0, 3, null)});
+        FailingRelation bean = new FailingRelation(owner);
+        server.registerMBean(bean, name);
+        try {
+            service.addRelation(name);
+            throw new AssertionError();
+        } catch (RuntimeException expected) {
+            System.out.println(expected + "/" + service.hasRelation("faulty"));
+        }
+        bean.rejectId = false;
+        service.addRelation(name);
+        bean.registered = true;
+        for (int i = 0; i < 8; i++) {
+            try {
+                switch (i) {
+                    case 0: service.getRelationTypeName("faulty"); break;
+                    case 1: service.getAllRoles("faulty"); break;
+                    case 2: service.getReferencedMBeans("faulty"); break;
+                    case 3: service.getRole("faulty", "members"); break;
+                    case 4: service.getRoleCardinality("faulty", "members"); break;
+                    case 5: service.getRoles("faulty", new String[]{"members"}); break;
+                    case 6: service.setRole("faulty", new Role("members", new ArrayList<ObjectName>())); break;
+                    case 7: service.setRoles("faulty", new RoleList()); break;
+                }
+                throw new AssertionError(i);
+            } catch (Exception expected) {
+                System.out.println(i + "/" + expected + "/" + expected.getCause());
+            }
+        }
     }
 
     private static void externalRelations() throws Exception {
@@ -615,6 +691,7 @@ public class JmxRelationProbe {
         service();
         basicRelations();
         externalRelations();
+        externalFailures();
         writes();
         purge(true);
         purge(false);

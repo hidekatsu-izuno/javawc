@@ -3,8 +3,10 @@
 use super::super::virtual_call;
 use super::*;
 use Direction::*;
-mod events;
+pub(super) mod events;
 mod load_save;
+pub(in crate::wasm::bytecode::documents) use load_save::filter_event;
+pub(super) mod range;
 mod registry;
 type Code = Vec<W<'static>>;
 
@@ -32,6 +34,10 @@ pub(in crate::wasm::bytecode::documents) enum Action {
     Dispatch,
     Init(bool),
     Stop(u32),
+    LSConfig,
+    Abort,
+    ParseContext,
+    Uri(bool),
     Parser,
     Sync,
     Parse,
@@ -46,6 +52,8 @@ pub(in crate::wasm::bytecode::documents) enum Action {
     Move(Direction),
     Detach(u32),
     CreateRange,
+    ComparePoints,
+    Edit(i32),
     Collapsed,
     Collapse,
     Clone,
@@ -118,18 +126,31 @@ impl Action {
             Self::MakeEvent | Self::Listen(_) | Self::Dispatch | Self::Init(_) | Self::Stop(_) => {
                 return events::emit(self, k, l, c);
             }
-            Self::Parser | Self::Sync | Self::Parse | Self::Write | Self::Serialize => {
-                return load_save::emit(self, l, c);
+            Self::LSConfig
+            | Self::Abort
+            | Self::ParseContext
+            | Self::Uri(_)
+            | Self::Parser
+            | Self::Sync
+            | Self::Parse
+            | Self::Write
+            | Self::Serialize => {
+                return load_save::emit(self, k, l, c);
             }
             Self::New(SerializerLSImpl) => c.extend([
                 W::Call(l.string_literal(&[10]).1),
+                NULL,
                 NULL,
                 W::StructNew(instance(SerializerLSImpl, l)),
             ]),
             Self::New(t) => c.push(W::StructNewDefault(instance(t, l))),
             Self::Get(i) => field(k, i, 0, c),
             Self::Set(i) => put(k, i, W::LocalGet(1), c),
-            Self::Detach(i) => put(k, i, W::I32Const(1), c),
+            Self::Detach(5) => return Ok(range::detach(l, c)),
+            Self::Detach(i) => {
+                put(k, i, W::I32Const(1), c);
+                put(k, 7, W::RefNull(RefType::EXTERNREF.heap_type), c);
+            }
             Self::Cursor(t) => {
                 c.extend([W::LocalGet(1), W::RefIsNull]);
                 guard(9, l, c);
@@ -141,8 +162,23 @@ impl Action {
                     W::LocalGet(1),
                     W::I32Const(1),
                     W::I32Const(0),
-                    W::StructNew(instance(t, l)),
                 ]);
+                if t == IteratorImpl {
+                    let base = instance(NodeImpl, l);
+                    c.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(HeapType::Concrete(base)),
+                        W::If(BlockType::Result(EXTERN)),
+                    ]);
+                    native(base, 1, c);
+                    c.extend([
+                        W::Call(l.import(Import::DomIteratorNew)),
+                        W::Else,
+                        W::RefNull(RefType::EXTERNREF.heap_type),
+                        W::End,
+                    ]);
+                }
+                c.push(W::StructNew(instance(t, l)));
             }
             Self::Current => {
                 c.extend([W::LocalGet(1), W::RefIsNull]);
@@ -150,15 +186,9 @@ impl Action {
                 put(k, 4, W::LocalGet(1), c);
             }
             Self::Move(d) => return traverse(k, owner == IteratorImpl, d, l, c),
-            Self::CreateRange => c.extend([
-                W::LocalGet(0),
-                W::LocalGet(0),
-                W::I32Const(0),
-                W::LocalGet(0),
-                W::I32Const(0),
-                W::I32Const(0),
-                W::StructNew(instance(RangeImpl, l)),
-            ]),
+            Self::ComparePoints => return range::compare(k, l, c),
+            Self::Edit(op) => return range::edit(k, op, l, c),
+            Self::CreateRange => return Ok(range::create(false, l, c)),
             Self::Collapsed => {
                 same(k, c);
                 field(k, 2, 0, c);
@@ -174,12 +204,7 @@ impl Action {
                 copy(k, 4, 2, c);
                 c.push(W::End);
             }
-            Self::Clone => {
-                for i in 0..6 {
-                    field(k, i, 0, c);
-                }
-                c.push(W::StructNew(k));
-            }
+            Self::Clone => return Ok(range::create(true, l, c)),
             Self::Ancestor => {
                 locals.extend([PAYLOAD; 2]);
                 field(k, 1, 0, c);
@@ -214,6 +239,7 @@ impl Action {
             }
             Self::Contents | Self::Boundary(_) => {
                 nonnull(1, l, c);
+                range::check_container(l, c)?;
                 field(k, 0, 0, c);
                 c.extend([W::LocalGet(1), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);
                 field(k, 0, 0, c);
@@ -225,22 +251,32 @@ impl Action {
                 ]);
                 guard(4, l, c);
                 c.push(W::End);
-                length(l, c)?;
                 if let Self::Boundary(start) = self {
+                    length(l, c)?;
                     c.extend([W::LocalGet(2), W::I32LtU]);
                     guard(1, l, c);
                     let (a, b) = if start { (1, 3) } else { (3, 1) };
                     put(k, a, W::LocalGet(1), c);
                     put(k, a + 1, W::LocalGet(2), c);
-                    same(k, c);
-                    field(k, 2, 0, c);
-                    field(k, 4, 0, c);
-                    c.extend([W::I32GtS, W::I32And, W::If(BlockType::Empty)]);
+                    locals.push(PAYLOAD);
+                    range::points(k, 3, l, c);
+                    c.extend([
+                        W::Call(l.import(Import::DomRangeCompare)),
+                        // Only -1 (ordered) and 0 (equal) preserve both ends.
+                        // A disconnected fragment (-2) starts a fresh range.
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::I32Const(1),
+                        W::I32GtU,
+                        W::If(BlockType::Empty),
+                    ]);
                     copy(k, a, b, c);
                     copy(k, a + 1, b + 1, c);
                     c.push(W::End);
                 } else {
                     locals.push(ValType::I32);
+                    // Xerces selectNodeContents counts children even for Text.
+                    child_count(l, c)?;
                     c.push(W::LocalSet(2));
                     put(k, 1, W::LocalGet(1), c);
                     put(k, 2, W::I32Const(0), c);
@@ -312,12 +348,40 @@ impl Action {
             }
             Self::Document => {
                 locals.push(PAYLOAD);
-                c.extend([W::LocalGet(3), W::RefIsNull, W::I32Eqz]);
-                guard(9, l, c);
-                c.push(W::Call(l.import(Import::DomNew)));
-                new_document(l, c)?;
                 c.extend([
+                    W::LocalGet(3),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(l.import(Import::DomNew)),
+                ]);
+                new_document(l, c)?;
+                let dt = instance(DocumentTypeImpl, l);
+                c.extend([
+                    W::Else,
+                    W::LocalGet(3),
+                    W::RefTestNonNull(HeapType::Concrete(dt)),
+                    W::I32Eqz,
+                ]);
+                guard(4, l, c);
+                native(dt, 3, c);
+                c.extend([
+                    W::I32Const(doc::DTD_ATTACHED),
+                    W::Call(l.import(Import::DocumentInt)),
+                ]);
+                guard(4, l, c);
+                field(dt, doc::DOM_OWNER_FIELD as u32, 3, c);
+                c.extend([
+                    W::End,
                     W::LocalSet(4),
+                    W::LocalGet(3),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(4),
+                    W::LocalGet(3),
+                    call(Node, "appendChild", NODE_ARG, l)?,
+                    W::Drop,
+                    W::End,
                     W::LocalGet(2),
                     W::RefIsNull,
                     W::LocalGet(1),
@@ -349,14 +413,27 @@ fn length<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
     c.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(instance(CharacterDataImpl, l))),
-        W::If(BlockType::Result(ValType::I32)),
         W::LocalGet(1),
-        call(CharacterData, "getLength", "()I", l)?,
+        W::RefTestNonNull(HeapType::Concrete(instance(ProcessingInstructionImpl, l))),
+        W::I32Or,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    native(instance(NodeImpl, l), 1, c);
+    c.extend([
+        W::I32Const(doc::CHARACTER_LENGTH),
+        W::Call(l.import(Import::DocumentInt)),
         W::Else,
+    ]);
+    child_count(l, c)?;
+    c.push(W::End);
+    Ok(())
+}
+
+fn child_count<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    c.extend([
         W::LocalGet(1),
         call(Node, "getChildNodes", NODES, l)?,
         call(NodeList, "getLength", "()I", l)?,
-        W::End,
     ]);
     Ok(())
 }
@@ -440,6 +517,56 @@ fn traverse<R: Read + Seek>(
             W::LocalSet(STATUS),
         ]);
     };
+    let accepted = |l: &mut Linker<R>, c: &mut Code| {
+        put(k, 5, W::I32Const(reverse as i32), c);
+        // A Java filter can call detach while accepting the candidate.
+        field(k, 7, 0, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(k, 7, 0, c);
+        c.push(W::RefAsNonNull);
+        native(instance(NodeImpl, l), N, c);
+        c.extend([
+            W::I32Const(reverse as i32),
+            W::Call(l.import(Import::DomIteratorAccept)),
+            W::End,
+        ]);
+    };
+    if iter {
+        // Read any pending repair before invoking the application's filter.
+        const ID: u32 = 4;
+        const BEFORE: u32 = 5;
+        let base = instance(NodeImpl, l);
+        field(k, 0, 0, c);
+        c.push(W::LocalSet(TMP));
+        field(k, 7, 0, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        field(k, 7, 0, c);
+        c.push(W::RefAsNonNull);
+        c.extend([
+            W::Call(l.import(Import::DomIteratorPosition)),
+            W::LocalSet(BEFORE),
+            W::LocalSet(ID),
+            W::LocalTee(STATUS),
+            W::If(BlockType::Empty),
+            W::LocalGet(STATUS),
+            W::LocalGet(ID),
+        ]);
+        field(base, doc::DOM_OWNER_FIELD as u32, TMP, c);
+        c.extend([
+            W::LocalTee(N),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(TMP),
+            W::Else,
+            W::LocalGet(N),
+            W::End,
+            W::Call(l.dom_node()),
+            W::LocalSet(N),
+        ]);
+        put(k, 4, W::LocalGet(N), c);
+        put(k, 5, W::LocalGet(BEFORE), c);
+        c.extend([W::End, W::End]);
+    }
     field(k, 4, 0, c);
     c.push(W::LocalSet(N));
     if iter {
@@ -456,7 +583,7 @@ fn traverse<R: Read + Seek>(
             W::I32Eq,
             W::If(BlockType::Empty),
         ]);
-        put(k, 5, W::I32Const(reverse as i32), c);
+        accepted(l, c);
         c.extend([W::LocalGet(N), W::Return, W::End, W::End]);
     }
     c.push(W::Loop(BlockType::Empty));
@@ -576,8 +703,12 @@ fn traverse<R: Read + Seek>(
     ]);
     put(k, 4, W::LocalGet(N), c);
     if iter {
-        put(k, 5, W::I32Const(reverse as i32), c);
+        accepted(l, c);
     }
     c.push(W::LocalGet(N));
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+    let mut locals = vec![PAYLOAD, PAYLOAD, ValType::I32];
+    if iter {
+        locals.extend([ValType::I32; 2]);
+    }
+    Ok(locals)
 }

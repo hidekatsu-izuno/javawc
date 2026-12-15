@@ -1,7 +1,7 @@
 //! Relation role values, cardinality metadata and checked exceptions.
 mod info;
 mod lists;
-mod notification;
+pub(in crate::wasm::bytecode) mod notification;
 mod service;
 mod support;
 use super::{Class as Jmx, builtin as jmx};

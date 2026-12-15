@@ -7,7 +7,7 @@ use crate::{
     wasm::bytecode::{
         documents::{cast, nonnull, throw},
         standard,
-        zip_reader::{CONFIGURED_VERSION, Class, STREAM_CONNECTION, url_version},
+        zip_reader::{CONFIGURED_VERSION, Class, STREAM_CONNECTION, URL_FILE, url_version},
     },
 };
 use wasm_encoder::RefType;
@@ -671,7 +671,12 @@ fn open_file<R: Read + Seek>(
     // of dependencies. A miss continues through the mounted-file path.
     let boot = linker.classes.separate_application_loader();
     let archives = linker.classes.resource_archives(&mut linker.resources)?;
-    let index = linker.resources.jar_urls(archives, boot)?;
+    let index = linker.resources.jar_urls(
+        archives,
+        boot,
+        &linker.classes.boot_versioned_paths(),
+        |path| linker.classes.boot_container_versioned(path),
+    )?;
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     code.push(W::I64Const(index));
@@ -684,8 +689,14 @@ fn open_file<R: Read + Seek>(
     if boot && versioned {
         code.extend([
             W::LocalGet(EMBEDDED),
+            W::I32Const(7),
+            W::I32And,
             W::I32Const(2),
             W::I32Eq,
+            W::LocalGet(EMBEDDED),
+            W::I32Const(5),
+            W::I32Eq,
+            W::I32Or,
             W::If(BlockType::Empty),
             W::Call(crate::wasm::bytecode::instant::static_call(
                 class,
@@ -695,6 +706,16 @@ fn open_file<R: Read + Seek>(
                 linker,
             )?),
             W::LocalSet(VERSION),
+            W::End,
+            // An explicit jar:file:...!/ root opens the external archive
+            // itself with the JDK runtime view. Only its children use the
+            // nested JarFile implementation.
+            W::LocalGet(EMBEDDED),
+            W::I32Const(5),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::LocalSet(EMBEDDED),
             W::End,
         ]);
     }
@@ -740,6 +761,9 @@ fn open_file<R: Read + Seek>(
         W::LocalGet(VERSION),
         W::I32Const(0),
         W::RefNull(HeapType::EXTERN),
+        // Keep the URL handler kind so Boot can resolve logical entries
+        // independently of the version reported by the public JarFile API.
+        W::LocalGet(EMBEDDED),
         W::StructNew(jar),
         W::LocalSet(OPENED),
         W::Else,
@@ -789,6 +813,13 @@ fn open_file<R: Read + Seek>(
             W::StructSet {
                 struct_type_index: jar,
                 field_index: CONFIGURED_VERSION,
+            },
+            W::LocalGet(OPENED),
+            cast(jar),
+            W::I32Const(1),
+            W::StructSet {
+                struct_type_index: jar,
+                field_index: URL_FILE,
             },
         ]);
     }

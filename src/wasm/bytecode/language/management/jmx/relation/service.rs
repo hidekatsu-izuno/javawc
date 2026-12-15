@@ -276,7 +276,18 @@ impl Op {
                     W::If(BlockType::Empty),
                     W::LocalGet(1),
                     W::I32Const(1),
-                    W::Call(virtual_call(SUPPORT, "setRelationServiceFlag", "(Z)V", l)?),
+                    W::Call(
+                        l.virtual_call(
+                            class,
+                            &crate::java::classfile::MethodRef {
+                                class: SUPPORT.name().into(),
+                                name: "setRelationServiceFlag".into(),
+                                descriptor: "(Z)V".into(),
+                            },
+                            false,
+                        )?
+                        .0,
+                    ),
                     W::End,
                 ]);
                 return Ok(if create {

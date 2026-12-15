@@ -1,13 +1,15 @@
 //! Java MessageFormat calls over a host-compiled pattern and guest objects.
 
+pub(super) mod slots;
 use super::*;
 use crate::wasm::archive_runtime::message_format as abi;
 use crate::wasm::bytecode::{boxing::Primitive, collections::Class as Collection};
 
-pub(super) const PROGRAM: u32 = 0;
+pub(in crate::wasm::bytecode) const PROGRAM: u32 = 0;
 const CURRENT_LOCALE: u32 = 1;
 pub(super) const PATTERN_LOCALE: u32 = 2;
-pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const TABLE: u32 = 3;
 
 const WITH_LOCALE: &str = "(Ljava/lang/String;Ljava/util/Locale;)V";
 const NICE_FORMAT: &str = "([Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;";
@@ -22,15 +24,7 @@ pub(super) fn init<R: Read + Seek>(
         put(class, 0, CURRENT_LOCALE, W::LocalGet(2), code);
         compile(class, 3, linker, code)
     } else {
-        let default = linker.call(
-            class,
-            &MethodRef {
-                class: Builtin::Collections(Collection::Locale).name().into(),
-                name: "getDefault".into(),
-                descriptor: LOCALE.into(),
-            },
-            false,
-        )?;
+        let default = linker.format_locale();
         put(class, 0, CURRENT_LOCALE, W::Call(default), code);
         compile(class, 2, linker, code)
     }
@@ -56,12 +50,25 @@ fn compile<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     nonnull(1, linker, code);
     code.extend(standard::text(1, string, chars));
-    code.push(W::I32Const(i32::from(linker.classes.target_release())));
+    let legacy = linker.classes.target_release() == 8;
+    if !legacy {
+        code.push(W::I32Const(i32::from(linker.classes.target_release())));
+    }
     read(class, 0, CURRENT_LOCALE, code);
+    code.extend([W::RefCastNullable(HeapType::Concrete(
+        linker
+            .classes
+            .load_builtin(Builtin::Collections(Collection::Locale)),
+    ))]);
+    if legacy {
+        read(class, 0, PROGRAM, code);
+    }
     code.extend([
-        W::RefIsNull,
-        W::I32Eqz,
-        W::Call(linker.import(Import::MessageCompile)),
+        W::Call(linker.import(if legacy {
+            Import::MessageCompile8
+        } else {
+            Import::MessageCompile
+        })),
         W::LocalSet(status),
         W::LocalSet(message),
         W::LocalTee(program),
@@ -97,6 +104,7 @@ fn compile<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    put(class, 0, TABLE, W::RefNull(NULL_REF), code);
     put(class, 0, PROGRAM, W::LocalGet(program), code);
     code.extend([W::LocalGet(0), cast(class)]);
     read(class, 0, CURRENT_LOCALE, code);
@@ -121,11 +129,18 @@ pub(super) fn pattern<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
     read(class, 0, PROGRAM, code);
+    code.extend([W::RefAsNonNull, W::I32Const(0), W::ArrayNewDefault(chars)]);
+    let array = linker.classes.load("[Ljava/lang/Object;")?;
+    read(class, 0, TABLE, code);
+    code.push(W::RefCastNullable(HeapType::Concrete(array)));
+    read(class, 0, CURRENT_LOCALE, code);
+    let locale = linker
+        .classes
+        .load_builtin(Builtin::Collections(Collection::Locale));
     code.extend([
-        W::RefAsNonNull,
-        W::I32Const(0),
-        W::ArrayNewDefault(chars),
-        W::Call(linker.import(Import::MessagePattern)),
+        W::RefCastNullable(HeapType::Concrete(locale)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::MessagePatternSlots)),
         cast(chars),
         W::StructNew(string),
     ]);
@@ -290,11 +305,126 @@ pub(super) fn format_into<R: Read + Seek>(
         W::Drop,
         W::Else,
     ]);
+    read(class, 0, TABLE, code);
+    code.extend([
+        W::LocalTee(NESTED),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(NESTED),
+        cast(array),
+        W::LocalGet(STEP),
+        W::ArrayGet(array),
+        W::LocalTee(TEXT),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    slots::marker(array, NESTED, STEP, code);
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(abi::PLAIN),
+        W::LocalSet(KIND),
+        W::End,
+        W::End,
+        W::End,
+        W::LocalGet(TEXT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(TEXT),
+        W::LocalGet(ARGUMENT),
+        W::Call(virtual_call(
+            Format.builtin(),
+            "format",
+            OBJECT_STRING,
+            linker,
+        )?),
+        W::Call(calls.string),
+        W::Drop,
+        W::Else,
+    ]);
+    let extended = linker.classes.target_release() >= 25;
+    if extended {
+        code.extend([
+            W::LocalGet(KIND),
+            W::I32Const(abi::TEMPORAL),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(0),
+            W::LocalGet(ARGUMENT),
+            W::LocalGet(STEP),
+            W::Call(linker.message_temporal()),
+            W::Call(calls.string),
+            W::Drop,
+            W::Else,
+        ]);
+        code.extend([
+            W::LocalGet(KIND),
+            W::I32Const(abi::LIST),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        list(class, args, array, chars, linker, code)?;
+        code.push(W::Else);
+    }
     let number = linker.classes.load_builtin(Builtin::Number);
-    code.push(W::LocalGet(ARGUMENT));
+    let date = linker.classes.load_builtin(Builtin::Date);
+    code.extend([
+        W::LocalGet(KIND),
+        W::I32Const(abi::DATE),
+        W::I32Eq,
+        W::LocalGet(KIND),
+        W::I32Eqz,
+        W::LocalGet(ARGUMENT),
+    ]);
+    linker.type_test(date, code);
+    code.extend([
+        W::I32And,
+        W::I32Or,
+        W::LocalTee(INTEGRAL),
+        W::LocalGet(ARGUMENT),
+    ]);
     linker.type_test(number, code);
-    code.push(W::If(BlockType::Empty));
-    render_number(class, chars, &calls, linker, code)?;
+    code.extend([
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::LocalGet(INTEGRAL),
+        W::If(BlockType::Empty),
+        W::LocalGet(ARGUMENT),
+    ]);
+    linker.type_test(date, code);
+    code.extend([
+        W::If(BlockType::Result(ValType::I64)),
+        W::LocalGet(ARGUMENT),
+        W::Call(virtual_call(Builtin::Date, "getTime", "()J", linker)?),
+        W::Else,
+        W::LocalGet(ARGUMENT),
+    ]);
+    linker.type_test(number, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    throw_message(
+        Builtin::IllegalArgumentException,
+        W::Call(concat::word("Cannot format given Object as a Date", linker)),
+        linker,
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(ARGUMENT),
+        W::Call(virtual_call(Builtin::Number, "longValue", "()J", linker)?),
+        W::End,
+        W::LocalSet(BITS),
+        W::I32Const(abi::DATE),
+        W::LocalSet(INTEGRAL),
+        W::Else,
+    ]);
+    number_bits(linker, code)?;
+    code.push(W::End);
+    render_value(class, chars, &calls, linker, code)?;
     code.push(W::Else);
     code.extend([W::LocalGet(KIND), W::If(BlockType::Empty)]);
     throw_message(
@@ -315,6 +445,10 @@ pub(super) fn format_into<R: Read + Seek>(
         W::Drop,
     ]);
     code.extend([W::End, W::End]);
+    if extended {
+        code.extend([W::End, W::End]);
+    }
+    code.push(W::End);
     end_argument(&calls, linker, code)?;
     code.extend([
         W::End,
@@ -412,13 +546,7 @@ fn end_argument<R: Read + Seek>(
     Ok(())
 }
 
-fn render_number<R: Read + Seek>(
-    class: u32,
-    chars: u32,
-    calls: &BufferCalls,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
+fn number_bits<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     for (index, primitive) in [
         Primitive::Byte,
         Primitive::Short,
@@ -449,6 +577,16 @@ fn render_number<R: Read + Seek>(
         W::End,
         W::LocalSet(BITS),
     ]);
+    Ok(())
+}
+
+fn render_value<R: Read + Seek>(
+    class: u32,
+    chars: u32,
+    calls: &BufferCalls,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let locale = linker
         .classes
         .load_builtin(Builtin::Collections(Collection::Locale));
@@ -464,6 +602,9 @@ fn render_number<R: Read + Seek>(
         W::LocalGet(CHARS),
         cast(chars),
         W::LocalGet(STEP),
+        W::I32Const(-1),
+        W::LocalGet(KIND),
+        W::Select,
         W::LocalGet(INTEGRAL),
         W::LocalGet(BITS),
         W::LocalGet(LOCAL_LOCALE),
@@ -545,6 +686,92 @@ fn choice<R: Read + Seek>(
         W::Call(calls.string),
         W::Drop,
         W::End,
+    ]);
+    Ok(())
+}
+
+// Use a nested MessageFormat for element conversions. This preserves object
+// callbacks, number/date localization and nulls, just like choice subpatterns.
+fn list<R: Read + Seek>(
+    class: u32,
+    args: u32,
+    array: u32,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let list = Builtin::Collections(Collection::List);
+    let list_class = linker.classes.load_builtin(list);
+    code.push(W::LocalGet(ARGUMENT));
+    linker.type_test(list_class, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(ARGUMENT),
+        W::Call(virtual_call(
+            list,
+            "toArray",
+            "()[Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalSet(ARGUMENT),
+        W::Else,
+        W::LocalGet(ARGUMENT),
+    ]);
+    linker.type_test(args, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    throw_message(
+        Builtin::IllegalArgumentException,
+        W::Call(concat::word(
+            "The object to format should be a List<Object> or an Object[]",
+            linker,
+        )),
+        linker,
+        code,
+    );
+    code.extend([
+        W::End,
+        W::End,
+        W::LocalGet(ARGUMENT),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(INTEGRAL),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    throw_message(
+        Builtin::IllegalArgumentException,
+        W::Call(concat::word(
+            "There should at least be one input string",
+            linker,
+        )),
+        linker,
+        code,
+    );
+    let message = linker.builtin_instance(MessageFormat.builtin());
+    let init = constructor(class, MessageFormat.builtin(), message, WITH_LOCALE, linker)?;
+    let format = virtual_call(MessageFormat.builtin(), "format", NICE_FORMAT, linker)?;
+    code.extend([
+        W::End,
+        W::StructNewDefault(message),
+        W::LocalTee(NESTED),
+        W::LocalGet(HANDLE),
+        W::RefAsNonNull,
+        W::LocalGet(CHARS),
+        cast(chars),
+        W::LocalGet(STEP),
+        W::LocalGet(INTEGRAL),
+        W::Call(linker.import(Import::MessageList)),
+        W::StructNew(linker.runtime_string()),
+    ]);
+    read(class, 0, PATTERN_LOCALE, code);
+    code.extend([
+        W::Call(init),
+        W::LocalGet(NESTED),
+        W::LocalGet(ARGUMENT),
+        W::LocalGet(2),
+        W::RefNull(NULL_REF),
+        W::Call(format),
+        W::Drop,
     ]);
     Ok(())
 }

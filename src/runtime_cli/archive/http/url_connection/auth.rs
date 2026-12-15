@@ -84,7 +84,7 @@ impl State {
 
 impl Target {
     fn from_address(address: &str) -> Option<Self> {
-        let uri = uri(address)?;
+        let uri = url_uri(address)?;
         let scheme = uri.scheme_str()?;
         let port = uri
             .port_u16()

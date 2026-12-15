@@ -1,4 +1,5 @@
 //! Write Java field layouts for supported platform objects.
+mod jmx;
 
 mod array_deques;
 mod bit_sets;
@@ -84,7 +85,13 @@ pub(super) fn fields<R: Read + Seek>(
                     primitive(stream, kind, value, linker, code)?;
                 }
             }
-            if builtin == platform::NOTIFICATION {
+            if let Some(locals) = jmx::descriptor(builtin, stream, target, linker, code)? {
+                return Ok(locals);
+            }
+            if matches!(
+                builtin,
+                platform::NOTIFICATION | platform::RELATION_NOTIFICATION
+            ) {
                 tag(stream, TC_ENDBLOCKDATA, linker, code)?;
             }
             Ok(vec![])

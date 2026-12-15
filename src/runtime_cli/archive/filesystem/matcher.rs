@@ -96,7 +96,7 @@ fn array<T>(caller: &mut Caller<'_, T>, template: &GuestArray, text: &str) -> Re
 type PatternError = (String, i32);
 
 fn compile(pattern: &[u16], release: i32) -> Result<CompleteMatch, PatternError> {
-    CompleteMatch::new(pattern, 0, release).map_err(|(reason, index)| (reason.to_owned(), index))
+    CompleteMatch::new(pattern, 0, release)
 }
 
 fn glob(pattern: &str) -> Result<String, PatternError> {

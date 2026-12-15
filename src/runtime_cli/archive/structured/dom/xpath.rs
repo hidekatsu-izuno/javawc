@@ -261,6 +261,7 @@ fn snapshot(
         let entry = &tree.nodes[id];
         let key = match &entry.kind {
             Kind::Document | Kind::Fragment => 0,
+            Kind::Dtd(_) => continue,
             Kind::Element(name, attrs) => {
                 let values: Vec<_> = attrs
                     .iter()

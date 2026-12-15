@@ -16,6 +16,7 @@ const NULL: W<'static> = W::RefNull(NULL_REF);
 pub(in crate::wasm::bytecode) enum Op {
     Abstract,
     Convert,
+    Resolve(Class),
     Bean(bean::Op),
     Constraints(bool, constraints::Action),
     Init(bool, bool),
@@ -27,6 +28,7 @@ pub(in crate::wasm::bytecode) enum Op {
 impl Op {
     runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Self;
+    (OpenMBeanAttributeInfoSupport|OpenMBeanParameterInfoSupport|OpenMBeanOperationInfoSupport,"readResolve","()Ljava/lang/Object;")=>Self::Resolve(class),
     (OpenMBeanAttributeInfoSupport,"convertFromStrings","(Ljava/lang/Object;Ljavax/management/openmbean/OpenType;)Ljava/lang/Object;")=>Self::Convert,
     (OpenMBeanParameterInfoSupport,"<init>","(Ljava/lang/String;Ljava/lang/String;Ljavax/management/openmbean/OpenType;)V")=>Self::Constraints(false,constraints::Action::Init(constraints::Form::Plain)),
     (OpenMBeanParameterInfoSupport,"<init>","(Ljava/lang/String;Ljava/lang/String;Ljavax/management/openmbean/OpenType;Ljavax/management/Descriptor;)V")=>Self::Constraints(false,constraints::Action::Init(constraints::Form::Descriptor)),
@@ -93,6 +95,35 @@ pub(super) fn emit<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let operation = match op {
+        Op::Resolve(kind) => {
+            // Before JMX 1.3, MBeanFeatureInfo had no serialized descriptor.
+            // A populated descriptor may carry application fields. Keep it intact.
+            c.extend([
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    jmx(Jmx::Feature),
+                    "getDescriptor",
+                    DESCRIPTOR,
+                    l,
+                )?),
+                W::Call(virtual_call(
+                    jmx(Jmx::Descriptor),
+                    "getFieldNames",
+                    "()[Ljava/lang/String;",
+                    l,
+                )?),
+                cast(l.classes.load("[Ljava/lang/String;")?),
+                W::ArrayLen,
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::Return,
+                W::End,
+            ]);
+            if kind == OpenMBeanOperationInfoSupport {
+                return init::resolve_operation(class, l, c);
+            }
+            return constraints::resolve(kind, class, l, c);
+        }
         Op::Convert => return constraints::convert::strings(class, l, c),
         Op::Constraints(attr, op) => return constraints::emit(attr, op, class, l, c),
         Op::Bean(op) => return bean::emit(op, class, l, c),

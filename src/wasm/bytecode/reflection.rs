@@ -63,6 +63,9 @@ pub(super) enum Hint {
     ClassLiteral(u32),
     ClassByName(u32),
     ClassSet(u32),
+    // Constructors of runtime definitions use the dynamic lookup table.
+    // These archive IDs alone cannot predict Class.getName().
+    ArchiveConstructorOwners(u32),
     ClassBound(u32),
 }
 
@@ -513,6 +516,19 @@ impl Member {
         }
     }
 
+    // Match the public, non-bridge readers selected by beans::info::collect.
+    // Leave the metadata for all other methods available to getMethods().
+    fn bean_reader(&self) -> bool {
+        use crate::java::classfile::{BRIDGE, STATIC};
+        let name = &self.reference.name;
+        let desc = &self.reference.descriptor;
+        self.kind == Kind::Method
+            && self.access & (PUBLIC | STATIC | BRIDGE) == PUBLIC
+            && self.params.is_empty()
+            && ((name.starts_with("get") && name.len() > 3 && desc != "()V")
+                || (name.starts_with("is") && name.len() > 2 && desc == "()Z"))
+    }
+
     fn uses_caller(&self) -> bool {
         method_uses_caller(&self.reference) || self.scoped_resource.is_some()
     }
@@ -725,6 +741,11 @@ pub(super) enum Access {
 pub(super) struct Registry {
     pub layout: Option<Layout>,
     pub invokes: BTreeSet<(u32, Call)>,
+    pub unrestricted_invoke: bool,
+    pub unrestricted_construct: bool,
+    pub bean_readers: bool,
+    pub model_operations: bool,
+    pub literal_members: Option<(u32, u32)>,
     pub members: Vec<Member>,
     pub access: BTreeMap<u32, Vec<Access>>,
     caller_adapters: BTreeMap<(u32, u32), u32>,
@@ -762,6 +783,10 @@ struct AdapterScan {
     members: usize,
     calls: usize,
     invoke_callers: usize,
+    reader_owners: Option<usize>,
+    model_operations: bool,
+    unrestricted_construct: bool,
+    unrestricted: bool,
 }
 
 #[derive(PartialEq)]
@@ -777,6 +802,50 @@ struct BoundedQuery {
     base: u32,
     inherited: bool,
     names: Option<BTreeSet<String>>,
+}
+
+// AnnotationLiteral derives annotationType() from its direct subclass's
+// type argument. Only narrow application literals when the argument is a
+// known annotation interface implemented by that subclass. Unknown generic
+// shapes and overrides retain ordinary reflection.
+fn literal_bound_is_open<R: Read + Seek>(
+    classes: &Classes<R>,
+    literal: u32,
+    annotation: u32,
+) -> bool {
+    classes.java_types().any(|id| {
+        if classes.builtin(id).is_some() || !classes.is_subclass(id, literal) {
+            return false;
+        }
+        let Some(file) = classes.file(id) else {
+            return true;
+        };
+        if file
+            .methods
+            .iter()
+            .any(|m| m.name == "annotationType" && m.descriptor == "()Ljava/lang/Class;")
+        {
+            return true;
+        }
+        // The direct superclass is also visited by java_types().
+        if classes.parent(id) != Some(literal) {
+            return false;
+        }
+        let Some(argument) = file.signature.as_deref().and_then(|signature| {
+            signature
+                .strip_prefix("Ljakarta/enterprise/util/AnnotationLiteral<L")
+                .or_else(|| signature.strip_prefix("Ljavax/enterprise/util/AnnotationLiteral<L"))?
+                .split_once(";>;")
+                .map(|(name, _)| name)
+        }) else {
+            return true;
+        };
+        let name = classes.canonical_archive_name(argument.into());
+        !classes
+            .superinterfaces(id)
+            .iter()
+            .any(|&ty| classes.name(ty) == name && classes.is_assignable(ty, annotation))
+    })
 }
 
 impl Query {
@@ -999,9 +1068,7 @@ impl Registry {
             // Built-in CDI literals store a fixed annotation mirror. Revisit
             // this bound if a linked subclass can override annotationType().
             let open = match query.literal {
-                Some(literal) => classes
-                    .java_types()
-                    .any(|id| classes.builtin(id).is_none() && classes.is_assignable(id, literal)),
+                Some(literal) => literal_bound_is_open(classes, literal, query.base),
                 None => linker.annotation_bound_is_open(query.base),
             };
             // A runtime-defined subtype can also inherit declarations from
@@ -1293,10 +1360,26 @@ impl Registry {
                 .iter()
                 .filter_map(|&(caller, call)| (call == Call::Invoke).then_some(caller))
                 .collect();
+            // The ordinary virtual dispatch index includes inherited methods
+            // and interface defaults. Newly allocated receivers can make a
+            // previously skipped reader reachable on the next linker pass.
+            let unrestricted = self.unrestricted_invoke
+                || self.literal_members.is_some_and(|(literal, annotation)| {
+                    literal_bound_is_open(&linker.classes, literal, annotation)
+                });
+            let readers = (!unrestricted && (self.bean_readers || self.model_operations))
+                .then(|| linker.allocated_receivers());
+            let reader_owners = readers
+                .as_ref()
+                .map(|rows| rows.iter().filter(|r| !r.is_empty()).count());
             // Calls and their callers only grow during linking. A new one may
             // need adapters for earlier members, so revisit that prefix then.
             let start = if self.adapter_scan.calls == calls.len()
                 && self.adapter_scan.invoke_callers == invoke_callers.len()
+                && self.adapter_scan.reader_owners == reader_owners
+                && self.adapter_scan.model_operations == self.model_operations
+                && self.adapter_scan.unrestricted == unrestricted
+                && self.adapter_scan.unrestricted_construct == self.unrestricted_construct
             {
                 self.adapter_scan.members
             } else {
@@ -1312,6 +1395,32 @@ impl Registry {
                     .copied()
                     .chain(portable_calls.into_iter().flatten())
                 {
+                    if call == Call::Construct
+                        && !self.unrestricted_construct
+                        && (member.access & PUBLIC == 0
+                            || member.reference.descriptor != "(Ljava/lang/String;)V")
+                    {
+                        continue;
+                    }
+                    if call == Call::Invoke
+                        && !unrestricted
+                        && !readers.as_ref().is_some_and(|rows| {
+                            let allocated = !rows[member.owner as usize].is_empty();
+                            // RequiredModelMBean uses Class.getMethod. A descriptor
+                            // can name a static method without allocating its owner.
+                            (self.bean_readers && allocated && member.bean_reader())
+                                || (self.model_operations
+                                    && member.kind == Kind::Method
+                                    && member.access & PUBLIC != 0
+                                    && (allocated
+                                        || member.access & crate::java::classfile::STATIC != 0))
+                        })
+                        && !self.literal_members.is_some_and(|(_, annotation)| {
+                            linker.classes.is_assignable(member.owner, annotation)
+                        })
+                    {
+                        continue;
+                    }
                     if call == Call::Invoke && member.uses_caller() {
                         for &caller in &invoke_callers {
                             self.caller_adapters
@@ -1344,6 +1453,10 @@ impl Registry {
                 members: self.members.len(),
                 calls: calls.len(),
                 invoke_callers: invoke_callers.len(),
+                reader_owners,
+                model_operations: self.model_operations,
+                unrestricted_construct: self.unrestricted_construct,
+                unrestricted,
             };
             for &(caller, _) in &self.invokes {
                 let list = self.access.entry(caller).or_default();

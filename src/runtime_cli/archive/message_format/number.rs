@@ -52,6 +52,7 @@ pub(super) enum Style {
     Integer,
     Currency,
     Percent,
+    Compact(bool),
     Custom(Box<Decimal>, String),
 }
 
@@ -62,6 +63,8 @@ impl Style {
             Self::Integer => Some("integer"),
             Self::Currency => Some("currency"),
             Self::Percent => Some("percent"),
+            Self::Compact(false) => Some("compact_short"),
+            Self::Compact(true) => Some("compact_long"),
             Self::Custom(_, pattern) => Some(pattern),
         }
     }
@@ -180,12 +183,16 @@ impl Symbols {
             self.decimal(&Style::Number).grouping,
         )
     }
-    fn decimal<'a>(&'a self, style: &'a Style) -> &'a Decimal {
+    pub(super) fn decimal<'a>(&'a self, style: &'a Style) -> &'a Decimal {
         let index = match style {
             Style::Number => 0,
             Style::Integer => 1,
             Style::Currency => 2,
             Style::Percent => 3,
+            Style::Compact(long) => {
+                return Decimal::compact_template(self, *long)
+                    .expect("Java 25 compact data includes the root locale");
+            }
             Style::Custom(decimal, _) => return decimal,
         };
         self.styles[index].get_or_init(|| {
@@ -358,7 +365,7 @@ pub(super) enum Parsed {
 
 #[derive(Clone)]
 pub(super) struct Decimal {
-    compact: Option<&'static compact::Compact>,
+    compact: Option<std::sync::Arc<compact::Compact>>,
     rounding: Rounding,
     max_integer: usize,
     grouping_used: bool,
@@ -447,6 +454,98 @@ impl Decimal {
             monetary,
             multiplier,
         })
+    }
+
+    pub(super) fn pattern(&self) -> String {
+        fn affix(out: &mut String, parts: &[AffixPart]) {
+            for part in parts {
+                match *part {
+                    AffixPart::Text('\'') => out.push_str("''"),
+                    AffixPart::Text(ch) if "#0,.;%‰¤-".contains(ch) => {
+                        out.extend(['\'', ch, '\''])
+                    }
+                    AffixPart::Text(ch) => out.push(ch),
+                    AffixPart::Currency(true) => out.push_str("¤¤"),
+                    AffixPart::Currency(false) => out.push('¤'),
+                    AffixPart::Percent => out.push('%'),
+                    AffixPart::Permille => out.push('‰'),
+                    AffixPart::Minus => out.push('-'),
+                }
+            }
+        }
+        let mut out = String::new();
+        let digits = if self.exponent_digits != 0 {
+            self.max_integer
+        } else {
+            self.grouping.max(self.min_integer) + 1
+        };
+        for part in std::iter::once(&self.positive).chain(&self.negative) {
+            if !out.is_empty() {
+                out.push(';');
+            }
+            affix(&mut out, &part.before);
+            for i in (1..=digits).rev() {
+                if i < digits && self.grouping_used && self.grouping != 0 && i % self.grouping == 0
+                {
+                    out.push(',');
+                }
+                out.push(if i <= self.min_integer { '0' } else { '#' });
+            }
+            if self.max_fraction != 0 || self.decimal_always {
+                out.push('.');
+            }
+            out.extend(std::iter::repeat_n('0', self.min_fraction));
+            out.extend(std::iter::repeat_n(
+                '#',
+                self.max_fraction - self.min_fraction,
+            ));
+            if self.exponent_digits != 0 {
+                out.push('E');
+                out.extend(std::iter::repeat_n('0', self.exponent_digits));
+            }
+            affix(&mut out, &part.after);
+        }
+        out
+    }
+
+    pub(super) fn message_pattern(&self, symbols: Option<&Symbols>, integer: bool) -> String {
+        if let Some(compact) = &self.compact {
+            if let Some(symbols) = symbols {
+                for long in [false, true] {
+                    if Self::compact_template(symbols, long)
+                        .and_then(|d| d.compact.as_ref())
+                        .is_some_and(|v| std::sync::Arc::ptr_eq(v, compact))
+                    {
+                        return if long {
+                            ",number,compact_long"
+                        } else {
+                            ",number,compact_short"
+                        }
+                        .into();
+                    }
+                }
+            }
+            return String::new();
+        }
+        let pattern = self.pattern();
+        if let Some(symbols) = symbols {
+            for style in [
+                Style::Number,
+                Style::Integer,
+                Style::Currency,
+                Style::Percent,
+            ] {
+                if integer == matches!(style, Style::Integer)
+                    && symbols.decimal(&style).pattern() == pattern
+                {
+                    return style
+                        .keyword()
+                        .map(|k| format!(",number,{k}"))
+                        .unwrap_or_else(|| ",number".into());
+                }
+            }
+        }
+        format!(",number,{pattern}")
     }
 
     pub(super) fn setting(&self, key: i32) -> Option<i32> {
@@ -548,7 +647,7 @@ impl Decimal {
         value: Number,
         pos: &mut Position,
     ) -> Option<String> {
-        if let Some(compact) = self.compact {
+        if let Some(compact) = &self.compact {
             match value {
                 Number::Int(n) => {
                     return compact.format(self, symbols, &n.to_string(), 0, false, pos);
@@ -857,7 +956,7 @@ impl Decimal {
         integer_only: bool,
         exact: bool,
     ) -> Option<(Parsed, usize)> {
-        if let Some(compact) = self.compact {
+        if let Some(compact) = &self.compact {
             return compact.parse(self, symbols, source, integer_only, exact);
         }
         self.parse_number(symbols, source, integer_only, exact)

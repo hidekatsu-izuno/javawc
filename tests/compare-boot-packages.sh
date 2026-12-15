@@ -14,7 +14,12 @@ javac --release 17 -d "$work/root/BOOT-INF/classes" tests/fixtures/boot/BootPack
 cd "$work"
 (cd root && jar xf "$loader")
 for name in App Plain Locked Companion; do
-    echo "package sample; public class $name {}" >"$name.java"
+    cat >"$name.java" <<JAVA
+package sample;
+public class $name {
+    static { System.out.println("init $name"); }
+}
+JAVA
 done
 javac --release 17 -d classes App.java Plain.java Locked.java Companion.java
 mkdir -p root/BOOT-INF/classes/sample

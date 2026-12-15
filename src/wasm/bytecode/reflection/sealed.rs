@@ -8,7 +8,11 @@ use std::{
 use wasm_encoder::{BlockType, Instruction as W};
 
 use super::{CLASS_ID, Layout};
-use crate::wasm::bytecode::link::{Linker, NULL_REF};
+use crate::wasm::bytecode::{
+    exceptions::Builtin,
+    language::Class,
+    link::{Linker, NULL_REF},
+};
 
 #[derive(Default)]
 pub(super) struct Permits {
@@ -18,6 +22,12 @@ pub(super) struct Permits {
 impl Permits {
     pub(super) fn scan<R: Read + Seek>(&mut self, owner: u32, linker: &mut Linker<R>) {
         if self.by_owner.contains_key(&owner) {
+            return;
+        }
+        if linker.classes.builtin(owner) == Some(Builtin::Language(Class::TemplateLinkage)) {
+            let child = linker.builtin_instance(Builtin::Language(Class::FormatProcessor));
+            self.by_owner
+                .insert(owner, vec![linker.class_mirror(child).1]);
             return;
         }
         let Some(file) = linker.classes.file(owner) else {

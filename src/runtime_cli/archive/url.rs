@@ -207,9 +207,13 @@ pub(super) fn link<T: 'static>(
                     })
                     .transpose();
             }
-            let url = Url::parse(&spec, release)
-                .ok()
-                .context("invalid stored URL")?;
+            let url = match Url::parse(&spec, release) {
+                Ok(url) => url,
+                // LOCAL_FILE is also used to probe system IDs before URL
+                // dispatch. Application protocols are resolved in the guest.
+                Err(_) if component == abi::LOCAL_FILE => return Ok(None),
+                Err(_) => wasmtime::bail!("invalid stored URL"),
+            };
             let text = match component {
                 abi::PROTOCOL => Some(url.protocol.as_str().into()),
                 abi::AUTHORITY => url.authority.map(Into::into),

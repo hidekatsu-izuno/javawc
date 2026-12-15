@@ -2,8 +2,12 @@
 
 mod attributes;
 mod bridge;
+mod helpers;
 pub(super) use bridge::read_stream_callback;
+mod ext;
 mod features;
+mod filter;
+mod legacy;
 mod parse_error;
 
 use super::*;
@@ -22,16 +26,18 @@ const TWO_STRINGS: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
 const SET_LOCATOR: &str = "(Lorg/xml/sax/Locator;)V";
 const TEXT: &str = "([CII)V";
 const ERROR: &str = "(Lorg/xml/sax/SAXParseException;)V";
-const RESOLVE_ENTITY: &str = "(Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;";
-const RESOLVE_ENTITY2: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;";
+pub(super) const RESOLVE_ENTITY: &str = "(Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;";
+pub(super) const RESOLVE_ENTITY2: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/xml/sax/InputSource;";
 const PARSE: &str = "(Lorg/xml/sax/InputSource;)V";
 const GET_PROPERTY: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
 const SET_PROPERTY: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
 const GET_FEATURE: &str = "(Ljava/lang/String;)Z";
 const SET_FEATURE: &str = "(Ljava/lang/String;Z)V";
 const LEXICAL_PROPERTY: &str = "http://xml.org/sax/properties/lexical-handler";
-const GUEST_READ: &str =
+pub(super) const GUEST_READ: &str =
     "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;";
+pub(super) const GUEST_DOM: &str =
+    "(Ljavawc/internal/FastSaxContext;II)Ljava/lang/Throwable;";
 const GUEST_EVENT: &str =
     "(Ljavawc/internal/FastSaxContext;I[Ljava/lang/Object;II)Ljava/lang/Throwable;";
 
@@ -43,12 +49,18 @@ const OPTIONS: u32 = abi::OPTIONS as u32;
 const PARSING: u32 = 5;
 const LEXICAL: u32 = 6;
 const INITIAL_OPTIONS: u32 = 7;
+const DOCUMENT: u32 = 8;
+const LOCALE_SLOT: u32 = 9;
+const LOCALE_TYPE: Builtin =
+    Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale);
 
 const NO_REF: W<'static> = W::RefNull(NULL_REF);
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Filter(filter::Method),
     Abstract,
+    Declaration,
     Ignore,
     Null,
     ThrowArgument,
@@ -66,10 +78,14 @@ pub(super) enum Method {
     Parse,
     ParseWithHandler(bool, bool),
     GuestRead,
+    GuestDom,
     GuestEvent,
     Attributes(attributes::Method),
+    Extension(ext::Method),
+    Helpers(helpers::Method),
     Location(u32),
     Exception(parse_error::Method),
+    Legacy(legacy::Method),
     ResolveEntity,
 }
 
@@ -117,6 +133,7 @@ impl Method {
         (SaxReader | SaxReaderImpl, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Self::Set(ERRORS),
         (SaxReader | SaxReaderImpl, "setDTDHandler", "(Lorg/xml/sax/DTDHandler;)V") => Self::Set(DTD),
         (SaxReader | SaxReaderImpl, "setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V") => Self::Set(RESOLVER),
+        (SaxContentHandler, "declaration", ELEMENT) => Self::Declaration,
         (SaxDefaultHandler, "<init>", "()V") => Self::Ignore,
         (SaxContentHandler | SaxDefaultHandler, "setDocumentLocator", SET_LOCATOR) => Self::Ignore,
         (SaxContentHandler | SaxDefaultHandler, "startDocument" | "endDocument", "()V") => Self::Ignore,
@@ -146,28 +163,47 @@ impl Method {
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getLineNumber", "()I") => Self::Location(2),
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getColumnNumber", "()I") => Self::Location(3),
         (SaxContext, "read", GUEST_READ) => Self::GuestRead,
+        (SaxContext, "domFilter", GUEST_DOM) => Self::GuestDom,
         (SaxContext, "event", GUEST_EVENT) => Self::GuestEvent,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let method = Self::operation(class, name, descriptor)
+            .or_else(|| filter::find(class, name, descriptor).map(Self::Filter))
+            .or_else(|| legacy::Method::operation(class, name, descriptor).map(Self::Legacy))
+            .or_else(|| ext::Method::operation(class, name, descriptor).map(Self::Extension))
+            .or_else(|| helpers::Method::operation(class, name, descriptor).map(Self::Helpers))
             .or_else(|| {
                 attributes::Method::operation(class, name, descriptor).map(Self::Attributes)
             })
             .or_else(|| {
                 parse_error::Method::operation(class, name, descriptor).map(Self::Exception)
             })?;
-        Some(if class.access() & INTERFACE != 0 {
-            Self::Abstract
-        } else {
-            method
-        })
+        if matches!(method, Self::Declaration) {
+            return Some(method);
+        }
+        Some(
+            if class.access() & INTERFACE != 0 || (class == SaxParser && name == "getParser") {
+                Self::Abstract
+            } else {
+                method
+            },
+        )
     }
 
     pub(super) fn attributes_signatures(
         class: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
         attributes::Method::operation_signatures(class)
+            .chain(filter::signatures(class))
+            .chain(ext::Method::operation_signatures(class))
+            .chain(helpers::Method::operation_signatures(class))
+    }
+
+    pub(super) fn legacy_signatures(
+        class: Class,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        legacy::Method::operation_signatures(class)
     }
 
     pub(super) fn exception_signatures(
@@ -178,8 +214,10 @@ impl Method {
 
     pub(super) fn flags(self, class: Class) -> u16 {
         match self {
+            Self::Filter(_) if class == SaxXmlReaderFactory => PUBLIC | STATIC,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::Factory(..) | Self::GuestRead | Self::GuestEvent => PUBLIC | STATIC,
+            Self::Legacy(legacy::Method::Factory(_)) => PUBLIC | STATIC,
+            Self::Factory(..) | Self::GuestRead | Self::GuestDom | Self::GuestEvent => PUBLIC | STATIC,
             Self::Ignore if matches!(class, SaxFactory | SaxParser) => {
                 crate::java::classfile::PROTECTED
             }
@@ -189,6 +227,7 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::Declaration => 14,
             Self::Factory(_, release) => release,
             _ => 8,
         }
@@ -202,8 +241,11 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Helpers(method) => return method.emit(class, owner, linker, code),
+            Self::Filter(m) => return m.emit(class, linker, code),
             Self::Abstract => code.push(W::Unreachable),
-            Self::Ignore => {}
+            Self::Legacy(method) => return method.emit(class, owner, linker, code),
+            Self::Declaration | Self::Ignore => {}
             Self::Null => code.push(NO_REF),
             Self::ThrowArgument => code.extend([W::LocalGet(1), W::Throw(exceptions::TAG)]),
             Self::Factory(aware, _) => code.extend([
@@ -218,6 +260,14 @@ impl Method {
                     W::I32Const(0),
                     NO_REF,
                     W::LocalGet(1),
+                    NO_REF,
+                    W::Call(crate::wasm::bytecode::instant::static_call(
+                        class,
+                        LOCALE_TYPE,
+                        "getDefault",
+                        "()Ljava/util/Locale;",
+                        linker,
+                    )?),
                     W::StructNew(instance(SaxReaderImpl, linker)),
                     W::StructNew(instance(SaxParserImpl, linker)),
                 ]);
@@ -228,7 +278,7 @@ impl Method {
                 field(class, 0, 0, code);
                 code.push(W::LocalSet(1));
                 let reader = instance(SaxReaderImpl, linker);
-                for slot in [CONTENT, ERRORS, DTD, RESOLVER, LEXICAL] {
+                for slot in [CONTENT, ERRORS, DTD, RESOLVER, LEXICAL, DOCUMENT] {
                     write(reader, 1, slot, NO_REF, code);
                 }
                 code.extend([W::LocalGet(1), cast(reader)]);
@@ -264,7 +314,28 @@ impl Method {
                 };
                 code.push(W::Call(call(SaxReader, name, descriptor, linker)?));
             }
-            Self::ReaderProperty(set) => lexical_property(class, set, linker, code),
+            Self::ReaderProperty(set) => {
+                code.extend([
+                    W::Call(concat::word(
+                        "http://apache.org/xml/properties/locale",
+                        linker,
+                    )),
+                    W::LocalGet(1),
+                    W::Call(linker.string_equals()),
+                    W::If(BlockType::Empty),
+                ]);
+                if set {
+                    let locale = linker.classes.load_builtin(LOCALE_TYPE);
+                    code.push(W::LocalGet(2));
+                    linker.checked_cast(locale, 2, code);
+                    code.push(W::Drop);
+                    write(class, 0, LOCALE_SLOT, W::LocalGet(2), code);
+                } else {
+                    field(class, LOCALE_SLOT, 0, code);
+                }
+                code.extend([W::Return, W::End]);
+                lexical_property(class, set, linker, code);
+            }
             Self::Feature(set) => {
                 return Ok(features::emit(
                     class,
@@ -300,11 +371,13 @@ impl Method {
                 )?),
             ]),
             Self::ParseWithHandler(stream, system_id) => {
-                return parse_with_handler(stream, system_id, linker, code);
+                return parse_with_handler(stream, system_id, false, linker, code);
             }
             Self::Parse => return bridge::parse(class, linker, code),
             Self::GuestRead => return bridge::read(class, linker, code),
+            Self::GuestDom => return super::dom::filter_event(class, linker, code),
             Self::GuestEvent => return bridge::event(class, linker, code),
+            Self::Extension(method) => return method.emit(class, owner, linker, code),
             Self::Attributes(method) => return method.emit(class, linker, code),
         }
         Ok(Vec::new())
@@ -365,9 +438,27 @@ fn lexical_property<R: Read + Seek>(
 fn parse_with_handler<R: Read + Seek>(
     stream: bool,
     system_id: bool,
+    legacy: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let (api, getter, ty, setter, ty_handler) = if legacy {
+        (
+            SaxLegacyParser,
+            "getParser",
+            legacy::PARSER_TYPE,
+            "setDocumentHandler",
+            legacy::SET_DOCUMENT,
+        )
+    } else {
+        (
+            SaxReader,
+            "getXMLReader",
+            READER,
+            "setContentHandler",
+            "(Lorg/xml/sax/ContentHandler;)V",
+        )
+    };
     let reader = if system_id { 4 } else { 3 };
     nonnull_with(1, Builtin::IllegalArgumentException, linker, code);
     if stream {
@@ -383,7 +474,7 @@ fn parse_with_handler<R: Read + Seek>(
     }
     code.extend([
         W::LocalGet(0),
-        W::Call(call(SaxParser, "getXMLReader", READER, linker)?),
+        W::Call(call(SaxParser, getter, ty, linker)?),
         W::LocalSet(reader),
     ]);
     code.extend([
@@ -393,7 +484,7 @@ fn parse_with_handler<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     for (name, descriptor) in [
-        ("setContentHandler", "(Lorg/xml/sax/ContentHandler;)V"),
+        (setter, ty_handler),
         ("setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V"),
         ("setDTDHandler", "(Lorg/xml/sax/DTDHandler;)V"),
         ("setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V"),
@@ -401,14 +492,14 @@ fn parse_with_handler<R: Read + Seek>(
         code.extend([
             W::LocalGet(reader),
             W::LocalGet(2),
-            W::Call(call(SaxReader, name, descriptor, linker)?),
+            W::Call(call(api, name, descriptor, linker)?),
         ]);
     }
     code.extend([
         W::End,
         W::LocalGet(reader),
         W::LocalGet(1),
-        W::Call(call(SaxReader, "parse", PARSE, linker)?),
+        W::Call(call(api, "parse", PARSE, linker)?),
     ]);
     Ok(vec![PAYLOAD])
 }

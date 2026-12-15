@@ -829,6 +829,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn static_frames_share_storage_and_preserve_order_under_pressure() {
+        let mut sessions = Sessions::new(&SessionSettings::default(), "").unwrap();
+        let request = Request::new(Empty::<Bytes>::new());
+        let session = sessions.begin(request.headers(), "/");
+        let (delivery, mut receiver) = Delivery::raw_socket();
+        let mut exchange = Exchange::new(
+            1,
+            0,
+            request,
+            RequestPath::new("", "/", None, "/", "/", "example"),
+            Vec::new(),
+            session,
+            delivery,
+            DefaultEncodings {
+                request: None,
+                response: None,
+            },
+        );
+        exchange
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(11usize));
+        exchange.committed = true;
+        let first = Bytes::from_static(b"one");
+        assert!(exchange.write_static_bytes(first.clone()));
+        assert!(exchange.write_static_bytes(Bytes::from_static(b"two")));
+        assert!(exchange.write_static_bytes(Bytes::from_static(b"three").slice(..2)));
+        assert_eq!(exchange.body_sent, 6);
+        assert_eq!(exchange.body, b"th");
+        let frame = receiver.try_recv().unwrap();
+        assert_eq!(frame.as_ptr(), first.as_ptr());
+        assert_eq!(frame, first);
+        // Newly available capacity cannot let a later write overtake "th".
+        assert!(exchange.write_static_bytes(Bytes::from_static(b"ree excess")));
+        assert!(exchange.closed);
+        assert_eq!(exchange.body, b"three");
+        assert_eq!(receiver.try_recv().unwrap(), Bytes::from_static(b"two"));
+        assert!(exchange.flush_nonblocking());
+        assert_eq!(receiver.try_recv().unwrap(), Bytes::from_static(b"three"));
+        assert_eq!(exchange.body_sent, 11);
+    }
+
+    #[tokio::test]
     async fn committed_response_publishes_headers_and_preserves_termination() {
         for succeeded in [true, false] {
             let mut sessions = Sessions::new(&SessionSettings::default(), "").unwrap();

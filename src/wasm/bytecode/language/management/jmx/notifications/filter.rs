@@ -20,6 +20,8 @@ const NULL: W<'static> = W::RefNull(NULL_REF);
 pub(in crate::wasm::bytecode) enum Op {
     New(bool),
     Reference,
+    Change,
+    Attribute(bool),
     Type(bool),
     Types,
     Clear,
@@ -59,6 +61,39 @@ impl Op {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Attribute(enable) => {
+                if enable {
+                    required("The name cannot be null.", l, c);
+                }
+                change(class, PREFIXES, enable, l, c)?;
+            }
+            Self::Change => {
+                nonnull(1, l, c);
+                c.extend([
+                    W::Call(word("jmx.attribute.change", l)),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(builtin(Notification), "getType", STRING, l)?),
+                    W::Call(l.string_equals()),
+                    W::LocalGet(1),
+                ]);
+                let ty = l.classes.load_builtin(builtin(ChangeNotification));
+                l.type_test(ty, c);
+                c.extend([W::I32And, W::If(BlockType::Result(ValType::I32))]);
+                field(class, PREFIXES, 0, c);
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        builtin(ChangeNotification),
+                        "getAttributeName",
+                        STRING,
+                        l,
+                    )?),
+                    W::Call(virtual_call(VECTOR, "contains", MEMBER, l)?),
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                ]);
+            }
             Self::Reference => {
                 // Only delegate unregistrations for currently indexed names
                 // require a callback. The index is shared with RelationService.

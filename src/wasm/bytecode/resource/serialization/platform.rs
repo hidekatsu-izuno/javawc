@@ -13,7 +13,9 @@ use crate::wasm::bytecode::{
         comparator::order,
         management::{
             Class as Management,
-            jmx::{Class as Jmx, notifications},
+            jmx::{
+                Class as Jmx, metadata as jmx_wire, notifications, openmbean::wire as open_wire,
+            },
             rmi::wire as rmi_wire,
         },
     },
@@ -31,9 +33,16 @@ pub(in crate::wasm::bytecode) const OBJECT_NAME: Builtin =
 pub(in crate::wasm::bytecode) const NOTIFICATION: Builtin = Builtin::Language(
     LanguageClass::Management(Management::Jmx(Jmx::Notification)),
 );
+pub(in crate::wasm::bytecode) const RELATION_NOTIFICATION: Builtin =
+    Builtin::Language(LanguageClass::Management(Management::Jmx(Jmx::Relation(
+        crate::wasm::bytecode::language::management::jmx::relation::Class::RelationNotification,
+    ))));
 
 pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u32> {
     Some(match (builtin, name) {
+        (Builtin::Language(LanguageClass::Management(Management::Jmx(Jmx::Open(k)))), name) => {
+            return open_wire::slot(k, name);
+        }
         (Builtin::Language(LanguageClass::Management(Management::Rmi(k))), name) => {
             return rmi_wire::slot(k, name);
         }
@@ -45,6 +54,13 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         (NOTIFICATION, "source") => notifications::SERIAL_SOURCE,
         (NOTIFICATION, "type") => notifications::TYPE,
         (NOTIFICATION, "userData") => notifications::USER_DATA,
+        (RELATION_NOTIFICATION, "relationId") => 7,
+        (RELATION_NOTIFICATION, "relationTypeName") => 8,
+        (RELATION_NOTIFICATION, "relationObjName") => 9,
+        (RELATION_NOTIFICATION, "roleName") => 10,
+        (RELATION_NOTIFICATION, "unregisterMBeanList") => 11,
+        (RELATION_NOTIFICATION, "newRoleValue") => 12,
+        (RELATION_NOTIFICATION, "oldRoleValue") => 13,
         (
             Builtin::Serialization(super::Class::CdiClient)
             | Builtin::Cdi(SerializedBean | SerializedManager),
@@ -93,6 +109,9 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
             "identity" => 2,
             _ => return None,
         },
+        (Builtin::Language(LanguageClass::Management(Management::Jmx(k))), name) => {
+            return jmx_wire::slot(k, name);
+        }
         (enum_set::PROXY, "elementType") => enum_set::ELEMENT_TYPE,
         (enum_set::PROXY, "elements") => enum_set::ELEMENTS,
         (Builtin::Collections(Collection::LinkedHashMap), "accessOrder") => {
@@ -131,6 +150,12 @@ const TRACE_9: Fields = &[
 pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> Option<Descriptor> {
     use Builtin::*;
     let (uid, fields, custom): (i64, Fields, bool) = match builtin {
+        Language(LanguageClass::Management(Management::Jmx(Jmx::Open(k)))) => {
+            return open_wire::descriptor(k);
+        }
+        Language(LanguageClass::Management(Management::Jmx(Jmx::Exception))) => {
+            (350520924977331825, &[], false)
+        }
         Language(LanguageClass::Management(Management::Rmi(k))) => return rmi_wire::descriptor(k),
         Crypto(crate::wasm::bytecode::crypto::Class::SslRmiClient) => {
             (-8310631444933958385, &[], false)
@@ -147,6 +172,19 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
         Beans(crate::wasm::bytecode::beans::Class::EventObject) => {
             (5516075349620653480, &[], false)
         }
+        RELATION_NOTIFICATION => (
+            -6871117877523310399,
+            &[
+                ("newRoleValue", "Ljava/util/List;"),
+                ("oldRoleValue", "Ljava/util/List;"),
+                ("relationId", "Ljava/lang/String;"),
+                ("relationObjName", "Ljavax/management/ObjectName;"),
+                ("relationTypeName", "Ljava/lang/String;"),
+                ("roleName", "Ljava/lang/String;"),
+                ("unregisterMBeanList", "Ljava/util/List;"),
+            ],
+            true,
+        ),
         NOTIFICATION => (
             -7516092053498031989,
             &[
@@ -365,6 +403,7 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             if release < 9 { TRACE_8 } else { TRACE_9 },
             false,
         ),
+        Language(LanguageClass::Management(Management::Jmx(k))) => return jmx_wire::descriptor(k),
         _ => return None,
     };
     Some(Descriptor {

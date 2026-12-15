@@ -268,8 +268,28 @@ if [[ ${1:-} == --jar-runtime-fragment ]]; then
     "$reference_java" -jar "$work/app.jar" "$work/physical/sample.jar" >"$work/reference"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     mv "$work/app.jar" "$work/removed/"
+    if [[ ${2:-} == --measure ]]; then
+        export JAVAWC_AOT_CACHE_DIR="$work/cache"
+        mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
+    fi
     "$cli" run --dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/actual"
     diff -u "$work/reference" "$work/actual"
+    if [[ ${2:-} == --measure ]]; then
+        # This command needs no per-method dispatch images. Reopening the
+        # same resources must reuse the single native module across processes.
+        files=("$work/cache"/*.cwasm)
+        [[ ${#files[@]} == 1 && -s ${files[0]} ]] || {
+            echo "Expected one AOT file for the JAR connection probe" >&2
+            exit 1
+        }
+        before=$(stat -c '%i %s %y' "${files[0]}")
+        "$cli" run --dir "$work/physical::/data" "$work/app.wasm" -- /data/sample.jar >"$work/repeat"
+        diff -u "$work/reference" "$work/repeat"
+        after=("$work/cache"/*.cwasm)
+        [[ ${#after[@]} == 1 && ${files[0]} == "${after[0]}" ]]
+        [[ $before == "$(stat -c '%i %s %y' "${after[0]}")" ]]
+        echo "AOT files 1 bytes $(stat -c %s "${after[0]}") (reused)"
+    fi
     echo "PASS JarRuntimeFragmentProbe (Java $version)"
     exit 0
 fi
@@ -742,9 +762,25 @@ PYZIP
     if [[ $name == StartupFilterProbe ]]; then
         vm_options+=('-Djdk.serialFilter=maxarray=2;*')
     fi
-    "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" >"$dir/reference"
+    local -a reference_args=()
+    if [[ $name == JmxModelLogProbe ]]; then
+        mkdir -p "$dir/logs" "$dir/mounted"
+        reference_args=("$dir/logs")
+        vm_options+=(-Duser.timezone=UTC)
+    elif [[ $name == DomLoadSaveProbe ]]; then
+        mkdir -p "$dir/mounted"
+        reference_args=("file:$dir/reference.xml")
+    fi
+    "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" "${reference_args[@]}" >"$dir/reference"
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
     case "$name" in
+        ArchiveConstructorProbe|ArchiveClassArrayProbe)
+            # Neither closed list can construct unrelated request controllers.
+            echo "$name Wasm bytes: $(wc -c <"$dir/app.wasm")"
+            if LC_ALL=C grep -aFq 'servlet-request-control' "$dir/app.wasm"; then
+                echo "A closed constructor list linked the Servlet request controller" >&2
+                return 1
+            fi ;;
         JmxStandardProbe)
             # String literals can survive pruning. Count compiled Java frames instead.
             python3 - "$dir/app.wasm" <<'PYJMX'
@@ -794,7 +830,15 @@ PYJMX
             fi ;;
         IteratorStepProbe) grep -aq "array-list-step/$version" "$dir/app.wasm" ;;
         FixedRegexProbe) grep -aq 'regex-compact-match' "$dir/app.wasm" ;;
+        RegexDfaProbe)
+            grep -aq "regex-dfa-match-v1" "$dir/app.wasm"
+            grep -aq "javawc.regex.full-ascii.v1" "$dir/app.wasm"
+            # Simulate an unknown custom-section version without touching code.
+            LC_ALL=C sed "s/javawc[.]regex[.]full-ascii[.]v1/javawc.regex.full-ascii.v0/g" "$dir/app.wasm" >"$dir/older.wasm"
+            "$cli" run "$dir/older.wasm" >"$dir/fallback"
+            diff -u "$dir/reference" "$dir/fallback" ;;
         DatePresetProbe) grep -aq 'zoned-pattern-preset' "$dir/app.wasm" ;;
+        DateLayoutProbe) grep -aq "zoned-pattern-layout-v1" "$dir/app.wasm" ;;
     esac
     if [[ $name == FloatingRemainderProbe ]] &&
             LC_ALL=C grep -aEq 'float-remainder|double-remainder' "$dir/app.wasm"; then
@@ -854,6 +898,15 @@ PYJMX
             "${runner[@]}" "$reference_java" "${vm_options[@]}" -jar "$dir/app.jar" >>"$dir/reference"
             SSL_CERT_FILE="$dir/unrelated.pem" "${runner[@]}" "$cli" run "$dir/app.wasm" -- >>"$dir/actual"
         fi
+    elif [[ $name == JmxModelLogProbe ]]; then
+        "$cli" run "${vm_options[@]}" --dir "$dir/mounted::/data" "$dir/app.wasm" -- /data >"$dir/actual"
+        test "$(wc -l <"$dir/logs/main.log")" -eq 2
+        test "$(wc -l <"$dir/logs/changes.log")" -eq 1
+        diff -ru "$dir/logs" "$dir/mounted"
+    elif [[ $name == DomLoadSaveProbe ]]; then
+        "$cli" run --dir "$dir/mounted::/data" "$dir/app.wasm" -- file:/data/document.xml >"$dir/actual"
+        test -s "$dir/mounted/document.xml"
+        test -s "$dir/mounted/document.xml.second"
     elif [[ $name == StartupFilterProbe ]]; then
         "$cli" run "${vm_options[@]}" "$dir/app.wasm" -- >"$dir/actual"
     elif [[ $name == CrossImageCallbackProbe || $name == CrossImageDefaultProbe || $name == CrossImageDescriptorsProbe ]]; then
@@ -1349,6 +1402,13 @@ if [[ ${1:-} == --class-types ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --archive-constructors ]]; then
+    release=8 compare_probe ArchiveConstructorProbe
+    release=8 compare_probe ArchiveClassArrayProbe
+    release=8 compare_probe ArchiveConstructorOpenProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --branch-reflection ]]; then
     release=8 compare_probe BranchReflectionProbe
     release=8 compare_probe BranchReflectionFallbackProbe
@@ -1740,6 +1800,29 @@ if [[ ${1:-} == --locale-extensions ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --message-format ]]; then
+    release=8
+    compare_probe MessageFormatProbe
+    compare_probe MessageSlotsProbe
+    compare_probe MessageDateProbe
+    if (( version >= 25 )); then
+        compare_probe MessageCompactProbe
+        release=25 compare_probe MessageTemporalProbe
+        release=25 compare_probe MessageListProbe
+    fi
+    if (( version >= 17 )); then
+        release=17 compare_probe CompactNumberProbe
+        release=17 compare_probe CompactPatternProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --break-iterator ]]; then
+    release=8
+    compare_probe BreakIteratorProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --available-locales ]]; then
     release=8
     compare_probe AvailableLocalesProbe
@@ -1834,6 +1917,20 @@ if [[ ${1:-} == --charset-coders ]]; then
     release=8 compare_probe CharsetEncoderProbe
     release=8 compare_probe CharsetDecoderProbe
     release=8 compare_probe IncrementalCharsetDecoderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --sax-api ]]; then
+    for probe in SaxLegacyProbe SaxExtensionProbe SaxHelpersProbe SaxFilterProbe; do
+        release=8 compare_probe "$probe"
+    done
+    exit 0
+fi
+
+if [[ ${1:-} == --dom-api ]]; then
+    for probe in DomLevel3Probe DomDtdProbe DomLoadSaveProbe DomRangeEditProbe; do
+        release=8 compare_probe "$probe"
+    done
     exit 0
 fi
 
@@ -2586,12 +2683,14 @@ fi
 if [[ ${1:-} == --fixed-regex ]]; then
     release=8
     compare_probe FixedRegexProbe
+    compare_probe RegexDfaProbe
     exit 0
 fi
 
 if [[ ${1:-} == --date-presets ]]; then
     release=8
     compare_probe DatePresetProbe
+    compare_probe DateLayoutProbe
     exit 0
 fi
 
@@ -2781,7 +2880,10 @@ if [[ ${1:-} == --number-format ]]; then
     compare_probe DecimalExactProbe
     compare_probe DecimalPositionProbe
     compare_probe DecimalFormatProbe
-    if (( version >= 17 )); then release=17 compare_probe CompactNumberProbe; fi
+    if (( version >= 17 )); then
+        release=17 compare_probe CompactNumberProbe
+        release=17 compare_probe CompactPatternProbe
+    fi
     exit 0
 fi
 
@@ -2835,11 +2937,13 @@ if [[ ${1:-} == --rmi-invoke ]]; then
     exit 0
 fi
 
-if [[ ${1:-} == --rmi-wire || ${1:-} == --jmx-wire || ${1:-} == --ssl-rmi-wire ]]; then
+if [[ ${1:-} == --rmi-wire || ${1:-} == --jmx-wire || ${1:-} == --jmx-open-wire || ${1:-} == --ssl-rmi-wire ]]; then
     release=8
     probe=RmiMarshalledProbe
     if [[ $1 == --jmx-wire ]]; then
         probe=JmxWireProbe
+    elif [[ $1 == --jmx-open-wire ]]; then
+        probe=JmxOpenWireProbe
     elif [[ $1 == --ssl-rmi-wire ]]; then
         probe=SslRmiWireProbe
     fi
@@ -2854,6 +2958,20 @@ if [[ ${1:-} == --rmi-wire || ${1:-} == --jmx-wire || ${1:-} == --ssl-rmi-wire ]
     diff -u "$dir/expected" "$dir/from-guest"
     diff -u "$dir/expected" "$dir/from-jvm"
     echo "PASS $probe object stream exchange (Java $version)"
+    if [[ $1 == --jmx-open-wire ]]; then
+        javac --release 8 -Xlint:-options -d "$work/writer" tests/fixtures/JmxLegacyInfoWriter.java
+        opens=()
+        if ((version >= 9)); then
+            opens=(--add-opens java.management/javax.management=ALL-UNNAMED)
+        fi
+        for form in empty legacy; do
+            bytes=$("$reference_java" "${opens[@]}" -cp "$work/writer" JmxLegacyInfoWriter "$form")
+            "$reference_java" -jar "$dir/app.jar" legacy "$bytes" >"$dir/expected"
+            "$cli" run "$dir/app.wasm" -- legacy "$bytes" >"$dir/from-jvm"
+            diff -u "$dir/expected" "$dir/from-jvm"
+            echo "PASS $probe $form descriptor (Java $version)"
+        done
+    fi
     if [[ $1 == --rmi-wire ]] && ((version >= 11)); then
         release=11
         compare_probe RmiMarshalledFilterProbe
@@ -2878,12 +2996,23 @@ if [[ ${1:-} == --jul ]]; then
     exit 0
 fi
 
-if [[ ${1:-} == --jmx ]]; then
+if [[ ${1:-} == --jmx || ${1:-} == --jmx-model || ${1:-} == --jmx-monitor || ${1:-} == --jmx-notifications || ${1:-} == --jmx-relation ]]; then
     release=17
     if ((version < 17)); then release=8; fi
+    case $1 in
+        --jmx-model)
+            compare_probe JmxModelProbe
+            compare_probe JmxModelLogProbe
+            compare_probe JmxModelOperationProbe
+            compare_probe JmxModelAttributeProbe
+            exit 0 ;;
+        --jmx-monitor) compare_probe JmxMonitorProbe; exit 0 ;;
+        --jmx-relation) compare_probe JmxRelationProbe; exit 0 ;;
+    esac
     compare_probe JmxServerListenerProbe
     compare_probe JmxNotificationProbe
     compare_probe JmxNotificationFilterProbe
+    if [[ $1 == --jmx-notifications ]]; then exit 0; fi
     compare_probe JmxDynamicServerProbe
     compare_probe JmxStandardProbe
     compare_probe JmxReflectionProbe
@@ -2893,6 +3022,9 @@ if [[ ${1:-} == --jmx ]]; then
     compare_probe JmxMonitorProbe
     compare_probe JmxRelationProbe
     compare_probe JmxModelProbe
+    compare_probe JmxModelLogProbe
+    compare_probe JmxModelOperationProbe
+    compare_probe JmxModelAttributeProbe
     compare_probe JmxRmiContractProbe
     compare_probe JmxFactoryProbe
     compare_probe JmxLoadingProbe
@@ -3053,6 +3185,14 @@ if [[ ${1:-} == --regex-predicates ]]; then
         release=11
         compare_probe RegexMatchPredicateProbe
     fi
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-character ]]; then
+    release=8
+    compare_probe RegexCharacterProbe
+    compare_probe RegexCanonicalProbe
+    compare_probe RegexCanonicalSyntaxProbe
     exit 0
 fi
 

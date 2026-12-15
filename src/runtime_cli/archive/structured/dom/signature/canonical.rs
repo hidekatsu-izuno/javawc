@@ -62,7 +62,7 @@ impl Canonical {
                     // Skip only the Signature that owns this enveloped transform.
                 } else {
                     match &node.kind {
-                        Kind::Document => (),
+                        Kind::Document | Kind::Dtd(_) => (),
                         Kind::Element(name, _) => {
                             let mut frame = depth.last()?.clone();
                             frame.read_bindings(tree, id)?;

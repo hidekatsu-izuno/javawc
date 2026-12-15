@@ -12,6 +12,8 @@ const LOCATION: u32 = 2;
 const KIND: u32 = 3;
 const POS: u32 = 4;
 const OFFSET: u32 = 5;
+// Rule-based iterators use this slot to track StringCharacterIterator.setText.
+const SCANNED_REVISION: u32 = 5;
 
 pub(super) const FIELDS: &[ValType] = &[
     EXTERN,
@@ -110,7 +112,9 @@ impl Method {
             Self::Init => {}
             Self::Clone(deep) => return clone(class, deep, linker, code),
             Self::Factory(kind, locale) => return factory(class, kind, locale, linker, code),
-            Self::Available => locales_array(Import::BreakLocales, linker, code)?,
+            Self::Available => {
+                return super::spi::available(Some(BreakIteratorProvider), linker, code);
+            }
             Self::DefaultBoundary => return default_boundary(linker, code),
             Self::DefaultPreceding => return default_preceding(linker, code),
             Self::StringText => {
@@ -330,8 +334,54 @@ fn set_text<R: Read + Seek>(
             W::End,
         ]);
     }
+    if !grapheme {
+        code.extend([W::LocalGet(0), cast(class)]);
+        read(string_iterator, 1, character_iterator::REVISION, code);
+        code.push(write(class, SCANNED_REVISION));
+    }
+    code.push(W::Else);
+    if !grapheme {
+        // Nonconforming iterators may throw or silently clamp the end position.
+        // Probe once. Keep a separate cursor only if the probe fails.
+        let get_index = virtual_call(ci, "getIndex", INT, linker)?;
+        let safe = linker.builtin_instance(SafeCharacterIterator.builtin());
+        code.extend([W::Block(BlockType::Empty), W::Block(BlockType::Empty)]);
+        exceptions::open_catch(code);
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(END),
+            W::Call(set_index),
+            W::Drop,
+            W::LocalGet(1),
+            W::Call(get_index),
+            W::LocalGet(END),
+            W::I32Eq,
+            W::BrIf(3),
+            W::Br(2),
+        ]);
+        exceptions::close_catch(code);
+        code.push(W::LocalTee(CHARS));
+        let illegal = linker
+            .classes
+            .load_builtin(Builtin::IllegalArgumentException);
+        linker.type_test(illegal, code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(CHARS),
+            W::Throw(TAG),
+            W::End,
+            W::End,
+            W::LocalGet(1),
+            W::LocalGet(BEGIN),
+            W::LocalGet(END),
+            W::LocalGet(BEGIN),
+            W::StructNew(safe),
+            W::LocalSet(1),
+            W::End,
+        ]);
+    }
     code.extend([
-        W::Else,
         W::LocalGet(END),
         W::LocalGet(BEGIN),
         W::I32Sub,
@@ -434,6 +484,42 @@ fn locate<R: Read + Seek>(
             position(class, grapheme, linker, code)?;
         }
         code.extend([W::Return, W::End]);
+    }
+    if !grapheme {
+        // A caller may retain the original iterator or mutate it through getText().
+        // Rebuild the boundaries only after replacement and preserve its cursor.
+        let string_iterator = linker
+            .classes
+            .load_builtin(StringCharacterIterator.builtin());
+        let set = virtual_call(BreakIterator.builtin(), "setText", SET_ITERATOR, linker)?;
+        let set_index = virtual_call(CharacterIterator.builtin(), "setIndex", SET_INDEX, linker)?;
+        read(class, 0, TEXT, code);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(string_iterator)),
+            W::If(BlockType::Empty),
+        ]);
+        read(class, 0, TEXT, code);
+        code.extend([
+            cast(string_iterator),
+            W::StructGet {
+                struct_type_index: string_iterator,
+                field_index: character_iterator::REVISION,
+            },
+        ]);
+        read(class, 0, SCANNED_REVISION, code);
+        code.extend([W::I32Ne, W::If(BlockType::Empty)]);
+        position(class, false, linker, code)?;
+        code.extend([W::LocalSet(prior), W::LocalGet(0)]);
+        read(class, 0, TEXT, code);
+        code.push(W::Call(set));
+        read(class, 0, TEXT, code);
+        code.extend([
+            W::LocalGet(prior),
+            W::Call(set_index),
+            W::Drop,
+            W::End,
+            W::End,
+        ]);
     }
     read(class, 0, STATE, code);
     code.extend([W::RefAsNonNull, W::I32Const(operation)]);

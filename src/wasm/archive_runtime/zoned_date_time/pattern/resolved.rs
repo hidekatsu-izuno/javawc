@@ -13,6 +13,22 @@ pub struct Resolved {
 }
 
 impl Resolved {
+    pub fn from_instant(instant: crate::wasm::archive_runtime::instant::Instant) -> Self {
+        let nanos = i64::from(instant.nanos);
+        Self {
+            date: None,
+            time: None,
+            instant: Some(instant.seconds),
+            offset: None,
+            zone: None,
+            remaining: vec![
+                (Field::NanoOfSecond, nanos),
+                (Field::MicroOfSecond, nanos / 1000),
+                (Field::MilliOfSecond, nanos / 1_000_000),
+            ],
+        }
+    }
+
     pub(super) fn fixed_local(day: i64, time: Option<i64>) -> Self {
         Self {
             date: Some(day),

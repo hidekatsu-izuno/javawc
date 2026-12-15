@@ -3,10 +3,12 @@
 use super::*;
 
 mod builder;
+mod layout;
 mod offset;
 mod preset;
 mod resolved;
 
+pub use layout::{Layout, Plan};
 pub use preset::Preset;
 
 pub use builder::LookupEntry;
@@ -273,13 +275,37 @@ impl Pattern {
             .resolve(override_zone, release, resolver)
     }
 
+    pub fn parse_prefix(
+        &self,
+        text: &[u16],
+        names: &Names<'_>,
+        release: i32,
+    ) -> Result<(Option<Resolved>, usize), ParseError> {
+        let (parsed, length) = self.read_prefix(text, names, false, release)?;
+        Ok((parsed.resolve(None, release, Resolver::Smart).ok(), length))
+    }
+
     fn parse_fields(
+        &self,
+        text: &[u16],
+        names: &Names<'_>,
+        insensitive: bool,
+        release: i32,
+    ) -> Result<Parsed, ParseError> {
+        let (fields, length) = self.read_prefix(text, names, insensitive, release)?;
+        if length != text.len() {
+            return Err(ParseError::trailing(length));
+        }
+        Ok(fields)
+    }
+
+    fn read_prefix(
         &self,
         text: &[u16],
         names: &Names<'_>,
         mut insensitive: bool,
         release: i32,
-    ) -> Result<Parsed, ParseError> {
+    ) -> Result<(Parsed, usize), ParseError> {
         let mut parser = Parser { text, position: 0 };
         let mut fields = Parsed::default();
         let mut checkpoints = Vec::new();
@@ -316,10 +342,7 @@ impl Pattern {
             }
             index += 1;
         }
-        if parser.position != text.len() {
-            return Err(ParseError::trailing(parser.position));
-        }
-        Ok(fields)
+        Ok((fields, parser.position))
     }
 }
 
@@ -624,7 +647,9 @@ impl Part {
                     let mut digits = 0;
                     for _ in 0..width {
                         digits = digits * 10
-                            + parser.digit().ok_or_else(|| ParseError::syntax(parser.position))?;
+                            + parser
+                                .digit()
+                                .ok_or_else(|| ParseError::syntax(parser.position))?;
                     }
                     digits
                 } else {

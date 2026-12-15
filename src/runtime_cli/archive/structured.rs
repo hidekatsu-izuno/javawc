@@ -1,6 +1,7 @@
 //! Native JSON-P and JAXP document storage for compiled applications.
 
 mod dom;
+mod dtd_values;
 mod json;
 mod output;
 mod property_xml;

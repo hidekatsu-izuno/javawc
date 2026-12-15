@@ -11,9 +11,9 @@ use super::super::{
 
 const MAX_NAMES: usize = 32;
 
-pub(super) struct LiteralArray<'a> {
+pub(super) struct LiteralArray {
     assignment: usize,
-    pub names: Vec<&'a [u16]>,
+    pub producers: Vec<usize>,
     pub reads: Vec<usize>,
 }
 
@@ -127,16 +127,17 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
 }
 
 /// Recognize fresh, fully initialized arrays that can never escape a JVM local.
-pub(super) fn analyze<'a>(
-    instructions: &'a [(usize, Op)],
+pub(super) fn analyze(
+    instructions: &[(usize, Op)],
     starts: &[usize],
     parameter_slots: usize,
-) -> Vec<LiteralArray<'a>> {
+) -> Vec<LiteralArray> {
     if !instructions.iter().any(|(_, op)| {
         matches!(op, Op::Call { kind, method, .. } if
             matches!(kind, CallKind::Static) && lookup::is_caller_for_name(method)
             || method.class == "java/lang/Class" && matches!(method.name.as_str(),
-                "getMethod" | "getDeclaredMethod" | "getField" | "getDeclaredField")
+                "getMethod" | "getDeclaredMethod" | "getField" | "getDeclaredField"
+                | "getConstructor" | "getDeclaredConstructor" | "newInstance")
             || method.class == "java/lang/invoke/MethodHandles$Lookup")
     }) {
         return Vec::new();
@@ -255,17 +256,92 @@ pub(super) fn analyze<'a>(
         .collect()
 }
 
-fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray<'_>)> {
-    let names = string_literals(instructions)?;
-    let (assignment, Op::Store(Value::Ref(_), slot)) = instructions.get(2 + names.len() * 4)?
+fn initializer(instructions: &[(usize, Op)]) -> Option<(u16, LiteralArray)> {
+    let [
+        (_, Op::Constant(Number::Int(count))),
+        (_, Op::NewReferenceArray { component, .. }),
+        tail @ ..,
+    ] = instructions
     else {
+        return None;
+    };
+    let count = usize::try_from(*count).ok()?;
+    if !(1..=MAX_NAMES).contains(&count)
+        || !matches!(component.as_str(), "java/lang/String" | "java/lang/Class")
+    {
+        return None;
+    }
+    let mut rest = tail;
+    let mut producers = Vec::with_capacity(count);
+    for i in 0..count {
+        let [
+            (
+                _,
+                Op::Duplicate {
+                    width: 1,
+                    beneath: 0,
+                },
+            ),
+            (_, Op::Constant(Number::Int(index))),
+            values @ ..,
+        ] = rest
+        else {
+            return None;
+        };
+        if *index != i as i32 {
+            return None;
+        }
+        let (offset, after) = match (component.as_str(), values) {
+            ("java/lang/String", [(offset, Op::String(_)), after @ ..])
+            | ("java/lang/Class", [(offset, Op::ClassLiteral { .. }), after @ ..]) => {
+                (*offset, after)
+            }
+            (
+                "java/lang/String",
+                [
+                    (_, Op::ClassLiteral { .. }),
+                    (
+                        offset,
+                        Op::Call {
+                            kind: CallKind::Virtual,
+                            method,
+                            ..
+                        },
+                    ),
+                    after @ ..,
+                ],
+            ) if method.class == "java/lang/Class"
+                && method.name == "getName"
+                && method.descriptor == "()Ljava/lang/String;" =>
+            {
+                (*offset, after)
+            }
+            _ => return None,
+        };
+        let [
+            (
+                _,
+                Op::ArrayAccess {
+                    element: Element::Reference,
+                    write: true,
+                },
+            ),
+            next @ ..,
+        ] = after
+        else {
+            return None;
+        };
+        producers.push(offset);
+        rest = next;
+    }
+    let (assignment, Op::Store(Value::Ref(_), slot)) = rest.first()? else {
         return None;
     };
     Some((
         *slot,
         LiteralArray {
             assignment: *assignment,
-            names,
+            producers,
             reads: Vec::new(),
         },
     ))

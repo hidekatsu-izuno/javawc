@@ -14,6 +14,10 @@ use super::{GuestArray, Handle, Node, char_array, data, units};
 mod adopt;
 mod attributes;
 mod copy;
+mod dtd;
+mod iterator;
+mod ls_filter;
+mod ls_stream;
 mod navigation;
 mod range;
 mod signature;
@@ -59,15 +63,22 @@ enum Selector {
 
 struct Tree {
     nodes: Vec<Entry>,
+    copy_views: HashMap<Id, Weak<Mutex<Location>>>,
+    has_copy_handlers: bool,
+    copy_owners: HashMap<Id, i32>,
     free: Vec<Id>,
     revision: u64,
     metadata: transform::Metadata,
+    iterators: Vec<Weak<Mutex<iterator::Cursor>>>,
+    // Open ancestors at the first parse error, consumed by the LS cursor.
+    ls_incomplete: Box<[Id]>,
 }
 
 struct Entry {
     // A live handle owns the arena through its location. The slot keeps a
     // weak reference so that unreferenced documents can be collected.
     handle: Weak<Mutex<Location>>,
+    copy_handler: bool,
     kind: Kind,
     parent: Option<Id>,
     previous: Option<Id>,
@@ -85,6 +96,7 @@ enum Kind {
     Characters(i32, Vec<u16>),
     Instruction(Arc<str>, Vec<u16>),
     Fragment,
+    Dtd(Box<dtd::Declaration>),
 }
 
 #[derive(Clone)]
@@ -178,6 +190,7 @@ impl Entry {
     fn new(kind: Kind) -> Self {
         Self {
             handle: Weak::new(),
+            copy_handler: false,
             kind,
             parent: None,
             previous: None,
@@ -197,6 +210,7 @@ impl Entry {
             Kind::Characters(kind, _) => *kind,
             Kind::Instruction(..) => doc::XML_INSTRUCTION,
             Kind::Fragment => doc::XML_FRAGMENT,
+            Kind::Dtd(info) => info.kind,
         }
     }
 
@@ -210,6 +224,10 @@ impl Entry {
             doc::XML_COMMENT => 8,
             doc::DOCUMENT => 9,
             doc::XML_FRAGMENT => 11,
+            doc::XML_ENTITY_REFERENCE => 5,
+            doc::XML_ENTITY => 6,
+            doc::XML_DOCTYPE => 10,
+            doc::XML_NOTATION => 12,
             _ => unreachable!("DOM arena type"),
         }
     }
@@ -225,6 +243,7 @@ impl Entry {
             Kind::Characters(..) => "#comment",
             Kind::Instruction(target, _) => target,
             Kind::Fragment => "#document-fragment",
+            Kind::Dtd(info) => &info.name,
         }
     }
 
@@ -262,9 +281,14 @@ impl Tree {
     fn new() -> Self {
         Self {
             nodes: vec![Entry::new(Kind::Document)],
+            copy_views: HashMap::new(),
+            has_copy_handlers: false,
+            copy_owners: HashMap::new(),
             free: Vec::new(),
             revision: 0,
             metadata: transform::Metadata::default(),
+            iterators: Vec::new(),
+            ls_incomplete: Box::default(),
         }
     }
 
@@ -322,6 +346,9 @@ impl Tree {
     }
 
     fn insert(&mut self, parent: Id, child: Id, before: Option<Id>) {
+        if let Kind::Dtd(info) = &mut self.nodes[child].kind {
+            info.attached = true;
+        }
         let previous = match before {
             Some(next) => self.nodes[next].previous,
             None => self.nodes[parent].last,
@@ -344,6 +371,9 @@ impl Tree {
     }
 
     fn unlink(&mut self, child: Id) {
+        if !self.iterators.is_empty() && self.nodes[child].parent.is_some() {
+            self.repair_iterators(child);
+        }
         let node = &mut self.nodes[child];
         let Some(parent) = node.parent.take() else {
             return;
@@ -364,12 +394,18 @@ impl Tree {
         self.revision += 1;
     }
 
-    fn mutate(&mut self, parent: Id, op: i32, child: Id, reference: Option<Id>) -> DomResult<()> {
+    fn validate_child_edit(&self, parent: Id, op: i32, child: Id, reference: Option<Id>) -> DomResult<()> {
+        if matches!(
+            self.nodes[parent].code(),
+            doc::XML_ENTITY_REFERENCE | doc::XML_ENTITY
+        ) {
+            return Err(7);
+        }
         if op == doc::DOM_REMOVE {
             if self.nodes[child].parent != Some(parent) {
                 return Err(doc::DOM_NOT_FOUND_ERR);
             }
-            self.unlink(child);
+
             return Ok(());
         }
         if let Some(reference) = reference {
@@ -390,7 +426,7 @@ impl Tree {
             return Err(doc::DOM_HIERARCHY_ERR);
         }
 
-        let replacing = reference.filter(|_| op == doc::DOM_REPLACE);
+        let replacing = reference.filter(|_| matches!(op, doc::DOM_REPLACE | doc::DOM_REPLACE_INSERT));
         let fragment = self.nodes[child].code() == doc::XML_FRAGMENT;
         {
             // Check the full fragment and the document root before touching any links.
@@ -406,7 +442,9 @@ impl Tree {
                     .is_some_and(|id| Some(id) != replacing && id != child);
             for incoming in incoming {
                 match self.nodes[incoming].code() {
-                    kind if parent_kind == doc::XML_ATTRIBUTE && kind != doc::XML_TEXT_NODE => {
+                    kind if parent_kind == doc::XML_ATTRIBUTE
+                        && !matches!(kind, doc::XML_TEXT_NODE | doc::XML_ENTITY_REFERENCE) =>
+                    {
                         return Err(doc::DOM_HIERARCHY_ERR);
                     }
                     doc::ELEMENT if max_one_element => {
@@ -415,8 +453,22 @@ impl Tree {
                         }
                         has_root = true;
                     }
-                    doc::DOCUMENT | doc::XML_ATTRIBUTE => return Err(doc::DOM_HIERARCHY_ERR),
-                    doc::XML_TEXT_NODE | doc::XML_CDATA if max_one_element => {
+                    doc::XML_DOCTYPE
+                        if !max_one_element
+                            || self.children(parent).any(|id| {
+                                Some(id) != replacing
+                                    && id != child
+                                    && self.nodes[id].code() == doc::XML_DOCTYPE
+                            }) =>
+                    {
+                        return Err(doc::DOM_HIERARCHY_ERR);
+                    }
+                    doc::XML_ENTITY | doc::XML_NOTATION | doc::DOCUMENT | doc::XML_ATTRIBUTE => {
+                        return Err(doc::DOM_HIERARCHY_ERR);
+                    }
+                    doc::XML_TEXT_NODE | doc::XML_CDATA | doc::XML_ENTITY_REFERENCE
+                        if max_one_element =>
+                    {
                         return Err(doc::DOM_HIERARCHY_ERR);
                     }
                     _ => {}
@@ -424,19 +476,31 @@ impl Tree {
             }
         }
 
+        Ok(())
+    }
+
+    fn mutate(&mut self, parent: Id, op: i32, child: Id, reference: Option<Id>) -> DomResult<()> {
+        self.validate_child_edit(parent, op, child, reference)?;
+        if op == doc::DOM_REMOVE {
+            self.unlink(child);
+            return Ok(());
+        }
+        if reference == Some(child) {
+            // Xerces removes and reinserts even when the order is unchanged.
+            if !self.iterators.is_empty() {
+                self.repair_iterators(child);
+            }
+            return Ok(());
+        }
+        let parent_kind = self.nodes[parent].code();
+        let replacing = reference.filter(|_| op == doc::DOM_REPLACE);
+        let fragment = self.nodes[child].code() == doc::XML_FRAGMENT;
         if parent_kind == doc::XML_ATTRIBUTE {
             self.prepare_attribute_children(parent);
         }
-        let before = if let Some(replaced) = replacing {
-            let mut next = self.nodes[replaced].next;
-            if next == Some(child) {
-                next = self.nodes[child].next;
-            }
-            self.unlink(replaced);
-            next
-        } else {
-            reference
-        };
+        // Replace by inserting before the old child first. Iterators
+        // positioned in the old subtree must see the new predecessor.
+        let before = reference;
         if fragment {
             while let Some(first) = self.nodes[child].first {
                 self.unlink(first);
@@ -446,7 +510,53 @@ impl Tree {
             self.unlink(child);
             self.insert(parent, child, before);
         }
+        if let Some(old) = replacing {
+            self.unlink(old);
+        }
         Ok(())
+    }
+
+    fn base_uri(&self, mut id: Id) -> Option<String> {
+        // Walk up to the nearest absolute base, then resolve relative references
+        // in document order. Moving a subtree changes its base immediately.
+        let mut relative = Vec::new();
+        let mut base = loop {
+            let entry = &self.nodes[id];
+            match &entry.kind {
+                Kind::Document => {
+                    let uri = self.metadata.uri.as_deref()?;
+                    if !uri.is_empty() {
+                        url::Url::parse(uri).ok()?;
+                    }
+                    break uri.to_owned();
+                }
+                Kind::Element(name, attributes) => {
+                    if let Some(&attr) = attributes.iter().find(|&&a| {
+                        let n = &self.nodes[a].attribute().unwrap().name;
+                        if name.local_start.is_some() {
+                            n.namespace.as_deref() == Some(XML_NS) && n.local() == Some("base")
+                        } else {
+                            n.qualified.as_ref() == "xml:base"
+                        }
+                    }) {
+                        let value = String::from_utf16(&self.text(attr)?).ok()?;
+                        if url::Url::parse(&value).is_ok() {
+                            break value;
+                        }
+                        if !value.is_empty() {
+                            relative.push(value);
+                        }
+                    }
+                }
+                Kind::Instruction(..) => {}
+                _ => return None,
+            }
+            id = entry.parent?;
+        };
+        for part in relative.iter().rev() {
+            base = url::Url::parse(&base).ok()?.join(part).ok()?.to_string();
+        }
+        Some(base)
     }
 
     fn text(&self, id: Id) -> Option<Vec<u16>> {
@@ -454,7 +564,7 @@ impl Tree {
         match entry.code() {
             doc::DOCUMENT => None,
             doc::XML_ATTRIBUTE => Some(self.attribute_value(id)),
-            doc::ELEMENT | doc::XML_FRAGMENT => {
+            doc::ELEMENT | doc::XML_FRAGMENT | doc::XML_ENTITY | doc::XML_ENTITY_REFERENCE => {
                 let mut text = Vec::new();
                 for node in self.descendants(id).map(|child| &self.nodes[child]) {
                     if matches!(node.code(), doc::XML_TEXT_NODE | doc::XML_CDATA) {
@@ -486,12 +596,119 @@ impl Tree {
         }
     }
 
-    fn normalize(&mut self, root: Id) {
+    // Both the original DomSet ABI and range-aware callers use this path.
+    fn bulk(
+        &mut self,
+        root: Id,
+        op: i32,
+        value: Option<Vec<u16>>,
+        edits: Option<&mut Vec<range::Edit>>,
+    ) -> i32 {
+        use range::Edit;
+        if matches!(op, doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE) {
+            if let Some(log) = edits {
+                match self.nodes[root].code() {
+                    doc::ELEMENT | doc::XML_FRAGMENT if op == doc::DOM_SET_TEXT => {
+                        log.push(Edit::Clear(root, self.children(root).collect()));
+                    }
+                    doc::XML_TEXT_NODE => log.push(Edit::Reset(root)),
+                    _ => {}
+                }
+            }
+            self.set_text(root, value, op == doc::DOM_SET_TEXT);
+            return 0;
+        }
+        if op == doc::DOM_REPLACE_WHOLE {
+            return self.replace_whole(root, value, edits);
+        }
+        let flags = if op == doc::DOM_NORMALIZE {
+            0
+        } else {
+            op - doc::DOM_NORMALIZE_DOCUMENT
+        };
+        self.normalize(root, flags, edits);
+        0
+    }
+
+    fn normalize(&mut self, root: Id, flags: i32, mut edits: Option<&mut Vec<range::Edit>>) {
+        use range::Edit;
         let mut parents = vec![root];
         while let Some(parent) = parents.pop() {
             parents.extend_from_slice(self.nodes[parent].attributes());
+            let mut index = 0;
             let mut cursor = self.nodes[parent].first;
             while let Some(child) = cursor {
+                let kind = self.nodes[child].code();
+                if kind == doc::XML_COMMENT && flags & 1 != 0 {
+                    let previous = self.nodes[child].previous;
+                    cursor = self.nodes[child].next;
+                    self.unlink(child);
+                    if let Some(log) = &mut edits {
+                        log.push(Edit::Remove {
+                            parent,
+                            child,
+                            index,
+                        });
+                    }
+                    // Xerces keeps the following text node when a removed
+                    // comment joins two text runs, preserving its identity.
+                    if let (Some(left), Some(right)) = (previous, cursor)
+                        && self.nodes[left].code() == doc::XML_TEXT_NODE
+                        && self.nodes[right].code() == doc::XML_TEXT_NODE
+                    {
+                        let [first, second] = self.nodes.get_disjoint_mut([left, right]).unwrap();
+                        let Kind::Characters(_, text) = &mut second.kind else {
+                            unreachable!()
+                        };
+                        let prefix = first.value().unwrap();
+                        if let Some(log) = &mut edits {
+                            log.push(Edit::Prepend(right, prefix.len()));
+                            log.push(Edit::Remove {
+                                parent,
+                                child: left,
+                                index: index - 1,
+                            });
+                        }
+                        text.splice(..0, prefix.iter().copied());
+                        self.unlink(left);
+                        index -= 1;
+                    }
+                    continue;
+                }
+                if kind == doc::XML_CDATA && flags & 2 != 0 {
+                    let units = self.nodes[child].value().unwrap().to_vec();
+                    if let Some(left) = self.nodes[child].previous
+                        && self.nodes[left].code() == doc::XML_TEXT_NODE
+                    {
+                        let Kind::Characters(_, text) = &mut self.nodes[left].kind else {
+                            unreachable!()
+                        };
+                        text.extend(units);
+                        if let Some(log) = &mut edits {
+                            log.push(Edit::Reset(left));
+                            log.push(Edit::Remove {
+                                parent,
+                                child,
+                                index,
+                            });
+                        }
+                        cursor = Some(left);
+                        index -= 1;
+                    } else {
+                        let text = self.add(Kind::Characters(doc::XML_TEXT_NODE, units));
+                        self.insert(parent, text, Some(child));
+                        if let Some(log) = &mut edits {
+                            log.push(Edit::Replace {
+                                parent,
+                                child,
+                                index,
+                            });
+                        }
+                        cursor = Some(text);
+                    }
+                    self.unlink(child);
+                    continue;
+                }
                 if self.nodes[child].code() != doc::XML_TEXT_NODE {
                     if self.nodes[child].first.is_some()
                         || !self.nodes[child].attributes().is_empty()
@@ -499,6 +716,7 @@ impl Tree {
                         parents.push(child);
                     }
                     cursor = self.nodes[child].next;
+                    index += 1;
                     continue;
                 }
                 while let Some(next) = self.nodes[child].next
@@ -514,11 +732,28 @@ impl Tree {
                         unreachable!("adjacent text nodes")
                     };
                     text.extend_from_slice(other);
+                    if let Some(log) = &mut edits {
+                        log.push(range::Edit::Reset(child));
+                        log.push(range::Edit::Remove {
+                            parent,
+                            child: next,
+                            index: index + 1,
+                        });
+                    }
                     self.unlink(next);
                 }
                 cursor = self.nodes[child].next;
                 if self.nodes[child].value().is_some_and(<[u16]>::is_empty) {
+                    if let Some(log) = &mut edits {
+                        log.push(range::Edit::Remove {
+                            parent,
+                            child,
+                            index,
+                        });
+                    }
                     self.unlink(child);
+                } else {
+                    index += 1;
                 }
             }
         }
@@ -578,16 +813,191 @@ pub(super) fn parse_characters(text: &str, aware: bool) -> Option<Xml> {
 }
 
 pub(super) fn parse_text(text: &str, flags: i32) -> Option<Xml> {
+    parse_text_with_subset(text, flags, None)
+}
+
+fn parse_text_with_subset(text: &str, flags: i32, external: Option<dtd::External<'_>>) -> Option<Xml> {
     // The reader has already decoded the input, irrespective of the declaration.
     let mut bytes = Vec::with_capacity(text.len() + 3);
     bytes.extend_from_slice(b"\xef\xbb\xbf");
     bytes.extend_from_slice(text.as_bytes());
-    parse_xml(&bytes, flags, false)
+    parse_xml_with_subset(&bytes, flags, false, external)
+}
+
+type NamespaceScope = Vec<(String, Option<Arc<str>>)>;
+
+#[derive(Default)]
+struct Builder {
+    declarations: Option<Arc<dtd::AttributeLists>>,
+    stack: Vec<(Id, NamespaceScope)>,
+    scopes: HashMap<String, Arc<str>>,
+}
+
+impl Builder {
+    fn accept(&mut self, tree: &mut Tree, event: &XmlEvent, flags: i32, byte_input: bool) -> fastxml::Result<()> {
+        let aware = flags & doc::PARSE_NAMESPACES != 0;
+        let coalesce = flags & doc::PARSE_COALESCE != 0;
+        let Self { stack, scopes, declarations } = self;
+        let parent = stack.last().map_or(0, |entry| entry.0);
+        match event {
+            XmlEvent::StartElement {
+                name,
+                prefix,
+                attributes,
+                namespace_decls,
+                ..
+            } => {
+                let mut valid = true;
+                let mut restore = Vec::with_capacity(namespace_decls.len());
+                for ns in namespace_decls {
+                    let prefix = ns.prefix().to_owned();
+                    let old = scopes.insert(prefix.clone(), Arc::from(ns.uri()));
+                    restore.push((prefix, old));
+                }
+                let qualified: Arc<str> = match prefix {
+                    Some(prefix) => format!("{prefix}:{name}").into(),
+                    None => Arc::clone(name),
+                };
+                let mut make_name = |qualified: Arc<str>, attribute: bool| {
+                    if !aware {
+                        return Name::plain(qualified);
+                    }
+                    let (prefix, _) = split_name(&qualified);
+                    let ns = match prefix {
+                        Some("xml") => Some(Arc::from(XML_NS)),
+                        Some("xmlns") => Some(Arc::from(XMLNS_NS)),
+                        None if attribute && qualified.as_ref() == "xmlns" => {
+                            Some(Arc::from(XMLNS_NS))
+                        }
+                        None if attribute => None,
+                        _ => scopes
+                            .get(prefix.unwrap_or(""))
+                            .filter(|uri| !uri.is_empty())
+                            .cloned(),
+                    };
+                    valid &= prefix.is_none() || ns.is_some();
+                    Name::namespaced(qualified, ns)
+                };
+                let rules = declarations.as_ref().and_then(|lists| lists.get(qualified.as_ref()));
+                let name = make_name(qualified, false);
+                let id = tree.add(Kind::Element(name, Vec::new()));
+                let mut values = Vec::with_capacity(attributes.len() + namespace_decls.len());
+                values.extend(attributes.iter().map(|(name, value)| {
+                    tree.add(Kind::Attribute(Attribute::new(
+                        make_name(Arc::from(name.as_str()), true),
+                        Some(value.encode_utf16().collect()),
+                        Some(id),
+                    )))
+                }));
+                values.extend(namespace_decls.iter().map(|ns| {
+                    let name = make_name(
+                        if ns.prefix().is_empty() {
+                            Arc::from("xmlns")
+                        } else {
+                            format!("xmlns:{}", ns.prefix()).into()
+                        },
+                        true,
+                    );
+                    tree.add(Kind::Attribute(Attribute::new(
+                        name,
+                        Some(ns.uri().encode_utf16().collect()),
+                        Some(id),
+                    )))
+                }));
+                if let Some(rules) = rules {
+                    tree.apply_declarations(id, &mut values, rules, flags & doc::PARSE_LS == 0, make_name);
+                }
+                if !valid {
+                    return Err(fastxml::Error::InvalidOperation("unbound XML prefix".into()));
+                }
+                tree.set_parsed_attributes(id, values);
+                tree.insert(parent, id, None);
+                stack.push((id, restore));
+            }
+            XmlEvent::EndElement { .. } => {
+                let Some((_, restore)) = stack.pop() else {
+                    return Err(fastxml::Error::InvalidOperation("unexpected XML end tag".into()));
+                };
+                for (prefix, old) in restore {
+                    if let Some(uri) = old {
+                        scopes.insert(prefix, uri);
+                    } else {
+                        scopes.remove(&prefix);
+                    }
+                }
+            }
+            XmlEvent::Comment(_) if flags & doc::PARSE_SKIP_COMMENTS != 0 => {}
+            XmlEvent::Text(text) | XmlEvent::CData(text)
+                if parent != 0 && (coalesce || matches!(event, XmlEvent::Text(_))) =>
+            {
+                if text.is_empty() {
+                    return Ok(());
+                }
+                let last = tree.nodes[parent].last;
+                if let Some(last) = last
+                    && let Kind::Characters(doc::XML_TEXT_NODE, previous) =
+                        &mut tree.nodes[last].kind
+                {
+                    previous.extend(text.encode_utf16());
+                } else {
+                    let id = tree.add(Kind::Characters(
+                        doc::XML_TEXT_NODE,
+                        text.encode_utf16().collect(),
+                    ));
+                    tree.insert(parent, id, None);
+                }
+            }
+            XmlEvent::CData(text) | XmlEvent::Comment(text) => {
+                let code = if matches!(event, XmlEvent::CData(_)) {
+                    doc::XML_CDATA
+                } else {
+                    doc::XML_COMMENT
+                };
+                let id = tree.add(Kind::Characters(code, text.encode_utf16().collect()));
+                tree.insert(parent, id, None);
+            }
+            XmlEvent::Declaration {
+                version,
+                encoding,
+                standalone,
+            } => {
+                if let Some(version) = version {
+                    tree.metadata.version = version.clone();
+                    tree.metadata.declared_version = true;
+                }
+                if byte_input
+                    && let Some(encoding) = &encoding
+                    && tree.metadata.input_encoding.as_deref() == Some("UTF-8")
+                {
+                    tree.metadata.input_encoding = Some(encoding.clone());
+                }
+                tree.metadata.encoding = encoding.clone();
+                tree.metadata.standalone = standalone.unwrap_or(false);
+            }
+            XmlEvent::ProcessingInstruction { target, content } => {
+                let id = tree.add(Kind::Instruction(
+                    Arc::from(target.as_str()),
+                    content
+                        .as_deref()
+                        .unwrap_or_default()
+                        .encode_utf16()
+                        .collect(),
+                ));
+                tree.insert(parent, id, None);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn parse_xml(bytes: &[u8], flags: i32, byte_input: bool) -> Option<Xml> {
-    let aware = flags & doc::PARSE_NAMESPACES != 0;
-    let coalesce = flags & doc::PARSE_COALESCE != 0;
+    parse_xml_with_subset(bytes, flags, byte_input, None)
+}
+
+fn parse_xml_with_subset(
+    bytes: &[u8], flags: i32, byte_input: bool, external: Option<dtd::External<'_>>,
+) -> Option<Xml> {
     let mut tree = Tree::new();
     if !byte_input && flags & doc::PARSE_LS != 0 {
         tree.metadata.input_encoding = Some("UTF-16".to_owned());
@@ -602,153 +1012,32 @@ pub(super) fn parse_xml(bytes: &[u8], flags: i32, byte_input: bool) -> Option<Xm
         };
         tree.metadata.input_encoding = Some(encoding.to_owned());
     }
-    let mut stack = Vec::<(Id, Vec<(String, Option<Arc<str>>)>)>::new();
-    let mut scopes = HashMap::<String, Arc<str>>::new();
-    let mut valid = true;
-    Parser::from(bytes)
-        .for_each_event(|event| {
-            let parent = stack.last().map_or(0, |entry| entry.0);
-            match event {
-                XmlEvent::StartElement {
-                    name,
-                    prefix,
-                    attributes,
-                    namespace_decls,
-                    ..
-                } => {
-                    let mut restore = Vec::with_capacity(namespace_decls.len());
-                    for ns in namespace_decls {
-                        let prefix = ns.prefix().to_owned();
-                        let old = scopes.insert(prefix.clone(), Arc::from(ns.uri()));
-                        restore.push((prefix, old));
-                    }
-                    let qualified: Arc<str> = match prefix {
-                        Some(prefix) => format!("{prefix}:{name}").into(),
-                        None => Arc::clone(name),
-                    };
-                    let mut make_name = |qualified: Arc<str>, attribute: bool| {
-                        if !aware {
-                            return Name::plain(qualified);
-                        }
-                        let (prefix, _) = split_name(&qualified);
-                        let ns = match prefix {
-                            Some("xml") => Some(Arc::from(XML_NS)),
-                            Some("xmlns") => Some(Arc::from(XMLNS_NS)),
-                            None if attribute && qualified.as_ref() == "xmlns" => {
-                                Some(Arc::from(XMLNS_NS))
-                            }
-                            None if attribute => None,
-                            _ => scopes
-                                .get(prefix.unwrap_or(""))
-                                .filter(|uri| !uri.is_empty())
-                                .cloned(),
-                        };
-                        valid &= prefix.is_none() || ns.is_some();
-                        Name::namespaced(qualified, ns)
-                    };
-                    let name = make_name(qualified, false);
-                    let id = tree.add(Kind::Element(name, Vec::new()));
-                    let mut values = Vec::with_capacity(attributes.len() + namespace_decls.len());
-                    values.extend(attributes.iter().map(|(name, value)| {
-                        tree.add(Kind::Attribute(Attribute::new(
-                            make_name(Arc::from(name.as_str()), true),
-                            Some(value.encode_utf16().collect()),
-                            Some(id),
-                        )))
-                    }));
-                    values.extend(namespace_decls.iter().map(|ns| {
-                        let name = make_name(
-                            if ns.prefix().is_empty() {
-                                Arc::from("xmlns")
-                            } else {
-                                format!("xmlns:{}", ns.prefix()).into()
-                            },
-                            true,
-                        );
-                        tree.add(Kind::Attribute(Attribute::new(
-                            name,
-                            Some(ns.uri().encode_utf16().collect()),
-                            Some(id),
-                        )))
-                    }));
-                    tree.set_parsed_attributes(id, values);
-                    tree.insert(parent, id, None);
-                    stack.push((id, restore));
-                }
-                XmlEvent::EndElement { .. } => {
-                    for (prefix, old) in stack.pop().expect("matched fastxml element").1 {
-                        if let Some(uri) = old {
-                            scopes.insert(prefix, uri);
-                        } else {
-                            scopes.remove(&prefix);
-                        }
-                    }
-                }
-                XmlEvent::Comment(_) if flags & doc::PARSE_SKIP_COMMENTS != 0 => {}
-                XmlEvent::Text(text) | XmlEvent::CData(text)
-                    if parent != 0 && (coalesce || matches!(event, XmlEvent::Text(_))) =>
-                {
-                    if text.is_empty() {
-                        return Ok(());
-                    }
-                    let last = tree.nodes[parent].last;
-                    if let Some(last) = last
-                        && let Kind::Characters(doc::XML_TEXT_NODE, previous) =
-                            &mut tree.nodes[last].kind
-                    {
-                        previous.extend(text.encode_utf16());
-                    } else {
-                        let id = tree.add(Kind::Characters(
-                            doc::XML_TEXT_NODE,
-                            text.encode_utf16().collect(),
-                        ));
-                        tree.insert(parent, id, None);
-                    }
-                }
-                XmlEvent::CData(text) | XmlEvent::Comment(text) => {
-                    let code = if matches!(event, XmlEvent::CData(_)) {
-                        doc::XML_CDATA
-                    } else {
-                        doc::XML_COMMENT
-                    };
-                    let id = tree.add(Kind::Characters(code, text.encode_utf16().collect()));
-                    tree.insert(parent, id, None);
-                }
-                XmlEvent::Declaration {
-                    version,
-                    encoding,
-                    standalone,
-                } => {
-                    if let Some(version) = version {
-                        tree.metadata.version = version.clone();
-                        tree.metadata.declared_version = true;
-                    }
-                    if byte_input
-                        && let Some(encoding) = &encoding
-                        && tree.metadata.input_encoding.as_deref() == Some("UTF-8")
-                    {
-                        tree.metadata.input_encoding = Some(encoding.clone());
-                    }
-                    tree.metadata.encoding = encoding.clone();
-                    tree.metadata.standalone = standalone.unwrap_or(false);
-                }
-                XmlEvent::ProcessingInstruction { target, content } => {
-                    let id = tree.add(Kind::Instruction(
-                        Arc::from(target.as_str()),
-                        content
-                            .as_deref()
-                            .unwrap_or_default()
-                            .encode_utf16()
-                            .collect(),
-                    ));
-                    tree.insert(parent, id, None);
-                }
-                _ => {}
-            }
-            Ok(())
-        })
-        .ok()?;
-    (valid && tree.root(0).is_some()).then(|| Xml::document(tree))
+    let (input, doctype) = dtd::prepare(bytes, flags & doc::PARSE_SKIP_COMMENTS != 0, external).ok()?;
+    let mut builder = Builder {
+        declarations: doctype.as_ref().map(|(info, _)| info.attributes.clone()),
+        ..Builder::default()
+    };
+    let ls = flags & doc::PARSE_LS != 0;
+    let parsed = Parser::from(input.as_ref()).for_each_event(|event| {
+        builder.accept(&mut tree, event, flags, byte_input)
+    });
+    let stack = builder.stack;
+    if parsed.is_err() || !stack.is_empty() || tree.root(0).is_none() {
+        if !ls || flags & doc::PARSE_LS_FILTERED == 0 {
+            return None;
+        }
+        // A filter may interrupt before the failure. Preserve the valid
+        // prefix, including comments preceding a malformed document element.
+        tree.ls_incomplete = std::iter::once(0)
+            .chain(stack.into_iter().map(|(id, _)| id))
+            .collect();
+    }
+    if let Some((declaration, position)) = doctype {
+        let before = tree.children(0).nth(position).or_else(|| tree.root(0));
+        let id = tree.add(Kind::Dtd(Box::new(declaration)));
+        tree.insert(0, id, before);
+    }
+    Some(Xml::document(tree))
 }
 
 impl Xml {
@@ -814,14 +1103,26 @@ impl Xml {
         index: i32,
     ) -> Option<Node> {
         self.with_tree(|at, tree| {
+            let read = match op {
+                doc::FIRST_CHILD | doc::LAST_CHILD | doc::FIRST_ELEMENT_CHILD | doc::LAST_ELEMENT_CHILD
+                | doc::ATTRIBUTE_CHILD_ITEM => tree.copy_children(at.id),
+                doc::ATTRIBUTE_NODE | doc::ATTRIBUTE_NODE_NS | doc::ATTRIBUTE_ITEM => tree.copy_attributes(at.id),
+                _ => at.id,
+            };
             if matches!(op, doc::FIRST_CHILD | doc::LAST_CHILD)
                 || op == doc::ATTRIBUTE_CHILD_ITEM && index == 0
             {
-                tree.materialize_attribute(at.id);
+                tree.materialize_attribute(read);
             }
-            let entry = &tree.nodes[at.id];
+            let entry = &tree.nodes[read];
             let id = match op {
                 doc::ROOT => tree.root(at.id),
+                doc::XML_DOCTYPE => tree
+                    .children(at.id)
+                    .find(|&id| tree.nodes[id].code() == doc::XML_DOCTYPE),
+                doc::XML_ENTITY | doc::XML_NOTATION if namespace.is_none() => {
+                    tree.declaration(at.id, op, name, index)
+                }
                 doc::FIRST_ELEMENT_CHILD => tree.element_from(entry.first, false),
                 doc::LAST_ELEMENT_CHILD => tree.element_from(entry.last, true),
                 doc::PREVIOUS_ELEMENT_SIBLING => tree.element_from(entry.previous, true),
@@ -832,14 +1133,14 @@ impl Xml {
                 doc::PREVIOUS_SIBLING => entry.previous,
                 doc::NEXT_SIBLING => entry.next,
                 doc::ATTRIBUTE_NODE | doc::ATTRIBUTE_NODE_NS => {
-                    tree.find_attribute(at.id, name?, namespace, op == doc::ATTRIBUTE_NODE_NS)
+                    tree.find_attribute(read, name?, namespace, op == doc::ATTRIBUTE_NODE_NS)
                 }
                 doc::ATTRIBUTE_ITEM => entry
                     .attributes()
                     .get(usize::try_from(index).ok()?)
                     .copied(),
                 doc::ATTRIBUTE_OWNER => entry.attribute()?.owner,
-                doc::ATTRIBUTE_CHILD_ITEM => tree.children(at.id).nth(usize::try_from(index).ok()?),
+                doc::ATTRIBUTE_CHILD_ITEM => tree.children(read).nth(usize::try_from(index).ok()?),
                 doc::CHILDREN => {
                     return Some(Node::XmlChildren(List::new(
                         self.clone(),
@@ -886,7 +1187,23 @@ impl Xml {
             let entry = &tree.nodes[at.id];
             let name_data = entry.name();
             let text = match op {
+                doc::DOM_INPUT_ENCODING => tree.metadata.input_encoding.as_deref()?,
+                doc::DOM_XML_ENCODING => tree.metadata.encoding.as_deref()?,
+                doc::DOM_VERSION => tree.metadata.version.as_str(),
+                doc::DOM_URI => tree.metadata.uri.as_deref()?,
+                doc::DOM_BASE_URI => return Some(tree.base_uri(at.id)?.encode_utf16().collect()),
+                doc::DOM_TYPE_NAME => entry.attribute()?.type_name?,
+                doc::DOM_TYPE_NAMESPACE => {
+                    entry.attribute()?.type_name?;
+                    "http://www.w3.org/TR/REC-xml"
+                }
                 doc::NAME => entry.node_name(),
+                doc::DTD_PUBLIC | doc::DTD_SYSTEM | doc::DTD_SUBSET | doc::DTD_NOTATION => {
+                    let Kind::Dtd(info) = &entry.kind else {
+                        return None;
+                    };
+                    info.field(op)?
+                }
                 doc::LOCAL_NAME => name_data?.local()?,
                 doc::PREFIX => name_data?.prefix()?,
                 doc::NAMESPACE => name_data?.namespace.as_deref()?,
@@ -903,15 +1220,15 @@ impl Xml {
                     );
                 }
                 doc::NODE_VALUE if entry.attribute().is_some() => {
-                    return Some(tree.attribute_value(at.id));
+                    return Some(tree.attribute_value(tree.copy_source(at.id)));
                 }
                 doc::NODE_VALUE => return entry.value().map(<[u16]>::to_vec),
-                doc::TEXT => return tree.text(at.id),
+                doc::TEXT => return tree.text(tree.copy_children(at.id)),
                 doc::ATTRIBUTE | doc::ATTRIBUTE_NS => {
                     let namespace_aware = op == doc::ATTRIBUTE_NS;
                     return Some(
                         name.and_then(|name| {
-                            tree.find_attribute(at.id, name, namespace, namespace_aware)
+                            tree.find_attribute(tree.copy_attributes(at.id), name, namespace, namespace_aware)
                         })
                         .map(|id| tree.attribute_value(id))
                         .unwrap_or_default(),
@@ -925,18 +1242,30 @@ impl Xml {
 
     pub(super) fn int(&self, op: i32) -> i32 {
         self.with_tree(|at, tree| {
-        let entry = &tree.nodes[at.id];
+        let read = match op {
+            doc::COPY_OWNER_SLOT => return tree.copy_owners.get(&at.id).copied().unwrap_or(0),
+            doc::HAS_ATTRIBUTES | doc::ATTRIBUTE_COUNT | doc::ATTRIBUTE_MAP_ALLOCATED => tree.copy_attributes(at.id),
+            _ => tree.copy_children(at.id),
+        };
+        let entry = &tree.nodes[read];
         match op {
             doc::NODE_TYPE => entry.node_type(),
-            doc::CHILD_ELEMENT_COUNT => tree.children(at.id)
+            doc::DTD_ATTACHED => i32::from(matches!(&entry.kind, Kind::Dtd(info) if info.attached)),
+            doc::XML_ENTITY | doc::XML_NOTATION => match &entry.kind {
+                Kind::Dtd(info) => info.count(op),
+                _ => 0,
+            },
+            doc::CHILD_ELEMENT_COUNT => tree.children(read)
                 .filter(|&id| tree.nodes[id].code() == doc::ELEMENT).count() as i32,
+            doc::DOM_STANDALONE => i32::from(tree.metadata.standalone),
             doc::STRICT_ERROR_CHECKING => i32::from(tree.metadata.strict),
             doc::HAS_CHILDREN => i32::from(
-                entry.count != 0 || entry.attribute().is_some_and(Attribute::has_inline_value),
+                entry.count != 0
+                    || entry.attribute().is_some_and(Attribute::has_inline_value),
             ),
             doc::HAS_ATTRIBUTES => i32::from(!entry.attributes().is_empty()),
             doc::ATTRIBUTE_COUNT => entry.attributes().len() as i32,
-            doc::ATTRIBUTE_SPECIFIED => i32::from(entry.attribute().is_some()),
+            doc::ATTRIBUTE_SPECIFIED => i32::from(entry.attribute().is_some_and(|attr| attr.specified)),
             doc::ATTRIBUTE_IS_ID => i32::from(entry.attribute().is_some_and(|attr| attr.is_id)),
             doc::ATTRIBUTE_CHILD_COUNT => entry
                 .attribute()
@@ -991,12 +1320,36 @@ impl Xml {
                 Kind::Instruction(target.into(), extra.unwrap_or_default())
             }
             doc::XML_FRAGMENT => Kind::Fragment,
+            doc::XML_ENTITY_REFERENCE => {
+                let name = convert(&value)?;
+                if !valid_name(&name) {
+                    return Err(doc::DOM_INVALID_CHARACTER_ERR);
+                }
+                Kind::Dtd(Box::new(dtd::Declaration::new(kind, name)))
+            }
             _ => return Err(doc::DOM_HIERARCHY_ERR),
         };
-        Ok(self.with_tree(|_, tree| tree.add(kind)))
+        Ok(self.with_tree(|_, tree| {
+            let element = matches!(kind, Kind::Element(..));
+            let id = tree.add(kind);
+            if element { tree.restore_defaults(id, None); }
+            id
+        }))
     }
 
     fn mutate(&self, op: i32, child: &Self, reference: Option<&Self>) -> DomResult<()> {
+        self.mutate_tracking(op, child, reference, false).map(drop)
+    }
+
+    fn mutate_tracking(
+        &self,
+        op: i32,
+        child: &Self,
+        reference: Option<&Self>,
+        track: bool,
+    ) -> DomResult<Option<range::Change>> {
+        let check_only = op & doc::DOM_CHECK_ONLY != 0;
+        let op = op & !doc::DOM_CHECK_ONLY;
         self.with_tree(|at, tree| {
             let child = child.location();
             if !Arc::ptr_eq(&at.tree, &child.tree) {
@@ -1013,7 +1366,16 @@ impl Xml {
             {
                 return Err(doc::DOM_NOT_FOUND_ERR);
             }
-            tree.mutate(at.id, op, child.id, reference.map(|node| node.id))
+            let reference = reference.map(|node| node.id);
+            if check_only {
+                tree.validate_child_edit(at.id, op, child.id, reference)?;
+                // Removal listeners see repaired range endpoints while the
+                // removed child is still linked to its original parent.
+                return Ok(track.then(|| range::Change::capture(tree, at, op, child.id, reference)));
+            }
+            let change = track.then(|| range::Change::capture(tree, at, op, child.id, reference));
+            tree.mutate(at.id, op, child.id, reference)?;
+            Ok(change)
         })
     }
 
@@ -1025,6 +1387,40 @@ impl Xml {
         value: Option<Vec<u16>>,
     ) -> DomResult<i32> {
         self.with_tree(|at, tree| {
+            match op {
+                doc::DOM_COPY_HANDLER => {
+                    tree.has_copy_handlers = true;
+                    tree.nodes[at.id].copy_handler = true;
+                    return Ok(0);
+                }
+                doc::DOM_URI => {
+                    tree.metadata.uri = name.map(str::to_owned);
+                    return Ok(0);
+                }
+                doc::DOM_VERSION => {
+                    let version = name
+                        .filter(|v| matches!(*v, "1.0" | "1.1"))
+                        .ok_or(doc::DOM_NOT_SUPPORTED_ERR)?;
+                    tree.metadata.version = version.into();
+                    tree.metadata.declared_version = true;
+                    return Ok(0);
+                }
+                doc::DOM_STANDALONE_ON | doc::DOM_STANDALONE_OFF => {
+                    tree.metadata.standalone = op == doc::DOM_STANDALONE_ON;
+                    return Ok(0);
+                }
+                doc::DOM_RENAME => {
+                    let new = Name::checked(name.unwrap_or_default().to_owned(), namespace, true)?;
+                    match &mut tree.nodes[at.id].kind {
+                        Kind::Element(old, _) => *old = new,
+                        Kind::Attribute(attr) => attr.name = new,
+                        _ => return Err(doc::DOM_NOT_SUPPORTED_ERR),
+                    }
+                    tree.revision += 1;
+                    return Ok(0);
+                }
+                _ => {}
+            }
             if op == doc::DOM_SET_PREFIX {
                 tree.set_prefix(at.id, name)?;
                 return Ok(0);
@@ -1034,19 +1430,18 @@ impl Xml {
                 return Ok(i32::from(tree.namespace_for(at.id, None) == ns));
             }
             if op == doc::DOM_REPLACE_WHOLE {
-                return Ok(tree.replace_whole(at.id, value));
+                return Ok(tree.bulk(at.id, op, value, None));
             }
             if matches!(op, doc::DOM_STRICT_ON | doc::DOM_STRICT_OFF) {
                 tree.metadata.strict = op == doc::DOM_STRICT_ON;
                 return Ok(0);
             }
-            if op == doc::DOM_NORMALIZE {
-                tree.normalize(at.id);
-                return Ok(0);
-            }
-            if matches!(op, doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE) {
-                tree.set_text(at.id, value, op == doc::DOM_SET_TEXT);
-                return Ok(0);
+            if matches!(
+                op,
+                doc::DOM_NORMALIZE | doc::DOM_SET_TEXT | doc::DOM_SET_NODE_VALUE
+            ) || (doc::DOM_NORMALIZE_DOCUMENT..=doc::DOM_NORMALIZE_DOCUMENT + 3).contains(&op)
+            {
+                return Ok(tree.bulk(at.id, op, value, None));
             }
             if tree.nodes[at.id].code() != doc::ELEMENT {
                 return Ok(0);
@@ -1067,14 +1462,14 @@ impl Xml {
             };
             if setting {
                 let name = Name::checked(name.into(), namespace, aware)?;
-                tree.set_named_attribute(at.id, name, value, aware);
+                tree.set_named_attribute(tree.copy_attributes(at.id), name, value, aware);
             } else {
-                let attribute = tree.find_attribute(at.id, name, namespace, aware);
                 if matches!(op, doc::DOM_HAS_ATTRIBUTE | doc::DOM_HAS_ATTRIBUTE_NS) {
-                    return Ok(i32::from(attribute.is_some()));
+                    return Ok(i32::from(tree.find_attribute(tree.copy_attributes(at.id), name, namespace, aware).is_some()));
                 }
-                if let Some(attribute) = attribute {
-                    tree.remove_attribute(at.id, attribute, true);
+                let owner = tree.copy_attributes(at.id);
+                if let Some(attribute) = tree.find_attribute(owner, name, namespace, aware) {
+                    tree.remove_attribute(owner, attribute, true);
                 }
             }
             Ok(0)
@@ -1104,7 +1499,7 @@ impl Xml {
                 );
             }
             tree.edit_attributes(
-                at.id,
+                tree.copy_attributes(at.id),
                 op,
                 attribute.map(|attr| attr.id),
                 name,
@@ -1133,9 +1528,9 @@ impl List {
             return access(&items.nodes);
         }
         let items: Vec<Id> = match &self.selector {
-            Selector::Children => tree.children(at.id).collect(),
+            Selector::Children => tree.children(tree.copy_children(at.id)).collect(),
             selector => tree
-                .descendants(at.id)
+                .descendants(tree.copy_children(at.id))
                 .filter(|&id| {
                     let Some(name) = tree.nodes[id].name() else {
                         return false;
@@ -1200,7 +1595,10 @@ fn input<T>(caller: &mut Caller<'_, T>, value: Option<GuestArray>) -> Result<Opt
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    copy::link(linker)?;
+    ls_stream::link(linker)?;
     xpath::link(linker)?;
+    dtd::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::DomFeatures.name(),
@@ -1218,6 +1616,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             Ok(features_mask(&features, &version, multiple != 0))
         },
     )?;
+    iterator::link(linker)?;
     range::link(linker)?;
     adopt::link(linker)?;
     signature::link(linker)?;
@@ -1259,6 +1658,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          name: Option<GuestArray>,
          ns: Option<GuestArray>,
          index: i32| {
+            if op == doc::LS_FILTER_BEGIN {
+                let cursor = ls_filter::Cursor::new(xml(&caller, &node)?.clone())?;
+                return Ok((0, 0, Some(ExternRef::new(&mut caller, Mutex::new(cursor))?)));
+            }
+            if op == doc::LS_FILTER_NEXT {
+                let cursor = data::<Mutex<ls_filter::Cursor>, _>(&caller, &node)?;
+                let (kind, id) = cursor.lock().expect("LS filter").next(index)?;
+                return Ok((kind, id, None));
+            }
             let name = input(&mut caller, name)?;
             let ns = input(&mut caller, ns)?.and_then(|value| String::from_utf16(&value).ok());
             let selected = match data::<Node, _>(&caller, &node)? {

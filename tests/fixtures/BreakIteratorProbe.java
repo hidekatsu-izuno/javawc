@@ -6,9 +6,15 @@ import java.util.Locale;
 public final class BreakIteratorProbe {
     private static final class WrappedIterator implements CharacterIterator {
         final StringCharacterIterator delegate;
+        final int endpoint;
 
         WrappedIterator(StringCharacterIterator delegate) {
+            this(delegate, 0);
+        }
+
+        WrappedIterator(StringCharacterIterator delegate, int endpoint) {
             this.delegate = delegate;
+            this.endpoint = endpoint;
         }
 
         public char first() { return delegate.first(); }
@@ -16,12 +22,19 @@ public final class BreakIteratorProbe {
         public char current() { return delegate.current(); }
         public char next() { return delegate.next(); }
         public char previous() { return delegate.previous(); }
-        public char setIndex(int index) { return delegate.setIndex(index); }
+        public char setIndex(int index) {
+            if (index == getEndIndex()) {
+                if (endpoint == 1) throw new IllegalArgumentException("end");
+                if (endpoint == 2) return delegate.last();
+                if (endpoint == 3) throw new IllegalStateException("end");
+            }
+            return delegate.setIndex(index);
+        }
         public int getBeginIndex() { return delegate.getBeginIndex(); }
         public int getEndIndex() { return delegate.getEndIndex(); }
         public int getIndex() { return delegate.getIndex(); }
         public Object clone() {
-            return new WrappedIterator((StringCharacterIterator) delegate.clone());
+            return new WrappedIterator((StringCharacterIterator) delegate.clone(), endpoint);
         }
     }
 
@@ -68,7 +81,54 @@ public final class BreakIteratorProbe {
         System.out.println(label + " max " + iterator.next(Integer.MAX_VALUE) + " " + iterator.current());
     }
 
+    private static void changingInput() {
+        BreakIterator words = BreakIterator.getWordInstance(Locale.ROOT);
+        StringCharacterIterator source = new StringCharacterIterator("one two");
+        words.setText(source);
+        System.out.println("initial " + words.next());
+        BreakIterator copy = (BreakIterator) words.clone();
+        source.setText("twelve words!");
+        System.out.println("replaced " + words.next() + "/" + words.last() + "/" + copy.next());
+        ((StringCharacterIterator) words.getText()).setText("x yz");
+        source.setIndex(2);
+        System.out.println("cursor " + words.current() + "/" + words.next() + "/" + words.previous());
+        source.setText("");
+        System.out.println("empty " + words.next() + "/" + words.current());
+        for (int policy = 1; policy <= 2; policy++) {
+            CharacterIterator original = new WrappedIterator(
+                    new StringCharacterIterator("__a b__", 2, 5, 3), policy);
+            words.setText(original);
+            CharacterIterator safe = words.getText();
+            System.out.println("endpoint " + (safe == original) + "/" + words.first() + "/"
+                    + words.last() + "/" + (int) safe.current() + "/" + safe.getIndex());
+            CharacterIterator clone = (CharacterIterator) safe.clone();
+            System.out.println("clone " + clone.previous() + "/" + clone.first() + "/"
+                    + safe.getIndex() + "/" + words.previous() + "/" + words.next());
+            try { safe.setIndex(6); }
+            catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        }
+        try {
+            words.setText(new WrappedIterator(new StringCharacterIterator("abc"), 3));
+        } catch (IllegalStateException e) {
+            System.out.println("propagated " + e.getMessage());
+        }
+    }
+
+    private static void thaiRange(BreakIterator iterator, String phrase) {
+        StringBuilder text = new StringBuilder("##");
+        for (int i = 0; i < 64; i++) text.append(phrase);
+        text.append("##");
+        iterator.setText(new StringCharacterIterator(text.toString(), 2, text.length() - 2, 2));
+        int count = 0, hash = 1;
+        for (int p = iterator.first(); p != BreakIterator.DONE; p = iterator.next()) {
+            count++;
+            hash = hash * 31 + p;
+        }
+        System.out.println("thai range " + count + "/" + hash + "/" + iterator.previous());
+    }
+
     public static void main(String[] args) {
+        changingInput();
         String multilingual = "Cafe\u0301 12.5\r\n"
             + "\ud83c\uddef\ud83c\uddf5 \ud83d\udc69\u200d\ud83d\udcbb "
             + "\u0915\u094d\u0937 \u1112\u1161\u11ab \u3042\u30a4\u6f22. Go!  Yes?";
@@ -82,6 +142,8 @@ public final class BreakIteratorProbe {
         boundaries("sentence", BreakIterator.getSentenceInstance(Locale.ENGLISH), multilingual);
         boundaries("thai-word", BreakIterator.getWordInstance(thai), thaiText);
         boundaries("thai-line", BreakIterator.getLineInstance(thai), thaiText + " (" + thaiText + ")");
+        thaiRange(BreakIterator.getWordInstance(thai), thaiText);
+        thaiRange(BreakIterator.getLineInstance(thai), thaiText);
         boundaries("empty", BreakIterator.getWordInstance(Locale.ROOT), "");
         boundaries("surrogates", BreakIterator.getCharacterInstance(Locale.ROOT), "\ud800x\udc00\uffffz");
 

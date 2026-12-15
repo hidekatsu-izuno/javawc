@@ -18,10 +18,16 @@ for key in A B; do
     javac --release 17 -d "$work/$key" "$work/Source.java"
     echo "$key" >"$work/$key/choice.txt"
 done
-javac --release 17 -cp "$work/A" -d "$bundle/probe" tests/fixtures/boot/NestedPathProbe.java
+echo 'package sample; public class Origin {}' >"$work/Origin.java"
+javac --release 17 -cp "$work/A" -d "$bundle/probe" tests/fixtures/boot/NestedPathProbe.java "$work/Origin.java"
+cp -r "$bundle/probe/sample" "$root/extras/"
+echo 'package sample; public class Other {}' >"$work/Other.java"
+javac --release 17 -d "$root/BOOT-INF/classes" "$work/Other.java"
 echo P >"$bundle/probe/choice.txt"
 echo L >"$bundle/lib/choice.txt"
 echo H >"$bundle/choice.txt"
+mkdir -p "$bundle/META-INF/versions/21"
+echo R >"$bundle/META-INF/versions/21/choice.txt"
 echo X >"$root/extras/choice.txt"
 echo C >"$root/BOOT-INF/classes/choice.txt"
 # The explicitly selected JAR must apply the requested Java release.
@@ -30,10 +36,17 @@ javac --release 21 -d "$work/A21" "$work/Source.java"
 echo V >"$work/A21/choice.txt"
 jar cf "$bundle/lib/z.jar" -C "$work/A" . --release 21 -C "$work/A21" .
 jar cf "$bundle/lib/sub/a.zip" -C "$work/B" .
-jar c0f "$home/tools.jar" -C "$bundle" .
+printf 'Implementation-Title: tools\nMulti-Release: true\n' >"$work/tools.mf"
+printf '\nName: sample/\nImplementation-Version: 3.5\nSealed: true\n' >>"$work/tools.mf"
+jar c0fm "$home/tools.jar" "$work/tools.mf" -C "$bundle" .
+# These views share physical entry bytes but have different enclosing manifests.
+jar c0fM "$home/without.jar" -C "$bundle" .
+printf 'Implementation-Title: alternate\nMulti-Release: false\n' >"$work/alternate.mf"
+jar c0fm "$home/alternate.jar" "$work/alternate.mf" -C "$bundle" .
 cat >"$work/manifest" <<'MANIFEST'
 Main-Class: org.springframework.boot.loader.launch.PropertiesLauncher
 Start-Class: NestedPathProbe
+Implementation-Title: application
 MANIFEST
 printf 'loader.path=tools.jar!/probe,tools.jar!/lib\n' >"$root/loader.properties"
 jar c0fm "$work/app.jar" "$work/manifest" -C "$root" .
@@ -49,6 +62,10 @@ compare overlap 'tools.jar!/lib/z.jar,tools.jar!/probe,tools.jar!/lib,tools.jar!
 compare root 'tools.jar!/probe,tools.jar!/'
 compare direct 'tools.jar!/probe,tools.jar'
 compare url "jar:file:$home/tools.jar!/probe,jar:file:$home/tools.jar!/lib/"
+compare containers 'tools.jar!/probe,tools.jar!/lib,alternate.jar!/lib,without.jar!/lib'
+compare alternate 'alternate.jar!/probe,tools.jar!/lib'
+compare absent 'without.jar!/probe,tools.jar!/lib'
+compare embedded 'extras,tools.jar!/probe,tools.jar!/lib'
 (cd "$home" && "$reference" -jar ../app.jar >../expected &&
     "$cli" compile --java-version "$version" ../app.jar -o ../app.wasm)
 mv "$home" "$work/moved"

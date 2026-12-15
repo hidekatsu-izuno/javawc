@@ -1,5 +1,6 @@
 //! Stream fastxml events into the owning Java SAX reader.
 
+mod namespace;
 mod scope;
 mod validation;
 
@@ -22,6 +23,7 @@ type GuestRef = Option<Rooted<EqRef>>;
 type EventGuest = TypedFunc<(GuestRef, i32, GuestRef, i32, i32), GuestRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    namespace::link(linker)?;
     linker.func_wrap(MODULE, Import::SaxParse.name(), parse::<T>)?;
     Ok(())
 }
@@ -92,6 +94,14 @@ fn parse<T: 'static>(
             };
             let _ = bridge.borrow_mut().send(event, &[error.to_string()], 0, 0);
         })?;
+        if !characters {
+            bridge.borrow_mut().send(
+                abi::LOCATOR_ENCODING,
+                &[input.encoding().to_owned()],
+                0,
+                0,
+            )?;
+        }
         let input = validation::Observe {
             input,
             prolog: validation.then_some(&prolog),
@@ -198,6 +208,11 @@ impl<T: 'static> Bridge<'_, T> {
         let allocator = PayloadAllocator::new(&mut scope, ty);
         let mut entries = Vec::with_capacity(values.len());
         for value in values {
+            // An omitted declaration field is null in ContentHandler.declaration.
+            if kind == abi::XML_DECLARATION && value.is_empty() {
+                entries.push(Val::AnyRef(None));
+                continue;
+            }
             let array = char_array(&mut scope, &self.chars, value.encode_utf16())?;
             let string = PayloadAllocator::allocate(
                 &mut scope,

@@ -50,6 +50,7 @@ const IDENTITY: i32 = 1;
 pub(in crate::wasm::bytecode) const LAYOUT_BASE: i32 = variable::END;
 pub(super) const SITE_INVOKER: i32 = clauses::KIND_ID + 1;
 pub(super) const UNINITIALIZED: i32 = SITE_INVOKER + 1;
+pub(super) const FORMAT_TEMPLATE: i32 = UNINITIALIZED + 1;
 const ERASED: &str = "([Ljava/lang/Object;)Ljava/lang/Object;";
 const FROM_CLASS: &str = "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;";
 const WRONG: Builtin = Builtin::WrongMethodTypeException;
@@ -80,6 +81,7 @@ pub(in crate::wasm::bytecode) struct Features {
     pub(in crate::wasm::bytecode) layout_handles: u8,
     explicit: bool,
     pub(super) call_site: bool,
+    pub(super) format_template: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -840,6 +842,13 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
         combine::dispatch(class, array, linker, code)?;
     }
     if reroute {
+        code.push(W::End);
+    }
+    if features.format_template {
+        field(class, KIND, 0, code);
+        code.extend([W::I32Const(FORMAT_TEMPLATE), W::I32Eq, W::If(BlockType::Empty)]);
+        field(class, TARGET, 0, code);
+        super::template::invoke_format(class, array, linker, code)?;
         code.push(W::End);
     }
     if features.invoker {

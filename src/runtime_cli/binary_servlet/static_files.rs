@@ -290,7 +290,8 @@ fn write_plan(
                         .as_ref()
                         .and_then(|web| web.static_file(path))
                         .context("missing static file data")?;
-                    let bytes = file.range(archive.resources(), range.start + start..range.start + end)
+                    let bytes = file
+                        .range(archive.resources(), range.start + start..range.start + end)
                         .map_err(|e| wasmtime::format_err!("{e:#}"))?;
                     exchange.write_static_bytes(bytes)
                 }
@@ -306,12 +307,19 @@ fn write_plan(
 
 // Older modules use the same bounded output path, without range negotiation.
 fn service(mut caller: Caller<'_, Host>, token: i64) -> wasmtime::Result<()> {
-    let Host { routing, exchange, resources, .. } = caller.data_mut();
+    let Host {
+        routing,
+        exchange,
+        resources,
+        ..
+    } = caller.data_mut();
     if let (Some(web), Some(exchange)) = (routing.web.as_ref(), exchange.as_mut())
         && exchange.token == token
         && let Some((path, file, head)) = select(web, exchange)
     {
-        let entry = resources.id(path).context("missing static file catalogue entry")?;
+        let entry = resources
+            .id(path)
+            .context("missing static file catalogue entry")?;
         let plan = Plan::full(file.len());
         apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
         if !head && !file.is_empty() {
@@ -344,7 +352,9 @@ fn prepare(mut caller: Caller<'_, Host>, token: i64, direct: i32) -> wasmtime::R
         apply_plan(file, exchange.body.is_empty(), &plan, exchange)?;
         if !head && !file.is_empty() {
             exchange.output = Mode::Stream;
-            let entry = resources.id(path).context("missing static file catalogue entry")?;
+            let entry = resources
+                .id(path)
+                .context("missing static file catalogue entry")?;
             write_plan(&mut caller, token, entry, &plan)?;
         } else {
             flush_pending(&mut caller, token)?;

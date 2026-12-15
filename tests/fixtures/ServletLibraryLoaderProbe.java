@@ -23,8 +23,12 @@ public final class ServletLibraryLoaderProbe extends HttpServlet {
                 out.println("defined " + (c.getClassLoader() == loader));
                 out.println("package " + c.getPackage().getImplementationTitle() + " " + c.getPackage().isSealed(base));
                 out.println("origin " + base.equals(c.getProtectionDomain().getCodeSource().getLocation()));
+                java.lang.reflect.Method next = c.getDeclaredMethod("next");
+                out.println("calls " + next.invoke(null) + " " + next.invoke(null));
             } catch (ClassNotFoundException ex) {
                 out.println("missing " + name);
+            } catch (ReflectiveOperationException ex) {
+                throw new IOException(ex);
             }
         }
     }

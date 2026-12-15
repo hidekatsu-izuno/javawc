@@ -118,7 +118,9 @@ fn advance<T: 'static>(
                 }
                 continue;
             }
-            let space = super::classes::Property::JavaWhitespace.contains(u32::from(unit));
+            // This unversioned refill hint only selects a window. The
+            // delimiter program checks the target JDK's actual predicate.
+            let space = matches!(unit, 9..=13 | 28..=32 | 0x1680 | 0x2000..=0x2006 | 0x2008..=0x200a | 0x2028 | 0x2029 | 0x205f | 0x3000);
             match (hint, space) {
                 (abi::REFILL_TOKEN, true) | (abi::REFILL_PRESENCE, false) => return Ok(0),
                 (abi::REFILL_LEADING, false) => hint = abi::REFILL_TOKEN,

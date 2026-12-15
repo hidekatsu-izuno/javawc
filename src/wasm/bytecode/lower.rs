@@ -290,12 +290,18 @@ pub(super) fn compile<R: Read + Seek>(
             literal_proxies.insert(offset);
         }
     }
+    // Observe the hints produced by normal bytecode lowering. This preserves
+    // loader and access checks for class literals, including deferred failures.
+    let mut literal_producers = BTreeMap::new();
     let mut literal_reads = BTreeMap::new();
+    let mut literal_sets = Vec::new();
     if !legacy {
         let parameter_slots = signature.params.iter().map(|value| value.slots()).sum();
         for array in literal_arrays::analyze(instructions, &starts, parameter_slots) {
-            let hint = link.literal_names(&array.names);
-            literal_reads.extend(array.reads.into_iter().map(|offset| (offset, hint)));
+            let id = literal_sets.len();
+            literal_sets.push((array.producers.len(), None));
+            literal_producers.extend(array.producers.into_iter().map(|offset| (offset, id)));
+            literal_reads.extend(array.reads.into_iter().map(|offset| (offset, id)));
         }
     }
     let diagnostics = link.classes.target_release() >= 17 && expanded.is_none();
@@ -450,6 +456,11 @@ pub(super) fn compile<R: Read + Seek>(
         let mut guard = None;
         if diagnostics {
             frame.operands = incoming_operands.remove(&offset).unwrap_or_default();
+        }
+        if offset == 0 && !loop_headers.contains(&0)
+            && let MethodEntry::Internal(_, reduction) = entry
+        {
+            reduction.enter(&mut frame.facts);
         }
         if offset == 0
             && !loop_headers.contains(&0)
@@ -617,6 +628,14 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
+            if matches!(operation, Op::Field { write: false, is_static: false, .. })
+                && guard.is_empty()
+                && non_null::reuse_array_field(
+                    &instructions[start..=start + position], before, link, &mut code,
+                )
+            {
+                frame.mark_nonnull();
+            }
             if guard.is_empty()
                 && let Some(read) = &loop_read
                 && position == read.position
@@ -891,7 +910,21 @@ pub(super) fn compile<R: Read + Seek>(
                     matches!(entry, MethodEntry::Instance),
                 );
             }
-            if let Some(&hint) = literal_reads.get(offset) {
+            if let Some(&id) = literal_producers.get(offset)
+                && let Some(value) = frame.hint_from_top(1)
+            {
+                let (remaining, merged) = &mut literal_sets[id];
+                *merged = match *merged {
+                    None => Some(value),
+                    Some(previous) => link.merge_hint(previous, value),
+                };
+                if merged.is_some() {
+                    *remaining -= 1;
+                }
+            }
+            if let Some(&id) = literal_reads.get(offset)
+                && let (0, Some(hint)) = literal_sets[id]
+            {
                 frame.set_top_hint(hint);
             }
         }
@@ -1410,6 +1443,9 @@ fn emit<'a, R: Read + Seek>(
                 .take(usize::from(*dimensions))
                 .take_while(|op| matches!(op, W::I32Const(n) if *n >= 0))
                 .count();
+            if runtime.is_none() {
+                resolve_operand_packages(array, None, link, code);
+            }
             if runtime.is_none() && constant_sizes == usize::from(*dimensions) {
                 code.push(W::Call(link.array_helper(ArrayHelper::Multi {
                     array,
@@ -1728,7 +1764,7 @@ fn emit<'a, R: Read + Seek>(
             };
             let reduction =
                 if matches!(kind, CallKind::Static) && !*interface && call_proof.is_none() {
-                    Reduction::analyze(owner, method, &call, drop_width, link)
+                    Reduction::analyze(owner, method, &call, drop_width, frame, link)
                 } else {
                     None
                 };
@@ -1892,7 +1928,15 @@ fn emit<'a, R: Read + Seek>(
                         Err(error) => return Err(error),
                     };
                     if let Ok(Some(index)) = function {
-                        result_hint = link.get_class_hint(index, frame.stack.last().copied());
+                        result_hint = if matches!(kind, CallKind::Virtual)
+                            && method.class == "java/lang/Class"
+                            && method.name == "getName"
+                            && method.descriptor == "()Ljava/lang/String;"
+                        {
+                            link.class_name_hint(receiver_hint)
+                        } else {
+                            link.get_class_hint(index, frame.stack.last().copied())
+                        };
                         if link.classes.target_release() >= 17 {
                             if !frame.dereference_top() {
                                 null_detail::invocation(
@@ -2192,6 +2236,7 @@ fn emit<'a, R: Read + Seek>(
                 code.push(W::End);
                 return Ok(Flow::Next);
             }
+            resolve_operand_packages(class, Some(locals), link, code);
             if *test {
                 link.type_test(class, code);
             } else {
@@ -2312,6 +2357,37 @@ fn lower_switch<R: Read + Seek>(
     Ok(())
 }
 
+// Resolving an array type loads its leaf class without initializing it.
+// Casts and instanceof skip resolution entirely for a null reference.
+fn resolve_operand_packages<R: Read + Seek>(
+    class: u32,
+    cast_locals: Option<&mut Locals>,
+    link: &mut Linker<R>,
+    code: &mut Instructions,
+) {
+    let Some(element) = link.classes.array_element_class(class) else {
+        return;
+    };
+    let packages = link.hierarchy_packages(element);
+    if packages.is_empty() {
+        return;
+    }
+    let reference = cast_locals.map(|locals| {
+        let temp = locals.index(Location::Temporary(0), Value::Ref(OBJECT));
+        code.extend([
+            W::LocalTee(temp),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        temp
+    });
+    code.extend(packages.into_iter().flat_map(|f| [W::Call(f), W::Drop]));
+    if let Some(temp) = reference {
+        code.extend([W::End, W::LocalGet(temp)]);
+    }
+}
+
 fn new_array<R: Read + Seek>(
     owner: u32,
     descriptor: &str,
@@ -2341,6 +2417,9 @@ fn new_array<R: Read + Seek>(
     }
 
     let exact = matches!(resolution, TypeResolution::Direct);
+    if exact && component.is_some() {
+        resolve_operand_packages(class, None, link, code);
+    }
     if let TypeResolution::Failed(error) = resolution {
         let symbol = component.map_or(&descriptor[1..], |(name, _)| name);
         emit_linkage_throw(link, error, Some((owner, symbol)), 1, Some(result), code)?;

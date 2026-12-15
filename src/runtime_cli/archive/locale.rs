@@ -17,6 +17,7 @@ mod language_tag;
 mod matching;
 mod names;
 mod range;
+mod text_spi;
 mod week;
 
 type Characters = Vec<u16>;
@@ -25,7 +26,7 @@ type Object = Rooted<StructRef>;
 
 const UNDERSCORE: u16 = b'_' as u16;
 
-#[derive(Clone, Default, Eq, PartialEq)]
+#[derive(Clone, Default, Eq, Hash, PartialEq)]
 pub(in crate::runtime_cli) struct Locale {
     language: Characters,
     script: Characters,
@@ -38,11 +39,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
-    linker.func_wrap(
-        abi::MODULE,
-        Import::AvailableLocales.name(),
-        available_locales::<T>,
-    )?;
+    text_spi::link(linker, runtime)?;
     builder::link(linker, runtime)?;
     currency::link(linker)?;
     iso::link(linker)?;
@@ -321,16 +318,11 @@ fn available_locales<T>(
     chars: Array,
     array: Array,
     release: i32,
+    cldr_only: bool,
 ) -> Result<Array> {
-    const DATA: [&str; 5] = [
-        include_str!("../../runtime_data/available-locales-8.txt"),
-        include_str!("../../runtime_data/available-locales-11.txt"),
-        include_str!("../../runtime_data/available-locales-17.txt"),
-        include_str!("../../runtime_data/available-locales-21.txt"),
-        include_str!("../../runtime_data/available-locales-25.txt"),
-    ];
-    let rows = DATA[super::string_case::release_index(release)?]
+    let rows = available_locales_data(release)?
         .lines()
+        .filter(|row| !cldr_only || (text_spi::cldr_format(row) && *row != "no||NO|NY"))
         .map(|row| row.split('|'));
     locale_array(caller, locale, string, chars, array, rows)
 }
@@ -343,14 +335,7 @@ pub(super) fn break_locales<T>(
     array: Array,
     release: i32,
 ) -> Result<Array> {
-    const DATA: [&str; 5] = [
-        include_str!("../../runtime_data/break-iterator/locales-8.tsv"),
-        include_str!("../../runtime_data/break-iterator/locales-11.tsv"),
-        include_str!("../../runtime_data/break-iterator/locales-17.tsv"),
-        include_str!("../../runtime_data/break-iterator/locales-21.tsv"),
-        include_str!("../../runtime_data/break-iterator/locales-25.tsv"),
-    ];
-    let rows = DATA[super::string_case::release_index(release)?]
+    let rows = break_locales_data(release)?
         .lines()
         .map(|row| row.split('\t'));
     locale_array(caller, locale, string, chars, array, rows)
@@ -558,7 +543,7 @@ fn component<T>(caller: &mut Caller<'_, T>, locale: &Object, index: usize) -> Re
     read_string(caller, field)
 }
 
-fn read_string<T>(caller: &mut Caller<'_, T>, field: Val) -> Result<Characters> {
+pub(super) fn read_string<T>(caller: &mut Caller<'_, T>, field: Val) -> Result<Characters> {
     let string = field
         .anyref()
         .flatten()
@@ -972,4 +957,26 @@ mod extension_tests {
             assert_eq!(unicode_value(text, "ca"), None);
         }
     }
+}
+
+fn available_locales_data(release: i32) -> Result<&'static str> {
+    const DATA: [&str; 5] = [
+        include_str!("../../runtime_data/available-locales-8.txt"),
+        include_str!("../../runtime_data/available-locales-11.txt"),
+        include_str!("../../runtime_data/available-locales-17.txt"),
+        include_str!("../../runtime_data/available-locales-21.txt"),
+        include_str!("../../runtime_data/available-locales-25.txt"),
+    ];
+    Ok(DATA[super::string_case::release_index(release)?])
+}
+
+fn break_locales_data(release: i32) -> Result<&'static str> {
+    const DATA: [&str; 5] = [
+        include_str!("../../runtime_data/break-iterator/locales-8.tsv"),
+        include_str!("../../runtime_data/break-iterator/locales-11.tsv"),
+        include_str!("../../runtime_data/break-iterator/locales-17.tsv"),
+        include_str!("../../runtime_data/break-iterator/locales-21.tsv"),
+        include_str!("../../runtime_data/break-iterator/locales-25.tsv"),
+    ];
+    Ok(DATA[super::string_case::release_index(release)?])
 }

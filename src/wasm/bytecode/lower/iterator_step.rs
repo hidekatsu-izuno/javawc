@@ -118,6 +118,10 @@ impl Step {
         if slot != other || test.end > next.start {
             return;
         }
+        #[cfg(test)]
+        if !super::super::measure_aot::STEP.enabled() {
+            return;
+        }
         let flag = locals.index(Location::IteratorStep, Value::Int);
         let value = locals.index(Location::IteratorStep, Value::Ref(OBJECT));
         let mut check = vec![

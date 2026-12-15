@@ -1,4 +1,5 @@
 //! Per-class readObject callbacks and the custom data boundary.
+mod jmx;
 
 use super::*;
 use crate::wasm::bytecode::reflection::CLASS_ID;
@@ -273,6 +274,42 @@ pub(super) fn slots<R: Read + Seek>(
             W::End,
         ]);
     }
+    use crate::wasm::bytecode::language::management::jmx::{
+        openmbean::wire as open_wire, relation::notification,
+    };
+    let scratch = 4 + locals.len() as u32;
+    for kind in open_wire::RESTORE
+        .into_iter()
+        .chain([serialization::platform::RELATION_NOTIFICATION])
+    {
+        let Some(class) = linker.classes.loaded(kind.name()) else {
+            continue;
+        };
+        // Apply pending superclass fields before restoring transient state.
+        field(wire, wire_values::MIRROR, 1, &mut code);
+        code.extend([
+            W::Call(linker.class_mirror(class).1),
+            W::RefEq,
+            W::LocalGet(2),
+            W::RefTestNonNull(HeapType::Concrete(class)),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        if linker.classes.target_release() > 8 {
+            code.extend([W::LocalGet(3), W::I32Eqz, W::If(BlockType::Empty)]);
+            commit(slot_value, 2, linker, &mut code);
+            code.extend([null(), W::LocalSet(slot_value), W::End]);
+        }
+        if kind == serialization::platform::RELATION_NOTIFICATION {
+            locals.resize(scratch as usize - 4 + 3, PAYLOAD);
+            notification::restore(class, 2, scratch, linker, &mut code)?;
+        } else {
+            locals.resize(scratch as usize - 4 + 1, PAYLOAD);
+            open_wire::restore(kind, class, 2, scratch, linker, &mut code)?;
+        }
+        code.push(W::End);
+    }
+    jmx::descriptors(stream, wire, linker, &mut locals, &mut code)?;
     field(wire, wire_values::FLAGS, 1, &mut code);
     code.extend([
         W::I32Const(wire_values::WRITE_METHOD),

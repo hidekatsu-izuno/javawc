@@ -101,7 +101,7 @@ pub(super) fn dispatch<R: Read + Seek>(
 ) -> Result<()> {
     use crate::wasm::{
         archive_runtime::{break_iterator as breaks, decimal_format as decimal},
-        bytecode::{Value, collections, instant::static_call, services},
+        bytecode::{collections, instant::static_call},
     };
     use date_format::Style;
     if linker.classes.target_release() == 8 {
@@ -173,44 +173,13 @@ pub(super) fn dispatch<R: Read + Seek>(
         locals.len() as u32 + style_count + u32::from(explicit) + u32::from(explicit && compact);
     let iter = locale + 1;
     let current = iter + 1;
-    locals.extend([PAYLOAD; 3]);
-    let property = static_call(
-        class,
-        Builtin::System,
-        "getProperty",
-        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
-        linker,
-    )?;
-    let trim = virtual_call(Builtin::String, "trim", STRING, linker)?;
-    let equal = virtual_call(
-        Builtin::String,
-        "equalsIgnoreCase",
-        "(Ljava/lang/String;)Z",
-        linker,
-    )?;
-    let starts = virtual_call(
-        Builtin::String,
-        "regionMatches",
-        "(ZILjava/lang/String;II)Z",
-        linker,
-    )?;
+    let candidates = current + 1;
+    let index = candidates + 1;
+    locals.extend([PAYLOAD; 4]);
+    locals.push(ValType::I32);
     let mut code = vec![
         W::Block(BlockType::Empty),
-        W::Call(concat::word("java.locale.providers", linker)),
-        W::Call(concat::word("", linker)),
-        W::Call(property),
-        W::Call(trim),
-        W::LocalTee(current),
-        W::Call(concat::word("SPI", linker)),
-        W::Call(equal),
-        W::LocalGet(current),
-        W::I32Const(1),
-        W::I32Const(0),
-        W::Call(concat::word("SPI,", linker)),
-        W::I32Const(0),
-        W::I32Const(4),
-        W::Call(starts),
-        W::I32Or,
+        W::Call(linker.import(Import::TextSpiEnabled)),
         W::I32Eqz,
         W::BrIf(0),
     ];
@@ -236,38 +205,41 @@ pub(super) fn dispatch<R: Read + Seek>(
         code.push(W::Call(linker.format_locale()));
     }
     code.push(W::LocalSet(locale));
-    let loader = Builtin::Services(services::Class::Loader);
-    let iterator = Builtin::Collections(collections::Class::Iterator);
-    let loader_class = linker.builtin_instance(loader);
-    let cache = linker.global(Value::Ref(loader_class));
-    let ty = linker.classes.load_builtin(service);
-    code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
-    services::module_loader(ty, current, linker, &mut code);
+    let array = linker.classes.load("[Ljava/util/Locale;")?;
+    let locale_ty = linker
+        .classes
+        .load_builtin(Builtin::Collections(collections::Class::Locale));
+    let chars = linker.classes.load("[C")?;
     code.extend([
-        W::GlobalSet(cache),
-        W::End,
-        W::GlobalGet(cache),
-        W::Call(virtual_call(
-            loader,
-            "iterator",
-            "()Ljava/util/Iterator;",
-            linker,
-        )?),
-        W::LocalSet(iter),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(iter),
-        W::Call(virtual_call(iterator, "hasNext", "()Z", linker)?),
-        W::I32Eqz,
-        W::BrIf(1),
-        W::LocalGet(iter),
-        W::Call(virtual_call(
-            iterator,
-            "next",
-            "()Ljava/lang/Object;",
-            linker,
-        )?),
-        W::LocalTee(current),
         W::LocalGet(locale),
+        cast(locale_ty),
+        W::StructNewDefault(linker.runtime_string()),
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(i32::from(!matches!(
+            provider,
+            CollatorProvider | BreakIteratorProvider
+        ))),
+        W::Call(linker.import(Import::TextSpiCandidates)),
+        W::LocalSet(candidates),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(candidates),
+        cast(array),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    providers(service, iter, current, linker, &mut code)?;
+    code.extend([
+        W::LocalGet(current),
+        W::LocalGet(candidates),
+        cast(array),
+        W::LocalGet(index),
+        W::ArrayGet(array),
         W::Call(virtual_call(
             LocaleServiceProvider.builtin(),
             "isSupportedLocale",
@@ -301,7 +273,128 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::Return,
         W::End,
         W::End,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
     ]);
     body.splice(start..start, code);
     Ok(())
+}
+
+// Open a block and iterator loop. The caller emits the body and closes both.
+fn providers<R: Read + Seek>(
+    service: Builtin,
+    iter: u32,
+    current: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{Value, collections, services};
+    let loader = Builtin::Services(services::Class::Loader);
+    let iterator = Builtin::Collections(collections::Class::Iterator);
+    let loader_class = linker.builtin_instance(loader);
+    let cache = linker.global(Value::Ref(loader_class));
+    let ty = linker.classes.load_builtin(service);
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    services::module_loader(ty, current, linker, code);
+    code.extend([
+        W::GlobalSet(cache),
+        W::End,
+        W::GlobalGet(cache),
+        W::Call(virtual_call(
+            loader,
+            "iterator",
+            "()Ljava/util/Iterator;",
+            linker,
+        )?),
+        W::LocalSet(iter),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(iter),
+        W::Call(virtual_call(iterator, "hasNext", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(iter),
+        W::Call(virtual_call(
+            iterator,
+            "next",
+            "()Ljava/lang/Object;",
+            linker,
+        )?),
+        W::LocalSet(current),
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode) fn available<R: Read + Seek>(
+    owner: Option<Class>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::collections;
+    let import = match owner {
+        Some(BreakIteratorProvider) => Import::BreakLocales,
+        Some(CollatorProvider) => Import::CollatorLocales,
+        None => Import::AvailableLocales,
+        _ => Import::TextFormatLocales,
+    };
+    locales_array(import, linker, code)?;
+    let declared: Vec<_> = [
+        BreakIteratorProvider,
+        CollatorProvider,
+        DateFormatProvider,
+        DateFormatSymbolsProvider,
+        DecimalFormatSymbolsProvider,
+        NumberFormatProvider,
+    ]
+    .into_iter()
+    .filter(|&p| owner.is_none_or(|o| p == o) && linker.classes.declares_service(p.builtin()))
+    .collect();
+    if linker.classes.target_release() == 8 || declared.is_empty() {
+        return Ok(vec![]);
+    }
+    let (result, iter, current) = (0, 1, 2);
+    let array = linker.classes.load("[Ljava/util/Locale;")?;
+    let chars = linker.classes.load("[C")?;
+    let locale = linker.builtin_instance(Builtin::Collections(collections::Class::Locale));
+    let get = virtual_call(
+        LocaleServiceProvider.builtin(),
+        "getAvailableLocales",
+        "()[Ljava/util/Locale;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalSet(result),
+        W::Call(linker.import(Import::TextSpiEnabled)),
+        W::If(BlockType::Empty),
+    ]);
+    for provider in declared {
+        providers(provider.builtin(), iter, current, linker, code)?;
+        code.extend([
+            W::LocalGet(result),
+            cast(array),
+            W::LocalGet(current),
+            W::Call(get),
+            cast(array),
+            W::StructNewDefault(locale),
+            W::StructNewDefault(linker.runtime_string()),
+            W::I32Const(0),
+            W::ArrayNewDefault(chars),
+            W::Call(linker.import(Import::TextSpiMerge)),
+            W::LocalSet(result),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    code.extend([W::End, W::LocalGet(result)]);
+    Ok(vec![PAYLOAD; 3])
 }

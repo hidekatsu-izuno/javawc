@@ -1047,6 +1047,7 @@ impl Builtin {
             Self::Language(
                 language::Class::Template
                     | language::Class::TemplateProcessor
+                    | language::Class::TemplateLinkage
                     | language::Class::TemplateProcessorImpl
                     | language::Class::TemplateImpl
                     | language::Class::SimpleTemplate
@@ -2399,6 +2400,7 @@ impl Builtin {
                         language::Class::CharSequence
                             | language::Class::Template
                             | language::Class::TemplateProcessor
+                            | language::Class::TemplateLinkage
                             | language::Class::ModuleFinder
                             | language::Class::ModuleReader
                             | language::Class::Instrumentation

@@ -187,3 +187,38 @@ fn make_descriptor<R: Read + Seek>(
     ]);
     Ok(())
 }
+
+// Reuse the descriptor constructor so a legacy stream undergoes the same
+// constraint checks as a current Java caller supplying a descriptor.
+pub(in crate::wasm::bytecode::language::management::jmx::openmbean::info) fn resolve<
+    R: Read + Seek,
+>(
+    kind: Class,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let attr = kind == OpenMBeanAttributeInfoSupport;
+    for (i, local) in [3, DEFAULT, LEGAL, MIN, MAX].into_iter().enumerate() {
+        field(class, base(attr) + i as u32, 0, c);
+        c.push(W::LocalSet(local));
+    }
+    make_descriptor(class, l, c)?;
+    let signature = if attr {
+        "(Ljava/lang/String;Ljava/lang/String;Ljavax/management/openmbean/OpenType;ZZZLjavax/management/Descriptor;)V"
+    } else {
+        "(Ljava/lang/String;Ljava/lang/String;Ljavax/management/openmbean/OpenType;Ljavax/management/Descriptor;)V"
+    };
+    let (_, init) = collections::constructor(class, builtin(kind), signature, l)?;
+    c.extend([W::StructNewDefault(class), W::LocalTee(TEMP)]);
+    field(class, 0, 0, c);
+    field(class, 1, 0, c);
+    c.push(W::LocalGet(3));
+    if attr {
+        for slot in 4..=6 {
+            field(class, slot, 0, c);
+        }
+    }
+    c.extend([W::LocalGet(DESC), W::Call(init), W::LocalGet(TEMP)]);
+    Ok(vec![PAYLOAD; TEMP as usize])
+}

@@ -16,6 +16,7 @@ const COMBINING_ABOVE: u8 = 230;
 type Record = [u8; 24];
 
 pub(super) struct CaseData {
+    pub(super) release: i32,
     release_index: usize,
     index: &'static CaseIndex,
     mappings: &'static [Record],
@@ -147,6 +148,7 @@ impl CaseData {
         let (mappings, rest) = data[8..].split_at(u32_at(data, 0) as usize * 24);
         let (properties, expansions) = rest.split_at(u32_at(data, 4) as usize * 8);
         Ok(Self {
+            release,
             release_index,
             index: &INDEXES[release_index],
             mappings: mappings.as_chunks::<24>().0,
@@ -193,7 +195,7 @@ impl CaseData {
         }
     }
 
-    fn properties(&self, code: u32) -> u32 {
+    pub(super) fn properties(&self, code: u32) -> u32 {
         if code as usize >= PAGES * 64 {
             return 0;
         }
@@ -201,7 +203,7 @@ impl CaseData {
         u32_at(&self.properties[index - 1], 4)
     }
 
-    fn combining(&self, code: u32) -> u8 {
+    pub(super) fn combining(&self, code: u32) -> u8 {
         (self.properties(code) >> 8) as u8
     }
 }

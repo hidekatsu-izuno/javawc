@@ -1150,6 +1150,9 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if owner == "org/xml/sax/ContentHandler" && name == "declaration" && release >= 14 {
+        return &["org/xml/sax/SAXException"];
+    }
     if owner == "sun/misc/Unsafe" && name == "allocateInstance" {
         return &["java/lang/InstantiationException"];
     }
@@ -2743,9 +2746,11 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Language(
             super::language::Class::TemplateImpl | super::language::Class::SimpleTemplate,
         ) => vec![Builtin::Language(super::language::Class::Template)],
-        Builtin::Language(
-            super::language::Class::TemplateProcessorImpl | super::language::Class::FormatProcessor,
-        ) => {
+        Builtin::Language(super::language::Class::FormatProcessor) => vec![
+            Builtin::Language(super::language::Class::TemplateProcessor),
+            Builtin::Language(super::language::Class::TemplateLinkage),
+        ],
+        Builtin::Language(super::language::Class::TemplateProcessorImpl) => {
             vec![Builtin::Language(super::language::Class::TemplateProcessor)]
         }
         Builtin::ReflectParameter
@@ -2929,7 +2934,9 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         ) => {
             vec![Builtin::Cloneable]
         }
-        Builtin::Text(super::text::Class::StringCharacterIterator) => {
+        Builtin::Text(
+            super::text::Class::StringCharacterIterator | super::text::Class::SafeCharacterIterator,
+        ) => {
             vec![Builtin::Text(super::text::Class::CharacterIterator)]
         }
         Builtin::Text(
@@ -3563,6 +3570,11 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.into())
                 .chain(throwable.iter().cloned())
                 .collect(),
+            Builtin::Document(class @ super::documents::Class::SaxError) => super::documents::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .chain(throwable)
+                .collect(),
             _ if !throwable.is_empty() => throwable,
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
@@ -3766,7 +3778,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             }
             Builtin::Wrapper(primitive) if primitive.value().is_some() => {
                 let mut constructors = vec![format!("({})V", primitive.descriptor())];
-                if matches!(primitive, Primitive::Byte | Primitive::Short) {
+                if primitive.number() || primitive == Primitive::Boolean {
                     constructors.push("(Ljava/lang/String;)V".into());
                 }
                 constructors

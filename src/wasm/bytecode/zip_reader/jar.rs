@@ -33,12 +33,14 @@ pub(super) const LOGICAL_NAME: u32 = ENTRY_OWNER + 1;
 pub(super) const SIGNER_CHAINS: u32 = ENTRY_OWNER + 2;
 const CODE_SIGNERS: u32 = ENTRY_OWNER + 3;
 pub(super) const SIGNING_HANDLE: u32 = CACHED_MANIFEST + 4;
+pub(in crate::wasm::bytecode) const URL_FILE: u32 = SIGNING_HANDLE + 1;
 pub(super) const FILE_FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
     PAYLOAD,
     ValType::I32,
     ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+    ValType::I32,
 ];
 pub(super) const ENTRY_FIELDS: &[ValType] = &[PAYLOAD; 4];
 
@@ -202,6 +204,21 @@ fn manifest<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    let boot = linker.classes.separate_application_loader();
+    if boot {
+        // Each directory inherits its containing ZIP's manifest. It is not
+        // a physical entry of the directory or necessarily a system resource.
+        field(class, URL_FILE, 0, code);
+        code.extend([
+            W::I32Const(7),
+            W::I32And,
+            W::I32Const(4),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        directory_manifest(class, 6, linker, code)?;
+        code.extend([W::LocalSet(STREAM_LOCAL), W::Else]);
+    }
     file::jar_info(class, 0, code, linker);
     code.extend([
         W::Drop,
@@ -213,7 +230,16 @@ fn manifest<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    let metadata = file::metadata(class, 0, INDEX, 6, true, None, linker, code)?;
+    let metadata = file::metadata(
+        class,
+        0,
+        INDEX,
+        6 + u32::from(boot),
+        true,
+        None,
+        linker,
+        code,
+    )?;
     code.extend([
         W::LocalSet(ENTRY),
         W::LocalGet(0),
@@ -221,6 +247,9 @@ fn manifest<R: Read + Seek>(
         W::Call(super::jar_version::raw_stream(class, linker)?),
         W::LocalSet(STREAM_LOCAL),
     ]);
+    if boot {
+        code.push(W::End);
+    }
     let manifest = linker.builtin_instance(MANIFEST);
     let constructor = linker
         .construct(
@@ -265,6 +294,64 @@ fn manifest<R: Read + Seek>(
     code.push(W::LocalGet(MANIFEST_LOCAL));
     let mut locals = vec![PAYLOAD; 4];
     locals.push(ValType::I32);
+    if boot {
+        locals.push(ValType::I64);
+    }
     locals.extend(metadata);
     Ok(locals)
+}
+
+fn directory_manifest<R: Read + Seek>(
+    class: u32,
+    range: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::super::standard;
+    use crate::wasm::archive_runtime::{Import, resources::Payload};
+    let mut payload = Payload::default();
+    let mut offsets = std::collections::HashMap::new();
+    let mut archives = Vec::new();
+    for (path, bytes) in linker.classes.boot_directory_manifests()? {
+        let span = if let Some(&span) = offsets.get(&bytes) {
+            span
+        } else {
+            let start = i64::from(payload.offset());
+            payload.bytes(&mut linker.resources, &bytes)?;
+            let span = start | (i64::from(payload.offset()) << 32);
+            offsets.insert(bytes, span);
+            span
+        };
+        archives.push((Some(path), span));
+    }
+    let key = payload.finish(&mut linker.resources)?;
+    let index = linker
+        .resources
+        .jar_urls(archives, true, &Default::default(), |_| false)?;
+    let stream = linker.builtin_instance(Builtin::ArchiveInputStream);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.push(W::I64Const(index));
+    field(class, 0, 0, code);
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::Call(linker.import(Import::JarUrlLookup)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalTee(range),
+        W::I32WrapI64,
+        W::LocalGet(range),
+        W::I32WrapI64,
+        W::LocalGet(range),
+        W::I64Const(32),
+        W::I64ShrU,
+        W::I32WrapI64,
+        W::I32Const(0),
+        W::I64Const(key),
+        W::StructNew(stream),
+    ]);
+    Ok(())
 }

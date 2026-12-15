@@ -9,7 +9,7 @@ pub(super) use chronology::from_temporal as chrono_from;
 mod clock;
 pub(super) mod custom;
 mod formatters;
-pub(super) use formatters::preset;
+pub(super) use formatters::{message_temporal, preset};
 mod offset_factory;
 mod offset_values;
 pub(super) mod ordering;

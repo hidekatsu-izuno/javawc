@@ -63,6 +63,56 @@ pub(super) fn emit<R: Read + Seek>(
             W::End,
         ]);
     }
+    initialize(class, l, c)?;
+    Ok(vec![INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD])
+}
+
+// The stream uses the wrapper's array class name while preserving the
+// primitiveArray flag. Never mutate the caller's ArrayType during replacement.
+pub(in crate::wasm::bytecode::language::management::jmx::openmbean) fn wire<R: Read + Seek>(
+    write: bool,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    field(class, PRIM, 0, c);
+    c.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, DIM, 0, c);
+    c.push(W::LocalSet(RANK));
+    field(class, ELEMENT, 0, c);
+    c.push(W::LocalSet(LEAF));
+    c.extend([
+        W::I32Const(i32::from(!write)),
+        W::LocalSet(PRIMITIVE),
+        W::StructNewDefault(class),
+        W::LocalSet(0),
+    ]);
+    initialize(class, l, c)?;
+    c.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::I32Const(1),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: PRIM,
+        },
+        W::LocalGet(0),
+    ]);
+    Ok(vec![
+        PAYLOAD, PAYLOAD, INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+    ])
+}
+fn initialize<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
         W::LocalGet(LEAF),
         W::Call(virtual_call(OPEN, "getClassName", TEXT, l)?),
@@ -107,16 +157,15 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
     ]);
     let (_, parent) = collections::constructor(class, OPEN, INIT, l)?;
+    // A nested rank can overflow, and deserialization bypasses the constructor.
+    positive(l, c);
     c.extend([
         W::LocalGet(0),
-        W::Call(word("[", l)),
+        // Build the prefix directly, including for releases before String.repeat.
+        W::I32Const(i32::from(b'[')),
         W::LocalGet(RANK),
-        W::Call(virtual_call(
-            Builtin::String,
-            "repeat",
-            "(I)Ljava/lang/String;",
-            l,
-        )?),
+        W::ArrayNew(l.classes.load("[C")?),
+        W::StructNew(l.runtime_string()),
         W::LocalGet(SUFFIX),
         W::Call(l.concatenate_strings(2)),
         W::LocalTee(DESC),
@@ -139,7 +188,7 @@ pub(super) fn emit<R: Read + Seek>(
             },
         ]);
     }
-    Ok(vec![INT, INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD])
+    Ok(())
 }
 
 pub(super) fn factory<R: Read + Seek>(

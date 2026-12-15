@@ -3,6 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::{collections::Class as Coll, sam::COMPARABLE};
 mod build;
+pub(super) use build::resolve;
 mod check;
 pub(super) mod convert;
 const API: Builtin = builtin(OpenMBeanParameterInfo);

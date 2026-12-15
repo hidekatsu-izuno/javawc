@@ -27,13 +27,13 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1300/1622 | 11316/15164 | 1218/2268 |
+| java.base | 1305/1622 | 11384/15164 | 1228/2268 |
 | java.compiler | 119/137 | 567/672 | 127/134 |
 | java.desktop | 404/548 | 3096/4973 | 1339/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
-| java.management | 89/191 | 528/1460 | 33/113 |
-| java.management.rmi | 0/9 | 0/137 | 0/5 |
+| java.management | 168/191 | 1239/1460 | 76/113 |
+| java.management.rmi | 3/9 | 32/137 | 0/5 |
 | java.naming | 85/102 | 548/617 | 66/73 |
 | java.net.http | 22/22 | 162/162 | 7/7 |
 | java.prefs | 8/9 | 54/104 | 3/5 |
@@ -44,16 +44,16 @@ exception declarations, annotations or compatibility with headless execution.
 | java.sql | 66/74 | 1208/1253 | 171/189 |
 | java.sql.rowset | 30/30 | 443/443 | 33/33 |
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
-| java.xml | 153/194 | 985/1494 | 179/220 |
+| java.xml | 181/194 | 1275/1494 | 193/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 2420/3115 | 19715/27521 | 3348/5429 |
+| Total | 2535/3115 | 20816/27521 | 3415/5429 |
 
 ## java.base
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.io | 81/86 | 784/833 | 39/89 |
-| java.lang | 113/128 | 1221/1538 | 144/666 |
+| java.lang | 113/128 | 1226/1538 | 144/666 |
 | java.lang.annotation | 11/12 | 14/20 | 15/15 |
 | java.lang.classfile | 54/102 | 165/674 | 252/429 |
 | java.lang.classfile.attribute | 38/55 | 19/246 | 0/16 |
@@ -81,14 +81,14 @@ exception declarations, annotations or compatibility with headless execution.
 | java.security.cert | 44/54 | 242/390 | 26/30 |
 | java.security.interfaces | 19/19 | 44/44 | 8/8 |
 | java.security.spec | 19/35 | 57/146 | 18/26 |
-| java.text | 22/35 | 284/471 | 49/88 |
+| java.text | 22/35 | 296/471 | 49/88 |
 | java.text.spi | 6/6 | 21/21 | 0/0 |
 | java.time | 19/19 | 719/748 | 37/43 |
 | java.time.chrono | 9/21 | 160/375 | 3/17 |
 | java.time.format | 6/8 | 49/107 | 24/34 |
 | java.time.temporal | 15/16 | 111/115 | 51/58 |
 | java.time.zone | 3/6 | 28/62 | 0/3 |
-| java.util | 119/134 | 1808/2108 | 103/126 |
+| java.util | 124/134 | 1859/2108 | 113/126 |
 | java.util.concurrent | 68/73 | 905/1157 | 12/12 |
 | java.util.concurrent.atomic | 16/16 | 319/319 | 0/0 |
 | java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
@@ -171,12 +171,12 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.lang.management | 16/20 | 135/159 | 9/13 |
-| javax.management | 49/73 | 258/477 | 6/31 |
+| javax.management | 55/73 | 283/477 | 9/31 |
 | javax.management.loading | 3/3 | 6/6 | 0/0 |
-| javax.management.modelmbean | 0/12 | 0/125 | 0/0 |
-| javax.management.monitor | 0/10 | 0/129 | 0/21 |
-| javax.management.openmbean | 0/25 | 0/212 | 0/16 |
-| javax.management.relation | 0/27 | 0/223 | 0/14 |
+| javax.management.modelmbean | 12/12 | 125/125 | 0/0 |
+| javax.management.monitor | 10/10 | 129/129 | 10/21 |
+| javax.management.openmbean | 24/25 | 209/212 | 16/16 |
+| javax.management.relation | 27/27 | 223/223 | 14/14 |
 | javax.management.remote | 18/18 | 75/75 | 13/13 |
 | javax.management.timer | 3/3 | 54/54 | 5/5 |
 
@@ -184,7 +184,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.management.remote.rmi | 0/9 | 0/137 | 0/5 |
+| javax.management.remote.rmi | 3/9 | 32/137 | 0/5 |
 
 ## java.naming
 
@@ -267,7 +267,7 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.xml.catalog | 8/8 | 26/26 | 7/7 |
 | javax.xml.datatype | 6/6 | 98/98 | 38/38 |
 | javax.xml.namespace | 2/2 | 13/13 | 0/0 |
-| javax.xml.parsers | 6/6 | 48/90 | 0/0 |
+| javax.xml.parsers | 6/6 | 58/90 | 0/0 |
 | javax.xml.stream | 9/15 | 121/197 | 0/27 |
 | javax.xml.stream.events | 14/14 | 59/59 | 0/0 |
 | javax.xml.stream.util | 1/4 | 1/66 | 0/0 |
@@ -278,16 +278,16 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.xml.transform.stream | 2/2 | 29/29 | 2/2 |
 | javax.xml.validation | 3/7 | 16/56 | 0/0 |
 | javax.xml.xpath | 14/14 | 60/60 | 14/14 |
-| org.w3c.dom | 18/29 | 122/177 | 36/48 |
+| org.w3c.dom | 29/29 | 177/177 | 48/48 |
 | org.w3c.dom.bootstrap | 1/1 | 4/4 | 1/1 |
 | org.w3c.dom.events | 8/8 | 36/36 | 8/8 |
-| org.w3c.dom.ls | 11/11 | 46/56 | 14/14 |
-| org.w3c.dom.ranges | 3/3 | 20/26 | 7/7 |
+| org.w3c.dom.ls | 11/11 | 56/56 | 14/14 |
+| org.w3c.dom.ranges | 3/3 | 26/26 | 7/7 |
 | org.w3c.dom.traversal | 4/4 | 23/23 | 16/16 |
 | org.w3c.dom.views | 2/2 | 2/2 | 0/0 |
-| org.xml.sax | 13/17 | 82/122 | 0/0 |
-| org.xml.sax.ext | 4/8 | 28/55 | 0/0 |
-| org.xml.sax.helpers | 1/10 | 18/160 | 0/2 |
+| org.xml.sax | 17/17 | 122/122 | 0/0 |
+| org.xml.sax.ext | 8/8 | 55/55 | 0/0 |
+| org.xml.sax.helpers | 10/10 | 160/160 | 2/2 |
 
 ## java.xml.crypto
 

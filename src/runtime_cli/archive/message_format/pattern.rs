@@ -1,6 +1,14 @@
 //! Compiled Java MessageFormat patterns, with offsets measured in UTF-16 units.
 
-use super::number::{Decimal, Style};
+use super::super::{Runtime, date_format::MessageDate};
+use super::list::{Kind, List};
+use super::number::{self, Decimal, Style};
+
+pub(super) struct Context<'a> {
+    pub runtime: &'a Runtime,
+    pub release: i32,
+    pub location: Option<&'a [String; 4]>,
+}
 use crate::runtime_cli::archive::big_integer::digit;
 use javawc::wasm::archive_runtime::message_format as abi;
 
@@ -12,21 +20,14 @@ const COMMA: u16 = b',' as u16;
 #[derive(Debug)]
 pub(super) struct Error {
     pub message: Vec<u16>,
-    pub unsupported: bool,
+    pub status: i32,
 }
 
 impl Error {
     pub fn invalid(text: impl AsRef<str>) -> Self {
         Self {
             message: text.as_ref().encode_utf16().collect(),
-            unsupported: false,
-        }
-    }
-
-    fn unsupported(text: impl AsRef<str>) -> Self {
-        Self {
-            unsupported: true,
-            ..Self::invalid(text)
+            status: 0,
         }
     }
 }
@@ -34,6 +35,8 @@ impl Error {
 pub(super) struct Program {
     pub parts: Vec<Part>,
     pub argument_count: usize,
+    pub occurrences: usize,
+    pub element_limit: usize,
 }
 
 pub(super) enum Part {
@@ -45,6 +48,9 @@ pub(super) enum Format {
     Plain,
     Number(Style),
     Choice(Choice),
+    Date(Box<MessageDate>),
+    List(Box<List>),
+    Temporal(Box<super::temporal::Temporal>),
 }
 
 impl Format {
@@ -53,12 +59,24 @@ impl Format {
             Self::Plain => abi::PLAIN,
             Self::Number(_) => abi::NUMBER,
             Self::Choice(_) => abi::CHOICE,
+            Self::Date(_) => abi::DATE,
+            Self::Temporal(_) => abi::TEMPORAL,
+            Self::List(_) => abi::LIST,
         }
     }
 
     fn write_pattern(&self, result: &mut Vec<u16>) {
         match self {
-            Self::Plain => {}
+            Self::Plain | Self::Temporal(_) => {}
+            Self::List(list) => result.extend(
+                match list.kind {
+                    Kind::Standard => ",list",
+                    Kind::Or => ",list,or",
+                    Kind::Unit => ",list,unit",
+                }
+                .encode_utf16(),
+            ),
+            Self::Date(date) => result.extend_from_slice(&date.pattern),
             Self::Number(style) => {
                 result.extend(",number".encode_utf16());
                 if let Some(style) = style.keyword() {
@@ -75,10 +93,11 @@ impl Format {
 }
 
 impl Program {
-    pub fn compile(pattern: &[u16], release: i32) -> Result<Self, Error> {
+    pub fn compile(pattern: &[u16], ctx: &Context) -> Result<Self, Error> {
         let mut parts = Vec::new();
         let mut literal = Vec::new();
         let mut argument_count = 0;
+        let mut occurrences = 0;
         let mut cursor = 0;
         let mut quoted = false;
         while let Some(&unit) = pattern.get(cursor) {
@@ -94,10 +113,11 @@ impl Program {
                 if !literal.is_empty() {
                     parts.push(Part::Literal(std::mem::take(&mut literal)));
                 }
-                let (element, consumed) = element(&pattern[cursor..], release)?;
+                let (element, consumed) = element(&pattern[cursor..], ctx)?;
                 cursor += consumed;
                 if let Some((index, format)) = element {
                     argument_count = argument_count.max(index + 1);
+                    occurrences += 1;
                     parts.push(Part::Argument { index, format });
                 }
             } else {
@@ -110,18 +130,24 @@ impl Program {
         Ok(Self {
             parts,
             argument_count,
+            occurrences,
+            element_limit: occurrences,
         })
     }
 
-    pub fn pattern(&self) -> Vec<u16> {
+    pub fn pattern(&self, overrides: &[Option<Vec<u16>>]) -> Vec<u16> {
         let mut result = Vec::new();
-        for part in &self.parts {
+        for (step, part) in self.parts.iter().enumerate() {
             match part {
                 Part::Literal(text) => quote_literal(text, &mut result),
                 Part::Argument { index, format } => {
                     result.push(OPEN);
                     result.extend(index.to_string().encode_utf16());
-                    format.write_pattern(&mut result);
+                    if let Some(Some(value)) = overrides.get(step) {
+                        result.extend_from_slice(value);
+                    } else {
+                        format.write_pattern(&mut result);
+                    }
                     result.push(CLOSE);
                 }
             }
@@ -153,7 +179,7 @@ fn quote_literal(text: &[u16], output: &mut Vec<u16>) {
     }
 }
 
-fn element(input: &[u16], release: i32) -> Result<(Option<(usize, Format)>, usize), Error> {
+fn element(input: &[u16], ctx: &Context) -> Result<(Option<(usize, Format)>, usize), Error> {
     let mut segments: [Vec<u16>; 3] = std::array::from_fn(|_| Vec::new());
     let mut segment = 0;
     let mut braces = 0;
@@ -170,7 +196,7 @@ fn element(input: &[u16], release: i32) -> Result<(Option<(usize, Format)>, usiz
             CLOSE if braces == 0 => {
                 let [index, name, style] = segments;
                 let index = argument_index(&index)?;
-                return Ok((Some((index, format(&name, &style, release)?)), offset + 1));
+                return Ok((Some((index, format(&name, &style, ctx)?)), offset + 1));
             }
             COMMA if segment < 2 => {
                 segment += 1;
@@ -218,7 +244,8 @@ fn argument_index(text: &[u16]) -> Result<usize, Error> {
     Ok(index as usize)
 }
 
-fn format(name: &[u16], style: &[u16], release: i32) -> Result<Format, Error> {
+fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
+    let release = ctx.release;
     let spelling = String::from_utf16_lossy(name);
     let style_text = String::from_utf16_lossy(style);
     let keyword = style_text.trim_ascii().to_ascii_lowercase();
@@ -230,28 +257,48 @@ fn format(name: &[u16], style: &[u16], release: i32) -> Result<Format, Error> {
             "integer" => Style::Integer,
             "currency" => Style::Currency,
             "percent" => Style::Percent,
-            "compact_short" | "compact_long" if release >= 25 => {
-                return Err(Error::unsupported(format!(
-                    "Unsupported MessageFormat number style: {keyword}"
-                )));
+            "compact_short" if release >= 25 => Style::Compact(false),
+            "compact_long" if release >= 25 => Style::Compact(
+                ctx.location
+                    .is_some_and(|loc| Decimal::distinct_long(number::symbols(release, loc))),
+            ),
+            _ => {
+                let decimal = Box::new(Decimal::compile(&style_text)?);
+                let pattern = decimal.pattern();
+                Style::Custom(decimal, pattern)
             }
-            _ => Style::Custom(Box::new(Decimal::compile(&style_text)?), style_text),
         })),
         "choice" => Ok(Format::Choice(Choice::compile(style)?)),
-        "date" | "time" => Err(Error::unsupported(format!(
-            "Unsupported MessageFormat type: {spelling}"
-        ))),
-        "dtf_date" | "dtf_time" | "dtf_datetime" | "list" if release >= 25 => Err(
-            Error::unsupported(format!("Unsupported MessageFormat type: {spelling}")),
-        ),
-        _ if release >= 25
-            && (name.starts_with("iso_")
-                || matches!(name.as_str(), "basic_iso_date" | "rfc_1123_date_time")) =>
-        {
-            Err(Error::unsupported(format!(
-                "Unsupported MessageFormat type: {spelling}"
-            )))
+        "date" | "time" => {
+            let location = ctx.location.ok_or_else(|| Error {
+                status: abi::NULL_LOCALE,
+                message: Vec::new(),
+            })?;
+            let date =
+                MessageDate::new(ctx.runtime, release, location, Some(name == "time"), style)
+                    .map_err(Error::invalid)?;
+            Ok(Format::Date(Box::new(date)))
         }
+        "list" if release >= 25 => {
+            let kind = match keyword.as_str() {
+                "" => Kind::Standard,
+                "or" => Kind::Or,
+                "unit" => Kind::Unit,
+                _ => {
+                    return Err(Error::invalid(format!(
+                        "Unexpected modifier for List: {style_text}"
+                    )));
+                }
+            };
+            let location = ctx.location.ok_or_else(|| Error {
+                status: abi::NULL_LOCALE,
+                message: vec![],
+            })?;
+            Ok(Format::List(Box::new(List::new(location, kind))))
+        }
+        _ if release >= 25 => super::temporal::compile(&name, &keyword, style, ctx)?
+            .map(|value| Format::Temporal(Box::new(value)))
+            .ok_or_else(|| Error::invalid(format!("unknown format type: {spelling}"))),
         _ => Err(Error::invalid(format!("unknown format type: {spelling}"))),
     }
 }

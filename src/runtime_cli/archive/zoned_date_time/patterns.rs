@@ -1,6 +1,9 @@
 //! Archive imports for immutable date-time patterns and locale names.
 
-use std::sync::Mutex;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use javawc::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
 use wasmtime::{ExternRef, Rooted, StructRef, error::Context};
@@ -20,10 +23,46 @@ fn entries<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Text
 }
 type Object = Rooted<StructRef>;
 
+#[derive(Clone)]
+enum Compiled {
+    Preset(&'static pattern::Preset),
+    Layout(Arc<pattern::Layout>),
+    Other(Arc<Pattern>),
+}
+
+impl std::ops::Deref for Compiled {
+    type Target = Pattern;
+
+    fn deref(&self) -> &Pattern {
+        match self {
+            Self::Preset(preset) => preset.pattern(),
+            Self::Layout(layout) => &layout.pattern,
+            Self::Other(pattern) => pattern,
+        }
+    }
+}
+
+impl Compiled {
+    fn fast_format(&self, value: abi::DateTime, available: i32) -> Option<Vec<u16>> {
+        match self {
+            Self::Preset(preset) => preset.format(value, available),
+            Self::Layout(layout) => layout.format(value, available),
+            Self::Other(_) => None,
+        }
+    }
+
+    fn fast_parse(&self, value: &[u16], resolver: abi::Resolver) -> Option<pattern::Resolved> {
+        match self {
+            Self::Preset(preset) => preset.parse_local(value, resolver),
+            Self::Layout(layout) => layout.parse_local(value, resolver),
+            Self::Other(_) => None,
+        }
+    }
+}
+
 struct Program {
     localized: Option<usize>,
-    pattern: std::borrow::Cow<'static, Pattern>,
-    preset: Option<&'static pattern::Preset>,
+    pattern: Compiled,
     names: pattern::Names<'static>,
     release: i32,
 }
@@ -31,8 +70,7 @@ struct Program {
 fn localized(release: i32, location: &[String; 4], style: usize) -> Program {
     let symbols = date_format::symbols(release, location);
     Program {
-        pattern: std::borrow::Cow::Owned(Pattern::localized(symbols.time_styles[style])),
-        preset: None,
+        pattern: Compiled::Other(Arc::new(Pattern::localized(symbols.time_styles[style]))),
         localized: Some(style),
         names: symbols.time_names(),
         release,
@@ -129,7 +167,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             builder(&caller, &handle)?
                 .lock()
                 .unwrap()
-                .append_formatter(child.map(|child| child.pattern.as_ref()), style);
+                .append_formatter(child.map(|child| &*child.pattern), style);
             Ok(())
         },
     )?;
@@ -227,8 +265,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 &mut caller,
                 Program {
                     localized: None,
-                    pattern: std::borrow::Cow::Owned(pattern),
-                    preset: None,
+                    pattern: Compiled::Other(Arc::new(pattern)),
                     names,
                     release,
                 },
@@ -246,8 +283,41 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 &mut caller,
                 Program {
                     localized: None,
-                    pattern: std::borrow::Cow::Borrowed(preset.pattern()),
-                    preset: Some(preset),
+                    pattern: Compiled::Preset(preset),
+                    names,
+                    release,
+                },
+            )
+        },
+    )?;
+    // Keys are the complete instruction stream. Locale data and guest
+    // handles stay in the individual formatter, never in this bounded cache.
+    let layouts = Mutex::new(HashMap::<[i64; 3], Arc<pattern::Layout>>::new());
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternLayout.name(),
+        move |mut caller: Caller<'_, T>, a: i64, b: i64, c: i64, locale: Object, release: i32| {
+            let key = [a, b, c];
+            let layout = {
+                let mut cache = layouts.lock().unwrap();
+                if let Some(layout) = cache.get(&key) {
+                    layout.clone()
+                } else {
+                    let layout =
+                        Arc::new(pattern::Layout::decode(key).context("invalid date-time layout")?);
+                    if cache.len() < 64 {
+                        cache.insert(key, layout.clone());
+                    }
+                    layout
+                }
+            };
+            let locale = locale::decimal_locale(&mut caller, &locale)?;
+            let names = date_format::symbols(release, &locale).time_names();
+            ExternRef::new(
+                &mut caller,
+                Program {
+                    localized: None,
+                    pattern: Compiled::Layout(layout),
                     names,
                     release,
                 },
@@ -268,8 +338,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             &mut caller,
                             Program {
                                 localized: None,
-                                pattern: std::borrow::Cow::Owned(pattern),
-                                preset: None,
+                                pattern: Compiled::Other(Arc::new(pattern)),
                                 names,
                                 release,
                             },
@@ -303,7 +372,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Program {
                     localized: None,
                     pattern: previous.pattern.clone(),
-                    preset: previous.preset,
                     names: date_format::symbols(previous.release, &locale).time_names(),
                     release: previous.release,
                 }
@@ -385,7 +453,7 @@ fn render<T>(
     let region = text(&mut caller, region)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        if let Some(text) = program.preset.and_then(|f| f.format(value, available)) {
+        if let Some(text) = program.pattern.fast_format(value, available) {
             Ok(text)
         } else {
             program.pattern.format(
@@ -459,7 +527,7 @@ fn temporal<T>(
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
         if zone.is_none()
-            && let Some(local) = program.preset.and_then(|f| f.parse_local(&value, resolver))
+            && let Some(local) = program.pattern.fast_parse(&value, resolver)
         {
             Ok(local)
         } else {

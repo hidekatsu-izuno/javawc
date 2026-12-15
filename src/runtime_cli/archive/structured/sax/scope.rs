@@ -41,6 +41,27 @@ impl Events {
         mut send: impl FnMut(i32, &[String], i32, i32) -> io::Result<()>,
     ) -> fastxml::error::Result<()> {
         match event {
+            XmlEvent::Declaration {
+                version,
+                encoding,
+                standalone,
+            } => {
+                let standalone = match standalone {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "",
+                };
+                send(
+                    abi::XML_DECLARATION,
+                    &[
+                        version.clone().unwrap_or_default(),
+                        encoding.clone().unwrap_or_default(),
+                        standalone.to_owned(),
+                    ],
+                    0,
+                    0,
+                )?;
+            }
             XmlEvent::StartElement {
                 name,
                 prefix,
@@ -76,13 +97,41 @@ impl Events {
                     prefix.map_or_else(|| name.to_string(), |prefix| format!("{prefix}:{name}"));
                 let names = self.name(prefix, name, qname, false)?;
                 let defaults = match &validity {
-                    validation::Event::Defaults(defaults) => defaults.as_slice(),
+                    validation::Event::Attributes(defaults, _) => defaults.as_slice(),
                     _ => &[],
                 };
                 let mut values = Vec::with_capacity(
                     3 + 4 * (attributes.len() + namespace_decls.len() + defaults.len()),
                 );
                 values.extend(element_names(&names, flags));
+                // fastxml separates namespace bindings from ordinary attributes.
+                // Emit bindings before explicit attributes and DTD defaults.
+                for ns in namespace_decls {
+                    let default = ns.prefix().is_empty();
+                    let declaration = self.scanner_namespaces || default;
+                    let aware = flags & abi::NAMESPACES != 0;
+                    if declaration && aware && flags & abi::NAMESPACE_PREFIXES == 0 {
+                        continue;
+                    }
+                    let qualified = if default {
+                        "xmlns".to_owned()
+                    } else {
+                        format!("xmlns:{}", ns.prefix())
+                    };
+                    let (uri, local) = if declaration && aware && flags & abi::XMLNS_URIS == 0 {
+                        ("", "")
+                    } else if self.scanner_namespaces {
+                        (XMLNS, if default { "xmlns" } else { ns.prefix() })
+                    } else {
+                        ("", qualified.as_str())
+                    };
+                    values.extend([
+                        uri.to_owned(),
+                        local.to_owned(),
+                        qualified,
+                        ns.uri().to_owned(),
+                    ]);
+                }
                 let mut expanded = HashSet::new();
                 for (qname, value) in attributes
                     .iter()
@@ -109,31 +158,23 @@ impl Events {
                     values.extend(names);
                     values.push(value.to_string());
                 }
-                for ns in namespace_decls {
-                    let default = ns.prefix().is_empty();
-                    let declaration = self.scanner_namespaces || default;
-                    let aware = flags & abi::NAMESPACES != 0;
-                    if declaration && aware && flags & abi::NAMESPACE_PREFIXES == 0 {
-                        continue;
-                    }
-                    let qualified = if default {
-                        "xmlns".to_owned()
-                    } else {
-                        format!("xmlns:{}", ns.prefix())
-                    };
-                    let (uri, local) = if declaration && aware && flags & abi::XMLNS_URIS == 0 {
-                        ("", "")
-                    } else if self.scanner_namespaces {
-                        (XMLNS, if default { "xmlns" } else { ns.prefix() })
-                    } else {
-                        ("", qualified.as_str())
-                    };
-                    values.extend([
-                        uri.to_owned(),
-                        local.to_owned(),
-                        qualified,
-                        ns.uri().to_owned(),
-                    ]);
+                // Attribute rows are four strings wide. One optional trailing
+                // flag string is ignored by older readers' integer division.
+                if let validation::Event::Attributes(_, declared) = &validity {
+                    let flags: String = values[3..]
+                        .chunks_exact(4)
+                        .map(|row| {
+                            let qname = &row[2];
+                            if defaults.iter().any(|(n, _)| n == qname) {
+                                '1'
+                            } else if declared.contains(qname) {
+                                '3'
+                            } else {
+                                '2'
+                            }
+                        })
+                        .collect();
+                    values.push(flags);
                 }
                 self.elements.push(Element { names, restore });
                 send(abi::START_ELEMENT, &values, line, column)?;

@@ -1,7 +1,6 @@
 //! Native support for Java printf-style formatting of guest values.
 
 mod number;
-mod pattern;
 
 use std::{collections::VecDeque, mem};
 
@@ -14,7 +13,7 @@ use super::{
     locale, message_format,
     string_case::{self, CaseData},
 };
-use pattern::{Failure, Flags, Part, Spec};
+use abi::pattern::{self, Failure, Flags, Part, Spec};
 
 type Handle = Rooted<ExternRef>;
 type Error = (Option<GuestArray>, Option<GuestArray>, i32, i32);
@@ -23,6 +22,17 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::TemplateFormatCheck.name(),
+        |mut caller: Caller<'_, T>, format: GuestArray, count: i32| -> Result<Error> {
+            let input = units(&mut caller, &format)?;
+            match pattern::validate_template(&input, count as usize) {
+                Ok(unused) => Ok((None, None, unused as i32, 0)),
+                Err(error) => failure(&mut caller, &format, error),
+            }
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::FormatterStart.name(),

@@ -434,6 +434,25 @@ impl<R: Read + Seek> Classes<R> {
             .then(|| self.archive.units()[0].path.as_str())
     }
 
+    pub(super) fn boot_versioned_paths(&self) -> std::collections::HashSet<&str> {
+        self.archive
+            .units()
+            .iter()
+            .filter(|unit| {
+                !unit.path.ends_with('/') && unit.manifest.get("Multi-Release").is_some()
+            })
+            .map(|unit| unit.path.as_str())
+            .collect()
+    }
+
+    pub(super) fn boot_container_versioned(&self, path: &str) -> bool {
+        self.archive.boot_container_versioned(path)
+    }
+
+    pub(super) fn boot_directory_manifests(&mut self) -> Result<Vec<(String, bytes::Bytes)>> {
+        self.archive.boot_directory_manifests()
+    }
+
     pub fn boot_paths(&self) -> Result<Vec<String>> {
         self.archive.boot_paths()
     }
@@ -535,6 +554,10 @@ impl<R: Read + Seek> Classes<R> {
         crate::wasm::archive_runtime::web::deployment_address(Some(
             &self.archive.units()[unit].path,
         ))
+    }
+
+    pub(super) fn has_split_packages(&self) -> bool {
+        !self.split_packages.is_empty()
     }
 
     pub fn split_package(&self, name: &str) -> bool {
@@ -1221,6 +1244,17 @@ impl<R: Read + Seek> Classes<R> {
                     .provides
                     .iter()
                     .any(|(name, _)| name == "java/nio/charset/spi/CharsetProvider")
+            })
+    }
+
+    pub(super) fn declares_xml_reader(&self) -> bool {
+        self.archive
+            .has_classpath_resource("META-INF/services/org.xml.sax.XMLReader")
+            || self.archive.named_modules().values().any(|module| {
+                module
+                    .provides
+                    .iter()
+                    .any(|(name, _)| name == "org/xml/sax/XMLReader")
             })
     }
 

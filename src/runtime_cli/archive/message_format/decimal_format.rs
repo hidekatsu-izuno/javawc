@@ -10,6 +10,65 @@ use super::{
 };
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::DecimalPattern.name(),
+        |mut caller: Caller<'_, T>, reference: Handle, template: GuestArray| {
+            let pattern = reference
+                .data(&caller)?
+                .and_then(|data| data.downcast_ref::<Decimal>())
+                .context("invalid DecimalFormat handle")?
+                .pattern();
+            char_array(&mut caller, &template, pattern.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::CompactFormatCompile.name(),
+        |mut caller: Caller<'_, T>,
+         base: GuestArray,
+         patterns: GuestArray,
+         rules: Option<GuestArray>,
+         release: i32| {
+            use crate::runtime_cli::archive::object::Payload;
+            let pattern = String::from_utf16_lossy(&units(&mut caller, &base)?);
+            let rules = rules
+                .map(|array| units(&mut caller, &array))
+                .transpose()?
+                .unwrap_or_default();
+            let mut inputs = Vec::new();
+            for index in 0..patterns.len(&caller)? {
+                let entry = patterns.get(&mut caller, index)?;
+                let Some(value) = entry.anyref().flatten() else {
+                    let message = format!("A null compact pattern encountered at index: {index}");
+                    return Ok((
+                        None,
+                        Some(char_array(&mut caller, &base, message.encode_utf16())?),
+                    ));
+                };
+                let string = value
+                    .as_struct(&caller)?
+                    .context("invalid compact pattern")?;
+                let field = string.payload_field(&mut caller, 0)?;
+                let chars = field
+                    .anyref()
+                    .flatten()
+                    .context("missing compact pattern")?
+                    .as_array(&caller)?
+                    .context("invalid pattern text")?;
+                inputs.push(String::from_utf16_lossy(&units(&mut caller, &chars)?));
+            }
+            match Decimal::custom_compact(
+                release,
+                &pattern,
+                &inputs,
+                &String::from_utf16_lossy(&rules),
+            ) {
+                Ok(decimal) => Ok((Some(ExternRef::new(&mut caller, decimal)?), None)),
+                Err(error) => Ok((None, Some(char_array(&mut caller, &base, error.message)?))),
+            }
+        },
+    )?;
     // Format.clone() may share the immutable pattern. Copy only on mutation.
     linker.func_wrap(
         MODULE,
@@ -51,7 +110,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             use javawc::wasm::archive_runtime::decimal_format::{COMPACT_LONG, COMPACT_SHORT};
             if matches!(style, COMPACT_SHORT | COMPACT_LONG) {
                 let data = decimal_symbols::format_symbols(&caller, &symbols)?;
-                let decimal = Decimal::compact(&data, style == COMPACT_LONG)
+                let decimal = Decimal::compact_template(&data, style == COMPACT_LONG)
+                    .cloned()
                     .context("no compact number patterns")?;
                 return Ok((Some(ExternRef::new(&mut caller, decimal)?), None));
             }

@@ -1021,6 +1021,14 @@ first occurrence of each nested URL. `tools.jar!/` searches nested libraries
 before the root of the archive. A relative `tools.jar` searches the root
 first. Direct runs can also use `jar:file:/path/to/tools.jar!/lib/`.
 Store nested libraries uncompressed so the Boot loader can open them.
+The directory view of `tools.jar!/lib/` inherits the manifest of `tools.jar`.
+If that archive has no manifest, `JarFile.getManifest()` returns null.
+For a library under `lib/`, the same method returns the library's own
+manifest, while `isMultiRelease()` reflects `tools.jar`. JavaWC embeds
+the directory manifests in Wasm and shares identical bytes across views.
+For a multi-release `tools.jar`, both `tools.jar` and `tools.jar!/` open
+the root with the JDK runtime version. Directories and nested libraries
+expose the base version through `JarFile.getVersion()`.
 [Compare nested paths](../tests/compare-boot-nested-paths.sh) using the Spring
 Boot loader JAR as the first argument.
 
@@ -1171,8 +1179,17 @@ when the system loader cannot find the resource.
 The virtual JAR for a Boot classes directory preserves explicit
 `META-INF/versions/<release>/` paths and ZIP entry order. These paths are
 available through `JarURLConnection` and `JarFile` even when the release is
-newer than the target. Only nested multi-release libraries select a version
-for a logical name within the Boot child class path. Run
+newer than the target. Within the Boot child class path, a classes directory
+uses base entries. Spring Boot Loader 4.2.0 selects versioned entries in a
+nested library when its manifest contains the `Multi-Release` attribute,
+even when the value is `false`. The ordinary JDK loader requires `true`.
+
+The nested library's `JarFile.getVersion()` reports the base version (8).
+`isMultiRelease()` reflects the containing deployment manifest, while
+`getManifest()` returns the library's own manifest. Use
+`getJarEntry(name).getRealName()` to identify the selected physical entry.
+The classes directory exposes the outer manifest without adding an entry
+to the directory's ZIP listing. Run
 [`bash tests/compare-boot-versions.sh /path/to/spring-boot-loader.jar`](../tests/compare-boot-versions.sh)
 to compare both layouts with the packaged launcher.
 
@@ -1455,7 +1472,7 @@ Local manifest dependencies include the URL query in the file name, as
 in OpenJDK's Unix file loader. For example, `lib.jar?rev=2` looks for a
 file with that literal name. Percent escapes are decoded and `+` stays
 literal. The comparison in `tests/compare-runtime.sh --manifest-queries`
-covers transitive dependencies and resource order and awaits execution.
+covers transitive dependencies and resource order.
 
 Class path URL deduplication ignores fragments. When the first reference
 to a JAR contains a fragment, Java 8 and 11 skip that JAR. Java 17, 21
@@ -1498,8 +1515,8 @@ for both interface orders.
 Non-array reference types in descriptors retain their nominal identity when
 the corresponding optional class is absent. When a compiled class's verified
 use needs such a dependency, initialization can raise the Java linkage error
-while load-only lookup remains available. A missing required superclass
-still produces a link error during archive compilation.
+while load-only lookup remains available. A missing superclass can also surface
+at launch or when an instruction first resolves a dependent class.
 [Optional descriptor comparison](../tests/fixtures/OptionalReferenceLinkageProbe.java)
 · [Optional verification comparison](../tests/fixtures/OptionalVerificationProbe.java)
 
@@ -3256,14 +3273,18 @@ a shared file removes it from the cache. Each stream close checks the current
 `useCaches` value. Disabling caching after opening a stream therefore
 closes the underlying file on stream close, even for a shared file. The comparison in
 `tests/compare-runtime.sh --jar-runtime-fragment` covers both sources,
-missing entries, cache invalidation and reopening. Execution is pending.
+missing entries, cache invalidation and reopening on Java 21 and 25.
+On Linux, append `--measure` to check that the probe creates one native
+artifact in an empty AOT cache and reuses it in a second process. The
+dispatcher checks the Java class and Wasm type before taking a local
+implementation, preserving overrides on subclasses from other loaders.
 
 A JAR connection decodes consecutive percent escapes as strict UTF-8 when
 the connection is created. A literal plus sign stays unchanged. Malformed
 UTF-8 raises `IllegalArgumentException`. A truncated escape raises
 `StringIndexOutOfBoundsException` on Java 8, `IndexOutOfBoundsException`
 on Java 11 and 17, and `IllegalArgumentException` on Java 21 and 25.
-The additional cases in `--jar-relative-resources` are pending comparison.
+The additional cases in `--jar-relative-resources` were compared on Java 21 and 25.
 Recompile existing Wasm artifacts to use the new exception mapping.
 
 An explicit class path lookup such as `META-INF/versions/17/config.txt`
@@ -3821,8 +3842,20 @@ source. For split packages, the loader keeps the metadata of the
 first package definition. A sealed package rejects classes from a different
 code source. Named archive modules use their module location for sealing.
 
+For archive classes, sealing checks cover the superclass and inherited
+interfaces before static initialization starts. A rejected load throws
+`SecurityException` again on retry. Loading a marker interface during
+this check does not run its initializer. Run
+[`bash tests/compare-package-hierarchy.sh`](../tests/compare-package-hierarchy.sh)
+to compare direct construction with `Class.forName` calls that enable or
+defer initialization. The same probe checks missing dependencies, array
+creation, casts and `instanceof`. Null operands skip package registration
+for type checks. Reference arrays resolve their component hierarchy before
+the negative-length check without initializing the component class.
+
 Run `bash tests/compare-loader-package.sh` to compare split packages in both
-load orders. A URL pointing inside a JAR directory is itself the code source.
+load orders. With the JDK URL handler, a URL pointing inside a JAR directory
+is itself the code source.
 The outer manifest supplies neither attributes nor sealing for this search
 root. For the default handler, Java 11 and later treat a URL ending at
 `!/` as the archive itself, including its manifest class path. Java 8
@@ -3830,11 +3863,18 @@ treats that URL as a directory.
 
 With Spring Boot Loader 4.2.0, a nested library cannot retroactively seal
 a package that the application loader has already defined as unsealed.
+For directories on `PropertiesLauncher`'s `loader.path`, package attributes
+come from the enclosing archive. For example, `tools.jar!/probe` uses
+the main attributes and package sections of `tools.jar`. The directory
+remains the code source for sealing checks. An archive without a manifest
+supplies no package attributes. The [nested path comparison](../tests/compare-boot-nested-paths.sh)
+also loads a second class in that package from the application classes directory.
 The system loader and external file URLs retain the JDK's sealing checks.
 With a mixed `loader.path`, the loader may define a package from the manifest
 of a nested copy of a class before loading the class from an external file.
 Run [`bash tests/compare-boot-packages.sh /path/to/spring-boot-loader.jar`](../tests/compare-boot-packages.sh)
-to compare load order, metadata and sealing errors.
+to compare load order, metadata, sealing errors, repeated loads and
+static initialization.
 [JAR package sealing](https://docs.oracle.com/en/java/javase/25/docs/specs/jar/jar.html#package-sealing)
 
 `ModuleLayer.boot()` exposes the resolved modules and their defining class
@@ -3942,7 +3982,28 @@ selected JDK. Source file and line information follows the OpenJDK
 builds used for comparison and can vary across JDK updates.
 The compiler uses known receiver classes to narrow the implicit
 constructor lookup in `Class.newInstance()` and retains unrestricted
-lookup for unknown receivers.
+lookup for unknown receivers. This can include constructors that reference
+CDI request scopes. Command archives link the same request-context imports
+as HTTP deployments. Their manual scopes are keyed by Java thread and
+their container-managed scope is inactive. Run
+`bash tests/compare-runtime.sh --archive-constructors` to compare application
+and platform constructor lookup, class initialization order and a callee
+that replaces entries in the caller's arrays.
+
+For a fresh local `Class[]` initialized with up to 32 class literals, the
+compiler can restrict reflective lookup to the classes stored in the array.
+It can also follow `Class.getName()` into `Class.forName()`, including local
+`String[]` initializers that mix class names and string literals. It retains
+the actual class loading and initialization operations. An unknown producer,
+a write after initialization or an escaping alias disables the array bound.
+
+For a known list mixing installed and optional classes, the linker retains
+the constructors of the installed candidates. A name absent from the archive
+still goes through the initiating loader's runtime lookup. The compiler
+cannot infer a complete set of binary names from the installed subset.
+`bash tests/compare-optional-plugins.sh` checks a plain JAR, a Spring Boot
+fat JAR and an executable WAR. Add `--defined` to compare a missing class
+before and after `Lookup.defineClass` installs it from an embedded resource.
 
 When forward branches select among class literals or constant names passed
 to `Class.forName`, the compiler can retain the candidates across a stack
@@ -5577,9 +5638,14 @@ Run `bash tests/compare-servlet.sh --library-loader` to compare isolated
 `URLClassLoader` instances created from `ServletContext.getResource()`.
 The test uses the application classes directory and two JARs directly under
 `WEB-INF/lib`, including a name containing a space. It checks resource
-visibility, class identity, code sources and package sealing after moving the
-original WAR and its staging directory away. Both core Wasm and the WASI
-HTTP component use the compiled class path.
+visibility, class identity, code sources and package sealing. Each request
+creates three fresh loaders. Two reflective calls to each class's static method
+return counter values 41 and 42 on both requests. This checks initialization
+and static state across successive loads of the same binary name.
+
+Both comparisons move the WAR and its staging directory away before starting
+javawc. Core Wasm and the WASI HTTP component each matched Tomcat 11.0.27
+on OpenJDK 25 for 11 library requests and two loader requests.
 
 The default servlet serves embedded files from the WAR and from
 `META-INF/resources` in `WEB-INF/lib` JARs. WAR files take precedence over
@@ -7102,7 +7168,11 @@ When a response contains multiple `Location` fields, `HttpClient` follows
 the first and `HttpURLConnection` follows the last. For relative redirects,
 `HttpClient` uses URI path normalization. `HttpURLConnection` preserves
 empty path segments when resolving a URL, so `child//next` can reach a
-different endpoint. Run `bash tests/compare-runtime.sh --http-redirect-target`
+different endpoint. For both direct URLs and redirects, `HttpURLConnection`
+also sends literal percent signs in paths and queries, including incomplete
+escapes such as `%Q0` and a trailing `%`. The fragment stays local.
+`HttpClient` checks escape syntax when parsing the URI.
+Run `bash tests/compare-runtime.sh --http-redirect-target`
 to compare the actual request targets against OpenJDK.
 
 For a followed redirect, the runtime distinguishes malformed URI syntax,
@@ -7867,6 +7937,17 @@ text separated by a discarded comment. The factory also accepts the SAX
 namespaces feature and the Apache include-comments and create-cdata-nodes
 features. Unsupported feature names raise `ParserConfigurationException`.
 [Builder options comparison](../tests/compare-dom-builder-options.sh)
+
+[DocumentBuilder external subsets](../tests/fixtures/DomExternalDtdProbe.java)
+can come from a character or byte stream returned by `EntityResolver` or
+`EntityResolver2`. The former receives a system ID resolved against the
+document URI. The latter receives the base URI and literal system ID separately.
+`reset()` clears the resolver. The runtime does not open external system IDs
+automatically. An absent resolver or a null result leaves the subset unloaded.
+Internal declarations take precedence over external declarations. External
+attributes, ID types, entities and notations are available to the DOM, while
+`DocumentType.getInternalSubset()` retains only the original internal subset.
+
 `newDocument()` creates an empty document whose elements, text, CDATA,
 comments, processing instructions, and fragments can be inserted, moved,
 replaced, or removed through the standard DOM interfaces. Child and
@@ -7879,9 +7960,60 @@ runtime DOM node types support shallow and deep cloning and cross-document
 import. `adoptNode()` moves a node and its subtree to another document while
 preserving the existing node objects and live lists. Adopted elements keep
 their ID attribute types, and ID lookup registrations belong to the
-document that registered them. DTD and schema attribute defaults and types,
-DOM user-data callbacks, and the remaining JAXP factories and configuration
-are in progress.
+document that registered them. Schema-based attribute defaults and types
+and the remaining JAXP factories and configuration are in progress.
+
+The [copy handler probe](../tests/fixtures/DomCopyHandlerProbe.java) compares
+`UserDataHandler` calls on elements, attributes, attribute value nodes,
+text, comments, fragments and documents. Clones notify the parent before its
+children and attributes. Imports notify attributes before the element and
+then process its children. A document clone reports `NODE_CLONED` on the
+document and `NODE_IMPORTED` on its descendants. Java handlers run outside
+the arena lock and may start another copy or throw an exception.
+
+The [copy mutation probe](../tests/fixtures/DomCopyMutationProbe.java)
+covers source edits during callbacks, destination edits during import,
+and a conflicting document element. A document that has registered a handler
+uses an iterative traversal. The runtime reads each next sibling after
+the preceding subtree finishes, so insertions and removals affect the copy.
+Documents without handlers retain the bulk snapshot path. On cross-document
+adoption the root's user data moves with it. Descendant data stays scoped to
+each document and becomes visible again on return.
+
+The [adoption comparison](../tests/fixtures/DomCopyAdoptProbe.java) checks
+`getOwnerDocument()` during and after a handler that adopts a provisional
+element. A clone resumes with its original document. An import keeps the
+new owner and checks for a document mismatch when attaching each child.
+The [write comparison](../tests/fixtures/DomCopyWriteProbe.java) checks
+that an existing attribute map is shared during notification. Attributes
+created on a clone without a map belong to the clone. A child appended to
+an initially empty clone during notification disappears when copying resumes.
+Editing a nonempty shared child list and subsequent mutations of children
+whose owner changed while still linked to the source remain unverified.
+
+The [Level 3 probe](../tests/fixtures/DomLevel3Probe.java) covers document
+metadata, renaming, user data and normalization of comments and CDATA.
+The [DTD probe](../tests/fixtures/DomDtdProbe.java) covers internal entity
+and notation declarations. The [attribute type comparison](../tests/fixtures/DomAttributeTypeProbe.java)
+covers internal `ATTLIST` declarations, token normalization, ID registration,
+default and fixed values, and the differences between cloning and importing.
+Element and attribute nodes implement `TypeInfo` directly. DTD type names
+and manually assigned ID flags are independent. [Default and fixed attribute values](../tests/fixtures/DomAttributeEntityProbe.java)
+support numeric, predefined and nested internal general entity references.
+DOM, synchronous LS and validating SAX (CDATA attributes) share the same
+expander. It limits each internal subset to 64,000 general references,
+16 MiB of cumulative replacement text and 64 nested references. It rejects
+external references in defaults without fetching them.
+
+The [DTD section probe](../tests/fixtures/DomDtdSectionsProbe.java) compares
+`DocumentBuilder` expansion of local parameter entities in the internal and
+resolver-supplied external subsets. External subsets can insert parameter
+values inside declarations and select nested `INCLUDE` and `IGNORE` sections.
+Ignored text is skipped without interpreting its references. The parameter
+expander allows up to 64 levels of nesting, 64,000 references and 16 MiB
+of cumulative replacement text across both subsets. These are runtime limits.
+Parameter entities backed by external resources and nested resource loading
+remain unsupported.
 
 The [DOM extension probes](../tests/compare-dom-extensions.sh) compare these
 operations against the target JDK.
@@ -7889,22 +8021,122 @@ operations against the target JDK.
 - `DocumentTraversal` supplies bidirectional node iterators and tree walkers
   over the existing document. The type mask runs before the Java filter.
   Rejecting a node prunes its subtree for a walker. An iterator still visits
-  its descendants. Automatic cursor repair after node removal is incomplete.
+  its descendants. When a subtree containing the iterator reference is
+  removed, forward iteration resumes after the preceding node. Backward
+  iteration resumes before the following node, falling back to the
+  predecessor at the end. Removing the iterator root preserves its cursor.
+  The original document holds weak cursor registrations. Adoption into
+  another document does not transfer them.
+  [Iterator comparison](../tests/fixtures/DomIteratorProbe.java)
 - `DocumentRange` supports selection, boundary offsets, positions before and
   after siblings, common ancestors, collapse, cloning, detachment and text
-  across nodes. Character offsets count UTF-16 units. Live adjustment during
-  edits, content extraction, deletion and insertion remain incomplete.
+  across nodes. Character offsets count UTF-16 units. The runtime can compare
+  boundaries, clone, extract, delete, insert and surround content. Each
+  document tracks active ranges, including clones, until `detach()`.
+  Direct text insertions and deletions shift offsets. Whole-value changes,
+  including `appendData` and `splitText`, reset offsets on the affected
+  text node. Direct child edits adjust parent offsets. Removing or moving a
+  selected subtree leaves its internal boundaries at the original removal
+  position. Inserting a document fragment collapses its internal boundaries
+  at the start of the emptied fragment. Normalization and text replacement
+  update boundaries in the order that nodes are merged or removed. With
+  `comments` disabled, `normalizeDocument()` keeps the following text node
+  when a removed comment joins two text runs. As in OpenJDK, selecting the
+  contents of a leaf counts its children (zero), while explicit character
+  offsets count UTF-16 units. Insertion, deletion, extraction and surrounding
+  content update other active ranges in the document. When insertion splits
+  a text node, offsets strictly beyond the split follow the new tail.
+  Extracting across branches under a detached element may raise
+  `RangeException` after content has moved into the fragment. The
+  [range comparison](../tests/fixtures/DomRangeEditProbe.java) checks
+  the resulting selection and the moved nodes.
 - `DOMImplementationRegistry` supports built-in XML, Core, LS, Events,
   MutationEvents, Traversal and Range feature queries and explicitly added
   sources. It does not discover providers from the system property or service
   descriptors. Provider objects share the runtime DOM implementation.
 - `DOMImplementationLS` supplies input and output objects, synchronous parsing
-  from a reader, byte stream or string, and serialization to a string, writer
-  or byte stream. URI access, asynchronous loading, schema validation,
-  filtering and configuration are incomplete.
+  from a reader, byte stream, nonempty string or system ID, in that order.
+  Relative input system IDs are resolved against the supplied base URI.
+  Serialization supports strings and chooses a writer, byte stream or system
+  ID in that order for `LSOutput`. File streams opened by the runtime are
+  closed after use. Local file access uses the filesystem mounts. Other
+  [system IDs](../tests/compare-dom-uri.sh) use the runtime URL handlers,
+  including archive resources, HTTP and [application URL handlers](../tests/fixtures/DomHandlerProbe.java).
+  The parser closes readers and registered byte inputs after filter callbacks.
+  A byte input that fails on its first read is not registered. Parse failures
+  retain the input exception as their cause. For a close failure javawc
+  retains the Java exception directly, while OpenJDK wraps it in an internal
+  Xerces exception. The serializer flushes caller and URL output streams
+  without closing them. It sets HTTP PUT without reading the response.
+  In the loopback comparison OpenJDK returned `true` even when the server
+  received no PUT body. Applications requiring delivery confirmation should
+  use an explicit HTTP request and check the response.
+  The parser reads Java input in chunks of up to 4096 bytes or UTF-16 code
+  units. It retains the decoded prolog through the first element for DTD
+  metadata. As `fastxml` produces events, the runtime updates the DOM and
+  calls [parser filters](../tests/fixtures/DomFilterProbe.java). `startElement`
+  receives a detached element with its attributes and no children.
+  `acceptNode` sees the processed subtree before later siblings are added.
+  `FILTER_INTERRUPT` returns the document at that point. The parser
+  [reports syntax errors](../tests/fixtures/DomFilterErrorProbe.java) when
+  traversal reaches the end of the valid prefix, including errors in rejected
+  subtrees. [Filter interruption and abort](../tests/fixtures/DomStreamingProbe.java)
+  stop subsequent stream reads. Decoding can read ahead, so the exact
+  number of bytes consumed can differ from OpenJDK.
+  Serializer filters operate on a copy. As in OpenJDK, asynchronous parser
+  creation raises `NOT_SUPPORTED_ERR`. Full schema validation is incomplete.
 - `DocumentEvent` creates generic and mutation events. Explicit dispatch
   supports capture, target and bubble phases, cancellation and listener
-  removal. Tree edits do not yet generate mutation events automatically.
+  removal. Direct character data and attribute edits generate
+  `DOMCharacterDataModified` or `DOMAttrModified`, followed by
+  `DOMSubtreeModified`. This includes attribute replacement through
+  `NamedNodeMap`. During a [namespace prefix change](../tests/fixtures/DomAttributeEventProbe.java),
+  listeners see the renamed attribute detached, reattached with its old
+  value, then updated. The Java attribute wrapper retains its identity.
+  [Mutation comparison](../tests/fixtures/DomMutationProbe.java)
+- Child edits validate the request before calling Java listeners. Removal
+  events run while the child still has its old parent. Insertion events run
+  after linking the child. Moves notify both parents. Document membership
+  notifications visit descendants in preorder and do not bubble.
+  For edits inside attributes the runtime counts attribute listeners per
+  document. [Child edit comparison](../tests/fixtures/DomChildMutationProbe.java)
+- During document root replacement, insertion and removal listeners see
+  both elements in the child list. `getDocumentElement()` still returns the
+  original element through the final subtree notification. Range offsets
+  update after insertion notifications and before removal notifications.
+  [Document replacement comparison](../tests/fixtures/DomDocumentEditProbe.java)
+- Adoption removes the node from its original parent or owner element before
+  transferring it. This fires removal events and adjusts ranges in the source
+  tree. Listeners belong to the document where they were registered. They
+  become active again if the node returns to that document. Dispatch takes
+  a snapshot of the document and ancestor path before invoking callbacks.
+  [Adoption comparison](../tests/fixtures/DomAdoptEventProbe.java)
+- Range extraction and deletion notify listeners across text and element
+  boundaries. The runtime copies partially selected branches and moves
+  fully selected nodes into the fragment. It visits the right boundary in
+  reverse order and prepends each node to preserve document order. If a
+  selection spans containers, an empty text prefix or suffix still contributes
+  a text node to cloned and extracted fragments.
+  [Boundary comparison](../tests/fixtures/DomRangeBoundaryProbe.java)
+- Inserting into text notifies listeners about the shortened text, then
+  the new content and the trailing text. Other ranges follow the split.
+  Wrapping accepts partial text when both ends resolve to the same parent.
+  [Range event comparison](../tests/fixtures/DomRangeMutationProbe.java)
+- Document and attribute boundaries use child offsets. The runtime exposes
+  an inline attribute value as a text child when a range first needs it.
+  For a selection inside one CDATA section, comment or processing instruction,
+  OpenJDK checks character offsets but clones, extracts or deletes whole nodes.
+  The difference between the offsets determines how many consecutive nodes
+  to visit, starting at the container itself. A partial boundary across
+  containers leaves these node values intact.
+  [Node kind comparison](../tests/fixtures/DomRangeNodeProbe.java)
+- When a document has listeners, `normalize()`, `normalizeDocument()` and
+  container `setTextContent()` use individual edits so callbacks see the
+  intermediate tree. Without listeners, Rust applies the edits in bulk.
+  Removing a comment between text runs preserves the following text node.
+  `normalizeDocument()` honors the comments and CDATA settings, while
+  `normalize()` preserves both node kinds.
+  [Normalization comparison](../tests/fixtures/DomNormalizeMutationProbe.java)
 - Applications can implement `DocumentView` and `AbstractView`. Ordinary XML
   documents do not implement `DocumentView`, consistent with the JDK XML
   builder. UI and mouse event interfaces are available for application
@@ -7925,6 +8157,10 @@ Diagnostic text and locations differ from OpenJDK. External schema
 retrieval, imports, includes, multiple schemas, `ValidatorHandler`, and
 validation during DOM or SAX parsing remain unsupported.
 [Local schema comparison](../tests/compare-xml-validation.sh)
+
+The SAX1 adapters, SAX2 filters, namespace contexts, attribute and locator
+helpers share the XML reader infrastructure. The [SAX comparisons](../tests/compare-runtime.sh)
+use `--sax-api`. Diagnostic localization is incomplete.
 
 `SAXParserFactory` creates SAX parsers that read a Java `Reader` or
 `InputStream` and deliver fastxml events to Java handlers as parsing proceeds.

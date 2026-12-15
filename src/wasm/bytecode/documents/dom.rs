@@ -1,7 +1,9 @@
 //! The Java DOM object model over the runtime's stable node IDs.
 
 mod extensions;
-use extensions::Direction::*;
+pub(super) use extensions::filter_event;
+pub(super) mod level3;
+use extensions::{Direction::*, events::Mutation};
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -20,6 +22,7 @@ use crate::wasm::bytecode::{
 
 pub(in crate::wasm::bytecode) const EXCEPTION_CODE: u32 = THROWABLE_FIELDS.len() as u32;
 
+const REPLACED_CHILD: u32 = 10;
 const NODES: &str = "()Lorg/w3c/dom/NodeList;";
 const ATTRIBUTES: &str = "()Lorg/w3c/dom/NamedNodeMap;";
 const DOCUMENT: &str = "()Lorg/w3c/dom/Document;";
@@ -45,7 +48,12 @@ pub(super) enum Query {
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Extension(extensions::Action),
+    Level3(level3::Action),
     NewDocument,
+    NewDoctype,
+    DoctypeOwner,
+    DeclarationMap(Class),
+    ReadOnly,
     Create(i32),
     Select(i32, Query),
     Text(i32, Query),
@@ -70,11 +78,71 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (Document | DocumentImpl, "getInputEncoding", STRING) => Self::Text(doc::DOM_INPUT_ENCODING, Query::NoName),
+        (Document | DocumentImpl, "getXmlEncoding", STRING) => Self::Text(doc::DOM_XML_ENCODING, Query::NoName),
+        (Document | DocumentImpl, "getXmlVersion", STRING) => Self::Text(doc::DOM_VERSION, Query::NoName),
+        (Document | DocumentImpl, "getDocumentURI", STRING) => Self::Text(doc::DOM_URI, Query::NoName),
+        (Document | DocumentImpl, "setDocumentURI", SET_STRING) => Self::Set(doc::DOM_URI),
+        (Document | DocumentImpl, "setXmlVersion", SET_STRING) => Self::Set(doc::DOM_VERSION),
+        (Document | DocumentImpl, "getXmlStandalone", "()Z") => Self::Int(doc::DOM_STANDALONE),
+        (Document | DocumentImpl, "setXmlStandalone", "(Z)V") => Self::Level3(level3::Action::Standalone),
+        (Document | DocumentImpl, "renameNode", "(Lorg/w3c/dom/Node;Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Level3(level3::Action::Rename),
+        (Document | DocumentImpl, "getDomConfig", "()Lorg/w3c/dom/DOMConfiguration;") => Self::Level3(level3::Action::Config),
+        (Node | NodeImpl, "isSupported", "(Ljava/lang/String;Ljava/lang/String;)Z") => Self::Level3(level3::Action::Feature(false)),
+        (Node | NodeImpl, "getFeature", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Object;") => Self::Level3(level3::Action::Feature(true)),
+        (Node | NodeImpl, "getUserData", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Level3(level3::Action::Data(false)),
+        (Node | NodeImpl, "setUserData", "(Ljava/lang/String;Ljava/lang/Object;Lorg/w3c/dom/UserDataHandler;)Ljava/lang/Object;") => Self::Level3(level3::Action::Data(true)),
+        (UserDataHandler, "handle", "(SLjava/lang/String;Ljava/lang/Object;Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Abstract),
+        (Element | ElementImpl | Attr | AttrImpl, "getSchemaTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::Level3(level3::Action::Type),
+        (AttrImpl | ElementImpl, "getTypeName", STRING) => Self::Text(doc::DOM_TYPE_NAME, Query::NoName),
+        (AttrImpl | ElementImpl, "getTypeNamespace", STRING) => Self::Text(doc::DOM_TYPE_NAMESPACE, Query::NoName),
+        (TypeInfo | DomTypeImpl, "getTypeName" | "getTypeNamespace", STRING) => Self::Level3(level3::Action::NoType),
+        (TypeInfo | DomTypeImpl | AttrImpl | ElementImpl, "isDerivedFrom", "(Ljava/lang/String;Ljava/lang/String;I)Z") => Self::Level3(level3::Action::NotDerived),
+        (DOMConfiguration | DomConfigImpl, "getParameterNames", "()Lorg/w3c/dom/DOMStringList;") => Self::Level3(level3::Action::Names),
+        (DOMConfiguration | DomConfigImpl, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Level3(level3::Action::Parameter(0)),
+        (DOMConfiguration | DomConfigImpl, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Level3(level3::Action::Parameter(1)),
+        (DOMConfiguration | DomConfigImpl, "canSetParameter", "(Ljava/lang/String;Ljava/lang/Object;)Z") => Self::Level3(level3::Action::Parameter(2)),
+        (DOMStringList | DomConfigImpl, "item", "(I)Ljava/lang/String;") => Self::Level3(level3::Action::Item),
+        (DOMStringList | DomConfigImpl, "getLength", "()I") => Self::Level3(level3::Action::Count),
+        (DOMStringList | DomConfigImpl, "contains", "(Ljava/lang/String;)Z") => Self::Level3(level3::Action::Contains),
+        (DOMLocator, "getLineNumber" | "getColumnNumber" | "getByteOffset" | "getUtf16Offset", "()I") => Self::Extension(extensions::Action::Abstract),
+        (DOMLocator, "getRelatedNode", XML_NODE) => Self::Extension(extensions::Action::Abstract),
+        (DOMLocator, "getUri", STRING) => Self::Extension(extensions::Action::Abstract),
+        (DOMError, "getSeverity", "()S") => Self::Extension(extensions::Action::Abstract),
+        (DOMError, "getMessage" | "getType", STRING) => Self::Extension(extensions::Action::Abstract),
+        (DOMError, "getRelatedException" | "getRelatedData", "()Ljava/lang/Object;") => Self::Extension(extensions::Action::Abstract),
+        (DOMError, "getLocation", "()Lorg/w3c/dom/DOMLocator;") => Self::Extension(extensions::Action::Abstract),
+        (DOMErrorHandler, "handleError", "(Lorg/w3c/dom/DOMError;)Z") => Self::Extension(extensions::Action::Abstract),
+        (NameList, "getName" | "getNamespaceURI", "(I)Ljava/lang/String;") => Self::Extension(extensions::Action::Abstract),
+        (NameList, "getLength", "()I") => Self::Extension(extensions::Action::Abstract),
+        (NameList, "contains", "(Ljava/lang/String;)Z") => Self::Extension(extensions::Action::Abstract),
+        (NameList, "containsNS", "(Ljava/lang/String;Ljava/lang/String;)Z") => Self::Extension(extensions::Action::Abstract),
         (Builder, "newDocument", DOCUMENT) => Self::NewDocument,
-        (Document | DocumentImpl, "normalizeDocument", "()V") => Self::Normalize,
+        (Document | DocumentImpl, "normalizeDocument", "()V") => Self::Level3(level3::Action::Normalize),
         (Document | DocumentImpl, "getStrictErrorChecking", "()Z") => Self::Int(doc::STRICT_ERROR_CHECKING),
         (Document | DocumentImpl, "setStrictErrorChecking", "(Z)V") => Self::SetStrict,
         (Document | DocumentImpl, "getDocumentElement", XML_ELEMENT) => Self::Select(doc::ROOT, Query::NoName),
+        (DOMImplementation | DomProvider, "createDocumentType", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/DocumentType;") => Self::NewDoctype,
+        (Document | DocumentImpl, "getDoctype", "()Lorg/w3c/dom/DocumentType;") => Self::Select(doc::XML_DOCTYPE, Query::NoName),
+        (Document | DocumentImpl, "createEntityReference", "(Ljava/lang/String;)Lorg/w3c/dom/EntityReference;") => Self::Create(doc::XML_ENTITY_REFERENCE),
+        (DocumentTypeImpl, "getOwnerDocument", DOCUMENT) => Self::DoctypeOwner,
+        (DocumentType | DocumentTypeImpl, "getName", STRING) => Self::Text(doc::NAME, Query::NoName),
+        (DocumentType | DocumentTypeImpl, "getEntities", ATTRIBUTES) => Self::DeclarationMap(EntityMapImpl),
+        (DocumentType | DocumentTypeImpl, "getNotations", ATTRIBUTES) => Self::DeclarationMap(NotationMapImpl),
+        (DocumentType | DocumentTypeImpl, "getInternalSubset", STRING) => Self::Text(doc::DTD_SUBSET, Query::NoName),
+        (DocumentType | DocumentTypeImpl | Entity | EntityImpl | Notation | NotationImpl, "getPublicId", STRING) => Self::Text(doc::DTD_PUBLIC, Query::NoName),
+        (DocumentType | DocumentTypeImpl | Entity | EntityImpl | Notation | NotationImpl, "getSystemId", STRING) => Self::Text(doc::DTD_SYSTEM, Query::NoName),
+        (Entity | EntityImpl, "getNotationName", STRING) => Self::Text(doc::DTD_NOTATION, Query::NoName),
+        (Entity | EntityImpl, "getXmlEncoding", STRING) => Self::Text(doc::DTD_ENCODING, Query::NoName),
+        (Entity | EntityImpl, "getXmlVersion", STRING) => Self::Text(doc::DTD_VERSION, Query::NoName),
+        (Entity | EntityImpl, "getInputEncoding", STRING) => Self::Text(doc::DTD_INPUT, Query::NoName),
+        (EntityMapImpl | NotationMapImpl, "getLength", "()I") => Self::Int(if class == EntityMapImpl {doc::XML_ENTITY} else {doc::XML_NOTATION}),
+        (EntityMapImpl | NotationMapImpl, "item", "(I)Lorg/w3c/dom/Node;") => Self::Select(if class == EntityMapImpl {doc::XML_ENTITY} else {doc::XML_NOTATION}, Query::Index),
+        (EntityMapImpl | NotationMapImpl, "getNamedItem", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Select(if class == EntityMapImpl {doc::XML_ENTITY} else {doc::XML_NOTATION}, Query::Name),
+        (EntityMapImpl | NotationMapImpl, "getNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::Select(if class == EntityMapImpl {doc::XML_ENTITY} else {doc::XML_NOTATION}, Query::Namespace),
+        (EntityMapImpl | NotationMapImpl, "setNamedItem" | "setNamedItemNS", NODE_ARG) => Self::ReadOnly,
+        (EntityMapImpl | NotationMapImpl, "removeNamedItem", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::ReadOnly,
+        (EntityMapImpl | NotationMapImpl, "removeNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::ReadOnly,
         (Document | DocumentImpl, "createElement", "(Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::ELEMENT),
         (Document | DocumentImpl, "createElementNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Create(doc::DOM_CREATE_ELEMENT_NS),
         (Document | DocumentImpl, "createAttribute", "(Ljava/lang/String;)Lorg/w3c/dom/Attr;") => Self::Create(doc::XML_ATTRIBUTE),
@@ -128,6 +196,7 @@ impl Op {
         (NamedNodeMap | AttributeMapImpl, "setNamedItemNS", NODE_ARG) => Self::EditAttribute(doc::DOM_ATTACH_ATTRIBUTE_NS, Query::NoName),
         (NamedNodeMap | AttributeMapImpl, "removeNamedItem", "(Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::EditAttribute(doc::DOM_REMOVE_NAMED_ITEM, Query::Name),
         (NamedNodeMap | AttributeMapImpl, "removeNamedItemNS", "(Ljava/lang/String;Ljava/lang/String;)Lorg/w3c/dom/Node;") => Self::EditAttribute(doc::DOM_REMOVE_NAMED_ITEM_NS, Query::Namespace),
+        (Node | NodeImpl, "getBaseURI", STRING) => Self::Text(doc::DOM_BASE_URI, Query::NoName),
         (Node | NodeImpl, "getNodeName", STRING) => Self::Text(doc::NAME, Query::NoName),
         (Node | NodeImpl, "getLocalName", STRING) => Self::Text(doc::LOCAL_NAME, Query::NoName),
         (Node | NodeImpl, "lookupNamespaceURI", STRING_ARG) => Self::Text(doc::LOOKUP_NAMESPACE, Query::Name),
@@ -284,6 +353,15 @@ impl Op {
         (EventException, "<init>", "(SLjava/lang/String;)V") => Self::Exception,
         (DOMImplementationLS | DomProvider, "createLSParser", "(SLjava/lang/String;)Lorg/w3c/dom/ls/LSParser;") => Self::Extension(extensions::Action::Parser),
         (DOMImplementationLS | DomProvider, "createLSSerializer", "()Lorg/w3c/dom/ls/LSSerializer;") => Self::Extension(extensions::Action::New(SerializerLSImpl)),
+        (LSParser | ParserLSImpl | LSSerializer | SerializerLSImpl, "getDomConfig", "()Lorg/w3c/dom/DOMConfiguration;") => Self::Extension(extensions::Action::LSConfig),
+        (LSParser | ParserLSImpl, "getFilter", "()Lorg/w3c/dom/ls/LSParserFilter;") => Self::Extension(extensions::Action::Get(0)),
+        (LSParser | ParserLSImpl, "setFilter", "(Lorg/w3c/dom/ls/LSParserFilter;)V") => Self::Extension(extensions::Action::Set(0)),
+        (LSSerializer | SerializerLSImpl, "getFilter", "()Lorg/w3c/dom/ls/LSSerializerFilter;") => Self::Extension(extensions::Action::Get(1)),
+        (LSSerializer | SerializerLSImpl, "setFilter", "(Lorg/w3c/dom/ls/LSSerializerFilter;)V") => Self::Extension(extensions::Action::Set(1)),
+        (LSParser | ParserLSImpl, "abort", "()V") => Self::Extension(extensions::Action::Abort),
+        (LSParser | ParserLSImpl, "parseURI", "(Ljava/lang/String;)Lorg/w3c/dom/Document;") => Self::Extension(extensions::Action::Uri(false)),
+        (LSParser | ParserLSImpl, "parseWithContext", "(Lorg/w3c/dom/ls/LSInput;Lorg/w3c/dom/Node;S)Lorg/w3c/dom/Node;") => Self::Extension(extensions::Action::ParseContext),
+        (LSSerializer | SerializerLSImpl, "writeToURI", "(Lorg/w3c/dom/Node;Ljava/lang/String;)Z") => Self::Extension(extensions::Action::Uri(true)),
         (LSParser | ParserLSImpl, "parse", "(Lorg/w3c/dom/ls/LSInput;)Lorg/w3c/dom/Document;") => Self::Extension(extensions::Action::Parse),
         (LSParser | ParserLSImpl, "getAsync", "()Z") => Self::Extension(extensions::Action::Sync),
         (LSParser | ParserLSImpl, "getBusy", "()Z") => Self::Extension(extensions::Action::Get(1)),
@@ -299,6 +377,12 @@ impl Op {
         (Range | RangeImpl, "setStartBefore", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(1)),
         (Range | RangeImpl, "setStartAfter", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(2)),
         (Range | RangeImpl, "setEndBefore", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(3)),
+        (Range | RangeImpl, "compareBoundaryPoints", "(SLorg/w3c/dom/ranges/Range;)S") => Self::Extension(extensions::Action::ComparePoints),
+        (Range | RangeImpl, "deleteContents", "()V") => Self::Extension(extensions::Action::Edit(doc::RANGE_DELETE)),
+        (Range | RangeImpl, "extractContents", "()Lorg/w3c/dom/DocumentFragment;") => Self::Extension(extensions::Action::Edit(doc::RANGE_EXTRACT)),
+        (Range | RangeImpl, "cloneContents", "()Lorg/w3c/dom/DocumentFragment;") => Self::Extension(extensions::Action::Edit(doc::RANGE_CLONE)),
+        (Range | RangeImpl, "insertNode", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Edit(doc::RANGE_INSERT)),
+        (Range | RangeImpl, "surroundContents", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Edit(doc::RANGE_SURROUND)),
         (Range | RangeImpl, "setEndAfter", "(Lorg/w3c/dom/Node;)V") => Self::Extension(extensions::Action::Around(4)),
         (LSLoadEvent | LSProgressEvent, "getInput", "()Lorg/w3c/dom/ls/LSInput;") => Self::Extension(extensions::Action::Abstract),
         (LSLoadEvent, "getNewDocument", DOCUMENT) => Self::Extension(extensions::Action::Abstract),
@@ -323,6 +407,36 @@ impl Op {
         let mut locals = Vec::new();
         match self {
             Self::Extension(action) => return action.emit(class, owner, linker, code),
+            Self::Level3(action) => return action.emit(class, linker, code),
+            Self::ReadOnly => throw_dom([W::I32Const(7)], linker, code),
+            Self::DeclarationMap(map) => {
+                let slot = if map == EntityMapImpl { 5 } else { 6 };
+                locals.push(PAYLOAD);
+                field(class, slot, 0, code);
+                code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty),
+                    W::LocalGet(0), cast(class)]);
+                native(class, 0, code);
+                code.extend([W::LocalGet(0), W::StructNew(instance(map, linker)), W::LocalTee(1),
+                    W::StructSet {struct_type_index: class, field_index: slot}, W::End, W::LocalGet(1)]);
+            }
+            Self::DoctypeOwner => {
+                native(class,0,code);
+                code.extend([W::I32Const(doc::DTD_ATTACHED),W::Call(linker.import(Import::DocumentInt)),W::If(BlockType::Result(PAYLOAD))]);
+                field(class,doc::DOM_OWNER_FIELD as u32,0,code);
+                code.extend([W::Else,NULL,W::End]);
+            }
+            Self::NewDoctype => {
+                locals.extend([PAYLOAD, ValType::I32,ValType::I32]);
+                nonnull(1,linker,code);
+                code.push(W::Call(linker.import(Import::DomNew)));
+                new_document(linker,code)?;
+                code.push(W::LocalSet(4));
+                native(instance(DocumentImpl,linker),4,code);
+                for arg in 1..=3 {string_chars(arg,arg!=1,linker,code)?;}
+                code.extend([W::Call(linker.import(Import::DomDocumentType)), W::LocalSet(6),W::LocalTee(5),W::If(BlockType::Empty)]);
+                throw_dom([W::LocalGet(5)],linker,code);
+                code.extend([W::End,W::I32Const(doc::XML_DOCTYPE),W::LocalGet(6),W::LocalGet(4),W::Call(linker.dom_node())]);
+            }
             Self::NewDocument => {
                 code.push(W::Call(linker.import(Import::DomNew)));
                 new_document(linker, code)?;
@@ -346,7 +460,7 @@ impl Op {
                 code.push(W::I32Const(kind));
                 if fragment {
                     code.push(NULL_CHARS.clone());
-                } else if matches!(kind, doc::ELEMENT | doc::XML_ATTRIBUTE) || ns || instruction {
+                } else if matches!(kind, doc::ELEMENT | doc::XML_ATTRIBUTE | doc::XML_ENTITY_REFERENCE) || ns || instruction {
                     let name = if ns { 2 } else { 1 };
                     nonnull(name, linker, code);
                     string_chars(name, false, linker, code)?;
@@ -382,6 +496,18 @@ impl Op {
             Self::Select(op, query) => {
                 let kind = query.locals();
                 locals.extend([ValType::I32, ValType::I32, EXTERN]);
+                if matches!(op, doc::ROOT | doc::XML_DOCTYPE) {
+                    // CoreDocumentImpl updates its cached document element
+                    // and doctype only after the final subtree notification.
+                    let expected = if op == doc::ROOT { ElementImpl } else { DocumentTypeImpl };
+                    field(class, REPLACED_CHILD, 0, code);
+                    code.extend([
+                        W::RefTestNonNull(HeapType::Concrete(instance(expected, linker))),
+                        W::If(BlockType::Empty),
+                    ]);
+                    field(class, REPLACED_CHILD, 0, code);
+                    code.extend([W::Return, W::End]);
+                }
                 if op == doc::ATTRIBUTE_ITEM {
                     code.extend([
                         W::LocalGet(1),
@@ -555,6 +681,11 @@ impl Op {
                     ]);
                     owner_document(class, owner, linker, code);
                     code.push(W::Call(linker.dom_node()));
+                    let previous = status + 2;
+                    locals.push(PAYLOAD);
+                    code.push(W::LocalSet(previous));
+                    Mutation::new(previous + 1).attribute_node(op, owner, previous, &mut locals, linker, code)?;
+                    code.push(W::LocalGet(previous));
                 }
             }
             Self::AttrChildren => code.push(W::LocalGet(0)),
@@ -571,7 +702,8 @@ impl Op {
                 }
                 code.extend([
                     W::LocalGet(status - 1),
-                    W::Call(linker.import(Import::DomCopy)),
+                    W::Call(linker.import(Import::DomCopyStart)),
+                    W::LocalSet(status + 6),
                     W::LocalSet(status + 3),
                     W::LocalSet(status + 2),
                     W::LocalSet(status + 1),
@@ -588,7 +720,10 @@ impl Op {
                 owner_document(class, owner, linker, code);
                 code.extend([W::Else, W::LocalGet(status + 3)]);
                 new_document(linker, code)?;
-                code.extend([W::End, W::Call(linker.dom_node())]);
+                code.extend([W::End, W::Call(linker.dom_node()), W::LocalSet(status + 4)]);
+                locals.extend([PAYLOAD, PAYLOAD]);
+                locals.extend(level3::copy_notifications(status, importing, linker, code)?);
+                code.push(W::LocalGet(status + 4));
             }
             Self::Adopt => {
                 let base = linker.classes.load_builtin(Builtin::Document(NodeImpl));
@@ -601,6 +736,12 @@ impl Op {
                     NULL.clone(),
                     W::Return,
                     W::End,
+                ]);
+                locals.extend([PAYLOAD, PAYLOAD]);
+                level3::detach_for_adoption(3, linker, code)?;
+                field(base, doc::DOM_OWNER_FIELD as u32, 1, code);
+                code.push(W::LocalSet(4));
+                code.extend([
                     W::LocalGet(0),
                     cast(class),
                     W::LocalGet(1),
@@ -610,9 +751,30 @@ impl Op {
                     W::If(BlockType::Empty),
                 ]);
                 throw_dom([W::LocalGet(2)], linker, code);
-                code.extend([W::End, W::LocalGet(1)]);
+                code.push(W::End);
+                level3::adopt_data(base, 3, 4, linker, code);
+                level3::notify(1, None, 5, 3, linker, code)?;
+                code.push(W::LocalGet(1));
             }
-            Self::Owner => field(class, doc::DOM_OWNER_FIELD as u32, 0, code),
+            Self::Owner => {
+                // The arena document still owns the wrapper cache when Xerces
+                // changes a shared child's owner during a clone callback.
+                let document = instance(DocumentImpl, linker);
+                let array = linker.classes.load("[Ljava/lang/Object;")?;
+                locals.push(ValType::I32);
+                native(class, 0, code);
+                code.extend([W::I32Const(doc::COPY_OWNER_SLOT),
+                    W::Call(linker.import(Import::DocumentInt)), W::LocalTee(1),
+                    W::If(BlockType::Result(PAYLOAD))]);
+                field(class, doc::DOM_OWNER_FIELD as u32, 0, code);
+                code.extend([cast(document), W::StructGet {
+                    struct_type_index: document,
+                    field_index: doc::DOM_COPY_OWNERS_FIELD as u32,
+                }, cast(array), W::LocalGet(1), W::I32Const(1), W::I32Sub,
+                    W::ArrayGet(array), W::Else]);
+                field(class, doc::DOM_OWNER_FIELD as u32, 0, code);
+                code.push(W::End);
+            }
             Self::Same => code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]),
             Self::Mutate(op) => {
                 let reference = matches!(op, doc::DOM_INSERT | doc::DOM_REPLACE);
@@ -622,41 +784,7 @@ impl Op {
                 if op == doc::DOM_REPLACE {
                     nonnull(2, linker, code);
                 }
-                native(class, 0, code);
-                code.push(W::I32Const(op));
-                checked_node(
-                    1,
-                    if op == doc::DOM_REMOVE {
-                        doc::DOM_NOT_FOUND_ERR
-                    } else {
-                        doc::DOM_WRONG_DOCUMENT_ERR
-                    },
-                    linker,
-                    code,
-                );
-                if reference {
-                    code.extend([
-                        W::LocalGet(2),
-                        W::RefIsNull,
-                        W::If(BlockType::Result(EXTERN)),
-                        W::RefNull(RefType::EXTERNREF.heap_type),
-                        W::Else,
-                    ]);
-                    checked_node(2, doc::DOM_NOT_FOUND_ERR, linker, code);
-                    code.push(W::End);
-                } else {
-                    code.push(W::RefNull(RefType::EXTERNREF.heap_type));
-                }
-                code.extend([
-                    W::Call(linker.import(Import::DomMutate)),
-                    W::LocalTee(status),
-                    W::If(BlockType::Empty),
-                ]);
-                throw_dom([W::LocalGet(status)], linker, code);
-                code.extend([
-                    W::End,
-                    W::LocalGet(if op == doc::DOM_REPLACE { 2 } else { 1 }),
-                ]);
+                Mutation::new(status + 1).children(op, status, &mut locals, linker, code)?;
             }
             Self::Set(op) => {
                 let aware = matches!(
@@ -673,10 +801,26 @@ impl Op {
                 );
                 let status = 2 + u32::from(aware) + u32::from(changing_attr);
                 locals.push(ValType::I32);
+                let attr = changing_attr || matches!(op, doc::DOM_REMOVE_ATTRIBUTE | doc::DOM_REMOVE_ATTRIBUTE_NS);
+                let mutation = Mutation::new(status + if contents { 7 } else { 1 });
+                if contents {
+                    mutation.before_data(false, linker, code)?;
+                    if op == doc::DOM_SET_TEXT {
+                        mutation.replace_children(linker, code)?;
+                    }
+                } else if attr {
+                    mutation.before_attribute(aware, changing_attr, linker, code)?;
+                }
                 native(class, 0, code);
                 code.push(W::I32Const(op));
                 if contents {
-                    code.extend([NULL_CHARS.clone(), NULL_CHARS.clone()]);
+                    string_chars(1, true, linker, code)?;
+                    extensions::range::mutate(Import::DomRangeBulk, status, &mut locals, linker, code);
+                    mutation.finish(None, &mut locals, linker, code)?;
+                    if op == doc::DOM_REPLACE_WHOLE {
+                        code.extend([W::LocalGet(0), NULL, W::LocalGet(status), W::TypedSelect(PAYLOAD)]);
+                    }
+                    return Ok(locals);
                 } else if aware {
                     string_chars(2, true, linker, code)?;
                     string_chars(1, true, linker, code)?;
@@ -684,7 +828,7 @@ impl Op {
                     string_chars(1, true, linker, code)?;
                     code.push(NULL_CHARS.clone());
                 }
-                if contents || changing_attr {
+                if changing_attr {
                     string_chars(status - 1, true, linker, code)?;
                 } else {
                     code.push(NULL_CHARS.clone());
@@ -702,6 +846,9 @@ impl Op {
                     code,
                 );
                 code.push(W::End);
+                if attr {
+                    mutation.finish(Some((aware, changing_attr)), &mut locals, linker, code)?;
+                }
                 if matches!(
                     op,
                     doc::DOM_HAS_ATTRIBUTE
@@ -709,18 +856,14 @@ impl Op {
                         | doc::DOM_IS_DEFAULT_NAMESPACE
                 ) {
                     code.push(W::LocalGet(status));
-                } else if op == doc::DOM_REPLACE_WHOLE {
-                    code.extend([
-                        W::LocalGet(0),
-                        NULL.clone(),
-                        W::LocalGet(status),
-                        W::TypedSelect(PAYLOAD),
-                    ]);
                 }
             }
             // This parser does not have a validating DTD grammar to mark ignorable whitespace.
             Self::Whitespace => code.push(W::I32Const(0)),
             Self::SetStrict | Self::Normalize => {
+                if matches!(self, Self::Normalize) {
+                    Mutation::new(1).normalize(None, &mut locals, linker, code)?;
+                }
                 native(class, 0, code);
                 if matches!(self, Self::SetStrict) {
                     code.extend([
@@ -730,7 +873,11 @@ impl Op {
                         W::Select,
                     ]);
                 } else {
-                    code.push(W::I32Const(doc::DOM_NORMALIZE));
+                    code.extend([W::I32Const(doc::DOM_NORMALIZE), NULL_CHARS]);
+                    let status = 1 + locals.len() as u32;
+                    locals.push(ValType::I32);
+                    extensions::range::mutate(Import::DomRangeBulk, status, &mut locals, linker, code);
+                    return Ok(locals);
                 }
                 code.extend([
                     NULL_CHARS.clone(),
@@ -749,6 +896,10 @@ impl Op {
                     _ => (W::LocalGet(1), W::LocalGet(2), None, 3),
                 };
                 locals.extend([ValType::I32, ValType::I32, PAYLOAD]);
+                let mutation = Mutation::new(status + 6);
+                if op != doc::DOM_SUBSTRING {
+                    mutation.before_data(op == doc::DOM_APPEND_DATA, linker, code)?;
+                }
                 native(class, 0, code);
                 code.extend([W::I32Const(op), start, count]);
                 if let Some(value) = value {
@@ -768,6 +919,10 @@ impl Op {
                 ]);
                 throw_dom([W::LocalGet(status)], linker, code);
                 code.push(W::End);
+                if op != doc::DOM_SUBSTRING {
+                    extensions::range::text_changed(op, status + 3, &mut locals, linker, code)?;
+                    mutation.finish(None, &mut locals, linker, code)?;
+                }
                 match op {
                     doc::DOM_SUBSTRING => {
                         code.extend([
@@ -888,7 +1043,7 @@ fn owner_document<R: Read + Seek>(
         return;
     }
     let owner_field = doc::DOM_OWNER_FIELD as u32;
-    let view = matches!(owner, NodeListImpl | AttributeMapImpl);
+    let view = matches!(owner, NodeListImpl | AttributeMapImpl | EntityMapImpl | NotationMapImpl);
     let root_class = if view {
         linker.classes.load_builtin(Builtin::Document(NodeImpl))
     } else {
@@ -966,7 +1121,7 @@ pub(super) fn new_document<R: Read + Seek>(
         NULL.clone(),
         W::I32Const(0),
         W::ArrayNewDefault(array),
-        NULL,
+        NULL, NULL, NULL, NULL, W::I32Const(0), W::I32Const(0), NULL, NULL, NULL,
     ]);
     code.push(W::StructNew(instance(DocumentImpl, linker)));
     Ok(())
@@ -1075,6 +1230,10 @@ pub(in crate::wasm::bytecode) fn node_wrapper<R: Read + Seek>(
         (doc::ELEMENT, ElementImpl),
         (doc::XML_ATTRIBUTE, AttrImpl),
         (doc::XML_FRAGMENT, FragmentImpl),
+        (doc::XML_DOCTYPE, DocumentTypeImpl),
+        (doc::XML_ENTITY, EntityImpl),
+        (doc::XML_ENTITY_REFERENCE, EntityReferenceImpl),
+        (doc::XML_NOTATION, NotationImpl),
         (doc::XML_TEXT_NODE, TextImpl),
         (doc::XML_CDATA, CDataImpl),
         (doc::XML_COMMENT, CommentImpl),
@@ -1088,7 +1247,10 @@ pub(in crate::wasm::bytecode) fn node_wrapper<R: Read + Seek>(
             W::LocalGet(HANDLE),
             W::LocalGet(DOCUMENT),
         ]);
-        code.extend([NULL, NULL]);
+        code.extend([NULL, NULL, NULL]);
+        if class == DocumentTypeImpl {
+            code.extend([NULL, NULL]);
+        }
         code.extend([W::StructNew(instance(class, linker)), W::Br(1), W::End]);
     }
     code.extend([

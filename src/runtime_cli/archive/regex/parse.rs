@@ -10,7 +10,7 @@ use super::{
 };
 
 pub(super) struct Error {
-    pub message: &'static str,
+    pub message: String,
     pub index: i32,
 }
 
@@ -39,6 +39,8 @@ pub(super) enum Node {
 
 pub(super) enum Atom {
     Rune(Set),
+    Canonical(super::canonical::Literal),
+    Composed(Set),
     Dot(i32),
     LineBreak,
     Grapheme,
@@ -92,8 +94,35 @@ pub(super) fn parse(source: &[u16], flags: i32, release: i32) -> Result<Parsed> 
             names: HashMap::new(),
         });
     }
+    if flags & abi::CANON_EQ == 0 || source.iter().all(|&unit| unit < 128) {
+        return parse_tokens(source, flags, release, false);
+    }
+    // Java expands before quoting. For ordinary expressions avoid building
+    // a potentially huge alternation unless diagnostics expose its text.
+    let expand = release == 8
+        || source
+            .windows(2)
+            .any(|w| w[0] == 92 && (w[1] == 81 || w[1] >= 128));
+    let rewritten = super::canonical::rewrite(source, release, expand);
+    let result = parse_tokens(
+        rewritten.as_deref().unwrap_or(source),
+        flags,
+        release,
+        !expand || rewritten.is_none(),
+    );
+    if !expand
+        && result.is_err()
+        && let Some(diagnostic) = super::canonical::rewrite(source, release, true)
+    {
+        return parse_tokens(&diagnostic, flags, release, false);
+    }
+    result
+}
+
+fn parse_tokens(source: &[u16], flags: i32, release: i32, canonical: bool) -> Result<Parsed> {
     let tokens = tokenize(source);
     let mut parser = Parser {
+        canonical: canonical.then_some(source),
         tokens,
         cursor: 0,
         length: source.len(),
@@ -105,7 +134,9 @@ pub(super) fn parse(source: &[u16], flags: i32, release: i32) -> Result<Parsed> 
     };
     let node = parser.choice()?;
     if parser.peek().is_some() {
-        return Err(parser.error("Unmatched closing ')'"));
+        let mut error = parser.error("Unmatched closing ')'");
+        error.index -= 1;
+        return Err(error);
     }
     Ok(Parsed {
         node,
@@ -152,7 +183,8 @@ fn tokenize(source: &[u16]) -> Vec<Token> {
     tokens
 }
 
-struct Parser {
+struct Parser<'a> {
+    canonical: Option<&'a [u16]>,
     tokens: Vec<Token>,
     cursor: usize,
     length: usize,
@@ -163,10 +195,10 @@ struct Parser {
     depth: usize,
 }
 
-impl Parser {
+impl Parser<'_> {
     fn error(&self, message: &'static str) -> Error {
         Error {
-            message,
+            message: message.into(),
             index: self
                 .tokens
                 .get(self.cursor)
@@ -174,9 +206,9 @@ impl Parser {
         }
     }
 
-    fn previous_error(&self, message: &'static str) -> Error {
+    fn previous_error(&self, message: impl Into<String>) -> Error {
         Error {
-            message,
+            message: message.into(),
             index: self
                 .tokens
                 .get(self.cursor.saturating_sub(1))
@@ -261,6 +293,36 @@ impl Parser {
         })
     }
 
+    // OpenJDK normalizes literal text before interpreting embedded
+    // flags. Embedded (?c) still affects classes and property escapes.
+    fn cluster(&self, token: Token) -> Option<&[u16]> {
+        let source = self.canonical?;
+        let end = super::super::break_iterator::grapheme::Grapheme::new(self.release)
+            .next(source, token.at);
+        Some(&source[token.at..end])
+    }
+
+    fn literal(&mut self, token: Token) -> Atom {
+        if let Some(cluster) = self.cluster(token)
+            && let Some(literal) = super::canonical::Literal::compile(cluster, self.flags)
+        {
+            let end = token.at + cluster.len();
+            while self.tokens.get(self.cursor).is_some_and(|t| t.at < end) {
+                self.cursor += 1;
+            }
+            return Atom::Canonical(literal);
+        }
+        Atom::Rune(Set::literal(token.point, self.flags))
+    }
+
+    fn predicate(&self, set: Set) -> Atom {
+        if self.release >= 11 && self.flags & abi::CANON_EQ != 0 {
+            Atom::Composed(set)
+        } else {
+            Atom::Rune(set)
+        }
+    }
+
     fn atom(&mut self) -> Result<Node> {
         let token = self.next().expect("checked regex token");
         if token.literal {
@@ -271,14 +333,17 @@ impl Parser {
         }
         let atom = match token.point {
             40 => return self.group(),
-            91 => Atom::Rune(self.class()?),
+            91 => {
+                let set = self.class()?;
+                self.predicate(set)
+            }
             92 => self.escape(false)?,
             46 => Atom::Dot(self.flags),
             94 => Atom::Anchor(Anchor::LineStart, self.flags),
             36 => Atom::Anchor(Anchor::LineEnd, self.flags),
             42 | 43 | 63 => return Err(self.previous_error("Dangling meta character")),
             123 => return Err(self.error("Illegal repetition")),
-            point => Atom::Rune(Set::literal(point, self.flags)),
+            _ => self.literal(token),
         };
         Ok(Node::Atom(atom))
     }
@@ -291,9 +356,16 @@ impl Parser {
         } else if self.take(b'?') {
             (0, 1)
         } else if self.take(b'{') {
-            let min = self
-                .decimal()?
-                .ok_or_else(|| self.error("Illegal repetition"))?;
+            let min = self.decimal()?.ok_or_else(|| {
+                if self.release <= 11 {
+                    // The Java 8 and 11 parsers peek past the opening brace.
+                    let mut error = self.previous_error("Illegal repetition");
+                    error.index -= 1;
+                    error
+                } else {
+                    self.error("Illegal repetition")
+                }
+            })?;
             let max = if self.take(b',') {
                 self.decimal()?.unwrap_or(usize::MAX)
             } else {
@@ -426,9 +498,6 @@ impl Parser {
             } else {
                 self.flags |= bit;
             }
-            if self.flags & abi::CANON_EQ != 0 {
-                return Err(self.previous_error("Canonical equivalence is unavailable"));
-            }
         }
         Ok(())
     }
@@ -527,7 +596,14 @@ impl Parser {
             return Ok(Atom::Rune(set));
         }
         match token.point {
-            112 | 80 => return self.property(token.point == 80).map(Atom::Rune),
+            112 | 80 => {
+                let set = self.property(token.point == 80)?;
+                return Ok(if in_class {
+                    Atom::Rune(set)
+                } else {
+                    self.predicate(set)
+                });
+            }
             82 if !in_class => return Ok(Atom::LineBreak),
             88 if !in_class && self.release >= 9 => return Ok(Atom::Grapheme),
             65 | 71 | 90 | 122 | 98 | 66 if !in_class => {
@@ -612,8 +688,13 @@ impl Parser {
                 .ok_or_else(|| self.error("Unknown character property name"))?;
             name.push(ch);
         }
-        let set = classes::property(&name, self.flags)
-            .ok_or_else(|| self.previous_error("Unknown character property name"))?;
+        if name.is_empty() {
+            return Err(self.previous_error("Empty character family"));
+        }
+        let set = super::unicode::named(&name, self.flags, self.release).ok_or_else(|| {
+            let message = super::unicode::unknown(&name, self.release);
+            self.previous_error(message)
+        })?;
         Ok(if invert { set.negate() } else { set })
     }
 

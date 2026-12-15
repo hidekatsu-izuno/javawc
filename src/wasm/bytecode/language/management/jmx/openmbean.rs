@@ -6,6 +6,7 @@ mod data;
 mod info;
 mod table;
 mod tabular;
+pub(in crate::wasm::bytecode) mod wire;
 use crate::{
     java::classfile::{ABSTRACT, FINAL, MethodRef, PROTECTED, PUBLIC},
     wasm::bytecode::{
@@ -297,6 +298,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Equal,
     Hash,
     Resolve,
+    ArrayWire(bool),
     Composite(composite::Op),
     Array(array::Op),
     Info(info::Op),
@@ -370,6 +372,7 @@ impl Method {
     (SimpleType,"equals",TEST)=>Self::Equal,
     (SimpleType,"hashCode","()I")=>Self::Hash,
     (SimpleType,"toString",TEXT)=>Self::Get(DISPLAY),
+    (ArrayType,"writeReplace"|"readResolve","()Ljava/lang/Object;")=>Self::ArrayWire(name=="writeReplace"),
     (SimpleType,"readResolve","()Ljava/lang/Object;")=>Self::Resolve,
     (OpenDataException|InvalidKeyException|InvalidOpenTypeException|KeyAlreadyExistsException,"<init>","()V"|"(Ljava/lang/String;)V")=>Self::Exception(descriptor!="()V"),
     }
@@ -407,6 +410,9 @@ impl Method {
     pub(in crate::wasm::bytecode) fn flags(self) -> u16 {
         match self {
             Self::Init => PROTECTED,
+            Self::ArrayWire(_) | Self::Info(info::Op::Resolve(_)) => {
+                crate::java::classfile::PRIVATE
+            }
             Self::Info(info::Op::Convert) => {
                 crate::java::classfile::PRIVATE | crate::java::classfile::STATIC
             }
@@ -427,6 +433,7 @@ impl Method {
         match self {
             Self::Abstract => c.push(W::Unreachable),
             Self::Init => return initialize(class, l, c),
+            Self::ArrayWire(write) => return array::wire(write, class, l, c),
             Self::Tabular(op) => return tabular::emit(op, class, l, c),
             Self::Table(op) => return table::emit(op, class, l, c),
             Self::Array(op) => return array::emit(op, class, l, c),

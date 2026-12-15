@@ -520,6 +520,64 @@ fn argument<R: Read + Seek>(
     Ok(())
 }
 
+pub(in crate::wasm::bytecode) fn check_template<R: Read + Seek>(
+    format: u32,
+    ty: u32,
+    [message, detail, number, status]: [u32; 4],
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let result = Errors {
+        message,
+        detail,
+        number,
+        status,
+        // The parser never reports an argument-type conversion error.
+        arg: format,
+        string: linker.runtime_string(),
+        chars: linker.classes.load("[C")?,
+    };
+    code.extend(super::text(format, result.string, result.chars));
+    code.extend([
+        W::LocalGet(ty),
+        W::Call(virtual_call(
+            crate::wasm::bytecode::language::method_type::BUILTIN,
+            "parameterCount",
+            "()I",
+            linker,
+        )?),
+        W::LocalTee(number),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IndexOutOfBoundsException),
+        W::Call(crate::wasm::bytecode::concat::word("start=0 end=1", linker)),
+        code,
+    );
+    code.extend([
+        W::End,
+        W::LocalGet(number),
+        W::I32Const(1),
+        W::I32Sub,
+        W::Call(linker.import(Import::TemplateFormatCheck)),
+    ]);
+    result.store(code);
+    result.check(linker, code)?;
+    // A successful parse returns the number of unused parameter types.
+    code.extend([W::LocalGet(number), W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(crate::wasm::bytecode::concat::word(
+            "fragments size not equal ptypes size plus one",
+            linker,
+        )),
+        code,
+    );
+    code.push(W::End);
+    Ok(())
+}
+
 struct Errors {
     message: u32,
     detail: u32,

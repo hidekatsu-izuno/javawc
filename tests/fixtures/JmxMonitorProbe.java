@@ -66,6 +66,7 @@ public class JmxMonitorProbe {
 
     public interface MutableMBean {
         int getCount();
+        long getLargeCount();
         String getState();
         int[] getValues();
         Detail getDetail();
@@ -91,6 +92,7 @@ public class JmxMonitorProbe {
         }
 
         public int getCount() { return count; }
+        public long getLargeCount() { return Long.MAX_VALUE - 1; }
         public String getState() { return state; }
         public int[] getValues() { return new int[12]; }
         public Detail getDetail() { return new Detail(); }
@@ -125,6 +127,29 @@ public class JmxMonitorProbe {
         ObjectName name = new ObjectName("beans:type=Alarm");
         Mutable bean = new Mutable();
         server.registerMBean(bean, sensor);
+        // Three increments from 1 reach Long.MAX_VALUE exactly. The next
+        // threshold is representable even though the sampled value plus
+        // one increment would overflow a signed long.
+        CounterMonitor large = new CounterMonitor();
+        large.setInitThreshold(1L);
+        large.setOffset(Long.MAX_VALUE / 3);
+        large.setNotify(true);
+        large.setObservedAttribute("LargeCount");
+        large.addObservedObject(sensor);
+        large.setGranularityPeriod(20);
+        Events crossings = new Events();
+        large.addNotificationListener(crossings, null, null);
+        server.registerMBean(large, name);
+        try {
+            large.start();
+            crossings.await(large, 0);
+            if (large.getThreshold(sensor).longValue() != Long.MAX_VALUE)
+                throw new AssertionError(large.getThreshold(sensor));
+            System.out.println(large.getThreshold(sensor));
+        } finally {
+            large.stop();
+            server.unregisterMBean(name);
+        }
         CounterMonitor counter = new CounterMonitor();
         counter.setInitThreshold(10);
         counter.setOffset(5);

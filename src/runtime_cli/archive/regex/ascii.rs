@@ -110,6 +110,14 @@ pub(super) fn project(text: &[u16]) -> Vec<u8> {
     text.iter().map(|&unit| unit.min(128) as u8).collect()
 }
 
+pub(super) fn full_pattern(source: &[u16], release: i32) -> Option<String> {
+    let parsed = parse::parse(source, 0, release).ok()?;
+    let mut pattern = String::from(r"\A(?:");
+    emit(&parsed.node, &mut pattern, false)?;
+    pattern.push_str(r")\z");
+    Some(pattern)
+}
+
 fn emit(node: &Node, out: &mut String, repeated: bool) -> Option<()> {
     match node {
         Node::Atom(Atom::Rune(set)) => {

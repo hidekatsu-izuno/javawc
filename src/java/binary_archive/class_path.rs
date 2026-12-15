@@ -200,16 +200,25 @@ impl Archives {
 #[derive(Clone)]
 pub(super) struct CachedLibrary {
     pub(super) archive: Library,
-    index: Rc<OnceCell<(u16, Arc<UnitIndex>)>>,
+    index: Rc<[OnceCell<(u16, Arc<UnitIndex>)>; 2]>,
 }
 
 impl CachedLibrary {
-    pub(super) fn into_unit(mut self, target: JavaVersion) -> Result<(Unit, Dependency)> {
-        let index = match self.index.get() {
+    pub(super) fn into_unit(self, target: JavaVersion) -> Result<(Unit, Dependency)> {
+        self.into_loader_unit(target, false)
+    }
+
+    pub(super) fn into_loader_unit(
+        mut self,
+        target: JavaVersion,
+        boot_nested: bool,
+    ) -> Result<(Unit, Dependency)> {
+        let cache = &self.index[usize::from(boot_nested)];
+        let index = match cache.get() {
             Some((release, index)) if *release == target.release() => Arc::clone(index),
             _ => {
-                let index = UnitIndex::jar(&mut self.archive, target)?;
-                let _ = self.index.set((target.release(), Arc::clone(&index)));
+                let index = UnitIndex::jar(&mut self.archive, target, boot_nested)?;
+                let _ = cache.set((target.release(), Arc::clone(&index)));
                 index
             }
         };
@@ -370,7 +379,7 @@ impl Archives {
                     index: Arc::new(UnitIndex {
                         entries,
                         version_resources: Vec::new(),
-                        manifest: Manifest::default(),
+                        manifest: Arc::default(),
                     }),
                     library: None,
                     jar_fragment: false,

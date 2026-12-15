@@ -22,8 +22,12 @@ for key in a b; do
         echo "$key$release" >"$dir/choice.txt"
         if (( release )); then echo "$release$key" >"$dir/only.txt"; fi
     done
+    # Boot checks for the presence of the header in a nested library.
+    if [[ $key == b ]]; then echo 'Multi-Release: false' >"$work/multi.mf"; fi
     jar cfm "$work/$key.jar" "$work/multi.mf" -C "$work/$key" .
 done
+# Same physical version tree with no Multi-Release attribute.
+jar cf "$work/plain.jar" -C "$work/a" .
 javac --release 17 -cp "$work/a.jar" -d "$work/app" tests/fixtures/boot/BootVersionedProbe.java
 cp -r "$work/a/." "$work/app/"
 # Reverse the directory order relative to the dependency JARs.
@@ -33,14 +37,17 @@ compare() {
     mkdir -p "$root/$path/lib"
     cp -r "$work/launcher/." "$root/"
     cp -r "$work/app" "$root/$path/classes"
-    cp "$work/a.jar" "$work/b.jar" "$root/$path/lib/"
+    cp "$work/a.jar" "$work/b.jar" "$work/plain.jar" "$root/$path/lib/"
+    local outer=true
+    if [[ $ext == war ]]; then outer=false; fi
     cat >"$work/manifest" <<MANIFEST
 Main-Class: org.springframework.boot.loader.launch.$launcher
 Start-Class: BootVersionedProbe
-Multi-Release: true
+Multi-Release: $outer
 MANIFEST
     local entries=("$path/classes" "$path/lib/b.jar" "$path/lib/a.jar")
     if [[ $ext == war ]]; then entries=("$path/lib/b.jar" "$path/classes" "$path/lib/a.jar"); fi
+    entries+=("$path/lib/plain.jar")
     (cd "$root" && jar c0fm "$archive" "$work/manifest" org META-INF "${entries[@]}")
     "$reference" -jar "$archive" "$path" >"$work/expected"
     "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"

@@ -30,6 +30,8 @@ const SPLIT: &str = "()Ljava/util/Spliterator;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Factory(bool),
+    WriteReplace,
+    ReadResolve,
     SequencedFactory(Class),
     Reversed(Class, bool),
     Delegate(Builtin, &'static str, &'static str),
@@ -49,6 +51,8 @@ impl Method {
         (UnmodifiableSequencedCollection, "removeFirst" | "removeLast", NEXT) => Self::Reject,
         (UnmodifiableSequencedCollection | UnmodifiableSequencedSet, "reversed", "()Ljava/util/SequencedCollection;") => Self::Reversed(class, class == UnmodifiableSequencedSet),
         (UnmodifiableSequencedSet, "reversed", "()Ljava/util/SequencedSet;") => Self::Reversed(class, false),
+        (UnmodifiableRandomAccessList, "writeReplace", NEXT) => Self::WriteReplace,
+        (UnmodifiableList, "readResolve", NEXT) => Self::ReadResolve,
         (Collections, "unmodifiableList", "(Ljava/util/List;)Ljava/util/List;") => Self::Factory(true),
         (UnmodifiableCollection, "size", "()I") => Self::Delegate(Builtin::Collections(Collection), "size", "()I"),
         (UnmodifiableCollection, "isEmpty", "()Z") => Self::Delegate(Builtin::Collections(Collection), "isEmpty", "()Z"),
@@ -96,6 +100,7 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         match self {
+            Self::WriteReplace | Self::ReadResolve => crate::java::classfile::PRIVATE,
             Self::Factory(_) | Self::SequencedFactory(_) => PUBLIC | STATIC,
             Self::Reversed(_, true) => {
                 PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
@@ -121,6 +126,30 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         match self {
+            // The stream uses UnmodifiableList even for RandomAccess backing lists.
+            Self::WriteReplace => {
+                code.extend(list::get(class, 0, 0));
+                code.push(W::StructNew(
+                    linker.builtin_instance(Builtin::Collections(UnmodifiableList)),
+                ));
+            }
+            Self::ReadResolve => {
+                let marker = linker
+                    .classes
+                    .load_builtin(Builtin::Collections(RandomAccess));
+                code.extend(list::get(class, 0, 0));
+                linker.type_test(marker, &mut code);
+                code.push(W::If(BlockType::Empty));
+                code.extend(list::get(class, 0, 0));
+                code.extend([
+                    W::StructNew(
+                        linker.builtin_instance(Builtin::Collections(UnmodifiableRandomAccessList)),
+                    ),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(0),
+                ]);
+            }
             Self::Factory(list) => factory(list, linker, &mut code)?,
             Self::SequencedFactory(view) => wrap_exact(view, linker, &mut code)?,
             Self::Reversed(view, _) => {

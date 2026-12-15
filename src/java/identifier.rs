@@ -5,7 +5,9 @@ pub use loop_table::compile as compile_loop_table;
 
 #[derive(Clone, Copy)]
 #[repr(i32)]
-pub(crate) enum CharacterProperty {
+pub enum CharacterProperty {
+    IsJavaIdentifierStart = 0,
+    IsJavaIdentifierPart,
     IsDigit = 2,
     IsDefined,
     IsLetter,

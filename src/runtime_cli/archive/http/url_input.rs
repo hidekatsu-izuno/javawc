@@ -63,7 +63,7 @@ pub(super) fn connect(
     timeouts: legacy::Timeouts,
 ) -> std::result::Result<legacy::Connection, i32> {
     let address = super::super::url::network_address(source, release).ok_or(abi::HTTP_IO_ERROR)?;
-    let uri = uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
+    let uri = url_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
     runtime::in_tokio(legacy::Connection::connect(&uri, timeouts))
         .map_err(|error| legacy_status(error, release))
 }
@@ -129,8 +129,15 @@ pub(super) async fn fetch_async(
         .as_ref()
         .is_some_and(|legacy| legacy.read_gate.is_some());
     prepare_headers(&mut headers, method, body.is_some());
-    let request =
-        RequestData::new(address, method.as_str(), headers, body).ok_or(abi::HTTP_IO_ERROR)?;
+    let target = url_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
+    let request = RequestData::from_transport(
+        address,
+        (target, TargetForm::default()),
+        method.as_str(),
+        headers,
+        body,
+    )
+    .ok_or(abi::HTTP_IO_ERROR)?;
     let client = Arc::new(ClientTasks::default());
     let Transfer { mut hops, body } = transfer(
         request,

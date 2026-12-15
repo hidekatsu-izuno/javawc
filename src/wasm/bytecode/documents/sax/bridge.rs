@@ -56,6 +56,13 @@ pub(super) fn parse<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
+    code.extend([
+        W::LocalGet(SOURCE),
+        W::Call(call(InputSource, "getSystemId", STRING, linker)?),
+        W::LocalTee(LABEL),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
     parse_error::throw_message(
         sax_error,
         W::Call(crate::wasm::bytecode::concat::word(
@@ -64,6 +71,55 @@ pub(super) fn parse<R: Read + Seek>(
         )),
         code,
     );
+    code.extend([
+        W::End,
+        W::LocalGet(LABEL),
+        W::I32Const(i32::from(b':')),
+        W::Call(virtual_call(Builtin::String, "indexOf", "(I)I", linker)?),
+        W::I32Const(0),
+        W::I32GtS,
+        W::If(BlockType::Empty),
+    ]);
+    // Reuse URL and mounted-file access so system IDs have the same
+    // capabilities as streams opened by application code.
+    for owner in [
+        Builtin::Url,
+        Builtin::NioPath(crate::wasm::bytecode::filesystem::path::Class::FileInput),
+    ] {
+        let ty = linker.builtin_instance(owner);
+        let ctor = linker
+            .construct(
+                class,
+                &MethodRef {
+                    class: owner.name().into(),
+                    name: "<init>".into(),
+                    descriptor: "(Ljava/lang/String;)V".into(),
+                },
+                ty,
+                ty,
+            )?
+            .expect("SAX system ID constructor");
+        code.extend([
+            W::StructNewDefault(ty),
+            W::LocalTee(STREAM),
+            W::LocalGet(LABEL),
+            W::Call(ctor),
+        ]);
+        if owner == Builtin::Url {
+            code.extend([
+                W::LocalGet(STREAM),
+                W::Call(virtual_call(
+                    owner,
+                    "openStream",
+                    "()Ljava/io/InputStream;",
+                    linker,
+                )?),
+                W::LocalSet(STREAM),
+                W::Else,
+            ]);
+        }
+    }
+    code.push(W::End);
     code.extend([
         W::End,
         W::Else,
@@ -83,6 +139,13 @@ pub(super) fn parse<R: Read + Seek>(
     code.extend([
         W::I32Const(1),
         W::I32Const(1),
+        W::Call(concat::word("1.0", linker)),
+        W::LocalGet(CHAR_MODE),
+        W::If(BlockType::Result(PAYLOAD)),
+        NO_REF,
+        W::Else,
+        W::Call(concat::word("UTF-8", linker)),
+        W::End,
         W::StructNew(instance(SaxLocatorImpl, linker)),
         W::LocalGet(STREAM),
         W::I32Const(0),
@@ -284,6 +347,46 @@ pub(super) fn event<R: Read + Seek>(
     exceptions::open_catch(code);
     field(context, LOCATOR_SLOT, 0, code);
     code.push(W::LocalSet(LOCATOR));
+    code.extend(case(abi::XML_DECLARATION));
+    // Xerces changes Locator2's XML version after the declaration callback.
+    if linker.classes.target_release() >= 14 {
+        field(context, READER_SLOT, 0, code);
+        code.extend([
+            cast(reader),
+            get(reader, CONTENT),
+            W::LocalTee(HANDLER),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(HANDLER),
+        ]);
+        for argument in 0..3 {
+            code.extend(item(argument));
+        }
+        code.extend([
+            W::Call(call(SaxContentHandler, "declaration", ELEMENT, linker)?),
+            W::End,
+        ]);
+    }
+    code.extend(item(0));
+    code.extend([
+        W::LocalTee(CHARS),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    write(locator, LOCATOR, 4, W::LocalGet(CHARS), code);
+    code.extend([W::End, NO_REF, W::Return, W::End]);
+    code.extend(case(abi::LOCATOR_ENCODING));
+    code.extend([W::LocalGet(LOCATOR), cast(locator)]);
+    code.extend(item(0));
+    code.extend([
+        W::StructSet {
+            struct_type_index: locator,
+            field_index: 5,
+        },
+        W::End,
+    ]);
     for (slot, argument) in [(2, 3), (3, 4)] {
         code.extend([
             W::LocalGet(argument),
@@ -353,6 +456,83 @@ pub(super) fn event<R: Read + Seek>(
         }
         code.push(W::End);
     }
+
+    // The SAX1 and SAX2 views share a parser, but subscriptions are
+    // independent. SAX1 receives raw qualified names before SAX2 events.
+    field(context, READER_SLOT, 0, code);
+    code.extend([
+        cast(reader),
+        get(reader, DOCUMENT),
+        W::LocalTee(HANDLER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    for (kind, name, descriptor) in [
+        (abi::START_DOCUMENT, "startDocument", "()V"),
+        (abi::END_DOCUMENT, "endDocument", "()V"),
+        (
+            abi::START_ELEMENT,
+            "startElement",
+            "(Ljava/lang/String;Lorg/xml/sax/AttributeList;)V",
+        ),
+        (abi::END_ELEMENT, "endElement", "(Ljava/lang/String;)V"),
+        (
+            abi::PROCESSING_INSTRUCTION,
+            "processingInstruction",
+            TWO_STRINGS,
+        ),
+        (abi::TEXT, "characters", TEXT),
+        (abi::IGNORABLE_WHITESPACE, "ignorableWhitespace", TEXT),
+    ] {
+        code.extend(case(kind));
+        if kind == abi::START_DOCUMENT {
+            code.extend([
+                W::LocalGet(HANDLER),
+                W::LocalGet(LOCATOR),
+                W::Call(call(
+                    SaxDocumentHandler,
+                    "setDocumentLocator",
+                    SET_LOCATOR,
+                    linker,
+                )?),
+            ]);
+        }
+        code.push(W::LocalGet(HANDLER));
+        match kind {
+            abi::START_ELEMENT | abi::END_ELEMENT => {
+                code.extend(item(2));
+                if kind == abi::START_ELEMENT {
+                    code.extend([
+                        W::LocalGet(ITEMS),
+                        W::StructNew(instance(SaxAttributesImpl, linker)),
+                    ]);
+                }
+            }
+            abi::PROCESSING_INSTRUCTION => {
+                code.extend(item(0));
+                code.extend(item(1));
+            }
+            abi::TEXT | abi::IGNORABLE_WHITESPACE => {
+                code.extend(item(0));
+                code.push(W::LocalSet(CHARS));
+                code.extend(standard::text(CHARS, text, chars));
+                code.extend([
+                    W::LocalTee(CHARS),
+                    W::I32Const(0),
+                    W::LocalGet(CHARS),
+                    cast(chars),
+                    W::ArrayLen,
+                ]);
+            }
+            _ => {}
+        }
+        code.extend([
+            W::Call(call(SaxDocumentHandler, name, descriptor, linker)?),
+            W::End,
+        ]);
+    }
+    code.push(W::End);
 
     code.extend([
         W::LocalGet(KIND),

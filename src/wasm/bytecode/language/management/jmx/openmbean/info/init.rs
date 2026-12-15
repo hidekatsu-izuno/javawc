@@ -17,6 +17,18 @@ pub(super) fn copy_metadata<R: Read + Seek>(
     let dest = l
         .classes
         .load(&format!("[Ljavax/management/MBean{kind}Info;"))?;
+    copy_array(class, local, temp, src, dest, l, c)
+}
+
+fn copy_array<R: Read + Seek>(
+    class: u32,
+    local: u32,
+    temp: u32,
+    src: u32,
+    dest: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
         W::LocalGet(local),
         W::RefIsNull,
@@ -204,4 +216,36 @@ pub(super) fn emit<R: Read + Seek>(
         ]);
     }
     Ok(vec![PAYLOAD])
+}
+
+pub(super) fn resolve_operation<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let kind = builtin(OpenMBeanOperationInfoSupport);
+    let (_, init) = collections::constructor(
+        class,
+        kind,
+        "(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/openmbean/OpenMBeanParameterInfo;Ljavax/management/openmbean/OpenType;I)V",
+        l,
+    )?;
+    let src = l.classes.load("[Ljavax/management/MBeanParameterInfo;")?;
+    let dest = l
+        .classes
+        .load("[Ljavax/management/openmbean/OpenMBeanParameterInfo;")?;
+    c.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(kind, "getSignature", SIG, l)?),
+        W::LocalSet(1),
+    ]);
+    copy_array(class, 1, 2, src, dest, l, c)?;
+    c.extend([W::StructNewDefault(class), W::LocalTee(2)]);
+    field(class, 0, 0, c);
+    field(class, 1, 0, c);
+    c.push(W::LocalGet(1));
+    field(class, RETURN, 0, c);
+    field(class, 5, 0, c);
+    c.extend([W::Call(init), W::LocalGet(2)]);
+    Ok(vec![PAYLOAD; 2])
 }

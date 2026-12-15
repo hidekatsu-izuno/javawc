@@ -23,11 +23,39 @@ impl Tree {
         std::iter::successors(Some(first), |&at| self.nodes[at].next.filter(is_text)).collect()
     }
 
-    pub(super) fn replace_whole(&mut self, id: Id, value: Option<Vec<u16>>) -> i32 {
+    pub(super) fn replace_whole(
+        &mut self,
+        id: Id,
+        value: Option<Vec<u16>>,
+        mut edits: Option<&mut Vec<range::Edit>>,
+    ) -> i32 {
         let keep = value.as_ref().is_some_and(|value| !value.is_empty());
-        for adjacent in self.text_run(id) {
+        // Xerces removes only the receiver for null or empty content.
+        let run = if keep { self.text_run(id) } else { vec![id] };
+        let mut index = if edits.is_some() {
+            self.child_number(run[0])
+        } else {
+            0
+        };
+        for adjacent in run {
             if adjacent != id || !keep {
+                if let Some(log) = &mut edits
+                    && let Some(parent) = self.nodes[adjacent].parent
+                {
+                    log.push(range::Edit::Remove {
+                        parent,
+                        child: adjacent,
+                        index,
+                    });
+                }
                 self.unlink(adjacent);
+            } else {
+                if let Some(log) = &mut edits
+                    && self.nodes[id].code() == doc::XML_TEXT_NODE
+                {
+                    log.push(range::Edit::Reset(id));
+                }
+                index += 1;
             }
         }
         if keep {

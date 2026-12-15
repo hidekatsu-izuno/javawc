@@ -71,10 +71,16 @@ impl Xml {
             // In particular, Wasm GC allocation may trap.
             relocate_wrappers(&registered)?;
             source.detach_for_adoption(origin.id);
+            // Iterators belong to the creating document. Do not leave
+            // registrations pointing at slots that are about to be reused.
+            source.forget_adopted_iterators(&remap);
             for (old, new) in moves {
                 let mut entry = mem::replace(&mut source.nodes[old], Entry::new(Kind::Vacant));
                 source.free.push(old);
                 entry.remap(&remap);
+                destination.has_copy_handlers |= entry.copy_handler;
+                source.copy_views.remove(&old);
+                source.copy_owners.remove(&old);
                 if let Some(handle) = entry.handle.upgrade() {
                     *handle.lock().expect("DOM node location") = Location {
                         tree: Arc::clone(&target.tree),
@@ -152,6 +158,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .context("DOM node handle")?;
             let destination = xml(&caller, target_handle)?.clone();
             let node = xml(&caller, source_handle)?.clone();
+            if adopt_provisional(&mut caller, &node, &source, &target)? {
+                return Ok(0);
+            }
             node.adopt(&destination, |moves| {
                 relocate(&mut caller, &source, &target, moves)
             })
@@ -168,6 +177,102 @@ fn cache<T>(caller: &mut Caller<'_, T>, document: &Rooted<StructRef>) -> Result<
         .context("DOM wrapper cache")?
         .as_array(caller)?
         .context("DOM wrapper cache array")
+}
+
+// A ParentNode clone still shares its child list during user-data callbacks.
+// Xerces propagates setOwnerDocument into that list, then resets the clone's
+// own owner on return. Keep the original links and wrapper cache intact. The
+// foreign document references must stay in the GC heap, not in the Rust arena.
+fn adopt_provisional<T>(
+    caller: &mut Caller<'_, T>,
+    node: &Xml,
+    source: &Rooted<StructRef>,
+    target: &Rooted<StructRef>,
+) -> Result<bool> {
+    node.with_tree(|at, tree| {
+        if !tree.copy_views.contains_key(&at.id)
+            || !matches!(tree.nodes[at.id].kind, Kind::Element(..) | Kind::Fragment)
+        {
+            return Ok(false);
+        }
+        let owner = source
+            .payload_field(&mut *caller, doc::DOM_OWNER_FIELD)?
+            .anyref()
+            .flatten()
+            .context("clone document")?
+            .as_struct(&*caller)?
+            .context("clone document struct")?;
+        let slot = if Rooted::ref_eq(&*caller, &owner, target)? {
+            0
+        } else {
+            owner_slot(caller, &owner, target, tree)?
+        };
+        let shared = tree.copy_children(at.id);
+        let mut parents = vec![at.id];
+        parents.extend(
+            tree.descendants(shared).filter(|&child| {
+                matches!(tree.nodes[child].kind, Kind::Element(..) | Kind::Fragment)
+            }),
+        );
+        for id in parents {
+            if slot == 0 {
+                tree.copy_owners.remove(&id);
+            } else {
+                tree.copy_owners.insert(id, slot);
+            }
+        }
+        Ok(true)
+    })
+}
+
+fn owner_slot<T>(
+    caller: &mut Caller<'_, T>,
+    owner: &Rooted<StructRef>,
+    target: &Rooted<StructRef>,
+    tree: &Tree,
+) -> Result<i32> {
+    let field = owner.payload_field(&mut *caller, doc::DOM_COPY_OWNERS_FIELD)?;
+    let existing = field
+        .anyref()
+        .flatten()
+        .map(|r| r.as_array(&*caller))
+        .transpose()?
+        .flatten();
+    let length = if let Some(array) = &existing {
+        let len = array.len(&*caller)?;
+        for index in 0..len {
+            let slot = i32::try_from(index + 1)?;
+            if !tree.copy_owners.values().any(|&v| v == slot) {
+                array.set(&mut *caller, index, Val::AnyRef(Some(target.to_anyref())))?;
+                return Ok(slot);
+            }
+            let value = array.get(&mut *caller, index)?;
+            if let Some(doc) = value.anyref().flatten()
+                && Rooted::ref_eq(&*caller, doc, &target.to_anyref())?
+            {
+                return Ok(slot);
+            }
+        }
+        len
+    } else {
+        0
+    };
+    let ty = cache(caller, owner)?.ty(&*caller)?;
+    let allocator = ArrayRefPre::new(&mut *caller, ty);
+    let array = ArrayRef::new(&mut *caller, &allocator, &Val::AnyRef(None), length + 1)?;
+    if let Some(old) = existing {
+        for index in 0..length {
+            let value = old.get(&mut *caller, index)?;
+            array.set(&mut *caller, index, value)?;
+        }
+    }
+    array.set(&mut *caller, length, Val::AnyRef(Some(target.to_anyref())))?;
+    owner.set_payload_field(
+        &mut *caller,
+        doc::DOM_COPY_OWNERS_FIELD,
+        Val::AnyRef(Some(array.to_anyref())),
+    )?;
+    Ok(i32::try_from(length + 1)?)
 }
 
 fn relocate<T>(

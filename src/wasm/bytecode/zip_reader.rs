@@ -25,6 +25,7 @@ use crate::java::classfile::{PROTECTED, PUBLIC};
 use super::{Body, exceptions::Builtin, link::Linker, resource::StreamMethod};
 
 pub(super) use file::STREAM_CONNECTION;
+pub(super) use jar::URL_FILE;
 pub(super) use jar_version::{CONFIGURED_VERSION, url_version};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

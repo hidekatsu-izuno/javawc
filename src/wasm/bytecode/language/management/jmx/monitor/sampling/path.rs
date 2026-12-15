@@ -313,12 +313,7 @@ fn element<R: Read + Seek>(base: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>
         W::LocalGet(TEMP),
         W::LocalGet(VALUE),
         NULL,
-        W::Call(virtual_call(
-            Builtin::Method,
-            "invoke",
-            "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;",
-            l,
-        )?),
+        W::Call(l.invoke_bean_reader(base)?),
         W::LocalSet(VALUE),
         W::Br(3),
         W::End,

@@ -1,10 +1,9 @@
 //! Ordered backtracking with a reversible trail for captures and repetitions.
 
-use std::{collections::HashMap, sync::LazyLock};
+use std::collections::HashMap;
 
-use javawc::wasm::archive_runtime::regex as abi;
+use javawc::{java::identifier::CharacterProperty as Query, wasm::archive_runtime::regex as abi};
 use memchr::memmem::Finder;
-use regex::Regex;
 
 use super::{
     super::{break_iterator::grapheme::Grapheme, string_case::CaseData},
@@ -68,7 +67,7 @@ impl Program {
     pub fn compile(source: &[u16], flags: i32, release: i32) -> Result<Self, parse::Error> {
         let parsed = parse::parse(source, flags, release)?;
         let case = CaseData::load(release).map_err(|_| parse::Error {
-            message: "Unsupported Java release",
+            message: "Unsupported Java release".to_owned(),
             index: -1,
         })?;
         let code = Code::compile(parsed.node);
@@ -359,6 +358,36 @@ impl Context<'_> {
         let mut pc = 0;
         loop {
             let advanced = match &code.ops[pc] {
+                Op::Rune(Atom::Composed(set)) => {
+                    if position >= self.bounds.to {
+                        ends.hit = true;
+                        false
+                    } else {
+                        let mut best = None;
+                        super::canonical::class_ends(
+                            set,
+                            &self.text[..self.bounds.to],
+                            position,
+                            self.case,
+                            |end| {
+                                if let Some(previous) = best.replace(end) {
+                                    state.fork(pc + 1, previous);
+                                }
+                            },
+                        );
+                        if let Some(end) = best {
+                            position = end;
+                            true
+                        } else {
+                            if self.release <= 17
+                                && position + point_at(self.text, position).1 == self.bounds.to
+                            {
+                                ends.hit = true;
+                            }
+                            false
+                        }
+                    }
+                }
                 Op::Rune(atom) => {
                     if let Some(end) = self.rune(atom, position, &state.groups, ends) {
                         position = end;
@@ -531,6 +560,13 @@ impl Context<'_> {
         }
         let (point, width) = point_at(&self.text[..self.bounds.to], position);
         match atom {
+            Atom::Canonical(literal) => literal.consume(
+                &self.text[..self.bounds.to],
+                position,
+                self.case,
+                &mut ends.hit,
+            ),
+            Atom::Composed(_) => unreachable!(),
             Atom::Rune(set) => set.contains(point, self.case).then_some(position + width),
             Atom::Dot(flags) => (*flags & abi::DOTALL != 0
                 || !parse::line_terminator(point, *flags))
@@ -620,9 +656,9 @@ impl Context<'_> {
         let unicode = flags & abi::UNICODE_CHARACTER_CLASS != 0;
         let word = |point| {
             if unicode {
-                scalar_matches(&UNICODE_WORD, point)
+                classes::unicode_word(point, self.release)
             } else if self.release <= 17 {
-                scalar_matches(&LEGACY_WORD, point)
+                point == 95 || classes::query(point, self.release, Query::IsLetterOrDigit) != 0
             } else {
                 classes::ascii_word(point)
             }
@@ -632,8 +668,8 @@ impl Context<'_> {
             word(point)
                 || self.release <= 17
                     && !unicode
-                    && scalar_matches(&NONSPACING, point)
-                    && base_character(self.text, offset, begin)
+                    && classes::query(point, self.release, Query::Type) == 6
+                    && base_character(self.text, offset, begin, self.release)
         } else {
             false
         };
@@ -642,8 +678,8 @@ impl Context<'_> {
             word(point)
                 || self.release <= 17
                     && !unicode
-                    && scalar_matches(&NONSPACING, point)
-                    && base_character(self.text, position, begin)
+                    && classes::query(point, self.release, Query::Type) == 6
+                    && base_character(self.text, position, begin, self.release)
         } else {
             ends.hit = true;
             ends.required = true;
@@ -651,15 +687,6 @@ impl Context<'_> {
         };
         left != right
     }
-}
-
-static UNICODE_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]").unwrap());
-static LEGACY_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[_\p{L}\p{Nd}]").unwrap());
-static NONSPACING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Mn}").unwrap());
-
-fn scalar_matches(regex: &Regex, point: u32) -> bool {
-    char::from_u32(point).is_some_and(|ch| regex.is_match(ch.encode_utf8(&mut [0; 4])))
 }
 
 fn previous(text: &[u16], position: usize, begin: usize) -> (u32, usize) {
@@ -673,11 +700,11 @@ fn previous(text: &[u16], position: usize, begin: usize) -> (u32, usize) {
     (point_at(&text[..position], at).0, at)
 }
 
-fn base_character(text: &[u16], mut position: usize, begin: usize) -> bool {
+fn base_character(text: &[u16], mut position: usize, begin: usize, release: i32) -> bool {
     while position > begin {
         let (point, at) = previous(text, position, begin);
-        if !scalar_matches(&NONSPACING, point) {
-            return scalar_matches(&LEGACY_WORD, point) && point != 95;
+        if classes::query(point, release, Query::Type) != 6 {
+            return classes::query(point, release, Query::IsLetterOrDigit) != 0;
         }
         position = at;
     }

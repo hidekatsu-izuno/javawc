@@ -1971,24 +1971,34 @@ fn client_uri(text: &str) -> Option<(Uri, TargetForm)> {
 }
 
 fn uri(text: &str) -> Option<Uri> {
-    let bytes = text.as_bytes();
+    if !valid_escapes(text) {
+        return None;
+    }
+    url_uri(text)
+}
+
+fn valid_escapes(text: &str) -> bool {
+    text.match_indices('%').all(|(index, _)| {
+        text.as_bytes()
+            .get(index + 1..index + 3)
+            .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+    })
+}
+
+// java.net.URL permits literal percent signs in paths and queries. Preserve
+// those bytes on the wire. The transport still validates the authority.
+fn url_uri(text: &str) -> Option<Uri> {
     use std::fmt::Write;
-    let mut ascii = String::with_capacity(bytes.len());
-    for (index, &byte) in bytes.iter().enumerate() {
+    let text = text.split_once('#').map_or(text, |(uri, _)| uri);
+    let mut ascii = String::with_capacity(text.len());
+    for byte in text.bytes() {
         match byte {
             0..=32 | 127 | b'\\' => return None,
-            b'%' if !bytes
-                .get(index + 1..index + 3)?
-                .iter()
-                .all(u8::is_ascii_hexdigit) =>
-            {
-                return None;
-            }
             128..=255 => write!(&mut ascii, "%{byte:02X}").ok()?,
             _ => ascii.push(char::from(byte)),
         }
     }
-    http_uri(ascii.split_once('#').map_or(ascii.as_str(), |(uri, _)| uri))
+    http_uri(&ascii)
 }
 
 fn http_uri(ascii: &str) -> Option<Uri> {

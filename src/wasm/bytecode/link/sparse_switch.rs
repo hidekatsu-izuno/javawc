@@ -86,6 +86,10 @@ impl<R: Read + Seek> Linker<R> {
         let Some(array) = self.classes.loaded("[I") else {
             return false;
         };
+        #[cfg(test)]
+        if !super::super::measure_aot::SWITCH.enabled() {
+            return false;
+        }
         let global = self.global(Value::Ref(array));
         let data = self.passive_data(words.iter().flat_map(|v| v.to_le_bytes()).collect());
         let function = self.request(Task::SparseSwitch(array));

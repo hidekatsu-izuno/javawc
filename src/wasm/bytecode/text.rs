@@ -8,10 +8,10 @@ pub(super) mod date_format;
 mod date_symbols;
 mod decimal_format;
 mod decimal_symbols;
-mod message;
+pub(super) mod message;
 mod position;
 pub(super) mod regular;
-mod spi;
+pub(super) mod spi;
 
 use std::io::{Read, Seek};
 
@@ -55,6 +55,7 @@ pub(super) enum Class {
     GraphemeBreakIterator,
     CharacterIterator,
     StringCharacterIterator,
+    SafeCharacterIterator,
     Collator,
     RuleBasedCollator,
     CollationKey,
@@ -87,7 +88,7 @@ pub(super) enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         LocaleServiceProvider,
         BreakIteratorProvider,
         CollatorProvider,
@@ -101,6 +102,7 @@ impl Class {
         GraphemeBreakIterator,
         CharacterIterator,
         StringCharacterIterator,
+        SafeCharacterIterator,
         Collator,
         RuleBasedCollator,
         CollationKey,
@@ -150,6 +152,7 @@ impl Class {
                 "sun/util/locale/provider/BreakIteratorProviderImpl$GraphemeBreakIterator"
             }
             CharacterIterator => "java/text/CharacterIterator",
+            SafeCharacterIterator => "sun/text/RuleBasedBreakIterator$SafeCharIterator",
             StringCharacterIterator => "java/text/StringCharacterIterator",
             Collator => "java/text/Collator",
             RuleBasedCollator => "java/text/RuleBasedCollator",
@@ -198,7 +201,8 @@ impl Class {
             StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat => {
                 PUBLIC | FINAL
             }
-            GraphemeBreakIterator
+            SafeCharacterIterator
+            | GraphemeBreakIterator
             | ImmutableMatchResult
             | RuleBasedCollationKey
             | RegexIterator
@@ -242,6 +246,7 @@ impl Class {
             BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
             RuleBreakIterator | GraphemeBreakIterator => boundaries::FIELDS,
             StringCharacterIterator => character_iterator::FIELDS,
+            SafeCharacterIterator => character_iterator::SAFE_FIELDS,
             Collator => collator::COLLATOR_FIELDS,
             RuleBasedCollator => &[],
             CollationKey | RuleBasedCollationKey => &[PAYLOAD],
@@ -274,10 +279,12 @@ impl Class {
 pub(super) enum Method {
     Abstract,
     FormatInit,
+    Available(Class),
     SupportsLocale,
     CompactProvider,
     FormatOne,
     Clone,
+    CloneMessage,
     ParseObject,
     ParseObjectAlias,
     Init(bool),
@@ -286,6 +293,7 @@ pub(super) enum Method {
     Apply,
     Pattern,
     Locale(bool),
+    Slots(message::slots::Method),
     Parse(bool),
     PositionInit(bool),
     AttributePosition(bool),
@@ -312,6 +320,10 @@ impl Method {
     runtime_methods! {
         class, name, descriptor => Self;
         (LocaleServiceProvider | BreakIteratorProvider | CollatorProvider | DateFormatProvider | DateFormatSymbolsProvider | DecimalFormatSymbolsProvider | NumberFormatProvider, "<init>", "()V") => Self::FormatInit,
+        (NumberFormat, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(NumberFormatProvider),
+        (DateFormat, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DateFormatProvider),
+        (DateSymbols, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DateFormatSymbolsProvider),
+        (DecimalSymbols, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DecimalFormatSymbolsProvider),
         (LocaleServiceProvider, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Abstract,
         (LocaleServiceProvider, "isSupportedLocale", "(Ljava/util/Locale;)Z") => Self::SupportsLocale,
         (BreakIteratorProvider, "getCharacterInstance" | "getWordInstance" | "getLineInstance" | "getSentenceInstance", "(Ljava/util/Locale;)Ljava/text/BreakIterator;") => Self::Abstract,
@@ -331,8 +343,15 @@ impl Method {
         (MessageFormat, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/util/Locale;)V") => Self::Init(descriptor != "(Ljava/lang/String;)V"),
         (MessageFormat, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;") => Self::StaticFormat,
         (MessageFormat, "format", "([Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;" | FORMAT_BUFFER) => Self::FormatInto(descriptor == FORMAT_BUFFER),
+        (MessageFormat, "clone", "()Ljava/lang/Object;") => Self::CloneMessage,
         (MessageFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
         (MessageFormat, "toPattern", STRING) => Self::Pattern,
+        (MessageFormat, "getFormats", "()[Ljava/text/Format;") => Self::Slots(message::slots::Method::Get(false)),
+        (MessageFormat, "getFormatsByArgumentIndex", "()[Ljava/text/Format;") => Self::Slots(message::slots::Method::Get(true)),
+        (MessageFormat, "setFormat", "(ILjava/text/Format;)V") => Self::Slots(message::slots::Method::One(false)),
+        (MessageFormat, "setFormatByArgumentIndex", "(ILjava/text/Format;)V") => Self::Slots(message::slots::Method::One(true)),
+        (MessageFormat, "setFormats", "([Ljava/text/Format;)V") => Self::Slots(message::slots::Method::Many(false)),
+        (MessageFormat, "setFormatsByArgumentIndex", "([Ljava/text/Format;)V") => Self::Slots(message::slots::Method::Many(true)),
         (MessageFormat, "getLocale", LOCALE) => Self::Locale(false),
         (MessageFormat, "setLocale", "(Ljava/util/Locale;)V") => Self::Locale(true),
         (MessageFormat, "parse", "(Ljava/lang/String;)[Ljava/lang/Object;") => Self::Parse(false),
@@ -396,7 +415,8 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::CompactProvider => 12,
+            Self::Decimal(decimal_format::Method::Init(4)) => 14,
+            Self::Decimal(decimal_format::Method::Init(3)) | Self::CompactProvider => 12,
             Self::Regex(method) => method.since(),
             Self::DecimalSymbols(method) => method.since(),
             Self::Decimal(
@@ -418,7 +438,7 @@ impl Method {
             Self::Decimal(method) => method.access(),
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
-            Self::StaticFormat => PUBLIC | STATIC,
+            Self::StaticFormat | Self::Available(_) => PUBLIC | STATIC,
             Self::FormatOne | Self::FormatInto(_) => PUBLIC | FINAL,
             _ => PUBLIC,
         }
@@ -445,10 +465,11 @@ impl Method {
                 Vec::new()
             }
             Self::FormatInit => Vec::new(),
+            Self::Available(provider) => spi::available(Some(provider), linker, &mut code)?,
             Self::SupportsLocale => spi::supports_locale(linker, &mut code)?,
             Self::CompactProvider => spi::compact_error(linker, &mut code)?,
             Self::FormatOne => format_one(class, linker, &mut code)?,
-            Self::Clone => {
+            Self::Clone | Self::CloneMessage => {
                 let (clone, _) = linker.special_call(
                     class,
                     &MethodRef {
@@ -459,7 +480,11 @@ impl Method {
                     false,
                 )?;
                 code.extend([W::LocalGet(0), W::Call(clone)]);
-                Vec::new()
+                if matches!(self, Self::CloneMessage) {
+                    message::slots::clone_table(class, linker, &mut code)?
+                } else {
+                    Vec::new()
+                }
             }
             Self::ParseObject => position::parse_wrapper(class, false, linker, &mut code)?,
             Self::ParseObjectAlias => {
@@ -477,6 +502,7 @@ impl Method {
             Self::FormatInto(generic) => message::format_into(class, generic, linker, &mut code)?,
             Self::Apply => message::apply(class, linker, &mut code)?,
             Self::Pattern => message::pattern(class, linker, &mut code)?,
+            Self::Slots(method) => method.emit(class,linker,&mut code)?,
             Self::Locale(set) => message::locale(class, set, &mut code),
             Self::Parse(true) => position::parse_message(class, linker, &mut code)?,
             Self::Parse(false) => position::parse_wrapper(class, true, linker, &mut code)?,

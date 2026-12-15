@@ -2,15 +2,17 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public class UrlRedirectTargetProbe {
     public static void main(String[] args) throws Exception {
         String base = "http://127.0.0.1:" + args[0] + "/redirect-target/";
-        for (String key : new String[]{"duplicate", "slashes", "query", "dots", "empty?keep"}) {
-            URI uri = URI.create(base + key);
+        for (String key : new String[]{"duplicate", "slashes", "query", "dots", "empty?keep",
+                "percent", "fragment", "raw%?query=%ZZ", "encoded%25?query=%2F"}) {
+            URL url = key.contains("%") ? new URL(base + key) : URI.create(base + key).toURL();
             boolean post = key.startsWith("empty");
-            HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
+            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
             if (post) connection.setRequestMethod("POST");
             try (BufferedReader input = new BufferedReader(new InputStreamReader(
                     connection.getInputStream(), StandardCharsets.UTF_8))) {

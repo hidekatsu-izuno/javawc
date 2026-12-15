@@ -1,8 +1,10 @@
 import java.io.InputStream;
 import java.net.JarURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 
 public class BootVersionedProbe {
     private static void inspect(ClassLoader loader, String prefix, String name) throws Exception {
@@ -17,7 +19,33 @@ public class BootVersionedProbe {
             // The runtime exposes class declarations with virtual method bodies.
             try (InputStream stream = url.openStream();
                  InputStream fromJar = connection.getJarFile().getInputStream(entry)) {
-                System.out.println(stream.read() + "/" + fromJar.read());
+                if (name.endsWith(".class")) {
+                    System.out.println(stream.read() + "/" + fromJar.read());
+                } else {
+                    String viaUrl = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                    String viaJar = new String(fromJar.readAllBytes(), StandardCharsets.UTF_8);
+                    System.out.println(viaUrl + "/" + viaJar);
+                }
+            }
+            if (name.equals("choice.txt")) {
+                JarFile jar = connection.getJarFile();
+                System.out.println("version " + jar.isMultiRelease() + " " + jar.getVersion().feature());
+                var manifest = jar.getManifest();
+                System.out.println("manifest " + (manifest == null ? "-" :
+                        manifest.getMainAttributes().getValue("Multi-Release")));
+                for (String key : new String[]{"choice.txt", "only.txt", "Choice.class"}) {
+                    JarEntry direct = jar.getJarEntry(key);
+                    System.out.println("lookup " + key + " " + (direct == null ? "-" : direct.getRealName()));
+                }
+                try (var stream = jar.versionedStream()) {
+                    var members = stream.iterator();
+                    while (members.hasNext()) {
+                        JarEntry member = members.next();
+                        if (member.getName().endsWith(".txt")) {
+                            System.out.println("view " + member.getName() + " " + member.getRealName());
+                        }
+                    }
+                }
             }
             if (name.equals("choice.txt") && text.contains("/classes/!/")) {
                 Enumeration<JarEntry> entries = connection.getJarFile().entries();

@@ -3,6 +3,7 @@
 mod attribute_info;
 mod descriptor;
 mod errors;
+pub(in crate::wasm::bytecode) mod metadata;
 pub(in crate::wasm::bytecode) mod model;
 pub(in crate::wasm::bytecode) mod monitor;
 pub(in crate::wasm::bytecode) mod notifications;
@@ -50,6 +51,8 @@ pub(in crate::wasm::bytecode) enum Class {
     ServerConnection,
     Server,
     ServerImpl,
+    ChangeNotification,
+    ChangeFilter,
     ServerNotification,
     Query,
     Dynamic,
@@ -146,14 +149,20 @@ pub(in crate::wasm::bytecode) const OPEN_TYPE: Builtin = builtin(Open(openmbean:
 pub(in crate::wasm::bytecode) const SIMPLE_TYPE: Builtin =
     builtin(Open(openmbean::Class::SimpleType));
 
-pub(super) fn extensions() -> impl Iterator<Item = Class> {
-    [FilterSupport, ServerFilter, ReferenceFilter]
-        .into_iter()
-        .chain(openmbean::Class::ALL.iter().copied().map(Open))
-        .chain(monitor::Class::ALL.iter().copied().map(Monitor))
-        .chain(relation::Class::ALL.iter().copied().map(Relation))
-        .chain(model::Class::ALL.iter().copied().map(Model))
-        .chain(wire::Class::ALL.iter().copied().map(Wire))
+pub(in crate::wasm::bytecode::language) fn extensions() -> impl Iterator<Item = Class> {
+    [
+        FilterSupport,
+        ServerFilter,
+        ReferenceFilter,
+        ChangeNotification,
+        ChangeFilter,
+    ]
+    .into_iter()
+    .chain(openmbean::Class::ALL.iter().copied().map(Open))
+    .chain(monitor::Class::ALL.iter().copied().map(Monitor))
+    .chain(relation::Class::ALL.iter().copied().map(Relation))
+    .chain(model::Class::ALL.iter().copied().map(Model))
+    .chain(wire::Class::ALL.iter().copied().map(Wire))
 }
 
 impl Class {
@@ -188,6 +197,8 @@ impl Class {
             ServerConnection => "javax/management/MBeanServerConnection",
             Server => "javax/management/MBeanServer",
             ServerImpl => "javawc/internal/MBeanServer",
+            ChangeNotification => "javax/management/AttributeChangeNotification",
+            ChangeFilter => "javax/management/AttributeChangeNotificationFilter",
             ServerNotification => "javax/management/MBeanServerNotification",
             Query => "javax/management/QueryExp",
             Dynamic => "javax/management/DynamicMBean",
@@ -333,9 +344,10 @@ impl Class {
             SubjectPermission => Builtin::SecurityDomain(
                 crate::wasm::bytecode::security_domain::Class::BasicPermission,
             ),
-            ServerNotification | TimerNotification | ConnectionNotification => {
-                builtin(Notification)
-            }
+            ChangeNotification
+            | ServerNotification
+            | TimerNotification
+            | ConnectionNotification => builtin(Notification),
             ProviderException | ServerErrorException => Builtin::IOException,
             ProviderLoader => Builtin::ClassLoader,
             TimerAlarm => Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimerTask),
@@ -383,7 +395,9 @@ impl Class {
                 crate::wasm::bytecode::beans::Class::EventListener,
             )],
             NotificationEmitter => EMITTER_PARENT,
-            FilterSupport | ReferenceFilter => const { &[builtin(NotificationFilter)] },
+            ChangeFilter | FilterSupport | ReferenceFilter => {
+                const { &[builtin(NotificationFilter)] }
+            }
             NotificationSupport => EMITTER_API,
             NotificationJob => &[Builtin::Sam(crate::wasm::bytecode::sam::RUNNABLE)],
             NotificationMatch => &[Builtin::Sam(crate::wasm::bytecode::sam::PREDICATE)],
@@ -419,7 +433,8 @@ impl Class {
             Record => &[PAYLOAD; 4],
             ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
-            ServerNotification | FilterSupport => &[PAYLOAD],
+            ChangeNotification => &[PAYLOAD; 4],
+            ChangeFilter | ServerNotification | FilterSupport => &[PAYLOAD],
             ReferenceFilter => &[PAYLOAD; 2],
             ServerFilter => &[PAYLOAD, ValType::I32],
             RepoImpl => &[PAYLOAD],
@@ -755,7 +770,10 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
 ) -> Option<&'static [&'static str]> {
     if matches!(
         (owner, name),
-        ("javax/management/NotificationFilterSupport", "enableType")
+        (
+            "javax/management/AttributeChangeNotificationFilter",
+            "enableAttribute"
+        ) | ("javax/management/NotificationFilterSupport", "enableType")
             | (
                 "javax/management/relation/MBeanServerNotificationFilter",
                 "enableObjectName" | "disableObjectName" | "isNotificationEnabled"

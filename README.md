@@ -317,7 +317,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,420/3,115 | 19,715/27,521 | 3,348/5,429 | 152/157 packages have at least one matching type. |
+| **Java SE 25 total** | 2,535/3,115 | 20,816/27,521 | 3,415/5,429 | 157/157 packages have at least one matching type. |
 | **Jakarta total** | 340/340 | 1,940/1,940 | 216/216 | 27/27 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
@@ -356,7 +356,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.beans` | 24/41 | 158/274 | 4/8 |  |
 | `java.beans.beancontext` | 23/23 | 168/168 | 20/20 | Headless child membership and service lookup. Persistence is incomplete. |
 | `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
-| `java.lang` | 113/128 | 1,221/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
+| `java.lang` | 113/128 | 1,226/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
 | `java.lang.annotation` | 11/12 | 14/20 | 15/15 |  |
 | `java.lang.classfile` | 54/102 | 165/674 | 252/429 | The runtime uses JavaWC's Rust classfile implementation. |
 | `java.lang.classfile.attribute` | 38/55 | 19/246 | 0/16 |  |
@@ -392,14 +392,14 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
 | `java.security.spec` | 19/35 | 57/146 | 18/26 |  |
 | `java.sql` | 47/55 | 1,010/1,055 | 171/189 | JDBC drivers must be supplied separately. Database access is partial. |
-| `java.text` | 22/35 | 284/471 | 49/88 |  |
+| `java.text` | 22/35 | 296/471 | 49/88 |  |
 | `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
 | `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
 | `java.time.format` | 6/8 | 49/107 | 24/34 |  |
 | `java.time.temporal` | 15/16 | 111/115 | 51/58 |  |
 | `java.time.zone` | 3/6 | 28/62 | 0/3 | The Rust host uses `jiff` with bundled time zone data. |
-| `java.util` | 119/134 | 1,808/2,108 | 103/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
+| `java.util` | 124/134 | 1,859/2,108 | 113/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
 | `java.util.concurrent` | 68/73 | 905/1,157 | 12/12 | Tasks share the cooperative Java scheduler. |
 | `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
 | `java.util.concurrent.locks` | 11/14 | 114/201 | — |  |
@@ -429,9 +429,14 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.lang.model.element` | 29/29 | 143/143 | 44/44 |  |
 | `javax.lang.model.type` | 18/18 | 48/48 | 22/22 |  |
 | `javax.lang.model.util` | 50/50 | 262/262 | 9/9 | Visitors dispatch to archive-defined methods through the runtime language model. |
-| `javax.management` | 49/73 | 258/477 | 6/31 | Dynamic and Standard MBeans, reflection-based metadata and immutable descriptor fields and union. Annotation-derived fields and MXBean conversion remain incomplete. |
+| `javax.management` | 55/73 | 283/477 | 9/31 | Dynamic and Standard MBeans, reflection-based metadata and immutable descriptor fields and union. Annotation-derived fields and MXBean conversion remain incomplete. |
 | `javax.management.loading` | 3/3 | 6/6 | — |  |
+| `javax.management.modelmbean` | 12/12 | 125/125 | — |  |
+| `javax.management.monitor` | 10/10 | 129/129 | 10/21 |  |
+| `javax.management.openmbean` | 24/25 | 209/212 | 16/16 |  |
+| `javax.management.relation` | 27/27 | 223/223 | 14/14 |  |
 | `javax.management.remote` | 18/18 | 75/75 | 13/13 | Client and server provider discovery, connection tracking and notifications. Local MBean registration is supported. Built-in RMI transport is pending. |
+| `javax.management.remote.rmi` | 3/9 | 32/137 | 0/5 |  |
 | `javax.management.timer` | 3/3 | 54/54 | 5/5 | Local timers, listeners and management through MBeanServer. |
 | `javax.naming` | 41/41 | 273/273 | 36/36 | Rust parses composite and compound names. Initial contexts use application providers. |
 | `javax.naming.directory` | 18/18 | 165/165 | 10/10 | In-memory attributes and search controls. Directory operations require an application provider. |
@@ -476,7 +481,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.crypto.dsig.spec` | 4/12 | 0/21 | 0/4 |  |
 | `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
-| `javax.xml.parsers` | 6/6 | 48/90 | — | The Rust host builds DOM trees and drives SAX callbacks from `fastxml` events. |
+| `javax.xml.parsers` | 6/6 | 58/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts external DTD streams from EntityResolver and EntityResolver2. |
 | `javax.xml.stream` | 9/15 | 121/197 | 0/27 | The input cursor and event reader use `fastxml`. |
 | `javax.xml.stream.events` | 14/14 | 59/59 | — | Snapshots from the `fastxml` cursor. |
 | `javax.xml.stream.util` | 1/4 | 1/66 | — |  |
@@ -488,29 +493,16 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.validation` | 3/7 | 16/56 | — | Validators share a local XSD compiled by `fastxml`. Inputs are buffered. No external schema retrieval. |
 | `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
 | `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
-| `org.w3c.dom` | 18/29 | 122/177 | 36/48 | The runtime stores a mutable tree in a Rust arena populated by `fastxml`. |
+| `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands local parameter entities and external DTD conditional sections. External parameter resources and schema typing are incomplete. |
 | `org.w3c.dom.bootstrap` | 1/1 | 4/4 | 1/1 | Built-in feature lookup and explicitly registered sources. |
-| `org.w3c.dom.events` | 8/8 | 36/36 | 8/8 | Explicit event dispatch with capture, target and bubble phases. Automatic mutation notifications are pending. |
-| `org.w3c.dom.ls` | 11/11 | 46/56 | 14/14 | Synchronous parsing and serialization through strings, readers, writers and byte streams. |
-| `org.w3c.dom.ranges` | 3/3 | 20/26 | 7/7 | Selection, boundaries, cloning and text. Live updates during edits are incomplete. |
-| `org.w3c.dom.traversal` | 4/4 | 23/23 | 16/16 | Iterators and tree walkers support Java filters. Cursor repair after removal is incomplete. |
+| `org.w3c.dom.events` | 8/8 | 36/36 | 8/8 | Capture, target and bubble phases. Listeners stay scoped to their registering document across adoption. Mutation events cover direct edits, text replacement and normalization. Root replacement preserves the original document element during callbacks. |
+| `org.w3c.dom.ls` | 11/11 | 56/56 | 14/14 | Synchronous parsing and serialization. System IDs use filesystem mounts and built-in or application URL handlers. HTTP output does not confirm delivery. Parser filters run while `fastxml` builds the tree and can interrupt input. |
+| `org.w3c.dom.ranges` | 3/3 | 26/26 | 7/7 | Live UTF-16 boundaries track DOM and range edits. Range events cover document, attribute, element and character data boundaries. CDATA, comment and processing instruction edits follow OpenJDK sibling traversal. |
+| `org.w3c.dom.traversal` | 4/4 | 23/23 | 16/16 | Iterators and tree walkers support Java filters. NodeIterator tracks removals and moves in the original document. |
 | `org.w3c.dom.views` | 2/2 | 2/2 | — | Applications can implement both view interfaces. |
-| `org.xml.sax` | 13/17 | 82/122 | — | The runtime streams `fastxml` events to Java handlers. |
-| `org.xml.sax.ext` | 4/8 | 28/55 | — |  |
-| `org.xml.sax.helpers` | 1/10 | 18/160 | 0/2 |  |
-
-<details>
-<summary>Packages with no matching declarations (5)</summary>
-
-| Package | Types | Methods + constructors | Fields | Runtime notes |
-|---|---:|---:|---:|---|
-| `javax.management.modelmbean` | 0/12 | 0/125 | — |  |
-| `javax.management.monitor` | 0/10 | 0/129 | 0/21 |  |
-| `javax.management.openmbean` | 0/25 | 0/212 | 0/16 |  |
-| `javax.management.relation` | 0/27 | 0/223 | 0/14 |  |
-| `javax.management.remote.rmi` | 0/9 | 0/137 | 0/5 |  |
-
-</details>
+| `org.xml.sax` | 17/17 | 122/122 | — | `fastxml` streams events to Java handlers. SAX1 and SAX2 share the reader through adapters. |
+| `org.xml.sax.ext` | 8/8 | 55/55 | — | The reader exposes XML version, encoding and DTD attribute flags through Locator2 and Attributes2. |
+| `org.xml.sax.helpers` | 10/10 | 160/160 | 2/2 | Rust namespace contexts, mutable attributes and locators, reader discovery and filter chains. |
 
 <!-- api-support:end -->
 

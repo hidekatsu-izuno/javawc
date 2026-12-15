@@ -273,6 +273,23 @@ pub(in crate::wasm::bytecode::language::management::jmx::relation::service) fn e
     c.push(W::Br(2));
     exceptions::close_catch(c);
     c.push(W::LocalTee(error));
+    // OpenJDK wraps any Exception from these attribute reads, retaining
+    // the outer message even when the exception is an MBeanException.
+    if matches!(
+        name,
+        "getAllRoles" | "getRelationTypeName" | "getReferencedMBeans"
+    ) {
+        let exception = l.classes.load_builtin(Builtin::Exception);
+        l.type_test(exception, c);
+        c.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(error),
+            W::Throw(exceptions::TAG),
+            W::End,
+        ]);
+        return runtime_error(error, l, c);
+    }
     let mbe = l.classes.load_builtin(jmx(Jmx::MBeanException));
     l.type_test(mbe, c);
     c.extend([
@@ -313,15 +330,7 @@ pub(in crate::wasm::bytecode::language::management::jmx::relation::service) fn e
         if (kind == Jmx::InstanceNotFound && name == "inspect")
             || (kind == Jmx::InvalidAttribute && !matches!(name, "initialize" | "setRole"))
             || (kind == Jmx::AttributeNotFound
-                && !matches!(
-                    name,
-                    "inspect"
-                        | "initialize"
-                        | "setRole"
-                        | "getAllRoles"
-                        | "getRelationTypeName"
-                        | "getReferencedMBeans"
-                ))
+                && !matches!(name, "inspect" | "initialize" | "setRole"))
         {
             continue;
         }
@@ -337,6 +346,16 @@ pub(in crate::wasm::bytecode::language::management::jmx::relation::service) fn e
         W::Throw(exceptions::TAG),
         W::End,
         W::End,
+    ]);
+    runtime_error(error, l, c)
+}
+
+fn runtime_error<R: Read + Seek>(
+    error: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
         W::LocalGet(error),
         W::Call(virtual_call(Builtin::Throwable, "getMessage", STR, l)?),
         W::LocalSet(error),

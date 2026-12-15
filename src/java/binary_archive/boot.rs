@@ -11,6 +11,9 @@ pub(super) struct Launch {
     home: Option<PathBuf>,
     explicit_paths: bool,
     pub external: Vec<(usize, String)>,
+    // Container attributes belong to the external ZIP, even when the
+    // application launcher has a different manifest.
+    containers: BTreeMap<String, Arc<ContainerManifest>>,
 }
 
 pub(super) fn load<R: Read + Seek>(
@@ -134,6 +137,7 @@ pub(super) fn load<R: Read + Seek>(
         home,
         explicit_paths,
         external: Vec::new(),
+        containers: BTreeMap::new(),
     })
 }
 
@@ -462,15 +466,17 @@ impl<R: Read + Seek> BinaryArchive<R> {
         // immediately. A later explicit URL can already be in the lookup path.
         let mut indexed = HashMap::<Url, String>::new();
         let mut additions = Vec::new();
-        let mut nested_paths = NestedPaths {
-            archives,
-            expanded_roots: HashSet::new(),
-            seen: HashSet::new(),
-        };
         let app_priority = self
             .launch
             .priority(&self.units[0].path)
             .unwrap_or(usize::MAX);
+        let mut nested_paths = NestedPaths {
+            archives,
+            containers: &mut self.launch.containers,
+            manifests: HashMap::new(),
+            expanded_roots: HashSet::new(),
+            seen: HashSet::new(),
+        };
 
         for (priority, configured) in self.launch.paths.iter().enumerate() {
             let (outer, prefix) = match configured.split_once('!') {
@@ -648,11 +654,20 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 }
 
+// Directory roots use the same parsed attributes as their container.
+// Keep the original bytes too, for JarFile.getManifest() in the guest.
+struct ContainerManifest {
+    attributes: Arc<Manifest>,
+    bytes: Option<Bytes>,
+}
+
 // One immutable backing store per external archive. Directory views retain
 // physical entry names for signature checks and expose prefix-relative names
 // to the application loader.
 struct NestedPaths<'a> {
     archives: &'a mut class_path::Archives,
+    containers: &'a mut BTreeMap<String, Arc<ContainerManifest>>,
+    manifests: HashMap<PathBuf, Arc<ContainerManifest>>,
     expanded_roots: HashSet<PathBuf>,
     seen: HashSet<(PathBuf, String)>,
 }
@@ -678,6 +693,21 @@ impl NestedPaths<'_> {
             return Ok(());
         };
         let mut archive = snapshot.archive;
+        let container = if let Some(value) = self.manifests.get(path) {
+            value.clone()
+        } else {
+            let bytes = manifest_bytes(&mut archive, target.release())?;
+            let attributes = bytes
+                .as_deref()
+                .and_then(|raw| Manifest::parse(raw, target.release()).ok())
+                .unwrap_or_default();
+            let value = Arc::new(ContainerManifest {
+                attributes: Arc::new(attributes),
+                bytes,
+            });
+            self.manifests.insert(path.to_owned(), value.clone());
+            value
+        };
         let prefix = if matches!(prefix, "." | "./") {
             ""
         } else {
@@ -708,7 +738,7 @@ impl NestedPaths<'_> {
                         index: Arc::new(UnitIndex {
                             entries,
                             version_resources,
-                            manifest: Manifest::default(),
+                            manifest: Arc::clone(&container.attributes),
                         }),
                         scope: Scope::Dependency,
                         library: None,
@@ -728,12 +758,13 @@ impl NestedPaths<'_> {
                 let Ok(library) = self.archives.open_bytes(bytes) else {
                     continue;
                 };
-                let Ok(inner) = library.into_unit(target) else {
+                let Ok(inner) = library.into_loader_unit(target, true) else {
                     continue;
                 };
                 inner
             };
             unit.scope = Scope::Dependency;
+            self.containers.insert(origin.clone(), container.clone());
             unit.path = origin;
             additions.push((priority, unit, dependency));
         }
@@ -763,4 +794,35 @@ fn stored_member(archive: &mut Library, index: usize) -> Result<Bytes> {
         "invalid stored ZIP member checksum"
     );
     Ok(bytes)
+}
+
+impl<R: Read + Seek> BinaryArchive<R> {
+    pub(crate) fn boot_container_versioned(&self, path: &str) -> bool {
+        self.launch.containers.get(path).map_or_else(
+            || multi_release(&self.units[0].manifest),
+            |c| multi_release(&c.attributes),
+        )
+    }
+
+    pub(crate) fn boot_directory_manifests(&mut self) -> Result<Vec<(String, Bytes)>> {
+        let deployment = manifest_bytes(
+            self.root.as_mut().context("missing root archive")?,
+            self.release,
+        )?;
+        let mut result = Vec::new();
+        for unit in &self.units {
+            if !unit.path.ends_with('/') {
+                continue;
+            }
+            let source = self
+                .launch
+                .containers
+                .get(&unit.path)
+                .map_or(&deployment, |c| &c.bytes);
+            if let Some(bytes) = source {
+                result.push((unit.path.clone(), bytes.clone()));
+            }
+        }
+        Ok(result)
+    }
 }

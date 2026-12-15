@@ -1,10 +1,13 @@
 //! Java regex pattern programs and per-matcher state owned by the Rust runtime.
 
 mod ascii;
+mod canonical;
 mod classes;
+pub(super) mod dfa;
 mod engine;
 mod parse;
 mod scanner;
+mod unicode;
 
 use regex::bytes::{CaptureLocations, Regex};
 use std::{
@@ -34,7 +37,7 @@ impl CompleteMatch {
         source: &[u16],
         flags: i32,
         release: i32,
-    ) -> std::result::Result<Self, (&'static str, i32)> {
+    ) -> std::result::Result<Self, (String, i32)> {
         Program::compile(source, flags, release)
             .map(Self)
             .map_err(|error| (error.message, error.index))
@@ -294,7 +297,11 @@ impl Matcher {
     }
 }
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
+) -> Result<()> {
+    dfa::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
         Import::RegexCompactMatch.name(),
@@ -323,6 +330,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     linker.func_wrap(MODULE, Import::RegexCompile.name(), compile::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::RegexDiagnosticPattern.name(),
+        |mut caller: Caller<'_, T>, pattern: GuestArray, release: i32| {
+            let source = units(&mut caller, &pattern)?;
+            if let Some(expanded) = canonical::rewrite(&source, release, true) {
+                char_array_from_slice(&mut caller, &pattern, &expanded)
+            } else {
+                Ok(pattern)
+            }
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::RegexState.name(),

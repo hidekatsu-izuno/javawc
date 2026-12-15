@@ -1,3 +1,4 @@
+use super::super::super::dtd_values::Entities;
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -120,6 +121,7 @@ impl Grammar {
     }
 
     fn declarations(&mut self, mut input: &str) -> io::Result<()> {
+        let mut entities = Entities::default();
         loop {
             input = input.trim_start_matches(is_space);
             if input.starts_with(']') {
@@ -151,11 +153,12 @@ impl Grammar {
                     ));
                 }
             } else if let Some(attributes) = declaration.strip_prefix("<!ATTLIST") {
-                self.attribute_list(attributes)?;
+                self.attribute_list(attributes, &mut entities)?;
             } else if let Some(entity) = declaration.strip_prefix("<!ENTITY")
                 && !entity.trim_start_matches(is_space).starts_with('%')
             {
-                // fastxml handles internal general entity references in document content.
+                let (name, value) = word(entity);
+                entities.declare(name, value)?;
             } else {
                 return Err(unsupported(
                     "This declaration is unavailable in SAX DTD validation",
@@ -164,7 +167,7 @@ impl Grammar {
         }
     }
 
-    fn attribute_list(&mut self, declaration: &str) -> io::Result<()> {
+    fn attribute_list(&mut self, declaration: &str, entities: &mut Entities) -> io::Result<()> {
         let (element, mut rest) = word(declaration);
         let attributes = self.attributes.entry(element.to_owned()).or_default();
         while !rest.is_empty() {
@@ -180,10 +183,10 @@ impl Grammar {
             } else if let Some(tail) = value.strip_prefix("#IMPLIED") {
                 (Attribute::Implied, tail)
             } else if let Some(tail) = value.strip_prefix("#FIXED") {
-                let (literal, tail) = attribute_literal(tail)?;
+                let (literal, tail) = entities.attribute_literal(tail)?;
                 (Attribute::Fixed(literal), tail)
             } else {
-                let (literal, tail) = attribute_literal(value)?;
+                let (literal, tail) = entities.attribute_literal(value)?;
                 (Attribute::Default(literal), tail)
             };
             if matches!(&attribute, Attribute::Fixed(_) | Attribute::Default(_))
@@ -200,53 +203,6 @@ impl Grammar {
         }
         Ok(())
     }
-}
-
-fn attribute_literal(value: &str) -> io::Result<(String, &str)> {
-    let value = value.trim_start_matches(is_space);
-    let quote = value
-        .chars()
-        .next()
-        .filter(|quote| matches!(quote, '\'' | '"'))
-        .ok_or_else(invalid_declaration)?;
-    let value = &value[1..];
-    let (mut raw, tail) = value.split_once(quote).ok_or_else(invalid_declaration)?;
-    let mut result = String::new();
-    while let Some((before, reference)) = raw.split_once('&') {
-        normalize_attribute(before, &mut result);
-        let (reference, after) = reference.split_once(';').ok_or_else(invalid_declaration)?;
-        let character = match reference {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "apos" => Some('\''),
-            "quot" => Some('"'),
-            _ => reference
-                .strip_prefix("#x")
-                .and_then(|digits| u32::from_str_radix(digits, 16).ok())
-                .or_else(|| {
-                    reference
-                        .strip_prefix('#')
-                        .and_then(|digits| digits.parse().ok())
-                })
-                .and_then(char::from_u32),
-        };
-        result.push(character.ok_or_else(|| {
-            unsupported("SAX DTD defaults support predefined and numeric character references")
-        })?);
-        raw = after;
-    }
-    normalize_attribute(raw, &mut result);
-    Ok((result, tail))
-}
-
-fn normalize_attribute(value: &str, result: &mut String) {
-    result.extend(
-        value
-            .replace("\r\n", "\n")
-            .chars()
-            .map(|c| if is_space(c) { ' ' } else { c }),
-    );
 }
 
 fn word(value: &str) -> (&str, &str) {

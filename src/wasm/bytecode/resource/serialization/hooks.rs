@@ -15,7 +15,7 @@ use crate::wasm::bytecode::{
     concurrent::Class as Atomic,
     documents::field,
     exceptions::{self, Builtin, PAYLOAD},
-    language::comparator::order,
+    language::{comparator::order, management::jmx::openmbean::wire as open_wire},
     link::Linker,
     reflection::CLASS_ID,
 };
@@ -78,10 +78,15 @@ impl Kind {
                         Some(
                             Builtin::Collections(
                                 Collection::EmptyList
+                                    | Collection::UnmodifiableList
                                     | Collection::CollSer
                                     | Collection::EmptyNavigableMap
                                     | Collection::EmptyNavigableSet
                             ) | Builtin::Cdi(SerializedBean | SerializedManager)
+                                | open_wire::SIMPLE
+                                | open_wire::ATTRIBUTE_INFO
+                                | open_wire::PARAMETER_INFO
+                                | open_wire::OPERATION_INFO
                                 | super::lambda::PROXY
                                 | enum_set::PROXY
                                 | order::REVERSE_NATURAL
@@ -103,21 +108,24 @@ impl Kind {
                             ))
                         )
                     );
-                let map_replacement = self == Self::WriteReplace
+                let collection_replacement = self == Self::WriteReplace
                     && owner == class
                     && matches!(
                         builtin,
                         Some(Builtin::Collections(
-                            Collection::ImmutableMap1 | Collection::ImmutableMapN
+                            Collection::ImmutableMap1
+                                | Collection::ImmutableMapN
+                                | Collection::UnmodifiableRandomAccessList
                         ))
                     );
                 let bean_replacement = self == Self::WriteReplace
                     && owner == class
                     && matches!(builtin, Some(Builtin::Cdi(BeanMetadata | CdiManager)));
-                if enum_set_replacement
+                if (owner == class && builtin == Some(open_wire::ARRAY_TYPE))
+                    || enum_set_replacement
                     || resolve
                     || accumulator_hook
-                    || map_replacement
+                    || collection_replacement
                     || bean_replacement
                 {
                     return Some(MethodRef {

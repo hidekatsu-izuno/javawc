@@ -8,7 +8,7 @@ use crate::wasm::bytecode::classes::OBJECT;
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(in crate::wasm::bytecode) enum Mode {
-    Exact = UNINITIALIZED + 1,
+    Exact = FORMAT_TEMPLATE + 1,
     Generic,
     Spread,
     VarExact,

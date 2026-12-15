@@ -107,12 +107,14 @@ impl Boundaries {
     fn new(text: &[u16], kind: i32, release: i32, offset: i32, thai: bool) -> Result<Self> {
         let version = release_index(release)?;
         let grapheme = kind == abi::CHARACTER && release >= 21;
-        let mut positions = vec![0];
+        // All offsets are indices into a Java char array. Store them at Java
+        // width throughout segmentation, including the dictionary backtracking path.
+        let mut positions = vec![0_i32];
         let checksum = if grapheme {
             let rules = Grapheme::new(release);
-            positions.extend(rules.boundaries(text));
+            positions.extend(rules.boundaries(text).map(|i| i as i32));
             i64::from(positions.iter().fold(1_i32, |hash, &position| {
-                hash.wrapping_mul(31).wrapping_add(offset + position as i32)
+                hash.wrapping_mul(31).wrapping_add(offset + position)
             }))
         } else {
             let rules = Rules::load(version, kind, thai);
@@ -126,18 +128,21 @@ impl Boundaries {
                 {
                     dictionary.subdivide(&rules, text, start, end, &mut positions);
                 } else {
-                    positions.push(end);
+                    positions.push(end as i32);
                 }
                 start = end;
             }
             rules.checksum
         };
         positions.dedup();
+        if offset != 0 {
+            for position in &mut positions {
+                *position += offset;
+            }
+        }
+        positions.shrink_to_fit();
         Ok(Self {
-            positions: positions
-                .into_iter()
-                .map(|position| offset + position as i32)
-                .collect(),
+            positions,
             grapheme,
             checksum,
         })

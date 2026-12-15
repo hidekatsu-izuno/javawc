@@ -41,7 +41,7 @@ pub(in crate::wasm::bytecode) const CATEGORIES: &[&str] = &["DISPLAY", "FORMAT"]
 const STRING: &str = "()Ljava/lang/String;";
 const LOCALIZED_NAME: &str = "(Ljava/util/Locale;)Ljava/lang/String;";
 const EXTENSIONS: u32 = 4;
-const ERROR_INDEX: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
+pub(in crate::wasm::bytecode) const ERROR_INDEX: u32 = exceptions::THROWABLE_FIELDS.len() as u32;
 const BUILDER_TEXT: &str = "(Ljava/lang/String;)Ljava/util/Locale$Builder;";
 const BUILDER_CLEAR: &str = "()Ljava/util/Locale$Builder;";
 const INDEXED_ERROR: &str = "(Ljava/lang/String;I)V";
@@ -409,8 +409,7 @@ impl Method {
                 Vec::new()
             }
             Self::Available => {
-                super::super::text::locales_array(Import::AvailableLocales, linker, &mut code)?;
-                Vec::new()
+                super::super::text::spi::available(None, linker, &mut code)?
             }
             Self::ErrorConstructor(arity) => {
                 error_constructor(class, arity, linker, &mut code)?;

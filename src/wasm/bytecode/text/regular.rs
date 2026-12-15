@@ -246,21 +246,6 @@ fn compile<R: Read + Seek>(
         code.extend(exceptions::throw_new(
             linker.exception(Builtin::IllegalArgumentException),
         ));
-        code.extend([
-            W::End,
-            W::LocalGet(1),
-            W::I32Const(abi::CANON_EQ | abi::LITERAL),
-            W::I32And,
-            W::I32Const(abi::CANON_EQ),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-        ]);
-        raise(
-            Builtin::UnsupportedOperationException,
-            "Canonical equivalence is unavailable",
-            linker,
-            code,
-        );
         code.push(W::End);
     }
     code.extend(standard::text(0, string, chars));
@@ -279,6 +264,23 @@ fn compile<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
+    if has_flags {
+        code.extend([
+            W::LocalGet(1),
+            W::I32Const(abi::CANON_EQ),
+            W::I32And,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(standard::text(0, string, chars));
+        code.extend([
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::RegexDiagnosticPattern)),
+            cast(chars),
+            W::StructNew(string),
+            W::LocalSet(0),
+            W::End,
+        ]);
+    }
     let (syntax_type, init) = syntax_constructor(pattern, linker)?;
     code.extend([
         W::StructNewDefault(syntax_type),

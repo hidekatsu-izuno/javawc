@@ -320,6 +320,8 @@ fn read_value(descriptor: &mut &str, class: &mut impl FnMut(&str) -> Result<u32>
 
 #[cfg(test)]
 mod test_archive;
+#[cfg(test)]
+mod measure_aot;
 
 #[cfg(test)]
 mod tests {

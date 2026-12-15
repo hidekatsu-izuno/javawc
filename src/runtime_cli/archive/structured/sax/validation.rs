@@ -65,7 +65,7 @@ struct Element {
 
 pub(super) enum Event {
     Unchanged,
-    Defaults(Vec<(String, String)>),
+    Attributes(Vec<(String, String)>, Vec<String>),
     Whitespace,
 }
 
@@ -182,8 +182,11 @@ impl Validator {
                     states,
                     invalid: false,
                 });
-                if !defaults.is_empty() {
-                    return Ok(Event::Defaults(defaults));
+                if !declared.is_empty() {
+                    return Ok(Event::Attributes(
+                        defaults,
+                        declared.iter().map(|(name, _)| name.clone()).collect(),
+                    ));
                 }
             }
             XmlEvent::EndElement { .. } => {

@@ -244,7 +244,12 @@ impl Output<'_> {
                         }
                         self.text.push_str("?>");
                     }
-                    Kind::Document | Kind::Fragment => (),
+                    Kind::Dtd(info) if info.kind == doc::XML_ENTITY_REFERENCE => {
+                        self.text.push('&');
+                        self.verbatim(&info.name)?;
+                        self.text.push(';');
+                    }
+                    Kind::Dtd(_) | Kind::Document | Kind::Fragment => (),
                     Kind::Attribute(_) | Kind::Vacant => return None,
                 }
                 if let Some(child) = node.first {

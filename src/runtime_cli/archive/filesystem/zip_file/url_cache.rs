@@ -43,12 +43,11 @@ pub(super) fn link<T: 'static>(
             let store = runtime(caller.data_mut()).defined_classes.resources();
             Ok(
                 match store
-                    .jar_url(index, &address)
+                    .jar_url_kind(index, &address)
                     .map_err(|e| wasmtime::format_err!("{e:#}"))?
                 {
                     None => (0, 0),
-                    Some((key, false)) => (key, 1),
-                    Some((key, true)) => (key, 2),
+                    Some((key, kind)) => (key, i32::from(kind) + 1),
                 },
             )
         },

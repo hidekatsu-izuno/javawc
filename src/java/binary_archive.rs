@@ -112,7 +112,7 @@ pub struct UnitIndex {
     pub entries: Vec<Entry>,
     // Physical version paths are addressable resources, never extra class definitions.
     version_resources: Vec<Entry>,
-    pub(crate) manifest: Manifest,
+    pub(crate) manifest: Arc<Manifest>,
 }
 
 impl std::ops::Deref for Unit {
@@ -124,18 +124,28 @@ impl std::ops::Deref for Unit {
 }
 
 impl UnitIndex {
-    fn jar<R: Read + Seek>(root: &mut ZipArchive<R>, target: JavaVersion) -> Result<Arc<Self>> {
+    fn jar<R: Read + Seek>(
+        root: &mut ZipArchive<R>,
+        target: JavaVersion,
+        boot_nested: bool,
+    ) -> Result<Arc<Self>> {
         let manifest = manifest(root, target.release())?;
         let (entries, version_resources) = index(
             root,
             u32::from(target.release()),
-            multi_release(&manifest),
+            // Boot ManifestInfo tests for the presence of the attribute.
+            // The standard JDK loader requires its value to be true.
+            if boot_nested {
+                manifest.get("Multi-Release").is_some()
+            } else {
+                multi_release(&manifest)
+            },
             |name| Some(name),
         )?;
         Ok(Arc::new(Self {
             entries,
             version_resources,
-            manifest,
+            manifest: Arc::new(manifest),
         }))
     }
 }
@@ -212,7 +222,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     fn from_class_path(mut root: ZipArchive<R>, target: JavaVersion) -> Result<Self> {
-        let index = UnitIndex::jar(&mut root, target)?;
+        let index = UnitIndex::jar(&mut root, target, false)?;
         let automatic_module_name = index
             .manifest
             .get("Automatic-Module-Name")
@@ -378,7 +388,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             index: Arc::new(UnitIndex {
                 entries,
                 version_resources,
-                manifest,
+                manifest: Arc::new(manifest),
             }),
             library: None,
             jar_fragment: false,
@@ -397,7 +407,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     index: Arc::new(UnitIndex {
                         entries,
                         version_resources,
-                        manifest: Manifest::default(),
+                        // A directory class path shares the enclosing Boot
+                        // manifest, but keeps its own physical entry index.
+                        manifest: Arc::clone(&units[0].manifest),
                     }),
                     scope: Scope::Dependency,
                     library: Some(dependencies.len()),
@@ -426,7 +438,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }
             };
             let (mut unit, dependency) = library
-                .into_unit(target)
+                .into_loader_unit(target, boot)
                 .with_context(|| format!("indexing nested JAR {path}"))?;
             if path.starts_with(provided) {
                 unit.scope = Scope::Provided;
@@ -457,7 +469,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     manifest: if boot {
                         units[0].manifest.clone()
                     } else {
-                        Manifest::default()
+                        Arc::default()
                     },
                 }),
             });
@@ -598,7 +610,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 index: Arc::new(UnitIndex {
                     entries,
                     version_resources,
-                    manifest: Manifest::default(),
+                    manifest: Arc::default(),
                 }),
                 library: Some(library),
                 jar_fragment: false,
@@ -1216,6 +1228,16 @@ fn deployment_kind<R: Read + Seek>(
 }
 
 fn manifest<R: Read + Seek>(archive: &mut ZipArchive<R>, release: u16) -> Result<Manifest> {
+    match manifest_bytes(archive, release)? {
+        Some(bytes) => Manifest::parse(&bytes, release),
+        None => Ok(Manifest::default()),
+    }
+}
+
+fn manifest_bytes<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    release: u16,
+) -> Result<Option<Bytes>> {
     use crate::wasm::archive_runtime::jar_manifest::ManifestIndex;
     let mut index = ManifestIndex::default();
     for (position, name) in archive.file_names_raw().enumerate() {
@@ -1224,10 +1246,10 @@ fn manifest<R: Read + Seek>(archive: &mut ZipArchive<R>, release: u16) -> Result
             index.observe(name, position, entry.central_header_start());
         }
     }
-    match index.selected(release) {
-        Some(index) => Manifest::parse(&read(archive, index)?, release),
-        None => Ok(Manifest::default()),
-    }
+    index
+        .selected(release)
+        .map(|i| read(archive, i).map(Bytes::from))
+        .transpose()
 }
 
 fn multi_release(manifest: &Manifest) -> bool {
@@ -1575,6 +1597,35 @@ mod tests {
             .map(|&entry| archive.read_resource(entry).unwrap().0)
             .collect();
         assert_eq!(values, [b"first".as_slice(), b"app", b"last"]);
+    }
+
+    #[test]
+    fn boot_and_standard_loaders_index_the_same_bytes_independently() {
+        let library = zip(&[
+            (
+                "META-INF/MANIFEST.MF",
+                b"Manifest-Version: 1.0\r\nMulti-Release: false\r\n\r\n",
+            ),
+            ("demo/C.class", b"base"),
+            ("META-INF/versions/21/demo/C.class", b"twenty-one"),
+        ]);
+        for first in [false, true] {
+            let mut archives = class_path::Archives::default();
+            let bytes = Bytes::from(library.clone());
+            for boot in [first, !first, first] {
+                let (unit, _) = archives
+                    .open_bytes(bytes.clone())
+                    .unwrap()
+                    .into_loader_unit(JavaVersion::Java25, boot)
+                    .unwrap();
+                let entry = unit
+                    .entries
+                    .iter()
+                    .find(|e| e.name == "demo/C.class")
+                    .unwrap();
+                assert_eq!(entry.release, boot.then_some(21));
+            }
+        }
     }
 
     #[test]

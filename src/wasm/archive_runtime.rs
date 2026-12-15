@@ -342,6 +342,11 @@ pub mod transform {
 }
 
 pub mod document {
+    pub const RANGE_CLONE: i32 = 0;
+    pub const RANGE_DELETE: i32 = 1;
+    pub const RANGE_EXTRACT: i32 = 2;
+    pub const RANGE_INSERT: i32 = 3;
+    pub const RANGE_SURROUND: i32 = 4;
     pub const JSON: i32 = 0;
     pub const XML: i32 = 1;
     pub const XML_NAMESPACE_AWARE: i32 = 2;
@@ -351,6 +356,7 @@ pub mod document {
     pub const PARSE_COALESCE: i32 = 2;
     pub const PARSE_SKIP_COMMENTS: i32 = 4;
     pub const PARSE_LS: i32 = 8;
+    pub const PARSE_LS_FILTERED: i32 = 16;
     pub const WRITE_LS_NEWLINE: i32 = 4;
     pub const WRITE_LS: i32 = 8;
 
@@ -371,10 +377,23 @@ pub mod document {
     pub const XML_INSTRUCTION: i32 = 15;
     pub const XML_FRAGMENT: i32 = 16;
     pub const XML_ATTRIBUTE: i32 = 18;
+    pub const XML_DOCTYPE: i32 = 80;
+    pub const XML_ENTITY: i32 = 81;
+    pub const XML_NOTATION: i32 = 82;
+    pub const XML_ENTITY_REFERENCE: i32 = 83;
+    pub const DTD_PUBLIC: i32 = 84;
+    pub const DTD_SYSTEM: i32 = 85;
+    pub const DTD_SUBSET: i32 = 86;
+    pub const DTD_NOTATION: i32 = 87;
+    pub const DTD_ATTACHED: i32 = 88;
+    pub const DTD_ENCODING: i32 = 89;
+    pub const DTD_VERSION: i32 = 90;
+    pub const DTD_INPUT: i32 = 91;
 
     pub const DOM_HANDLE_FIELD: usize = 0;
     pub const DOM_OWNER_FIELD: usize = 1;
     pub const DOM_CACHE_FIELD: usize = 2;
+    pub const DOM_COPY_OWNERS_FIELD: usize = 11;
 
     pub const MEMBER: i32 = 0;
     pub const ITEM: i32 = 1;
@@ -397,6 +416,10 @@ pub mod document {
     pub const LAST_ELEMENT_CHILD: i32 = 18;
     pub const PREVIOUS_ELEMENT_SIBLING: i32 = 19;
     pub const NEXT_ELEMENT_SIBLING: i32 = 20;
+    pub const LS_FILTER_BEGIN: i32 = 21;
+    pub const LS_FILTER_NEXT: i32 = 22;
+    // LS_FILTER_NEXT returns this instead of a node kind at the first XML error.
+    pub const LS_FILTER_ERROR: i32 = -1;
 
     pub const STRING_VALUE: i32 = 0;
     pub const SERIALIZE: i32 = 1;
@@ -411,6 +434,18 @@ pub mod document {
     pub const WHOLE_TEXT: i32 = 10;
     pub const LOOKUP_NAMESPACE: i32 = 11;
     pub const LOOKUP_PREFIX: i32 = 12;
+    pub const DOM_INPUT_ENCODING: i32 = 80;
+    pub const DOM_XML_ENCODING: i32 = 81;
+    pub const DOM_VERSION: i32 = 82;
+    pub const DOM_URI: i32 = 83;
+    pub const DOM_STANDALONE: i32 = 84;
+    pub const DOM_STANDALONE_ON: i32 = 85;
+    pub const DOM_STANDALONE_OFF: i32 = 86;
+    pub const DOM_RENAME: i32 = 87;
+    pub const DOM_NORMALIZE_DOCUMENT: i32 = 88;
+    pub const DOM_BASE_URI: i32 = 92;
+    pub const DOM_TYPE_NAME: i32 = 93;
+    pub const DOM_TYPE_NAMESPACE: i32 = 94;
 
     pub const SIZE: i32 = 0;
     pub const INT_VALUE: i32 = 1;
@@ -426,11 +461,16 @@ pub mod document {
     pub const ATTRIBUTE_MAP_ALLOCATED: i32 = 11;
     pub const CHILD_ELEMENT_COUNT: i32 = 12;
     pub const STRICT_ERROR_CHECKING: i32 = 13;
+    pub const COPY_OWNER_SLOT: i32 = 14;
 
     pub const DOM_APPEND: i32 = 0;
     pub const DOM_INSERT: i32 = 1;
     pub const DOM_REPLACE: i32 = 2;
     pub const DOM_REMOVE: i32 = 3;
+    // First phase of replaceChild when Java listeners can observe both nodes.
+    pub const DOM_REPLACE_INSERT: i32 = 4;
+    // Check a child edit before guest callbacks without changing the tree.
+    pub const DOM_CHECK_ONLY: i32 = 0x100;
 
     pub const DOM_CREATE_ELEMENT_NS: i32 = 17;
     pub const DOM_CREATE_ATTRIBUTE_NS: i32 = 19;
@@ -448,6 +488,7 @@ pub mod document {
     pub const DOM_STRICT_ON: i32 = 11;
     pub const DOM_STRICT_OFF: i32 = 12;
     pub const DOM_REPLACE_WHOLE: i32 = 13;
+    pub const DOM_COPY_HANDLER: i32 = 14;
 
     pub const DOM_ATTACH_ATTRIBUTE: i32 = 0;
     pub const DOM_ATTACH_ATTRIBUTE_NS: i32 = 1;
@@ -1135,6 +1176,8 @@ pub mod text_decoder {
 }
 
 pub mod formatter {
+    pub mod pattern;
+
     pub const END: i32 = -1;
     pub const MISSING: i32 = -2;
     pub const NO_ARGUMENT: i32 = -3;
@@ -1218,6 +1261,10 @@ pub mod message_format {
     pub const PLAIN: i32 = 0;
     pub const NUMBER: i32 = 1;
     pub const CHOICE: i32 = 2;
+    pub const DATE: i32 = 3;
+    pub const TEMPORAL: i32 = 4;
+    pub const LIST: i32 = 5;
+    pub const INSTANT_ONLY: i32 = 128;
     pub const UNSUPPORTED: i32 = 1;
     pub const NULL_LOCALE: i32 = 2;
 }
@@ -1316,6 +1363,7 @@ pub mod assertions {
 
 pub mod regex {
     pub mod compact;
+    pub mod dfa;
     // ScannerScan accepts flags in its original legacy-mode argument.
     pub const SCANNER_LEGACY: i32 = 1;
     pub const SCANNER_OPEN: i32 = 2;
@@ -1469,7 +1517,9 @@ pub enum Import {
     DesiredAssertionStatus,
     UpdateAssertionStatus,
     RegexCompile,
+    RegexDiagnosticPattern,
     RegexCompactMatch,
+    RegexDfaMatch,
     RegexState,
     RegexSnapshot,
     RegexStep,
@@ -1491,6 +1541,7 @@ pub enum Import {
     ParseSignedInteger,
     ParseUnsignedInteger,
     PackageVersionCompatible,
+    TemplateFormatCheck,
     FormatterStart,
     FormatterNext,
     FormatterCallback,
@@ -1663,6 +1714,7 @@ pub enum Import {
     ZonedPatternLocale,
     ZonedPatternCompile,
     ZonedPatternPreset,
+    ZonedPatternLayout,
     ZonedBuilderNew,
     ZonedBuilderOptional,
     ZonedBuilderCase,
@@ -1706,6 +1758,10 @@ pub enum Import {
     BreakChecksum,
     BreakDescription,
     BreakEqual,
+    TextFormatLocales,
+    TextSpiEnabled,
+    TextSpiCandidates,
+    TextSpiMerge,
     AvailableLocales,
     BreakLocales,
     ResourceIndex,
@@ -1721,11 +1777,13 @@ pub enum Import {
     CollationKey,
     CollationKeyBytes,
     CollatorLocales,
+    MessageCompile8,
     MessageCompile,
     DecimalSymbolsNew,
     DecimalSymbolsClone,
     DecimalSymbolsChar,
     DecimalSymbolsText,
+    CompactFormatCompile,
     DecimalFormatCompile,
     DecimalFormatRender,
     DecimalFormatChecked,
@@ -1733,9 +1791,17 @@ pub enum Import {
     DecimalFormatPosition,
     DecimalFormatParse,
     DecimalFormatSetting,
+    MessageCounts,
+    MessageSlot,
+    MessageDefault,
+    MessagePatternSlots,
+    DecimalPattern,
     MessageStep,
     MessagePattern,
+    MessageList,
+    MessageTemporal,
     MessageRender,
+    MessageParseRange,
     MessageParse,
     IdentifierFlags,
     CharacterProperty,
@@ -2096,6 +2162,11 @@ pub enum Import {
     XmlSchemaCompile,
     XmlSchemaValidate,
     XmlParseInput,
+    XmlDtdIds,
+    XmlParseResolved,
+    SaxNamespaceNew,
+    SaxNamespaceEdit,
+    SaxNamespaceQuery,
     SaxParse,
     StaxOpen,
     StaxAdvance,
@@ -2119,10 +2190,21 @@ pub enum Import {
     DocumentInt,
     DocumentSerialize,
     DocumentNumber,
+    DomIteratorNew,
+    DomIteratorPosition,
+    DomIteratorAccept,
     DomRangeText,
+    DomRangeCompare,
+    DomRangeMutate,
+    DomRangeBulk,
+    DomRangeAdjust,
+    DomRangeEdit,
+    DomRangeEditTracked,
     DomFeatures,
+    DomLsParse,
     DomNew,
     DomCreate,
+    DomDocumentType,
     DomSelect,
     DomHandle,
     DomCompare,
@@ -2130,6 +2212,8 @@ pub enum Import {
     DomSet,
     DomAttribute,
     DomCopy,
+    DomCopyStart,
+    DomCopyNext,
     DomAdopt,
     DomText,
     DomCharacters,
@@ -2482,6 +2566,7 @@ pub enum Import {
     SniNameValue,
     SniDecision,
     SniRegexCompile,
+    SniRegexCompileVersioned,
     SniRegexMatches,
     TlsBindingValue,
     TlsBindingNames,
@@ -2786,7 +2871,9 @@ impl Import {
             Self::DesiredAssertionStatus => "desired-assertion-status",
             Self::UpdateAssertionStatus => "update-assertion-status",
             Self::RegexCompile => "regex-compile",
+            Self::RegexDiagnosticPattern => "regex-diagnostic-pattern",
             Self::RegexCompactMatch => "regex-compact-match",
+            Self::RegexDfaMatch => "regex-dfa-match-v1",
             Self::RegexState => "regex-state",
             Self::RegexSnapshot => "regex-snapshot",
             Self::RegexStep => "regex-step",
@@ -2808,6 +2895,7 @@ impl Import {
             Self::ParseSignedInteger => "parse-signed-integer",
             Self::ParseUnsignedInteger => "parse-unsigned-integer",
             Self::PackageVersionCompatible => "package-version-compatible",
+            Self::TemplateFormatCheck => "template-format-check",
             Self::FormatterStart => "formatter-start",
             Self::FormatterNext => "formatter-next",
             Self::FormatterCallback => "formatter-callback",
@@ -2983,6 +3071,7 @@ impl Import {
             Self::ZonedPatternLocale => "zoned-pattern-locale",
             Self::ZonedPatternCompile => "zoned-pattern-compile",
             Self::ZonedPatternPreset => "zoned-pattern-preset",
+            Self::ZonedPatternLayout => "zoned-pattern-layout-v1",
             Self::ZonedBuilderNew => "zoned-builder-new",
             Self::ZonedBuilderOptional => "zoned-builder-optional",
             Self::ZonedBuilderCase => "zoned-builder-case",
@@ -3039,6 +3128,10 @@ impl Import {
             Self::BreakChecksum => "break-checksum",
             Self::BreakDescription => "break-description",
             Self::BreakEqual => "break-equal",
+            Self::TextFormatLocales => "text-format-locales",
+            Self::TextSpiEnabled => "text-spi-enabled",
+            Self::TextSpiCandidates => "text-spi-candidates",
+            Self::TextSpiMerge => "text-spi-merge",
             Self::AvailableLocales => "available-locales",
             Self::BreakLocales => "break-locales",
             Self::ResourceIndex => "resource-index",
@@ -3054,11 +3147,13 @@ impl Import {
             Self::CollationKey => "collation-key",
             Self::CollationKeyBytes => "collation-key-bytes",
             Self::CollatorLocales => "collator-locales",
+            Self::MessageCompile8 => "message-compile-8",
             Self::MessageCompile => "message-compile",
             Self::DecimalSymbolsNew => "decimal-symbols-new",
             Self::DecimalSymbolsClone => "decimal-symbols-clone",
             Self::DecimalSymbolsChar => "decimal-symbols-char",
             Self::DecimalSymbolsText => "decimal-symbols-text",
+            Self::CompactFormatCompile => "compact-format-compile",
             Self::DecimalFormatCompile => "decimal-format-compile",
             Self::DecimalFormatRender => "decimal-format-render",
             Self::DecimalFormatPosition => "decimal-format-position",
@@ -3066,9 +3161,17 @@ impl Import {
             Self::DecimalFormatChecked => "decimal-format-checked",
             Self::DecimalFormatParse => "decimal-format-parse",
             Self::DecimalFormatSetting => "decimal-format-setting",
+            Self::MessageCounts => "message-counts",
+            Self::MessageSlot => "message-slot",
+            Self::MessageDefault => "message-default",
+            Self::MessagePatternSlots => "message-pattern-slots",
+            Self::DecimalPattern => "decimal-pattern",
             Self::MessageStep => "message-step",
             Self::MessagePattern => "message-pattern",
+            Self::MessageList => "message-list",
+            Self::MessageTemporal => "message-temporal",
             Self::MessageRender => "message-render",
+            Self::MessageParseRange => "message-parse-range",
             Self::MessageParse => "message-parse",
             Self::IdentifierFlags => "identifier-flags",
             Self::CharacterProperty => "character-property",
@@ -3447,6 +3550,11 @@ impl Import {
             Self::XmlSchemaCompile => "xml-schema-compile",
             Self::XmlSchemaValidate => "xml-schema-validate",
             Self::XmlParseInput => "xml-parse-input",
+            Self::XmlDtdIds => "xml-dtd-ids",
+            Self::XmlParseResolved => "xml-parse-resolved",
+            Self::SaxNamespaceNew => "sax-namespace-new",
+            Self::SaxNamespaceEdit => "sax-namespace-edit",
+            Self::SaxNamespaceQuery => "sax-namespace-query",
             Self::SaxParse => "sax-parse",
             Self::StaxOpen => "stax-open",
             Self::StaxAdvance => "stax-advance",
@@ -3470,10 +3578,21 @@ impl Import {
             Self::DocumentInt => "document-int",
             Self::DocumentSerialize => "document-serialize",
             Self::DocumentNumber => "document-number",
+            Self::DomIteratorNew => "dom-iterator-new",
+            Self::DomIteratorPosition => "dom-iterator-position",
+            Self::DomIteratorAccept => "dom-iterator-accept",
             Self::DomRangeText => "dom-range-text",
+            Self::DomRangeCompare => "dom-range-compare",
+            Self::DomRangeMutate => "dom-range-mutate",
+            Self::DomRangeBulk => "dom-range-bulk",
+            Self::DomRangeAdjust => "dom-range-adjust",
+            Self::DomRangeEdit => "dom-range-edit",
+            Self::DomRangeEditTracked => "dom-range-edit-tracked",
             Self::DomFeatures => "dom-features",
+            Self::DomLsParse => "dom-ls-parse",
             Self::DomNew => "dom-new",
             Self::DomCreate => "dom-create",
+            Self::DomDocumentType => "dom-document-type",
             Self::DomSelect => "dom-select",
             Self::DomHandle => "dom-handle",
             Self::DomCompare => "dom-compare",
@@ -3481,6 +3600,8 @@ impl Import {
             Self::DomSet => "dom-set",
             Self::DomAttribute => "dom-attribute",
             Self::DomCopy => "dom-copy",
+            Self::DomCopyStart => "dom-copy-start",
+            Self::DomCopyNext => "dom-copy-next",
             Self::DomAdopt => "dom-adopt",
             Self::DomText => "dom-text",
             Self::DomCharacters => "dom-characters",
@@ -3833,6 +3954,7 @@ impl Import {
             Self::SniNameValue => "sni-name-value",
             Self::SniDecision => "sni-decision",
             Self::SniRegexCompile => "sni-regex-compile",
+            Self::SniRegexCompileVersioned => "sni-regex-compile-v2",
             Self::SniRegexMatches => "sni-regex-matches",
             Self::TlsBindingValue => "tls-binding-value",
             Self::TlsBindingNames => "tls-binding-names",
@@ -4153,6 +4275,8 @@ impl Import {
             Self::DesiredAssertionStatus => (&[EXTERN, ARRAY_REF, I32], &[I32]),
             Self::UpdateAssertionStatus => (&[EXTERN, NULLABLE_ARRAY, I32, I32], &[EXTERN_REF]),
             Self::RegexCompactMatch => (&[ARRAY_REF, I64, I64, I64], &[I32]),
+            Self::RegexDfaMatch => (&[ARRAY_REF, ARRAY_REF, I32], &[I32]),
+            Self::RegexDiagnosticPattern => (&[ARRAY_REF, I32], &[ARRAY_REF]),
             Self::RegexCompile => (&[ARRAY_REF, I32, I32], &[EXTERN, NULLABLE_ARRAY, I32, I32]),
             Self::RegexState => (&[I32], &[EXTERN_REF]),
             Self::RegexSnapshot => (&[EXTERN_REF], &[EXTERN_REF]),
@@ -4191,6 +4315,10 @@ impl Import {
             Self::PackageVersionCompatible => {
                 (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, NULLABLE_ARRAY])
             }
+            Self::TemplateFormatCheck => (
+                &[ARRAY_REF, I32],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32],
+            ),
             Self::FormatterStart => (
                 &[ARRAY_REF, NULLABLE_STRUCT, I32, I32],
                 &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32],
@@ -4596,6 +4724,7 @@ impl Import {
             Self::ZonedLocalizedPattern => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
             Self::ZonedPatternLocale => (&[EXTERN, STRUCT_REF], &[EXTERN]),
             Self::ZonedPatternPreset => (&[I32, STRUCT_REF, I32], &[EXTERN_REF]),
+            Self::ZonedPatternLayout => (&[I64, I64, I64, STRUCT_REF, I32], &[EXTERN_REF]),
             Self::ZonedPatternCompile => (&[ARRAY_REF, STRUCT_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
             Self::ZonedBuilderNew => (&[], &[EXTERN_REF]),
             Self::ZonedBuilderOptional => (&[EXTERN_REF, I32], &[I32]),
@@ -4682,7 +4811,16 @@ impl Import {
             Self::BreakChecksum => (&[EXTERN_REF], &[I64]),
             Self::BreakDescription => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::BreakEqual => (&[EXTERN_REF, EXTERN_REF], &[I32]),
-            Self::AvailableLocales | Self::BreakLocales => (
+            Self::TextSpiEnabled => (&[], &[I32]),
+            Self::TextSpiCandidates => (
+                &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32, I32],
+                &[ARRAY_REF],
+            ),
+            Self::TextSpiMerge => (
+                &[ARRAY_REF, ARRAY_REF, STRUCT_REF, STRUCT_REF, ARRAY_REF],
+                &[ARRAY_REF],
+            ),
+            Self::AvailableLocales | Self::TextFormatLocales | Self::BreakLocales => (
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32],
                 &[ARRAY_REF],
             ),
@@ -4704,9 +4842,14 @@ impl Import {
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32],
                 &[ARRAY_REF],
             ),
-            Self::MessageCompile => (&[ARRAY_REF, I32, I32], &[EXTERN, NULLABLE_ARRAY, I32]),
+            Self::MessageCompile8 => (&[ARRAY_REF, NULLABLE_STRUCT, EXTERN], &[EXTERN, NULLABLE_ARRAY, I32]),
+            Self::MessageCompile => (&[ARRAY_REF, I32, NULLABLE_STRUCT], &[EXTERN, NULLABLE_ARRAY, I32]),
             Self::DecimalSymbolsNew => (&[STRUCT_REF, I32], &[EXTERN_REF]),
             Self::DecimalSymbolsClone => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::CompactFormatCompile => (
+                &[ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY, I32],
+                &[EXTERN, NULLABLE_ARRAY],
+            ),
             Self::DecimalFormatCompile => {
                 (&[ARRAY_REF, EXTERN_REF, I32], &[EXTERN, NULLABLE_ARRAY])
             }
@@ -4735,11 +4878,40 @@ impl Import {
                 &[EXTERN_REF, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[NULLABLE_ARRAY],
             ),
+            Self::MessageCounts => (&[EXTERN_REF], &[I32, I32, I32, I32]),
+            Self::MessageSlot => (&[EXTERN_REF, I32], &[I32]),
+            Self::MessageDefault => (&[EXTERN_REF, I32, ARRAY_REF, NULLABLE_STRUCT, I32], &[I32, EXTERN, NULLABLE_ARRAY]),
+            Self::MessagePatternSlots => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_STRUCT, I32], &[ARRAY_REF]),
+            Self::DecimalPattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::MessageStep => (&[EXTERN_REF, ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::MessagePattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::MessageList => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
+            Self::MessageTemporal => (
+                &[EXTERN_REF, ARRAY_REF, I32, I64, I32, I32, NULLABLE_ARRAY, I32],
+                &[ARRAY_REF, I32],
+            ),
             Self::MessageRender => (
                 &[EXTERN_REF, ARRAY_REF, I32, I32, I64, NULLABLE_STRUCT, I32],
                 &[NULLABLE_ARRAY],
+            ),
+            Self::MessageParseRange => (
+                &[
+                    EXTERN_REF,
+                    NULLABLE_ARRAY,
+                    I32,
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    STRUCT_REF,
+                    ARRAY_REF,
+                    NULLABLE_STRUCT,
+                    I32,
+                    NULLABLE_ARRAY,
+                    NULLABLE_ARRAY,
+                    I32,
+                ],
+                &[NULLABLE_ARRAY, I32, I32, I32],
             ),
             Self::MessageParse => (
                 &[
@@ -4748,6 +4920,7 @@ impl Import {
                     I32,
                     STRUCT_REF,
                     ARRAY_REF,
+                    STRUCT_REF,
                     STRUCT_REF,
                     STRUCT_REF,
                     ARRAY_REF,
@@ -5539,6 +5712,14 @@ impl Import {
             Self::XmlOptionsGet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::XmlSchemaCompile => (&[EXTERN_REF], &[EXTERN]),
             Self::XmlSchemaValidate => (&[EXTERN_REF, EXTERN_REF], &[I32]),
+            Self::XmlDtdIds => (
+                &[EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::XmlParseResolved => (
+                &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN_REF, NULLABLE_ARRAY],
+                &[I32, EXTERN],
+            ),
             Self::XmlParseInput => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
                 &[I32, EXTERN],
@@ -5549,6 +5730,12 @@ impl Import {
             Self::XmlMetadataSet => (&[EXTERN_REF, I32, NULLABLE_ARRAY], &[I32]),
             Self::XmlStandalone => (&[EXTERN_REF, I32], &[I32]),
             Self::DocumentBuffer => (&[I32], &[EXTERN_REF]),
+            Self::SaxNamespaceNew => (&[], &[EXTERN_REF]),
+            Self::SaxNamespaceEdit => (&[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY], &[I32]),
+            Self::SaxNamespaceQuery => (
+                &[EXTERN_REF, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[NULLABLE_ARRAY],
+            ),
             Self::SaxParse => (
                 &[
                     STRUCT_REF,
@@ -5605,9 +5792,33 @@ impl Import {
             Self::DocumentInt => (&[EXTERN_REF, I32], &[I32]),
             Self::DocumentSerialize => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::DocumentNumber => (&[EXTERN_REF, I32], &[I64, I32]),
+            Self::DomRangeCompare => (&[EXTERN_REF, I32, EXTERN_REF, I32], &[I32]),
+            Self::DomRangeMutate => (&[EXTERN_REF, I32, EXTERN_REF, EXTERN, I32], &[I32, EXTERN]),
+            Self::DomRangeBulk => (&[EXTERN_REF, I32, NULLABLE_ARRAY, I32], &[I32, EXTERN]),
+            Self::DomRangeAdjust => (&[EXTERN_REF, EXTERN_REF, I32], &[I32, I32, I32]),
+            Self::DomRangeEditTracked => (
+                &[EXTERN_REF, I32, EXTERN_REF, I32, I32, EXTERN, I32],
+                &[I32, I32, I32, I32, I32, I32, I32, I32, EXTERN],
+            ),
+            Self::DomRangeEdit => (
+                &[EXTERN_REF, I32, EXTERN_REF, I32, I32, EXTERN],
+                &[I32, I32, I32, I32, I32, I32, I32, I32],
+            ),
+            Self::DomIteratorNew => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::DomIteratorPosition => (&[EXTERN_REF], &[I32, I32, I32]),
+            Self::DomIteratorAccept => (&[EXTERN_REF, EXTERN_REF, I32], &[]),
             Self::DomRangeText => (&[EXTERN_REF, I32, EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::DomFeatures => (&[NULLABLE_ARRAY, NULLABLE_ARRAY, I32], &[I32]),
+            Self::DomLsParse => (
+                &[EXTERN_REF, STRUCT_REF, Ref(RefType::FUNCREF), Ref(RefType::FUNCREF),
+                  ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
+                &[I32, I32, EQ],
+            ),
             Self::DomNew => (&[], &[EXTERN_REF]),
+            Self::DomDocumentType => (
+                &[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY],
+                &[I32, I32],
+            ),
             Self::DomCreate => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
                 &[I32, I32],
@@ -5634,6 +5845,8 @@ impl Import {
                 &[I32, I32],
             ),
             Self::DomCopy => (&[EXTERN_REF, EXTERN, I32], &[I32, I32, I32, EXTERN]),
+            Self::DomCopyStart => (&[EXTERN_REF, EXTERN, I32], &[I32, I32, I32, EXTERN, EXTERN]),
+            Self::DomCopyNext => (&[EXTERN_REF, I32], &[I32, I32, I32, I32]),
             Self::DomAdopt => (&[STRUCT_REF, STRUCT_REF], &[I32]),
             Self::DomText => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
@@ -5991,6 +6204,7 @@ impl Import {
             Self::AlpnDecision => (&[EXTERN_REF, NULLABLE_ARRAY, I32], &[]),
             Self::SniDecision => (&[EXTERN_REF, I32], &[]),
             Self::SniRegexCompile => (&[ARRAY_REF], &[EXTERN]),
+            Self::SniRegexCompileVersioned => (&[ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY, I32]),
             Self::SniRegexMatches => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::TlsEngineOptions => (
                 &[
@@ -7057,6 +7271,21 @@ pub const HTTP_TASKS_SHUTDOWN: i32 = 3;
 
 /// SAX parse flags, input state and callbacks shared by the guest and host.
 pub mod sax {
+    pub mod namespace {
+        pub const PUSH: i32 = 1;
+        pub const POP: i32 = 2;
+        pub const DECLARE: i32 = 3;
+        pub const ENABLE: i32 = 4;
+        pub const DISABLE: i32 = 5;
+        pub const ENABLED: i32 = 6;
+        pub const URI: i32 = 7;
+        pub const PREFIX: i32 = 8;
+        pub const PREFIXES: i32 = 9;
+        pub const DECLARED: i32 = 10;
+        pub const FILTERED: i32 = 11;
+        pub const ELEMENT: i32 = 12;
+        pub const ATTRIBUTE: i32 = 13;
+    }
     pub const READER_SLOT: usize = 0;
     pub const OPTIONS: usize = 4;
     pub const READ_COUNT: usize = 3;
@@ -7081,6 +7310,8 @@ pub mod sax {
     pub const VALIDITY_ERROR: i32 = 13;
     pub const IGNORABLE_WHITESPACE: i32 = 14;
     pub const MALFORMED_BYTES: i32 = 15;
+    pub const LOCATOR_ENCODING: i32 = 16;
+    pub const XML_DECLARATION: i32 = 17;
     pub const LEGACY_BYTE_ERRORS: i32 = 64;
 }
 

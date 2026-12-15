@@ -530,6 +530,106 @@ impl Loops {
     }
 }
 
+// javac frequently emits "a.values.length + a.values[i]". The
+// arraylength check has already saved the field value into a Wasm local.
+// Reuse it only when both bytecode and emitted code prove that nothing
+// wrote the receiver or the temporary between those two reads.
+pub(super) fn reuse_array_field<R: Read + Seek>(
+    block: &[(usize, Op)],
+    before: usize,
+    link: &Linker<R>,
+    code: &mut Instructions,
+) -> bool {
+    use crate::java::classfile::{FINAL, STATIC, VOLATILE};
+    let [
+        ..,
+        (_, Op::Load(Value::Ref(_), first)),
+        (
+            _,
+            Op::Field {
+                index: prior,
+                write: false,
+                is_static: false,
+                ..
+            },
+        ),
+        (_, Op::ArrayLength),
+        (_, Op::Load(Value::Ref(_), second)),
+        (
+            _,
+            Op::Field {
+                index,
+                field,
+                write: false,
+                is_static: false,
+                ..
+            },
+        ),
+    ] = block
+    else {
+        return false;
+    };
+    if first != second
+        || index != prior
+        || !field.descriptor.starts_with('[')
+        || crate::wasm::split::enabled()
+    {
+        return false;
+    }
+    let [
+        W::RefCastNonNull(HeapType::Concrete(owner)),
+        W::StructGet {
+            struct_type_index,
+            field_index,
+        },
+    ] = &code[before..]
+    else {
+        return false;
+    };
+    if owner != struct_type_index
+        || link.classes.name(*owner) != field.class
+        || link.classes.defined_identity(*owner).is_some()
+    {
+        return false;
+    }
+    let [
+        ..,
+        W::LocalGet(saved),
+        W::RefCastNonNull(ARRAY_HEAP),
+        W::ArrayLen,
+        W::LocalGet(_),
+    ] = &code[..before]
+    else {
+        return false;
+    };
+    // Match the assignment of this exact local, not a value left by
+    // another check or another control-flow path.
+    let Some(pos) = code[..before - 4]
+        .iter()
+        .rposition(|op| matches!(op, W::LocalTee(id) | W::LocalSet(id) if id == saved))
+    else {
+        return false;
+    };
+    if !matches!(&code[..=pos], [.., W::StructGet { struct_type_index: ty, field_index: idx },
+        W::LocalTee(_)] if ty == owner && idx == field_index)
+    {
+        return false;
+    }
+    let Some(file) = link.classes.file(*owner) else {
+        return false;
+    };
+    if !file.fields.iter().any(|f| {
+        f.name == field.name
+            && f.descriptor == field.descriptor
+            && f.access & (FINAL | STATIC | VOLATILE) == FINAL
+    }) {
+        return false;
+    }
+    code[before - 1] = W::LocalGet(*saved);
+    code.truncate(before);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

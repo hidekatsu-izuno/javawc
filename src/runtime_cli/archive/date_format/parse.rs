@@ -24,26 +24,31 @@ pub(in crate::runtime_cli) fn servlet_parse_http_date(input: &[u16]) -> Option<i
             century: (start, year as i32),
         })
     });
-    formats.iter().find_map(|format| {
-        let mut parsed = Parser {
-            source: input,
-            at: 0,
-            fields: Vec::new(),
-            zone: None,
-            ambiguous: None,
-            century_year: i64::from(format.century.1),
-        };
-        parsed.parse(format).ok()?;
-        calendar_parse::establish_date(
-            &format.context.zone,
-            format.context.symbols,
-            &parsed.fields,
-            parsed.zone,
-            parsed.ambiguous,
-            format.century.0,
-        )
-        .ok()
-    })
+    formats
+        .iter()
+        .find_map(|format| parse_message(format, input).map(|(value, _)| value))
+}
+
+pub(super) fn parse_message(format: &Program, input: &[u16]) -> Option<(i64, usize)> {
+    let mut parsed = Parser {
+        source: input,
+        at: 0,
+        fields: Vec::new(),
+        zone: None,
+        ambiguous: None,
+        century_year: i64::from(format.century.1),
+    };
+    parsed.parse(format).ok()?;
+    calendar_parse::establish_date(
+        &format.context.zone,
+        format.context.symbols,
+        &parsed.fields,
+        parsed.zone,
+        parsed.ambiguous,
+        format.century.0,
+    )
+    .ok()
+    .map(|value| (value, parsed.at))
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {

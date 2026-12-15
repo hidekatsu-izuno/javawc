@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-for probe in NullGuardProbe LoopGuardProbe NullFallbackProbe; do
+for probe in NullGuardProbe NullParameterProbe LoopGuardProbe NullFallbackProbe; do
     release=8
     if [[ $probe == NullFallbackProbe ]]; then release=11; fi
     javac -Xlint:-options --release "$release" -d "$work/$probe" "tests/fixtures/$probe.java"

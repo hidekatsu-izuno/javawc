@@ -229,8 +229,18 @@ impl Method {
                         W::I32Const(0),
                         W::I32GeS,
                         W::If(BlockType::Empty),
+                    ]);
+                    // URLJarFileEntry copies the underlying ZipEntry. Its
+                    // name is the selected physical path, unlike a direct
+                    // JarFile lookup which exposes the logical name.
+                    field(class, super::jar::URL_FILE, 0, code);
+                    code.extend([
+                        W::I32Const(1),
+                        W::I32Ne,
+                        W::If(BlockType::Empty),
                         W::LocalGet(1),
                         W::LocalSet(LOGICAL),
+                        W::End,
                         W::Br(1),
                         W::End,
                     ]);
@@ -849,11 +859,18 @@ fn versioned_stream<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     ensure_open(class, 0, linker, code);
-    let version = Builtin::Language(crate::wasm::bytecode::language::Class::RuntimeVersion);
     let iterator = linker.builtin_instance(Builtin::ZipReader(Class::VersionedEntries));
     code.extend([
         W::LocalGet(0),
         W::Call(virtual_call(JAR, "isMultiRelease", "()Z", linker)?),
+    ]);
+    // Boot always constructs a logical stream, even for an unversioned
+    // deployment. Its physical entries remain available via entries().
+    field(class, super::jar::URL_FILE, 0, code);
+    code.extend([
+        W::I32Const(1),
+        W::I32GtU,
+        W::I32Or,
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(0),
@@ -866,14 +883,9 @@ fn versioned_stream<R: Read + Seek>(
         W::Return,
         W::End,
         W::LocalGet(0),
-        W::LocalGet(0),
-        W::Call(virtual_call(
-            JAR,
-            "getVersion",
-            "()Ljava/lang/Runtime$Version;",
-            linker,
-        )?),
-        W::Call(virtual_call(version, "feature", "()I", linker)?),
+    ]);
+    jar_version::lookup_feature(class, linker, code)?;
+    code.extend([
         W::Call(linker.import(Import::JarNames)),
         W::RefNull(NULL_REF),
         W::I32Const(0),

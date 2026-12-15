@@ -249,6 +249,7 @@ pub(in crate::wasm::bytecode) fn for_name_absent<R: Read + Seek>(
 
 pub(in crate::wasm::bytecode) fn for_name_set<R: Read + Seek>(
     targets: Vec<(u32, u32)>,
+    absent: Option<u32>,
     linker: &mut Linker<R>,
 ) -> (Signature, Body) {
     let string = linker.runtime_string();
@@ -268,7 +269,11 @@ pub(in crate::wasm::bytecode) fn for_name_set<R: Read + Seek>(
             W::End,
         ]);
     }
-    missing(0, linker, &mut code);
+    if let Some(absent) = absent {
+        code.extend([W::LocalGet(0), W::Call(absent)]);
+    } else {
+        missing(0, linker, &mut code);
+    }
     code.push(W::End);
     (
         Signature {

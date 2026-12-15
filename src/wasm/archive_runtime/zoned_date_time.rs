@@ -27,9 +27,20 @@ pub const ISO_OPTIONAL_DATE: i32 = 12;
 pub const ISO_OPTIONAL_TIME: i32 = 13;
 pub const ISO_OPTIONAL_DATE_TIME: i32 = 14;
 pub const ISO_OFFSET_DATE: i32 = 15;
+pub const BASIC_ISO_DATE: i32 = 16;
+pub const ISO_ORDINAL_DATE: i32 = 17;
+pub const ISO_WEEK_DATE: i32 = 18;
 
 fn date_only(mode: i32) -> bool {
-    matches!(mode, ISO_DATE | ISO_OPTIONAL_DATE | ISO_OFFSET_DATE)
+    matches!(
+        mode,
+        ISO_DATE
+            | ISO_OPTIONAL_DATE
+            | ISO_OFFSET_DATE
+            | BASIC_ISO_DATE
+            | ISO_ORDINAL_DATE
+            | ISO_WEEK_DATE
+    )
 }
 fn time_only(mode: i32) -> bool {
     matches!(mode, ISO_TIME | ISO_OPTIONAL_TIME | ISO_OFFSET_TIME)
@@ -37,7 +48,11 @@ fn time_only(mode: i32) -> bool {
 fn optional_offset(mode: i32) -> bool {
     matches!(
         mode,
-        ISO_OPTIONAL_DATE | ISO_OPTIONAL_TIME | ISO_OPTIONAL_DATE_TIME
+        ISO_OPTIONAL_DATE
+            | ISO_OPTIONAL_TIME
+            | ISO_OPTIONAL_DATE_TIME
+            | ISO_ORDINAL_DATE
+            | ISO_WEEK_DATE
     )
 }
 
@@ -135,6 +150,36 @@ impl DateTime {
         if !date_only(style) && available & TIME == 0 {
             return Err(("Unsupported field: HourOfDay".into(), true));
         }
+        if matches!(style, BASIC_ISO_DATE | ISO_ORDINAL_DATE | ISO_WEEK_DATE) {
+            let (day, _) = self.local();
+            let (year, month, dom) = civil_date(day);
+            let mut text = match style {
+                BASIC_ISO_DATE => {
+                    check_four_digit_year(year).map_err(|message| (message, false))?;
+                    format!("{year:04}{month:02}{dom:02}")
+                }
+                ISO_ORDINAL_DATE => {
+                    format!("{}-{:03}", iso_year(year), day - epoch_day(year, 1, 1) + 1)
+                }
+                _ => {
+                    // ISO weeks belong to the year containing their Thursday.
+                    let weekday = (day + 3).rem_euclid(7) + 1;
+                    let thursday = day + 4 - weekday;
+                    let week_year = civil_date(thursday).0;
+                    let week = (thursday - epoch_day(week_year, 1, 1)) / 7 + 1;
+                    format!("{}-W{week:02}-{weekday}", iso_year(week_year))
+                }
+            };
+            if offset {
+                let id = offset_id(self.offset);
+                if style == BASIC_ISO_DATE {
+                    text.push_str(&id.replace(':', ""));
+                } else {
+                    text.push_str(&id);
+                }
+            }
+            return Ok(text);
+        }
         let mode = match style {
             ISO_OPTIONAL_DATE if offset => ISO_OFFSET_DATE,
             ISO_OPTIONAL_DATE => ISO_DATE,
@@ -160,16 +205,7 @@ impl DateTime {
         let (year, month, day) = civil_date(epoch);
         let (hour, minute, second) = (time / 3_600, time / 60 % 60, time % 60);
         if mode == RFC_1123 {
-            if year < 0 {
-                return Err(format!(
-                    "Field Year cannot be printed as the value {year} cannot be negative according to the SignStyle"
-                ));
-            }
-            if year > 9999 {
-                return Err(format!(
-                    "Field Year cannot be printed as the value {year} exceeds the maximum print width of 4"
-                ));
-            }
+            check_four_digit_year(year)?;
             let offset = if self.offset == 0 {
                 "GMT".into()
             } else {
@@ -228,6 +264,28 @@ impl DateTime {
             write!(text, "[{region}]").unwrap();
         }
         Ok(text)
+    }
+}
+
+fn check_four_digit_year(year: i64) -> Result<(), String> {
+    if year < 0 {
+        return Err(format!(
+            "Field Year cannot be printed as the value {year} cannot be negative according to the SignStyle"
+        ));
+    }
+    if year > 9999 {
+        return Err(format!(
+            "Field Year cannot be printed as the value {year} exceeds the maximum print width of 4"
+        ));
+    }
+    Ok(())
+}
+
+fn iso_year(year: i64) -> String {
+    match year {
+        ..=-1 => format!("-{:04}", year.abs()),
+        0..=9999 => format!("{year:04}"),
+        _ => format!("+{year}"),
     }
 }
 
@@ -799,6 +857,41 @@ fn iso_parts(
     release: i32,
     resolver: Resolver,
 ) -> Result<IsoParts, ParseError> {
+    iso_prefix(text, mode, release, resolver, None)
+}
+
+/// Parse a message argument, leaving the delimiter for MessageFormat.
+pub fn parse_temporal_prefix(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+) -> Result<(Option<pattern::Resolved>, usize), ParseError> {
+    let resolver = if mode == RFC_1123 {
+        Resolver::Smart
+    } else {
+        Resolver::Strict
+    };
+    // DateTimeFormatter.toFormat advances ParsePosition on syntactic
+    // success even if resolving the fields subsequently fails.
+    let mut length = 0;
+    match iso_prefix(text, mode, release, resolver, Some(&mut length)) {
+        Ok(parts) => Ok((
+            Some(pattern::Resolved::from_iso(parts, mode, release, None)),
+            length,
+        )),
+        Err(_) if length > 0 => Ok((None, length)),
+        Err(error) => Err(error),
+    }
+}
+
+fn iso_prefix(
+    text: &[u16],
+    mode: i32,
+    release: i32,
+    resolver: Resolver,
+    position: Option<&mut usize>,
+) -> Result<IsoParts, ParseError> {
+    let mut invalid_date = None;
     let mut p = Parser { text, position: 0 };
     let rfc = mode == RFC_1123;
     let (year, month, day, weekday) = if rfc {
@@ -822,6 +915,32 @@ fn iso_parts(
         let year = p.number(1, 9)?;
         p.expect(b' ')?;
         (year, i64::from(month), day, weekday)
+    } else if mode == BASIC_ISO_DATE {
+        (p.number(4, 4)?, p.number(2, 2)?, p.number(2, 2)?, None)
+    } else if matches!(mode, ISO_ORDINAL_DATE | ISO_WEEK_DATE) {
+        let year = p.year()?;
+        p.expect(b'-')?;
+        let epoch = if mode == ISO_ORDINAL_DATE {
+            let ordinal = p.number(3, 3)?;
+            let epoch = epoch_day(year, 1, 1) + ordinal - 1;
+            if civil_date(epoch).0 != year {
+                invalid_date = Some("Invalid day of year");
+            }
+            epoch
+        } else {
+            p.expect(b'W')?;
+            let week = p.number(2, 2)?;
+            p.expect(b'-')?;
+            let weekday = p.number(1, 1)?;
+            let jan4 = epoch_day(year, 1, 4);
+            let monday = jan4 - (jan4 + 3).rem_euclid(7) + (week - 1) * 7;
+            if !(1..=7).contains(&weekday) || civil_date(monday + 3).0 != year {
+                invalid_date = Some("Invalid ISO week date");
+            }
+            monday + weekday - 1
+        };
+        let (year, month, day) = civil_date(epoch);
+        (year, i64::from(month), i64::from(day), None)
     } else if time_only(mode) {
         (1970, 1, 1, None)
     } else {
@@ -844,7 +963,16 @@ fn iso_parts(
         p.expect(b' ')?;
     }
     let local_only = matches!(mode, ISO_TIME | LOCAL_DATE_TIME_PARSE);
-    let offset = if optional_offset(mode) {
+    let offset = if mode == BASIC_ISO_DATE {
+        if p.take(b'Z') {
+            Some(0)
+        } else if matches!(p.current(), Some(43 | 45)) {
+            let start = p.position;
+            p.offset(true, false).map_err(|_| p.position = start).ok()
+        } else {
+            None
+        }
+    } else if optional_offset(mode) {
         p.optional_offset()
     } else if local_only || mode == ISO_LOCAL || mode == ISO_DATE {
         None
@@ -875,8 +1003,13 @@ fn iso_parts(
     } else {
         None
     };
-    if p.position != text.len() {
+    if let Some(position) = position {
+        *position = p.position;
+    } else if p.position != text.len() {
         return Err(ParseError::trailing(p.position));
+    }
+    if let Some(message) = invalid_date {
+        return Err(ParseError::invalid(message));
     }
     let epoch = resolver.date(year, month, day)?;
     let (year, month, day) = civil_date(epoch);

@@ -1,8 +1,11 @@
 import java.io.*;
 import java.util.Base64;
+import java.util.Arrays;
+import java.util.Collections;
 import javax.management.Attribute;
 import javax.management.Notification;
 import javax.management.ObjectName;
+import javax.management.relation.RelationNotification;
 
 public final class JmxWireProbe {
     private static byte[] write() throws Exception {
@@ -15,6 +18,21 @@ public final class JmxWireProbe {
             out.writeObject(event);
             out.writeObject(source);
             out.writeObject(new ObjectName("example:z=9,a=hello,*"));
+            ObjectName owner = new ObjectName("example:type=Owner");
+            ObjectName member = new ObjectName("example:type=Member");
+            RelationNotification update = new RelationNotification(
+                    RelationNotification.RELATION_MBEAN_UPDATE, owner, 3, 4, "updated",
+                    "group1", "group", member, "members", Arrays.asList(owner, member),
+                    Collections.singletonList(owner));
+            update.setUserData(update);
+            out.writeObject(update);
+            out.writeObject(new RelationNotification(RelationNotification.RELATION_BASIC_REMOVAL,
+                    owner, 4, 5, null, "group1", "group", null, Arrays.asList(member, owner)));
+            RelationNotification invalid = new RelationNotification(
+                    RelationNotification.RELATION_BASIC_CREATION, owner, 5, 6, "bad",
+                    "group2", "group", null, null);
+            invalid.setSource("invalid");
+            out.writeObject(invalid);
         }
         return bytes.toByteArray();
     }
@@ -36,6 +54,21 @@ public final class JmxWireProbe {
             System.out.println(source.getName() + "/" + source.getValue()
                     + "/" + (event.getSource() == source));
             System.out.println(data.getName() + "/" + (data.getValue() == event));
+            RelationNotification update = (RelationNotification) in.readObject();
+            System.out.println(update.getSource() + "/" + update.getRelationId() + "/"
+                    + update.getRelationTypeName() + "/" + update.getRoleName() + "/"
+                    + update.getObjectName() + "/" + (update.getUserData() == update));
+            update.getNewRoleValue().clear();
+            System.out.println(update.getOldRoleValue() + "/" + update.getNewRoleValue());
+            RelationNotification removed = (RelationNotification) in.readObject();
+            System.out.println(removed.getType() + "/" + removed.getMBeansToUnregister() + "/"
+                    + removed.getObjectName() + "/" + (removed.getSource() == update.getSource()));
+            try {
+                in.readObject();
+                throw new AssertionError("invalid relation notification source");
+            } catch (InvalidObjectException expected) {
+                System.out.println(expected.getMessage());
+            }
         }
     }
 }

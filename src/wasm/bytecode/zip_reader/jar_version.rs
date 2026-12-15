@@ -120,7 +120,22 @@ impl Method {
             Self::Init(ctor) => initialize(class, ctor, linker, code),
             Self::Version(runtime) => version(class, runtime, linker, code),
             Self::GetVersion => {
+                // Boot's nested JarFile delegates the final getVersion() to
+                // the base JarFile, even when lookup uses the runtime version.
+                field(class, jar::URL_FILE, 0, code);
                 code.extend([
+                    W::I32Const(1),
+                    W::I32GtU,
+                    W::If(BlockType::Empty),
+                    W::Call(static_call(
+                        class,
+                        JAR,
+                        "baseVersion",
+                        VERSION_TYPE,
+                        linker,
+                    )?),
+                    W::Return,
+                    W::End,
                     W::LocalGet(0),
                     W::Call(virtual_call(JAR, "isMultiRelease", "()Z", linker)?),
                     W::If(BlockType::Result(PAYLOAD)),
@@ -425,6 +440,13 @@ fn multi_release<R: Read + Seek>(
     ]);
     same_property(class, ENABLE_MR, "false", linker, code)?;
     code.extend([W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
+    // The final JarFile method inspects the containing deployment.
+    if linker.classes.separate_application_loader() {
+        field(class, jar::URL_FILE, 0, code);
+        code.extend([W::I32Const(1), W::I32GtU, W::If(BlockType::Empty)]);
+        field(class, jar::URL_FILE, 0, code);
+        code.extend([W::I32Const(3), W::I32ShrU, W::Return, W::End]);
+    }
     let manifest = linker.classes.load_builtin(JAR);
     let get_manifest = MethodRef {
         class: JAR.name().into(),
@@ -540,21 +562,41 @@ fn same_property<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn lookup_feature<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, jar::URL_FILE, 0, code);
+    code.extend([
+        W::I32Const(7),
+        W::I32And,
+        W::I32Const(2),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    field(class, CONFIGURED_VERSION, 0, code);
+    code.extend([
+        W::Else,
+        W::LocalGet(0),
+        W::Call(virtual_call(JAR, "getVersion", VERSION_TYPE, linker)?),
+        W::End,
+        W::Call(virtual_call(VERSION, "feature", FEATURE, linker)?),
+    ]);
+    Ok(())
+}
+
 pub(super) fn version_lookup<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let version = virtual_call(JAR, "getVersion", VERSION_TYPE, linker)?;
-    let feature = virtual_call(VERSION, "feature", FEATURE, linker)?;
     let string = linker.classes.load_builtin(Builtin::String);
     let chars = linker.classes.load("[C")?;
     file::zip_handle(class, 0, code);
     code.extend(standard::text(1, string, chars));
+    lookup_feature(class, linker, code)?;
     code.extend([
-        W::LocalGet(0),
-        W::Call(version),
-        W::Call(feature),
         W::I32Const(i32::from(linker.classes.target_release())),
         W::Call(linker.import(Import::JarFileLookup)),
     ]);

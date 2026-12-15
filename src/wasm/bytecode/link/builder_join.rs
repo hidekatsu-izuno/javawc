@@ -81,6 +81,11 @@ impl Join {
         self.starts[self.next] = before;
         self.next += 1;
         if self.next == 8 {
+            #[cfg(test)]
+            if !super::super::measure_aot::JOIN.enabled() {
+                self.next = 0;
+                return;
+            }
             // Keep class initialization and argument evaluation in place.
             // append returns this, so neither receiver check can fail.
             let [start, _, _, left, _, right, _, _] = self.starts;

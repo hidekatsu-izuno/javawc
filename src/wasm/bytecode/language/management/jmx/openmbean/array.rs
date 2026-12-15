@@ -2,6 +2,7 @@
 use super::*;
 use crate::wasm::bytecode::{boxing::Primitive, collections, instant::static_call};
 mod init;
+pub(super) use init::wire;
 mod value;
 const DIM: u32 = 4;
 const ELEMENT: u32 = 5;

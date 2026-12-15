@@ -36,6 +36,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Init(u32),
     Apply,
+    Pattern,
     Symbols(bool),
     One(bool),
     Render(bool),
@@ -82,9 +83,12 @@ impl Method {
         (NumberFormat, "format", "(J)Ljava/lang/String;" | "(D)Ljava/lang/String;") =>
             Self::One(descriptor.starts_with("(D")),
         (NumberFormat, "format", LONG_BUFFER | DOUBLE_BUFFER) => Self::Abstract,
+        (CompactNumberFormat, "<init>", "(Ljava/lang/String;Ljava/text/DecimalFormatSymbols;[Ljava/lang/String;)V") => Self::Init(3),
+        (CompactNumberFormat, "<init>", "(Ljava/lang/String;Ljava/text/DecimalFormatSymbols;[Ljava/lang/String;Ljava/lang/String;)V") => Self::Init(4),
         (DecimalFormat, "<init>", "()V") => Self::Init(0),
         (DecimalFormat, "<init>", "(Ljava/lang/String;)V") => Self::Init(1),
         (DecimalFormat, "<init>", "(Ljava/lang/String;Ljava/text/DecimalFormatSymbols;)V") => Self::Init(2),
+        (DecimalFormat, "toPattern", STRING) => Self::Pattern,
         (DecimalFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
         (DecimalFormat, "getDecimalFormatSymbols", SYMBOLS_GET) => Self::Symbols(false),
         (DecimalFormat, "setDecimalFormatSymbols", SYMBOLS_SET) => Self::Symbols(true),
@@ -248,6 +252,18 @@ impl Method {
             Self::Base => {}
             Self::Abstract => code.push(W::Unreachable),
             Self::Init(args) => return compile(class, args, false, linker, code),
+            Self::Pattern => {
+                let chars = linker.classes.load("[C")?;
+                read(class, 0, PATTERN, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::Call(linker.import(Import::DecimalPattern)),
+                    cast(chars),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+            }
             Self::Apply => return compile(class, 1, true, linker, code),
             Self::Symbols(set) => {
                 let symbols = linker.builtin_instance(DecimalSymbols.builtin());
@@ -318,13 +334,39 @@ fn compile<R: Read + Seek>(
     let symbol_type = linker.classes.load_builtin(DecimalSymbols.builtin());
     let chars = linker.classes.load("[C")?;
     let string = linker.runtime_string();
-    if parameters != 0 {
-        nonnull(1, linker, code);
+    let compact = parameters >= 3;
+    if compact && linker.classes.target_release() >= 17 {
+        for (index, name) in [
+            "decimalPattern",
+            "symbols",
+            "compactPatterns",
+            "pluralRules",
+        ]
+        .into_iter()
+        .take(parameters as usize)
+        .enumerate()
+        {
+            code.extend([
+                W::LocalGet(index as u32 + 1),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+            ]);
+            throw_message(
+                Builtin::NullPointerException,
+                W::Call(concat::word(name, linker)),
+                linker,
+                code,
+            );
+            code.push(W::End);
+        }
+    } else {
+        for index in 1..=parameters {
+            nonnull(index, linker, code);
+        }
     }
     if replace {
         read(class, 0, SYMBOLS, code);
-    } else if parameters == 2 {
-        nonnull(2, linker, code);
+    } else if parameters >= 2 {
         read(symbol_type, 2, 0, code);
         code.extend([
             W::RefAsNonNull,
@@ -353,11 +395,29 @@ fn compile<R: Read + Seek>(
     } else {
         code.extend(standard::text(1, string, chars));
     }
+    if compact {
+        code.extend([
+            W::LocalGet(3),
+            cast(linker.classes.load("[Ljava/lang/String;")?),
+        ]);
+        if parameters == 4 {
+            code.extend(standard::text(4, string, chars));
+        } else {
+            code.push(W::RefNull(HeapType::Concrete(chars)));
+        }
+        code.extend([
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::CompactFormatCompile)),
+        ]);
+    } else {
+        code.extend([
+            W::LocalGet(symbols),
+            W::RefAsNonNull,
+            W::I32Const(i32::from(parameters == 0)),
+            W::Call(linker.import(Import::DecimalFormatCompile)),
+        ]);
+    }
     code.extend([
-        W::LocalGet(symbols),
-        W::RefAsNonNull,
-        W::I32Const(i32::from(parameters == 0)),
-        W::Call(linker.import(Import::DecimalFormatCompile)),
         W::LocalSet(error),
         W::LocalTee(pattern),
         W::RefIsNull,

@@ -209,7 +209,13 @@ impl Method {
                         OBJECT,
                         linker,
                     )?),
-                    W::Call(linker.object_to_string()?),
+                    W::Call(crate::wasm::bytecode::instant::static_call(
+                        class,
+                        Builtin::String,
+                        "valueOf",
+                        "(Ljava/lang/Object;)Ljava/lang/String;",
+                        linker,
+                    )?),
                     W::Call(linker.concatenate_strings(3)),
                 ]);
             }

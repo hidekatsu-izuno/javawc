@@ -1,11 +1,13 @@
 //! OpenJDK compact patterns by release and locale. Share pattern sets between
 //! aliases, and parse only the sets selected by a Java application.
 use super::*;
+use std::sync::Arc;
+mod custom;
 
 type Index = HashMap<(i32, bool), HashMap<&'static str, usize>>;
 struct Row {
     data: &'static str,
-    parsed: OnceLock<Compact>,
+    template: OnceLock<Box<Decimal>>,
 }
 static DATA: LazyLock<(Index, Vec<Row>)> = LazyLock::new(|| {
     let mut index = Index::new();
@@ -23,7 +25,7 @@ static DATA: LazyLock<(Index, Vec<Row>)> = LazyLock::new(|| {
         }
         rows.push(Row {
             data: parts.next().unwrap(),
-            parsed: OnceLock::new(),
+            template: OnceLock::new(),
         });
     }
     (index, rows)
@@ -31,12 +33,14 @@ static DATA: LazyLock<(Index, Vec<Row>)> = LazyLock::new(|| {
 
 pub(super) struct Compact {
     release: i32,
-    rules: &'static str,
+    rules: Cow<'static, str>,
+    fallback: Option<Decimal>,
     patterns: Vec<Vec<Pattern>>,
 }
 
 struct Pattern {
-    category: &'static str,
+    category: Cow<'static, str>,
+    negative: Option<Affix>,
     prefix: String,
     suffix: String,
     power: i32,
@@ -61,7 +65,15 @@ fn patterns(index: usize, text: &'static str) -> Vec<Pattern> {
         let token = &rest[..end];
         rest = rest[end..].trim_start_matches(' ');
         let (category, raw) = token.split_once(':').unwrap_or(("other", token));
-        let raw = raw.split(';').next().unwrap();
+        if !matches!(category, "one" | "two" | "zero" | "few" | "many" | "other") {
+            continue;
+        }
+        if raw.contains(';') {
+            result.push(
+                custom::parse(index, token, category, raw).expect("valid JDK compact affixes"),
+            );
+            continue;
+        }
         let raw = raw.replace("''", "\0").replace('\'', "").replace('\0', "'");
         let first = raw.find('0').unwrap_or(raw.len());
         let width = raw[first..].bytes().take_while(|&b| b == b'0').count();
@@ -73,7 +85,8 @@ fn patterns(index: usize, text: &'static str) -> Vec<Pattern> {
             (index + 1).saturating_sub(width.max(1)) as i32
         };
         result.push(Pattern {
-            category,
+            category: Cow::Borrowed(category),
+            negative: None,
             prefix,
             suffix,
             power,
@@ -84,6 +97,23 @@ fn patterns(index: usize, text: &'static str) -> Vec<Pattern> {
 }
 
 impl Decimal {
+    fn compact_row(symbols: &Symbols, long: bool) -> Option<&'static Row> {
+        let (release, locale) = symbols.locale;
+        let table = DATA.0.get(&(release, long))?;
+        let index = table
+            .get(locale)
+            .or_else(|| table.get(locale.split('-').next()?))
+            .or_else(|| table.get("und"))?;
+        Some(&DATA.1[*index])
+    }
+
+    pub(in crate::runtime_cli::archive::message_format) fn distinct_long(
+        symbols: &Symbols,
+    ) -> bool {
+        Self::compact_row(symbols, true).map(|row| row.data)
+            != Self::compact_row(symbols, false).map(|row| row.data)
+    }
+
     pub(in crate::runtime_cli::archive::message_format) fn format_coefficient(
         &self,
         symbols: &Symbols,
@@ -92,51 +122,9 @@ impl Decimal {
         decimal: bool,
         pos: &mut Position,
     ) -> Option<String> {
-        let Some(compact) = self.compact else {
+        let Some(compact) = &self.compact else {
             return self.format_exact(symbols, coefficient, scale, pos);
         };
-        // CompactNumberFormat rounds the absolute BigDecimal to the minimum
-        // fraction count before it selects the divisor. Avoid padding zeroes.
-        let places = self.min_fraction as i32;
-        if decimal && scale > places {
-            let digits = coefficient.trim_start_matches('-').as_bytes();
-            let (keep, increment) = super::super::super::big_decimal::round_digits(
-                digits,
-                (scale - places) as usize,
-                self.rounding,
-                false,
-            )
-            .ok()?;
-            let mut rounded = digits[..keep].to_vec();
-            if increment {
-                let mut carry = true;
-                for digit in rounded.iter_mut().rev() {
-                    if *digit < b'9' {
-                        *digit += 1;
-                        carry = false;
-                        break;
-                    }
-                    *digit = b'0';
-                }
-                if carry {
-                    rounded.insert(0, b'1');
-                }
-            }
-            if rounded.is_empty() {
-                rounded.push(b'0');
-            }
-            if coefficient.starts_with('-') {
-                rounded.insert(0, b'-');
-            }
-            return compact.format(
-                self,
-                symbols,
-                std::str::from_utf8(&rounded).ok()?,
-                places,
-                true,
-                pos,
-            );
-        }
         compact.format(
             self,
             symbols,
@@ -147,29 +135,27 @@ impl Decimal {
         )
     }
 
-    pub(in crate::runtime_cli::archive::message_format) fn compact(
+    // MessageFormat reads the shared template. Standalone mutable formatters
+    // start with an independent copy of its settings.
+    pub(in crate::runtime_cli::archive::message_format) fn compact_template(
         symbols: &Symbols,
         long: bool,
-    ) -> Option<Self> {
-        let (release, locale) = symbols.locale;
-        let table = DATA.0.get(&(release, long))?;
-        let index = table
-            .get(locale)
-            .or_else(|| table.get(locale.split('-').next()?))
-            .or_else(|| table.get("und"))?;
-        let row = &DATA.1[*index];
-        let compact = row.parsed.get_or_init(|| {
+    ) -> Option<&'static Self> {
+        let row = Self::compact_row(symbols, long)?;
+        let release = symbols.locale.0;
+        Some(row.template.get_or_init(|| {
             let mut fields = row.data.split('\t');
-            Compact {
+            let compact = Compact {
                 release,
-                rules: fields.next().unwrap(),
+                fallback: None,
+                rules: Cow::Borrowed(fields.next().unwrap()),
                 patterns: fields.enumerate().map(|(i, s)| patterns(i, s)).collect(),
-            }
-        });
-        let mut decimal = Decimal::compile("0").ok()?;
-        decimal.max_integer = 309;
-        decimal.compact = Some(compact);
-        Some(decimal)
+            };
+            let mut decimal = Decimal::compile("0").expect("valid compact base");
+            decimal.max_integer = 309;
+            decimal.compact = Some(Arc::new(compact));
+            Box::new(decimal)
+        }))
     }
 }
 
@@ -184,19 +170,21 @@ fn plural(rules: &str, n: f64) -> &str {
         let (key, modulus) = left
             .split_once(" % ")
             .map_or((left, None), |(k, m)| (k, Some(m)));
-        let mut x = match key {
+        let mut x = match key.split(" / ").next()? {
             "i" | "n" => n,
             "v" | "w" | "f" | "t" | "e" => 0.0,
             _ => return None,
         };
+        if let Some((_, m)) = left.split_once(" / ") {
+            x /= m.parse::<f64>().ok()?;
+        }
         if let Some(m) = modulus {
             x %= m.parse::<f64>().ok()?;
         }
-        let hit = x.fract() == 0.0
-            && right.split(',').any(|range| {
-                let (a, b) = range.split_once("..").unwrap_or((range, range));
-                a.parse::<f64>().is_ok_and(|v| x >= v) && b.parse::<f64>().is_ok_and(|v| x <= v)
-            });
+        let hit = right.split(',').any(|range| {
+            let (a, b) = range.split_once("..").unwrap_or((range, range));
+            a.parse::<f64>().is_ok_and(|v| x >= v) && b.parse::<f64>().is_ok_and(|v| x <= v)
+        });
         Some(hit != relation.contains(" != "))
     };
     for rule in rules.split(';') {
@@ -211,6 +199,33 @@ fn plural(rules: &str, n: f64) -> &str {
         }
     }
     "other"
+}
+
+// Round before choosing the magnitude. The same coefficient is used for
+// display so short custom divisors cannot expose discarded fractional digits.
+fn round_digits(digits: &str, drop: usize, mode: Rounding, negative: bool) -> Option<String> {
+    let (keep, increment) =
+        super::super::super::big_decimal::round_digits(digits.as_bytes(), drop, mode, negative)
+            .ok()?;
+    let mut rounded = digits.as_bytes()[..keep].to_vec();
+    if increment {
+        let mut carry = true;
+        for digit in rounded.iter_mut().rev() {
+            if *digit < b'9' {
+                *digit += 1;
+                carry = false;
+                break;
+            }
+            *digit = b'0';
+        }
+        if carry {
+            rounded.insert(0, b'1');
+        }
+    }
+    if rounded.is_empty() {
+        rounded.push(b'0');
+    }
+    String::from_utf8(rounded).ok()
 }
 
 impl Compact {
@@ -232,78 +247,173 @@ impl Compact {
     ) -> Option<String> {
         let negative = coefficient.starts_with('-');
         let digits = coefficient.trim_start_matches('-');
-        let value = digits.parse::<f64>().ok()? * 10f64.powi(scale.saturating_neg());
+        // Increment detection uses the original input, even when its
+        // rounded magnitude has selected the next pattern already.
+        let original = digits.parse::<f64>().ok()? / 10f64.powi(scale);
+        let places = settings.min_fraction as i32;
+        let rounded;
+        let rounded_input = scale > places;
+        let (digits, scale) = if rounded_input {
+            rounded = round_digits(
+                digits,
+                (scale - places) as usize,
+                settings.rounding,
+                negative && !fixed_scale,
+            )?;
+            (rounded.as_str(), places)
+        } else {
+            (digits, scale)
+        };
+        let value = if rounded_input {
+            digits.parse::<f64>().ok()? / 10f64.powi(scale)
+        } else {
+            original
+        };
         let order = (digits.len() as i64 - 1 - i64::from(scale)).max(0) as usize;
-        let mut index = order.min(self.patterns.len().checked_sub(1)?);
-        if order < 3 && value.round_ties_even() >= 1000.0 {
-            index = 3;
-        }
+        let fallback = |pos: &mut Position| {
+            let raw = if negative {
+                Cow::Owned(format!("-{digits}"))
+            } else {
+                Cow::Borrowed(digits)
+            };
+            if let Some(base) = &self.fallback {
+                base.format_exact(symbols, &raw, scale, pos)
+            } else {
+                Self::fallback(symbols).format_exact(symbols, &raw, scale, pos)
+            }
+        };
+        let Some(last) = self.patterns.len().checked_sub(1) else {
+            return fallback(pos);
+        };
+        let index = order.min(last);
         let mut group = self.patterns.get(index)?;
         let power = |group: &[Pattern]| {
-            group
-                .iter()
-                .find(|p| p.category == "other")
-                .map_or(0, |p| p.power)
+            // The first form fixes the divisor even if a later form replaces
+            // its affixes or omits the numeric placeholder.
+            group.first().map_or(0, |p| p.power)
         };
         let mut divisor = power(group);
         let mut scaled = value / 10f64.powi(divisor);
+        // BigDecimal.valueOf(double).divide(divisor, mode) keeps the
+        // dividend scale, including negative scales in scientific notation.
+        let divide = |number: f64| {
+            let factor = if value >= 1e7 && value.is_finite() {
+                let repr = format!("{value:e}");
+                let (mantissa, exponent) = repr.split_once('e').unwrap();
+                let places = mantissa.split_once('.').map_or(1, |(_, f)| f.len() as i32);
+                10f64.powi(places - exponent.parse::<i32>().unwrap())
+            } else {
+                10.0
+            };
+            (number * factor).round_ties_even() / factor
+        };
         if self.release >= 21
             && !group.is_empty()
             && let Some(next) = self.patterns.get(index + 1)
         {
             let next_power = power(next);
             if next_power > divisor
-                && (scaled * 10.0).round_ties_even() / 10.0 == 10f64.powi(next_power - divisor)
+                && divide(original / 10f64.powi(divisor)) == 10f64.powi(next_power - divisor)
             {
                 group = next;
                 divisor = next_power;
                 scaled = value / 10f64.powi(divisor);
             }
         }
-        if divisor == 0 || digits == "0" {
-            return Self::fallback(symbols).format_exact(symbols, coefficient, scale, pos);
+        if group.is_empty()
+            || (divisor == 0
+                && group
+                    .iter()
+                    .all(|p| p.prefix.is_empty() && p.suffix.is_empty()))
+        {
+            return fallback(pos);
         }
         let mut decimal = settings.clone();
         decimal.compact = None;
+        if negative {
+            decimal.rounding = match decimal.rounding {
+                Rounding::Floor => Rounding::Ceiling,
+                Rounding::Ceiling => Rounding::Floor,
+                other => other,
+            };
+        }
         if fixed_scale {
             decimal.max_fraction = decimal.min_fraction;
         }
         let mut inner = Position::new(pos.selector);
-        let mut number =
-            decimal.format_exact(symbols, digits, scale.checked_add(divisor)?, &mut inner)?;
-        let category = if group.len() == 1 {
+        let display_scale = scale.checked_add(divisor)?;
+        // For a double exactly halfway in decimal notation, the binary
+        // quotient may lie on either side of the midpoint (e.g. 9.995).
+        let discard = display_scale.saturating_sub(decimal.max_fraction as i32);
+        let binary_round = !fixed_scale
+            && matches!(decimal.rounding, Rounding::HalfEven)
+            && scaled.is_finite()
+            && discard > 0
+            && digits.len().checked_sub(discard as usize).is_some_and(|i| {
+                digits.as_bytes()[i] == b'5'
+                    && digits.as_bytes()[i + 1..].iter().all(|&d| d == b'0')
+            });
+        let exact;
+        let (display, display_scale) = if binary_round {
+            exact = format!("{:.*}", decimal.max_fraction, scaled).replace('.', "");
+            let significant = exact.trim_start_matches('0');
+            (
+                if significant.is_empty() {
+                    "0"
+                } else {
+                    significant
+                },
+                decimal.max_fraction as i32,
+            )
+        } else {
+            (digits, display_scale)
+        };
+        let mut number = decimal.format_exact(symbols, display, display_scale, &mut inner)?;
+        let category = if group.len() == 1 && group[0].category == "other" {
             "other"
         } else {
-            // Earlier JDKs divide BigDecimal.valueOf(double) at the
-            // dividend's scale, which can be negative in scientific notation.
-            let factor = if self.release < 25 && value >= 1e7 && value.is_finite() {
-                let repr = format!("{value:e}");
-                let (mantissa, exp) = repr.split_once('e')?;
-                let places = mantissa.split_once('.').map_or(1, |(_, f)| f.len() as i32);
-                10f64.powi(places - exp.parse::<i32>().ok()?)
-            } else {
-                10.0
-            };
-            let rounded = (scaled * factor).round_ties_even() / factor;
+            let rounded = divide(scaled);
             let n = if self.release < 21 || (self.release == 21 && settings.max_fraction == 0) {
                 rounded.trunc()
-            } else if settings.max_fraction == 0 {
-                scaled.round_ties_even()
+            } else if self.release >= 25 {
+                let scale = display_scale;
+                let places = decimal.max_fraction as i32;
+                if scale > places {
+                    let coefficient = round_digits(
+                        display,
+                        (scale - places) as usize,
+                        settings.rounding,
+                        negative,
+                    )?;
+                    coefficient.parse::<f64>().ok()? / 10f64.powi(places)
+                } else if binary_round {
+                    display.parse::<f64>().ok()? / 10f64.powi(display_scale)
+                } else {
+                    scaled
+                }
             } else {
                 rounded
             };
-            plural(self.rules, n)
+            plural(&self.rules, n)
         };
-        let pattern = group
+        let Some(pattern) = group
             .iter()
-            .find(|p| p.category == category)
-            .or_else(|| group.iter().find(|p| p.category == "other"))?;
+            .rfind(|p| p.category == category)
+            .or_else(|| group.iter().rfind(|p| p.category == "other"))
+        else {
+            return fallback(pos);
+        };
         let mut text = String::new();
-        if negative {
+        let custom_negative = pattern.negative.as_ref().filter(|_| negative);
+        if let Some(affix) = custom_negative {
+            render_affix(&affix.before, symbols, &mut text, pos);
+        } else if negative {
             text.push_str(&symbols.minus);
             pos.record(Field::Sign, 0, text.len());
         }
-        text.push_str(&pattern.prefix);
+        if custom_negative.is_none() {
+            text.push_str(&pattern.prefix);
+        }
         if !text.is_empty() {
             pos.record(Field::Prefix, 0, text.len());
         }
@@ -317,7 +427,11 @@ impl Compact {
         }
         text.push_str(&number);
         let start = text.len();
-        text.push_str(&pattern.suffix);
+        if let Some(affix) = custom_negative {
+            render_affix(&affix.after, symbols, &mut text, pos);
+        } else {
+            text.push_str(&pattern.suffix);
+        }
         if text.len() > start {
             pos.record(Field::Suffix, start, text.len());
         }
@@ -343,7 +457,7 @@ impl Compact {
             .flatten()
             .filter(|p| p.power > 0 && p.digits)
         {
-            if pattern.prefix.is_empty() {
+            if pattern.prefix.is_empty() && pattern.negative.is_none() {
                 if numeric_end == 0 {
                     continue;
                 }
@@ -359,6 +473,7 @@ impl Compact {
                 }
             } else {
                 let mut plain = settings.clone();
+                plain.negative = pattern.negative.clone();
                 plain.positive.before = pattern.prefix.chars().map(AffixPart::Text).collect();
                 plain.positive.after = pattern.suffix.chars().map(AffixPart::Text).collect();
                 if let Some(candidate) = plain.parse_number(symbols, source, integer_only, exact)

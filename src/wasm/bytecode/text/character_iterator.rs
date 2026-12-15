@@ -7,7 +7,15 @@ pub(super) const BEGIN: u32 = 1;
 pub(super) const END: u32 = 2;
 const POS: u32 = 3;
 
-pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
+pub(super) const REVISION: u32 = 4;
+pub(super) const FIELDS: &[ValType] = &[
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
+];
+pub(super) const SAFE_FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
 pub(super) const TEXT_ARG: &str = "(Ljava/lang/String;)V";
 const TEXT_POSITION: &str = "(Ljava/lang/String;I)V";
 const TEXT_RANGE: &str = "(Ljava/lang/String;III)V";
@@ -44,17 +52,17 @@ impl Method {
         (StringCharacterIterator, "<init>", TEXT_ARG | TEXT_POSITION | TEXT_RANGE) =>
             Self::Initialize(descriptor == TEXT_RANGE, descriptor != TEXT_ARG),
         (StringCharacterIterator, "setText", TEXT_ARG) => Self::Reset,
-        (StringCharacterIterator, "setIndex", SET_INDEX) => Self::SetIndex,
-        (StringCharacterIterator, "first", CHAR) => Self::First,
-        (StringCharacterIterator, "last", CHAR) => Self::Last,
-        (StringCharacterIterator, "next" | "previous", CHAR) => Self::Step(name == "next"),
-        (StringCharacterIterator, "current", CHAR) => Self::Current,
-        (StringCharacterIterator, "getBeginIndex", INT) => Self::Index(BEGIN),
-        (StringCharacterIterator, "getEndIndex", INT) => Self::Index(END),
-        (StringCharacterIterator, "getIndex", INT) => Self::Index(POS),
+        (StringCharacterIterator | SafeCharacterIterator, "setIndex", SET_INDEX) => Self::SetIndex,
+        (StringCharacterIterator | SafeCharacterIterator, "first", CHAR) => Self::First,
+        (StringCharacterIterator | SafeCharacterIterator, "last", CHAR) => Self::Last,
+        (StringCharacterIterator | SafeCharacterIterator, "next" | "previous", CHAR) => Self::Step(name == "next"),
+        (StringCharacterIterator | SafeCharacterIterator, "current", CHAR) => Self::Current,
+        (StringCharacterIterator | SafeCharacterIterator, "getBeginIndex", INT) => Self::Index(BEGIN),
+        (StringCharacterIterator | SafeCharacterIterator, "getEndIndex", INT) => Self::Index(END),
+        (StringCharacterIterator | SafeCharacterIterator, "getIndex", INT) => Self::Index(POS),
         (StringCharacterIterator, "equals", EQUALS) => Self::Equals,
         (StringCharacterIterator, "hashCode", INT) => Self::Hash,
-        (StringCharacterIterator, "clone", CLONE) => Self::Clone,
+        (StringCharacterIterator | SafeCharacterIterator, "clone", CLONE) => Self::Clone,
     }
 
     pub(super) fn access(self) -> u16 {
@@ -76,7 +84,13 @@ impl Method {
             Self::Initialize(range, has_position) => {
                 return initialize(class, range, has_position, linker, code);
             }
-            Self::Reset => return initialize(class, false, false, linker, code),
+            Self::Reset => {
+                let locals = initialize(class, false, false, linker, code)?;
+                code.extend([W::LocalGet(0), cast(class)]);
+                read(class, 0, REVISION, code);
+                code.extend([W::I32Const(1), W::I32Add, write(class, REVISION)]);
+                return Ok(locals);
+            }
             Self::SetIndex => {
                 check_position(class, 1, linker, code);
                 put(class, 0, POS, W::LocalGet(1), code);
@@ -112,7 +126,16 @@ impl Method {
                     code.push(W::I32Xor);
                 }
             }
-            Self::Clone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
+            Self::Clone => {
+                code.extend([W::LocalGet(0), W::Call(linker.object_clone())]);
+                if linker.classes.builtin(class) == Some(SafeCharacterIterator.builtin()) {
+                    code.extend([W::LocalTee(1), cast(class)]);
+                    read(class, 0, TEXT, code);
+                    let clone = virtual_call(CharacterIterator.builtin(), "clone", CLONE, linker)?;
+                    code.extend([W::Call(clone), write(class, TEXT), W::LocalGet(1)]);
+                    return Ok(vec![PAYLOAD]);
+                }
+            }
         }
         Ok(Vec::new())
     }
@@ -190,7 +213,12 @@ fn check_position<R: Read + Seek>(
     code.extend([W::I32LtS, W::LocalGet(index)]);
     read(class, 0, END, code);
     code.extend([W::I32GtS, W::I32Or]);
-    invalid_if("Invalid index", linker, code);
+    let message = if linker.classes.builtin(class) == Some(SafeCharacterIterator.builtin()) {
+        "Invalid position"
+    } else {
+        "Invalid index"
+    };
+    invalid_if(message, linker, code);
 }
 
 fn invalid_if<R: Read + Seek>(
@@ -240,26 +268,29 @@ fn current<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
     index: u32,
 ) -> Result<Vec<ValType>> {
-    let string = linker.classes.load_builtin(Builtin::String);
-    let chars = linker.classes.load("[C")?;
     read(class, 0, POS, code);
     code.push(W::LocalTee(index));
     read(class, 0, END, code);
     code.extend([W::I32LtS, W::If(BlockType::Result(ValType::I32))]);
     read(class, 0, TEXT, code);
-    code.extend([
-        cast(string),
-        W::StructGet {
-            struct_type_index: string,
-            field_index: 0,
-        },
-        cast(chars),
-        W::LocalGet(index),
-        W::ArrayGetU(chars),
-        W::Else,
-        W::I32Const(DONE),
-        W::End,
-    ]);
+    if linker.classes.builtin(class) == Some(SafeCharacterIterator.builtin()) {
+        let set = virtual_call(CharacterIterator.builtin(), "setIndex", SET_INDEX, linker)?;
+        code.extend([W::LocalGet(index), W::Call(set)]);
+    } else {
+        let string = linker.classes.load_builtin(Builtin::String);
+        let chars = linker.classes.load("[C")?;
+        code.extend([
+            cast(string),
+            W::StructGet {
+                struct_type_index: string,
+                field_index: 0,
+            },
+            cast(chars),
+            W::LocalGet(index),
+            W::ArrayGetU(chars),
+        ]);
+    }
+    code.extend([W::Else, W::I32Const(DONE), W::End]);
     Ok(vec![ValType::I32])
 }
 

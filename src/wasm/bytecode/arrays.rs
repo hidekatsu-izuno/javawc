@@ -404,7 +404,15 @@ impl Helper {
                 if let Some(runtime) = runtime
                     && let Some(test) = runtime.transferred_type
                 {
+                    // A null instanceof operand must not resolve the target
+                    // mirror or register its package in the defining loader.
                     code.extend([
+                        W::LocalGet(0),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
                         W::LocalGet(0),
                         W::Call((runtime.mirror)(target)),
                         W::RefCastNonNull(HeapType::Concrete(runtime.layout.mirror)),

@@ -502,7 +502,8 @@ def observe(port, method, path):
     raise RuntimeError(f"Async completion was not observed for {path}: {trace}")
 
 if options == ["--library-loader"]:
-    cases = [("GET", "/loader")]
+    # Each request creates new loaders for the same three binary class names.
+    cases = [("GET", "/loader")] * 2
 
 if options == ["--libraries"]:
     private_paths = ("/WEB-INF/classes/ServletLibraryProbe.class", "/WEB-INF/lib/direct.jar")
@@ -996,7 +997,10 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
         body = expected[0][6]
         if (expected[0][0] != 200 or body.count(b"defined true") != 3
                 or body.count(b"origin true") != 3 or body.count(b"isolated true") != 3
-                or b"package library-one true" not in body):
+                or b"package library-one true" not in body
+                or any(b"calls " + name + b":41 " + name + b":42" not in body
+                       for name in (b"App", b"First", b"Second"))
+                or expected[1][6] != body):
             raise RuntimeError(f"Tomcat URLClassLoader probe failed: {expected}")
     if options == ["--libraries"]:
         if (any(result[0] != 200 for result in expected[:-len(private_paths)])
@@ -1041,7 +1045,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                 or b"null request=true" not in expected[3][6]
                 or b"null not HttpServletResponse" not in expected[3][6]):
             raise RuntimeError(f"Tomcat filter probe failed: {expected}")
-if options == ["--library-loader"]:
+if options in (["--library-loader"], ["--libraries"]):
     # Both server variants must work without the build-time WAR and class tree.
     (root / "app.war").rename(root / "saved.war")
     (root / "app").rename(root / "saved")

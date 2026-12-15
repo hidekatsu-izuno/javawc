@@ -13,6 +13,7 @@ use crate::{
     },
 };
 mod validation;
+mod xml;
 const TREE: Builtin = Builtin::Collections(Coll::TreeMap);
 const THIS: Builtin = builtin(DescriptorSupport);
 const SNAPSHOT: Builtin = jmx(Jmx::ImmutableDescriptor);
@@ -124,6 +125,9 @@ pub(super) fn emit<R: Read + Seek>(
                 field_index: 0,
             },
         ]);
+        if d == "(Ljava/lang/String;)V" {
+            return xml::read(class, l, c);
+        }
         if d == COPY {
             c.extend([
                 W::LocalGet(1),
@@ -265,6 +269,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalGet(TEMP),
             ]);
         }
+        "toXMLString" => return xml::write(class, l, c),
         "toString" => {
             c.extend([
                 W::Call(word(", ", l)),

@@ -100,7 +100,6 @@ pub(super) struct Deployment {
 struct Host {
     archive: archive::Runtime,
     exchange: Option<Exchange>,
-    manual_requests: request_beans::ManualRequests,
     sessions: sessions::Sessions,
     routing: Routing,
     resources: context_resources::Catalogue,
@@ -177,7 +176,12 @@ impl Deployment {
             default_dispatch,
         )?;
         let mut linker = Linker::new(&engine);
-        archive::link(&mut linker, |host: &mut Host| &mut host.archive, None)?;
+        archive::link_with_exchange(
+            &mut linker,
+            |host: &mut Host| &mut host.archive,
+            None,
+            |host| host.exchange.as_mut().map(|exchange| &mut exchange.request_beans),
+        )?;
         link(&mut linker)?;
         security::link(&mut linker)?;
         dispatch::link(&mut linker)?;
@@ -203,7 +207,6 @@ impl Deployment {
             Host {
                 archive: archive::Runtime::new(&[], environment, mounts, cache),
                 exchange: None,
-                manual_requests: Default::default(),
                 sessions,
                 routing,
                 resources,
@@ -1021,7 +1024,6 @@ impl RequestBody {
 }
 
 fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
-    request_beans::link(linker)?;
     parameters::link(linker)?;
     request_headers::link(linker)?;
     request_origin::link(linker)?;

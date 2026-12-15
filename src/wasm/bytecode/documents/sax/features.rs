@@ -51,6 +51,32 @@ pub(super) fn emit<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
     nonnull_with(1, Builtin::NullPointerException, linker, code);
+    for name in [
+        "http://xml.org/sax/features/use-attributes2",
+        "http://xml.org/sax/features/use-locator2",
+    ] {
+        code.extend([
+            W::Call(concat::word(name, linker)),
+            W::LocalGet(1),
+            W::Call(linker.string_equals()),
+            W::If(BlockType::Empty),
+        ]);
+        if set {
+            code.extend([
+                W::Call(concat::word("Feature '", linker)),
+                W::LocalGet(1),
+                W::Call(concat::word("' is not supported.", linker)),
+            ]);
+            parse_error::throw_message(
+                linker.exception(Builtin::Document(SaxNotSupported)),
+                W::Call(linker.concatenate_strings(3)),
+                code,
+            );
+        } else {
+            code.extend([W::I32Const(1), W::Return]);
+        }
+        code.push(W::End);
+    }
     code.extend([
         W::Call(concat::word(SCHEMA_VALIDATION, linker)),
         W::LocalGet(1),

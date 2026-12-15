@@ -145,6 +145,8 @@ pub(super) enum Class {
     StaxSource,
     StaxResult,
     SaxFilter,
+    SaxFilterImpl,
+    SaxXmlReaderFactory,
     XmlEventConsumer,
     XmlEventWriter,
     XmlStreamWriter,
@@ -280,6 +282,15 @@ pub(super) enum Class {
     DomException,
     DOMImplementation,
     DocumentType,
+    Entity,
+    Notation,
+    EntityReference,
+    EntityImpl,
+    NotationImpl,
+    EntityReferenceImpl,
+    DocumentTypeImpl,
+    EntityMapImpl,
+    NotationMapImpl,
     DOMImplementationLS,
     LSInput,
     LSOutput,
@@ -295,6 +306,17 @@ pub(super) enum Class {
     RangeException,
     DomProvider,
     DOMImplementationRegistry,
+    DOMConfiguration,
+    DOMError,
+    DOMErrorHandler,
+    DOMLocator,
+    DOMStringList,
+    NameList,
+    TypeInfo,
+    UserDataHandler,
+    DomConfigImpl,
+    DomTypeImpl,
+    DomUserData,
     DOMImplementationList,
     DOMImplementationSource,
     DocumentEvent,
@@ -331,6 +353,14 @@ pub(super) enum Class {
     SaxFactoryImpl,
     SaxParser,
     SaxParserImpl,
+    SaxAttributeList,
+    SaxDocumentHandler,
+    SaxHandlerBase,
+    SaxLegacyParser,
+    SaxParserFactory,
+    SaxParserAdapter,
+    SaxXmlReaderAdapter,
+    SaxLegacyAttributes,
     SaxReader,
     SaxReaderImpl,
     SaxContentHandler,
@@ -342,10 +372,18 @@ pub(super) enum Class {
     SaxDeclHandler,
     SaxEntityResolver2,
     SaxDefaultHandler2,
+    SaxAttributes2,
+    SaxAttributes2Impl,
+    SaxLocator2,
+    SaxLocator2Impl,
     SaxAttributes,
     SaxAttributesImpl,
     SaxLocator,
     SaxLocatorImpl,
+    SaxHelperAttributes,
+    SaxHelperAttributeList,
+    SaxHelperLocator,
+    SaxNamespaceSupport,
     SaxContext,
     XmlEventReader,
     XmlEventReaderImpl,
@@ -416,6 +454,8 @@ impl Class {
         StaxSource,
         StaxResult,
         SaxFilter,
+        SaxFilterImpl,
+        SaxXmlReaderFactory,
         XmlEventConsumer,
         XmlEventWriter,
         XmlStreamWriter,
@@ -551,6 +591,15 @@ impl Class {
         DomException,
         DOMImplementation,
         DocumentType,
+        Entity,
+        Notation,
+        EntityReference,
+        EntityImpl,
+        NotationImpl,
+        EntityReferenceImpl,
+        DocumentTypeImpl,
+        EntityMapImpl,
+        NotationMapImpl,
         DOMImplementationLS,
         LSInput,
         LSOutput,
@@ -566,6 +615,17 @@ impl Class {
         RangeException,
         DomProvider,
         DOMImplementationRegistry,
+        DOMConfiguration,
+        DOMError,
+        DOMErrorHandler,
+        DOMLocator,
+        DOMStringList,
+        NameList,
+        TypeInfo,
+        UserDataHandler,
+        DomConfigImpl,
+        DomTypeImpl,
+        DomUserData,
         DOMImplementationList,
         DOMImplementationSource,
         DocumentEvent,
@@ -602,6 +662,14 @@ impl Class {
         SaxFactoryImpl,
         SaxParser,
         SaxParserImpl,
+        SaxAttributeList,
+        SaxDocumentHandler,
+        SaxHandlerBase,
+        SaxLegacyParser,
+        SaxParserFactory,
+        SaxParserAdapter,
+        SaxXmlReaderAdapter,
+        SaxLegacyAttributes,
         SaxReader,
         SaxReaderImpl,
         SaxContentHandler,
@@ -613,10 +681,18 @@ impl Class {
         SaxDeclHandler,
         SaxEntityResolver2,
         SaxDefaultHandler2,
+        SaxAttributes2,
+        SaxAttributes2Impl,
+        SaxLocator2,
+        SaxLocator2Impl,
         SaxAttributes,
         SaxAttributesImpl,
         SaxLocator,
         SaxLocatorImpl,
+        SaxHelperAttributes,
+        SaxHelperAttributeList,
+        SaxHelperLocator,
+        SaxNamespaceSupport,
         SaxContext,
         XmlEventReader,
         XmlEventReaderImpl,
@@ -687,6 +763,8 @@ impl Class {
             StaxSource => "javax/xml/transform/stax/StAXSource",
             StaxResult => "javax/xml/transform/stax/StAXResult",
             SaxFilter => "org/xml/sax/XMLFilter",
+            SaxFilterImpl => "org/xml/sax/helpers/XMLFilterImpl",
+            SaxXmlReaderFactory => "org/xml/sax/helpers/XMLReaderFactory",
             XmlEventConsumer => "javax/xml/stream/util/XMLEventConsumer",
             XmlEventWriter => "javax/xml/stream/XMLEventWriter",
             XmlStreamWriter => "javax/xml/stream/XMLStreamWriter",
@@ -822,6 +900,16 @@ impl Class {
             DomException => "org/w3c/dom/DOMException",
             DOMImplementation => "org/w3c/dom/DOMImplementation",
             DocumentType => "org/w3c/dom/DocumentType",
+            Entity => "org/w3c/dom/Entity",
+            Notation => "org/w3c/dom/Notation",
+            EntityReference => "org/w3c/dom/EntityReference",
+            EntityImpl => "javawc/internal/XmlEntityImpl",
+            NotationImpl => "javawc/internal/XmlNotationImpl",
+            EntityReferenceImpl => "javawc/internal/XmlEntityReferenceImpl",
+            DocumentTypeImpl => "javawc/internal/XmlDocumentTypeImpl",
+            EntityMapImpl => "javawc/internal/XmlEntityMapImpl",
+            NotationMapImpl => "javawc/internal/XmlNotationMapImpl",
+
             DOMImplementationLS => "org/w3c/dom/ls/DOMImplementationLS",
             LSInput => "org/w3c/dom/ls/LSInput",
             LSOutput => "org/w3c/dom/ls/LSOutput",
@@ -837,6 +925,17 @@ impl Class {
             RangeException => "org/w3c/dom/ranges/RangeException",
             DomProvider => "javawc/internal/XmlDomProvider",
             DOMImplementationRegistry => "org/w3c/dom/bootstrap/DOMImplementationRegistry",
+            DOMConfiguration => "org/w3c/dom/DOMConfiguration",
+            DOMError => "org/w3c/dom/DOMError",
+            DOMErrorHandler => "org/w3c/dom/DOMErrorHandler",
+            DOMLocator => "org/w3c/dom/DOMLocator",
+            DOMStringList => "org/w3c/dom/DOMStringList",
+            NameList => "org/w3c/dom/NameList",
+            TypeInfo => "org/w3c/dom/TypeInfo",
+            UserDataHandler => "org/w3c/dom/UserDataHandler",
+            DomConfigImpl => "javawc/internal/DomConfigImpl",
+            DomTypeImpl => "javawc/internal/DomTypeImpl",
+            DomUserData => "javawc/internal/DomUserData",
             DOMImplementationList => "org/w3c/dom/DOMImplementationList",
             DOMImplementationSource => "org/w3c/dom/DOMImplementationSource",
             DocumentEvent => "org/w3c/dom/events/DocumentEvent",
@@ -876,6 +975,14 @@ impl Class {
             SaxFactoryImpl => "javawc/internal/FastSaxParserFactory",
             SaxParser => "javax/xml/parsers/SAXParser",
             SaxParserImpl => "javawc/internal/FastSaxParser",
+            SaxAttributeList => "org/xml/sax/AttributeList",
+            SaxDocumentHandler => "org/xml/sax/DocumentHandler",
+            SaxHandlerBase => "org/xml/sax/HandlerBase",
+            SaxLegacyParser => "org/xml/sax/Parser",
+            SaxParserFactory => "org/xml/sax/helpers/ParserFactory",
+            SaxParserAdapter => "org/xml/sax/helpers/ParserAdapter",
+            SaxXmlReaderAdapter => "org/xml/sax/helpers/XMLReaderAdapter",
+            SaxLegacyAttributes => "javawc/internal/LegacySaxAttributes",
             SaxReader => "org/xml/sax/XMLReader",
             SaxReaderImpl => "javawc/internal/FastSaxReader",
             SaxContentHandler => "org/xml/sax/ContentHandler",
@@ -887,10 +994,19 @@ impl Class {
             SaxDeclHandler => "org/xml/sax/ext/DeclHandler",
             SaxEntityResolver2 => "org/xml/sax/ext/EntityResolver2",
             SaxDefaultHandler2 => "org/xml/sax/ext/DefaultHandler2",
+            SaxAttributes2 => "org/xml/sax/ext/Attributes2",
+            SaxAttributes2Impl => "org/xml/sax/ext/Attributes2Impl",
+            SaxLocator2 => "org/xml/sax/ext/Locator2",
+            SaxLocator2Impl => "org/xml/sax/ext/Locator2Impl",
             SaxAttributes => "org/xml/sax/Attributes",
             SaxAttributesImpl => "javawc/internal/FastSaxAttributes",
             SaxLocator => "org/xml/sax/Locator",
             SaxLocatorImpl => "javawc/internal/FastSaxLocator",
+            SaxHelperAttributes => "org/xml/sax/helpers/AttributesImpl",
+            SaxHelperAttributeList => "org/xml/sax/helpers/AttributeListImpl",
+            SaxHelperLocator => "org/xml/sax/helpers/LocatorImpl",
+            SaxNamespaceSupport => "org/xml/sax/helpers/NamespaceSupport",
+
             SaxContext => "javawc/internal/FastSaxContext",
             XmlEventReader => "javax/xml/stream/XMLEventReader",
             XmlEventReaderImpl => "javawc/internal/FastXmlEventReader",
@@ -938,6 +1054,7 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            SaxAttributes2Impl | SaxLocator2Impl => PUBLIC,
             Reader
             | Externalizable
             | ObjectInput
@@ -971,8 +1088,16 @@ impl Class {
             | Element
             | ElementTraversal
             | DOMImplementation
-            | DocumentType
+            | DocumentType | Entity | EntityReference | Notation
             | DOMImplementationLS
+            | DOMConfiguration
+            | DOMError
+            | DOMErrorHandler
+            | DOMLocator
+            | DOMStringList
+            | NameList
+            | TypeInfo
+            | UserDataHandler
             | DOMImplementationList
             | DOMImplementationSource
             | DocumentEvent
@@ -1019,6 +1144,7 @@ impl Class {
             | Text
             | CData
             | Comment
+            | SaxAttributeList | SaxDocumentHandler | SaxLegacyParser
             | SaxReader
             | SaxContentHandler
             | SaxErrorHandler
@@ -1027,6 +1153,8 @@ impl Class {
             | SaxLexicalHandler
             | SaxDeclHandler
             | SaxEntityResolver2
+            | SaxAttributes2
+            | SaxLocator2
             | SaxAttributes
             | SaxLocator
             | XmlEventReader
@@ -1089,8 +1217,12 @@ impl Class {
             | PipedOutputStream
             | PushbackReader
             | StreamTokenizer
+            | SaxHelperAttributes | SaxHelperAttributeList | SaxHelperLocator | SaxNamespaceSupport
+            | SaxHandlerBase | SaxParserFactory | SaxParserAdapter | SaxXmlReaderAdapter
             | SaxDefaultHandler
+            | SaxFilterImpl
             | SaxDefaultHandler2 => PUBLIC,
+            SaxXmlReaderFactory => PUBLIC | FINAL,
             JsonError | JsonParsingError | JsonGenerationError | Factory | Builder | SaxError
             | SaxParsingError | SaxNotRecognized | SaxNotSupported | DomException
             | EventException | LSException | RangeException => PUBLIC,
@@ -1100,6 +1232,8 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            SaxAttributes2Impl => Builtin::Document(SaxHelperAttributes),
+            SaxLocator2Impl => Builtin::Document(SaxHelperLocator),
             ValueType | PatchOperation | JsonParserEvent | JsonKeyStrategy => Builtin::Enum,
             JsonProviderImpl => Builtin::Document(JsonProvider),
             JsonError | DomException | EventException | LSException | RangeException => {
@@ -1108,7 +1242,7 @@ impl Class {
             DocumentImpl
             | ElementImpl
             | AttrImpl
-            | FragmentImpl
+            | FragmentImpl | EntityImpl | EntityReferenceImpl | NotationImpl | DocumentTypeImpl
             | CharacterDataImpl
             | ProcessingInstructionImpl => Builtin::Document(NodeImpl),
             MutationImpl => Builtin::Document(EventImpl),
@@ -1176,6 +1310,7 @@ impl Class {
             ReaderFactoryImpl => &[Api(ReaderFactory)],
             DomLocator => &[Api(SourceLocator)],
             SaxFilter => &[Api(SaxReader)],
+            SaxFilterImpl => &[Api(SaxFilter), Api(SaxEntityResolver), Api(SaxDtdHandler), Api(SaxContentHandler), Api(SaxErrorHandler)],
             XmlEventWriter => &[Api(XmlEventConsumer)],
             TemplatesHandler => &[Api(SaxContentHandler)],
             TransformerHandler => &[
@@ -1215,7 +1350,7 @@ impl Class {
             StringImpl => &[Api(String)],
             NumberImpl => &[Api(Number)],
             Document
-            | DocumentType
+            | DocumentType | Entity | EntityReference | Notation
             | Element
             | Attr
             | DocumentFragment
@@ -1224,6 +1359,10 @@ impl Class {
             Text | Comment => &[Api(CharacterData)],
             CData => &[Api(Text)],
             FragmentImpl => &[Api(DocumentFragment)],
+            EntityImpl => &[Api(Entity)],
+            EntityReferenceImpl => &[Api(EntityReference)],
+            DocumentTypeImpl => &[Api(DocumentType)],
+            NotationImpl => &[Api(Notation)],
             CharacterDataImpl => &[Api(CharacterData)],
             TextImpl => &[Api(Text)],
             CDataImpl => &[Api(CData)],
@@ -1241,6 +1380,8 @@ impl Class {
             LSSerializerFilter => &[Api(NodeFilter)],
             EventImpl => &[Api(Event)],
             MutationImpl => &[Api(MutationEvent)],
+            DomConfigImpl => &[Api(DOMConfiguration), Api(DOMStringList)],
+            DomTypeImpl => &[Api(TypeInfo)],
             ProviderList => &[Api(DOMImplementationList)],
             ParserLSImpl => &[Api(LSParser)],
             SerializerLSImpl => &[Api(LSSerializer)],
@@ -1252,13 +1393,23 @@ impl Class {
             WalkerImpl => &[Api(TreeWalker)],
             RangeImpl => &[Api(Range)],
 
-            ElementImpl => &[Api(Element), Api(ElementTraversal)],
+            ElementImpl => &[Api(Element), Api(ElementTraversal), Api(TypeInfo)],
             NodeListImpl => &[Api(NodeList)],
-            AttrImpl => &[Api(Attr), Api(NodeList)],
-            AttributeMapImpl => &[Api(NamedNodeMap)],
-            SaxReaderImpl => &[Api(SaxReader)],
-            SaxAttributesImpl => &[Api(SaxAttributes)],
-            SaxLocatorImpl => &[Api(SaxLocator)],
+            AttrImpl => &[Api(Attr), Api(NodeList), Api(TypeInfo)],
+            AttributeMapImpl | EntityMapImpl | NotationMapImpl => &[Api(NamedNodeMap)],
+            SaxReaderImpl => &[Api(SaxReader), Api(SaxLegacyParser)],
+            SaxHandlerBase => &[Api(SaxEntityResolver), Api(SaxDtdHandler), Api(SaxDocumentHandler), Api(SaxErrorHandler)],
+            SaxLegacyAttributes => &[Api(SaxAttributeList)],
+            SaxXmlReaderAdapter => &[Api(SaxLegacyParser), Api(SaxContentHandler)],
+            SaxParserAdapter => &[Api(SaxReader), Api(SaxDocumentHandler)],
+            SaxAttributes2 => &[Api(SaxAttributes)],
+            SaxLocator2 => &[Api(SaxLocator)],
+            SaxAttributes2Impl => &[Api(SaxAttributes2)],
+            SaxAttributesImpl => &[Api(SaxAttributes2), Api(SaxAttributeList)],
+            SaxLocator2Impl | SaxLocatorImpl => &[Api(SaxLocator2)],
+            SaxHelperAttributes => &[Api(SaxAttributes)],
+            SaxHelperAttributeList => &[Api(SaxAttributeList)],
+            SaxHelperLocator => &[Api(SaxLocator)],
             SaxDefaultHandler => &[
                 Api(SaxContentHandler),
                 Api(SaxErrorHandler),
@@ -1308,7 +1459,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Factory | Builder => &[ValType::I32],
+            Factory => &[ValType::I32],
+            Builder => &[ValType::I32, PAYLOAD],
             ReaderImpl => &[PAYLOAD, ValType::I32],
             CharacterReader => &[PAYLOAD; READER_FIELDS as usize],
             FilterReader => &[PAYLOAD],
@@ -1357,9 +1509,15 @@ impl Class {
             JsonParserView => json_parser::stream::FIELDS,
             JsonLocationImpl => &[ValType::I64; 3],
             JsonParsingError => &[PAYLOAD],
-            NodeListImpl | AttributeMapImpl => &[EXTERN, PAYLOAD],
+            NodeListImpl | AttributeMapImpl | EntityMapImpl | NotationMapImpl => &[EXTERN, PAYLOAD],
             // Field 2 is the document cache or element attribute map. Keep its ABI stable.
-            NodeImpl => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD],
+            NodeImpl => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            DocumentTypeImpl => &[PAYLOAD, PAYLOAD],
+            // Configuration, ranges, event flags, attribute listeners, listener
+            // scope, previous root or doctype, and owners of shared clone children.
+            DocumentImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
+            DomConfigImpl => &[PAYLOAD; dom::level3::PARAMETERS.len()],
+            DomUserData => &[PAYLOAD; 5],
             DomException | EventException | LSException | RangeException => &[ValType::I32],
             DOMImplementationRegistry => &[PAYLOAD],
             ProviderList => &[PAYLOAD],
@@ -1377,9 +1535,9 @@ impl Class {
                 ValType::I32,
             ],
             MutationImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
-            ListenerEntry => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
-            SerializerLSImpl => &[PAYLOAD, PAYLOAD],
-            ParserLSImpl => &[PAYLOAD, ValType::I32],
+            ListenerEntry => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
+            SerializerLSImpl => &[PAYLOAD, PAYLOAD, PAYLOAD],
+            ParserLSImpl => &[PAYLOAD, ValType::I32, PAYLOAD],
             InputImpl => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -1391,7 +1549,9 @@ impl Class {
                 ValType::I32,
             ],
             OutputImpl => &[PAYLOAD; 4],
-            IteratorImpl | WalkerImpl => &[
+            IteratorImpl => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32,
+                PAYLOAD, ValType::I32, ValType::I32, EXTERN],
+            WalkerImpl => &[
                 PAYLOAD,
                 ValType::I32,
                 PAYLOAD,
@@ -1407,10 +1567,15 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // next live range
+                PAYLOAD, // previous live range
             ],
             SaxFactory => &[ValType::I32],
             SaxError => &[PAYLOAD],
-            SaxParserImpl | SaxAttributesImpl => &[PAYLOAD],
+            SaxParserImpl | SaxAttributesImpl | SaxAttributes2Impl => &[PAYLOAD],
+            SaxLocator2Impl => &[PAYLOAD, PAYLOAD],
+            SaxLocatorImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
+            SaxFilterImpl => &[PAYLOAD; 5],
             SaxReaderImpl => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -1420,8 +1585,18 @@ impl Class {
                 ValType::I32,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
             ],
-            SaxLocatorImpl | SaxParsingError => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            SaxLegacyAttributes => &[PAYLOAD],
+            SaxXmlReaderAdapter => &[PAYLOAD, PAYLOAD],
+            SaxParserAdapter => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32,
+                ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD,
+            ],
+            SaxHelperAttributes | SaxHelperAttributeList => &[PAYLOAD, ValType::I32],
+            SaxNamespaceSupport => &[EXTERN],
+            SaxHelperLocator | SaxParsingError => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SaxContext => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             XmlEventReaderImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             XmlEventImpl => &[
@@ -1508,6 +1683,7 @@ enum Op {
     ParserSet(i32),
     ParserGet(i32),
     NewBuilder,
+    BuilderResolver(bool),
     Parse,
     Values,
     ValueOf,
@@ -1610,6 +1786,8 @@ impl Method {
         (Factory, "isIgnoringComments", "()Z") => Op::ParserGet(doc::PARSE_SKIP_COMMENTS),
         (Factory, "newDocumentBuilder", "()Ljavax/xml/parsers/DocumentBuilder;") => Op::NewBuilder,
         (Builder, "parse", DOC_PARSE) => Op::Parse,
+        (Builder, "setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V") => Op::BuilderResolver(true),
+        (Builder, "reset", "()V") => Op::BuilderResolver(false),
 
     }
 
@@ -1866,6 +2044,7 @@ impl Method {
             .chain(sax::Method::operation_signatures(class))
             .chain(sax::Method::attributes_signatures(class))
             .chain(sax::Method::exception_signatures(class))
+            .chain(sax::Method::legacy_signatures(class))
             .chain(stax::Method::operation_signatures(class))
             .chain(stax::Method::qname_signatures(class))
     }
@@ -2085,26 +2264,13 @@ impl Method {
                 }
             }
             Op::Parse => {
-                let (input, kind, handle) = (2, 3, 4);
-                locals.extend([PAYLOAD, ValType::I32, EXTERN, PAYLOAD, EXTERN, ValType::I32]);
                 nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
-                code.extend([W::LocalGet(1), W::LocalSet(input)]);
-                read_stream(input, 5, false, linker, &mut code)?;
-                field(class, 0, 0, &mut code);
-                code.extend([
-                    W::RefNull(RefType::ARRAYREF.heap_type),
-                    W::RefNull(RefType::ARRAYREF.heap_type),
-                    W::Call(linker.import(Import::XmlParseInput)),
-                    W::LocalSet(handle),
-                    W::LocalSet(kind),
-                    W::LocalGet(kind),
-                    W::I32Const(doc::DOCUMENT),
-                    W::I32Ne,
-                    W::If(BlockType::Empty),
-                ]);
-                throw(Builtin::Document(SaxParsingError), linker, &mut code);
-                code.extend([W::End, W::LocalGet(handle)]);
-                dom::new_document(linker, &mut code)?;
+                locals.extend(transform::parse_input(class, false, false, linker, &mut code)?);
+            }
+            Op::BuilderResolver(set) => {
+                code.extend([W::LocalGet(0), cast(class),
+                    if set { W::LocalGet(1) } else { W::RefNull(RefType::EQREF.heap_type) },
+                    W::StructSet { struct_type_index: class, field_index: 1 }]);
             }
             Op::NewFactory(namespace) => code.extend([
                 W::I32Const(i32::from(namespace)),
@@ -2150,7 +2316,7 @@ impl Method {
             }
             Op::NewBuilder => {
                 field(class, 0, 0, &mut code);
-                code.push(W::StructNew(instance(Builder, linker)));
+                code.extend([W::RefNull(RefType::EQREF.heap_type), W::StructNew(instance(Builder, linker))]);
             }
             Op::As(kind) => {
                 let implementation = instance(

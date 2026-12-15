@@ -96,7 +96,10 @@ impl Op {
                         field_index: 0,
                     },
                     cast(linker.classes.load("[C")?),
-                    W::Call(linker.import(Import::SniRegexCompile)),
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::SniRegexCompileVersioned)),
+                    W::LocalSet(4),
+                    W::LocalSet(3),
                     W::LocalTee(1),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
@@ -106,9 +109,11 @@ impl Op {
                 code.extend([
                     W::StructNewDefault(exception),
                     W::LocalTee(2),
-                    literal("Invalid or unsupported SNI regular expression", linker),
+                    W::LocalGet(3),
+                    cast(linker.classes.load("[C")?),
+                    W::StructNew(string),
                     W::LocalGet(0),
-                    W::I32Const(-1),
+                    W::LocalGet(4),
                     W::Call(init),
                     W::LocalGet(2),
                 ]);
@@ -118,7 +123,7 @@ impl Op {
                     W::LocalGet(1),
                     W::StructNew(instance(SniHostNameMatcher, linker)),
                 ]);
-                return Ok(vec![EXTERN, PAYLOAD]);
+                return Ok(vec![EXTERN, PAYLOAD, PAYLOAD, ValType::I32]);
             }
             Self::HostMatches => {
                 nonnull(1, linker, code);

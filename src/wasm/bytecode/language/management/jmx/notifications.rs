@@ -74,6 +74,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Get(u32),
     Set(u32),
     ValueText,
+    ChangeInit,
     ServerInit,
     ServerText,
     InfoInit,
@@ -92,6 +93,16 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ChangeNotification,"<init>","(Ljava/lang/Object;JJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V")=>Self::ChangeInit,
+        (ChangeNotification,"getAttributeName",STRING)=>Self::Get(7),
+        (ChangeNotification,"getAttributeType",STRING)=>Self::Get(8),
+        (ChangeNotification,"getOldValue",OBJECT)=>Self::Get(9),
+        (ChangeNotification,"getNewValue",OBJECT)=>Self::Get(10),
+        (ChangeFilter,"<init>","()V")=>Self::Filter(filter::Op::New(false)),
+        (ChangeFilter,"enableAttribute"|"disableAttribute","(Ljava/lang/String;)V")=>Self::Filter(filter::Op::Attribute(name=="enableAttribute")),
+        (ChangeFilter,"disableAllAttributes","()V")=>Self::Filter(filter::Op::Clear),
+        (ChangeFilter,"getEnabledAttributes","()Ljava/util/Vector;")=>Self::Filter(filter::Op::Types),
+        (ChangeFilter,"isNotificationEnabled",FILTER)=>Self::Filter(filter::Op::Change),
         (ServerNotification,"<init>",SERVER_INIT)=>Self::ServerInit,
         (ServerNotification,"getMBeanName","()Ljavax/management/ObjectName;")=>Self::Get(7),
         (ServerNotification,"toString",STRING)=>Self::ServerText,
@@ -164,6 +175,23 @@ impl Method {
             Self::SetSource => {
                 set(0, class, SOURCE, W::LocalGet(1), code);
                 set(0, class, SERIAL_SOURCE, W::LocalGet(1), code);
+            }
+            Self::ChangeInit => {
+                use crate::wasm::bytecode::{collections, concat::word};
+                let (_, init) =
+                    collections::constructor(class, builtin(Notification), INIT_FULL, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(word("jmx.attribute.change", linker)),
+                    W::LocalGet(1),
+                    W::LocalGet(2),
+                    W::LocalGet(3),
+                    W::LocalGet(4),
+                    W::Call(init),
+                ]);
+                for i in 0..4 {
+                    set(0, class, 7 + i, W::LocalGet(5 + i), code);
+                }
             }
             Self::ServerInit => {
                 value::initialize(class, false, false, linker, code)?;

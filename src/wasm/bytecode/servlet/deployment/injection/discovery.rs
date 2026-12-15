@@ -485,12 +485,12 @@ impl Discovery {
         }) {
             return Ok(false);
         }
-        if !self.active {
-            return Ok(true);
-        }
         let Some(file) = linker.classes.file(class) else {
             return Ok(false);
         };
+        // Even the fallback scan for Instance<Object> must be able to
+        // construct each candidate. An ordinary resource with only parameterized
+        // non-injectable constructors has no bean factory.
         let mut constructible = false;
         for m in file.methods.iter().filter(|m| m.name == CONSTRUCTOR) {
             if m.descriptor == "()V"
@@ -503,7 +503,8 @@ impl Discovery {
         if !constructible {
             return Ok(false);
         }
-        if self.added.contains(&class)
+        if !self.active
+            || self.added.contains(&class)
             || declared_stereotype
             || annotations.iter().any(|a| defining(&a.descriptor))
         {

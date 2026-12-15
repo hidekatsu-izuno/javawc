@@ -89,7 +89,7 @@ pub(super) fn resolver<R: Read + Seek>(
 /// Keep the normal Java signature and checks even when a constant reaches
 /// this call through a local. Each invocation builds a fresh formatter.
 pub(in crate::wasm::bytecode) fn preset<R: Read + Seek>(
-    id: i32,
+    plan: pattern::Plan,
     with_locale: bool,
     linker: &mut Linker<R>,
 ) -> (u32, Body) {
@@ -97,9 +97,19 @@ pub(in crate::wasm::bytecode) fn preset<R: Read + Seek>(
     let mut code = Vec::new();
     let mut locals = Vec::new();
     let locale = pattern_locale(with_locale, linker, &mut locals, &mut code);
-    code.extend([W::I32Const(abi::ISO_LOCAL), W::I32Const(id)]);
+    code.push(W::I32Const(abi::ISO_LOCAL));
+    let import = match plan {
+        pattern::Plan::Preset(id) => {
+            code.push(W::I32Const(id));
+            Import::ZonedPatternPreset
+        }
+        pattern::Plan::Layout(words) => {
+            code.extend(words.map(W::I64Const));
+            Import::ZonedPatternLayout
+        }
+    };
     locale_arguments(locale, linker, &mut code);
-    code.push(W::Call(linker.import(Import::ZonedPatternPreset)));
+    code.push(W::Call(linker.import(import)));
     finish_pattern(locale, linker, &mut code);
     code.push(W::End);
     (class, Body::new(locals, code))
@@ -357,6 +367,108 @@ const NANOS_LOCAL: u32 = 7;
 const OFFSET_LOCAL: u32 = 8;
 const ZONE_LOCAL: u32 = 9;
 const TIME_LOCAL: u32 = 10;
+
+/// Share the field extraction used by DateTimeFormatter without constructing
+/// guest formatter objects for every element of a MessageFormat pattern.
+pub(in crate::wasm::bytecode) fn message_temporal<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(crate::wasm::bytecode::Signature, Body)> {
+    use crate::wasm::bytecode::text;
+    let signature =
+        linker.signature("(Ljava/text/MessageFormat;Ljava/lang/Object;I)Ljava/lang/String;")?;
+    let mut code = vec![W::LocalGet(1)];
+    let accessor = linker
+        .classes
+        .load_builtin(Builtin::Temporal(temporal::Class::Accessor));
+    linker.type_test(accessor, &mut code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(concat::word(
+            "Format target must implement TemporalAccessor",
+            linker,
+        )),
+        &mut code,
+    );
+    let instant = linker.classes.load_builtin(Builtin::Instant);
+    code.extend([
+        W::End,
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(instant)),
+        W::If(BlockType::Empty),
+    ]);
+    field(instant, instant::SECONDS, 1, &mut code);
+    code.push(W::LocalSet(SECONDS_LOCAL));
+    field(instant, instant::NANOS, 1, &mut code);
+    code.extend([
+        W::LocalSet(NANOS_LOCAL),
+        W::I32Const(crate::wasm::archive_runtime::message_format::INSTANT_ONLY),
+        W::LocalSet(AVAILABLE),
+        W::Else,
+    ]);
+    source(linker, &mut code);
+    code.push(W::End);
+    let class = linker.builtin_instance(Builtin::Text(text::Class::MessageFormat));
+    field(class, text::message::PROGRAM, 0, &mut code);
+    code.push(W::RefAsNonNull);
+    empty_chars(linker, &mut code)?;
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(SECONDS_LOCAL),
+        W::LocalGet(NANOS_LOCAL),
+        W::LocalGet(OFFSET_LOCAL),
+    ]);
+    zone_text(|code| code.push(W::LocalGet(ZONE_LOCAL)), linker, &mut code)?;
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        W::Call(linker.import(Import::MessageTemporal)),
+        W::LocalSet(STATUS),
+        W::StructNew(linker.runtime_string()),
+        W::LocalSet(TEXT),
+    ]);
+    for (status, kind) in [
+        (1, Builtin::DateTimeException),
+        (2, UnsupportedField.builtin()),
+    ] {
+        code.extend([
+            W::LocalGet(STATUS),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(kind),
+            W::RefNull(NULL_REF),
+            W::LocalGet(TEXT),
+            false,
+        ));
+        code.push(W::LocalSet(ZONE_LOCAL));
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::LocalGet(ZONE_LOCAL),
+            W::LocalGet(TEXT),
+            true,
+        ));
+        code.extend([W::Throw(TAG), W::End]);
+    }
+    code.extend([W::LocalGet(TEXT), W::End]);
+    Ok((
+        signature,
+        Body::new(
+            [
+                PAYLOAD,
+                ValType::I32,
+                ValType::I32,
+                ValType::I64,
+                ValType::I32,
+                ValType::I32,
+                PAYLOAD,
+                ValType::I64,
+            ],
+            code,
+        ),
+    ))
+}
 
 pub(super) fn render<R: Read + Seek>(
     class: u32,

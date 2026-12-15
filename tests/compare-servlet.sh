@@ -173,7 +173,14 @@ elif [[ ${1:-} == --library-loader ]]; then
     mkdir -p "$lib"
     javac --release 17 -cp "$tomcat" -d "$classes" tests/fixtures/ServletLibraryLoaderProbe.java
     for name in App First Second Other; do
-        echo "package payload; public class $name {}" >"$work/$name.java"
+        cat >"$work/$name.java" <<JAVA
+package payload;
+public class $name {
+    private static int count;
+    static { count = 40; }
+    public static String next() { return "$name:" + ++count; }
+}
+JAVA
         javac --release 17 -d "$work/$name" "$work/$name.java"
         echo "$name" >"$work/$name/$name.txt"
     done

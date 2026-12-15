@@ -109,6 +109,8 @@ class Handler(BaseHTTPRequestHandler):
             "/redirect-target/slashes": ["child//next?x=//"],
             "/redirect-target/query": ["?query=here"],
             "/redirect-target/dots": ["child//../next#part"],
+            "/redirect-target/percent": ["../literal%Q0?tail=%"],
+            "/redirect-target/fragment": ["/visible#ignored%"],
         }
         if self.command == "POST" and self.path == "/redirect-target/empty?keep":
             locations[self.path] = [""]

@@ -138,7 +138,7 @@ impl Method {
                 ]);
             }
             Self::Available => {
-                super::boundaries::locales_array(Import::CollatorLocales, linker, code)?;
+                return super::spi::available(Some(Class::CollatorProvider), linker, code);
             }
             Self::Configuration(field, false) => read(collator, 0, field, code),
             Self::Configuration(field, true) => {

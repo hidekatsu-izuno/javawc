@@ -5,7 +5,12 @@ use bytes::Buf;
 use std::{cmp::Ordering, collections::BTreeMap};
 
 const HEADER: usize = 4;
-// URL length, offset, archive key and Boot runtime-version flag.
+// URL length, offset, archive key and handler kind. Keep 0 (ordinary) and
+// 1 (Boot runtime selection) readable for older images. 2 is a nested JAR
+// without a version header, 3 a directory and 4 an external JAR root.
+// JarUrlLookup adds one
+// to reserve zero for misses in the Wasm URL_FILE field. Bit 3 records
+// the multi-release status of the enclosing archive, not the nested entry.
 const ROW: usize = 4 + 4 + 8 + 1;
 
 impl Builder {
@@ -13,13 +18,34 @@ impl Builder {
         &mut self,
         archives: Vec<(Option<String>, i64)>,
         boot: bool,
+        versioned: &std::collections::HashSet<&str>,
+        container_versioned: impl Fn(&str) -> bool,
     ) -> Result<i64> {
         // Match class path order on collisions. Sorting by length first
         // lets the reader skip unrelated names without opening their blocks.
         let mut entries = BTreeMap::new();
         for (source, key) in archives {
             let path = source.as_deref();
-            let nested = boot && path.is_some_and(web::boot_nested_archive);
+            let nested = match path {
+                Some(path)
+                    if boot
+                        && (path.starts_with("@external/nested/root/")
+                            || (!web::boot_nested_archive(path) && versioned.contains(path))) =>
+                {
+                    4
+                }
+                Some(path) if boot && web::boot_nested_archive(path) => {
+                    let kind = if path.ends_with('/') {
+                        3u8
+                    } else if versioned.contains(path) {
+                        1
+                    } else {
+                        2
+                    };
+                    kind | (u8::from(container_versioned(path)) << 3)
+                }
+                _ => 0,
+            };
             let mut add = |url: String| {
                 entries.entry((url.len(), url)).or_insert((key, nested));
             };
@@ -34,7 +60,7 @@ impl Builder {
             data.extend(u32::try_from(*len)?.to_le_bytes());
             data.extend(u32::try_from(offset)?.to_le_bytes());
             data.extend(key.to_le_bytes());
-            data.push(u8::from(*nested));
+            data.push(*nested);
             offset += len;
         }
         for ((_, url), _) in entries {
@@ -46,6 +72,12 @@ impl Builder {
 
 impl Store {
     pub fn jar_url(&self, index: i64, url: &[u16]) -> Result<Option<(i64, bool)>> {
+        Ok(self
+            .jar_url_kind(index, url)?
+            .map(|(key, kind)| (key, kind != 0)))
+    }
+
+    pub fn jar_url_kind(&self, index: i64, url: &[u16]) -> Result<Option<(i64, u8)>> {
         let mut records = self.records.lock().unwrap();
         let mut lo = 0;
         let mut hi = records.read(index, 0, HEADER)?.get_u32_le() as usize;
@@ -73,8 +105,8 @@ impl Store {
                 Ordering::Equal => {
                     let key = row.get_i64_le();
                     let flag = row.get_u8();
-                    ensure!(flag <= 1, "invalid JAR URL flag");
-                    return Ok(Some((key, flag != 0)));
+                    ensure!(matches!(flag, 0..=4 | 9..=11), "invalid JAR URL flag");
+                    return Ok(Some((key, flag)));
                 }
             }
         }
@@ -97,7 +129,7 @@ mod tests {
         for n in 0..6000 {
             archives.push((Some(format!("BOOT-INF/lib/日本 {n}.jar")), -n));
         }
-        let index = pack.jar_urls(archives, true)?;
+        let index = pack.jar_urls(archives, true, &Default::default(), |_| false)?;
         pack.reference_index(index);
         let mut store = Store::default();
         store.register(&pack.finish()?.unwrap())?;

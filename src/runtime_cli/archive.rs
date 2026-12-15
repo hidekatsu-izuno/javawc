@@ -61,6 +61,7 @@ mod jndiname;
 mod socket_permission;
 mod references;
 mod regex;
+pub(super) mod request_context;
 pub(super) mod servlet_cookie;
 mod sql_date_time;
 pub(super) mod stack_trace;
@@ -101,6 +102,8 @@ use wasmtime_wasi::I32Exit;
 
 #[derive(Default)]
 pub(super) struct Runtime {
+    manual_requests: request_context::ManualRequests,
+    regex_tables: regex::dfa::Tables,
     aot_cache: Option<super::aot_cache::Cache>,
     arguments: Vec<Vec<u16>>,
     assertions: assertions::Launch,
@@ -265,6 +268,11 @@ impl Runtime {
         {
             self.thread_cpu = Some(management::thread_cpu::Tracking::new());
         }
+        if module.imports().any(|import| {
+            import.module() == abi::MODULE && import.name() == Import::RegexDfaMatch.name()
+        }) {
+            self.regex_tables.register(bytes);
+        }
         self.defined_classes.register_bindings(bytes)?;
         self.traces.register(module, bytes)
     }
@@ -354,6 +362,16 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
     wasi: WasiAccess<T>,
 ) -> Result<()> {
+    link_with_exchange(linker, runtime, wasi, |_| None)
+}
+
+pub(super) fn link_with_exchange<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    exchange: request_context::Exchange<T>,
+) -> Result<()> {
+    request_context::link(linker, runtime, exchange)?;
     linker.func_wrap(
         abi::MODULE,
         Import::ResolveArchiveClassName.name(),
@@ -419,8 +437,8 @@ pub(super) fn link<T: 'static>(
     uuid::link(linker)?;
     break_iterator::link(linker)?;
     collator::link(linker)?;
-    regex::link(linker)?;
-    message_format::link(linker)?;
+    regex::link(linker, runtime)?;
+    message_format::link(linker, runtime)?;
     formatter::link(linker, runtime)?;
     date_format::link(linker, runtime)?;
     sql_date_time::link(linker, runtime)?;

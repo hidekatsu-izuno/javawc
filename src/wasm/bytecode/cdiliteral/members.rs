@@ -134,7 +134,12 @@ fn walk<R: Read + Seek>(
         name: "invoke".into(),
         descriptor: "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;".into(),
     };
-    let invoke = l.virtual_call(class, &invoke, false)?.0;
+    let invoke = if binding {
+        l.virtual_call(class, &invoke, false)?.0
+    } else {
+        // Use the same annotationType bound as the declared-method lookup.
+        l.invoke_literal_member(class, annotation)?
+    };
     c.extend([
         W::LocalGet(TYPE_ID),
         W::Call(declared),

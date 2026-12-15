@@ -470,7 +470,7 @@ impl Op {
             }
             Self::Feature(set_feature) => feature(class, set_feature, linker, code),
             Self::Run => return transform(class, linker, code),
-            Self::ParseInput(source) => return parse_input(class, source, linker, code),
+            Self::ParseInput(source) => return parse_input(class, source, !source, linker, code),
             Self::Metadata(key, change) => return metadata(key, change, linker, code),
             Self::Standalone(change) => {
                 dom_handle(0, linker, code);
@@ -739,48 +739,144 @@ pub(super) fn read_source<R: Read + Seek>(
     Ok(())
 }
 
-fn parse_input<R: Read + Seek>(
+pub(super) fn parse_input<R: Read + Seek>(
     class: u32,
     input_source: bool,
+    with_uri: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    nonnull(1, linker, code);
-    let start = if input_source { 2 } else { 3 };
-    let handle = start + 4;
-    let text = handle + 1;
+    let input = if with_uri { 3 } else { 2 };
+    let scratch = input + 1;
+    let buffer = input + 4;
+    let encoding = input + 5;
+    let uri = input + 6;
+    let resolver = input + 7;
+    let public = input + 8;
+    let system = input + 9;
+    let absolute = input + 10;
+    let resolved = input + 11;
+    let external = input + 12;
+    let label = input + 13;
     let source = instance(InputSource, linker);
     if input_source {
-        read_source(1, source, start, start + 1, true, SAX, linker, code)?;
-    } else {
-        read_stream(1, start + 1, false, linker, code)?;
-    }
-    code.push(W::RefAsNonNull);
-    field(class, 0, 0, code);
-    if input_source {
+        nonnull(1, linker, code);
+        read_source(1, source, input, scratch, true, SAX, linker, code)?;
         field(source, ENCODING, 1, code);
-        code.push(W::LocalSet(text));
-        chars(text, true, linker, code)?;
+        code.push(W::LocalSet(encoding));
         field(source, SYSTEM_ID, 1, code);
-        code.push(W::LocalSet(text));
-        chars(text, true, linker, code)?;
+        code.push(W::LocalSet(uri));
     } else {
-        code.push(NONE);
-        chars(2, true, linker, code)?;
+        if with_uri {
+            nonnull(1, linker, code);
+            code.extend([W::LocalGet(2), W::LocalSet(uri)]);
+        }
+        read_stream(1, scratch, false, linker, code)?;
     }
+    code.push(W::LocalSet(buffer));
+    field(class, 1, 0, code);
     code.extend([
-        W::Call(linker.import(Import::XmlParseInput)),
-        W::LocalSet(handle),
+        W::LocalTee(resolver),
+        W::RefIsNull,
         W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::RefAsNonNull,
     ]);
-    reject(SAX, linker, code);
-    code.push(W::LocalGet(handle));
+    chars(encoding, true, linker, code)?;
+    chars(uri, true, linker, code)?;
+    template("[C", linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::XmlDtdIds)),
+        W::LocalSet(absolute),
+        W::LocalSet(system),
+        W::LocalSet(public),
+        W::LocalGet(system),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(resolver),
+    ]);
+    let resolver2 = linker
+        .classes
+        .load_builtin(Builtin::Document(SaxEntityResolver2));
+    linker.type_test(resolver2, code);
+    code.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(resolver),
+        NONE,
+    ]);
+    wrap_string(public, linker, code);
+    code.push(W::LocalGet(uri));
+    wrap_string(system, linker, code);
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::Document(SaxEntityResolver2),
+            "resolveEntity",
+            super::sax::RESOLVE_ENTITY2,
+            linker,
+        )?),
+        W::Else,
+        W::LocalGet(resolver),
+    ]);
+    wrap_string(public, linker, code);
+    wrap_string(absolute, linker, code);
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::Document(SaxEntityResolver),
+            "resolveEntity",
+            super::sax::RESOLVE_ENTITY,
+            linker,
+        )?),
+        W::End,
+        W::LocalTee(resolved),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    read_source(resolved, source, input, scratch, true, SAX, linker, code)?;
+    code.push(W::LocalSet(external));
+    field(source, ENCODING, resolved, code);
+    code.extend([W::LocalSet(label), W::End, W::End, W::End]);
+
+    code.extend([W::LocalGet(external), W::RefIsNull, W::If(BlockType::Empty)]);
+    for supplied in [false, true] {
+        if supplied {
+            code.push(W::Else);
+        }
+        code.extend([W::LocalGet(buffer), W::RefAsNonNull]);
+        field(class, 0, 0, code);
+        chars(encoding, true, linker, code)?;
+        chars(uri, true, linker, code)?;
+        let parse = if supplied {
+            code.extend([W::LocalGet(external), W::RefAsNonNull]);
+            chars(label, true, linker, code)?;
+            Import::XmlParseResolved
+        } else {
+            Import::XmlParseInput
+        };
+        code.extend([
+            W::Call(linker.import(parse)),
+            W::LocalSet(buffer),
+            W::I32Eqz,
+        ]);
+        reject(SAX, linker, code);
+    }
+    code.extend([W::End, W::LocalGet(buffer)]);
     dom::new_document(linker, code)?;
     Ok(vec![
         PAYLOAD,
         PAYLOAD,
         EXTERN,
         ValType::I32,
+        EXTERN,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
         EXTERN,
         PAYLOAD,
     ])
@@ -940,6 +1036,8 @@ fn transform<R: Read + Seek>(
     field(sax_result, 1, 2, code);
     code.extend([
         W::I32Const(namespaces),
+        NONE,
+        NONE,
         W::StructNew(instance(SaxReaderImpl, linker)),
         NONE,
         W::LocalGet(OBJECT),

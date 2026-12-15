@@ -1,11 +1,11 @@
 use std::collections::VecDeque;
 
+use super::Error as Kind;
 use bitflags::bitflags;
-use javawc::wasm::archive_runtime::formatter::Error as Kind;
 
 bitflags! {
     #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-    pub(super) struct Flags: u8 {
+    pub struct Flags: u8 {
         const LEFT = 1;
         const ALTERNATE = 2;
         const PLUS = 4;
@@ -29,7 +29,7 @@ impl Flags {
     }
 }
 
-pub(super) struct Failure {
+pub struct Failure {
     pub code: i32,
     pub number: i32,
     pub detail: String,
@@ -96,12 +96,12 @@ impl Failure {
     }
 }
 
-pub(super) enum Part {
+pub enum Part {
     Literal(Vec<u16>),
     Conversion(Spec),
 }
 
-pub(super) struct Spec {
+pub struct Spec {
     pub index: Option<i32>,
     pub flags: Flags,
     pub width: Option<usize>,
@@ -224,7 +224,7 @@ impl Spec {
     }
 }
 
-pub(super) fn parse(format: &[u16], release: i32) -> Result<VecDeque<Part>, Failure> {
+pub fn parse(format: &[u16], release: i32) -> Result<VecDeque<Part>, Failure> {
     let mut parts = VecDeque::new();
     let mut input = format;
     while !input.is_empty() {
@@ -353,4 +353,27 @@ fn specifier(mut input: &[u16], release: i32) -> Result<(Spec, &[u16]), Failure>
     };
     spec.check()?;
     Ok((spec, remaining))
+}
+
+/// Java 21 FormatProcessor links arguments in expression order.
+pub fn validate_template(format: &[u16], mut available: usize) -> Result<usize, Failure> {
+    for part in parse(format, 21)? {
+        let Part::Conversion(spec) = part else {
+            continue;
+        };
+        if matches!(spec.conversion, b'%' | b'n') {
+            continue;
+        }
+        if spec.index.is_some() || spec.flags.contains(Flags::PREVIOUS) {
+            return Err(Failure::text(
+                Kind::IllegalFlags,
+                format!("Indexing not allowed: {}", spec.name()),
+            ));
+        }
+        if available == 0 {
+            return Err(Failure::text(Kind::MissingArgument, spec.name()));
+        }
+        available -= 1;
+    }
+    Ok(available)
 }

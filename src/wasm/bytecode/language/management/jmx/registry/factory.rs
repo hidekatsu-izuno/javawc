@@ -461,7 +461,7 @@ pub(super) fn create<R: Read + Seek>(
 }
 
 // Bulk operations omit inaccessible attributes and preserve request order.
-fn attributes<R: Read + Seek>(
+pub(in crate::wasm::bytecode::language::management::jmx) fn attributes<R: Read + Seek>(
     class: u32,
     set: bool,
     l: &mut Linker<R>,

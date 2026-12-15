@@ -58,6 +58,7 @@ pub(super) enum Class {
     FormatProcessor,
     Template,
     TemplateProcessor,
+    TemplateLinkage,
     TemplateProcessorImpl,
     TemplateImpl,
     SimpleTemplate,
@@ -120,7 +121,8 @@ pub(super) enum Class {
 impl Class {
     pub(super) fn all() -> impl Iterator<Item = Self> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .chain(
                 management::jmx::extensions()
                     .map(|k| Self::Management(management::Class::Jmx(k))),
@@ -137,7 +139,7 @@ impl Class {
                     .map(|k| Self::Management(management::Class::Rmi(k))),
             )
     }
-    const ALL: [Self; 266] = [
+    const ALL: &[Self] = &[
         Self::AccessController,
         Self::EnvironmentMap,
         Self::CharSequence,
@@ -148,6 +150,7 @@ impl Class {
         Self::FormatProcessor,
         Self::Template,
         Self::TemplateProcessor,
+        Self::TemplateLinkage,
         Self::TemplateProcessorImpl,
         Self::TemplateImpl,
         Self::SimpleTemplate,
@@ -620,6 +623,7 @@ impl Class {
             Self::FormatProcessor => "java/util/FormatProcessor",
             Self::Template => "java/lang/StringTemplate",
             Self::TemplateProcessor => "java/lang/StringTemplate$Processor",
+            Self::TemplateLinkage => "java/lang/StringTemplate$Processor$Linkage",
             Self::TemplateProcessorImpl => "javawc/internal/TemplateProcessor",
             Self::TemplateImpl => "java/lang/runtime/StringTemplateImpl",
             Self::SimpleTemplate => {

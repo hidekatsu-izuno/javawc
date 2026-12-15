@@ -7,6 +7,7 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) struct Reduction {
     unused: u32,
+    nonnull_slots: u64,
     pub(in crate::wasm::bytecode) discard: bool,
 }
 
@@ -16,6 +17,7 @@ impl Reduction {
         method: &MethodRef,
         signature: &Signature,
         drop_width: usize,
+        caller: &Frame,
         link: &mut Linker<R>,
     ) -> Option<Self> {
         if signature.params.len() > 32
@@ -39,7 +41,14 @@ impl Reduction {
             return None;
         }
         let ops = decode::instructions(&file, &body.bytes).ok()?;
-        let mut reduction = Self::from_ops(signature, drop_width, &ops)?;
+        // Keep at most one non-null variant per reduced signature. Only
+        // specialize short helpers that actually dereference their arguments.
+        let slots = if body.bytes.len() <= 48 && body.handlers.is_empty() {
+            Self::proven_slots(signature, &ops, caller)
+        } else {
+            0
+        };
+        let mut reduction = Self::from_ops(signature, drop_width, &ops, slots)?;
         // Avoid duplicating a method just because some direct callers pop
         // its result. Decode each declaring class at most once for this test.
         if reduction.discard {
@@ -51,10 +60,65 @@ impl Reduction {
                 reduction.discard = false;
             }
         }
-        (reduction.unused != 0 || reduction.discard).then_some(reduction)
+        (reduction.unused != 0 || reduction.discard || slots != 0).then_some(reduction)
     }
 
-    fn from_ops(signature: &Signature, drop_width: usize, ops: &[(usize, Op)]) -> Option<Self> {
+    fn proven_slots(signature: &Signature, ops: &[(usize, Op)], caller: &Frame) -> u64 {
+        let Some(base) = caller.stack.len().checked_sub(signature.params.len()) else {
+            return 0;
+        };
+        let mut references = 0u64;
+        let mut known = 0u64;
+        let mut slot = 0;
+        for (i, kind) in signature.params.iter().enumerate() {
+            if kind.is_reference() {
+                references |= 1 << slot;
+                if caller.facts.known(base + i + 1) {
+                    known |= 1 << slot;
+                }
+            }
+            slot += kind.slots();
+        }
+        if known == 0 {
+            return 0;
+        }
+        let mut used = 0;
+        for pair in ops.windows(2) {
+            if let [
+                (_, Op::Load(Value::Ref(_), slot)),
+                (
+                    _,
+                    Op::ArrayLength
+                    | Op::Field {
+                        is_static: false,
+                        write: false,
+                        ..
+                    },
+                ),
+            ] = pair
+                && *slot < 64
+            {
+                used |= 1u64 << slot;
+            }
+        }
+        used &= references;
+        if used & !known == 0 { used } else { 0 }
+    }
+
+    pub(super) fn enter(self, facts: &mut non_null::FlowFacts) {
+        let mut slots = self.nonnull_slots;
+        while slots != 0 {
+            facts.locals.insert(slots.trailing_zeros() as u16);
+            slots &= slots - 1;
+        }
+    }
+
+    fn from_ops(
+        signature: &Signature,
+        drop_width: usize,
+        ops: &[(usize, Op)],
+        nonnull_slots: u64,
+    ) -> Option<Self> {
         // Account for both JVM slots of long/double, including a later store
         // reusing the second half or overwriting it from a preceding slot.
         let mut touched = 0u64;
@@ -79,7 +143,11 @@ impl Reduction {
             slot += kind.slots();
         }
         let discard = signature.result.is_some_and(|v| v.slots() == drop_width);
-        (unused != 0 || discard).then_some(Self { unused, discard })
+        (unused != 0 || discard || nonnull_slots != 0).then_some(Self {
+            unused,
+            discard,
+            nonnull_slots,
+        })
     }
 
     pub(in crate::wasm::bytecode) fn apply(self, signature: &mut Signature) {
@@ -195,7 +263,7 @@ mod tests {
         };
         let ops = [(0, Op::Load(Int, 4)), (1, Op::Increment(5, 1))];
         let mut locals = Locals::new(&sig);
-        let r = Reduction::from_ops(&sig, 2, &ops).unwrap();
+        let r = Reduction::from_ops(&sig, 2, &ops, 0).unwrap();
         r.remap(&mut locals);
         r.apply(&mut sig);
         assert_eq!(sig.params, [Int, Int]);
@@ -212,8 +280,8 @@ mod tests {
             params: vec![Long, Double],
             result: Some(Int),
         };
-        assert!(Reduction::from_ops(&sig, 2, &[(0, Op::Store(Long, 1))]).is_none());
-        assert!(Reduction::from_ops(&sig, 1, &[(0, Op::Ret(2))]).is_none());
+        assert!(Reduction::from_ops(&sig, 2, &[(0, Op::Store(Long, 1))], 0).is_none());
+        assert!(Reduction::from_ops(&sig, 1, &[(0, Op::Ret(2))], 0).is_none());
     }
 
     #[test]
@@ -224,6 +292,7 @@ mod tests {
         };
         let r = Reduction {
             unused: 2,
+            nonnull_slots: 0,
             discard: false,
         };
         let mut locals = Locals::new(&sig);
