@@ -1,4 +1,4 @@
-//! Host/port matching for declarative SocketPermission objects.
+//! Guest storage for declarative SocketPermission and URLPermission objects.
 use super::*;
 use crate::wasm::{
     archive_runtime::Import,
@@ -9,21 +9,22 @@ const ACTIONS: u32 = 2;
 const HASH: u32 = 3;
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
-    Init,
+    Init { url: bool, default_actions: bool },
     Actions,
     Hash,
-    Compare(bool),
+    Compare { url: bool, equal: bool },
     NewCollection,
 }
 impl Method {
     runtime_methods! {
-    [pub(super) fn] class,name,descriptor=>Self;
-    (Class::SocketPermission,"<init>",STRINGS)=>Self::Init,
-    (Class::SocketPermission,"getActions",TEXT)=>Self::Actions,
-    (Class::SocketPermission,"hashCode","()I")=>Self::Hash,
-    (Class::SocketPermission,"equals",EQUALS)=>Self::Compare(true),
-    (Class::SocketPermission,"implies",IMPLIES)=>Self::Compare(false),
-    (Class::SocketPermission,"newPermissionCollection",COLLECTION)=>Self::NewCollection,
+        [pub(super) fn] class,name,descriptor=>Self;
+        (Class::UrlPermission,"<init>",STRING)=>Self::Init{url:true, default_actions:true},
+        (Class::SocketPermission | Class::UrlPermission,"<init>",STRINGS)=>Self::Init{url:class==Class::UrlPermission, default_actions:false},
+        (Class::SocketPermission | Class::UrlPermission,"getActions",TEXT)=>Self::Actions,
+        (Class::SocketPermission | Class::UrlPermission,"hashCode","()I")=>Self::Hash,
+        (Class::SocketPermission | Class::UrlPermission,"equals",EQUALS)=>Self::Compare{url:class==Class::UrlPermission, equal:true},
+        (Class::SocketPermission | Class::UrlPermission,"implies",IMPLIES)=>Self::Compare{url:class==Class::UrlPermission, equal:false},
+        (Class::SocketPermission,"newPermissionCollection",COLLECTION)=>Self::NewCollection,
     }
     pub(super) fn emit<R: Read + Seek>(
         self,
@@ -32,16 +33,29 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Init => {
+            Self::Init {
+                url,
+                default_actions,
+            } => {
                 nonnull(1, l, c);
-                nonnull(2, l, c);
+                let mut locals = vec![];
+                if default_actions {
+                    locals.push(PAYLOAD);
+                    c.extend([W::Call(concat::word("*:*", l)), W::LocalSet(2)]);
+                } else {
+                    nonnull(2, l, c);
+                }
                 let string = l.runtime_string();
                 let chars = l.classes.load("[C")?;
                 for index in [1, 2] {
                     c.extend(standard::text(index, string, chars))
                 }
                 c.extend([
-                    W::Call(l.import(Import::SocketPermissionOpen)),
+                    W::Call(l.import(if url {
+                        Import::UrlPermissionOpen
+                    } else {
+                        Import::SocketPermissionOpen
+                    })),
                     W::LocalSet(4),
                     cast(chars),
                     W::StructNew(string),
@@ -55,7 +69,11 @@ impl Method {
                 ]);
                 error(
                     Builtin::IllegalArgumentException,
-                    "invalid socket permission",
+                    if url {
+                        "invalid URL permission"
+                    } else {
+                        "invalid socket permission"
+                    },
                     l,
                     c,
                 );
@@ -63,14 +81,12 @@ impl Method {
                 for (slot, index) in [(NAME, 1), (RULE, 3), (ACTIONS, 2), (HASH, 4)] {
                     store(class, slot, 0, W::LocalGet(index), c)
                 }
-                return Ok(vec![
-                    ValType::Ref(wasm_encoder::RefType::EXTERNREF),
-                    ValType::I32,
-                ]);
+                locals.extend([ValType::Ref(wasm_encoder::RefType::EXTERNREF), ValType::I32]);
+                return Ok(locals);
             }
             Self::Actions => field(class, ACTIONS, 0, c),
             Self::Hash => field(class, HASH, 0, c),
-            Self::Compare(equal) => {
+            Self::Compare { url, equal } => {
                 reject_different_class(l, c);
                 for index in [0, 1] {
                     field(class, RULE, index, c);
@@ -78,7 +94,11 @@ impl Method {
                 }
                 c.extend([
                     W::I32Const(i32::from(equal)),
-                    W::Call(l.import(Import::SocketPermissionImplies)),
+                    W::Call(l.import(if url {
+                        Import::UrlPermissionImplies
+                    } else {
+                        Import::SocketPermissionImplies
+                    })),
                 ])
             }
             Self::NewCollection => {

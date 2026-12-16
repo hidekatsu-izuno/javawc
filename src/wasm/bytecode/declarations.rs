@@ -1197,6 +1197,11 @@ pub(crate) fn platform_method_exceptions(
         return match (owner, name) {
             ("MarshalledObject", "<init>") => IO,
             ("MarshalledObject", "get") => &["java/io/IOException", "java/lang/ClassNotFoundException"],
+            ("registry/LocateRegistry", _) => &[REMOTE],
+            ("Naming", "unbind") => &[REMOTE, "java/rmi/NotBoundException", "java/net/MalformedURLException"],
+            ("Naming", "lookup") => &["java/rmi/NotBoundException", "java/net/MalformedURLException", REMOTE],
+            ("Naming", "bind") => &["java/rmi/AlreadyBoundException", "java/net/MalformedURLException", REMOTE],
+            ("Naming", "list" | "rebind") => &[REMOTE, "java/net/MalformedURLException"],
             ("registry/Registry", "lookup" | "unbind") =>
                 &[REMOTE, "java/rmi/NotBoundException", ACCESS],
             ("registry/Registry", "bind") => &[REMOTE, "java/rmi/AlreadyBoundException", ACCESS],
@@ -1204,7 +1209,9 @@ pub(crate) fn platform_method_exceptions(
             ("registry/RegistryHandler", "registryStub") => &[REMOTE, "java/rmi/UnknownHostException"],
             ("registry/RegistryHandler", "registryImpl") | ("dgc/DGC", "clean" | "dirty") => &[REMOTE],
             ("server/RemoteObjectInvocationHandler", "invoke") => &["java/lang/Throwable"],
-            ("server/RemoteObject", "toStub") => &["java/rmi/NoSuchObjectException"],
+            ("server/UnicastRemoteObject", "<init>" | "exportObject") => &[REMOTE],
+            ("server/UnicastRemoteObject", "clone") => &["java/lang/CloneNotSupportedException"],
+            ("server/UnicastRemoteObject", "unexportObject") | ("server/RemoteObject", "toStub") => &["java/rmi/NoSuchObjectException"],
             ("server/RMIClassLoader" | "server/RMIClassLoaderSpi", "getClassLoader") =>
                 &["java/net/MalformedURLException"],
             ("server/RMIClassLoader", "loadProxyClass") =>
@@ -1253,6 +1260,48 @@ pub(crate) fn platform_method_exceptions(
     if owner.starts_with("javax/accessibility/") { return super::accessibility::method_exceptions(owner,name,descriptor); }
     if owner.starts_with("javax/script/") {
         return super::script::method_exceptions(owner, name, descriptor);
+    }
+    if owner == "java/net/SocketImpl" && matches!(name, "create" | "connect" | "bind" | "listen"
+        | "accept" | "getInputStream" | "getOutputStream" | "available" | "close" | "shutdownInput"
+        | "shutdownOutput" | "sendUrgentData" | "setOption" | "getOption") {
+        return &["java/io/IOException"];
+    }
+    if matches!(owner, "java/net/DatagramSocket" | "java/net/MulticastSocket") {
+        return match name {
+            "<init>" if owner == "java/net/MulticastSocket" => &["java/io/IOException"],
+            "connect" if descriptor == "(Ljava/net/InetAddress;I)V" => &[],
+            "<init>" | "bind" | "connect" | "setSoTimeout" | "getSoTimeout" | "setSendBufferSize"
+            | "getSendBufferSize" | "setReceiveBufferSize" | "getReceiveBufferSize" | "setReuseAddress"
+            | "getReuseAddress" | "setBroadcast" | "getBroadcast" | "setTrafficClass" | "getTrafficClass"
+            | "setInterface" | "getInterface" | "setNetworkInterface" | "getNetworkInterface"
+            | "setLoopbackMode" | "getLoopbackMode" => &["java/net/SocketException"],
+            "send" | "receive" | "joinGroup" | "leaveGroup" | "setTTL" | "getTTL" | "setTimeToLive"
+            | "getTimeToLive" | "setOption" | "getOption" | "setDatagramSocketImplFactory" => &["java/io/IOException"],
+            _ => &[],
+        };
+    }
+    if owner == "java/net/DatagramSocketImpl" {
+        return match name {
+            "create" | "bind" | "connect" => &["java/net/SocketException"],
+            "send" | "peek" | "peekData" | "receive" | "setTTL" | "getTTL" | "setTimeToLive"
+            | "getTimeToLive" | "join" | "leave" | "joinGroup" | "leaveGroup" | "setOption" | "getOption" =>
+                &["java/io/IOException"],
+            _ => &[],
+        };
+    }
+    if matches!((owner, name), ("java/net/ResponseCache", "get" | "put")
+        | ("java/net/CacheResponse", "getHeaders" | "getBody") | ("java/net/CacheRequest", "getBody")) {
+        return &["java/io/IOException"];
+    }
+    if owner == "java/net/SecureCacheResponse" && matches!(name, "getServerCertificateChain" | "getPeerPrincipal") {
+        return &["javax/net/ssl/SSLPeerUnverifiedException"];
+    }
+    if owner == "java/net/SocketOptions" { return &["java/net/SocketException"]; }
+    if owner == "java/nio/file/SecureDirectoryStream" && name != "getFileAttributeView" {
+        return &["java/io/IOException"];
+    }
+    if owner == "java/beans/VetoableChangeListenerProxy" && name == "vetoableChange" {
+        return &["java/beans/PropertyVetoException"];
     }
     if owner.starts_with("java/beans/beancontext/") || owner.starts_with("java/beans/VetoableChange") {
         return super::beancontext::method_exceptions(owner, name, descriptor);
@@ -1450,6 +1499,9 @@ pub(crate) fn platform_method_exceptions(
             .is_some_and(resource::data_output::Method::throws_io)
     {
         return IO;
+    }
+    if owner == "java/io/ObjectInputValidation" && name == "validateObject" {
+        return &["java/io/InvalidObjectException"];
     }
     if owner == Builtin::ObjectInputStream.name()
         && let Some(method) = resource::object_input::Method::find(name, descriptor)
@@ -2472,6 +2524,9 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         return class.access();
     }
     if let Builtin::Writer(class) = builtin {
+        if class == super::writers::Class::Console && release < 21 {
+            return PUBLIC | FINAL;
+        }
         return class.access();
     }
     if let Builtin::Concurrent(class) = builtin {
@@ -2596,6 +2651,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::AbstractStringBuilder => return ABSTRACT,
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
+        Builtin::Language(super::language::Class::CharacterSubset) => return PUBLIC | STATIC,
         Builtin::SystemLogging(class) => return class.access(),
         Builtin::NullInputStream | Builtin::NullOutputStream => return 0,
         Builtin::DecodedInput => return FINAL,
@@ -2970,7 +3026,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         ) => {
             vec![Builtin::Cloneable]
         }
-        Builtin::Text(super::text::Class::AttributeCursor) => {
+        Builtin::Text(super::text::Class::AttributeCursor | super::text::Class::StringCursor) => {
             vec![Builtin::Text(super::text::Class::AttributedIterator)]
         }
         Builtin::Text(
@@ -3043,8 +3099,8 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::InputStream => vec![Builtin::Closeable],
         Builtin::DataInputStream => vec![resource::data_input::DATA_INPUT],
         Builtin::DataOutputStream => vec![resource::data_output::DATA_OUTPUT],
-        Builtin::ObjectInputStream => vec![resource::object_input::OBJECT_INPUT],
-        Builtin::ObjectOutputStream => vec![resource::object_output::OBJECT_OUTPUT],
+        Builtin::ObjectInputStream => vec![resource::object_input::OBJECT_INPUT, Builtin::Serialization(resource::serialization::Class::Constants)],
+        Builtin::ObjectOutputStream => vec![resource::object_output::OBJECT_OUTPUT, Builtin::Serialization(resource::serialization::Class::Constants)],
         Builtin::Serialization(class) => class.interfaces().to_vec(),
         Builtin::OutputStream => vec![Builtin::Closeable, Builtin::Flushable],
         Builtin::Closeable => vec![Builtin::AutoCloseable],
@@ -3129,6 +3185,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Compiler(class) => class.instance_fields(),
             Builtin::Naming(class) => class.instance_fields(),
             Builtin::Prefs(class) => class.instance_fields(),
+            Builtin::Crypto(class) => class.socket_impl_fields(),
             Builtin::Beans(class) => class.instance_fields(),
             Builtin::Renderable(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
@@ -3662,6 +3719,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
                 .collect(),
+            Builtin::SystemLogging(super::logging::system::Class::Finder) => vec!["()V".into()],
             Builtin::LoggingLevel => super::logging::Method::signatures()
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -3881,6 +3939,7 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        resource::serialization::CONSTANTS => Some(resource::serialization::permission_names(release)),
         super::language::management::jmx::OPEN_TYPE => {
             Some(&["ALLOWED_CLASSNAMES_LIST", "ALLOWED_CLASSNAMES"])
         }
@@ -3945,6 +4004,8 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Wrapper(Primitive::Boolean) => Some(&["FALSE", "TRUE"]),
         Builtin::LoggingLevel => Some(super::logging::CONSTANTS),
         super::logging::jul::logger::LOGGER => Some(&["global"]),
+        Builtin::Text(super::text::Class::TextAttribute) => Some(super::text::text_attribute::NAMES),
+        Builtin::Text(super::text::Class::CharacterAttribute) => Some(&["LANGUAGE", "READING", "INPUT_METHOD_SEGMENT"]),
         Builtin::Text(super::text::Class::MessageField) => Some(&["ARGUMENT"]),
         Builtin::Text(super::text::Class::DateField) => {
             Some(crate::wasm::archive_runtime::message_format::DATE_FIELDS)
@@ -4009,6 +4070,12 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == Builtin::Text(super::text::Class::TextAttribute) {
+        return super::text::text_attribute::ty(name);
+    }
+    if builtin == resource::serialization::CONSTANTS {
+        return resource::serialization::PERMISSION;
+    }
     if builtin == super::filesystem::path::watch::STANDARD {
         return super::filesystem::path::watch::EVENT_KIND;
     }

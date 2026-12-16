@@ -8,7 +8,7 @@ use super::{Caller, Datagrams, HostState, LinkerInstance, Result, abi};
 pub(in crate::runtime_cli) const INTERFACE: &str = "javawc:runtime/network@0.18.0";
 
 impl Datagrams {
-    async fn open_ip_socket(&mut self, ipv6: bool, stream: bool, reuse: bool) -> Result<i32> {
+    pub(super) async fn open_ip_socket(&mut self, ipv6: bool, stream: bool, reuse: bool) -> Result<i32> {
         #[cfg(target_os = "linux")]
         if !stream {
             return Ok(self.open_host_udp(ipv6, reuse));
@@ -16,7 +16,7 @@ impl Datagrams {
         self.open_configured_socket(ipv6, stream, reuse).await
     }
 
-    fn multicast4(
+    pub(super) fn multicast4(
         &self,
         fd: i32,
         interface: i32,
@@ -39,7 +39,7 @@ impl Datagrams {
         self.multicast_unavailable(fd, enable)
     }
 
-    fn multicast6(
+    pub(super) fn multicast6(
         &self,
         fd: i32,
         interface: i32,
@@ -73,7 +73,7 @@ impl Datagrams {
         self.io_failure(fd)
     }
 
-    fn multicast_interface(&self, fd: i32, ipv6: bool, value: Option<i32>) -> i64 {
+    pub(super) fn multicast_interface(&self, fd: i32, ipv6: bool, value: Option<i32>) -> i64 {
         #[cfg(target_os = "linux")]
         if let Some(socket) = self.native.socket(fd).filter(|socket| socket.is_datagram()) {
             return socket

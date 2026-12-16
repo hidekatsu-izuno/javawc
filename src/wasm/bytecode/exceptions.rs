@@ -925,7 +925,7 @@ impl Builtin {
                     .into_iter()
                     .map(Self::Reference),
             )
-            .chain(super::text::Class::ALL.into_iter().map(Self::Text))
+            .chain(super::text::Class::ALL.iter().copied().map(Self::Text))
             .chain(super::calendar::Class::ALL.into_iter().map(Self::Calendar))
             .chain(
                 super::legacy_time_zone::Class::ALL
@@ -1121,12 +1121,13 @@ impl Builtin {
             Self::Foreign(_) | Self::Language(language::Class::SegmentVarHandle) => return 22,
             Self::Compiler(class) => return class.since(),
             Self::Desktop(class) if class.name().starts_with("javax/imageio/plugins/tiff/") => return 9,
+            Self::Http(http::Class::UnixAddress) => return 16,
             Self::Http(http::Class::UrlHandlerProvider) => return 9,
             Self::Http(http::Class::Resolver | http::Class::LookupPolicy | http::Class::ResolverProvider
                 | http::Class::ResolverConfig | http::Class::BuiltinResolver | http::Class::ResolverConfigImpl) => return 18,
             _ => {}
         }
-        if matches!(self, Self::Text(super::text::Class::ListFormat)) {
+        if matches!(self, Self::Text(super::text::Class::ListFormat | super::text::Class::ListStyle | super::text::Class::ListType)) {
             return 22;
         }
         if matches!(self, Self::Text(super::text::Class::CompactNumberFormat | super::text::Class::NumberStyle)) {
@@ -1193,6 +1194,12 @@ impl Builtin {
         }
         if matches!(self, Self::NullInputStream | Self::NullOutputStream) {
             return 11;
+        }
+        if matches!(self, Self::Annotation(annotation::Class::BeanProperty | annotation::Class::JavaBean)) {
+            return 9;
+        }
+        if self == Self::Annotation(annotation::Class::Serial) {
+            return 14;
         }
         use super::resource::serialization::Class as Serial;
         if matches!(

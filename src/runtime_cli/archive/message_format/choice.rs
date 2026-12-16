@@ -13,6 +13,87 @@ fn choice<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a Ch
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::ChoiceFromArrays.name(),
+        |mut caller: Caller<'_, T>,
+         limits: GuestArray,
+         labels: GuestArray,
+         release: i32|
+         -> Result<Handle> {
+            let n = limits.len(&caller)?;
+            wasmtime::ensure!(n == labels.len(&caller)?, "invalid choice arrays");
+            let mut arms = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let limit = limits.get(&mut caller, i)?.unwrap_f64();
+                let label = labels.get(&mut caller, i)?;
+                let text = if label.anyref().flatten().is_some() {
+                    super::locale::read_string(&mut caller, label)?
+                } else {
+                    "null".encode_utf16().collect()
+                };
+                arms.push((limit, text));
+            }
+            ExternRef::new(&mut caller, Choice::from_arms(arms, release))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ChoiceCount.name(),
+        |caller: Caller<'_, T>, handle: Handle| -> Result<i32> {
+            Ok(choice(&caller, &handle)?.arms.len() as i32)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ChoiceLimit.name(),
+        |caller: Caller<'_, T>, handle: Handle, index: i32| -> Result<f64> {
+            Ok(choice(&caller, &handle)?
+                .arms
+                .get(index as usize)
+                .context("invalid choice index")?
+                .0)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ChoiceLabel.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, index: i32, template: GuestArray| {
+            let label = choice(&caller, &handle)?
+                .arms
+                .get(index as usize)
+                .context("invalid choice index")?
+                .1
+                .clone();
+            char_array(&mut caller, &template, label)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ChoiceEqual.name(),
+        |caller: Caller<'_, T>, left: Handle, right: Handle| -> Result<i32> {
+            let a = &choice(&caller, &left)?.arms;
+            let b = &choice(&caller, &right)?.arms;
+            Ok(i32::from(
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|((x, s), (y, t))| {
+                        (x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan()) && s == t
+                    }),
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ChoiceHash.name(),
+        |caller: Caller<'_, T>, handle: Handle| -> Result<i32> {
+            let arms = &choice(&caller, &handle)?.arms;
+            let hash = arms.last().map_or(0, |(_, s)| {
+                s.iter()
+                    .fold(0i32, |h, &u| h.wrapping_mul(31).wrapping_add(i32::from(u)))
+            });
+            Ok(hash ^ arms.len() as i32)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ChoiceCompile.name(),
         |mut caller: Caller<'_, T>, input: GuestArray, release: i32| -> Result<_> {
             match Choice::compile(&units(&mut caller, &input)?, release) {

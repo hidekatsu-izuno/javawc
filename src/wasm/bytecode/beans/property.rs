@@ -1,6 +1,9 @@
 //! A property's accessor Methods and validated type.
 
+mod indexed;
 use super::*;
+pub(super) const INDEXED_NAMED: &str = "(Ljava/lang/String;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+const INDEXED_METHODS: &str = "(Ljava/lang/String;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V";
 use crate::wasm::bytecode::{
     boxing::Primitive, builder::TextBuilder, concat::word, link::NULL_REF,
 };
@@ -33,6 +36,12 @@ pub(super) const FIELDS: &[ValType] = &[
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    IndexedConventional,
+    IndexedInit(bool),
+    IndexedSetter(bool),
+    IndexedType,
+    IndexedEquals,
+    IndexedHash,
     Conventional,
     Named,
     Methods,
@@ -46,6 +55,17 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (IndexedPropertyDescriptor, "<init>", DEFAULT_CTOR) => Self::IndexedConventional,
+        (IndexedPropertyDescriptor, "<init>", INDEXED_NAMED) => Self::IndexedInit(true),
+        (IndexedPropertyDescriptor, "<init>", INDEXED_METHODS) => Self::IndexedInit(false),
+        (IndexedPropertyDescriptor, "getIndexedReadMethod", GET_METHOD) => Self::Field(indexed::READ, false),
+        (IndexedPropertyDescriptor, "getIndexedWriteMethod", GET_METHOD) => Self::Field(indexed::WRITE, false),
+        (IndexedPropertyDescriptor, "getIndexedPropertyType", GET_CLASS) => Self::Field(indexed::TYPE, false),
+        (IndexedPropertyDescriptor, "setIndexedReadMethod", SET_METHOD) => Self::IndexedSetter(false),
+        (IndexedPropertyDescriptor, "setIndexedWriteMethod", SET_METHOD) => Self::IndexedSetter(true),
+        (IndexedPropertyDescriptor, "findIndexedPropertyType", FIND_TYPE) => Self::IndexedType,
+        (IndexedPropertyDescriptor, "equals", EQUALS) => Self::IndexedEquals,
+        (IndexedPropertyDescriptor, "hashCode", "()I") => Self::IndexedHash,
         (PropertyDescriptor, "<init>", DEFAULT_CTOR) => Self::Conventional,
         (PropertyDescriptor, "<init>", NAMED_CTOR) => Self::Named,
         (PropertyDescriptor, "<init>", METHOD_CTOR) => Self::Methods,
@@ -68,7 +88,12 @@ impl Method {
     pub(super) fn synchronized(self) -> bool {
         matches!(
             self,
-            Self::SetAccessor(_) | Self::Field(READ | WRITE | TYPE, false)
+            Self::SetAccessor(_)
+                | Self::IndexedSetter(_)
+                | Self::Field(
+                    READ | WRITE | TYPE | indexed::READ | indexed::WRITE | indexed::TYPE,
+                    false
+                )
         )
     }
 
@@ -79,6 +104,12 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::IndexedConventional => indexed::conventional(class, linker, code),
+            Self::IndexedInit(named) => indexed::init(class, named, linker, code),
+            Self::IndexedSetter(write) => indexed::setter(class, write, linker, code),
+            Self::IndexedType => indexed::property_type(class, linker, code),
+            Self::IndexedEquals => indexed::equals(class, linker, code),
+            Self::IndexedHash => indexed::hash(class, linker, code),
             Self::Conventional => conventional(class, linker, code),
             Self::Named => named(class, linker, code),
             Self::Methods => {
@@ -714,4 +745,27 @@ pub(super) fn append_text<R: Read + Seek>(
     ] {
         feature::append_field(builder, class, label, field, 2, stringify, linker, code);
     }
+    let indexed_class = linker.classes.load_builtin(indexed::INDEXED);
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(indexed_class)),
+        W::If(BlockType::Empty),
+    ]);
+    for (label, field) in [
+        ("; indexedPropertyType=", indexed::TYPE),
+        ("; indexedReadMethod=", indexed::READ),
+        ("; indexedWriteMethod=", indexed::WRITE),
+    ] {
+        feature::append_field(
+            builder,
+            indexed_class,
+            label,
+            field,
+            2,
+            stringify,
+            linker,
+            code,
+        );
+    }
+    code.push(W::End);
 }

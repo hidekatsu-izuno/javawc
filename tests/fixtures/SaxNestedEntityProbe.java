@@ -52,6 +52,7 @@ public class SaxNestedEntityProbe extends DefaultHandler2 {
             XMLReader r = f.newSAXParser().getXMLReader();
             SaxNestedEntityProbe h = new SaxNestedEntityProbe();
             r.setContentHandler(h);
+            r.setErrorHandler(h);
             r.setEntityResolver(h);
             if (lexical) r.setProperty("http://xml.org/sax/properties/lexical-handler", h);
             System.out.println("lexical " + lexical);

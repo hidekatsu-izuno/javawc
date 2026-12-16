@@ -31,6 +31,7 @@ pub(super) enum Op {
     Factory(bool),
     Supported,
     Compile,
+    Dynamic,
     Singleton,
     Location(bool),
     NewValidator,
@@ -59,6 +60,7 @@ impl Op {
         (SchemaFactory, "newSchema", "(Ljava/io/File;)Ljavax/xml/validation/Schema;") => Self::Location(false),
         (SchemaFactory, "newSchema", "(Ljava/net/URL;)Ljavax/xml/validation/Schema;") => Self::Location(true),
         (SchemaFactory, "newSchema", "(Ljavax/xml/transform/Source;)Ljavax/xml/validation/Schema;") => Self::Singleton,
+        (SchemaFactory | SchemaFactoryImpl, "newSchema", "()Ljavax/xml/validation/Schema;") => Self::Dynamic,
         (SchemaFactory | SchemaFactoryImpl, "newSchema", COMPILE) => Self::Compile,
         (Schema | SchemaImpl, "newValidator", "()Ljavax/xml/validation/Validator;") => Self::NewValidator,
         (Validator, "validate", "(Ljavax/xml/transform/Source;)V") => Self::Delegate,
@@ -185,6 +187,10 @@ impl Op {
                     )?),
                 ]);
             }
+            Self::Dynamic => {
+                new_pool(linker, code);
+                code.extend([W::I32Const(1), W::StructNew(instance(SchemaImpl, linker))]);
+            }
             Self::Compile => {
                 nonnull(1, linker, code);
                 let array = linker.classes.load("[Ljavax/xml/transform/Source;")?;
@@ -232,7 +238,7 @@ impl Op {
                 code.push(W::If(BlockType::Empty));
                 report(class, 0, None, linker, code)?;
                 code.extend([W::End, W::LocalGet(2), W::Throw(exceptions::TAG), W::End]);
-                resolver::add(class, linker, code)?;
+                resolver::add(class, false, linker, code)?;
                 code.extend([
                     W::LocalGet(9),
                     W::I32Const(1),
@@ -255,6 +261,7 @@ impl Op {
                 code.extend([
                     W::End,
                     W::LocalGet(8),
+                    W::I32Const(0),
                     W::StructNew(instance(SchemaImpl, linker)),
                 ]);
                 return Ok(stax::locals(
@@ -274,8 +281,15 @@ impl Op {
             }
             Self::NewValidator => {
                 code.push(NONE);
+                field(class, 1, 0, code);
+                code.push(W::If(BlockType::Result(EXTERN)));
+                new_pool(linker, code);
+                code.push(W::Else);
                 field(class, 0, 0, code);
-                code.extend([NONE, W::StructNew(instance(ValidatorImpl, linker))]);
+                code.push(W::End);
+                code.push(NONE);
+                field(class, 1, 0, code);
+                code.push(W::StructNew(instance(ValidatorImpl, linker)));
             }
             Self::Delegate => {
                 code.extend([
@@ -391,6 +405,7 @@ impl Op {
                     W::I32Eqz,
                 ]);
                 reject(ARGUMENT, linker, code);
+                transform::system::check_http_result(true, 3, linker, code)?;
                 read(3, linker, code)?;
                 // Keep the raw validation path for validate(source). Output
                 // needs a mutable tree for schema defaults and serialization.
@@ -399,6 +414,10 @@ impl Op {
                     W::LocalGet(2),
                     W::RefIsNull,
                     W::I32Eqz,
+                ]);
+                field(class, 3, 0, code);
+                code.extend([
+                    W::I32Or,
                     W::If(BlockType::Empty),
                     W::LocalGet(SOURCE_HANDLE),
                     W::RefAsNonNull,
@@ -428,8 +447,12 @@ impl Op {
                     W::LocalGet(SOURCE_HANDLE),
                     W::RefAsNonNull,
                 ]);
+                field(class, 3, 0, code);
+                code.push(W::If(BlockType::Result(EXTERN)));
+                resolver::add(class, true, linker, code)?;
+                code.push(W::Else);
                 field(class, 1, 0, code);
-                code.push(W::RefAsNonNull);
+                code.extend([W::End, W::RefAsNonNull]);
                 check(class, false, 5, 6, 7, (3, 4), linker, code)?;
                 code.extend([
                     W::LocalGet(2),
@@ -488,6 +511,10 @@ impl Op {
             Self::Handler(true) | Self::Reset => {
                 if matches!(self, Self::Reset) {
                     code.extend([W::LocalGet(0), cast(class), NONE, store(class, 2)]);
+                    field(class, 3, 0, code);
+                    code.extend([W::If(BlockType::Empty), W::LocalGet(0), cast(class)]);
+                    new_pool(linker, code);
+                    code.extend([store(class, 1), W::End]);
                 }
                 code.extend([
                     W::LocalGet(0),
@@ -503,6 +530,17 @@ impl Op {
         }
         Ok(vec![])
     }
+}
+
+fn new_pool<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::RefNull(RefType::EXTERNREF.heap_type),
+        W::RefNull(RefType::EXTERNREF.heap_type),
+        NONE,
+        W::I32Const(4),
+        W::Call(linker.import(Import::XmlSchemaStage)),
+        W::Drop,
+    ]);
 }
 
 fn resolve_resource<R: Read + Seek>(l: &mut Linker<R>) -> Result<W<'static>> {
@@ -663,6 +701,8 @@ pub(super) fn check<R: Read + Seek>(
             W::LocalGet(stax::ACTIVE),
             W::I32Or,
         ]);
+        field(class, 3, 0, code);
+        code.push(W::I32Or);
     }
     code.extend([
         W::Call(linker.import(Import::XmlSchemaCheck)),
@@ -742,38 +782,48 @@ fn report<R: Read + Seek>(
         let location = super::sax::ERROR_LOCATION;
         for (offset, local) in [(0, public), (1, system)] {
             code.extend([W::LocalGet(1), cast(exception)]);
+            // An entity owns its identifiers even when both are null.
+            // Builder's resolver error scratch is dead after parsing.
+            let temp = if handler == 0 { 17 } else { index - 1 };
+            code.extend([
+                W::LocalGet(handle),
+                W::RefAsNonNull,
+                W::LocalGet(index),
+                W::I32Const(2),
+                W::Call(linker.import(Import::XmlSchemaLocation)),
+            ]);
             if handler == 0 {
-                // An explicit reader owns its location, even if it did not
-                // provide a Locator. The input IDs are not a fallback.
+                // Explicit readers without a Locator also suppress fallback.
                 code.extend([
                     W::LocalGet(SAX_INPUT),
                     W::LocalGet(reader::READER),
                     W::RefIsNull,
                     W::I32Eqz,
                     W::I32And,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    W::LocalGet(handle),
-                    W::RefAsNonNull,
-                    W::LocalGet(index),
-                    W::I32Const(offset as i32),
-                    W::I32Const(0),
-                    W::ArrayNewDefault(linker.classes.load("[C")?),
-                    W::Call(linker.import(Import::XmlSchemaDiagnosticId)),
-                    W::LocalTee(17),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    NONE,
-                    W::Else,
-                    W::LocalGet(17),
-                    W::StructNew(linker.runtime_string()),
-                    W::End,
-                    W::Else,
-                    W::LocalGet(local),
-                    W::End,
+                    W::I32Or,
                 ]);
-            } else {
-                code.push(W::LocalGet(local));
             }
+            code.extend([
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(handle),
+                W::RefAsNonNull,
+                W::LocalGet(index),
+                W::I32Const(offset as i32),
+                W::I32Const(0),
+                W::ArrayNewDefault(linker.classes.load("[C")?),
+                W::Call(linker.import(Import::XmlSchemaDiagnosticId)),
+                W::LocalTee(temp),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                NONE,
+                W::Else,
+                W::LocalGet(temp),
+                W::StructNew(linker.runtime_string()),
+                W::End,
+                W::Else,
+                W::LocalGet(local),
+                W::End,
+            ]);
             code.push(store(exception, location + offset));
         }
         for column in 0..=1 {

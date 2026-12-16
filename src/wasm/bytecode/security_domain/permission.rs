@@ -41,6 +41,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     InitPermission,
     InitBasic(bool),
+    InitLink(bool),
     Name,
     Guard,
     Implies,
@@ -68,7 +69,8 @@ impl Method {
         (Class::Permission, "getActions", TEXT) => Self::Abstract,
         (Class::Permission, "toString", TEXT) => Self::Text,
         (Class::Permission, "newPermissionCollection", COLLECTION) => Self::NewCollection(false),
-        (Class::BasicPermission | Class::RuntimePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
+        (Class::LinkPermission, "<init>", STRING | STRINGS) => Self::InitLink(descriptor == STRINGS),
+        (Class::BasicPermission | Class::RuntimePermission | Class::NetPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
         (Class::BasicPermission, "implies", IMPLIES) => Self::Implies,
         (Class::BasicPermission, "equals", EQUALS) => Self::Equals,
         (Class::BasicPermission, "hashCode", "()I") => Self::Hash,
@@ -113,6 +115,44 @@ impl Method {
             Self::Abstract => code.push(W::Unreachable),
             Self::InitPermission => store(class, NAME, 0, W::LocalGet(1), code),
             Self::InitBasic(actions) => return initialize_basic(class, actions, linker, code),
+            Self::InitLink(actions) => {
+                let locals = initialize_basic(class, actions, linker, code)?;
+                for allowed in ["hard", "symbolic"] {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(concat::word(allowed, linker)),
+                        W::Call(linker.string_equals()),
+                    ]);
+                }
+                code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
+                error(
+                    Builtin::IllegalArgumentException,
+                    "invalid link permission name",
+                    linker,
+                    code,
+                );
+                code.push(W::End);
+                if actions {
+                    let length = virtual_call(Builtin::String, "length", "()I", linker)?;
+                    code.extend([
+                        W::LocalGet(2),
+                        W::RefIsNull,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(2),
+                        W::Call(length),
+                        W::If(BlockType::Empty),
+                    ]);
+                    error(
+                        Builtin::IllegalArgumentException,
+                        "invalid link permission actions",
+                        linker,
+                        code,
+                    );
+                    code.extend([W::End, W::End]);
+                }
+                return Ok(locals);
+            }
             Self::Name => field(class, NAME, 0, code),
             Self::Guard => {
                 if linker.classes.target_release() >= 24 {

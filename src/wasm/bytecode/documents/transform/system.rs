@@ -121,6 +121,76 @@ pub(super) fn read<R: Read + Seek>(
     Ok(())
 }
 
+// OpenJDK opens the HTTP URLConnection without enabling output. It
+// fails before sending a request. Explicit Writer/OutputStream wins.
+// Transformer opens the Result before reading the Source or invoking its
+// error listener. Validator surfaces its handler's missing-result error.
+pub(in super::super) fn check_http_result<R: Read + Seek>(
+    validation: bool,
+    scratch: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let result = instance(StreamResult, l);
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(2),
+        W::RefTestNonNull(HeapType::Concrete(result)),
+        W::I32Eqz,
+        W::BrIf(0),
+    ]);
+    for slot in [CHAR_STREAM, BYTE_STREAM] {
+        field(result, slot, 2, c);
+        c.extend([W::RefIsNull, W::I32Eqz, W::BrIf(0)]);
+    }
+    field(result, SYSTEM_ID, 2, c);
+    c.extend([
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(scratch),
+        literal("http:", l),
+        W::Call(virtual_call(
+            Builtin::String,
+            "startsWith",
+            "(Ljava/lang/String;)Z",
+            l,
+        )?),
+        W::I32Eqz,
+        W::BrIf(0),
+    ]);
+    let (error, message) = if validation {
+        c.push(NONE);
+        (
+            Builtin::Document(SaxError),
+            literal("setResult() must be called prior to startDocument().", l),
+        )
+    } else {
+        let protocol = l.exception(Builtin::ProtocolException);
+        let detail = literal(
+            "cannot write to a URLConnection if doOutput=false - call setDoOutput(true)",
+            l,
+        );
+        c.extend(exceptions::new_throwable(protocol, NONE, detail, false));
+        c.push(W::LocalTee(scratch));
+        c.extend([NONE, W::LocalGet(scratch)]);
+        (TRANSFORM, W::Call(l.object_to_string()?))
+    };
+    if validation {
+        c.push(NONE);
+    }
+    c.extend([
+        message,
+        W::I32Const(exceptions::CAUSE_LOCKED),
+        NONE,
+        NONE,
+        W::StructNew(l.exception(error)),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn write<R: Read + Seek>(
     result: u32,
     stream: u32,

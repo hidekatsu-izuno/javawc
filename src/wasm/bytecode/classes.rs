@@ -2658,7 +2658,7 @@ impl<R> Classes<R> {
                 &[ValType::I32, PAYLOAD]
             }
             Builtin::Language(super::language::Class::ScopedCarrier) => &[PAYLOAD; 3],
-            Builtin::Language(super::language::Class::ClassValue) => &[PAYLOAD],
+            Builtin::Language(super::language::Class::CharacterSubset | super::language::Class::ClassValue) => &[PAYLOAD],
             super::language::instrumentation::IMPLEMENTATION => &[PAYLOAD],
             Builtin::Language(super::language::Class::ClassDefinition) => &[PAYLOAD; 2],
             super::language::call_site::SWITCH_POINT => &[ValType::I32],

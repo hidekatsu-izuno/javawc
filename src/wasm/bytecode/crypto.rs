@@ -32,6 +32,7 @@ pub(super) mod session;
 mod signature;
 mod sni;
 mod socket;
+mod socket_impl;
 mod trust;
 mod validator;
 mod verification;
@@ -344,6 +345,11 @@ pub(super) enum Class {
     SecureRandomSpi,
     SecureRandomParameters,
     Socket,
+    SocketImpl,
+    SocketImplFactory,
+    DatagramSocketImpl,
+    DatagramSocketImplFactory,
+    SocketOptions,
     SslSocket,
     SslSocketImpl,
     SslRmiClient,
@@ -366,6 +372,8 @@ pub(super) enum Class {
     SocketTimeout,
     ConnectException,
     BindException,
+    PortUnreachableException,
+    NoRouteToHostException,
     UnknownHostException,
 }
 
@@ -659,6 +667,11 @@ impl Class {
         SecureRandomSpi,
         SecureRandomParameters,
         Socket,
+        SocketImpl,
+        SocketImplFactory,
+        DatagramSocketImpl,
+        DatagramSocketImplFactory,
+        SocketOptions,
         SslSocket,
         SslSocketImpl,
         SslRmiClient,
@@ -681,6 +694,8 @@ impl Class {
         SocketTimeout,
         ConnectException,
         BindException,
+        PortUnreachableException,
+        NoRouteToHostException,
         UnknownHostException,
     ];
 
@@ -970,6 +985,11 @@ impl Class {
             SecureRandomSpi => "java/security/SecureRandomSpi",
             SecureRandomParameters => "java/security/SecureRandomParameters",
             Socket => "java/net/Socket",
+            SocketImpl => "java/net/SocketImpl",
+            SocketImplFactory => "java/net/SocketImplFactory",
+            DatagramSocketImpl => "java/net/DatagramSocketImpl",
+            DatagramSocketImplFactory => "java/net/DatagramSocketImplFactory",
+            SocketOptions => "java/net/SocketOptions",
             SslSocket => "javax/net/ssl/SSLSocket",
             SslSocketImpl => "javawc/internal/OpenSslSocket",
             SslRmiClient => "javax/rmi/ssl/SslRMIClientSocketFactory",
@@ -992,6 +1012,8 @@ impl Class {
             SocketTimeout => "java/net/SocketTimeoutException",
             ConnectException => "java/net/ConnectException",
             BindException => "java/net/BindException",
+            PortUnreachableException => "java/net/PortUnreachableException",
+            NoRouteToHostException => "java/net/NoRouteToHostException",
             UnknownHostException => "java/net/UnknownHostException",
         }
     }
@@ -1074,7 +1096,7 @@ impl Class {
             SocketInput => Builtin::InputStream,
             SocketOutput => Builtin::OutputStream,
             SocketException | InterruptedIo | UnknownHostException => Builtin::IOException,
-            ConnectException | BindException => Api(SocketException),
+            ConnectException | BindException | PortUnreachableException | NoRouteToHostException => Api(SocketException),
             SocketTimeout => Api(InterruptedIo),
             _ => Builtin::Object,
         }
@@ -1082,7 +1104,8 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            ManagerFactoryParameters
+            SocketImplFactory | DatagramSocketImplFactory | SocketOptions
+            | ManagerFactoryParameters
             | CertPathParameters
             | CertPathValidationReason
             | CertPathValidatorResult
@@ -1176,7 +1199,7 @@ impl Class {
             | SslServerSocketFactory
             | SslSocket
             | SslServerSocket
-            | SocketAddress
+            | SocketImpl | DatagramSocketImpl | SocketAddress
             | MessageDigestSpi
             | SecureRandomSpi => PUBLIC | ABSTRACT,
             RoundingMode | CertPathBasicReason | PkixReason | CrlReason => PUBLIC | FINAL | ENUM,
@@ -1326,6 +1349,7 @@ impl Class {
             PrivateKey if release >= 25 => &[Api(AsymmetricKey), Api(Destroyable)],
             PrivateKey => &[Api(Key), Api(Destroyable)],
             PrivateKeyImpl => &[Api(PrivateKey)],
+            SocketImpl | DatagramSocketImpl => &[Api(SocketOptions)],
             Certificate | SocketAddress => &[Builtin::Serializable],
             X509Certificate => &[Api(X509Extension)],
             X500Principal => &[Api(Principal), Builtin::Serializable],
@@ -1489,6 +1513,8 @@ impl Class {
                 ValType::I32,
             ],
             SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
+            SocketImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            DatagramSocketImpl => &[PAYLOAD, ValType::I32],
             InetSocketAddress => &[PAYLOAD, ValType::I32, PAYLOAD],
             _ => &[],
         }
@@ -1552,6 +1578,7 @@ enum Op {
     PolicyQualifier(policy_qualifier::Method),
     CertificateFactory(factory::Method),
     Rmi(rmi::Method),
+    SocketImplOp(socket_impl::Method),
     Socket(socket::Op),
     Cipher(cipher::Op),
     Random(random::Method),
@@ -1831,6 +1858,9 @@ impl Method {
                     flags: method.flags(),
                 });
             }
+            if let Some(method) = socket_impl::Method::operation(class,name,descriptor) {
+                return Some(Self { op: Op::SocketImplOp(method), flags: method.flags() });
+            }
             let socket = socket::Op::find(class, name, descriptor)?;
             return Some(Self {
                 op: Op::Socket(socket),
@@ -1886,12 +1916,14 @@ impl Method {
             .chain(policy_qualifier::Method::operation_signatures(class))
             .chain(factory::Method::operation_signatures(class))
             .chain(rmi::Method::operation_signatures(class))
+            .chain(socket_impl::Method::operation_signatures(class))
             .chain(socket::Op::operation_signatures(class))
     }
 
     pub fn since(self) -> u16 {
         match self.op {
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
+            Op::SocketImplOp(method) => method.since(),
             Op::Session(operation) => operation.since(),
             Op::PacketParameter(..) => 9,
             Op::SecurityInterfaces(operation) => operation.since(),
@@ -1962,6 +1994,7 @@ impl Method {
             Op::PolicyQualifier(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::CertificateFactory(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Rmi(method) => locals.extend(method.emit(class, linker, &mut code)?),
+            Op::SocketImplOp(method) => locals.extend(method.emit(class, linker, &mut code)?),
             Op::Socket(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::DigestOpen(family) => {
                 locals.extend([ValType::I32, EXTERN]);

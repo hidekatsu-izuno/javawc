@@ -979,6 +979,32 @@ PYJMX
     fi
 }
 
+if [[ ${1:-} == --bean-factory ]]; then
+    release=11 compare_probe BeanFactoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-net-file ]]; then
+    release=11 compare_probe BeanNetFileProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --beans-encoder ]]; then
+    release=11 compare_probe BeansEncoderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --beans-statement ]]; then
+    release=11 compare_probe BeansStatementProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --lang-support ]]; then
+    release=11 compare_probe LangSupportProbe
+    release=11 compare_probe SystemLoggerProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --http2-header-size ]]; then
     release=11 compare_probe Http2HeaderSizeProbe
     release=11 probe_tls=true compare_probe Http2HeaderSizeProbe
@@ -1974,7 +2000,7 @@ if [[ ${1:-} == --charset-coders ]]; then
 fi
 
 if [[ ${1:-} == --sax-api ]]; then
-    for probe in SaxLegacyProbe SaxExtensionProbe SaxHelpersProbe SaxFilterProbe SaxExternalEntityProbe SaxAttributeTypesProbe SaxNamespaceDefaultsProbe SaxEntityEventsProbe SaxNestedEntityProbe; do
+    for probe in SaxLegacyProbe SaxExtensionProbe SaxHelpersProbe SaxFilterProbe SaxExternalEntityProbe SaxAttributeTypesProbe SaxNamespaceDefaultsProbe SaxEntityEventsProbe SaxNestedEntityProbe SaxEntityLocationProbe; do
         release=8 compare_probe "$probe"
     done
     exit 0

@@ -907,7 +907,7 @@ pub(super) fn resolve_entity<R: Read + Seek>(
         W::End,
     ]);
     let source = Builtin::Document(InputSource);
-    for (slot, name) in [(0, "getEncoding"), (1, "getSystemId")] {
+    for (slot, name) in [(0, "getEncoding"), (1, "getSystemId"), (4, "getPublicId")] {
         code.extend([
             W::LocalGet(resolved),
             W::Call(virtual_call(source, name, GET_STRING, linker)?),
@@ -961,6 +961,7 @@ fn transform<R: Read + Seek>(
     const FAILURE: u32 = 12;
     const CREATED: u32 = 13;
 
+    system::check_http_result(false, TARGET, linker, code)?;
     exceptions::open_catch(code);
     let dom_source = instance(DomSource, linker);
     let stream_source = instance(StreamSource, linker);

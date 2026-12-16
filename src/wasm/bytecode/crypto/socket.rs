@@ -80,6 +80,8 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (SocketOptions, "setOption", "(ILjava/lang/Object;)V") => Self::Abstract,
+        (SocketOptions, "getOption", "(I)Ljava/lang/Object;") => Self::Abstract,
         (SocketAddress, "<init>", "()V") => Self::InitAddress,
         (Socket, "getChannel", "()Ljava/nio/channels/SocketChannel;") => Self::Channel,
         (ServerSocket, "getChannel", "()Ljava/nio/channels/ServerSocketChannel;") => Self::Channel,

@@ -1,5 +1,6 @@
 //! Discovery of ordinary bean properties from the guest class's public methods.
 
+mod annotations;
 mod event_sets;
 use super::*;
 use crate::wasm::bytecode::{
@@ -77,6 +78,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Empty,
     DefaultIndex,
+    AnnotatedIndex(bool),
     LoadImage,
     Events,
     Listeners(bool),
@@ -128,6 +130,8 @@ impl Method {
         (SimpleBeanInfo,"getIcon","(I)Ljava/awt/Image;")=>Self::NoDescriptor,
         (BeanInfo,"getDefaultPropertyIndex","()I")=>Self::Abstract,
         (SimpleBeanInfo,"getDefaultPropertyIndex","()I")=>Self::DefaultIndex,
+        (GenericBeanInfo,"getDefaultPropertyIndex","()I")=>Self::AnnotatedIndex(false),
+        (GenericBeanInfo,"getDefaultEventIndex","()I")=>Self::AnnotatedIndex(true),
         (BeanInfo,"getDefaultEventIndex","()I")=>Self::Abstract,
         (SimpleBeanInfo,"getDefaultEventIndex","()I")=>Self::DefaultIndex,
         (BeanInfo,"getBeanDescriptor","()Ljava/beans/BeanDescriptor;")=>Self::Abstract,
@@ -240,6 +244,8 @@ impl Method {
                         W::RefNull(NULL_REF)
                     },
                 ));
+                let annotation_local = if custom { 3 } else { 2 };
+                let locals = annotations::bean(annotation_local, linker, code)?;
                 // Strip the package from the binary name, preserving nested class names.
                 code.extend([
                     W::LocalGet(1),
@@ -270,7 +276,7 @@ impl Method {
                         linker,
                     )?),
                 ]);
-                Ok(Vec::new())
+                Ok(locals)
             }
             Self::BeanField(slot) => {
                 code.extend(get(class, slot, 0));
@@ -289,6 +295,7 @@ impl Method {
                 code.push(W::RefNull(NULL_REF));
                 Ok(Vec::new())
             }
+            Self::AnnotatedIndex(event) => annotations::default_index(class, event, linker, code),
             Self::DefaultIndex => {
                 code.push(W::I32Const(-1));
                 Ok(Vec::new())
@@ -1143,7 +1150,7 @@ fn publish<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -
     for accessor in [READER, WRITER] {
         property::set_transient(DESCRIPTOR, accessor, SCRATCH, linker, code)?;
     }
-    Ok(())
+    annotations::property(linker, code)
 }
 
 fn declares<R: Read + Seek>(

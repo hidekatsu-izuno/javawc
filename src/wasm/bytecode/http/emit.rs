@@ -42,6 +42,9 @@ impl Method {
         match self.operation {
             Op::Abstract => code.push(W::Unreachable),
             Op::Field(field) => code.extend(get(class, field, 0)),
+            Op::UnixAddress(operation) => locals = operation.emit(class, linker, &mut code)?,
+            Op::DatagramSocket(operation) => locals = operation.emit(class, linker, &mut code)?,
+            Op::DatagramPacket(operation) => locals = operation.emit(class, linker, &mut code)?,
             Op::InetAddress(operation) => locals = operation.emit(class, linker, &mut code)?,
             Op::NetworkInterface(operation) => locals = operation.emit(class, linker, &mut code)?,
             Op::Uri(operation) => locals = operation.emit(class, linker, &mut code)?,
@@ -444,7 +447,39 @@ impl Method {
                 );
                 code.push(W::LocalGet(0));
             }
-            Op::CookieHandlerConstructor => {}
+            Op::PublicConstructor => {}
+            Op::CacheDefault(set) => {
+                let global = linker.response_cache_default();
+                if set {
+                    code.extend([W::LocalGet(0), W::GlobalSet(global)]);
+                } else {
+                    code.push(W::GlobalGet(global));
+                }
+            }
+            Op::CacheSession => code.push(W::Call(super::optional::empty(class, linker)?)),
+            Op::Idn(ascii, flags) => {
+                crate::wasm::bytecode::documents::nonnull(0, linker, &mut code);
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                let output = if flags { 2 } else { 1 };
+                locals.push(PAYLOAD);
+                code.extend(standard::text(0, string, chars));
+                code.extend([
+                    if flags { W::LocalGet(1) } else { W::I32Const(0) },
+                    W::I32Const(i32::from(ascii)),
+                    W::Call(linker.import(Import::Idn)),
+                    W::LocalTee(output),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(linker.exception(Builtin::IllegalArgumentException)));
+                code.extend([
+                    W::End,
+                    W::LocalGet(output),
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::StructNew(string),
+                ]);
+            }
             Op::CookieValue(method) => locals = method.emit(class, linker, &mut code)?,
             Op::CookieManager(method) => locals = method.emit(class, linker, &mut code)?,
             Op::CookieStore(method) => locals = method.emit(class, linker, &mut code)?,

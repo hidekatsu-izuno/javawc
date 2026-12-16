@@ -1,7 +1,7 @@
 //! Expand parsed entities at their use sites, before fastxml builds the tree.
 //! Each replacement must be a balanced fragment in its own right.
 use super::*;
-use crate::runtime_cli::archive::structured::sax::lexical;
+use crate::runtime_cli::archive::structured::sax::{lexical, locations::Locations};
 
 impl Subset<'_> {
     pub(super) fn remember(&mut self, mut declaration: &str) -> Option<()> {
@@ -21,6 +21,8 @@ impl Subset<'_> {
             }
             text.push_str(rest);
             Some(Parameter::Literal(Resource {
+                ids: None,
+                start: Cursor::default(),
                 text: Arc::from(text),
                 base: self.base.clone(),
             }))
@@ -47,26 +49,48 @@ impl Subset<'_> {
         Some(())
     }
 
-    pub(super) fn content(&mut self, tail: &str) -> Option<Option<String>> {
-        if !self
-            .general
-            .values()
-            .any(|v| matches!(v, Some(Parameter::External(_))))
+    pub(super) fn content(
+        &mut self,
+        tail: &str,
+        origin: Option<(&mut Original, Cursor)>,
+    ) -> Option<Option<String>> {
+        if origin.is_none()
+            && !self
+                .general
+                .values()
+                .any(|v| matches!(v, Some(Parameter::External(_))))
         {
             return Some(None);
         }
         let mut out = String::with_capacity(tail.len());
-        self.fragment(tail, &mut out)?;
+        let (map, start) = match origin {
+            Some((map, at)) => (Some(map), at),
+            None => (None, Cursor::default()),
+        };
+        self.fragment(tail, &mut out, map, start, None)?;
         Some(Some(out))
     }
 
-    fn fragment(&mut self, mut raw: &str, out: &mut String) -> Option<()> {
+    fn fragment(
+        &mut self,
+        mut raw: &str,
+        out: &mut String,
+        mut original: Option<&mut Original>,
+        mut cursor: Cursor,
+        ids: Option<Ids>,
+    ) -> Option<()> {
         let mut depth = 0usize;
         while let Some(pos) = raw.find(['<', '&']) {
+            if original.is_some() {
+                cursor.advance(&raw.as_bytes()[..pos]);
+            }
             out.push_str(&raw[..pos]);
             raw = &raw[pos..];
             if let Some(rest) = raw.strip_prefix('&') {
                 let (name, tail) = rest.split_once(';')?;
+                if original.is_some() {
+                    cursor.advance(&raw.as_bytes()[..name.len() + 2]);
+                }
                 if primitive(name) {
                     out.push_str(&raw[..name.len() + 2]);
                 } else {
@@ -76,13 +100,26 @@ impl Subset<'_> {
                     let resolve = self.resolver.take()?;
                     let replacement = self.enter(name, resolve)?;
                     self.resolver = Some(resolve);
-                    self.fragment(&replacement, out)?;
+                    let child = original
+                        .as_ref()
+                        .map(|_| replacement.ids.unwrap_or_else(|| Arc::new([None, None])));
+                    self.fragment(
+                        &replacement.text,
+                        out,
+                        original.as_deref_mut(),
+                        replacement.start,
+                        child,
+                    )?;
                     self.active.pop();
                 }
                 raw = tail;
                 continue;
             }
             let end = self.markup(raw, &mut depth)?;
+            if let Some(map) = original.as_mut() {
+                cursor.advance(&raw.as_bytes()[..end]);
+                map.tag(&raw[..end], (cursor.at.line, cursor.at.column), &ids);
+            }
             out.push_str(&raw[..end]);
             raw = &raw[end..];
         }
@@ -90,7 +127,7 @@ impl Subset<'_> {
         (depth == 0).then_some(())
     }
 
-    fn enter(&mut self, name: &str, resolve: &mut Resolve<'_>) -> Option<Arc<str>> {
+    fn enter(&mut self, name: &str, resolve: &mut Resolve<'_>) -> Option<Resource> {
         if !valid_name(name)
             || self.active.len() >= MAX_DEPTH
             || self.active.iter().any(|n| n == name)
@@ -100,10 +137,10 @@ impl Subset<'_> {
         }
         self.references += 1;
         let replacement = match self.general.get(name)?.as_ref()? {
-            Parameter::External(request) => resolve(request)?.text,
-            Parameter::Literal(resource) => resource.text.clone(),
+            Parameter::External(request) => resolve(request)?,
+            Parameter::Literal(resource) => resource.clone(),
         };
-        self.bytes = self.bytes.checked_add(replacement.len())?;
+        self.bytes = self.bytes.checked_add(replacement.text.len())?;
         if self.bytes > MAX_BYTES {
             return None;
         }
@@ -153,6 +190,7 @@ fn primitive(name: &str) -> bool {
 struct Frame {
     text: Arc<str>,
     offset: usize,
+    cursor: Cursor,
     depth: usize,
 }
 
@@ -169,6 +207,7 @@ impl Stream {
         raw: Option<&str>,
         resolve: &mut Resolve<'_>,
         lexical: Option<bool>,
+        locations: &mut Locations,
     ) -> Option<(String, bool)> {
         let mut out = String::new();
         let deferred = self.next.take();
@@ -177,16 +216,21 @@ impl Stream {
             None => deferred.as_deref()?,
         };
         if primitive(name) {
+            if lexical.is_some() && !name.starts_with('#') {
+                locations.predefined(locations.main.at);
+            }
             Self::primitive(&mut out, name, lexical);
             return Some((out, false));
         }
-        let text = table.enter(name, resolve)?;
+        let resource = table.enter(name, resolve)?;
         self.frames.push(Frame {
-            text,
+            text: resource.text,
             offset: 0,
+            cursor: resource.start,
             depth: 0,
         });
         if lexical.is_some() {
+            locations.entities.push_back(Cursor::default().at);
             out.push_str(&format!("<?jwc-sax +{name}?>"));
         }
 
@@ -198,11 +242,16 @@ impl Stream {
             if let Some(pos) = rest.find(['<', '&']) {
                 pending = 0;
                 out.push_str(&rest[..pos]);
+                frame.cursor.advance(rest[..pos].as_bytes());
                 let token = &rest[pos..];
                 if let Some(reference) = token.strip_prefix('&') {
                     let name = reference.split_once(';')?.0;
                     frame.offset += pos + name.len() + 2;
+                    frame.cursor.advance(&token.as_bytes()[..name.len() + 2]);
                     if primitive(name) {
+                        if lexical.is_some() && !name.starts_with('#') {
+                            locations.predefined(frame.cursor.at);
+                        }
                         Self::primitive(&mut out, name, lexical);
                     } else {
                         self.next = Some(name.to_owned());
@@ -211,6 +260,8 @@ impl Stream {
                     }
                 } else {
                     let end = table.markup(token, &mut frame.depth)?;
+                    frame.cursor.advance(&token.as_bytes()[..end]);
+                    locations.tag(&token.as_bytes()[..end], frame.cursor.at);
                     if token.starts_with(lexical::PREFIX) {
                         out.push_str(lexical::PREFIX);
                         out.push('-');
@@ -231,6 +282,8 @@ impl Stream {
             }
             let name = table.active.pop()?;
             if lexical.is_some() {
+                frame.cursor.advance(rest.as_bytes());
+                locations.entities.push_back(frame.cursor.at);
                 out.insert_str(out.len() - pending, &format!("<?jwc-sax -{name}?>"));
             } else if pending == 0 {
                 out.push_str(lexical::SEPARATOR);

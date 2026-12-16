@@ -677,6 +677,7 @@ pub(super) struct Linker<R> {
     url_connection_protocol_caching: Option<u32>,
     pub(super) cdi_providers: Option<super::cdi::spi::providers::Globals>,
     pub(super) cdi_build_services: Option<u32>,
+    response_cache_default: Option<u32>,
     authenticator_default: Option<u32>,
     default_locale: Option<u32>,
     empty_http_headers: Option<u32>,
@@ -868,6 +869,7 @@ impl<R: Read + Seek> Linker<R> {
             url_connection_protocol_caching: None,
             cdi_providers: None,
             cdi_build_services: None,
+            response_cache_default: None,
             authenticator_default: None,
             default_locale: None,
             empty_http_headers: None,
@@ -1840,6 +1842,18 @@ impl<R: Read + Seek> Linker<R> {
         let slot = self.builtin_global("java/net/URLConnection/protocolCaches", Value::Ref(map));
         self.url_connection_protocol_caching = Some(slot);
         slot
+    }
+
+    pub fn response_cache_default(&mut self) -> u32 {
+        if let Some(default) = self.response_cache_default {
+            return default;
+        }
+        let class = self
+            .classes
+            .load_builtin(Builtin::Http(super::http::Class::ResponseCache));
+        let default = self.builtin_global("java/net/ResponseCache/default", Value::Ref(class));
+        self.response_cache_default = Some(default);
+        default
     }
 
     pub fn authenticator_default(&mut self) -> u32 {
@@ -7940,6 +7954,15 @@ impl<R: Read + Seek> Linker<R> {
                 let kind = field_type(descriptor, |name| self.classes.load(name)).ok()?;
                 (index, kind, access)
             }
+            (Builtin::Crypto(class @ (super::crypto::Class::SocketImpl | super::crypto::Class::DatagramSocketImpl)), name, descriptor) => {
+                let &(index, access, _, _) = class.socket_impl_fields().iter().find(
+                    |&&(_, _, field_name, field_descriptor)| {
+                        field_name == name && field_descriptor == descriptor
+                    },
+                )?;
+                let kind = field_type(descriptor, |name| self.classes.load(name)).ok()?;
+                (index, kind, access)
+            }
             (Builtin::Beans(class), name, descriptor) => {
                 let &(index, access, _, _) = class.instance_fields().iter().find(
                     |&&(_, _, field_name, field_descriptor)| {
@@ -8325,7 +8348,8 @@ impl<R: Read + Seek> Linker<R> {
             name
         };
         let constant_type = object_constant_declared_type(builtin, name);
-        let owner = if builtin == Builtin::Unsupported(super::unsupported::Class::Handler)
+        let owner = if builtin == resource::serialization::CONSTANTS
+            || builtin == Builtin::Unsupported(super::unsupported::Class::Handler)
             || builtin == Builtin::Document(super::documents::Class::Value)
             || builtin == Builtin::Language(super::language::Class::Template)
         {
@@ -8922,7 +8946,9 @@ impl<R: Read + Seek> Linker<R> {
                     continue;
                 }
                 let field = self.object_constant(builtin, name).index;
-                if builtin == super::class_file::constants::OWNER {
+                if builtin == resource::serialization::CONSTANTS {
+                    resource::serialization::permission_constant(class, name, self, &mut code)?;
+                } else if builtin == super::class_file::constants::OWNER {
                     super::class_file::constants::emit(name, self, &mut code)?;
                 } else if let Builtin::CdiLiteral(k) = builtin {
                     super::cdiliteral::emit_constant(k, name, self, &mut code)?;
@@ -9130,6 +9156,14 @@ impl<R: Read + Seek> Linker<R> {
                         W::I32Const(ordinal as i32 + 1),
                         W::StructNew(field),
                     ]);
+                } else if builtin == Builtin::Text(super::text::Class::TextAttribute) {
+                    super::text::text_attribute::initialize(name, self, &mut code);
+                } else if builtin == Builtin::Text(super::text::Class::CharacterAttribute) {
+                    let field = self.builtin_instance(builtin);
+                    code.extend([
+                        W::Call(super::concat::word(&name.to_ascii_lowercase(), self)),
+                        W::StructNew(field),
+                    ]);
                 } else if builtin == Builtin::Text(super::text::Class::MessageField) {
                     let field = self.builtin_instance(builtin);
                     code.extend([
@@ -9204,7 +9238,7 @@ impl<R: Read + Seek> Linker<R> {
                 Body::new(
                     (matches!(
                         builtin,
-                        Builtin::LoggingLevel | super::logging::jul::logger::LOGGER
+                        Builtin::LoggingLevel | super::logging::jul::logger::LOGGER | resource::serialization::CONSTANTS
                     ) || builtin == super::zoned_date_time::Class::ZoneId.builtin()
                         && self.classes.target_release() == 8)
                         .then_some(PAYLOAD),

@@ -86,7 +86,13 @@ fn union_type<'a>(schema: &'a Schema, mut def: Option<&'a SimpleType>) -> Option
 
 // A nested union contributes its members in declaration order. Traverse
 // iteratively so a deeply nested schema cannot exhaust the host stack.
-fn select_member(schema: &Schema, union: &SimpleType, value: &str) -> Option<(Arc<Info>, String)> {
+fn select_member(
+    tree: &Tree,
+    element: Id,
+    schema: &Schema,
+    union: &SimpleType,
+    value: &str,
+) -> Option<(Arc<Info>, String)> {
     let mut seen = std::collections::HashSet::new();
     let mut stack = vec![(union, 0)];
     while let Some((s, index)) = stack.pop() {
@@ -123,13 +129,19 @@ fn select_member(schema: &Schema, union: &SimpleType, value: &str) -> Option<(Ar
         }
         let normalized = normalize(value, mode(schema, &n, def));
         if accepts(schema, &n, def, &normalized) {
-            return Some((Info::new(schema, n, ty, inline), normalized));
+            let info = Info::new(schema, n, ty, inline);
+            if info.has_qnames() && tree.unbound_qname(element, &normalized).is_some() {
+                continue;
+            }
+            return Some((info, normalized));
         }
     }
     None
 }
 
 pub(super) fn typed(
+    tree: &Tree,
+    element: Id,
     schema: &Schema,
     name: NsName,
     ty: Option<&TypeDef>,
@@ -141,7 +153,7 @@ pub(super) fn typed(
         _ => None,
     });
     if let Some(union) = union_type(schema, def)
-        && let Some(result) = select_member(schema, union, value)
+        && let Some(result) = select_member(tree, element, schema, union, value)
     {
         return result;
     }
@@ -178,7 +190,7 @@ impl Tree {
         if union {
             let raw = String::from_utf16_lossy(&raw);
             // Union validation buffers character data until the closing tag.
-            let (info, normalized) = typed(schema, name, ty, None, &raw);
+            let (info, normalized) = typed(self, id, schema, name, ty, None, &raw);
             self.nodes[id].schema_type = Some(info);
             for part in parts {
                 self.discard(part);

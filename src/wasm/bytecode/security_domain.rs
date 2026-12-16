@@ -55,6 +55,9 @@ pub(super) enum Class {
     Permission,
     BasicPermission,
     RuntimePermission,
+    SerializablePermission,
+    NetPermission,
+    LinkPermission,
     PermissionCollection,
     BasicPermissionCollection,
     AccessContext,
@@ -65,6 +68,7 @@ pub(super) enum Class {
     PropertyPermission,
     PropertyPermissionCollection,
     SocketPermission,
+    UrlPermission,
     FilePermission,
     FilePermissionCollection,
     Policy,
@@ -82,7 +86,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 42] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -97,6 +101,9 @@ impl Class {
         Self::Permission,
         Self::BasicPermission,
         Self::RuntimePermission,
+        Self::SerializablePermission,
+        Self::NetPermission,
+        Self::LinkPermission,
         Self::PermissionCollection,
         Self::BasicPermissionCollection,
         Self::AccessContext,
@@ -107,6 +114,7 @@ impl Class {
         Self::PropertyPermission,
         Self::PropertyPermissionCollection,
         Self::SocketPermission,
+        Self::UrlPermission,
         Self::FilePermission,
         Self::FilePermissionCollection,
         Self::Policy,
@@ -138,6 +146,9 @@ impl Class {
             Self::Guard => "java/security/Guard",
             Self::Permission => "java/security/Permission",
             Self::BasicPermission => "java/security/BasicPermission",
+            Self::NetPermission => "java/net/NetPermission",
+            Self::LinkPermission => "java/nio/file/LinkPermission",
+            Self::SerializablePermission => "java/io/SerializablePermission",
             Self::RuntimePermission => "java/lang/RuntimePermission",
             Self::PermissionCollection => "java/security/PermissionCollection",
             Self::BasicPermissionCollection => "java/security/BasicPermissionCollection",
@@ -148,6 +159,7 @@ impl Class {
             Self::PrivilegedException => "java/security/PrivilegedActionException",
             Self::PropertyPermission => "java/util/PropertyPermission",
             Self::PropertyPermissionCollection => "java/util/PropertyPermissionCollection",
+            Self::UrlPermission => "java/net/URLPermission",
             Self::SocketPermission => "java/net/SocketPermission",
             Self::FilePermission => "java/io/FilePermission",
             Self::FilePermissionCollection => "java/io/FilePermissionCollection",
@@ -181,7 +193,7 @@ impl Class {
             Self::BasicPermissionCollection => permission::BASIC_COLLECTION_FIELDS,
             Self::PropertyPermission => permission::PROPERTY_FIELDS,
             Self::PropertyPermissionCollection => permission::PROPERTY_COLLECTION_FIELDS,
-            Self::SocketPermission => &[
+            Self::SocketPermission | Self::UrlPermission => &[
                 ValType::Ref(wasm_encoder::RefType::EXTERNREF),
                 PAYLOAD,
                 ValType::I32,
@@ -203,6 +215,7 @@ impl Class {
             | Self::LegacySunJsse
             | Self::DomainCombiner
             | Self::RuntimePermission
+            | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission
             | Self::SecurityManager
             | Self::Policy
             | Self::DefaultPolicy
@@ -220,8 +233,9 @@ impl Class {
             Self::BasicPermission
             | Self::FilePermission
             | Self::SocketPermission
+            | Self::UrlPermission
             | Self::AllPermission => Self::Permission.builtin(),
-            Self::RuntimePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
+            Self::RuntimePermission | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
             Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
             | Self::FilePermissionCollection
@@ -257,6 +271,7 @@ impl Class {
                 crate::java::classfile::PRIVATE
             }
             Self::RuntimePermission
+            | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission
             | Self::CodeSigner
             | Self::Timestamp
             | Self::Security
@@ -265,6 +280,7 @@ impl Class {
             | Self::SunSha1Prng
             | Self::SunNativePrng
             | Self::SocketPermission
+            | Self::UrlPermission
             | Self::FilePermission
             | Self::PropertyPermission
             | Self::Permissions

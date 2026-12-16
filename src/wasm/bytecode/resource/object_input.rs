@@ -3,6 +3,8 @@
 pub(in crate::wasm::bytecode) mod block;
 pub(in crate::wasm::bytecode) mod graph;
 
+mod validation;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -29,6 +31,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I64,
     ValType::I32,
+    PAYLOAD,
 ];
 const FILTER: u32 = 7;
 const FILTER_SET: u32 = 8;
@@ -64,6 +67,7 @@ const OVERRIDE_METHOD: &str = "readObjectOverride";
 pub(in crate::wasm::bytecode) enum Method {
     GetFilter,
     SetFilter,
+    RegisterValidation,
     Init(bool),
     Header,
     ResolveClass,
@@ -111,6 +115,11 @@ impl Method {
         ("readUnshared", OBJECT, Self::Object { shared: false }),
         (OVERRIDE_METHOD, OBJECT, Self::Override),
         ("defaultReadObject", VOID, Self::DefaultFields),
+        (
+            "registerValidation",
+            "(Ljava/io/ObjectInputValidation;I)V",
+            Self::RegisterValidation,
+        ),
         (
             "readFields",
             "()Ljava/io/ObjectInputStream$GetField;",
@@ -178,6 +187,10 @@ impl Method {
     pub fn checked(self) -> &'static [&'static str] {
         match self {
             Self::GetFilter | Self::SetFilter | Self::EnableSubstitution => &[],
+            Self::RegisterValidation => &[
+                "java/io/NotActiveException",
+                "java/io/InvalidObjectException",
+            ],
             Self::Header => &["java/io/IOException", "java/io/StreamCorruptedException"],
             Self::Object { .. }
             | Self::Override
@@ -200,6 +213,7 @@ impl Method {
             put(class, FILTER, 0, [W::Call(get)], &mut code);
         }
         let locals = match self {
+            Self::RegisterValidation => validation::register(class, linker, &mut code),
             Self::EnableSubstitution => {
                 field(class, SUBSTITUTION_ENABLED, 0, &mut code);
                 put(class, SUBSTITUTION_ENABLED, 0, [W::LocalGet(1)], &mut code);
@@ -578,7 +592,7 @@ fn read_object<R: Read + Seek>(
     ]);
     hex_error("invalid type code: ", &[(token, 2)], message, linker, code)?;
     code.push(W::End);
-    graph::start(input, block, mode, message, shared, linker, code);
+    graph::start(input, block, mode, message, failure, shared, linker, code)?;
     Ok(vec![
         PAYLOAD,
         ValType::I32,

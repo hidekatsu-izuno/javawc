@@ -34,6 +34,50 @@ use crate::wasm::bytecode::{
     sam,
 };
 
+pub(in crate::wasm::bytecode) const CONSTANTS: Builtin = Builtin::Serialization(Class::Constants);
+pub(in crate::wasm::bytecode) const PERMISSION: Builtin =
+    Builtin::SecurityDomain(crate::wasm::bytecode::security_domain::Class::SerializablePermission);
+
+pub(in crate::wasm::bytecode) fn permission_names(release: u16) -> &'static [&'static str] {
+    const NAMES: &[&str] = &[
+        "SUBSTITUTION_PERMISSION",
+        "SUBCLASS_IMPLEMENTATION_PERMISSION",
+        "SERIAL_FILTER_PERMISSION",
+    ];
+    &NAMES[..if release < 9 { 2 } else { 3 }]
+}
+
+pub(in crate::wasm::bytecode) fn permission_constant<R: Read + Seek>(
+    class: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let name = match name {
+        "SUBSTITUTION_PERMISSION" => "enableSubstitution",
+        "SUBCLASS_IMPLEMENTATION_PERMISSION" => "enableSubclassImplementation",
+        "SERIAL_FILTER_PERMISSION" => "serialFilter",
+        _ => unreachable!(),
+    };
+    let owner = linker.builtin_instance(PERMISSION);
+    let init = crate::java::classfile::MethodRef {
+        class: PERMISSION.name().into(),
+        name: "<init>".into(),
+        descriptor: "(Ljava/lang/String;)V".into(),
+    };
+    let ctor = linker
+        .construct(class, &init, owner, owner)?
+        .expect("SerializablePermission constructor");
+    code.extend([
+        W::StructNewDefault(owner),
+        W::LocalTee(0),
+        W::Call(concat::word(name, linker)),
+        W::Call(ctor),
+        W::LocalGet(0),
+    ]);
+    Ok(())
+}
+
 pub(in crate::wasm::bytecode) const DESCRIPTOR: Builtin = Builtin::Serialization(Class::Descriptor);
 pub(in crate::wasm::bytecode) const MEMBER: Builtin = Builtin::Serialization(Class::Field);
 pub(super) const SC_EXTERNALIZABLE: i32 = 0x04;
@@ -85,6 +129,9 @@ impl Target {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Constants,
+    Validation,
+    ValidationNode,
     PatternFilter,
     FilterConfig,
     Filter,
@@ -105,7 +152,10 @@ pub(in crate::wasm::bytecode) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
+        Self::Constants,
+        Self::Validation,
+        Self::ValidationNode,
         Self::PatternFilter,
         Self::FilterConfig,
         Self::Filter,
@@ -127,6 +177,9 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Constants => "java/io/ObjectStreamConstants",
+            Self::Validation => "java/io/ObjectInputValidation",
+            Self::ValidationNode => "javawc/internal/ObjectValidationNode",
             Self::PatternFilter => "javawc/internal/PatternFilter",
             Self::FilterConfig => "java/io/ObjectInputFilter$Config",
             Self::Filter => "java/io/ObjectInputFilter",
@@ -149,8 +202,12 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Filter | Self::FilterInfo => PUBLIC | INTERFACE | ABSTRACT,
-            Self::PatternFilter | Self::FilterValues | Self::CdiClient => FINAL,
+            Self::Validation | Self::Constants | Self::Filter | Self::FilterInfo => {
+                PUBLIC | INTERFACE | ABSTRACT
+            }
+            Self::ValidationNode | Self::PatternFilter | Self::FilterValues | Self::CdiClient => {
+                FINAL
+            }
             Self::FilterStatus => PUBLIC | FINAL | crate::java::classfile::ENUM,
             Self::FilterConfig | Self::Descriptor | Self::Lambda => PUBLIC | FINAL,
             Self::Field => PUBLIC,
@@ -183,7 +240,13 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Self::FilterConfig | Self::Filter | Self::FilterInfo | Self::FilterStatus => &[],
+            Self::Validation
+            | Self::Constants
+            | Self::FilterConfig
+            | Self::Filter
+            | Self::FilterInfo
+            | Self::FilterStatus => &[],
+            Self::ValidationNode => &[PAYLOAD, ValType::I32, PAYLOAD],
             Self::PatternFilter => &[PAYLOAD, filter::EXTERN],
             Self::FilterValues => &[
                 PAYLOAD,
@@ -268,6 +331,7 @@ impl Method {
         (Class::PatternFilter, "toString", "()Ljava/lang/String;") => Self::FilterText,
         (Class::FilterConfig, "getSerialFilter", "()Ljava/io/ObjectInputFilter;") => Self::GetSerialFilter,
         (Class::FilterConfig, "setSerialFilter", "(Ljava/io/ObjectInputFilter;)V") => Self::SetSerialFilter,
+        (Class::Validation, "validateObject", "()V") => Self::Check,
         (Class::Filter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::Check,
         (Class::FilterStatus, "values", "()[Ljava/io/ObjectInputFilter$Status;") => Self::StatusValues,
         (Class::FilterStatus, "valueOf", "(Ljava/lang/String;)Ljava/io/ObjectInputFilter$Status;") => Self::StatusValueOf,

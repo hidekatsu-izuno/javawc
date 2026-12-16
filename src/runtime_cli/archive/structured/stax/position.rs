@@ -24,7 +24,7 @@ impl Position {
         offset: -1,
     };
 
-    fn advance(&mut self, bytes: &[u8]) {
+    pub(in super::super) fn advance(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             if byte & 0xc0 == 0x80 {
                 continue;

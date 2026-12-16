@@ -16,6 +16,8 @@
 
 //! Guest bindings for the shared Java collation implementation.
 
+mod cursor;
+
 use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
 use javawc::java::{
     JavaVersion,
@@ -31,6 +33,7 @@ use super::{
 
 type Object = Rooted<StructRef>;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    cursor::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::DirectoryListing.name(),

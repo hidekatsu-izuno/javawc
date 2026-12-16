@@ -162,7 +162,7 @@ impl Memory {
         Some((base, base.checked_add(bytes)?))
     }
 
-    fn allocate(&mut self, bytes: i64) -> i64 {
+    pub(super) fn allocate(&mut self, bytes: i64) -> i64 {
         self.allocate_region(bytes, Region::Allocation)
     }
 

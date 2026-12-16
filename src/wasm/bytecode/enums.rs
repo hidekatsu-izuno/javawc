@@ -183,6 +183,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         }
         super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
         Builtin::LocalDate(class) => class.enum_names(),
+        Builtin::Text(super::text::Class::ListType) if release >= 22 => Some(&["STANDARD", "OR", "UNIT"]),
+        Builtin::Text(super::text::Class::ListStyle) if release >= 22 => Some(&["FULL", "SHORT", "NARROW"]),
+        Builtin::Text(super::text::Class::NormalizerForm) => Some(&["NFD", "NFC", "NFKD", "NFKC"]),
         Builtin::Text(super::text::Class::NumberStyle) if release >= 12 => Some(&["SHORT", "LONG"]),
         Builtin::Collections(super::collections::Class::IsoCountryCode) if release >= 9 => {
             Some(&["PART1_ALPHA2", "PART1_ALPHA3", "PART3"])

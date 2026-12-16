@@ -6,15 +6,17 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::java::classfile::{
-    ABSTRACT, BRIDGE, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC,
+    ABSTRACT, BRIDGE, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC,
 };
-use crate::wasm::archive_runtime::Import;
+use crate::wasm::archive_runtime::{Import, collation_cursor as op};
 
 use super::{
     Builtin, Class, Linker, NULL_REF, PAYLOAD, cast, concat, exceptions, nonnull, put, read,
     standard, virtual_call,
 };
-use Class::{CollationKey, Collator, RuleBasedCollationKey, RuleBasedCollator};
+use Class::{
+    CollationElementIterator, CollationKey, Collator, RuleBasedCollationKey, RuleBasedCollator,
+};
 
 const TABLE: u32 = 0;
 const STRENGTH: u32 = 1;
@@ -51,6 +53,9 @@ pub(in crate::wasm::bytecode) enum Method {
     KeyEquals,
     KeyHash,
     KeyBytes,
+    Cursor(bool, bool),
+    Move(i32),
+    Component(i32),
 }
 
 impl Method {
@@ -75,6 +80,19 @@ impl Method {
         (RuleBasedCollator, "getRules", "()Ljava/lang/String;") => Self::Rules,
         (RuleBasedCollator, "hashCode", "()I") => Self::Hash,
         (RuleBasedCollator, "getCollationKey", "(Ljava/lang/String;)Ljava/text/CollationKey;") => Self::CreateKey,
+        (RuleBasedCollator, "getCollationElementIterator", "(Ljava/lang/String;)Ljava/text/CollationElementIterator;") => Self::Cursor(true,false),
+        (RuleBasedCollator, "getCollationElementIterator", "(Ljava/text/CharacterIterator;)Ljava/text/CollationElementIterator;") => Self::Cursor(true,true),
+        (CollationElementIterator, "setText", "(Ljava/lang/String;)V") => Self::Cursor(false,false),
+        (CollationElementIterator, "setText", "(Ljava/text/CharacterIterator;)V") => Self::Cursor(false,true),
+        (CollationElementIterator, "next", "()I") => Self::Move(op::NEXT),
+        (CollationElementIterator, "previous", "()I") => Self::Move(op::PREVIOUS),
+        (CollationElementIterator, "reset", "()V") => Self::Move(op::RESET),
+        (CollationElementIterator, "setOffset", "(I)V") => Self::Move(op::SET),
+        (CollationElementIterator, "getOffset", "()I") => Self::Move(op::GET),
+        (CollationElementIterator, "getMaxExpansion", "(I)I") => Self::Move(op::MAX),
+        (CollationElementIterator, "primaryOrder", "(I)I") => Self::Component(16),
+        (CollationElementIterator, "secondaryOrder", "(I)S") => Self::Component(8),
+        (CollationElementIterator, "tertiaryOrder", "(I)S") => Self::Component(0),
         (CollationKey, "<init>", "(Ljava/lang/String;)V") => Self::KeyInit,
         (CollationKey, "getSourceString", "()Ljava/lang/String;") => Self::KeySource,
         (CollationKey, "compareTo", KEY_COMPARE) => Self::Abstract,
@@ -91,6 +109,7 @@ impl Method {
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Init | Self::KeyInit => PROTECTED,
             Self::Factory(true) => PUBLIC | STATIC,
+            Self::Component(_) => PUBLIC | STATIC | FINAL,
             Self::Factory(false) | Self::Available => PUBLIC | STATIC | SYNCHRONIZED,
             Self::Compare | Self::CreateKey | Self::Configuration(_, _) => PUBLIC | SYNCHRONIZED,
             Self::KeyBridge => PUBLIC | BRIDGE | SYNTHETIC,
@@ -108,6 +127,72 @@ impl Method {
         let release = W::I32Const(i32::from(linker.classes.target_release()));
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Component(shift) => {
+                code.extend([W::LocalGet(0), W::I32Const(shift), W::I32ShrU]);
+                if shift != 16 {
+                    code.extend([W::I32Const(255), W::I32And]);
+                }
+            }
+            Self::Move(operation) => {
+                read(class, 0, 1, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::I32Const(operation),
+                    if matches!(operation, op::SET | op::MAX) {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                ]);
+                for field in [STRENGTH, DECOMPOSITION] {
+                    read(class, 0, 0, code);
+                    code.extend([
+                        cast(collator),
+                        W::StructGet {
+                            struct_type_index: collator,
+                            field_index: field,
+                        },
+                    ]);
+                }
+                code.push(W::Call(linker.import(Import::CollationMove)));
+                if operation == op::SET {
+                    code.push(W::If(BlockType::Empty));
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::IllegalArgumentException),
+                    ));
+                    code.push(W::End);
+                } else if operation == op::RESET {
+                    code.push(W::Drop);
+                }
+                // NormalizerBase clones the source passed to its constructor.
+                // A subsequent setText(CharacterIterator) uses the original
+                // iterator and moves its index as input is consumed.
+                if matches!(operation, op::NEXT | op::PREVIOUS | op::RESET | op::SET) {
+                    read(class, 0, 2, code);
+                    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                    read(class, 0, 2, code);
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(
+                            CollationElementIterator.builtin(),
+                            "getOffset",
+                            "()I",
+                            linker,
+                        )?),
+                        W::Call(virtual_call(
+                            Class::CharacterIterator.builtin(),
+                            "setIndex",
+                            "(I)C",
+                            linker,
+                        )?),
+                        W::Drop,
+                        W::End,
+                    ]);
+                }
+            }
+            Self::Cursor(create, iterator) => {
+                return cursor(class, collator, create, iterator, linker, code);
+            }
             Self::Init => {
                 put(class, 0, STRENGTH, W::I32Const(2), code);
                 put(class, 0, DECOMPOSITION, W::I32Const(1), code);
@@ -356,4 +441,116 @@ fn exact_class<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>
         W::End,
     ]);
     Ok(())
+}
+
+// Cursor field zero retains the owner so changes to strength and
+// decomposition are visible on the next step.
+fn cursor<R: Read + Seek>(
+    class: u32,
+    collator: u32,
+    create: bool,
+    iterator: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(1, linker, code);
+    let chars = linker.classes.load("[C")?;
+    let mut locals = vec![PAYLOAD];
+    if create {
+        code.extend([W::LocalGet(0), W::LocalTee(2)]);
+    } else {
+        read(class, 0, 0, code);
+        code.extend([W::LocalSet(2), W::LocalGet(0), cast(class)]);
+    }
+    if iterator {
+        let ci = Class::CharacterIterator.builtin();
+        let start = virtual_call(ci, "getBeginIndex", "()I", linker)?;
+        let end = virtual_call(ci, "getEndIndex", "()I", linker)?;
+        let index = virtual_call(ci, "getIndex", "()I", linker)?;
+        let set = virtual_call(ci, "setIndex", "(I)C", linker)?;
+        // Save and restore the caller's index. U+FFFF can be a data unit.
+        locals.extend([
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            ValType::I32,
+            PAYLOAD,
+        ]);
+        code.extend([
+            W::LocalGet(1),
+            W::Call(index),
+            W::LocalSet(3),
+            W::LocalGet(1),
+            W::Call(start),
+            W::LocalSet(4),
+            W::LocalGet(1),
+            W::Call(end),
+            W::LocalGet(4),
+            W::I32Sub,
+            W::LocalTee(5),
+            W::ArrayNewDefault(chars),
+            W::LocalSet(7),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(6),
+            W::LocalGet(5),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(7),
+            cast(chars),
+            W::LocalGet(6),
+            W::LocalGet(1),
+            W::LocalGet(4),
+            W::LocalGet(6),
+            W::I32Add,
+            W::Call(set),
+            W::ArraySet(chars),
+            W::LocalGet(6),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(6),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(1),
+            W::LocalGet(3),
+            W::Call(set),
+            W::Drop,
+            W::LocalGet(7),
+            cast(chars),
+            W::LocalGet(4),
+        ]);
+    } else {
+        code.extend(standard::text(1, linker.runtime_string(), chars));
+        code.push(W::I32Const(0));
+    }
+    read(collator, 2, TABLE, code);
+    read(collator, 2, DECOMPOSITION, code);
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::CollationCursor)),
+    ]);
+    if create {
+        code.push(W::RefNull(NULL_REF));
+        code.push(W::StructNew(
+            linker.builtin_instance(CollationElementIterator.builtin()),
+        ));
+    } else {
+        code.push(W::StructSet {
+            struct_type_index: class,
+            field_index: 1,
+        });
+        put(
+            class,
+            0,
+            2,
+            if iterator {
+                W::LocalGet(1)
+            } else {
+                W::RefNull(NULL_REF)
+            },
+            code,
+        );
+    }
+    Ok(locals)
 }

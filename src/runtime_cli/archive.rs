@@ -394,9 +394,9 @@ pub(super) type Service<T> = fn(
 
 // A native launcher evaluates its selection at compile time. The resulting
 // function-pointer table has no references to unneeded registration routines.
-pub(super) const SERVICE_COUNT: usize = 74;
-pub(super) const fn services<T: 'static>() -> [Service<T>; SERVICE_COUNT] {
-    [
+pub(super) const SERVICE_COUNT: usize = services::<()>().len();
+pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
+    &[
         |l, r, _, e| request_context::link(l, r, e),
         |l, _, _, _| array_order::link(l),
         |l, _, _, _| array_wire::link(l),
@@ -452,6 +452,7 @@ pub(super) const fn services<T: 'static>() -> [Service<T>; SERVICE_COUNT] {
         |l, r, _, _| form_url::link(l, r),
         |l, _, _, _| stream_tokenizer::link(l),
         |l, r, _, _| filesystem::link(l, r),
+        |l, r, _, _| super::datagrams::archive::link(l, move |value| &mut r(value).nio_sockets),
         |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| &mut r(value).nio_sockets),
         |l, _, _, _| floating_parse::link(l),
         |l, _, _, _| instant::link(l),

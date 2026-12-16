@@ -12,6 +12,55 @@ pub(super) use types::Info;
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 
 impl Xml {
+    // The validation reader has already built the tree. Read namespace
+    // hints here without serializing and reparsing the instance document.
+    pub(in super::super) fn schema_hint(&self) -> Option<(Option<String>, Option<String>)> {
+        self.with_tree(|at, tree| {
+            let root = if tree.nodes[at.id].code() == doc::ELEMENT {
+                at.id
+            } else {
+                tree.root(at.id)?
+            };
+            let element = &tree.nodes[root];
+            let ns = element
+                .name()?
+                .namespace
+                .as_ref()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let key = if ns.is_some() {
+                "schemaLocation"
+            } else {
+                "noNamespaceSchemaLocation"
+            };
+            let location = element
+                .attributes()
+                .iter()
+                .copied()
+                .find(|&id| {
+                    matches_name(
+                        &tree.attribute(id).name,
+                        key,
+                        Some("http://www.w3.org/2001/XMLSchema-instance"),
+                    )
+                })
+                .and_then(|id| {
+                    let list = String::from_utf16(&tree.attribute_value(id)).ok()?;
+                    let Some(ns) = &ns else {
+                        return Some(list.trim().to_owned());
+                    };
+                    let mut words = list.split_ascii_whitespace();
+                    while let (Some(name), Some(value)) = (words.next(), words.next()) {
+                        if name == ns {
+                            return Some(value.to_owned());
+                        }
+                    }
+                    None
+                });
+            Some((ns, location))
+        })
+    }
+
     pub(in super::super) fn schema_source(&self) -> Option<Vec<u8>> {
         self.with_tree(|at, tree| {
             let root = if tree.nodes[at.id].code() == doc::ELEMENT {
@@ -29,7 +78,10 @@ impl Xml {
             let (root, original) = if tree.nodes[at.id].code() == doc::ELEMENT {
                 (at.id, Vec::new())
             } else {
-                (tree.root(at.id)?, std::mem::take(&mut tree.schema_locations))
+                (
+                    tree.root(at.id)?,
+                    std::mem::take(&mut tree.schema_locations),
+                )
             };
             let input = transform::schema_input(tree, root)?;
             let mut errors =
@@ -58,6 +110,28 @@ fn children(ty: &TypeDef) -> &[ElementDef] {
 }
 
 impl Tree {
+    // Resolve against the original DOM, where "xsi" may be an application
+    // prefix. The validation serializer reserves it for schema-instance.
+    fn qname_value(&self, id: Id, value: &str) -> Option<NsName> {
+        let (prefix, local) = split_name(value.trim());
+        let uri = match prefix {
+            Some("xml") => "http://www.w3.org/XML/1998/namespace".to_owned(),
+            _ => match self.namespace_for(id, prefix) {
+                Some(v) => String::from_utf16(&v).ok()?,
+                None if prefix.is_none() => String::new(),
+                None => return None,
+            },
+        };
+        Some(NsName::new(uri, local))
+    }
+
+    fn unbound_qname<'a>(&self, id: Id, value: &'a str) -> Option<&'a str> {
+        value.split_ascii_whitespace().find_map(|token| {
+            let (prefix, _) = token.split_once(':')?;
+            self.qname_value(id, token).is_none().then_some(prefix)
+        })
+    }
+
     fn xsi_type(&self, id: Id) -> Option<NsName> {
         let attr = self.nodes[id].attributes().iter().copied().find(|&a| {
             matches_name(
@@ -67,16 +141,16 @@ impl Tree {
             )
         })?;
         let value = String::from_utf16(&self.attribute_value(attr)).ok()?;
-        let (prefix, local) = split_name(value.trim());
-        let ns = match self.namespace_for(id, prefix) {
-            Some(v) => String::from_utf16(&v).ok()?,
-            None if prefix.is_none() => String::new(),
-            None => return None,
-        };
-        Some(NsName::new(ns, local))
+        self.qname_value(id, &value)
     }
 
-    fn annotate(&mut self, root: Id, schema: &Schema, errors: &mut Vec<Diagnostic>, original: &[Span]) {
+    fn annotate(
+        &mut self,
+        root: Id,
+        schema: &Schema,
+        errors: &mut Vec<Diagnostic>,
+        original: &[Span],
+    ) {
         let mut starts = original.iter();
         let mut pending: Vec<(Id, Option<&TypeDef>)> = vec![(root, None)];
         while let Some((id, parent)) = pending.pop() {
@@ -115,7 +189,7 @@ impl Tree {
                 let ty = schema.type_ns(&n.namespace_uri, &n.local_name);
                 if Info::new(schema, n.clone(), ty, None).blocked(schema, rule) {
                     errors.push(Diagnostic {
-                        ids:source.and_then(|span|span.ids(false)),
+                        ids: source.and_then(|span| span.ids(false)),
                         position,
                         message: Arc::from(format!(
                             "Element {local} blocks substitution by {}",
@@ -155,6 +229,19 @@ impl Tree {
                 self.insert(id, text, None);
             }
             self.typed_content(schema, id, name, ty);
+            if self.nodes[id]
+                .schema_type
+                .as_ref()
+                .is_some_and(|info| info.has_qnames())
+                && let Some(text) = self.text(id)
+                && let Some(prefix) = self.unbound_qname(id, &String::from_utf16_lossy(&text))
+            {
+                errors.push(Diagnostic {
+                    ids: source.and_then(|span| span.ids(true)),
+                    position: source.map_or(position, |span| span.end),
+                    message: Arc::from(format!("Undeclared QName prefix {prefix}")),
+                });
+            }
             let mut current = ty;
             let mut seen = std::collections::HashSet::new();
             let mut declared = std::collections::HashSet::new();
@@ -210,8 +297,25 @@ impl Tree {
                     });
                     let definition = schema.type_ns(&n.namespace_uri, &n.local_name);
                     let raw = String::from_utf16_lossy(&self.attribute_value(a));
-                    let (info, normalized) =
-                        values::typed(schema, n, definition, attr.inline_type.as_deref(), &raw);
+                    let (info, normalized) = values::typed(
+                        self,
+                        id,
+                        schema,
+                        n,
+                        definition,
+                        attr.inline_type.as_deref(),
+                        &raw,
+                    );
+                    if info.has_qnames()
+                        && self.attribute(a).specified
+                        && let Some(prefix) = self.unbound_qname(id, &normalized)
+                    {
+                        errors.push(Diagnostic {
+                            ids: source.and_then(|span| span.ids(false)),
+                            position,
+                            message: Arc::from(format!("Undeclared QName prefix {prefix}")),
+                        });
+                    }
                     if raw != normalized {
                         let specified = self.attribute(a).specified;
                         self.set_attribute_value(a, Some(normalized.encode_utf16().collect()));

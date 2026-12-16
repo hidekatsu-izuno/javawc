@@ -1026,7 +1026,14 @@ fn parse_xml_with_subset(
     tree.metadata.input_encoding = initial
         .or_else(|| (flags & doc::PARSE_LS != 0).then_some("UTF-16"))
         .map(str::to_owned);
-    let (input, mut doctype) = dtd::prepare(bytes, flags & doc::PARSE_SKIP_COMMENTS != 0, external).ok()?;
+    let mut original = super::validation::locations::Original::default();
+    let tracked = flags & doc::PARSE_SCHEMA_LOCATIONS != 0;
+    let (input, mut doctype) = dtd::prepare(
+        bytes,
+        flags & doc::PARSE_SKIP_COMMENTS != 0,
+        external,
+        tracked.then_some(&mut original),
+    ).ok()?;
     let mut builder = Builder {
         declarations: doctype.as_ref().map(|(info, _)| info.attributes.clone()),
         element_only: doctype.as_mut()
@@ -1035,7 +1042,8 @@ fn parse_xml_with_subset(
         ..Builder::default()
     };
     let ls = flags & doc::PARSE_LS != 0;
-    let parsed = if flags & doc::PARSE_SCHEMA_LOCATIONS != 0 {
+    tree.schema_locations = original.spans;
+    let parsed = if tracked && tree.schema_locations.is_empty() {
         let mut spans = Vec::new();
         let result = super::validation::locations::track(input.as_ref(), &mut spans, |event| {
             builder.accept(&mut tree, event, flags, false)

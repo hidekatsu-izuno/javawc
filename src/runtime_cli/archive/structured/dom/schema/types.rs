@@ -126,6 +126,10 @@ impl Info {
         }
     }
 
+    pub(super) fn has_qnames(&self) -> bool {
+        self.derived(XSD, Some("QName"), 0)
+    }
+
     pub(super) fn blocked(&self, schema: &Schema, rule: &ElementDef) -> bool {
         let Some(declared) = &rule.type_ns else {
             return false;

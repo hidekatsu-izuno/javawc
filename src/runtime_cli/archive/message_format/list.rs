@@ -1,5 +1,6 @@
-//! FULL patterns extracted by tools/MessageListPatterns.java on JDK 25.
+//! List patterns extracted by tools/MessageListPatterns.java on JDK 25.
 use super::*;
+use std::borrow::Cow;
 use std::{collections::HashMap, fmt::Write, sync::LazyLock};
 
 static PATTERNS: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
@@ -22,11 +23,15 @@ pub(super) enum Kind {
 
 pub(super) struct List {
     pub kind: Kind,
-    patterns: [&'static str; 5],
+    patterns: [Cow<'static, str>; 5],
 }
 
 impl List {
     pub fn new(location: &[String; 4], kind: Kind) -> Self {
+        Self::styled(location, kind, 0)
+    }
+
+    fn styled(location: &[String; 4], kind: Kind, style: usize) -> Self {
         let [language, script, country, variant] = location.each_ref().map(String::as_str);
         let language = match language {
             "iw" => "he",
@@ -55,7 +60,7 @@ impl List {
             .chain([language, "und"])
             .find_map(|key| PATTERNS.get(key))
             .expect("JDK list root");
-        let mut fields = row.split('\t');
+        let mut fields = row.split('\t').skip(style * 15);
         let groups: [[&str; 5]; 3] =
             std::array::from_fn(|_| std::array::from_fn(|_| fields.next().unwrap()));
         let patterns = groups[kind as usize];
@@ -67,11 +72,42 @@ impl List {
         } else {
             Kind::Unit
         };
-        Self { kind, patterns }
+        Self {
+            kind,
+            patterns: patterns.map(Cow::Borrowed),
+        }
+    }
+
+    fn custom(mut patterns: [String; 5]) -> Option<Self> {
+        if patterns
+            .iter()
+            .any(|s| s.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']))
+        {
+            return None;
+        }
+        let (before, rest) = patterns[0].split_once("{0}")?;
+        let between = rest.strip_suffix("{1}")?;
+        patterns[1].strip_prefix("{0}")?.strip_suffix("{1}")?;
+        let (last, after) = patterns[2].strip_prefix("{0}")?.split_once("{1}")?;
+        let two = format!("{before}{{0}}{last}{{1}}{after}");
+        let three = format!("{before}{{0}}{between}{{1}}{last}{{2}}{after}");
+        for (i, default) in [(3, two), (4, three)] {
+            if patterns[i].is_empty() {
+                patterns[i] = default;
+            }
+            let mut rest = patterns[i].as_str();
+            for marker in &["{0}", "{1}", "{2}"][..i - 1] {
+                rest = rest.split_once(*marker)?.1;
+            }
+        }
+        Some(Self {
+            kind: Kind::Standard,
+            patterns: patterns.map(Cow::Owned),
+        })
     }
 
     fn pattern(&self, count: usize) -> String {
-        let [start, middle, end, two, three] = self.patterns;
+        let [start, middle, end, two, three] = self.patterns.each_ref().map(|p| p.as_ref());
         match count {
             1 => "{0}".into(),
             2 => two.into(),
@@ -89,9 +125,12 @@ impl List {
     }
 
     pub fn parse(&self, text: &[u16]) -> (Vec<Vec<u16>>, usize) {
-        let [start, middle, end, two, three] = self.patterns;
+        let [start, middle, end, two, three] = self.patterns.each_ref().map(|p| p.as_ref());
         let separator = |pattern: &str| {
-            pattern[3..]
+            pattern
+                .split_once("{0}")
+                .unwrap()
+                .1
                 .split_once("{1}")
                 .unwrap()
                 .0
@@ -105,6 +144,11 @@ impl List {
         let first = separator(start);
         let last = separator(end);
         let middle = separator(middle);
+        if first.is_empty() || last.is_empty() || middle.is_empty() {
+            return split(two, text)
+                .or_else(|| split(three, text))
+                .unwrap_or_else(|| (vec![text.to_vec()], text.len()));
+        }
         let left = text
             .windows(first.len())
             .enumerate()
@@ -133,7 +177,15 @@ impl List {
 // Match the literal separators in a generated pattern at UTF-16 offsets,
 // retaining lone surrogates in list elements.
 fn split(mut pattern: &str, text: &[u16]) -> Option<(Vec<Vec<u16>>, usize)> {
-    let mut cursor = 0;
+    let prefix = pattern
+        .split_once("{0}")?
+        .0
+        .encode_utf16()
+        .collect::<Vec<_>>();
+    if !text.starts_with(&prefix) {
+        return None;
+    }
+    let mut cursor = prefix.len();
     let mut values = Vec::new();
     while let Some((_, tail)) = pattern.split_once('}') {
         let end = tail.find('{').unwrap_or(tail.len());
@@ -170,4 +222,70 @@ pub(super) fn pattern<T>(
     // A nested MessageFormat reports the first argument over the JDK limit.
     let text = list.pattern(count.clamp(1, 10001) as usize);
     char_array(&mut caller, &template, text.encode_utf16())
+}
+
+pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ListCustom.name(),
+        |mut caller: Caller<'_, T>, array: GuestArray| -> Result<Option<Handle>> {
+            if array.len(&caller)? != 5 {
+                return Ok(None);
+            }
+            let mut patterns: [String; 5] = Default::default();
+            for (i, pattern) in patterns.iter_mut().enumerate() {
+                let value = array.get(&mut caller, i as u32)?;
+                if value.anyref().flatten().is_none() {
+                    return Ok(None);
+                }
+                *pattern = String::from_utf16_lossy(&locale::read_string(&mut caller, value)?);
+            }
+            let Some(list) = List::custom(patterns) else {
+                return Ok(None);
+            };
+            let format = Format::List(std::sync::Arc::new(list));
+            Ok(Some(ExternRef::new(
+                &mut caller,
+                Program::adapter(&format),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ListCreate.name(),
+        |mut caller: Caller<'_, T>, locale: Object, kind: i32, style: i32| -> Result<Handle> {
+            let location = locale::decimal_locale(&mut caller, &locale)?;
+            let kind = [Kind::Standard, Kind::Or, Kind::Unit]
+                .get(kind as usize)
+                .copied()
+                .context("invalid list type")?;
+            wasmtime::ensure!((0..3).contains(&style), "invalid list style");
+            let format = Format::List(std::sync::Arc::new(List::styled(
+                &location,
+                kind,
+                style as usize,
+            )));
+            ExternRef::new(&mut caller, Program::adapter(&format))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ListPattern.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         template: GuestArray,
+         index: i32|
+         -> Result<GuestArray> {
+            let Some(Part::Argument {
+                format: Format::List(list),
+                ..
+            }) = program(&caller, &handle)?.parts.first()
+            else {
+                wasmtime::bail!("invalid ListFormat adapter")
+            };
+            let pattern = list.patterns[index as usize].clone();
+            char_array(&mut caller, &template, pattern.encode_utf16())
+        },
+    )?;
+    Ok(())
 }

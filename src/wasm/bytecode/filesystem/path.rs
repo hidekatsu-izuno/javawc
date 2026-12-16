@@ -77,6 +77,7 @@ pub(in crate::wasm::bytecode) enum Class {
     FileSystemNotFound,
     FileSystemAlreadyExists,
     ClosedFileSystem,
+    ClosedDirectoryStream,
     ProviderNotFound,
     PatternSyntax,
     Files,
@@ -97,6 +98,7 @@ pub(in crate::wasm::bytecode) enum Class {
     OpenOption,
     CopyOption,
     DirectoryStream,
+    SecureDirectoryStream,
     FileVisitor,
     SimpleFileVisitor,
     FileVisitResult,
@@ -155,6 +157,7 @@ impl Class {
         Self::FileSystemNotFound,
         Self::FileSystemAlreadyExists,
         Self::ClosedFileSystem,
+        Self::ClosedDirectoryStream,
         Self::ProviderNotFound,
         Self::PatternSyntax,
         Self::Files,
@@ -188,6 +191,7 @@ impl Class {
         Self::OpenOption,
         Self::CopyOption,
         Self::DirectoryStream,
+        Self::SecureDirectoryStream,
         Self::FileVisitor,
         Self::SimpleFileVisitor,
         Self::FileVisitResult,
@@ -364,6 +368,7 @@ impl Class {
             Self::WasiMatcher => "javawc/internal/WasiPathMatcher",
             Self::FileSystemNotFound => "java/nio/file/FileSystemNotFoundException",
             Self::FileSystemAlreadyExists => "java/nio/file/FileSystemAlreadyExistsException",
+            Self::ClosedDirectoryStream => "java/nio/file/ClosedDirectoryStreamException",
             Self::ClosedFileSystem => "java/nio/file/ClosedFileSystemException",
             Self::ProviderNotFound => "java/nio/file/ProviderNotFoundException",
             Self::PatternSyntax => "java/util/regex/PatternSyntaxException",
@@ -385,6 +390,7 @@ impl Class {
             Self::OpenOption => "java/nio/file/OpenOption",
             Self::CopyOption => "java/nio/file/CopyOption",
             Self::DirectoryStream => "java/nio/file/DirectoryStream",
+            Self::SecureDirectoryStream => "java/nio/file/SecureDirectoryStream",
             Self::FileVisitor => "java/nio/file/FileVisitor",
             Self::SimpleFileVisitor => "java/nio/file/SimpleFileVisitor",
             Self::FileVisitResult => "java/nio/file/FileVisitResult",
@@ -416,6 +422,7 @@ impl Class {
             | Self::OpenOption
             | Self::CopyOption
             | Self::DirectoryStream
+            | Self::SecureDirectoryStream
             | Self::FileAttribute
             | Self::FileVisitor
             | Self::DirectoryFilter => PUBLIC | INTERFACE | ABSTRACT,
@@ -463,6 +470,7 @@ impl Class {
             | Self::FileSystemNotFound
             | Self::FileSystemAlreadyExists
             | Self::ClosedFileSystem
+            | Self::ClosedDirectoryStream
             | Self::ProviderNotFound
             | Self::PatternSyntax => PUBLIC,
         }
@@ -491,7 +499,7 @@ impl Class {
             Self::FileSystemNotFound | Self::FileSystemAlreadyExists | Self::ProviderNotFound => {
                 Builtin::RuntimeException
             }
-            Self::ClosedFileSystem | Self::Watch(watch::Kind::Closed) => {
+            Self::ClosedDirectoryStream | Self::ClosedFileSystem | Self::Watch(watch::Kind::Closed) => {
                 Builtin::IllegalStateException
             }
             Self::BasicFile(basic::Kind::PosixView | basic::Kind::DosView) => {
@@ -531,7 +539,7 @@ impl Class {
                 Builtin::Closeable,
                 Builtin::Collections(collections::Class::Iterable),
             ],
-            Self::WasiDirectoryStream => &[Builtin::NioPath(Self::DirectoryStream)],
+            Self::WasiDirectoryStream | Self::SecureDirectoryStream => &[Builtin::NioPath(Self::DirectoryStream)],
             Self::SimpleFileVisitor => &[Builtin::NioPath(Self::FileVisitor)],
             Self::AcceptAllDirectoryFilter | Self::GlobDirectoryFilter => {
                 &[Builtin::NioPath(Self::DirectoryFilter)]

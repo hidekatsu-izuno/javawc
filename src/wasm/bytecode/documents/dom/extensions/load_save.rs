@@ -251,6 +251,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalGet(DOC),
                 W::LocalGet(INPUT),
                 W::I32Const(0),
+                NULL,
                 W::StructNew(context),
                 W::RefFunc(read),
             ]);

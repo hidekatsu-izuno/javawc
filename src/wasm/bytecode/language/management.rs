@@ -384,6 +384,7 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Modern(_) => 14,
+            Self::Rmi(method) => method.since(),
             Self::Threads(method) => method.since(),
             Self::Runtime(method) => method.since(),
             _ => 8,

@@ -102,6 +102,7 @@ pub(super) fn parse<R: Read + Seek>(
         W::StructNew(instance(SaxLocatorImpl, linker)),
         W::LocalGet(STREAM),
         W::I32Const(0),
+        NO_REF,
         W::StructNew(context),
         W::LocalSet(CONTEXT),
         W::LocalGet(SOURCE),

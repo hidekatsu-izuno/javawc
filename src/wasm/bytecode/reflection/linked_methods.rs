@@ -264,35 +264,38 @@ pub(in crate::wasm::bytecode) fn forward<R: Read + Seek>(
         linker.exception(Builtin::NullPointerException),
     ));
     code.push(W::End);
-    if owner != Owner::Field || linker.classes.shared_builtin_state() {
-        code.extend([
-            W::LocalGet(0),
-            W::RefCastNonNull(HeapType::Concrete(receiver)),
-            W::Call(linker.linked_method_origin()),
-            W::RefCastNonNull(HeapType::Concrete(OBJECT)),
-            W::I32Const(query as i32),
-            argument,
-            W::Call(linker.import(Import::ReadLinkedMethodMetadata)),
-            W::LocalSet(first + 1),
-            W::LocalSet(first),
-            W::If(BlockType::Empty),
-            W::LocalGet(first + u32::from(!query.scalar())),
-            W::Return,
-            W::End,
-        ]);
-    }
-    if owner == Owner::Field && query.field_metadata().is_some() {
-        super::defined::fields::forward_metadata(query, first, linker, &mut code);
-    }
-    if query.executable_metadata(owner).is_some() {
-        super::defined::metadata::forward_executable(
-            owner,
-            query,
-            first,
-            first + 1,
-            linker,
-            &mut code,
-        );
+    // A native application has no foreign members or run-time class IDs.
+    if linker.classes.native_classes().is_none() {
+        if owner != Owner::Field || linker.classes.shared_builtin_state() {
+            code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(receiver)),
+                W::Call(linker.linked_method_origin()),
+                W::RefCastNonNull(HeapType::Concrete(OBJECT)),
+                W::I32Const(query as i32),
+                argument,
+                W::Call(linker.import(Import::ReadLinkedMethodMetadata)),
+                W::LocalSet(first + 1),
+                W::LocalSet(first),
+                W::If(BlockType::Empty),
+                W::LocalGet(first + u32::from(!query.scalar())),
+                W::Return,
+                W::End,
+            ]);
+        }
+        if owner == Owner::Field && query.field_metadata().is_some() {
+            super::defined::fields::forward_metadata(query, first, linker, &mut code);
+        }
+        if query.executable_metadata(owner).is_some() {
+            super::defined::metadata::forward_executable(
+                owner,
+                query,
+                first,
+                first + 1,
+                linker,
+                &mut code,
+            );
+        }
     }
     code.extend((0..first).map(W::LocalGet));
     code.extend([

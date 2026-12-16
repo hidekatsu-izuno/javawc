@@ -2,26 +2,31 @@
 //! across parser operations or sharing a cursor between compilations.
 use super::*;
 
-const PENDING: u32 = 5;
-const STATE: u32 = 8;
-const SOURCE: u32 = 10;
-const SYSTEM: u32 = 11;
-const INPUT: u32 = 12;
+// Each entry point reuses its input scratch locals after the document
+// has been read. The Validator must retain its Result and source handle.
+const FACTORY: [u32; 6] = [5, 8, 10, 11, 12, 2];
+const VALIDATOR: [u32; 6] = [6, 5, 14, 18, 19, 17];
 
-fn request<R: Read + Seek>(key: i32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+fn request<R: Read + Seek>(
+    state: u32,
+    temp: u32,
+    key: i32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
-        W::LocalGet(STATE),
+        W::LocalGet(state),
         W::RefAsNonNull,
         W::I32Const(key),
         W::I32Const(0),
         W::ArrayNewDefault(l.classes.load("[C")?),
         W::Call(l.import(Import::XmlSchemaRequest)),
-        W::LocalTee(2),
+        W::LocalTee(temp),
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
         NONE,
         W::Else,
-        W::LocalGet(2),
+        W::LocalGet(temp),
         W::StructNew(l.runtime_string()),
         W::End,
     ]);
@@ -30,53 +35,83 @@ fn request<R: Read + Seek>(key: i32, l: &mut Linker<R>, c: &mut Vec<W<'static>>)
 
 pub(super) fn add<R: Read + Seek>(
     class: u32,
+    dynamic: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let [pending, state, source, system, input, temp] = if dynamic { VALIDATOR } else { FACTORY };
+    if dynamic {
+        field(class, 1, 0, c);
+        c.extend([
+            W::LocalSet(state),
+            W::LocalGet(SOURCE_HANDLE),
+            W::LocalSet(source),
+            W::LocalGet(4),
+            W::LocalSet(system),
+        ]);
+    }
     c.extend([
-        W::I32Const(0),
-        W::LocalSet(PENDING),
+        W::I32Const(if !dynamic {
+            0
+        } else if l.classes.target_release() == 8 {
+            3
+        } else {
+            5
+        }),
+        W::LocalSet(pending),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
-        W::LocalGet(STATE),
-        W::LocalGet(SOURCE),
+        W::LocalGet(state),
+        W::LocalGet(source),
     ]);
-    transform::chars(SYSTEM, true, l, c)?;
+    transform::chars(system, true, l, c)?;
     c.extend([
-        W::LocalGet(PENDING),
+        W::LocalGet(pending),
         W::Call(l.import(Import::XmlSchemaStage)),
-        W::LocalSet(PENDING),
-        W::LocalTee(STATE),
+        W::LocalSet(pending),
+        W::LocalTee(state),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
     report(class, 0, None, l, c)?;
-    c.extend([W::End, W::LocalGet(PENDING), W::I32Eqz, W::BrIf(1)]);
-    field(class, 1, 0, c);
-    c.extend([W::LocalTee(INPUT), W::RefIsNull, W::If(BlockType::Empty)]);
-    report(class, 0, None, l, c)?;
-    c.extend([W::End, W::LocalGet(INPUT), literal(XSD, l)]);
-    request(0, l, c)?;
+    c.extend([W::End, W::LocalGet(pending), W::I32Eqz, W::BrIf(1)]);
+    field(class, if dynamic { 2 } else { 1 }, 0, c);
+    c.extend([W::LocalTee(input), W::RefIsNull, W::If(BlockType::Empty)]);
+    if dynamic {
+        // Finish with an empty grammar for an unresolved root. The normal
+        // validation path reports a recoverable undeclared-element error.
+        c.push(W::Br(2));
+    } else {
+        report(class, 0, None, l, c)?;
+    }
+    c.extend([W::End, W::LocalGet(input), literal(XSD, l)]);
+    request(state, temp, 0, l, c)?;
     c.push(NONE);
-    request(1, l, c)?;
-    request(2, l, c)?;
+    request(state, temp, 1, l, c)?;
+    request(state, temp, 2, l, c)?;
     c.extend([
         resolve_resource(l)?,
-        W::LocalTee(INPUT),
+        W::LocalTee(input),
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
-    report(class, 0, None, l, c)?;
+    if dynamic {
+        // Finish with an empty grammar for an unresolved root. The normal
+        // validation path reports a recoverable undeclared-element error.
+        c.push(W::Br(2));
+    } else {
+        report(class, 0, None, l, c)?;
+    }
     c.extend([
         W::End,
-        W::LocalGet(INPUT),
+        W::LocalGet(input),
         W::Call(virtual_call(
             Builtin::Document(LSInput),
             "getSystemId",
             "()Ljava/lang/String;",
             l,
         )?),
-        W::LocalSet(SYSTEM),
+        W::LocalSet(system),
     ]);
     // Use the ordinary LS parser for the LSInput's character stream, byte
     // stream, encoding and string data. Resolver exceptions propagate as-is.
@@ -92,27 +127,42 @@ pub(super) fn add<R: Read + Seek>(
             "(SLjava/lang/String;)Lorg/w3c/dom/ls/LSParser;",
             l,
         )?),
-        W::LocalGet(INPUT),
+        W::LocalGet(input),
         W::Call(virtual_call(
             Builtin::Document(LSParser),
             "parse",
             "(Lorg/w3c/dom/ls/LSInput;)Lorg/w3c/dom/Document;",
             l,
         )?),
-        W::LocalSet(2),
+        W::LocalSet(temp),
         W::Br(2),
     ]);
     exceptions::close_catch(c);
     c.extend([
-        W::LocalTee(2),
+        W::LocalTee(temp),
         W::RefTestNonNull(HeapType::Concrete(
             l.exception(Builtin::Document(LSException)),
         )),
         W::If(BlockType::Empty),
     ]);
     report(class, 0, None, l, c)?;
-    c.extend([W::End, W::LocalGet(2), W::Throw(exceptions::TAG), W::End]);
-    streams::handle(instance(DocumentImpl, l), 2, c);
-    c.extend([W::LocalSet(SOURCE), W::Br(0), W::End, W::End]);
+    c.extend([W::End, W::LocalGet(temp), W::Throw(exceptions::TAG), W::End]);
+    streams::handle(instance(DocumentImpl, l), temp, c);
+    c.extend([W::LocalSet(source), W::Br(0), W::End, W::End]);
+    if dynamic {
+        c.extend([
+            W::LocalGet(state),
+            W::RefNull(RefType::EXTERNREF.heap_type),
+            NONE,
+            W::I32Const(2),
+            W::Call(l.import(Import::XmlSchemaStage)),
+            W::Drop,
+            W::LocalTee(state),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        report(class, 0, None, l, c)?;
+        c.extend([W::End, W::LocalGet(state)]);
+    }
     Ok(())
 }

@@ -44,25 +44,6 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         MODULE,
-        Import::CheckModulePackageAccess.name(),
-        move |mut caller: Caller<'_, T>,
-              owner: Object,
-              accessor: Object,
-              package: Object,
-              open: i32| {
-            let allowed = super::proxy_modules::package_access(
-                &mut caller,
-                state,
-                owner,
-                Some(accessor),
-                package,
-                open != 0,
-            )?;
-            Ok(i32::from(allowed.unwrap_or(false)))
-        },
-    )?;
-    linker.func_wrap(
-        MODULE,
         Import::ReadDefinedFields.name(),
         move |mut caller: Caller<'_, T>,
               id: i32,

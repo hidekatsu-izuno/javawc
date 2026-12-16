@@ -159,6 +159,8 @@ impl Bridge {
             // A null resolver result does not authorize implicit host I/O.
             return Ok(Some(Resource {
                 text: Arc::from(""),
+                ids: None,
+                start: Default::default(),
                 base: None,
             }));
         }
@@ -172,6 +174,7 @@ impl Bridge {
         };
         let encoding = metadata(0)?;
         let system = metadata(1)?;
+        let public = metadata(4)?;
         let characters = mode == 1;
         let scratch = if characters { self.chars } else { self.bytes };
         let mut raw = Vec::new();
@@ -219,16 +222,29 @@ impl Bridge {
             text
         };
         let mut text = text.trim_start_matches('\u{feff}');
+        let mut start = super::super::super::sax::locations::Cursor::default();
         if let Some(decl) = text.strip_prefix("<?xml")
             && decl.starts_with(char::is_whitespace)
         {
             let Some((_, tail)) = decl.split_once("?>") else {
                 return Ok(None);
             };
+            start.advance(&text.as_bytes()[..text.len() - tail.len()]);
             text = tail;
         }
         Ok(Some(Resource {
             text: Arc::from(text),
+            start,
+            ids: Some(Arc::new([
+                public,
+                system.as_deref().map(|id| {
+                    if url::Url::parse(id).is_ok() {
+                        id.to_owned()
+                    } else {
+                        absolute(request.base.as_deref(), id)
+                    }
+                }),
+            ])),
             // Without a replacement system ID, nested declarations
             // inherit the original document's base.
             base: system
@@ -354,11 +370,12 @@ impl Entities {
         caller: &mut Caller<'_, T>,
         raw: Option<&str>,
         lexical: Option<bool>,
+        locations: &mut super::super::super::sax::locations::Locations,
     ) -> Result<Expansion<(String, bool)>> {
         let Some(bridge) = &mut self.bridge else {
             return Ok(self
                 .stream
-                .chunk(&mut self.table, raw, &mut |_| None, lexical)
+                .chunk(&mut self.table, raw, &mut |_| None, lexical, locations)
                 .map_or(Expansion::Invalid, Expansion::Value));
         };
         let mut failure = None;
@@ -369,7 +386,9 @@ impl Entities {
                 None
             }
         };
-        let text = self.stream.chunk(&mut self.table, raw, &mut load, lexical);
+        let text = self
+            .stream
+            .chunk(&mut self.table, raw, &mut load, lexical, locations);
         if let Some(error) = failure {
             return Err(error);
         }

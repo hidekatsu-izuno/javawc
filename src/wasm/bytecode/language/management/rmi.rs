@@ -6,8 +6,10 @@ mod log;
 pub(in crate::wasm::bytecode) mod marshalled;
 use loader::{ANNOTATION, LOAD, LOADER, NAME, PAIR, PROXY, SECURITY, URL_NAME};
 mod references;
+mod registry;
 mod server;
 mod sockets;
+mod unicast;
 pub(in crate::wasm::bytecode) mod wire;
 use super::{Builtin, Linker, PAYLOAD, field, virtual_call};
 use crate::{
@@ -49,6 +51,7 @@ macro_rules! rmi_classes {
 rmi_classes! {
     RmiSecurityManager => "java/rmi/RMISecurityManager",
     RemoteServer => "java/rmi/server/RemoteServer",
+    Unicast => "java/rmi/server/UnicastRemoteObject",
     CallLog => "javawc/internal/RmiCallLog",
     CallHandler => "javawc/internal/RmiCallHandler",
     LogStream => "java/rmi/server/LogStream",
@@ -69,6 +72,9 @@ rmi_classes! {
     Vmid => "java/rmi/dgc/VMID",
     Lease => "java/rmi/dgc/Lease",
     Dgc => "java/rmi/dgc/DGC",
+    Naming => "java/rmi/Naming",
+    Locate => "java/rmi/registry/LocateRegistry",
+    LocalRegistry => "javawc/internal/LocalRegistry",
     Registry => "java/rmi/registry/Registry",
     Handler => "java/rmi/registry/RegistryHandler",
     Unreferenced => "java/rmi/server/Unreferenced",
@@ -108,7 +114,7 @@ pub(in crate::wasm::bytecode) const fn builtin(class: Class) -> Builtin {
 }
 impl Class {
     pub(super) fn flags(self) -> u16 {
-        (if matches!(self, TcpSockets | LocalLoader) {
+        (if matches!(self, TcpSockets | LocalLoader | LocalRegistry) {
             0
         } else {
             PUBLIC
@@ -119,7 +125,7 @@ impl Class {
             }
             RemoteObject | RemoteStub | RemoteServer | SocketFactory | LoaderSpi => ABSTRACT,
             TcpSockets | LocalLoader | CallLog | CallHandler => FINAL,
-            Marshalled | Uid | ObjId | Vmid | Lease => FINAL,
+            Naming | Locate | LocalRegistry | Marshalled | Uid | ObjId | Vmid | Lease => FINAL,
             _ => 0,
         }
     }
@@ -128,7 +134,7 @@ impl Class {
             Remote | Dgc | Registry | Handler | Unreferenced | ClientSockets | ServerSockets
             | Uid | ObjId | Vmid | Lease | Operation | RemoteObject | RemoteRef | RemoteCall
             | Skeleton | Marshalled | FailureHandler | ServerRef | SocketFactory
-            | LoaderHandler | LoaderSpi | RmiLoader => Builtin::Object,
+            | LoaderHandler | LoaderSpi | RmiLoader | Naming | Locate | LocalRegistry => Builtin::Object,
             RmiSecurityManager => Builtin::SecurityDomain(
                 crate::wasm::bytecode::security_domain::Class::SecurityManager,
             ),
@@ -137,6 +143,7 @@ impl Class {
             LocalLoader => builtin(LoaderSpi),
             TcpSockets => builtin(SocketFactory),
             Invocation | RemoteStub | RemoteServer => builtin(RemoteObject),
+            Unicast => builtin(RemoteServer),
             RemoteException => Builtin::IOException,
             AlreadyBoundException | NotBoundException | ServerNotActiveException => {
                 Builtin::Exception
@@ -155,12 +162,14 @@ impl Class {
             SocketFactory => const { &[builtin(ClientSockets), builtin(ServerSockets)] },
             ServerRef => const { &[builtin(RemoteRef)] },
             RemoteRef => &[Builtin::Document(documents::Class::Externalizable)],
+            LocalRegistry => const { &[builtin(Registry)] },
             Registry | Dgc => const { &[builtin(Remote)] },
             _ => &[],
         }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            LocalRegistry => &[I32, PAYLOAD],
             CallLog => &[PAYLOAD, I32],
             LogStream => &[PAYLOAD, PAYLOAD, PAYLOAD],
             Marshalled => &[I32, PAYLOAD, PAYLOAD, PAYLOAD],
@@ -195,6 +204,8 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    RegistryOp(registry::Op),
+    UnicastOp(unicast::Op),
     Server(server::Op),
     Log(log::Op),
     Loader(loader::Op),
@@ -232,6 +243,16 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (RmiSecurityManager, "<init>", EMPTY) => Self::SecurityInit,
+        (Unicast, "<init>", EMPTY) => Self::UnicastOp(unicast::Op::Init(1)),
+        (Unicast, "<init>", "(I)V") => Self::UnicastOp(unicast::Op::Init(2)),
+        (Unicast, "<init>", "(ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;)V") => Self::UnicastOp(unicast::Op::Init(4)),
+        (Unicast, "clone", "()Ljava/lang/Object;") => Self::UnicastOp(unicast::Op::Clone),
+        (Unicast, "exportObject", "(Ljava/rmi/Remote;)Ljava/rmi/server/RemoteStub;") => Self::UnicastOp(unicast::Op::Legacy),
+        (Unicast, "exportObject", "(Ljava/rmi/Remote;I)Ljava/rmi/Remote;") => Self::UnicastOp(unicast::Op::Export(2)),
+        (Unicast, "exportObject", "(Ljava/rmi/Remote;ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;)Ljava/rmi/Remote;") => Self::UnicastOp(unicast::Op::Export(4)),
+        (Unicast, "exportObject", "(Ljava/rmi/Remote;ILjava/io/ObjectInputFilter;)Ljava/rmi/Remote;") => Self::UnicastOp(unicast::Op::Export(3)),
+        (Unicast, "exportObject", "(Ljava/rmi/Remote;ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;Ljava/io/ObjectInputFilter;)Ljava/rmi/Remote;") => Self::UnicastOp(unicast::Op::Export(5)),
+        (Unicast, "unexportObject", "(Ljava/rmi/Remote;Z)Z") => Self::UnicastOp(unicast::Op::Unexport),
         (RemoteServer, "getClientHost", STR) => Self::Server(server::Op::Client),
         (RemoteServer, "getLog", "()Ljava/io/PrintStream;") => Self::Server(server::Op::Log(false)),
         (RemoteServer, "setLog", "(Ljava/io/OutputStream;)V") => Self::Server(server::Op::Log(true)),
@@ -295,6 +316,18 @@ impl Method {
         (Dgc,"dirty","([Ljava/rmi/server/ObjID;JLjava/rmi/dgc/Lease;)Ljava/rmi/dgc/Lease;")=>Self::Abstract,
         (Dgc,"clean","([Ljava/rmi/server/ObjID;JLjava/rmi/dgc/VMID;Z)V")=>Self::Abstract,
         (Unreferenced,"unreferenced",EMPTY)=>Self::Abstract,
+        (Locate,"getRegistry","()Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(0,false)),
+        (Locate,"getRegistry","(I)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(1,false)),
+        (Locate,"getRegistry","(Ljava/lang/String;)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(1,true)),
+        (Locate,"getRegistry","(Ljava/lang/String;I)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(2,true)),
+        (Locate,"getRegistry","(Ljava/lang/String;ILjava/rmi/server/RMIClientSocketFactory;)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(3,true)),
+        (Locate,"createRegistry","(I)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Create(1)),
+        (Locate,"createRegistry","(ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Create(3)),
+        (Naming | LocalRegistry,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::RegistryOp(registry::Op::Action(class==Naming,if name=="bind"{registry::Action::Bind}else{registry::Action::Rebind})),
+        (Naming | LocalRegistry,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Lookup)),
+        (Naming | LocalRegistry,"unbind",MESSAGE)=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Unbind)),
+        (Naming,"list","(Ljava/lang/String;)[Ljava/lang/String;")=>Self::RegistryOp(registry::Op::Action(true,registry::Action::List)),
+        (LocalRegistry,"list","()[Ljava/lang/String;")=>Self::RegistryOp(registry::Op::Action(false,registry::Action::List)),
         (Registry,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::Abstract,
         (Registry,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::Abstract,
         (Registry,"list","()[Ljava/lang/String;")=>Self::Abstract,
@@ -344,8 +377,16 @@ impl Method {
         (Lease, "getVMID", "()Ljava/rmi/dgc/VMID;") => Self::Get(0),
         (Lease, "getValue", "()J") => Self::Get(1),
     }
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::UnicastOp(unicast::Op::Export(3 | 5)) => 9,
+            _ => 8,
+        }
+    }
     pub(super) fn flags(self) -> u16 {
         match self {
+            Self::RegistryOp(op) => op.flags(),
+            Self::UnicastOp(op) => op.flags(),
             Self::Server(op) => op.flags(),
             Self::Log(op) => op.flags(),
             Self::Loader(op) => op.flags(),
@@ -369,6 +410,8 @@ impl Method {
         };
         let mut locals = vec![];
         match self {
+            Self::RegistryOp(op) => return op.emit(class, l, c),
+            Self::UnicastOp(op) => return op.emit(class, l, c),
             Self::Server(op) => return op.emit(class, l, c),
             Self::Log(op) => return op.emit(class, l, c),
             Self::Loader(op) => return op.emit(class, l, c),

@@ -1,10 +1,28 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
+pub mod bidi {
+    pub const LENGTH: i32 = 0;
+    pub const BASE: i32 = 1;
+    pub const DIRECTION: i32 = 2;
+    pub const LEVEL: i32 = 3;
+    pub const RUNS: i32 = 4;
+    pub const RUN_START: i32 = 5;
+    pub const RUN_LIMIT: i32 = 6;
+    pub const RUN_LEVEL: i32 = 7;
+}
 pub mod calendar;
 pub mod charset_encoder;
 pub use encoding_rs::java::{charset_decoder, charsets, double_byte, single_byte};
 pub mod chrono;
 pub mod class_file;
+pub mod collation_cursor {
+    pub const NEXT: i32 = 0;
+    pub const PREVIOUS: i32 = 1;
+    pub const RESET: i32 = 2;
+    pub const GET: i32 = 3;
+    pub const SET: i32 = 4;
+    pub const MAX: i32 = 5;
+}
 pub mod filesystem;
 pub mod form_url;
 pub(crate) mod gregorian;
@@ -1516,6 +1534,14 @@ pub enum Import {
     FileTemporaryCreate,
     NioCreateEntry,
     StringIndent,
+    BidiCreate,
+    BidiLine,
+    BidiQuery,
+    BidiText,
+    BidiRequires,
+    BidiReorder,
+    Idn,
+    NormalizeString,
     StringEscapes,
     StringLines,
     StringOffset,
@@ -1797,6 +1823,8 @@ pub enum Import {
     ResourceWindow,
     ResourceZipOpen,
     DirectoryListing,
+    CollationCursor,
+    CollationMove,
     CollatorProfile,
     CollatorCompare,
     CollatorRules,
@@ -1824,6 +1852,12 @@ pub enum Import {
     MessageDefault,
     MessagePatternSlots,
     DecimalPattern,
+    ChoiceFromArrays,
+    ChoiceCount,
+    ChoiceLimit,
+    ChoiceLabel,
+    ChoiceEqual,
+    ChoiceHash,
     ChoiceCompile,
     ChoiceRender,
     ChoiceParse,
@@ -1837,6 +1871,9 @@ pub enum Import {
     DateFields,
     MessageStep,
     MessagePattern,
+    ListCustom,
+    ListCreate,
+    ListPattern,
     MessageList,
     MessageTemporal,
     MessageRender,
@@ -1935,7 +1972,9 @@ pub enum Import {
     SampledConvert,
     SampledResample,
     JndiName,
+    UrlPermissionOpen,
     SocketPermissionOpen,
+    UrlPermissionImplies,
     SocketPermissionImplies,
     PropertyPermissionActions,
     FilePermissionActions,
@@ -1986,6 +2025,11 @@ pub enum Import {
     NioChannelTransferBuffer,
     NioChannelTransferRange,
     NioChannelState,
+    DatagramOpen,
+    DatagramControl,
+    DatagramEndpoint,
+    DatagramLocal,
+    DatagramTransfer,
     NioSocketOpen,
     NioSocketInherited,
     NioSocketOpenForOptions,
@@ -2016,6 +2060,7 @@ pub enum Import {
     NioSchemeLowercase,
     NioMatcherCreate,
     NioMatcherMatches,
+    RmiName,
     UriCheck,
     UriCheckVersioned,
     UriCheckServer,
@@ -3240,6 +3285,8 @@ impl Import {
             Self::ResourceWindow => "resource-window",
             Self::ResourceZipOpen => "resource-zip-open",
             Self::DirectoryListing => "directory-listing",
+            Self::CollationCursor => "collation-cursor",
+            Self::CollationMove => "collation-move",
             Self::CollatorProfile => "collator-profile",
             Self::CollatorCompare => "collator-compare",
             Self::CollatorRules => "collator-rules",
@@ -3267,6 +3314,12 @@ impl Import {
             Self::MessageDefault => "message-default",
             Self::MessagePatternSlots => "message-pattern-slots",
             Self::DecimalPattern => "decimal-pattern",
+            Self::ChoiceFromArrays => "choice-from-arrays",
+            Self::ChoiceCount => "choice-count",
+            Self::ChoiceLimit => "choice-limit",
+            Self::ChoiceLabel => "choice-label",
+            Self::ChoiceEqual => "choice-equal",
+            Self::ChoiceHash => "choice-hash",
             Self::ChoiceCompile => "choice-compile",
             Self::ChoiceRender => "choice-render",
             Self::ChoiceParse => "choice-parse",
@@ -3280,6 +3333,9 @@ impl Import {
             Self::DateFields => "date-fields",
             Self::MessageStep => "message-step",
             Self::MessagePattern => "message-pattern",
+            Self::ListCustom => "list-custom",
+            Self::ListCreate => "list-create",
+            Self::ListPattern => "list-pattern",
             Self::MessageList => "message-list",
             Self::MessageTemporal => "message-temporal",
             Self::MessageRender => "message-render",
@@ -3378,7 +3434,9 @@ impl Import {
             Self::SampledConvert => "sampled-convert",
             Self::SampledResample => "sampled-resample",
             Self::JndiName => "jndi-name",
+            Self::UrlPermissionOpen => "url-permission-open",
             Self::SocketPermissionOpen => "socket-permission-open",
+            Self::UrlPermissionImplies => "url-permission-implies",
             Self::SocketPermissionImplies => "socket-permission-implies",
             Self::PropertyPermissionActions => "property-permission-actions",
             Self::FilePermissionActions => "file-permission-actions",
@@ -3440,6 +3498,11 @@ impl Import {
             Self::NioChannelTransferBuffer => "nio-channel-transfer-buffer",
             Self::NioChannelTransferRange => "nio-channel-transfer-range",
             Self::NioChannelState => "nio-channel-state",
+            Self::DatagramOpen => "datagram-open",
+            Self::DatagramControl => "datagram-control",
+            Self::DatagramEndpoint => "datagram-endpoint",
+            Self::DatagramLocal => "datagram-local",
+            Self::DatagramTransfer => "datagram-transfer",
             Self::NioSocketOpen => "nio-socket-open",
             Self::NioSocketInherited => "nio-socket-inherited",
             Self::NioSocketOpenForOptions => "nio-socket-open-for-options",
@@ -3470,6 +3533,7 @@ impl Import {
             Self::NioSchemeLowercase => "nio-scheme-lowercase",
             Self::NioMatcherCreate => "nio-matcher-create",
             Self::NioMatcherMatches => "nio-matcher-matches",
+            Self::RmiName => "rmi-name",
             Self::UriCheck => "uri-check",
             Self::UriCheckVersioned => "uri-check-versioned",
             Self::UriCheckServer => "uri-check-server",
@@ -3651,6 +3715,14 @@ impl Import {
             Self::TextEncode => "text-encode",
             Self::TextEncodeKnown => "text-encode-known",
             Self::StringIndent => "string-indent",
+            Self::BidiCreate => "bidi-create",
+            Self::BidiLine => "bidi-line",
+            Self::BidiQuery => "bidi-query",
+            Self::BidiText => "bidi-text",
+            Self::BidiRequires => "bidi-requires",
+            Self::BidiReorder => "bidi-reorder",
+            Self::Idn => "idn",
+            Self::NormalizeString => "normalize-string",
             Self::StringEscapes => "string-escapes",
             Self::StringLines => "string-lines",
             Self::StringOffset => "string-offset",
@@ -4987,6 +5059,8 @@ impl Import {
             Self::ResourceZipOpen => (&[I64], &[EXTERN, I32]),
             Self::DirectoryLookupName => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::DirectoryListing => (&[ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
+            Self::CollationCursor => (&[ARRAY_REF, I32, I32, I32, I32], &[EXTERN_REF]),
+            Self::CollationMove => (&[EXTERN_REF, I32, I32, I32, I32], &[I32]),
             Self::CollatorProfile => (&[STRUCT_REF, I32], &[I32, I32, I32]),
             Self::CollatorCompare => (&[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32], &[I32]),
             Self::CollatorRules => (&[ARRAY_REF, I32, I32], &[ARRAY_REF]),
@@ -5039,6 +5113,12 @@ impl Import {
             Self::MessageDefault => (&[EXTERN_REF, I32, ARRAY_REF, NULLABLE_STRUCT, I32], &[I32, EXTERN, NULLABLE_ARRAY]),
             Self::MessagePatternSlots => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_STRUCT, I32], &[ARRAY_REF]),
             Self::DecimalPattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ChoiceFromArrays => (&[ARRAY_REF, ARRAY_REF, I32], &[EXTERN_REF]),
+            Self::ChoiceCount => (&[EXTERN_REF], &[I32]),
+            Self::ChoiceLimit => (&[EXTERN_REF, I32], &[F64]),
+            Self::ChoiceLabel => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::ChoiceEqual => (&[EXTERN_REF, EXTERN_REF], &[I32]),
+            Self::ChoiceHash => (&[EXTERN_REF], &[I32]),
             Self::ChoiceCompile => (&[ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
             Self::ChoiceRender => (&[EXTERN_REF, ARRAY_REF, F64], &[NULLABLE_ARRAY]),
             Self::ChoiceParse => (&[EXTERN_REF, ARRAY_REF, I32], &[F64, I32]),
@@ -5052,6 +5132,9 @@ impl Import {
             Self::DateFields => (&[EXTERN_REF, ARRAY_REF, I64, I32, EXTERN_REF, EXTERN], &[ARRAY_REF, I32, I32]),
             Self::MessageStep => (&[EXTERN_REF, ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::MessagePattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ListCustom => (&[ARRAY_REF], &[EXTERN]),
+            Self::ListCreate => (&[STRUCT_REF, I32, I32], &[EXTERN_REF]),
+            Self::ListPattern => (&[EXTERN_REF, ARRAY_REF, I32], &[ARRAY_REF]),
             Self::MessageList => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
             Self::MessageTemporal => (
                 &[EXTERN_REF, ARRAY_REF, I32, I64, I32, I32, NULLABLE_ARRAY, I32],
@@ -5429,7 +5512,9 @@ impl Import {
             Self::SampledConvert => (&[ARRAY_REF,I32,I32,I32,I32,I32,ARRAY_REF,I32,I32], &[I32]),
             Self::SampledEncode => (&[ARRAY_REF,I32,I32,I32,I32,I32,I32], &[NULLABLE_ARRAY]),
             Self::JndiName => (&[EXTERN, EXTERN, I32, I32, ARRAY_REF, ARRAY_REF], &[EXTERN, I32, ARRAY_REF]),
+            Self::UrlPermissionOpen => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, ARRAY_REF, ARRAY_REF, I32]),
             Self::SocketPermissionOpen => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, ARRAY_REF, ARRAY_REF, I32]),
+            Self::UrlPermissionImplies => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
             Self::SocketPermissionImplies => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
             Self::PropertyPermissionActions => (&[ARRAY_REF], &[I32]),
             Self::FilePermissionActions => (&[ARRAY_REF, I32], &[I32]),
@@ -5480,6 +5565,11 @@ impl Import {
             Self::NioChannelTransferBuffer => (&[EXTERN_REF, EQ, I32, I32, I64, I32], &[I32]),
             Self::NioChannelTransferRange => (&[EXTERN_REF, EXTERN_REF, I64, I64, I32], &[I64]),
             Self::NioChannelState => (&[EXTERN_REF, I32, I64], &[I64]),
+            Self::DatagramOpen => (&[I32], &[I32]),
+            Self::DatagramControl => (&[I32, I32, I32, I32], &[I32]),
+            Self::DatagramEndpoint => (&[I32, I32, NULLABLE_ARRAY, I32], &[I32]),
+            Self::DatagramLocal => (&[I32, ARRAY_REF], &[ARRAY_REF, I32]),
+            Self::DatagramTransfer => (&[I32, ARRAY_REF, I32, I32, NULLABLE_ARRAY, I32, I32], &[I32, NULLABLE_ARRAY, I32]),
             Self::NioSocketOpen => (&[], &[I32]),
             Self::NioSocketInherited => (&[], &[I32, I32]),
             Self::NioSocketOpenForOptions => (&[I32], &[I32]),
@@ -5544,6 +5634,7 @@ impl Import {
             ),
             Self::NioMatcherMatches => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::UriCheckVersioned => (&[ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
+            Self::RmiName => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
             Self::UriCheck | Self::UriCheckServer => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::UriAuthorityParts => (
                 &[
@@ -5851,6 +5942,14 @@ impl Import {
             Self::TextEncode => (&[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::TextEncodeKnown => (&[ARRAY_REF, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::StringIndent => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::BidiCreate => (&[ARRAY_REF, I32, NULLABLE_ARRAY, I32, I32, I32], &[EXTERN]),
+            Self::BidiLine => (&[EXTERN_REF, I32, I32], &[EXTERN]),
+            Self::BidiQuery => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::BidiText => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::BidiRequires => (&[ARRAY_REF, I32, I32], &[I32]),
+            Self::BidiReorder => (&[ARRAY_REF, I32, ARRAY_REF, I32, I32], &[I32]),
+            Self::Idn => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
+            Self::NormalizeString => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY]),
             Self::StringEscapes => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::StringLines => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::StringOffset => (&[ARRAY_REF, I32, I32], &[I32]),

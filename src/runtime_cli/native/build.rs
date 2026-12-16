@@ -67,7 +67,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
             }
         }
         binary_servlet::link_servlet(&mut linker)?;
-        verify(linker, module)?;
+        verify(linker, module, None)?;
     } else {
         let mut linker = Linker::new(engine);
         archive::link_base(&mut linker, core_host::runtime)?;
@@ -84,12 +84,16 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
         if plan[SYSTEM] != 0 {
             core_host::link_system(&mut linker, plan[PROCESS_EXIT] != 0)?;
         }
-        verify(linker, module)?;
+        verify(linker, module, Some(&mut store))?;
     }
     Ok(plan)
 }
 
-fn verify<T: 'static>(mut linker: Linker<T>, module: &Module) -> Result<()> {
+fn verify<T: 'static>(
+    mut linker: Linker<T>,
+    module: &Module,
+    store: Option<&mut Store<T>>,
+) -> Result<()> {
     for helper in helpers(module) {
         match helper {
             Helper::Registry => {
@@ -118,6 +122,18 @@ fn verify<T: 'static>(mut linker: Linker<T>, module: &Module) -> Result<()> {
                 )?;
             }
         }
+    }
+    if let Some(store) = store {
+        let missing = module
+            .imports()
+            .filter(|i| linker.get(&mut *store, i.module(), i.name()).is_err())
+            .map(|i| format!("{}::{}", i.module(), i.name()))
+            .collect::<Vec<_>>();
+        ensure!(
+            missing.is_empty(),
+            "native application requires unavailable host imports: {}",
+            missing.join(", ")
+        );
     }
     linker.instantiate_pre(module).map_err(|error| anyhow::anyhow!(
         "native application requires an unavailable host import or runtime code generation: {error:#}"
@@ -188,8 +204,24 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
     let staging = tempfile::Builder::new()
         .prefix(".javawc-")
         .tempdir_in(parent)?;
-    let executable = staging.path().canonicalize()?.join("application");
-    let mut cargo = Command::new("cargo");
+    // rustc interprets commas in --emit paths as output separators. Keep
+    // user-supplied paths out of that argument, including non-UTF-8 names.
+    let executable = temp.path().canonicalize()?.join("application");
+    let path = executable
+        .to_str()
+        .context("native builds require a UTF-8 temporary directory")?;
+    ensure!(
+        !path.contains(','),
+        "native builds require a temporary directory without commas"
+    );
+    let wrapper = root.join("tools/low-load");
+    let mut cargo = if cfg!(target_os = "linux") && wrapper.is_file() {
+        let mut command = Command::new(wrapper);
+        command.arg("cargo");
+        command
+    } else {
+        Command::new("cargo")
+    };
     cargo
         .current_dir(root)
         .env("JAVAWC_NATIVE_CODE", &code)
@@ -210,7 +242,7 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
             "javawc_image",
             "-Cstrip=symbols",
         ])
-        .arg(format!("--emit=link={}", executable.display()));
+        .arg(format!("--emit=link={path}"));
     ensure!(
         cargo
             .status()
@@ -218,7 +250,9 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
             .success(),
         "building the native host failed"
     );
-    fs::rename(&executable, output).with_context(|| format!("publishing {}", output.display()))?;
+    let staged = staging.path().join("application");
+    fs::copy(&executable, &staged).context("copying native executable")?;
+    fs::rename(&staged, output).with_context(|| format!("publishing {}", output.display()))?;
     eprintln!(
         "{}: {} bytes, {} of {} archive service groups",
         output.display(),

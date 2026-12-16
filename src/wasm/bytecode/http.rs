@@ -6,6 +6,9 @@ pub(super) mod cookie_manager;
 mod cookie_store;
 mod cookie_value;
 mod cookies;
+mod datagram_packet;
+mod datagram_socket;
+mod unix_address;
 mod emit;
 pub(super) mod executor;
 mod file;
@@ -62,6 +65,11 @@ pub(super) enum Class {
     ExecutorAwaiter,
     ExecutorStart,
     ExecutorCompletion,
+    CacheRequest,
+    CacheResponse,
+    SecureCacheResponse,
+    ResponseCache,
+    Idn,
     CookieHandler,
     Proxy,
     ProxyType,
@@ -78,6 +86,10 @@ pub(super) enum Class {
     ResolverConfig,
     BuiltinResolver,
     ResolverConfigImpl,
+    DatagramPacket,
+    DatagramSocket,
+    MulticastSocket,
+    UnixAddress,
     InetAddress,
     Inet4Address,
     Inet6Address,
@@ -194,6 +206,11 @@ impl Class {
             Self::ExecutorAwaiter => "javawc/internal/HttpExecutorAwaiter",
             Self::ExecutorStart => "javawc/internal/HttpExecutorStart",
             Self::ExecutorCompletion => "javawc/internal/HttpExecutorCompletion",
+            Self::CacheRequest => "java/net/CacheRequest",
+            Self::CacheResponse => "java/net/CacheResponse",
+            Self::SecureCacheResponse => "java/net/SecureCacheResponse",
+            Self::ResponseCache => "java/net/ResponseCache",
+            Self::Idn => "java/net/IDN",
             Self::CookieHandler => "java/net/CookieHandler",
             Self::Proxy => "java/net/Proxy",
             Self::ProxyType => "java/net/Proxy$Type",
@@ -210,6 +227,10 @@ impl Class {
             Self::ResolverConfig => "java/net/spi/InetAddressResolverProvider$Configuration",
             Self::BuiltinResolver => "javawc/internal/BuiltinResolver",
             Self::ResolverConfigImpl => "javawc/internal/ResolverConfig",
+            Self::DatagramSocket => "java/net/DatagramSocket",
+            Self::MulticastSocket => "java/net/MulticastSocket",
+            Self::DatagramPacket => "java/net/DatagramPacket",
+            Self::UnixAddress => "java/net/UnixDomainSocketAddress",
             Self::InetAddress => "java/net/InetAddress",
             Self::Inet4Address => "java/net/Inet4Address",
             Self::Inet6Address => "java/net/Inet6Address",
@@ -351,6 +372,11 @@ impl Class {
         Self::ExecutorAwaiter,
         Self::ExecutorStart,
         Self::ExecutorCompletion,
+        Self::CacheRequest,
+        Self::CacheResponse,
+        Self::SecureCacheResponse,
+        Self::ResponseCache,
+        Self::Idn,
         Self::CookieHandler,
         Self::Proxy,
         Self::ProxyType,
@@ -367,6 +393,10 @@ impl Class {
         Self::ResolverConfig,
         Self::BuiltinResolver,
         Self::ResolverConfigImpl,
+        Self::DatagramSocket,
+        Self::MulticastSocket,
+        Self::DatagramPacket,
+        Self::UnixAddress,
         Self::InetAddress,
         Self::Inet4Address,
         Self::Inet6Address,
@@ -468,9 +498,12 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            Self::MulticastSocket => Builtin::Http(Self::DatagramSocket),
+            Self::UnixAddress => Builtin::Crypto(super::crypto::Class::SocketAddress),
             Self::ClientImpl => Builtin::Http(Self::Client),
             Self::StringPublisher => Builtin::Http(Self::BytePublisher),
             Self::Inet4Address | Self::Inet6Address => Builtin::Http(Self::InetAddress),
+            Self::SecureCacheResponse => Builtin::Http(Self::CacheResponse),
             Self::CookieManager => Builtin::Http(Self::CookieHandler),
             Self::Redirect | Self::Version | Self::ProxyType | Self::RequestorType => Builtin::Enum,
             Self::FixedProxySelector | Self::DefaultProxySelector => {
@@ -496,6 +529,7 @@ impl Class {
     pub fn interfaces(self, release: u16) -> &'static [Builtin] {
         use Builtin::Http;
         match self {
+            Self::DatagramSocket => &[Builtin::Closeable],
             Self::PushAcceptor => &[Builtin::Sam(super::sam::FUNCTION)],
             Self::PushMap => &[Http(Self::PushPromiseHandler)],
             Self::Client if release >= 21 => &[Builtin::AutoCloseable],
@@ -602,9 +636,14 @@ impl Class {
             | Self::WebSocketListener => PUBLIC | ABSTRACT | INTERFACE,
             Self::Client
             | Self::Request
+            | Self::CacheRequest
+            | Self::CacheResponse
+            | Self::SecureCacheResponse
+            | Self::ResponseCache
             | Self::CookieHandler
             | Self::ProxySelector
             | Self::Authenticator => PUBLIC | ABSTRACT,
+            Self::DatagramSocket | Self::MulticastSocket => PUBLIC,
             Self::CookieManager | Self::Proxy | Self::DefaultProxySelector => PUBLIC,
             Self::Publishers | Self::Handlers | Self::BodySubscribers => PUBLIC,
             Self::ImmutableRequest => FINAL,
@@ -652,6 +691,10 @@ impl Class {
             Self::CookiePolicyImpl => &[ValType::I32],
             Self::MemoryCookieStore => cookie_store::FIELDS,
             Self::Uri => &[PAYLOAD, PAYLOAD],
+            Self::UnixAddress => &[PAYLOAD],
+            Self::DatagramSocket => datagram_socket::FIELDS,
+            Self::MulticastSocket => &[],
+            Self::DatagramPacket => datagram_packet::FIELDS,
             Self::InetAddress => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             Self::Inet6Address => &[PAYLOAD],
             Self::NetworkInterface => network_interface::FIELDS,
@@ -856,6 +899,9 @@ pub(super) enum Operation {
     SetClientExecutor,
     SetClientLocalAddress,
     SetClientPriority,
+    DatagramSocket(datagram_socket::Method),
+    DatagramPacket(datagram_packet::Method),
+    UnixAddress(unix_address::Method),
     InetAddress(inet_address::Method),
     NetworkInterface(network_interface::Method),
     ExecutorRun(bool),
@@ -870,7 +916,10 @@ pub(super) enum Operation {
     SetClientAuthenticator,
     Authentication(authentication::Method),
     SetClientCookieHandler,
-    CookieHandlerConstructor,
+    PublicConstructor,
+    CacheDefault(bool),
+    CacheSession,
+    Idn(bool, bool),
     CookieValue(cookie_value::Method),
     CookieManager(cookie_manager::Method),
     CookieStore(cookie_store::Method),
@@ -955,6 +1004,9 @@ impl Method {
             .chain(cookie_store::Method::operation_signatures(class))
             .chain(proxy::Method::operation_signatures(class))
             .chain(authentication::Method::operation_signatures(class))
+            .chain(unix_address::Method::operation_signatures(class))
+            .chain(datagram_socket::Method::operation_signatures(class))
+            .chain(datagram_packet::Method::operation_signatures(class))
             .chain(inet_address::Method::operation_signatures(class))
             .chain(network_interface::Method::operation_signatures(class))
             .chain(iterable::Method::operation_signatures(class))
@@ -970,6 +1022,9 @@ impl Method {
             Op::ResponseConnectionLabel => 25,
             Op::DurationPositive => 18,
             Op::DurationTruncate => 9,
+            Op::CacheSession => 12,
+            Op::UnixAddress(_) => 16,
+            Op::DatagramSocket(method) => method.since(),
             Op::InetAddress(method) => method.since(),
             Op::NetworkInterface(method) => method.since(),
             Op::Incoming(method) => method.since(),
@@ -1095,7 +1150,21 @@ impl Method {
             (ExecutorCompletion, "run", "()V") => Op::ExecutorRun(false),
             (ExecutorAwaiter | ExecutorContext, "await", "(Ljava/util/concurrent/CompletableFuture;J)V") => Op::ExecutorAwait,
             (ClientBuilder | ClientBuilderImpl, "authenticator", "(Ljava/net/Authenticator;)Ljava/net/http/HttpClient$Builder;") => Op::SetClientAuthenticator,
-            (CookieHandler, "<init>", "()V") => Op::CookieHandlerConstructor,
+            (CookieHandler | CacheRequest | CacheResponse | SecureCacheResponse | ResponseCache, "<init>", "()V") => Op::PublicConstructor,
+            (CacheRequest, "getBody", "()Ljava/io/OutputStream;") => Op::Abstract,
+            (CacheRequest, "abort", "()V") => Op::Abstract,
+            (CacheResponse, "getHeaders", "()Ljava/util/Map;") => Op::Abstract,
+            (CacheResponse, "getBody", "()Ljava/io/InputStream;") => Op::Abstract,
+            (SecureCacheResponse, "getCipherSuite", STRING) => Op::Abstract,
+            (SecureCacheResponse, "getLocalCertificateChain" | "getServerCertificateChain", "()Ljava/util/List;") => Op::Abstract,
+            (SecureCacheResponse, "getPeerPrincipal" | "getLocalPrincipal", "()Ljava/security/Principal;") => Op::Abstract,
+            (SecureCacheResponse, "getSSLSession", "()Ljava/util/Optional;") => Op::CacheSession,
+            (ResponseCache, "getDefault", "()Ljava/net/ResponseCache;") => Op::CacheDefault(false),
+            (ResponseCache, "setDefault", "(Ljava/net/ResponseCache;)V") => Op::CacheDefault(true),
+            (ResponseCache, "get", "(Ljava/net/URI;Ljava/lang/String;Ljava/util/Map;)Ljava/net/CacheResponse;") => Op::Abstract,
+            (ResponseCache, "put", "(Ljava/net/URI;Ljava/net/URLConnection;)Ljava/net/CacheRequest;") => Op::Abstract,
+            (Idn, "toASCII" | "toUnicode", "(Ljava/lang/String;)Ljava/lang/String;") => Op::Idn(name=="toASCII", false),
+            (Idn, "toASCII" | "toUnicode", "(Ljava/lang/String;I)Ljava/lang/String;") => Op::Idn(name=="toASCII", true),
             (CookieHandler, "get", COOKIE_GET) => Op::Abstract,
             (CookieHandler, "put", COOKIE_PUT) => Op::Abstract,
             (ClientBuilder | ClientBuilderImpl, "followRedirects", CLIENT_REDIRECT) => Op::ClientRedirect,
@@ -1222,6 +1291,9 @@ impl Method {
             .or_else(|| {
                 cookie_store::Method::operation(class, name, descriptor).map(Op::CookieStore)
             })
+            .or_else(|| unix_address::Method::operation(class, name, descriptor).map(Op::UnixAddress))
+            .or_else(|| datagram_socket::Method::operation(class, name, descriptor).map(Op::DatagramSocket))
+            .or_else(|| datagram_packet::Method::operation(class, name, descriptor).map(Op::DatagramPacket))
             .or_else(|| proxy::Method::operation(class, name, descriptor).map(Op::ProxyMethod))
             .or_else(|| {
                 authentication::Method::operation(class, name, descriptor).map(Op::Authentication)
@@ -1249,6 +1321,7 @@ impl Method {
                 | Op::DurationOf(_)
                 | Op::DurationAdjusted
                 | Op::DurationBetween
+                | Op::CacheDefault(_) | Op::Idn(..)
                 | Op::OptionalEmpty
                 | Op::OptionalCreate { .. }
                 | Op::Headers(headers::Method::Factory)
@@ -1272,13 +1345,14 @@ impl Method {
             || matches!(operation, Op::CookieManager(method) if method.is_static())
             || matches!(operation, Op::ProxyMethod(method) if method.is_static())
             || matches!(operation, Op::Authentication(method) if method.is_static())
+            || matches!(operation, Op::UnixAddress(unix_address::Method::Of(_)))
             || matches!(operation, Op::InetAddress(method) if method.is_static())
             || matches!(operation, Op::NetworkInterface(method) if method.is_static())
             || class == Client && matches!(operation, Op::ClientBuild);
         let constructor = matches!(
             operation,
             Op::ProtectedConstructor
-                | Op::CookieHandlerConstructor
+                | Op::PublicConstructor
                 | Op::ProxyMethod(proxy::Method::SelectorConstructor)
         );
         let is_abstract = !is_static
@@ -1288,6 +1362,7 @@ impl Method {
             && !matches!(
                 operation,
                 Op::DefaultLifecycle(_)
+                    | Op::CacheSession
                     | Op::DefaultHead
                     | Op::SetClientLocalAddress
                     | Op::ResponseConnectionLabel
@@ -1308,7 +1383,9 @@ impl Method {
             || matches!(operation, Op::CookieManager(method) if method.is_internal());
         Some(Self {
             operation: if is_abstract { Op::Abstract } else { operation },
-            flags: if internal {
+            flags: if class == DatagramPacket && name != "<init>" {
+                PUBLIC | crate::java::classfile::SYNCHRONIZED
+            } else if internal {
                 PRIVATE | SYNTHETIC
             } else if matches!(
                 operation,
@@ -1343,7 +1420,7 @@ impl Method {
             } | if varargs { VARARGS } else { 0 }
                 | if matches!(
                     operation,
-                    Op::Authentication(authentication::Method::Default(true))
+                    Op::CacheDefault(_) | Op::Authentication(authentication::Method::Default(true))
                 ) {
                     SYNCHRONIZED
                 } else {

@@ -175,6 +175,7 @@ pub(super) struct Body<'a, R> {
     replace: Option<&'a mut Replace<'a>>,
     bindings: Option<&'a bindings::Bindings>,
     pending: io::Cursor<Vec<u8>>,
+    locations: Option<&'a RefCell<locations::Locations>>,
     resume: bool,
     depth: usize,
     separated: bool,
@@ -185,12 +186,14 @@ impl<'a, R> Body<'a, R> {
         input: R,
         replace: Option<&'a mut Replace<'a>>,
         bindings: Option<&'a bindings::Bindings>,
+        locations: Option<&'a RefCell<locations::Locations>>,
     ) -> Self {
         Self {
             input,
             replace,
             bindings,
             pending: io::Cursor::default(),
+            locations,
             resume: false,
             depth: 0,
             separated: false,
@@ -224,6 +227,9 @@ impl<R: BufRead> Read for Body<'_, R> {
                 .take_while(|&&b| b != b'<' && (b != b'&' || self.replace.is_none()))
                 .count();
             if n > 0 {
+                if let Some(map) = self.locations {
+                    map.borrow_mut().main.advance(&buf[..n]);
+                }
                 out[..n].copy_from_slice(&buf[..n]);
                 self.input.consume(n);
                 return Ok(n);
@@ -244,6 +250,12 @@ impl<R: BufRead> Read for Body<'_, R> {
             raw.push(ch);
             if ch == b'<' {
                 markup(&mut self.input, raw, false)?;
+                if let Some(map) = self.locations {
+                    let mut map = map.borrow_mut();
+                    map.main.advance(raw);
+                    let at = map.main.at;
+                    map.tag(raw, at);
+                }
                 if self.replace.is_some() {
                     match raw[1] {
                         b'?' if self.depth != 0 && raw.starts_with(lexical::PREFIX.as_bytes()) => {
@@ -260,6 +272,9 @@ impl<R: BufRead> Read for Body<'_, R> {
                 }
             } else {
                 self.input.read_until(b';', raw)?;
+                if let Some(map) = self.locations {
+                    map.borrow_mut().main.advance(raw);
+                }
                 let text = std::str::from_utf8(raw).map_err(io::Error::other)?;
                 let (chunk, more) = self.replace.as_mut().unwrap()(Some(text))?;
                 self.resume = more;

@@ -116,7 +116,7 @@ impl Helper {
                     params: vec![Value::Ref(stream), Value::Int],
                     result: Some(Value::Ref(OBJECT_TYPE)),
                 },
-                if self == Self::Read && linker.classes.target_release() >= 9 {
+                if self == Self::Read {
                     filter::wrapped(stream, false, linker)
                 } else {
                     read(stream, wire, linker)?
@@ -188,10 +188,12 @@ pub(super) fn start<R: Read + Seek>(
     block: u32,
     mode: u32,
     result: u32,
+    pending: u32,
     shared: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
+    let stream = linker.classes.load_builtin(STREAM);
     field(block, block::MODE, input, code);
     code.push(W::LocalSet(mode));
     put(block, block::MODE, input, [W::I32Const(0)], code);
@@ -203,12 +205,15 @@ pub(super) fn start<R: Read + Seek>(
         W::Call(read),
         W::LocalSet(result),
     ]);
+    validation::finish(stream, pending, linker, code)?;
     restore_mode(input, block, mode, code);
     code.extend([W::LocalGet(result), W::Return]);
     exceptions::close_catch(code);
     code.push(W::LocalSet(result));
+    validation::clear_outer(stream, code);
     restore_mode(input, block, mode, code);
     code.extend([W::LocalGet(result), W::Throw(exceptions::TAG)]);
+    Ok(())
 }
 
 fn restore_mode(input: u32, block: u32, mode: u32, code: &mut Vec<W<'static>>) {

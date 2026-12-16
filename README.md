@@ -378,7 +378,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,545/3,115 | 20,934/27,521 | 3,440/5,429 | 157/157 packages have at least one matching type. |
+| **Java SE 25 total** | 2,600/3,115 | 21,283/27,521 | 3,612/5,429 | 157/157 packages have at least one matching type. |
 | **Jakarta total** | 420/905 | 2,072/4,797 | 240/543 | 39/63 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
@@ -421,16 +421,16 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.xml.bind.annotation` | 10/40 | 10/67 | 0/10 | Selected runtime annotations and defaults. Object binding is pending. |
 | `java.awt` | 18/54 | 180/586 | 99/385 | Headless only. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
-| `java.awt.font` | 4/20 | 42/216 | 5/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
+| `java.awt.font` | 5/20 | 43/216 | 64/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
 | `java.awt.geom` | 10/36 | 129/602 | 14/106 | WasmGC stores double-precision transforms. Shape snapshots retain fractional bounds and support path iteration. |
 | `java.awt.image` | 15/54 | 141/774 | 31/86 | In-memory raster operations only. |
 | `java.awt.image.renderable` | 7/7 | 98/98 | 3/3 | Headless rendering through application factories. |
 | `java.awt.print` | 10/10 | 68/68 | 6/6 | Headless rasterization at 72 dpi. Each page is an IPP Print-Job. |
-| `java.beans` | 24/41 | 158/274 | 4/8 |  |
+| `java.beans` | 36/41 | 227/274 | 8/8 | Introspection and expression evaluation use guest reflection. Indexed properties need explicit descriptors. XML persistence is pending. |
 | `java.beans.beancontext` | 23/23 | 168/168 | 20/20 | Headless child membership and service lookup. Persistence is incomplete. |
-| `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
-| `java.lang` | 113/128 | 1,230/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
-| `java.lang.annotation` | 11/12 | 14/20 | 15/15 |  |
+| `java.io` | 86/86 | 803/833 | 69/89 | Host paths require WASI directory preopens. Deserialization invokes registered validation callbacks after restoring the graph. A headless process has no console. Object serialization is partial. |
+| `java.lang` | 117/128 | 1,246/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
+| `java.lang.annotation` | 12/12 | 20/20 | 15/15 | Missing required annotation elements throw IncompleteAnnotationException on access. |
 | `java.lang.classfile` | 54/102 | 165/674 | 252/429 | The runtime uses JavaWC's Rust classfile implementation. |
 | `java.lang.classfile.attribute` | 38/55 | 19/246 | 0/16 |  |
 | `java.lang.classfile.constantpool` | 14/26 | 35/111 | 0/17 |  |
@@ -445,7 +445,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.reflect` | 33/34 | 234/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
 | `java.lang.runtime` | 1/3 | 21/24 | — |  |
 | `java.math` | 4/4 | 121/147 | 28/28 | The Rust host uses OpenSSL BIGNUM for big-number arithmetic. |
-| `java.net` | 48/66 | 432/667 | 25/98 | Host sockets, WASI HTTP and an in-memory cookie store. |
+| `java.net` | 66/66 | 573/667 | 84/98 | DatagramSocket uses the WASI UDP provider. IDN uses ICU4X and Punycode. ResponseCache registration is available, automatic URLConnection caching is pending. UnixDomainSocketAddress retains a guest Path. Unix socket channels are pending. |
 | `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. |
 | `java.net.spi` | 5/5 | 10/10 | 4/4 | Service providers are loaded from the application archive. |
 | `java.nio` | 14/14 | 359/362 | 2/2 | `ByteBuffer.allocateDirect` uses a WasmGC array. |
@@ -453,19 +453,19 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.nio.channels.spi` | 4/6 | 14/47 | — |  |
 | `java.nio.charset` | 12/12 | 84/92 | 14/14 | Selected codecs use `encoding_rs`. |
 | `java.nio.charset.spi` | 1/1 | 3/3 | — |  |
-| `java.nio.file` | 44/47 | 216/226 | 26/26 | Paths and file store enumeration are scoped to WASI preopens. File monitoring uses Linux inotify. No built-in ZipFS provider. |
+| `java.nio.file` | 47/47 | 226/226 | 26/26 | Paths and file stores are scoped to WASI preopens. Linux uses inotify and copies accessible `user.*` attributes with COPY_ATTRIBUTES. The built-in provider returns ordinary directory streams. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
-| `java.rmi` | 19/20 | 37/42 | 1/1 |  |
-| `java.rmi.dgc` | 3/3 | 10/10 | — |  |
-| `java.rmi.registry` | 2/3 | 7/14 | 1/1 |  |
-| `java.rmi.server` | 26/27 | 104/114 | 12/12 |  |
+| `java.rmi` | 20/20 | 42/42 | 1/1 | Naming resolves loopback registry names within one runtime. JRMP transport is pending. |
+| `java.rmi.dgc` | 3/3 | 10/10 | — | Lease and VM identifiers are local. Distributed collection is pending. |
+| `java.rmi.registry` | 3/3 | 14/14 | 1/1 | Bindings are isolated by runtime and port. No listening socket. |
+| `java.rmi.server` | 27/27 | 114/114 | 12/12 | Local exports retain guest object identity. Calls bypass serialization. |
 | `java.security` | 65/94 | 327/615 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
 | `java.security.spec` | 19/35 | 57/146 | 18/26 |  |
 | `java.sql` | 48/55 | 1,012/1,055 | 176/189 | JDBC drivers must be supplied separately. Database access is partial. |
-| `java.text` | 27/35 | 325/471 | 67/88 |  |
+| `java.text` | 35/35 | 389/471 | 87/88 | ICU4X normalization preserves isolated UTF-16 surrogates and characters unassigned in the selected Java release. Bidi uses unicode-bidi on UTF-16. ListFormat and MessageFormat share JDK 25 locale patterns. |
 | `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
 | `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
@@ -563,7 +563,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
 | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
 | `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
-| `javax.xml.validation` | 3/7 | 22/56 | — | Validators share schemas compiled by `fastxml`. A factory resolver can supply imports, includes and redefinitions. Validation buffers input. File and packaged inputs and file output are supported. Automatic dependency retrieval and `ValidatorHandler` are unavailable. |
+| `javax.xml.validation` | 3/7 | 23/56 | — | Validators share schemas compiled by `fastxml`. A factory resolver can supply imports, includes and redefinitions. Validation buffers input. File and packaged inputs and file output are supported. Automatic dependency retrieval and `ValidatorHandler` are unavailable. |
 | `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
 | `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
 | `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands resolver-supplied general and parameter entities and handles external DTD conditional sections. Local XSD support includes named types, default and fixed attributes and ID lookup. DOM TypeInfo tracks anonymous types, restriction, extension and namespace-qualified `xsi:type`. Compiled XSD declarations drive list item derivation, nested union selection, whitespace normalization and checks on dynamic type overrides. |

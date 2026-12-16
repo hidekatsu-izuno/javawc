@@ -14,12 +14,13 @@ pub(in super::super) type Ids = Arc<[Option<String>; 2]>;
 
 enum Origin {
     Parsed(Arc<str>),
+    Original(Option<Ids>),
     Reader([Ids; 2]),
 }
 
 pub(in super::super) struct Span {
     pub start: Point,
-    end: Point,
+    pub(in super::super) end: Point,
     parser: Point,
     parent: Option<usize>,
     depth: usize,
@@ -47,6 +48,7 @@ impl Span {
     pub(in super::super) fn ids(&self, closing: bool) -> Option<Ids> {
         match &self.origin {
             Origin::Parsed(_) => None,
+            Origin::Original(ids) => ids.clone(),
             Origin::Reader(pair) => Some(pair[usize::from(closing)].clone()),
         }
     }
@@ -155,4 +157,40 @@ pub(super) fn locate(
         if closing { span.end } else { span.start },
         span.ids(closing),
     )
+}
+
+// Capture coordinates before the DTD and entity text are rewritten. An
+// entity has its own identifiers, including the all-null internal case.
+#[derive(Default)]
+pub(in super::super) struct Original {
+    pub spans: Vec<Span>,
+    parent: Option<usize>,
+}
+
+impl Original {
+    pub(in super::super) fn tag(&mut self, token: &str, at: Point, ids: &Option<Ids>) {
+        if token.starts_with("<?") || token.starts_with("<!") {
+            return;
+        }
+        if token.starts_with("</") {
+            if let Some(index) = self.parent {
+                let span = &mut self.spans[index];
+                span.end = at;
+                self.parent = span.parent;
+            }
+        } else {
+            let index = self.spans.len();
+            self.spans.push(Span {
+                start: at,
+                end: at,
+                parser: at,
+                parent: self.parent,
+                depth: 0,
+                origin: Origin::Original(ids.clone()),
+            });
+            if !token.ends_with("/>") {
+                self.parent = Some(index);
+            }
+        }
+    }
 }

@@ -20,7 +20,12 @@ reject() {
     fi
 }
 cd "$work"
-if [[ ${1:-all} != war ]]; then
+mode=${1:-all}
+case $mode in
+    all|jar|hello|reflect|war) ;;
+    *) echo "usage: $0 [jar|hello|reflect|war]" >&2; exit 2 ;;
+esac
+if [[ $mode == all || $mode == jar || $mode == hello ]]; then
     cat >Hello.java <<'JAVA'
 public class Hello {
     public static void main(String[] args) {
@@ -50,7 +55,9 @@ JAVA
     )
     test ! -e "$JAVAWC_AOT_CACHE_DIR"
     stat -c 'PASS %n %s bytes' bin/hello
+fi
 
+if [[ $mode == all || $mode == jar || $mode == reflect ]]; then
     cat >Reflect.java <<'JAVA'
 public class Reflect {
     public static void main(String[] args) throws Exception {
@@ -86,7 +93,7 @@ JAVA
     stat -c 'PASS %n %s bytes' bin/inspect-classes
 fi
 
-if [[ ${1:-all} != jar ]]; then
+if [[ $mode == all || $mode == war ]]; then
     repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
     api="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
     mkdir -p app/WEB-INF/classes

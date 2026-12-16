@@ -42,6 +42,7 @@ pub(super) fn link<T: 'static>(
         temporal::render::<T>,
     )?;
     linker.func_wrap(MODULE, Import::MessageList.name(), list::pattern::<T>)?;
+    list::link(linker)?;
     attributes::link(linker)?;
     choice::link(linker)?;
     decimal_symbols::link(linker)?;

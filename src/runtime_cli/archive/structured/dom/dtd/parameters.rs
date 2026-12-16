@@ -1,7 +1,11 @@
 //! Resolve parameter entities in declaration order. External resources can
 //! only be supplied by the application's resolver, never by host I/O.
 mod content;
-use super::super::super::dtd_values::character;
+use super::super::super::{
+    dtd_values::character,
+    sax::locations::Cursor,
+    validation::locations::{Ids, Original},
+};
 use super::{delimiter, quoted, valid_name, word};
 pub(super) use content::Stream;
 use std::{collections::HashMap, sync::Arc};
@@ -19,6 +23,8 @@ pub(in super::super) struct Request {
 #[derive(Clone)]
 pub(in super::super) struct Resource {
     pub text: Arc<str>,
+    pub ids: Option<Ids>,
+    pub start: Cursor,
     pub base: Option<Arc<str>>,
 }
 
@@ -60,9 +66,10 @@ pub(super) fn resolved<'a>(
     base: Option<Arc<str>>,
     resolver: &'a mut Resolve<'a>,
     tail: &str,
+    origin: Option<(&mut Original, Cursor)>,
 ) -> Option<(String, Option<String>)> {
     let mut subset = load(doctype, base, resolver, None)?;
-    let content = subset.content(tail)?;
+    let content = subset.content(tail, origin)?;
     Some((subset.output, content))
 }
 
@@ -206,6 +213,8 @@ impl Subset<'_> {
                     return None;
                 }
                 Parameter::Literal(Resource {
+                    ids: None,
+                    start: Cursor::default(),
                     text: Arc::from(self.entity_value(raw, external, true)?),
                     base: self.base.clone(),
                 })

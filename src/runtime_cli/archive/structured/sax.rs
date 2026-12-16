@@ -3,6 +3,7 @@
 mod bindings;
 mod external;
 pub(super) mod lexical;
+pub(super) mod locations;
 mod namespace;
 mod scope;
 mod validation;
@@ -137,6 +138,10 @@ fn parse_input<T: 'static>(
             (flags & abi::LEXICAL_EVENTS != 0).then_some(flags & abi::LEGACY_BYTE_ERRORS != 0);
         let doctype = external::doctype(&mut input, &mut prefix)?;
         let has_dtd = doctype.is_some();
+        let locations = RefCell::new(locations::Locations::default());
+        if has_dtd {
+            locations.borrow_mut().main.advance(&prefix);
+        }
         let mut replayed = 0;
         let resolved = has_dtd && resolver.is_some();
         if let Some(start) = doctype {
@@ -166,6 +171,9 @@ fn parse_input<T: 'static>(
                 bridge.borrow_mut().send(abi::START_DTD, &fields, 0, 0)?;
             }
             let notify = |start: bool, name: &str| {
+                if lexical.is_none() {
+                    return Some(());
+                }
                 let kind = if start {
                     abi::START_ENTITY
                 } else {
@@ -187,7 +195,7 @@ fn parse_input<T: 'static>(
                     lexical.map(|_| notify),
                 );
                 entities = Some(external::extract(&mut bridge.borrow_mut(), result)?);
-            } else if lexical.is_some() {
+            } else if lexical.is_some() || prefix.windows(8).any(|s| s == b"<!ENTITY") {
                 entities = Some(super::dom::dtd::SaxEntities::local(
                     &mut prefix,
                     &mut defaults,
@@ -216,11 +224,16 @@ fn parse_input<T: 'static>(
                     return Ok((raw.to_string(), false));
                 }
                 let mut out = String::new();
+                if !name.starts_with('#') {
+                    let mut positions = locations.borrow_mut();
+                    let at = positions.main.at;
+                    positions.predefined(at);
+                }
                 lexical::reference(&mut out, name, lexical.unwrap());
                 return Ok((out, false));
             };
             let mut b = bridge.borrow_mut();
-            let result = entities.replace(&mut b.caller, raw, lexical);
+            let result = entities.replace(&mut b.caller, raw, lexical, &mut locations.borrow_mut());
             external::extract(&mut b, result)
         };
         let bindings = bindings::Bindings::new(&defaults);
@@ -241,14 +254,19 @@ fn parse_input<T: 'static>(
                 } else {
                     &mut input
                 };
-                expanded = external::Body::new(source, Some(&mut replace), None);
+                expanded = external::Body::new(source, Some(&mut replace), None, Some(&locations));
                 buffered = io::BufReader::new(expanded);
                 &mut buffered
             } else {
                 &mut input
             };
             let body: &mut dyn Read = if let Some(bindings) = &bindings {
-                bound = external::Body::new(body, None, Some(bindings));
+                bound = external::Body::new(
+                    body,
+                    None,
+                    Some(bindings),
+                    (!expand).then_some(&locations),
+                );
                 &mut bound
             } else {
                 body
@@ -256,8 +274,36 @@ fn parse_input<T: 'static>(
             replay = io::BufReader::new(io::Cursor::new(prefix).chain(body));
             &mut replay
         };
+        use super::stax::position::{Positioned, Tracker};
+        use fastxml::event::XmlEvent;
+        let tracker = Tracker::new();
+        let rewritten = expand || bindings.is_some();
+        let mut tracked;
+        let stream: &mut dyn io::BufRead = if rewritten {
+            stream
+        } else {
+            tracked = Positioned::new(stream, &tracker);
+            &mut tracked
+        };
         Parser::from_reader(stream).for_each_event(|event| {
+            let tag = matches!(
+                event,
+                XmlEvent::StartElement { .. } | XmlEvent::EndElement { .. }
+            );
+            let at = if !rewritten {
+                Some(tracker.position(matches!(event, XmlEvent::Text(_)), true))
+            } else if tag {
+                locations.borrow_mut().element()
+            } else {
+                None
+            };
             let mut send = |kind, values: &[String], line, column| {
+                let point = if matches!(kind, abi::START_ENTITY | abi::END_ENTITY) {
+                    locations.borrow_mut().entities.pop_front()
+                } else {
+                    at
+                };
+                let (line, column) = point.map_or((line, column), |p| (p.line, p.column));
                 bridge.borrow_mut().send(kind, values, line, column)
             };
             if replayed > 0 && lexical::preamble(event) {

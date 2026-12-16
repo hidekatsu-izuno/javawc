@@ -133,14 +133,39 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          schema: Handle,
          dom: i32|
          -> Result<(Option<Handle>, i32)> {
-            let schema = data::<Arc<Schema>, _>(&caller, &schema)?;
+            let dynamic;
+            let schema = if let Some(pool) = schema
+                .data(&caller)?
+                .and_then(|v| v.downcast_ref::<Arc<resolver::Pool>>())
+            {
+                // A DocumentBuilder has no Validator resource resolver.
+                let Some(Node::Xml(xml)) =
+                    handle.data(&caller)?.and_then(|v| v.downcast_ref::<Node>())
+                else {
+                    return Ok((None, -1));
+                };
+                dynamic = pool
+                    .existing(xml)
+                    .unwrap_or_else(|| Arc::new(Schema::builtin()));
+                &dynamic
+            } else {
+                data::<Arc<Schema>, _>(&caller, &schema)?
+            };
             let errors = if dom != 0 {
                 let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
                     return Ok((None, -1));
                 };
                 xml.apply_schema(schema)
             } else {
-                input(&caller, &handle)?.and_then(|bytes| diagnostics(&bytes, schema, &[]))
+                input(&caller, &handle)?.and_then(|bytes| {
+                    if memchr::memmem::find(&bytes, b"<!ENTITY").is_some() {
+                        let mut original = locations::Original::default();
+                        let input = dom::dtd::validation_input(&bytes, &mut original).ok()?;
+                        diagnostics(&input, schema, &original.spans)
+                    } else {
+                        diagnostics(&bytes, schema, &[])
+                    }
+                })
             };
             let Some(errors) = errors else {
                 return Ok((None, -1));
@@ -156,11 +181,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::XmlSchemaLocation.name(),
         |caller: Caller<'_, T>, report: Handle, index: i32, column: i32| -> Result<i32> {
-            let position = data::<Vec<Diagnostic>, _>(&caller, &report)?
+            let diagnostic = data::<Vec<Diagnostic>, _>(&caller, &report)?
                 .get(usize::try_from(index)?)
-                .context("schema diagnostic index")?
-                .position;
-            Ok(if column == 0 { position.0 } else { position.1 })
+                .context("schema diagnostic index")?;
+            Ok(match column {
+                0 => diagnostic.position.0,
+                1 => diagnostic.position.1,
+                _ => i32::from(diagnostic.ids.is_some()),
+            })
         },
     )?;
     linker.func_wrap(

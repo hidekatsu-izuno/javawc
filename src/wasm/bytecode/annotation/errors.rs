@@ -6,13 +6,13 @@ use crate::wasm::bytecode::{
     boxing::Primitive,
     concat,
     documents::{field, virtual_call},
-    exceptions::{THROWABLE_FIELDS, check_nonnull},
+    exceptions::{THROWABLE_FIELDS, throw_new},
 };
 
 use super::*;
 
 const ERROR_FIELDS: u32 = THROWABLE_FIELDS.len() as u32;
-const ENUM_ERROR: &str = "(Ljava/lang/Class;Ljava/lang/String;)V";
+const CLASS_ELEMENT: &str = "(Ljava/lang/Class;Ljava/lang/String;)V";
 
 pub(super) fn emit<R: Read + Seek>(
     method: Method,
@@ -29,7 +29,7 @@ pub(super) fn emit<R: Read + Seek>(
         Method::ProxyException(false) => {
             let exception = Builtin::Annotation(Class::EnumConstantMissing);
             let instance = linker.builtin_instance(exception);
-            let init = constructor(class, exception, ENUM_ERROR, instance, linker)?;
+            let init = constructor(class, exception, CLASS_ELEMENT, instance, linker)?;
             code.extend([W::StructNewDefault(instance), W::LocalTee(1)]);
             field(class, 0, 0, &mut code);
             field(class, 1, 0, &mut code);
@@ -143,8 +143,11 @@ fn exception_message<R: Read + Seek>(
     } else {
         let separator = if owner == Class::Incomplete {
             let npe = linker.exception(Builtin::NullPointerException);
-            check_nonnull(code, 1, npe);
-            check_nonnull(code, 2, npe);
+            for arg in [1, 2] {
+                code.extend([W::LocalGet(arg), W::RefIsNull, W::If(BlockType::Empty)]);
+                code.extend(throw_new(npe));
+                code.push(W::End);
+            }
             " missing element "
         } else {
             "."
@@ -162,5 +165,27 @@ fn exception_message<R: Read + Seek>(
         concat::object_string(2, linker, code)?;
         code.push(W::Call(linker.concatenate_strings(3)));
     }
+    Ok(())
+}
+
+pub(super) fn missing<R: Read + Seek>(
+    proxy: u32,
+    mirror: u32,
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let exception = Builtin::Annotation(Class::Incomplete);
+    let instance = linker.builtin_instance(exception);
+    let init = constructor(proxy, exception, CLASS_ELEMENT, instance, linker)?;
+    code.extend([
+        W::StructNewDefault(instance),
+        W::LocalTee(1),
+        W::Call(mirror),
+        W::Call(concat::word(name, linker)),
+        W::Call(init),
+        W::LocalGet(1),
+        W::Throw(crate::wasm::bytecode::exceptions::TAG),
+    ]);
     Ok(())
 }

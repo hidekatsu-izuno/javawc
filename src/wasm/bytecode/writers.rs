@@ -65,6 +65,7 @@ use documents::pipe::writer as pipe;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
+    Console,
     Appendable,
     Writer,
     FilterWriter,
@@ -79,7 +80,8 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::Console,
         Self::Appendable,
         Self::Writer,
         Self::FilterWriter,
@@ -95,6 +97,7 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Console => "java/io/Console",
             Self::Appendable => "java/lang/Appendable",
             Self::Writer => "java/io/Writer",
             Self::FilterWriter => "java/io/FilterWriter",
@@ -111,7 +114,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::Appendable | Self::Writer => Builtin::Object,
+            Self::Console | Self::Appendable | Self::Writer => Builtin::Object,
             Self::FileWriter => Builtin::Writer(Self::OutputStreamWriter),
             _ => Builtin::Writer(Self::Writer),
         }
@@ -119,6 +122,7 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            Self::Console => &[Builtin::Flushable],
             Self::Writer => &[
                 Builtin::Writer(Self::Appendable),
                 Builtin::Closeable,
@@ -205,6 +209,8 @@ impl Change {
 
 #[derive(Clone, Copy)]
 enum Op {
+    ConsoleBase(u16, bool),
+    IsTerminal,
     Abstract,
     WriterInit(bool),
     FilterInit,
@@ -252,6 +258,19 @@ pub(super) struct Method {
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
+        (Console, "writer", "()Ljava/io/PrintWriter;") => Op::ConsoleBase(8, false),
+        (Console, "reader", "()Ljava/io/Reader;") => Op::ConsoleBase(8, false),
+        (Console, "flush", "()V") => Op::ConsoleBase(8, false),
+        (Console, "charset", "()Ljava/nio/charset/Charset;") => Op::ConsoleBase(17, false),
+        (Console, "isTerminal", "()Z") => Op::IsTerminal,
+        (Console, "format" | "printf", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/Console;") => Op::ConsoleBase(8, true),
+        (Console, "format" | "printf", "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/io/Console;") => Op::ConsoleBase(23, true),
+        (Console, "readLine", "()Ljava/lang/String;") => Op::ConsoleBase(8, false),
+        (Console, "readLine", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;") => Op::ConsoleBase(8, true),
+        (Console, "readLine", "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;") => Op::ConsoleBase(23, true),
+        (Console, "readPassword", "()[C") => Op::ConsoleBase(8, false),
+        (Console, "readPassword", "(Ljava/lang/String;[Ljava/lang/Object;)[C") => Op::ConsoleBase(8, true),
+        (Console, "readPassword", "(Ljava/util/Locale;Ljava/lang/String;[Ljava/lang/Object;)[C") => Op::ConsoleBase(23, true),
         (FilterWriter, "<init>", STD_WRITER) => Op::FilterInit,
         (Writer, "<init>", "()V") => Op::WriterInit(false),
         (Writer, "<init>", "(Ljava/lang/Object;)V") => Op::WriterInit(true),
@@ -321,6 +340,12 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if let Op::ConsoleBase(since, _) = self.op {
+            return since;
+        }
+        if matches!(self.op, Op::IsTerminal) {
+            return 22;
+        }
         if matches!(self.op, Op::Null(_)) {
             return 11;
         }
@@ -345,7 +370,7 @@ impl Method {
         match self.op {
             Op::Abstract => PUBLIC | ABSTRACT,
             Op::WriterInit(_) | Op::FilterInit | Op::SetError(_) => PROTECTED,
-            Op::Format { .. } => PUBLIC | VARARGS,
+            Op::ConsoleBase(_, true) | Op::Format { .. } => PUBLIC | VARARGS,
             Op::AppendBridge(_) => PUBLIC | BRIDGE | SYNTHETIC,
             Op::CharArray(method) => method.flags(),
             Op::Null(method) => method.flags(),
@@ -363,6 +388,21 @@ impl Method {
     ) -> Result<Body> {
         let body = code.len();
         let locals = match self.op {
+            Op::IsTerminal => {
+                code.push(W::I32Const(0));
+                Vec::new()
+            }
+            // The JDK Console base class has no I/O provider. A headless
+            // deployment exposes no ProxyingConsole instance.
+            Op::ConsoleBase(_, _) => {
+                let message = concat::word("Console class itself does not provide implementation", linker);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                    W::Call(message),
+                    &mut code,
+                );
+                Vec::new()
+            }
             Op::Abstract => {
                 code.push(W::Unreachable);
                 Vec::new()

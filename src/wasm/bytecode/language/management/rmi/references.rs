@@ -121,8 +121,8 @@ pub(super) fn emit<R: Read + Seek>(
             locals.extend([PAYLOAD; 2]);
         }
         Method::ToStub => {
-            // Without transport there are no exported objects in a runtime
-            // object table. Explicit stubs already are their own client view.
+            registry::return_stub(l, c)?;
+            unicast::return_exported(l, c)?;
             let stub = l.classes.load_builtin(builtin(RemoteStub));
             let (ex, ctor) = super::super::collections::constructor(
                 class,

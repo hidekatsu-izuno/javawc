@@ -1,5 +1,6 @@
 //! Java NIO descriptors for WASI 0.2 sockets and guest pipes.
 
+pub(super) mod archive;
 pub(super) mod inherited;
 pub(super) mod multicast;
 pub(super) mod native_tcp;

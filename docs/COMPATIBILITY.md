@@ -396,8 +396,19 @@ proxies backed by `RemoteObjectInvocationHandler`. It throws
 passes the proxy, method, arguments and JRMP method hash to an
 application-supplied `RemoteRef`. It checks the proxy method's declared exceptions before
 wrapping an unexpected checked exception in `UnexpectedException`.
-No network connection is opened by the handler itself. Exporting objects,
-JRMP transport and remote JMX remain pending.
+No network connection is opened by the handler itself.
+
+[Local exports](../tests/fixtures/RmiUnicastProbe.java) track object identity
+within a runtime. Calls on the returned reference use the guest receiver
+directly. Arguments and return values retain their identities. Serialization
+filters, generated stub discovery, JRMP transport and remote JMX remain pending.
+
+[Local registries](../tests/fixtures/RmiRegistryProbe.java) share bindings by
+port within a runtime. A handle from `LocateRegistry.getRegistry` resolves
+the port at call time. `Naming` accepts relative names and hierarchical RMI
+URLs and decodes percent escapes in the name. Only local endpoints can
+resolve these bindings. Registries do not open listening sockets or connect
+to external processes. Custom transport factories require a network backend.
 
 [`RemoteServer`](../tests/fixtures/RmiServerProbe.java) supports both
 protected constructors. Outside a remote call, `getClientHost()` throws
@@ -8534,7 +8545,14 @@ The validator uses a separate XML serialization with a canonical schema-instance
 prefix. This preserves the original DOM. The [prefix collision comparison](../tests/fixtures/DomSchemaPrefixProbe.java)
 checks an application namespace bound to `xsi`. The validation copy assigns
 it an unused prefix and rewrites element and attribute names and the type
-QName. Other QName-valued application data is not rewritten.
+QName. [QName values](../tests/fixtures/DomSchemaQNameProbe.java) in typed
+attributes, elements and lists retain their spelling for pattern checks.
+Prefix bindings are checked against the original DOM. Enumeration constraints
+with different prefixes for the same namespace remain incomplete.
+
+The [entity location comparison](../tests/fixtures/DomEntityLocationProbe.java)
+covers validation errors within nested replacement text and in the surrounding
+document. External entities use identifiers from the returned InputSource.
 
 The [error handler comparison](../tests/fixtures/DomSchemaErrorsProbe.java)
 checks repeated missing attributes, stopping on the first or second callback,
@@ -8824,15 +8842,25 @@ streams take precedence over system IDs. The runtime closes streams it opens.
 A missing schema raises `SAXParseException`, a missing validation input
 raises `IOException` and an output open failure raises `SAXException`.
 
+The [HTTP result comparison](../tests/fixtures/XmlValidationHttpResultProbe.java)
+covers a StreamResult with only an `http:` system ID. No HTTP request is
+sent. Validator throws SAXException without a cause. Transformer throws
+TransformerException with ProtocolException as its cause before reading
+the source or notifying the error listener. An explicit writer or byte
+stream still takes precedence over that system ID.
+
 The factory uses an [application resolver](../tests/fixtures/XmlValidationResolverProbe.java)
 to supply imported and included schemas during compilation. Nested calls
 receive the referring schema's system ID. The [redefinition comparison](../tests/fixtures/XmlValidationRedefineProbe.java)
 checks simple type restrictions, namespace inheritance for an included
 schema without a target namespace, rejection of conflicting namespaces
 and imports of previously supplied schemas. A validator stores its own
-resolver and clears it on reset. Dynamic schema lookup during validation,
-automatic retrieval of missing dependencies, HTTP output and
-`ValidatorHandler` remain unsupported.
+resolver and clears it on reset. With [no explicit schema](../tests/fixtures/XmlValidationDynamicProbe.java),
+the validator requests a grammar for the root namespace from that resolver.
+Java 8 passes literal location hints. Later targets resolve them against
+the document system ID. A reset clears the validator's dynamic grammars.
+Hints introduced on descendants, automatic retrieval of missing dependencies
+and `ValidatorHandler` remain unsupported.
 
 [Local schema comparison](../tests/compare-xml-validation.sh)
 
@@ -8851,8 +8879,7 @@ UTF-8 and UTF-16 signatures and reads the encoding from an ASCII-compatible
 XML declaration. The decoder handles split reads and reports unsupported
 labels as `UnsupportedEncodingException`. Parsing closes the input,
 propagates Java read and handler exceptions, and reports malformed XML through
-`ErrorHandler.fatalError`. The locator uses the positions supplied by fastxml
-for start tags. Use the `http://xml.org/sax/properties/lexical-handler`
+`ErrorHandler.fatalError`. The locator counts columns in UTF-16 code units. Use the `http://xml.org/sax/properties/lexical-handler`
 property on `SAXParser` or `XMLReader` to register a `LexicalHandler`, such as
 a subclass of `DefaultHandler2`. It receives comments throughout the document
 and the boundaries of CDATA sections, including empty sections. CDATA text
@@ -8896,8 +8923,9 @@ and later releases deliver the text first. Numeric references, attribute
 values and CDATA do not generate entity callbacks. The [nested entity comparison](../tests/fixtures/SaxNestedEntityProbe.java)
 checks that the reader delivers parent events before resolving a nested
 general entity, with and without a lexical handler. A throwing handler
-stops further resolution. Column positions after entity expansion have
-not been verified.
+stops further resolution. The [locator comparison](../tests/fixtures/SaxEntityLocationProbe.java)
+covers element, prefix mapping and entity boundaries before, inside and
+after replacement text. Character callbacks may still differ.
 [Java InputSource](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/xml/sax/InputSource.html)
 · [XML encoding detection](https://www.w3.org/TR/xml/#sec-guessing)
 · [Java XMLReader](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/org/xml/sax/XMLReader.html)

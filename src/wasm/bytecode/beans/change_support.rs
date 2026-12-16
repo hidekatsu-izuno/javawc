@@ -50,7 +50,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ProxyInit(bool),
     ProxyListener,
     ProxyName,
-    ProxyFire,
+    ProxyFire(bool),
     IndexedInit,
     Index,
     Edit(bool, bool),
@@ -67,8 +67,10 @@ impl Method {
         (EventListenerProxy, "<init>", EVENT_LISTENER_ARG) => Self::ProxyInit(false),
         (PropertyChangeListenerProxy, "<init>", NAMED_ARG) => Self::ProxyInit(true),
         (EventListenerProxy, "getListener", LISTENER_GET) => Self::ProxyListener,
-        (PropertyChangeListenerProxy, "getPropertyName", GET_STRING) => Self::ProxyName,
-        (PropertyChangeListenerProxy, "propertyChange", FIRE) => Self::ProxyFire,
+        (VetoableChangeListenerProxy, "<init>", "(Ljava/lang/String;Ljava/beans/VetoableChangeListener;)V") => Self::ProxyInit(true),
+        (VetoableChangeListenerProxy, "vetoableChange", FIRE) => Self::ProxyFire(true),
+        (PropertyChangeListenerProxy | VetoableChangeListenerProxy, "getPropertyName", GET_STRING) => Self::ProxyName,
+        (PropertyChangeListenerProxy, "propertyChange", FIRE) => Self::ProxyFire(false),
         (IndexedPropertyChangeEvent, "<init>", INDEXED_INIT) => Self::IndexedInit,
         (IndexedPropertyChangeEvent, "getIndex", "()I") => Self::Index,
         (PropertyChangeSupport, "addPropertyChangeListener" | "removePropertyChangeListener", LISTENER_ARG | NAMED_ARG) =>
@@ -105,11 +107,21 @@ impl Method {
             }
             Self::ProxyListener => code.extend(get(class, DELEGATE, 0)),
             Self::ProxyName => code.extend(get(class, PROPERTY, 0)),
-            Self::ProxyFire => {
+            Self::ProxyFire(veto) => {
+                let (owner, name) = if veto {
+                    (
+                        Builtin::BeanContext(
+                            crate::wasm::bytecode::beancontext::Class::VetoableChangeListener,
+                        ),
+                        "vetoableChange",
+                    )
+                } else {
+                    (LISTENER, "propertyChange")
+                };
                 proxy_listener(code, 0, linker)?;
                 code.extend([
                     W::LocalGet(1),
-                    W::Call(virtual_call(LISTENER, "propertyChange", FIRE, linker)?),
+                    W::Call(virtual_call(owner, name, FIRE, linker)?),
                 ]);
             }
             Self::IndexedInit => {

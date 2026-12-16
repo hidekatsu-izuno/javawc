@@ -63,6 +63,7 @@ pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, EXTERN, ValType
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    AbstractVarargs,
     OpenDefault,
     OpenFiltered,
     OpenGlob,
@@ -105,6 +106,12 @@ impl Method {
         (WasiProvider, "newDirectoryStream", PROVIDER_OPEN) => Self::Open,
         (DirectoryFilter, "accept", FILTER_ACCEPT) => Self::Abstract,
         (DirectoryStream, "iterator", ITERATOR) => Self::Abstract,
+        (SecureDirectoryStream, "newDirectoryStream", "(Ljava/lang/Object;[Ljava/nio/file/LinkOption;)Ljava/nio/file/SecureDirectoryStream;") => Self::AbstractVarargs,
+        (SecureDirectoryStream, "newByteChannel", "(Ljava/lang/Object;Ljava/util/Set;[Ljava/nio/file/attribute/FileAttribute;)Ljava/nio/channels/SeekableByteChannel;") => Self::AbstractVarargs,
+        (SecureDirectoryStream, "deleteFile" | "deleteDirectory", "(Ljava/lang/Object;)V") => Self::Abstract,
+        (SecureDirectoryStream, "move", "(Ljava/lang/Object;Ljava/nio/file/SecureDirectoryStream;Ljava/lang/Object;)V") => Self::Abstract,
+        (SecureDirectoryStream, "getFileAttributeView", "(Ljava/lang/Class;)Ljava/nio/file/attribute/FileAttributeView;") => Self::Abstract,
+        (SecureDirectoryStream, "getFileAttributeView", "(Ljava/lang/Object;Ljava/lang/Class;[Ljava/nio/file/LinkOption;)Ljava/nio/file/attribute/FileAttributeView;") => Self::AbstractVarargs,
         (WasiDirectoryStream, "iterator", ITERATOR) => Self::Iterator,
         (WasiDirectoryStream, "close", "()V") => Self::Close,
         (DirectoryIterator, "hasNext", "()Z") => Self::HasNext,
@@ -151,6 +158,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
+                Self::AbstractVarargs => ABSTRACT | VARARGS,
                 Self::OpenDefault | Self::OpenFiltered | Self::OpenGlob | Self::ReadLink => STATIC,
                 Self::Walk(_) | Self::Find => STATIC | VARARGS,
                 Self::List | Self::Tree(_) => STATIC,
@@ -168,7 +176,7 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Abstract | Self::CreateInProvider => {
+            Self::Abstract | Self::AbstractVarargs | Self::CreateInProvider => {
                 code.push(W::Unreachable);
                 vec![]
             }

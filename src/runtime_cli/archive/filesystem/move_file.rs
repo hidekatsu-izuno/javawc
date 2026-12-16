@@ -210,7 +210,17 @@ async fn copy_path(runtime: &Runtime, from: &[u16], to: &[u16], options: i32) ->
     if same_or_prepare_target(&mut view, &source, &from, &target, &to, follow, options).await? {
         return Ok(());
     }
-    copy_entry(&mut view, &source, &from, &target, &to, stat.type_, follow).await?;
+    copy_entry(
+        &mut view,
+        &source,
+        &from,
+        &target,
+        &to,
+        stat.type_,
+        follow,
+        options & mv::COPY_ATTRIBUTES != 0,
+    )
+    .await?;
     if options & mv::COPY_ATTRIBUTES != 0 && stat.type_ != DescriptorType::SymbolicLink {
         if let Err(error) = copy_times(&mut view, &target, &to, &stat).await {
             let _ = remove(&mut view, &target, &to, stat.type_).await;
@@ -247,7 +257,17 @@ async fn cross_device(
     stat: types::DescriptorStat,
 ) -> Outcome<()> {
     let kind = stat.type_;
-    copy_entry(view, source, from, target, to, kind, PathFlags::empty()).await?;
+    copy_entry(
+        view,
+        source,
+        from,
+        target,
+        to,
+        kind,
+        PathFlags::empty(),
+        true,
+    )
+    .await?;
     if kind != DescriptorType::SymbolicLink {
         // Retain the move fallback's best-effort behavior on timestamp updates.
         let _ = copy_times(view, target, to, &stat).await;
@@ -267,13 +287,21 @@ async fn copy_entry(
     to: &str,
     kind: DescriptorType,
     follow: PathFlags,
+    preserve: bool,
 ) -> Outcome<()> {
     match kind {
-        DescriptorType::RegularFile => copy_file(view, source, from, target, to, follow).await?,
-        DescriptorType::Directory => view
-            .create_directory_at(copy(target), to.into())
-            .await
-            .map_err(|error| Failure::at(mv::TARGET, error_code(error)))?,
+        DescriptorType::RegularFile => {
+            copy_file(view, source, from, target, to, follow, preserve).await?
+        }
+        DescriptorType::Directory => {
+            view.create_directory_at(copy(target), to.into())
+                .await
+                .map_err(|error| Failure::at(mv::TARGET, error_code(error)))?;
+            #[cfg(target_os = "linux")]
+            if preserve {
+                copy_directory_attributes(view, source, from, target, to, follow).await;
+            }
+        }
         DescriptorType::SymbolicLink => {
             let text = view
                 .readlink_at(copy(source), from.into())
@@ -286,6 +314,72 @@ async fn copy_entry(
         _ => return Err(Failure::at(mv::SOURCE, ErrorCode::Unsupported)),
     }
     Ok(())
+}
+
+// Linux copies extended attributes on a best-effort basis. Use the already
+// confined descriptors and only expose the same namespace as the user view.
+#[cfg(target_os = "linux")]
+fn copy_user_attributes(input: &std::fs::File, output: &std::fs::File) {
+    use javawc::wasm::archive_runtime::filesystem::path_attributes::XATTR_MAX;
+    use rustix::fs::{XattrFlags, fgetxattr, flistxattr, fsetxattr};
+    let mut names = vec![0; XATTR_MAX];
+    let Ok(len) = flistxattr(input, &mut names[..]) else {
+        return;
+    };
+    if len == 0 {
+        return;
+    }
+    let mut bytes = vec![0; XATTR_MAX];
+    for name in names[..len].split(|&b| b == 0) {
+        if name.starts_with(b"user.")
+            && let Ok(n) = fgetxattr(input, name, &mut bytes[..])
+        {
+            let _ = fsetxattr(output, name, &bytes[..n], XattrFlags::empty());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn copy_directory_attributes(
+    view: &mut WasiFilesystemCtxView<'_>,
+    source: &Directory,
+    from: &str,
+    target: &Directory,
+    to: &str,
+    follow: PathFlags,
+) {
+    let Ok(input) = view
+        .open_at(
+            copy(source),
+            follow,
+            from.into(),
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )
+        .await
+    else {
+        return;
+    };
+    let Ok(output) = view
+        .open_at(
+            copy(target),
+            PathFlags::empty(),
+            to.into(),
+            OpenFlags::DIRECTORY,
+            DescriptorFlags::READ,
+        )
+        .await
+    else {
+        return;
+    };
+    if let (Ok(Descriptor::Dir(input)), Ok(Descriptor::Dir(output))) =
+        (view.table.get(&input), view.table.get(&output))
+        && !output.perms.write_not_permitted()
+    {
+        let input = input.dir.clone();
+        let output = output.dir.clone();
+        let _ = tokio::task::spawn_blocking(move || copy_user_attributes(&input, &output)).await;
+    }
 }
 
 async fn copy_times(
@@ -315,7 +409,10 @@ async fn copy_file(
     target: &Directory,
     to: &str,
     follow: PathFlags,
+    preserve: bool,
 ) -> Outcome<()> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = preserve;
     let input = view
         .open_at(
             copy(source),
@@ -345,6 +442,10 @@ async fn copy_file(
             let input = input.file.clone();
             let output = output.file.clone();
             let _ = tokio::task::spawn_blocking(move || {
+                #[cfg(target_os = "linux")]
+                if preserve {
+                    copy_user_attributes(&input, &output);
+                }
                 if let Ok(metadata) = input.metadata() {
                     let _ = output.set_permissions(metadata.permissions());
                 }

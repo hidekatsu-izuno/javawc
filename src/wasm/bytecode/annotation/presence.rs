@@ -637,8 +637,11 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
             vec![documented, retention("RUNTIME"), target(&targets)]
         }
         FunctionalInterface => vec![documented, retention("RUNTIME"), target(&["TYPE"])],
+        BeanProperty => vec![documented, target(&["METHOD"]), retention("RUNTIME")],
+        JavaBean => vec![documented, target(&["TYPE"]), retention("RUNTIME")],
         BeanTransient => vec![target(&["METHOD"]), retention("RUNTIME")],
         ConstructorProperties => vec![documented, target(&["CONSTRUCTOR"]), retention("RUNTIME")],
+        Serial => vec![target(&["METHOD", "FIELD"]), retention("SOURCE")],
         SafeVarargs => vec![
             documented,
             retention("RUNTIME"),

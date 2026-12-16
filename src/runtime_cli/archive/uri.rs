@@ -12,6 +12,23 @@ pub(super) use resolution::request_address;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     resolution::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiName.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray| -> Result<_> {
+            let raw = read(&mut caller, &input)?;
+            let Some((port, prefix, name)) = rmi_name(&raw) else {
+                return Ok((-1, None, None));
+            };
+            let prefix = char_array(&mut caller, &input, prefix.encode_utf16())?;
+            let name = if name.is_empty() {
+                None
+            } else {
+                Some(char_array(&mut caller, &input, name.encode_utf16())?)
+            };
+            Ok((port, Some(prefix), name))
+        },
+    )?;
     // Keep the original import available for previously compiled archives.
     linker.func_wrap(
         abi::MODULE,
@@ -187,6 +204,31 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+// Only loopback endpoints participate in the per-runtime registry.
+// A syntactically valid remote endpoint must never resolve to a local binding.
+fn rmi_name(raw: &str) -> Option<(i32, String, String)> {
+    let uri = parse(raw).ok()?;
+    if uri.scheme.is_some_and(|s| !s.eq_ignore_ascii_case("rmi"))
+        || uri.query.is_some() || uri.fragment.is_some()
+    {
+        return None;
+    }
+    let path = uri.path?;
+    let name = decode(path.strip_prefix('/').unwrap_or(path), false);
+    let (host, port) = match (uri.server, uri.authority) {
+        (Some(s), _) if s.user_info.is_none() => (s.host, s.port),
+        (None, None | Some("")) => ("", -1),
+        (None, Some(a)) if a.starts_with(':') => ("localhost", a[1..].parse().ok()?),
+        _ => return None,
+    };
+    let port = if port < 0 { 1099 } else { port };
+    let prefix = if port > 0 { format!("//{host}:{port}/") }
+        else if host.is_empty() { "/".to_string() } else { format!("//{host}/") };
+    let local = host.is_empty() || host.eq_ignore_ascii_case("localhost")
+        || matches!(host, "127.0.0.1" | "[::1]");
+    Some((if local { if port == 0 { 1099 } else { port } } else { -2 }, prefix, name))
 }
 
 fn check_uri<T>(

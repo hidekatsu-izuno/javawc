@@ -173,7 +173,12 @@ impl Proxy {
         const INDEX: u32 = 3;
         let string = linker.runtime_string();
         let chars = linker.classes.load("[C")?;
-        field(self.class, self.elements.len() as u32, 0, code);
+        field(
+            self.class,
+            (self.elements.len() - self.missing.len()) as u32,
+            0,
+            code,
+        );
         if linker.classes.target_release() >= 21 {
             code.extend(standard::backing(string, chars));
             code.push(W::StructNew(string));

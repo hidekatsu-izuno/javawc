@@ -1,7 +1,7 @@
 //! Compile explicitly supplied grammars. The guest resolves each request
 //! outside the host call so application code may throw or re-enter JAXP.
 use super::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 
@@ -12,11 +12,40 @@ struct Request {
     base: Option<String>,
 }
 
+// Each dynamic validator owns a grammar pool until reset. Never
+// hold the lock while a resolver runs, or cache a failed compilation.
+#[derive(Default)]
+pub(super) struct Pool(Mutex<HashMap<String, Arc<Schema>>>);
+
+impl Pool {
+    fn get(&self, ns: &str) -> Option<Arc<Schema>> {
+        self.0.lock().expect("schema pool").get(ns).cloned()
+    }
+
+    pub(super) fn existing(&self, xml: &dom::Xml) -> Option<Arc<Schema>> {
+        let (ns, _) = xml.schema_hint()?;
+        self.get(ns.as_deref().unwrap_or_default())
+    }
+}
+
 #[derive(Default)]
 struct Compilation {
+    pool: Option<Arc<Pool>>,
+    cached: Option<Arc<Schema>>,
     sources: Sources,
     seen: HashSet<(String, String)>,
     requests: Vec<Request>,
+}
+
+fn system_id(base: Option<&str>, location: &str) -> String {
+    let mut expanded = resolve(base, location);
+    if base.is_some_and(|s| s.starts_with("file:/") && !s.starts_with("file://"))
+        && expanded.starts_with("file:///")
+        && !location.starts_with("file:")
+    {
+        expanded.replace_range(5..7, "");
+    }
+    expanded
 }
 
 fn resolve(base: Option<&str>, location: &str) -> String {
@@ -144,15 +173,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, base: GuestArray, system: GuestArray| {
             let base = string(&mut caller, &base)?;
             let location = string(&mut caller, &system)?;
-            let mut expanded = resolve(Some(&base), &location);
-            // File URIs with no authority retain Java's single-slash form.
-            if base.starts_with("file:/")
-                && !base.starts_with("file://")
-                && expanded.starts_with("file:///")
-                && !location.starts_with("file:")
-            {
-                expanded.replace_range(5..7, "");
-            }
+            let expanded = system_id(Some(&base), &location);
             char_array(&mut caller, &system, expanded.encode_utf16())
         },
     )?;
@@ -165,6 +186,57 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          id: Option<GuestArray>,
          op: i32|
          -> Result<(Option<Handle>, i32)> {
+            // Operations 3–5 are the dynamic counterparts of loading
+            // an explicit schema source and creating a compilation.
+            if op == 4 {
+                return Ok((
+                    Some(ExternRef::new(&mut caller, Arc::new(Pool::default()))?),
+                    0,
+                ));
+            }
+            if matches!(op, 3 | 5) {
+                let pool =
+                    data::<Arc<Pool>, _>(&caller, &state.context("missing schema pool")?)?.clone();
+                let base = id.map(|a| string(&mut caller, &a)).transpose()?;
+                let Some(Node::Xml(xml)) = source
+                    .as_ref()
+                    .context("missing validation input")?
+                    .data(&caller)?
+                    .and_then(|v| v.downcast_ref::<Node>())
+                else {
+                    return Ok((None, 0));
+                };
+                let Some((namespace, location)) = xml.schema_hint() else {
+                    return Ok((None, 0));
+                };
+                // OpenJDK 8 exposes literal instance hints. Later releases
+                // resolve them against the document URI before the callback.
+                let location = if op == 5 {
+                    location.map(|s| system_id(base.as_deref(), &s))
+                } else {
+                    location
+                };
+                let req = Request {
+                    include: false,
+                    namespace,
+                    location,
+                    base,
+                };
+                let cached = pool.get(req.namespace.as_deref().unwrap_or_default());
+                let pending = cached.is_none();
+                let mut batch = Compilation {
+                    pool: Some(pool),
+                    cached,
+                    ..Compilation::default()
+                };
+                if pending {
+                    batch.requests.push(req);
+                }
+                return Ok((
+                    Some(ExternRef::new(&mut caller, Mutex::new(batch))?),
+                    i32::from(pending),
+                ));
+            }
             let mut batch = if let Some(state) = state {
                 std::mem::take(
                     &mut *data::<Mutex<Compilation>, _>(&caller, &state)?
@@ -175,6 +247,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Compilation::default()
             };
             if op == 2 {
+                // Do not publish a partially resolved schema on a null LSInput.
+                if !batch.requests.is_empty() && !batch.sources.namespaces.is_empty() {
+                    return Ok((None, 0));
+                }
+                if let Some(cached) = batch.cached {
+                    return Ok((Some(ExternRef::new(&mut caller, cached)?), 0));
+                }
                 let schema = if batch.sources.namespaces.is_empty() {
                     Schema::builtin()
                 } else if let Ok(schema) = batch.sources.builder.resolve() {
@@ -182,7 +261,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 } else {
                     return Ok((None, 0));
                 };
-                return Ok((Some(ExternRef::new(&mut caller, Arc::new(schema))?), 0));
+                let schema = Arc::new(schema);
+                if let Some(pool) = batch.pool {
+                    let mut pool = pool.0.lock().expect("schema pool");
+                    for ns in batch.sources.namespaces {
+                        pool.entry(ns).or_insert_with(|| schema.clone());
+                    }
+                }
+                return Ok((Some(ExternRef::new(&mut caller, schema)?), 0));
             }
             let id = id.map(|a| string(&mut caller, &a)).transpose()?;
             let Some(source) = source else {

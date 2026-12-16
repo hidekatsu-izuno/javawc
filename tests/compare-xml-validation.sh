@@ -5,7 +5,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-for probe in XmlValidationProbe XmlValidationDomProbe XmlValidationSaxProbe XmlValidationReaderProbe XmlValidationEntityProbe XmlValidationLocationProbe XmlValidationStaxProbe XmlValidationResolverProbe XmlValidationRedefineProbe; do
+for probe in XmlValidationProbe XmlValidationDomProbe XmlValidationSaxProbe XmlValidationReaderProbe XmlValidationEntityProbe XmlValidationLocationProbe XmlValidationStaxProbe XmlValidationResolverProbe XmlValidationRedefineProbe XmlValidationHttpResultProbe XmlValidationDynamicProbe; do
     sources=("tests/fixtures/$probe.java")
     if [[ $probe == XmlValidationStaxProbe ]]; then
         sources+=(tests/fixtures/XmlTransformStaxProbe.java)

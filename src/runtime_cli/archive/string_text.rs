@@ -1,10 +1,30 @@
 //! String operations on UTF-16 units, including unpaired surrogates.
+mod bidi;
+mod idn;
+
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{Caller, Linker, Result};
 
 use super::http::{GuestArray, char_array, units};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    bidi::link(linker)?;
+    idn::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::NormalizeString.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, form: i32, test: i32, release: i32| {
+            let text = units(&mut caller, &input)?;
+            wasmtime::ensure!((0..4).contains(&form), "invalid normalization form");
+            // Null denotes unchanged input. A check needs just a non-null
+            // sentinel on failure and need not allocate a new WasmGC array.
+            match normalize(&text, form, test != 0, release) {
+                Some(_) if test != 0 => Ok(Some(input)),
+                Some(output) => char_array(&mut caller, &input, output).map(Some),
+                None => Ok(None),
+            }
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::StringOffset.name(),
@@ -49,6 +69,93 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+/// Split at isolated surrogates and characters unassigned in the selected
+/// Java release. They are inert boundaries, not replacement characters.
+fn normalize(input: &[u16], form: i32, test: bool, release: i32) -> Option<Vec<u16>> {
+    use icu_normalizer::{ComposingNormalizer as Compose, DecomposingNormalizer as Decompose};
+    use javawc::java::identifier::{CharacterProperty, character_property};
+
+    let mut output = Vec::new();
+    let mut start = 0;
+    let mut copied = 0;
+    let mut index = 0;
+    for point in char::decode_utf16(input.iter().copied())
+        .map(Some)
+        .chain([None])
+    {
+        let width = match point {
+            Some(Ok(ch))
+                if ch.is_ascii()
+                    || character_property(
+                        ch as i32,
+                        release,
+                        CharacterProperty::IsDefined as i32,
+                        0,
+                    ) != 0 =>
+            {
+                index += ch.len_utf16();
+                continue;
+            }
+            Some(Ok(ch)) => ch.len_utf16(),
+            Some(Err(_)) => 1,
+            None => 0,
+        };
+        let run = &input[start..index];
+        if !run.is_empty() {
+            let scalars = char::decode_utf16(run.iter().copied())
+                .map(|point| point.expect("isolated surrogates split the run"));
+            let mut convert = |normalized: &mut dyn Iterator<Item = char>| {
+                let mut offset = start;
+                let mut changed = false;
+                for ch in normalized {
+                    let mut buf = [0; 2];
+                    let units = ch.encode_utf16(&mut buf);
+                    if !changed && input[offset..index].starts_with(units) {
+                        offset += units.len();
+                        continue;
+                    }
+                    if test {
+                        return false;
+                    }
+                    if !changed {
+                        output.extend_from_slice(&input[copied..offset]);
+                        changed = true;
+                    }
+                    output.extend_from_slice(units);
+                }
+                if !changed && offset < index {
+                    if test {
+                        return false;
+                    }
+                    output.extend_from_slice(&input[copied..offset]);
+                    changed = true;
+                }
+                if changed {
+                    copied = index;
+                }
+                true
+            };
+            let complete = match form {
+                0 => convert(&mut Decompose::new_nfd().normalize_iter(scalars)),
+                1 => convert(&mut Compose::new_nfc().normalize_iter(scalars)),
+                2 => convert(&mut Decompose::new_nfkd().normalize_iter(scalars)),
+                3 => convert(&mut Compose::new_nfkc().normalize_iter(scalars)),
+                _ => unreachable!(),
+            };
+            if !complete {
+                return Some(Vec::new());
+            }
+        }
+        index += width;
+        start = index;
+    }
+    if copied == 0 {
+        return None;
+    }
+    output.extend_from_slice(&input[copied..]);
+    Some(output)
 }
 
 fn offset(input: &[u16], index: i32, count: i32) -> Option<i32> {

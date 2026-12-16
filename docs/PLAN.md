@@ -97,6 +97,18 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 **RMI の例外とローカル呼び出し**　[例外の比較](../tests/fixtures/RmiExceptionProbe.java) では、例外22型の継承関係、`detail` の変更と原因の取得、入れ子のメッセージ、`initCause` の可否を確認した。[インターフェースの比較](../tests/fixtures/RmiContractProbe.java) ではアプリ実装の Registry、RegistryHandler、DGC、Unreferenced、ソケットファクトリーを呼び出し、Operation の文字列を確認した。いずれも OpenJDK 8・11・17・21・25 で標準出力が一致した。リモート通信、レジストリの起動、分散 GC は未実装。
 
+**✅ 同一ランタイム内の RMI 登録と検索**　[レジストリ](../tests/compare-rmi-registry.sh) と [UnicastRemoteObject](../tests/compare-rmi-unicast.sh) を OpenJDK 25 と比較した。`Naming` と `LocateRegistry` はポートごとに登録を共有する。ローカル呼び出しでは引数と実装オブジェクトの参照をそのまま使う。外部 JVM との JRMP 通信、スタブの自動ロード、直列化フィルターの適用は未対応。
+
+**✅ UDP とネットワーク API の比較**　Java 25 で [DatagramSocket のループバック通信](../tests/compare-datagram-socket.sh)、[IDN と ResponseCache](../tests/compare-net-cache-idn.sh)、[URLPermission](../tests/compare-url-permission.sh) を照合した。URLConnection からの ResponseCache の自動使用は未対応。
+
+**✅ ファイルのユーザー拡張属性**　[Linux の比較](../tests/compare-copy-user-attributes.sh)で `COPY_ATTRIBUTES` とマウントをまたぐ移動を検証した。WASI のファイル記述子から取得できる `user.*` が対象。
+
+**✅ java.text の追加比較**　[ChoiceFormat の配列操作](../tests/compare-choice-arrays.sh)は Java 8・11・17・21・25 の全設定で照合した。Java 25 で [ListFormat](../tests/compare-list-format.sh) の組み込み書式と独自パターン、[MessageFormat](../tests/compare-message-lists.sh) のリスト書式 1,157 ロケール、[AttributedString](../tests/compare-attributed-string.sh) の属性とコピー、[TextAttribute と Bidi](../tests/compare-bidi-attributes.sh)、[CollationElementIterator](../tests/compare-collation-elements.sh) の移動と位置を確認した。
+
+**✅ ソケット実装の継承**　[SocketImpl と DatagramSocketImpl](../tests/compare-socket-impl.sh) の protected フィールド、既定メソッド、サブクラス呼び出しを Java 25 で照合した。アプリ提供のファクトリーを標準のソケット生成に反映する処理は未対応。
+
+**✅ 双方向テキストの基本処理**　[Java 8・11・17・21・25 向けの比較](../tests/compare-bidi.sh)で、混在する左右の文字方向、UTF-16 のラン境界、行の切り出し、並べ替えを OpenJDK 25 と照合した。
+
 **RMI の参照とスタブ**　[RemoteObject と RemoteStub](../tests/fixtures/RmiReferenceProbe.java) は、アプリが渡した RemoteRef に同一性の比較・ハッシュ計算・文字列化を委譲する。明示的なスタブには `toStub` で自身を返し、未公開オブジェクトには `NoSuchObjectException` を送出する。RemoteCall と Skeleton はインターフェースを登録した。[Java SE 25 宣言集計](JAVA_SE_25.md#javarmi) で `java.rmi` は 52/55 型、171/193 メソッド・コンストラクター、14/14 フィールドに一致した。仮想クラスファイルの52型で、公開・保護メソッドの `throws` 宣言52件を `javap` で照合した。RMI 7本と JMX 4本を OpenJDK 8・11・17・21・25 と比較し、全55件で標準出力が一致した。オブジェクトの公開と JRMP 通信は残る。
 
 **RMI の動的スタブ**　[`RemoteObjectInvocationHandler`](../tests/fixtures/RmiInvocationProbe.java) を使うプロキシも `toStub` で自身を返す。`equals`・`hashCode`・`toString` はローカルで処理する。リモートメソッドでは名前と JVM 記述子を `writeUTF` 形式にして SHA-1 から識別子を計算し、プロキシ・メソッド・引数と共にアプリ提供の `RemoteRef.invoke` へ渡す。検査例外の判定には、複数のインターフェースの宣言を統合したプロキシ側の `throws` を使う。ハンドラー自身は通信を開始しない。動的スタブと明示的スタブの比較を `tests/compare-runtime.sh --rmi-invoke` にまとめた。OpenJDK 8・11・17・21・25 との比較は全10件で標準出力が一致した。
@@ -147,7 +159,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 - [ ] Java 8・11・17・21・25 の各仕様に合わせて `java.lang.management` と `javax.management` およびそのサブパッケージを Rust で実装する。既存の [DynamicMBean の登録と操作](../src/wasm/bytecode/language/management/jmx/registry.rs) を拡張し、Standard MBean、MXBean、プラットフォーム MXBean の自動登録、Open MBean、Model MBean、クエリー、通知、クラスの読み込み、Monitor、Timer のサーバー登録、Relation に対応する。
 - [ ] OpenTelemetry Java API（`opentelemetry-api`、`opentelemetry-context`、`opentelemetry-common`）を Rust で実装してランタイムに同梱する。Trace、Metrics、Logs、Baggage、伝播を扱う。Java スレッドごとの `Context` と `Scope`、`GlobalOpenTelemetry` の初期化、非同期計測のコールバックと解除を参照実装と比較する。
-- [ ] `java.rmi` モジュール全体（`javax.rmi.ssl` を含む）を移植対象と [Java SE の API 集計](../tests/JavaSeDeclarations.java) に戻した。残る `Naming`、`LocateRegistry`、`UnicastRemoteObject` を実装し、リモート呼び出しで扱う他の JMX 型にも直列化の相互運用を広げ、JRMP、リモート参照、分散 GC、RMI Registry、JNDI、TLS 経由のリモート呼び出しに対応する。
+- [ ] `java.rmi` モジュール全体（`javax.rmi.ssl` を含む）を移植対象と [Java SE の API 集計](../tests/JavaSeDeclarations.java) に戻した。リモート呼び出しで扱う他の JMX 型にも直列化の相互運用を広げ、JRMP、リモート参照、分散 GC、外部 RMI Registry、JNDI、TLS 経由のリモート呼び出しに対応する。
 - [ ] `javax.management.remote` と `javax.management.remote.rmi` のクライアントとサーバーを実装する。OpenJDK と javawc の役割を入れ替え、認証・認可、デシリアライズフィルター、属性の読み書き、操作呼び出し、通知、切断を検証する。JConsole からの接続も確認する。
 - [ ] 未設定、RMI のみ、OpenTelemetry のみ、両方有効の4通りで同じアプリを実行する。各構成でローカル JMX が動作し、ランタイムが無効な機能の専用スレッドや通信を開始しないこと、有効な機能が設定どおり動作することを確認する。同じ WAR に識別可能な OpenTelemetry API を入れ、ON ではアプリ側の静的初期化が一度も走らず、OFF ではアプリ側の実装が呼ばれることを、直接呼び出しとリフレクションの両方で検証する。設定の切り替え順を逆にして AOT キャッシュ再利用時も確認する。[残課題一覧](#todo-jmx)。
 
@@ -192,8 +204,8 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 | <a id="todo-jsp"></a>[JSP の事前変換](#scope-jsp) | 実装・検証 | 一般の EL 式、カスタムタグ、JSTL の残りのタグと関数、スクリプトレット、JSP XML、JspWriter のバッファ、ページのライフサイクル、依存関係による差分再生成と JSP API の互換性（第48節）。動的登録は事前変換済みページへの対応付けに限り、リクエスト中に翻訳しない。 |
 | <a id="todo-lifecycle"></a>[Servlet のライフサイクル](#scope-lifecycle) | 検証 | Servlet 5.0 記述子を使う動的登録リスナーで、3つの取得操作の制限を記述子とコンテナのどちらに合わせるか決める。 |
 | <a id="todo-rowset"></a>[RowSet](#scope-rowset) | 実装 | データベースへの変更の書き戻しと競合処理。挿入前の主キー検査の方針を確認中。 |
-| <a id="todo-xsd"></a>[XSD](#scope-xsd) | 実装 | 参照先の自動取得、検証時の動的なスキーマ解決、HTTP 出力、ValidatorHandler。DOM 出力での xs:ID と XMLEventReader の部分木の扱いは確認中。 |
-| <a id="todo-dom"></a>[DOM 編集と入出力](#scope-dom) | 実装 | 実体展開を含む入力の診断位置、QName 型のアプリケーションデータの接頭辞変換。 |
+| <a id="todo-xsd"></a>[XSD](#scope-xsd) | 実装 | 参照先の自動取得、子要素で追加されたスキーマ参照の動的解決、ValidatorHandler。DOM 出力での xs:ID と XMLEventReader の部分木の扱いは確認中。 |
+| <a id="todo-dom"></a>[DOM 編集と入出力](#scope-dom) | 実装 | 外部実体のテキスト宣言を含む診断位置、接頭辞が異なる QName の列挙制約を名前空間 URI とローカル名で比較する処理。 |
 | <a id="todo-mime"></a>[URLConnection の MIME 処理](#scope-mime) | 実装 | 音声 MIME の組み込みハンドラー。OpenJDK が返すクリップは対象外の `java.applet.AudioClip` を実装するため、インターフェースの扱いを決める。 |
 | <a id="todo-kerberos"></a>[Kerberos と SASL](#scope-kerberos) | 実装 | KDC、キータブの読み込み、残りの SASL 方式。 |
 | <a id="todo-jgss"></a>[JGSS](#scope-jgss) | 実装 | 資格情報の取得、認証確立、暗号化通信。 |
@@ -412,6 +424,8 @@ Jakarta Security（`jakarta.security.enterprise`）、Activation、Mail、Persis
 
 REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications/restful-ws/4.0/jakarta-restful-ws-spec-4.0.html) と HTTP の規定を基準に判断する。Jersey は OpenJDK 上で同じアプリケーションを比較するためのテスト用実装としてのみ使用する。実装固有の挙動は互換性の要件に含めない。
 
+**✅ Tomcat のコンテキスト設定を一部実装・比較済み。** WAR 直下の `META-INF/context.xml` から `useRelativeRedirects`、セッション Cookie 設定、`Parameter` を読み込む。[比較テスト](../tests/compare-tomcat-context.sh) で、Tomcat 11 と javawc の HTTP/1.0・1.1 リダイレクト、Cookie の継続と無効化、web.xml との優先順位、設定ファイルなしの動作を確認した。[対応範囲](COMPATIBILITY.md#tomcat-context-settings)
+
 **✅ WAR の REST リソースへの基本的な振り分けを比較済み。** [比較テスト](../tests/compare-rest.sh) では OpenJDK 25 上の Jersey 4.0.0 と、Jakarta 版の Wasm および WASI HTTP コンポーネント、旧 `javax.ws.rs` 版の Wasm で各 9 ケースを照合した。固定パスと末尾の変数、クエリ、ヘッダー、既定値、リクエストごとのインスタンス生成、200・204・404・405 の応答を確認。未対応の `@Provider` がある場合はフィルターを無視せず変換を止める。複数のアプリケーション、プロバイダー、独自の本文変換、CDI 連携、例外マッピングは残課題。[対応範囲](COMPATIBILITY.md#rest-resource-dispatch)
 
 **✅ REST の本文と JSON-P を比較済み。** `tools/low-load bash tests/compare-rest.sh` で既存の経路を含む 22 ケースを Jakarta 版と旧 javax 版の Wasm、Jakarta 版 WASI HTTP コンポーネントで実行し、OpenJDK 25 上の Jersey と照合した。UTF-8 と ISO-8859-1、空の本文、32 KiB のバイナリ、`@Consumes` の複数指定・ワイルドカード・415 応答、`JsonObject`・`JsonArray`・`JsonStructure`・`JsonValue` の入出力を確認。本文引数の重複と未対応のプロバイダーは変換時に検出する。文字列とバイト配列はリクエスト本文全体をメモリに読み込む。
@@ -421,6 +435,8 @@ REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications
 **✅ REST の同一パス・HTTP 動詞でのメソッド選択を比較済み。** `@Consumes` と `@Produces` が異なるメソッドをまとめてコンパイルする。リクエストの入力形式に合う候補がなければ 415、候補があっても応答形式が合わなければ 406 を返す。本文は選択したメソッドでのみ読み込む。[比較テスト](../tests/compare-rest.sh) で既存の経路を含む 56 ケースを OpenJDK 25 上の Jersey 4.0.0 と 3 形式で照合した。入力・出力の形式が同じで指定順や大文字・小文字だけが異なる重複登録を変換時に検出する。
 
 **✅ REST の引数変換を比較済み。** パス、クエリ、ヘッダーからプリミティブ 8 型とラッパー型、列挙型、`UUID`、独自型に変換する。`@DefaultValue`、文字列コンストラクター、`valueOf` と `fromString` の選択、変換失敗時の 400 と 404 を確認した。[比較テスト](../tests/compare-rest.sh) で OpenJDK 25 上の Jersey 4.0.0 と Jakarta 版 Wasm、旧 `javax` 版 Wasm、WASI HTTP コンポーネントの各 90 ケースが一致した。変換方法のない引数型を含む 4 種類の WAR のコンパイル拒否も確認した。
+
+**✅ REST のフォームと Cookie、空文字列と欠落値の区別、品質値 0 の除外を検証済み。** `@QueryParam` と `@FormParam` は同名でも別の値を取得する。URL エンコードされたフォーム、`@CookieParam`、既定値と型変換失敗の扱いを含め、[比較テスト](../tests/compare-rest.sh) の各 112 ケースが 3 形式で成功した。各形式のうち 84 件は OpenJDK 上の比較サーバーと照合し、28 件は期待値を直接指定した。未対応の WAR を変換時に拒否する 5 件も確認した。
 
 <a id="scope-cdi"></a>
 
@@ -844,7 +860,11 @@ Java 25 向けの開発ビルドで [4,096 行の計測](../tests/measure-loweri
 
 **システム ID**　[ファイルと JAR の比較](../tests/compare-xml-validation-files.sh)では SchemaFactory.newSchema(File / URL)、相対パス、空白を含むファイル URI、JAR 内の入力、StreamResult のファイル出力を確認した。明示したストリームを優先し、ランタイムが開いたものだけを閉じる。元の JAR を退避して実行し、標準出力と生成ファイルの内容を照合する。
 
+**StreamResult の HTTP 出力先**　[Java 8・11・17・21・25 との比較](../tests/fixtures/XmlValidationHttpResultProbe.java)に合わせ、出力先が `http:` のシステム ID だけの場合は送信しない。Validator.validate は原因なしの SAXException、Transformer.transform は ProtocolException を原因とする TransformerException を返す。Transformer は入力を読み始める前に失敗し、ErrorListener には通知しない。明示した Writer や OutputStream があればシステム ID を無視して書き込む。
+
 **スキーマの参照解決**　[LSResourceResolver](../tests/fixtures/XmlValidationResolverProbe.java) で import 先からさらに include する場合の名前空間、基準 URI、文字・バイト入力、制約違反、コールバックの例外と Validator.reset() を比較した。SchemaFactory がコンパイル時に参照を解決し、検証器はコンパイル結果を共有する。Validator のリゾルバーはスキーマのコンパイルに使ったものとは独立し、reset() で解除する。[再定義と名前空間](../tests/fixtures/XmlValidationRedefineProbe.java)では xs:redefine で元の下限と追加した上限がともに効くこと、xs:include で名前空間を省略した場合の継承、不一致の拒否、先に渡したスキーマの再利用を5世代で確認した。
+
+**検証時に選ぶ XSD**　引数なしの `SchemaFactory.newSchema()` では、文書要素の名前空間に対応する `xsi:schemaLocation` または `xsi:noNamespaceSchemaLocation` を読み、Validator の `LSResourceResolver` に解決を依頼する。参照先を自動取得しない。[動的解決の比較](../tests/fixtures/XmlValidationDynamicProbe.java)では文書の基準 URI、名前空間のない文書、入れ子の include、例外、reset() と検証器の独立性を扱う。
 
 **SAXSource の XMLReader**　[明示したリーダーの比較](../tests/fixtures/XmlValidationReaderProbe.java)では、SchemaFactory と Validator が指定された XMLReader を呼び出す。XMLFilterImpl による有効値と不正値の双方向の変更、入力を読まずに生成した要素、属性、名前空間、UTF-16 のサロゲートペアを分割した文字通知、IOException と SAXException、ErrorHandler の有無で変わる診断を Java 8・11・17・21・25 で照合した。リーダーのイベントから検証用の木を構築する。[診断位置の比較](../tests/fixtures/XmlValidationLocationProbe.java)では、Locator が要素ごとに変更した公開 ID、システム ID、行、列を開始タグと終了タグでそれぞれ記録する。属性エラーは開始時、整数値のエラーは終了時の情報を返す。Locator の通知がなければ ID は null、行と列は -1 となる。これらを5世代で確認した。
 
@@ -852,7 +872,7 @@ Java 25 向けの開発ビルドで [4,096 行の計測](../tests/measure-loweri
 
 **組み込み SAX リーダーの外部 DTD**　[Java 8・11・17・21・25 との比較](../tests/fixtures/SaxExternalEntityProbe.java)で、リゾルバーが返す外部 DTD とパラメーター実体、既定属性、Shift_JIS の一般実体、検証の有無、XMLReader と Validator の連携を確認した。宣言の解析と外部ストリームの復号を DOM と共有する。本文は一括で展開せず、要素開始後に参照された実体を解決する。未参照の宣言、コメント、CDATA、処理命令ではリゾルバーを呼ばない。循環、属性値中の外部実体、コールバック例外とリーダーの再利用も比較した。ホストによる暗黙の取得は行わない。DTD を含むプロローグ、個別のマークアップと実体の置換内容はバッファーに保持する。
 
-**SAX の実体境界**　[LexicalHandler の比較](../tests/fixtures/SaxEntityEventsProbe.java)で Java 8・11・17・21・25 の通知順を照合した。解析開始時にハンドラーが登録されているときに限り、DTD、外部サブセット、宣言間のパラメーター実体、本文の一般実体と定義済み実体の境界を記録する。数値文字参照、属性値、CDATA では実体を通知しない。定義済み実体では Java 8 は文字通知の前に、比較した 11 以降は後に endEntity を呼ぶ。外部 DTD とその中から読み込むパラメーター実体は、リゾルバーの呼び出しと展開順に合わせて通知する。内部宣言でハンドラーが例外を投げた場合は以降の外部 DTD を読み込まない。実体末尾の文字列と後続テキストの連結、空の実体、置換中のタグ、リゾルバーを呼ぶ前の文字通知、ハンドラー例外後のリーダー再利用を比較した。fastxml のテキストを分割するために内部で処理命令を挿入し、同じ名前で始まる入力側の処理命令は退避して復元する。挿入後の列番号は未検証。
+**SAX の実体境界**　[LexicalHandler の比較](../tests/fixtures/SaxEntityEventsProbe.java)で Java 8・11・17・21・25 の通知順を照合した。解析開始時にハンドラーが登録されているときに限り、DTD、外部サブセット、宣言間のパラメーター実体、本文の一般実体と定義済み実体の境界を記録する。数値文字参照、属性値、CDATA では実体を通知しない。定義済み実体では Java 8 は文字通知の前に、比較した 11 以降は後に endEntity を呼ぶ。外部 DTD とその中から読み込むパラメーター実体は、リゾルバーの呼び出しと展開順に合わせて通知する。内部宣言でハンドラーが例外を投げた場合は以降の外部 DTD を読み込まない。実体末尾の文字列と後続テキストの連結、空の実体、置換中のタグ、リゾルバーを呼ぶ前の文字通知、ハンドラー例外後のリーダー再利用を比較した。fastxml のテキストを分割するために内部で処理命令を挿入し、同じ名前で始まる入力側の処理命令は退避して復元する。[位置の比較](../tests/fixtures/SaxEntityLocationProbe.java)では、展開前の文書と置換テキストを別々に数え、開始・終了タグ、名前空間、実体境界の行・列を確認する。
 
 **SAX の入れ子の一般実体**　[外部実体の解決順の比較](../tests/fixtures/SaxNestedEntityProbe.java)で Java 8・11・17・21・25 と照合した。本文と置換テキストは次の一般実体の参照位置で読み取りを中断する。先行する文字列や要素、実体のイベントを通知してからリゾルバーを呼び、子の展開が終わると親の続きへ戻る。ハンドラーが例外を投げた後に子を取得しない。LexicalHandler の有無、名前空間を含む置換、循環参照、リゾルバー例外後の再利用を比較した。DOM と参照回数・深さ・展開量の制限を共有する。
 
@@ -915,6 +935,8 @@ Java 25 向けの開発ビルドで [4,096 行の計測](../tests/measure-loweri
 **✅ XML Schema の必須属性エラーの入力元と開始タグ位置。** [OpenJDK 21・25 との比較](../tests/fixtures/DomSchemaLocationProbe.java)で、DocumentBuilder と Validator が返す公開 ID・システム ID・行・列を確認した。DOM は検証用 XML の開始タグを元の入力順と照合し、コメントを除去しても元の位置を返す。
 
 **✅ DOM 検証用 XML の接頭辞と複数のエラー通知。** OpenJDK 21・25 との[接頭辞の比較](../tests/fixtures/DomSchemaPrefixProbe.java)で、アプリが `xsi` を別の名前空間に使う場合に元の要素名と型指定を保持することを確認した。[通知の比較](../tests/fixtures/DomSchemaErrorsProbe.java)では、DocumentBuilder と Validator の両方で、必須属性の欠落が3件ある場合の通知、途中の例外による停止、同じインスタンスの再利用を確認した。
+
+**実体展開と DOM の型検証**　[実体内の診断](../tests/fixtures/DomEntityLocationProbe.java)では展開前の文書の位置を保持し、置換テキスト内のエラーにはその実体の識別子と行・列を使う。[QName の比較](../tests/fixtures/DomSchemaQNameProbe.java)では、属性・要素・リストの接頭辞を元の DOM で解決する。文字列型と正規表現による制約には入力の表記を保つ。
 
 **✅ DOM の入れ子の共用型、CDATA 境界、動的な型指定。** OpenJDK 21・25 と[型と子ノードの比較](../tests/fixtures/DomSchemaContentProbe.java)を行い、共用型のメンバー選択とテキストの確定位置、CDATA やコメントをまたぐ空白処理を確認した。[動的な型指定の比較](../tests/fixtures/DomSchemaOverrideProbe.java)では、別の接頭辞を使う `xsi:type`、必須属性、数値範囲、制限・拡張の禁止、元の DOM が保持する属性名を確認した。
 
@@ -1598,6 +1620,14 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 **✅ 完了** [`BeanDescriptor` の比較](../tests/fixtures/BeanDescriptorProbe.java) は Bean クラスとカスタマイザー、ネストしたクラスの名前、文字列表現、`Introspector` のキャッシュ共有と破棄を含む。Java 8・11・17・21・25 の各 OpenJDK と出力が一致した。
 
 **✅ 完了** [`SimpleBeanInfo` の比較](../tests/fixtures/SimpleBeanInfoProbe.java) は `BeanInfo` の既定値、匿名サブクラスでの上書き、`MethodDescriptor` と `ParameterDescriptor` からの情報取得について Java 8・11・17・21・25 の各 OpenJDK と一致した。
+
+**✅ 注釈と文字列正規化を 5 ターゲットで比較済み。** [必須要素が欠落した注釈](../tests/compare-incomplete-annotation.sh) は欠けた要素の参照時に `IncompleteAnnotationException` を送出する。[文字列の正規化](../tests/compare-normalizer.sh) は ICU4X とリリース別の文字情報を使い、正規化対象から単独サロゲートと未割り当て文字を分離する。OpenJDK 25 の出力と Java 8・11・17・21・25 向けの Wasm を比較した。
+
+**✅ Java 標準クラスの追加分を OpenJDK 25 と比較済み。** [java.lang](../tests/fixtures/LangSupportProbe.java) は `Character.Subset`、`System.LoggerFinder` と例外、[java.io](../tests/compare-io-validation.sh) はヘッドレスでの `System.console()`、`ObjectInputValidation` の実行順と失敗後の処理を確認した。[DatagramPacket](../tests/compare-datagram-packet.sh) と [UnixDomainSocketAddress](../tests/compare-unix-domain-address.sh) は値の保持、変更、例外を検証した。UDP や Unix ドメインソケットの実通信はこの比較の対象外。[権限・例外・定数の比較](../tests/fixtures/BeanNetFileProbe.java) には `SecureDirectoryStream` の型とメソッド数を含めた。組み込み WASI ファイルシステムは通常の `DirectoryStream` を返す。
+
+**✅ JavaBeans の注釈を比較済み。** [比較テスト](../tests/compare-bean-annotations.sh) で `@JavaBean` と `@BeanProperty` の既定値、説明、既定プロパティとイベント、列挙定数を OpenJDK 25 と照合した。別クラスの定数を参照する場合は完全修飾名が必要。
+
+**✅ JavaBeans の生成・式評価・永続化の一部を比較済み。** [Beans](../tests/fixtures/BeanFactoryProbe.java) のクラス生成と BeanContext への登録、[IndexedPropertyDescriptor](../tests/compare-bean-indexed-property.sh) のアクセサーと型検査、[Statement と Expression](../tests/fixtures/BeansStatementProbe.java) の呼び出し、[Encoder と PersistenceDelegate](../tests/fixtures/BeansEncoderProbe.java) の自己参照、同一性、setter の反映を確認した。可変長引数とオーバーロードの完全な解決、インデックス付きプロパティの自動検出、XML 形式の永続化は残課題。
 
 **✅ JavaBeans のイベント検出と画像読み込み** [イベントの比較](../tests/fixtures/BeanEventsProbe.java) では公開の登録・解除メソッド、任意のリスナー配列の取得、単一登録の制限、イベントの引数、継承の打ち切りを確認した。イベントセットは初回の問い合わせで検出し、同じ `BeanInfo` 内で再利用する。Java 25 向けの Wasm の出力は OpenJDK 8・11・17・21・25 の期待値と一致した。[画像の比較](../tests/compare-bean-image.sh) では各版向けに変換し、元の JAR を移動した後も PNG と GIF の相対・絶対パス、存在しない画像、テキスト、null の結果が一致した。画像は既存の `ImageIO` で同期的に復号する。Toolkit の遅延読み込みや破損画像の通知は再現していない。
 

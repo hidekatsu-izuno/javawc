@@ -1,4 +1,4 @@
-// Run with JDK 25. Each row groups locales with identical FULL list patterns.
+// Run with JDK 25. Each row groups locales with identical list patterns.
 import java.text.ListFormat;
 import java.util.*;
 
@@ -8,11 +8,13 @@ public class MessageListPatterns {
         for (Locale locale : ListFormat.getAvailableLocales()) {
             String tag = locale.stripExtensions().toLanguageTag();
             var patterns = new StringJoiner("\t");
-            for (var type : ListFormat.Type.values()) {
-                var format = ListFormat.getInstance(locale.stripExtensions(), type, ListFormat.Style.FULL);
-                for (var pattern : format.getPatterns()) {
-                    if (pattern.matches("(?s).*[\\t\\r\\n].*")) throw new IllegalArgumentException(pattern);
-                    patterns.add(pattern);
+            for (var style : ListFormat.Style.values()) {
+                for (var type : ListFormat.Type.values()) {
+                    var format = ListFormat.getInstance(locale.stripExtensions(), type, style);
+                    for (var pattern : format.getPatterns()) {
+                        if (pattern.matches("(?s).*[\\t\\r\\n].*")) throw new IllegalArgumentException(pattern);
+                        patterns.add(pattern);
+                    }
                 }
             }
             groups.computeIfAbsent(patterns.toString(), k -> new TreeSet<>()).add(tag);

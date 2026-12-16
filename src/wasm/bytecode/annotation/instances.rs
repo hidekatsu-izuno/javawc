@@ -33,6 +33,7 @@ use crate::wasm::bytecode::{
 pub(in crate::wasm::bytecode) struct Instances {
     by_annotation: HashMap<u32, u32>,
     proxies: HashMap<u32, Rc<Proxy>>,
+    incomplete: HashMap<(u32, Vec<usize>), u32>,
     policies: HashMap<u32, (bool, bool)>,
 }
 
@@ -40,7 +41,8 @@ pub(in crate::wasm::bytecode) struct Proxy {
     class: u32,
     annotation: u32,
     mirror: u32,
-    elements: Vec<Element>,
+    elements: Rc<[Element]>,
+    missing: Vec<usize>,
     container: Option<String>,
 }
 
@@ -145,7 +147,8 @@ impl Instances {
             class,
             annotation: owner,
             mirror: linker.class_mirror(owner).1,
-            elements,
+            elements: elements.into(),
+            missing: Vec::new(),
             container,
         });
         self.by_annotation.insert(owner, class);
@@ -295,12 +298,19 @@ impl Instances {
     ) -> Result<()> {
         ensure!(depth < 128, "recursive annotation element defaults");
         let proxy = self.ensure_proxy(owner, linker)?;
-        for element in &proxy.elements {
-            let value = annotation
+        // A declaration can gain required members after a client was compiled.
+        // Give each incomplete shape its own accessors, leaving the common path
+        // free of per-access tests and exception constructors.
+        let mut missing = Vec::new();
+        for (index, element) in proxy.elements.iter().enumerate() {
+            let Some(value) = annotation
                 .elements
                 .get(&element.name)
                 .or(element.default.as_ref())
-                .with_context(|| format!("missing annotation element {}", element.name))?;
+            else {
+                missing.push(index);
+                continue;
+            };
             self.value(
                 &element.descriptor,
                 element.result,
@@ -311,8 +321,46 @@ impl Instances {
             )?;
         }
         self.render_text(owner, annotation, linker, code, depth)?;
-        code.push(W::StructNew(proxy.class));
-        linker.register_reflection_object(proxy.class, code);
+        let class = if missing.is_empty() {
+            proxy.class
+        } else {
+            let key = (owner, missing);
+            if let Some(&class) = self.incomplete.get(&key) {
+                class
+            } else {
+                let captures: Vec<_> = proxy
+                    .elements
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, _)| key.1.binary_search(index).is_err())
+                    .map(|(_, element)| element.result)
+                    .chain([Value::Ref(OBJECT)])
+                    .collect();
+                let serializable = linker.classes.load_builtin(Builtin::Serializable);
+                let class = linker.classes.define_hidden(
+                    owner,
+                    "Annotation",
+                    vec![owner, serializable],
+                    &captures,
+                );
+                linker.register_annotation_instance(class);
+                self.proxies.insert(
+                    class,
+                    Rc::new(Proxy {
+                        class,
+                        annotation: owner,
+                        mirror: proxy.mirror,
+                        elements: Rc::clone(&proxy.elements),
+                        container: proxy.container.clone(),
+                        missing: key.1.clone(),
+                    }),
+                );
+                self.incomplete.insert(key, class);
+                class
+            }
+        };
+        code.push(W::StructNew(class));
+        linker.register_reflection_object(class, code);
         Ok(())
     }
 
@@ -418,6 +466,18 @@ pub(in crate::wasm::bytecode) fn platform_default(
         (Builtin::Annotation(Class::Deprecated), "forRemoval") => {
             Some(AnnotationValue::Boolean(false))
         }
+        (Builtin::Annotation(Class::BeanProperty), "bound") => Some(AnnotationValue::Boolean(true)),
+        (
+            Builtin::Annotation(Class::BeanProperty),
+            "expert" | "hidden" | "preferred" | "required" | "visualUpdate",
+        ) => Some(AnnotationValue::Boolean(false)),
+        (Builtin::Annotation(Class::BeanProperty), "enumerationValues") => {
+            Some(AnnotationValue::Array(Vec::new()))
+        }
+        (Builtin::Annotation(Class::BeanProperty | Class::JavaBean), "description")
+        | (Builtin::Annotation(Class::JavaBean), "defaultProperty" | "defaultEventSet") => {
+            Some(AnnotationValue::String(Vec::new()))
+        }
         (Builtin::Annotation(Class::BeanTransient), "value") => {
             Some(AnnotationValue::Boolean(true))
         }
@@ -426,6 +486,13 @@ pub(in crate::wasm::bytecode) fn platform_default(
 }
 
 impl Proxy {
+    fn slot(&self, index: usize) -> Option<u32> {
+        self.missing
+            .binary_search(&index)
+            .err()
+            .map(|before| (index - before) as u32)
+    }
+
     pub(in crate::wasm::bytecode) fn dispatches(
         &self,
     ) -> impl Iterator<Item = (&str, String, Method)> {
@@ -482,9 +549,20 @@ impl Proxy {
             }
             Method::Element(index) => {
                 let element = &self.elements[index];
-                field(self.class, index as u32, 0, &mut code);
-                if element.descriptor.starts_with('[') {
-                    code.push(W::Call(linker.array_helper(ArrayHelper::Clone)));
+                if let Some(slot) = self.slot(index) {
+                    field(self.class, slot, 0, &mut code);
+                    if element.descriptor.starts_with('[') {
+                        code.push(W::Call(linker.array_helper(ArrayHelper::Clone)));
+                    }
+                } else {
+                    locals.push(super::super::exceptions::PAYLOAD);
+                    super::errors::missing(
+                        self.class,
+                        self.mirror,
+                        &element.name,
+                        linker,
+                        &mut code,
+                    )?;
                 }
                 element.result
             }
@@ -527,10 +605,17 @@ impl Proxy {
             W::End,
             W::LocalGet(1),
         ]);
-        linker.type_test(self.annotation, code);
+        if self.missing.is_empty() {
+            linker.type_test(self.annotation, code);
+        } else {
+            code.push(W::RefTestNonNull(HeapType::Concrete(self.class)));
+        }
         return_false_if_zero(code);
         for (index, element) in self.elements.iter().enumerate() {
-            field(self.class, index as u32, 0, code);
+            let Some(slot) = self.slot(index) else {
+                continue;
+            };
+            field(self.class, slot, 0, code);
             code.push(W::LocalGet(1));
             let getter = MethodRef {
                 class: linker.classes.name(self.annotation).into(),
@@ -586,11 +671,14 @@ impl Proxy {
     ) -> Result<()> {
         code.push(W::I32Const(0));
         for (index, element) in self.elements.iter().enumerate() {
+            let Some(slot) = self.slot(index) else {
+                continue;
+            };
             let name_hash = element.name.encode_utf16().fold(0_i32, |hash, unit| {
                 hash.wrapping_mul(31).wrapping_add(i32::from(unit))
             });
             code.push(W::I32Const(127_i32.wrapping_mul(name_hash)));
-            field(self.class, index as u32, 0, code);
+            field(self.class, slot, 0, code);
             let descriptor = element.descriptor.as_str();
             let hash = if let Some(array) = array_argument(descriptor) {
                 static_call(

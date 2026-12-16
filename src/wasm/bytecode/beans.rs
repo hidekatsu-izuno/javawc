@@ -3,10 +3,13 @@
 mod change_support;
 mod editor;
 mod events;
+mod factory;
 mod feature;
 mod info;
 mod lookup;
 mod property;
+mod persistence;
+mod statement;
 
 use std::io::{Read, Seek};
 
@@ -37,11 +40,19 @@ const LOCALE: Builtin = Builtin::Collections(super::collections::Class::Locale);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    Encoder,
+    PersistenceDelegate,
+    DefaultPersistenceDelegate,
+    DefaultExceptionListener,
+    Statement,
+    Expression,
+    ExceptionListener,
     PropertyEditor,
     PropertyEditorSupport,
     BeanDescriptor,
     FeatureDescriptor,
     PropertyDescriptor,
+    IndexedPropertyDescriptor,
     IntrospectionException,
     Introspector,
     BeanInfo,
@@ -57,6 +68,9 @@ pub(super) enum Class {
     IndexedPropertyChangeEvent,
     PropertyChangeListener,
     PropertyChangeListenerProxy,
+    VetoableChangeListenerProxy,
+    Customizer,
+    Beans,
     PropertyChangeSupport,
     PropertyVetoException,
 }
@@ -65,11 +79,19 @@ use Class::*;
 
 impl Class {
     pub const ALL: &[Self] = &[
+        Encoder,
+        PersistenceDelegate,
+        DefaultPersistenceDelegate,
+        DefaultExceptionListener,
+        Statement,
+        Expression,
+        ExceptionListener,
         PropertyEditor,
         PropertyEditorSupport,
         BeanDescriptor,
         FeatureDescriptor,
         PropertyDescriptor,
+        IndexedPropertyDescriptor,
         IntrospectionException,
         Introspector,
         BeanInfo,
@@ -85,17 +107,28 @@ impl Class {
         IndexedPropertyChangeEvent,
         PropertyChangeListener,
         PropertyChangeListenerProxy,
+        VetoableChangeListenerProxy,
+        Customizer,
+        Beans,
         PropertyChangeSupport,
         PropertyVetoException,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Encoder => "java/beans/Encoder",
+            PersistenceDelegate => "java/beans/PersistenceDelegate",
+            DefaultPersistenceDelegate => "java/beans/DefaultPersistenceDelegate",
+            DefaultExceptionListener => "javawc/internal/BeansExceptionListener",
+            Statement => "java/beans/Statement",
+            Expression => "java/beans/Expression",
+            ExceptionListener => "java/beans/ExceptionListener",
             PropertyEditor => "java/beans/PropertyEditor",
             PropertyEditorSupport => "java/beans/PropertyEditorSupport",
             BeanDescriptor => "java/beans/BeanDescriptor",
             FeatureDescriptor => "java/beans/FeatureDescriptor",
             PropertyDescriptor => "java/beans/PropertyDescriptor",
+            IndexedPropertyDescriptor => "java/beans/IndexedPropertyDescriptor",
             IntrospectionException => "java/beans/IntrospectionException",
             Introspector => "java/beans/Introspector",
             SimpleBeanInfo => "java/beans/SimpleBeanInfo",
@@ -111,6 +144,9 @@ impl Class {
             IndexedPropertyChangeEvent => "java/beans/IndexedPropertyChangeEvent",
             PropertyChangeListener => "java/beans/PropertyChangeListener",
             PropertyChangeListenerProxy => "java/beans/PropertyChangeListenerProxy",
+            VetoableChangeListenerProxy => "java/beans/VetoableChangeListenerProxy",
+            Beans => "java/beans/Beans",
+            Customizer => "java/beans/Customizer",
             PropertyChangeSupport => "java/beans/PropertyChangeSupport",
             PropertyVetoException => "java/beans/PropertyVetoException",
         }
@@ -118,7 +154,10 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            PropertyEditor | BeanInfo | EventListener | PropertyChangeListener => {
+            DefaultExceptionListener => 0,
+            PersistenceDelegate => PUBLIC | ABSTRACT,
+            ExceptionListener => PUBLIC | ABSTRACT | INTERFACE,
+            Customizer | PropertyEditor | BeanInfo | EventListener | PropertyChangeListener => {
                 PUBLIC | ABSTRACT | INTERFACE
             }
             EventListenerProxy => PUBLIC | ABSTRACT,
@@ -129,12 +168,15 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            DefaultPersistenceDelegate => Builtin::Beans(PersistenceDelegate),
+            Expression => Builtin::Beans(Statement),
             BeanDescriptor | PropertyDescriptor | MethodDescriptor | ParameterDescriptor
             | EventSetDescriptor => Builtin::Beans(FeatureDescriptor),
+            IndexedPropertyDescriptor => Builtin::Beans(PropertyDescriptor),
             GenericBeanInfo => Builtin::Beans(SimpleBeanInfo),
             PropertyChangeEvent => Builtin::Beans(EventObject),
             IndexedPropertyChangeEvent => Builtin::Beans(PropertyChangeEvent),
-            PropertyChangeListenerProxy => Builtin::Beans(EventListenerProxy),
+            PropertyChangeListenerProxy | VetoableChangeListenerProxy => Builtin::Beans(EventListenerProxy),
             IntrospectionException | PropertyVetoException => Builtin::Exception,
             _ => Builtin::Object,
         }
@@ -142,11 +184,13 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            DefaultExceptionListener => &[Builtin::Beans(ExceptionListener)],
             PropertyEditorSupport => &[Builtin::Beans(PropertyEditor)],
             EventObject | PropertyChangeSupport => &[Builtin::Serializable],
             EventListenerProxy => &[Builtin::Beans(EventListener)],
             PropertyChangeListener => &[Builtin::Beans(EventListener)],
             PropertyChangeListenerProxy => &[Builtin::Beans(PropertyChangeListener)],
+            VetoableChangeListenerProxy => &[Builtin::BeanContext(super::beancontext::Class::VetoableChangeListener)],
             SimpleBeanInfo => &[Builtin::Beans(BeanInfo)],
             _ => &[],
         }
@@ -154,9 +198,14 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Encoder => &[PAYLOAD; 4],
+            DefaultPersistenceDelegate => &[PAYLOAD],
+            Statement => &[PAYLOAD; 3],
+            Expression => &[PAYLOAD, ValType::I32],
             PropertyEditorSupport => &[PAYLOAD; 3],
             FeatureDescriptor => feature::FIELDS,
             PropertyDescriptor => property::FIELDS,
+            IndexedPropertyDescriptor => &[PAYLOAD; 3],
             EventObject => &[PAYLOAD],
             PropertyChangeEvent => &[PAYLOAD; 4],
             IndexedPropertyChangeEvent => &[ValType::I32],
@@ -170,7 +219,7 @@ impl Class {
                 ValType::I32,
                 ValType::I32,
             ],
-            PropertyVetoException | EventListenerProxy | PropertyChangeListenerProxy => &[PAYLOAD],
+            PropertyVetoException | EventListenerProxy | PropertyChangeListenerProxy | VetoableChangeListenerProxy => &[PAYLOAD],
             PropertyChangeSupport => &[PAYLOAD; 2],
             _ => &[],
         }
@@ -191,6 +240,9 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Factory(factory::Method),
+    Persistence(persistence::Method),
+    StatementOp(statement::Method),
     Editor(editor::Method),
     Feature(feature::Method),
     Property(property::Method),
@@ -205,12 +257,18 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ExceptionListener, "exceptionThrown", "(Ljava/lang/Exception;)V") => Self::Abstract,
         (IntrospectionException, "<init>", SET_STRING) => Self::IntrospectionException,
+        (Customizer, "setObject", SET_OBJECT) => Self::Abstract,
+        (Customizer, "addPropertyChangeListener" | "removePropertyChangeListener", "(Ljava/beans/PropertyChangeListener;)V") => Self::Abstract,
         (PropertyChangeListener, "propertyChange", "(Ljava/beans/PropertyChangeEvent;)V") => Self::Abstract,
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| persistence::Method::operation(class, name, descriptor).map(Self::Persistence))
+            .or_else(|| factory::Method::operation(class, name, descriptor).map(Self::Factory))
+            .or_else(|| statement::Method::operation(class, name, descriptor).map(Self::StatementOp))
             .or_else(|| {
                 editor::Method::operation(class, name, descriptor).map(|method| {
                     if class == PropertyEditor {
@@ -232,6 +290,9 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(persistence::Method::operation_signatures(class))
+            .chain(factory::Method::operation_signatures(class))
+            .chain(statement::Method::operation_signatures(class))
             .chain(editor::Method::operation_signatures(class))
             .chain(feature::Method::operation_signatures(class))
             .chain(property::Method::operation_signatures(class))
@@ -243,9 +304,13 @@ impl Method {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Feature(feature::Method::Table) | Self::Property(property::Method::Type) => {
+            Self::Feature(feature::Method::Table) | Self::Property(property::Method::Type | property::Method::IndexedType) => {
                 PRIVATE
             }
+            Self::Persistence(method) => method.access(),
+            Self::StatementOp(statement::Method::Invoke | statement::Method::Describe) => PRIVATE,
+            Self::Factory(factory::Method::Init) => PUBLIC,
+            Self::Factory(_) => PUBLIC | STATIC,
             Self::Editor(editor::Method::Listener(_)) => PUBLIC | SYNCHRONIZED,
             Self::Property(method) if method.synchronized() => PUBLIC | SYNCHRONIZED,
             Self::Introspector(lookup::Method::Find) => STATIC,
@@ -263,6 +328,9 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::Persistence(method) => method.emit(class, linker, &mut code)?,
+            Self::StatementOp(method) => method.emit(class, linker, &mut code)?,
+            Self::Factory(method) => method.emit(class, linker, &mut code)?,
             Self::Editor(method) => method.emit(class, linker, &mut code)?,
             Self::Feature(method) => method.emit(class, linker, &mut code)?,
             Self::Property(method) => method.emit(class, linker, &mut code)?,
@@ -298,7 +366,16 @@ pub(super) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
-    ((owner == PropertyDescriptor.name()
+    if owner == Beans.name() && name == "instantiate" { return Some(&["java/io/IOException","java/lang/ClassNotFoundException"]); }
+    if matches!((owner, name, descriptor),
+        ("java/beans/Statement" | "java/beans/Expression", "execute", "()V")
+        | ("java/beans/Expression", "getValue", GET_OBJECT)) {
+        return Some(&["java/lang/Exception"]);
+    }
+    ((owner == IndexedPropertyDescriptor.name()
+        && matches!(name, "<init>" | "setIndexedReadMethod" | "setIndexedWriteMethod")
+        && Method::find(IndexedPropertyDescriptor, name, descriptor).is_some())
+        || (owner == PropertyDescriptor.name()
         && matches!(name, "<init>" | "setReadMethod" | "setWriteMethod")
         && Method::find(PropertyDescriptor, name, descriptor).is_some())
         || (owner == Introspector.name()
@@ -309,6 +386,15 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/beans/Encoder", "getPersistenceDelegate", _) => {
+            Some("(Ljava/lang/Class<*>;)Ljava/beans/PersistenceDelegate;")
+        }
+        ("java/beans/Encoder", "setPersistenceDelegate", _) => {
+            Some("(Ljava/lang/Class<*>;Ljava/beans/PersistenceDelegate;)V")
+        }
+        ("java/beans/PersistenceDelegate" | "java/beans/DefaultPersistenceDelegate", "initialize", _) => {
+            Some("(Ljava/lang/Class<*>;Ljava/lang/Object;Ljava/lang/Object;Ljava/beans/Encoder;)V")
+        }
         ("java/beans/BeanDescriptor", "<init>", info::BEAN_INIT) => Some("(Ljava/lang/Class<*>;)V"),
         ("java/beans/BeanDescriptor", "<init>", info::CUSTOM_INIT) => {
             Some("(Ljava/lang/Class<*>;Ljava/lang/Class<*>;)V")
@@ -342,7 +428,11 @@ pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'s
         ("java/beans/PropertyDescriptor", "setPropertyEditorClass", "(Ljava/lang/Class;)V") => {
             Some("(Ljava/lang/Class<*>;)V")
         }
-        ("java/beans/PropertyDescriptor", "<init>", property::DEFAULT_CTOR) => {
+        ("java/beans/IndexedPropertyDescriptor", "getIndexedPropertyType", GET_CLASS) => Some("()Ljava/lang/Class<*>;"),
+        ("java/beans/IndexedPropertyDescriptor", "<init>", property::INDEXED_NAMED) => {
+            Some("(Ljava/lang/String;Ljava/lang/Class<*>;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")
+        }
+        ("java/beans/PropertyDescriptor" | "java/beans/IndexedPropertyDescriptor", "<init>", property::DEFAULT_CTOR) => {
             Some("(Ljava/lang/String;Ljava/lang/Class<*>;)V")
         }
         ("java/beans/PropertyDescriptor", "<init>", property::NAMED_CTOR) => {

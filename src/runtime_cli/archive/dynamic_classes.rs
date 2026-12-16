@@ -280,6 +280,9 @@ pub(super) fn link_shared<T: 'static>(
     linker: &mut Linker<T>,
     state: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
+    // Class.forName records the initiating loader even in a closed image.
+    constraints::link(linker, state)?;
+    nests::link(linker, state)?;
     proxy_modules::link(linker, state)?;
     linker.func_wrap(
         MODULE,
@@ -314,13 +317,11 @@ pub(super) fn link<T: 'static>(
     state: fn(&mut T) -> &mut super::Runtime,
     wasi: super::WasiAccess<T>,
 ) -> Result<()> {
-    constraints::link(linker, state)?;
     preparation::link(linker, state)?;
     overrides::link(linker, state)?;
     linked_archive::link(linker, state)?;
     builtin_reflection::link(linker, state, wasi)?;
     fields::link(linker, state, wasi)?;
-    nests::link(linker, state)?;
     class_resolution::link(linker, state, wasi)?;
     construction::link(linker, state, wasi)?;
     proxy::link(linker, state, wasi)?;

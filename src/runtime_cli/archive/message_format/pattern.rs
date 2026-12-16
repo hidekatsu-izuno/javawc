@@ -365,7 +365,7 @@ fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
 #[derive(Clone)]
 pub(super) struct Choice {
     pub pattern: Vec<u16>,
-    arms: Vec<(f64, Vec<u16>)>,
+    pub arms: Vec<(f64, Vec<u16>)>,
 }
 
 impl Choice {
@@ -417,6 +417,10 @@ impl Choice {
         if let Some(bound) = limit {
             arms.push((bound, text));
         }
+        Ok(Self::from_arms(arms, release))
+    }
+
+    pub fn from_arms(arms: Vec<(f64, Vec<u16>)>, release: i32) -> Self {
         let mut pattern = Vec::new();
         for (i, (bound, text)) in arms.iter().enumerate() {
             if i > 0 {
@@ -458,7 +462,7 @@ impl Choice {
                 pattern.push(QUOTE);
             }
         }
-        Ok(Self { pattern, arms })
+        Self { pattern, arms }
     }
 
     pub fn select(&self, value: f64) -> Option<&[u16]> {

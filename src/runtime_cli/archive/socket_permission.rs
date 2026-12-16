@@ -1,5 +1,7 @@
 //! Network permission descriptions only. Permission checks must not issue DNS
 //! requests or grant the guest any new network capabilities.
+mod url;
+
 use super::{
     http::{GuestArray, char_array, units},
     property_permission::action_mask,
@@ -92,6 +94,7 @@ fn grant<'a, T>(caller: &'a Caller<'_, T>, h: &Handle) -> Result<&'a Grant> {
         .context("invalid SocketPermission")
 }
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    url::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::SocketPermissionOpen.name(),

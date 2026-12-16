@@ -54,6 +54,7 @@ pub(super) enum Class {
     Instrumentation,
     ArchiveInstrumentation,
     ClassDefinition,
+    CharacterSubset,
     ClassValue,
     FormatProcessor,
     Template,
@@ -146,6 +147,7 @@ impl Class {
         Self::Instrumentation,
         Self::ArchiveInstrumentation,
         Self::ClassDefinition,
+        Self::CharacterSubset,
         Self::ClassValue,
         Self::FormatProcessor,
         Self::Template,
@@ -631,6 +633,7 @@ impl Class {
             }
             Self::ScopedValue => "java/lang/ScopedValue",
             Self::ScopedCarrier => "java/lang/ScopedValue$Carrier",
+            Self::CharacterSubset => "java/lang/Character$Subset",
             Self::ClassValue => "java/lang/ClassValue",
             Self::ClassDefinition => "java/lang/instrument/ClassDefinition",
             Self::ClassFileTransformer => "java/lang/instrument/ClassFileTransformer",
@@ -774,6 +777,10 @@ pub(super) enum Method {
     },
     Template(template::Method),
     Scoped(scoped::Method),
+    SubsetInit,
+    SubsetName,
+    SubsetEquals,
+    SubsetHash,
     ClassValue(class_value::Method),
     Definition(Option<u32>),
     TransformClass {
@@ -842,6 +849,7 @@ pub(super) enum Method {
     LineSeparator,
     SetProperties,
     GetEnvironment,
+    SystemConsole,
     InheritedChannel,
     EnvironmentSnapshot,
     EnvironmentLookup(environment::Method),
@@ -916,6 +924,30 @@ impl Method {
         ]
     };
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
+        (
+            Builtin::Language(Class::CharacterSubset),
+            "<init>",
+            "(Ljava/lang/String;)V",
+            Self::SubsetInit,
+        ),
+        (
+            Builtin::Language(Class::CharacterSubset),
+            "toString",
+            "()Ljava/lang/String;",
+            Self::SubsetName,
+        ),
+        (
+            Builtin::Language(Class::CharacterSubset),
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            Self::SubsetEquals,
+        ),
+        (
+            Builtin::Language(Class::CharacterSubset),
+            "hashCode",
+            "()I",
+            Self::SubsetHash,
+        ),
         (
             Builtin::Language(Class::ClassValue),
             "<init>",
@@ -1664,6 +1696,7 @@ impl Method {
             "()Ljava/util/Map;",
             Self::EnvironmentSnapshot,
         ),
+        (Builtin::System, "console", "()Ljava/io/Console;", Self::SystemConsole),
         (
             Builtin::System,
             "inheritedChannel",
@@ -2401,6 +2434,12 @@ impl Method {
         {
             return method.access(abstract_method);
         }
+        if matches!(self, Self::SubsetInit) {
+            return crate::java::classfile::PROTECTED;
+        }
+        if matches!(self, Self::SubsetName | Self::SubsetEquals | Self::SubsetHash) {
+            return PUBLIC | crate::java::classfile::FINAL;
+        }
         if let Self::ClassValue(method) = self {
             return method.access();
         }
@@ -2569,6 +2608,23 @@ impl Method {
                     locals = method.emit(class, linker, &mut code)?;
                 }
             }
+            Self::SubsetInit => {
+                super::documents::nonnull(1, linker, &mut code);
+                code.extend([
+                    W::LocalGet(0),
+                    super::documents::cast(class),
+                    W::LocalGet(1),
+                    W::StructSet { struct_type_index: class, field_index: 0 },
+                ]);
+            }
+            Self::SubsetName => super::documents::field(class, 0, 0, &mut code),
+            Self::SubsetEquals => code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]),
+            Self::SubsetHash => code.extend([
+                W::LocalGet(0),
+                W::Call(super::instant::static_call(
+                    class, Builtin::System, "identityHashCode", "(Ljava/lang/Object;)I", linker,
+                )?),
+            ]),
             Self::ClassValue(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Definition(Some(index)) => super::documents::field(class, index, 0, &mut code),
             Self::Definition(None) => {
@@ -2992,6 +3048,8 @@ impl Method {
                 ]);
             }
             Self::SetProperties => super::system_properties::replace(linker, &mut code),
+            // WASI stdin/stdout streams do not imply a controlling terminal.
+            Self::SystemConsole => code.push(W::RefNull(super::link::NULL_REF)),
             Self::InheritedChannel => locals.extend(
                 super::filesystem::path::channel::socket::inherited::emit(linker, &mut code)?,
             ),

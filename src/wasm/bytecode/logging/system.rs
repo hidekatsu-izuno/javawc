@@ -6,16 +6,17 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{
-    ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC, VARARGS,
+    ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PROTECTED, PUBLIC, STATIC, VARARGS,
 };
 use crate::wasm::bytecode::{
-    Body, collections,
+    Body, Value, collections,
     concat::word,
     documents::{field, nonnull, virtual_call},
     enums,
     exceptions::{self, Builtin, PAYLOAD},
     instant::static_call,
     link::{Linker, NULL_REF},
+    resource,
 };
 
 use super::jul::{self, logger::LOGGER};
@@ -29,6 +30,7 @@ const RECORD: Builtin = Builtin::Logging(jul::Class::LogRecord);
 const BUNDLE: Builtin = Builtin::Collections(collections::Class::ResourceBundle);
 const SYSTEM_LEVEL: &str = "(Ljava/lang/System$Logger$Level;)Z";
 const JUL_LEVEL: &str = "(Ljava/util/logging/Level;)Z";
+const FIND_LOGGER: &str = "(Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/System$Logger;";
 const SYSTEM_FACTORY: &str = "(Ljava/lang/String;)Ljava/lang/System$Logger;";
 const LOCALIZED_FACTORY: &str =
     "(Ljava/lang/String;Ljava/util/ResourceBundle;)Ljava/lang/System$Logger;";
@@ -49,6 +51,8 @@ const SEVERITIES: [i32; 7] = [i32::MIN, 400, 500, 800, 900, 1000, i32::MAX];
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Finder,
+    Provider,
     Logger,
     Level,
     Jul,
@@ -58,7 +62,7 @@ pub(in crate::wasm::bytecode) enum Class {
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 4] = [Logger, Level, Jul, Localized];
+    pub const ALL: [Self; 6] = [Logger, Level, Jul, Localized, Finder, Provider];
 
     pub const fn builtin(self) -> Builtin {
         Builtin::SystemLogging(self)
@@ -66,6 +70,8 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Finder => "java/lang/System$LoggerFinder",
+            Provider => "sun/util/logging/internal/LoggingProviderImpl",
             Logger => "java/lang/System$Logger",
             Level => "java/lang/System$Logger$Level",
             Jul => "sun/util/logging/internal/LoggingProviderImpl$JULWrapper",
@@ -74,7 +80,9 @@ impl Class {
     }
 
     pub fn parent(self) -> Builtin {
-        if self == Level {
+        if self == Provider {
+            Finder.builtin()
+        } else if self == Level {
             Builtin::Enum
         } else {
             Builtin::Object
@@ -83,6 +91,8 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
+            Finder => PUBLIC | STATIC | ABSTRACT,
+            Provider => PUBLIC | FINAL,
             Logger => PUBLIC | STATIC | INTERFACE | ABSTRACT,
             Level => PUBLIC | STATIC | FINAL | ENUM,
             Jul => FINAL,
@@ -157,6 +167,10 @@ impl Message {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    FinderInit,
+    Find,
+    FindLocalized,
+    ProviderLogger,
     Factory(bool),
     Abstract(bool),
     Name,
@@ -178,6 +192,11 @@ pub(in crate::wasm::bytecode) const FACTORIES: &[(&str, &str)] = &[
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode) fn] class, name, desc => Self;
+        (Finder, "<init>", "()V") => Self::FinderInit,
+        (Finder, "getLoggerFinder", "()Ljava/lang/System$LoggerFinder;") => Self::Find,
+        (Finder, "getLogger", FIND_LOGGER) => Self::Abstract(false),
+        (Provider, "getLogger", FIND_LOGGER) => Self::ProviderLogger,
+        (Finder, "getLocalizedLogger", "(Ljava/lang/String;Ljava/util/ResourceBundle;Ljava/lang/Module;)Ljava/lang/System$Logger;") => Self::FindLocalized,
         (Logger, "getName", STRING) => Self::Abstract(false),
         (Jul | Localized, "getName", STRING) => Self::Name,
         (Logger, "isLoggable", SYSTEM_LEVEL) => Self::Abstract(false),
@@ -213,9 +232,12 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if matches!(self, Self::FinderInit) {
+            return PROTECTED;
+        }
         PUBLIC
             | match self {
-                Self::Factory(_) | Self::Values | Self::ByName => STATIC,
+                Self::Find | Self::Factory(_) | Self::Values | Self::ByName => STATIC,
                 Self::Abstract(varargs) => ABSTRACT | if varargs { VARARGS } else { 0 },
                 Self::LevelName | Self::Severity => FINAL,
                 Self::Log(Parameters | BundleParameters) => VARARGS,
@@ -230,8 +252,38 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Factory(bundle) => {
-                nonnull(0, linker, &mut code);
+            Self::FinderInit => Vec::new(),
+            Self::Find => {
+                let provider = linker.builtin_instance(Provider.builtin());
+                let global = linker.builtin_global(
+                    "java/lang/System$LoggerFinder/provider",
+                    Value::Ref(provider),
+                );
+                return Ok(resource::singleton(provider, global, []));
+            }
+            Self::FindLocalized => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::LocalGet(3),
+                    W::Call(virtual_call(
+                        Finder.builtin(),
+                        "getLogger",
+                        FIND_LOGGER,
+                        linker,
+                    )?),
+                    W::LocalGet(2),
+                    W::StructNew(linker.builtin_instance(Localized.builtin())),
+                ]);
+                Vec::new()
+            }
+            Self::Factory(_) | Self::ProviderLogger => {
+                let bundle = matches!(self, Self::Factory(true));
+                let name = u32::from(matches!(self, Self::ProviderLogger));
+                nonnull(name, linker, &mut code);
+                if name == 1 {
+                    nonnull(2, linker, &mut code);
+                }
                 if bundle {
                     nonnull(1, linker, &mut code);
                 }
@@ -242,13 +294,17 @@ impl Method {
                     "(Ljava/lang/String;)Ljava/util/logging/Logger;",
                     linker,
                 )?;
-                code.extend([W::LocalGet(0), W::Call(get)]);
+                code.extend([
+                    W::LocalGet(name),
+                    W::Call(get),
+                    W::StructNew(linker.builtin_instance(Jul.builtin())),
+                ]);
                 if bundle {
-                    code.push(W::LocalGet(1));
+                    code.extend([
+                        W::LocalGet(1),
+                        W::StructNew(linker.builtin_instance(Localized.builtin())),
+                    ]);
                 }
-                code.push(W::StructNew(
-                    linker.builtin_instance(if bundle { Localized } else { Jul }.builtin()),
-                ));
                 Vec::new()
             }
             Self::Abstract(_) => {
@@ -262,7 +318,25 @@ impl Method {
                     ("hashCode", "()I")
                 };
                 field(class, WRAPPED, 0, &mut code);
-                code.push(W::Call(virtual_call(LOGGER, name, descriptor, linker)?));
+                let delegate = if linker.classes.builtin(class) == Some(Localized.builtin()) {
+                    Logger.builtin()
+                } else {
+                    LOGGER
+                };
+                code.push(W::Call(virtual_call(delegate, name, descriptor, linker)?));
+                Vec::new()
+            }
+            Self::Loggable if linker.classes.builtin(class) == Some(Localized.builtin()) => {
+                field(class, WRAPPED, 0, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Logger.builtin(),
+                        "isLoggable",
+                        SYSTEM_LEVEL,
+                        linker,
+                    )?),
+                ]);
                 Vec::new()
             }
             Self::Loggable => {
@@ -280,9 +354,11 @@ impl Method {
                 Some(Builtin::SystemLogging(Logger)) => {
                     default_log(class, message, linker, &mut code)?
                 }
-                Some(Builtin::SystemLogging(owner @ (Jul | Localized))) => {
-                    jul_log(class, owner, message, linker, &mut code)?
+                Some(Builtin::SystemLogging(Localized)) => {
+                    localized_log(class, message, linker, &mut code)?;
+                    Vec::new()
                 }
+                Some(Builtin::SystemLogging(Jul)) => jul_log(class, message, linker, &mut code)?,
                 _ => unreachable!("System.Logger log owner"),
             },
             Self::LevelName => {
@@ -425,9 +501,54 @@ fn default_log<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
+// Localized loggers must delegate to the actual Logger provided by the
+// finder. A custom provider need not have a java.util.logging.Logger.
+fn localized_log<R: Read + Seek>(
+    class: u32,
+    message: Message,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, WRAPPED, 0, code);
+    code.push(W::LocalGet(1));
+    let descriptor = match message {
+        Text | Parameters | Thrown => {
+            field(class, LOCAL_BUNDLE, 0, code);
+            code.push(W::LocalGet(2));
+            code.push(if matches!(message, Text) {
+                W::RefNull(NULL_REF)
+            } else {
+                W::LocalGet(3)
+            });
+            if matches!(message, Thrown) {
+                BUNDLE_THROWN
+            } else {
+                BUNDLE_PARAMETERS
+            }
+        }
+        other => {
+            code.extend((2..other.params()).map(W::LocalGet));
+            match other {
+                Object => OBJECT,
+                Supplier => SUPPLY,
+                SupplierThrown => SUPPLY_THROWN,
+                BundleThrown => BUNDLE_THROWN,
+                BundleParameters => BUNDLE_PARAMETERS,
+                _ => unreachable!(),
+            }
+        }
+    };
+    code.push(W::Call(virtual_call(
+        Logger.builtin(),
+        "log",
+        descriptor,
+        linker,
+    )?));
+    Ok(())
+}
+
 fn jul_log<R: Read + Seek>(
     class: u32,
-    owner: Class,
     message: Message,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -438,7 +559,7 @@ fn jul_log<R: Read + Seek>(
     let level = message.params();
     mapped(1, level + 1, linker, code);
     code.push(W::LocalSet(level));
-    if message.bundle() || owner == Localized && !message.lazy() {
+    if message.bundle() {
         return log_record(class, message, level, linker, code);
     }
     if matches!(message, Object) {
@@ -503,7 +624,7 @@ fn log_record<R: Read + Seek>(
         W::StructNewDefault(owner),
         W::LocalTee(record),
         W::LocalGet(level),
-        W::LocalGet(if message.bundle() { 3 } else { 2 }),
+        W::LocalGet(3),
         W::Call(init),
     ]);
     code.push(W::LocalGet(record));
@@ -517,11 +638,7 @@ fn log_record<R: Read + Seek>(
             linker,
         )?),
     ]);
-    if message.bundle() {
-        code.push(W::LocalGet(2));
-    } else {
-        field(class, LOCAL_BUNDLE, 0, code);
-    }
+    code.push(W::LocalGet(2));
     code.extend([
         W::LocalTee(bundle),
         W::RefIsNull,
@@ -556,7 +673,7 @@ fn log_record<R: Read + Seek>(
         };
         code.extend([
             W::LocalGet(record),
-            W::LocalGet(if message.bundle() { 4 } else { 3 }),
+            W::LocalGet(4),
             W::Call(virtual_call(RECORD, name, descriptor, linker)?),
         ]);
     }

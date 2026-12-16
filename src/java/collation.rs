@@ -94,9 +94,20 @@ fn weight(table: &Table, text: &[u16], code_point: u32, width: usize) -> (u32, u
 // the first decisive primary weight without materializing either sequence.
 fn elements<'a>(
     table: &'a Table,
-    mut text: &'a [u16],
+    text: &'a [u16],
     strength: i32,
 ) -> impl Iterator<Item = u32> + 'a {
+    positioned_elements(table, text, strength).map(|(order, _)| order)
+}
+
+// Report the input boundary after consuming the source sequence. Extra
+// weights in an expansion share the same boundary.
+fn positioned_elements<'a>(
+    table: &'a Table,
+    mut text: &'a [u16],
+    strength: i32,
+) -> impl Iterator<Item = (u32, usize)> + 'a {
+    let len = text.len();
     let mask = match strength {
         PRIMARY => 0xffff_0000,
         SECONDARY => 0xffff_ff00,
@@ -109,11 +120,11 @@ fn elements<'a>(
         loop {
             if let Some((&entry, rest)) = expansion.split_first() {
                 expansion = rest;
-                return Some(entry & mask);
+                return Some((entry & mask, len - text.len()));
             }
             if let Some((&unit, rest)) = unmapped.split_first() {
                 unmapped = rest;
-                return Some(u32::from(unit) << 16);
+                return Some((u32::from(unit) << 16, len - text.len()));
             }
             let (prefix, order) = if let Some(vowel) = deferred.take() {
                 vowel
@@ -145,15 +156,48 @@ fn elements<'a>(
             match order {
                 UNMAPPED => {
                     unmapped = prefix;
-                    return Some(UNMAPPED_WEIGHT);
+                    return Some((UNMAPPED_WEIGHT, len - text.len()));
                 }
                 EXPANSION..CONTRACTION => {
                     expansion = &table.expansions[(order - EXPANSION) as usize];
                 }
-                _ => return Some(order & mask),
+                _ => return Some((order & mask, len - text.len())),
             }
         }
     })
+}
+
+/// Return unmasked orders and source UTF-16 end offsets for Java's
+/// CollationElementIterator. NormalizerBase retains the start of a segment
+/// until all its decomposed characters have been consumed.
+pub fn ordered_offsets(table: &Table, text: &[u16], mode: i32) -> Vec<(u32, usize)> {
+    if mode == 0 || text.iter().all(|&ch| ch < 128) {
+        return positioned_elements(table, text, TERTIARY).collect();
+    }
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    let mut normalized = Vec::new();
+    let mut boundaries = vec![0usize];
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = start + character(&text[start..]).1;
+        while end < text.len() {
+            let (ch, width) = character(&text[end..]);
+            if !matches!(
+                char::from_u32(ch).map(get_general_category),
+                Some(G::NonspacingMark | G::SpacingMark | G::EnclosingMark)
+            ) {
+                break;
+            }
+            end += width;
+        }
+        normalized.extend_from_slice(&normalize(&text[start..end], mode));
+        boundaries.resize(normalized.len(), start);
+        boundaries.push(end);
+        start = end;
+    }
+    positioned_elements(table, &normalized, TERTIARY)
+        .map(|(order, end)| (order, boundaries[end]))
+        .collect()
 }
 
 fn primary(order: u32) -> u16 {
