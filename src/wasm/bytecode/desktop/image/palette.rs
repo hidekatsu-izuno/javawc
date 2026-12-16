@@ -1,7 +1,7 @@
 //! Default palettes for binary and indexed headless images.
 
 use super::*;
-pub(super) use crate::wasm::archive_runtime::image_storage::{GRAY2, GRAY4};
+pub(super) use crate::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
 
 pub(super) const BINARY: i32 = 12;
 pub(super) const INDEXED: i32 = 13;
@@ -21,7 +21,7 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
     const GRAY: u32 = 8;
     const DISTANCE: u32 = 9;
 
-    // Packed gray palettes use integer luminance to select the nearest level.
+    // Gray palettes use integer luminance to select the nearest level.
     code.extend([
         W::LocalGet(1),
         W::I32Const(INDEXED),
@@ -42,7 +42,7 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
         W::I32ShrU,
         W::LocalSet(GRAY),
     ]);
-    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17)] {
+    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17), (GRAY_INDEXED, 1)] {
         code.extend([
             W::LocalGet(1),
             W::I32Const(kind),
@@ -136,7 +136,7 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
 }
 
 pub(super) fn decode(code: &mut Vec<W<'static>>) {
-    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17)] {
+    for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17), (GRAY_INDEXED, 1)] {
         code.extend([
             W::LocalGet(1),
             W::I32Const(kind),

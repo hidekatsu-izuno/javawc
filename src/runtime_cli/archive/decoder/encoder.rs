@@ -23,22 +23,37 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          malformed: i32,
          unmappable: i32| {
             ensure!(valid(kind), "invalid charset encoder kind");
-            let input = super::super::structured::char_range(&mut caller, &source, start, length)?;
-            let replacement_len = replacement.len(&caller)? as usize;
+            // The input and replacement live in the same store. Copy only the
+            // small replacement so we can borrow the whole remaining input.
+            let mut short = [0u8; 8];
+            let mut long;
+            let size = replacement.len(&caller)? as usize;
+            let bytes = if size <= short.len() {
+                &mut short[..size]
+            } else {
+                long = vec![0; size];
+                &mut long[..]
+            };
+            replacement.copy_i8_range_to_slice(&mut caller, 0, bytes)?;
             let capacity = usize::try_from(capacity)?;
-            let step = replacement.with_i8_range(&mut caller, 0, replacement_len, |bytes| {
-                encoder::encode(
-                    &input,
-                    capacity,
-                    encoder::Options {
-                        kind,
-                        flags,
-                        malformed,
-                        unmappable,
-                        replacement: bytes,
-                    },
-                )
-            })?;
+            let step = source.with_i16_range(
+                &mut caller,
+                start.try_into()?,
+                length.try_into()?,
+                |input| {
+                    encoder::encode(
+                        input,
+                        capacity,
+                        encoder::Options {
+                            kind,
+                            flags,
+                            malformed,
+                            unmappable,
+                            replacement: bytes,
+                        },
+                    )
+                },
+            )?;
             let result = bytes_array(&mut caller, &replacement, &step.bytes)?;
             Ok((
                 result,
@@ -59,6 +74,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 ensure!(valid(kind), "invalid charset encoder kind");
                 let length = bytes.len(&caller)? as usize;
                 let legal = bytes.with_i8_range(&mut caller, 0, length, |replacement| {
+                    use encoding_rs::java::iso2022::{CN_CNS, CN_GB};
+                    if matches!(kind, CN_GB | CN_CNS) {
+                        return replacement == b"?";
+                    }
                     (matches!(kind, 219 | 221) && replacement == [0xfe, 0xfe])
                         || charset::decode_complete(
                             legacy,
@@ -84,8 +103,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          start: i32,
          length: i32| {
             ensure!(valid(kind), "invalid charset encoder kind");
-            let input = super::super::structured::char_range(&mut caller, &source, start, length)?;
-            Ok(i32::from(encoder::can_encode(kind, &input)))
+            source.with_i16_range(
+                &mut caller,
+                start.try_into()?,
+                length.try_into()?,
+                |input| i32::from(encoder::can_encode(kind, input)),
+            )
         },
     )?;
     Ok(())

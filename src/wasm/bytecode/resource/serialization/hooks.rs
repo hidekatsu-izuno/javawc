@@ -16,6 +16,7 @@ use crate::wasm::bytecode::{
     documents::field,
     exceptions::{self, Builtin, PAYLOAD},
     language::{comparator::order, management::jmx::openmbean::wire as open_wire},
+    language::management::rmi::wire::REMOTE_OBJECT,
     link::Linker,
     reflection::CLASS_ID,
 };
@@ -34,11 +35,18 @@ pub(in crate::wasm::bytecode) enum Callback {
 
 impl Callback {
     pub fn method<R: Read + Seek>(self, class: u32, linker: &Linker<R>) -> Option<MethodRef> {
-        let file = linker.classes.file(class)?;
         let (name, descriptor) = match self {
             Self::Read => ("readObject", "(Ljava/io/ObjectInputStream;)V"),
             Self::Write => ("writeObject", "(Ljava/io/ObjectOutputStream;)V"),
         };
+        if linker.classes.builtin(class) == Some(REMOTE_OBJECT) {
+            return Some(MethodRef {
+                class: linker.classes.name(class).into(),
+                name: name.into(),
+                descriptor: descriptor.into(),
+            });
+        }
+        let file = linker.classes.file(class)?;
         if file.record_components().is_some()
             || file.access & crate::java::classfile::ENUM != 0
             || !file.methods.iter().any(|method| {

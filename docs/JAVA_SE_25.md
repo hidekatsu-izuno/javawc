@@ -27,7 +27,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1352/1622 | 11689/15164 | 1355/2268 |
+| java.base | 1352/1622 | 11707/15164 | 1355/2268 |
 | java.compiler | 119/137 | 567/672 | 127/134 |
 | java.desktop | 417/548 | 3166/4973 | 1402/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
@@ -44,9 +44,9 @@ exception declarations, annotations or compatibility with headless execution.
 | java.sql | 67/74 | 1210/1253 | 176/189 |
 | java.sql.rowset | 30/30 | 443/443 | 33/33 |
 | java.transaction.xa | 2/3 | 13/16 | 13/39 |
-| java.xml | 181/194 | 1293/1494 | 193/220 |
+| java.xml | 194/194 | 1456/1494 | 218/220 |
 | java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 2600/3115 | 21283/27521 | 3612/5429 |
+| Total | 2613/3115 | 21464/27521 | 3637/5429 |
 
 ## java.base
 
@@ -67,12 +67,12 @@ exception declarations, annotations or compatibility with headless execution.
 | java.lang.reflect | 33/34 | 234/273 | 73/73 |
 | java.lang.runtime | 1/3 | 21/24 | 0/0 |
 | java.math | 4/4 | 121/147 | 28/28 |
-| java.net | 66/66 | 573/667 | 84/98 |
+| java.net | 66/66 | 580/667 | 84/98 |
 | java.net.spi | 5/5 | 10/10 | 4/4 |
 | java.nio | 14/14 | 359/362 | 2/2 |
 | java.nio.channels | 49/56 | 207/269 | 3/7 |
 | java.nio.channels.spi | 4/6 | 14/47 | 0/0 |
-| java.nio.charset | 12/12 | 84/92 | 14/14 |
+| java.nio.charset | 12/12 | 85/92 | 14/14 |
 | java.nio.charset.spi | 1/1 | 3/3 | 0/0 |
 | java.nio.file | 47/47 | 226/226 | 26/26 |
 | java.nio.file.attribute | 19/25 | 61/86 | 9/34 |
@@ -81,7 +81,7 @@ exception declarations, annotations or compatibility with headless execution.
 | java.security.cert | 44/54 | 242/390 | 26/30 |
 | java.security.interfaces | 19/19 | 44/44 | 8/8 |
 | java.security.spec | 19/35 | 57/146 | 18/26 |
-| java.text | 35/35 | 389/471 | 87/88 |
+| java.text | 35/35 | 399/471 | 87/88 |
 | java.text.spi | 6/6 | 21/21 | 0/0 |
 | java.time | 19/19 | 719/748 | 37/43 |
 | java.time.chrono | 9/21 | 160/375 | 3/17 |
@@ -268,15 +268,15 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.xml.datatype | 6/6 | 98/98 | 38/38 |
 | javax.xml.namespace | 2/2 | 13/13 | 0/0 |
 | javax.xml.parsers | 6/6 | 69/90 | 0/0 |
-| javax.xml.stream | 9/15 | 121/197 | 0/27 |
+| javax.xml.stream | 15/15 | 186/197 | 25/27 |
 | javax.xml.stream.events | 14/14 | 59/59 | 0/0 |
-| javax.xml.stream.util | 1/4 | 1/66 | 0/0 |
+| javax.xml.stream.util | 4/4 | 66/66 | 0/0 |
 | javax.xml.transform | 12/12 | 67/73 | 12/12 |
 | javax.xml.transform.dom | 3/3 | 20/20 | 2/2 |
 | javax.xml.transform.sax | 5/5 | 33/33 | 4/4 |
 | javax.xml.transform.stax | 2/2 | 13/13 | 2/2 |
 | javax.xml.transform.stream | 2/2 | 29/29 | 2/2 |
-| javax.xml.validation | 3/7 | 23/56 | 0/0 |
+| javax.xml.validation | 7/7 | 56/56 | 0/0 |
 | javax.xml.xpath | 14/14 | 60/60 | 14/14 |
 | org.w3c.dom | 29/29 | 177/177 | 48/48 |
 | org.w3c.dom.bootstrap | 1/1 | 4/4 | 1/1 |

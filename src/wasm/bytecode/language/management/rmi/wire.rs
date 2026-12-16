@@ -4,8 +4,11 @@ use super::marshalled::{BYTES, HASH, LOCATIONS};
 use super::*;
 use crate::wasm::bytecode::resource::serialization::platform::{Descriptor, Fields};
 
+pub(in crate::wasm::bytecode) const REMOTE_OBJECT: Builtin = builtin(RemoteObject);
+
 pub(in crate::wasm::bytecode) fn slot(k: Class, name: &str) -> Option<u32> {
     Some(match (k, name) {
+        (CallToken, "slot") => 0,
         (Marshalled, "hash") => HASH,
         (Marshalled, "locBytes") => LOCATIONS,
         (Marshalled, "objBytes") => BYTES,
@@ -22,6 +25,11 @@ pub(in crate::wasm::bytecode) fn slot(k: Class, name: &str) -> Option<u32> {
 
 pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     let (uid, fields): (i64, Fields) = match k {
+        RemoteObject => (-3215090123894869218, &[]),
+        Invocation => (2, &[]),
+        RemoteStub => (-1585587260594494182, &[]),
+        RegistryStub => (7254590773164530362, &[]),
+        CallToken => (1, &[("slot", "I")]),
         Marshalled => (
             8988374069173025854,
             &[("hash", "I"), ("locBytes", "[B"), ("objBytes", "[B")],
@@ -69,7 +77,7 @@ pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     Some(Descriptor {
         uid,
         fields,
-        custom: false,
+        custom: k == RemoteObject,
     })
 }
 

@@ -364,7 +364,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             let src = get::<Clip, _>(&c, &src)?;
             let mut shape = if let Some(path) = &src.path {
-                Clip::from_path(path.transformed(m))
+                let mut copy = path.transformed(m);
+                // With no transform SunGraphics2D clones a nonrectangular
+                // clip into GeneralPath (float). getClipBounds still uses
+                // the original Area's double-precision coordinates.
+                if reverse != 0 && m == [1., 0., 0., 1., 0., 0.] {
+                    for seg in &mut copy.commands {
+                        for point in &mut seg.points {
+                            *point = point.map(|v| f64::from(v as f32));
+                        }
+                    }
+                }
+                Clip::from_path(copy)
             } else {
                 Clip::polygon(
                     src.vertices.iter().map(|&p| transform(m, p)).collect(),

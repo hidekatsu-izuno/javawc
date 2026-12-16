@@ -78,6 +78,35 @@ public class GrayPngWriterProbe {
         }
         System.out.println(depth + " " + w + "x" + h);
     }
+    // Replace only PLTE so that ImageIO.write cannot normalize the gray ramp
+    // into a grayscale PNG before we exercise the indexed decoder.
+    static void ramp(String name) throws Exception {
+        byte[] png = Files.readAllBytes(new File(name).toPath());
+        for (int pos = 8; pos + 12 <= png.length;) {
+            int size = 0;
+            for (int i = 0; i < 4; i++) size = size * 256 + (png[pos + i] & 255);
+            if (png[pos + 4] == 'P' && png[pos + 5] == 'L'
+                    && png[pos + 6] == 'T' && png[pos + 7] == 'E') {
+                if (size != 768) throw new AssertionError(name);
+                for (int i = 0; i < size; i++) png[pos + 8 + i] = (byte)(i / 3);
+                java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                crc.update(png, pos + 4, size + 4);
+                for (int i = 0; i < 4; i++)
+                    png[pos + 8 + size + i] = (byte)(crc.getValue() >>> (24 - i * 8));
+                BufferedImage image = ImageIO.read(new ByteArrayInputStream(png));
+                if (image.getType() != BufferedImage.TYPE_BYTE_INDEXED) throw new AssertionError(name);
+                for (int i = 0; i < 256; i++)
+                    if (image.getColorModel().getRGB(i) != (0xff000000 | i * 0x010101))
+                        throw new AssertionError("gray index " + i);
+                int w = image.getWidth(), h = image.getHeight();
+                System.out.println(name + " " + java.util.Arrays.hashCode(image.getRGB(0,0,w,h,null,0,w)));
+                return;
+            }
+            pos += size + 12;
+        }
+        throw new AssertionError(name);
+    }
+
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
         for (int depth : new int[]{1, 2, 4, 8, 16}) {
@@ -88,5 +117,7 @@ public class GrayPngWriterProbe {
         test(8, true, false, false, args.length > 0);
         test(8, true, true, false, args.length > 0);
         test(8, true, true, true, args.length > 0);
+        ramp("indexed8.png");
+        ramp("indexed8-sample-adam7.png");
     }
 }

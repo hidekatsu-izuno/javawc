@@ -17,7 +17,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::RmiName.name(),
         |mut caller: Caller<'_, T>, input: GuestArray| -> Result<_> {
             let raw = read(&mut caller, &input)?;
-            let Some((port, prefix, name)) = rmi_name(&raw) else {
+            let Some((port, _, _, prefix, name)) = rmi_name(&raw) else {
                 return Ok((-1, None, None));
             };
             let prefix = char_array(&mut caller, &input, prefix.encode_utf16())?;
@@ -27,6 +27,24 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Some(char_array(&mut caller, &input, name.encode_utf16())?)
             };
             Ok((port, Some(prefix), name))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiEndpoint.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray| -> Result<_> {
+            let raw = read(&mut caller, &input)?;
+            let Some((local, port, host, prefix, name)) = rmi_name(&raw) else {
+                return Ok((-1, 0, None, None, None));
+            };
+            let host = char_array(&mut caller, &input, host.encode_utf16())?;
+            let prefix = char_array(&mut caller, &input, prefix.encode_utf16())?;
+            let name = if name.is_empty() {
+                None
+            } else {
+                Some(char_array(&mut caller, &input, name.encode_utf16())?)
+            };
+            Ok((local, port, Some(host), Some(prefix), name))
         },
     )?;
     // Keep the original import available for previously compiled archives.
@@ -208,7 +226,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 
 // Only loopback endpoints participate in the per-runtime registry.
 // A syntactically valid remote endpoint must never resolve to a local binding.
-fn rmi_name(raw: &str) -> Option<(i32, String, String)> {
+fn rmi_name(raw: &str) -> Option<(i32, i32, &str, String, String)> {
     let uri = parse(raw).ok()?;
     if uri.scheme.is_some_and(|s| !s.eq_ignore_ascii_case("rmi"))
         || uri.query.is_some() || uri.fragment.is_some()
@@ -228,7 +246,8 @@ fn rmi_name(raw: &str) -> Option<(i32, String, String)> {
         else if host.is_empty() { "/".to_string() } else { format!("//{host}/") };
     let local = host.is_empty() || host.eq_ignore_ascii_case("localhost")
         || matches!(host, "127.0.0.1" | "[::1]");
-    Some((if local { if port == 0 { 1099 } else { port } } else { -2 }, prefix, name))
+    let port = if port == 0 { 1099 } else { port };
+    Some((if local { port } else { -2 }, port, host, prefix, name))
 }
 
 fn check_uri<T>(

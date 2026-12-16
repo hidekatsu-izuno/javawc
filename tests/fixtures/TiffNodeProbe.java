@@ -211,6 +211,65 @@ public class TiffNodeProbe {
         var copy = TIFFDirectory.createFromMetadata(new NativeTree(root, true));
         print(copy.getAsMetadata().getAsTree("javax_imageio_tiff_image_1.0"));
     }
+    static void standardFields() throws Exception {
+        var tags = BaselineTIFFTagSet.getInstance();
+        String format = "javax_imageio_1.0";
+        for (int unit : new int[]{-1, 0, 1, 2, 3, 4}) {
+            for (int mask = 0; mask < 4; mask++) {
+                var d = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+                if (unit >= 0) d.addTIFFField(new TIFFField(tags.getTag(296), unit));
+                for (int axis = 0; axis < 2; axis++) {
+                    if ((mask & (1 << axis)) != 0)
+                        d.addTIFFField(new TIFFField(tags.getTag(282 + axis), 5, 1,
+                            new long[][]{{1234567, 1001 + axis}}));
+                    d.addTIFFField(new TIFFField(tags.getTag(286 + axis), 5, 1,
+                        new long[][]{{7 + axis, 13}}));
+                }
+                System.out.println("unit " + unit + " mask " + mask);
+                print(d.getAsMetadata().getAsTree(format));
+            }
+        }
+        for (int photo = 0; photo <= 10; photo++) {
+            var d = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+            d.addTIFFField(new TIFFField(tags.getTag(262), photo));
+            d.addTIFFField(new TIFFField(tags.getTag(274), photo));
+            d.addTIFFField(new TIFFField(tags.getTag(259), photo));
+            d.addTIFFField(new TIFFField(tags.getTag(339), (photo % 4) + 1));
+            d.addTIFFField(new TIFFField(tags.getTag(258), 3, 3, new char[]{1, 12, 16}));
+            System.out.println("photo " + photo);
+            print(d.getAsMetadata().getAsTree(format));
+        }
+        for (String compression : new String[]{"Old JPEG", "old jpeg", "JPEG", "ignored"}) {
+            var root = new javax.imageio.metadata.IIOMetadataNode(format);
+            var group = new javax.imageio.metadata.IIOMetadataNode("Compression");
+            root.appendChild(group);
+            group.appendChild(value("CompressionTypeName", compression));
+            var d = TIFFDirectory.createFromMetadata(new NativeTree(root, true));
+            print(d.getAsMetadata().getAsTree("javax_imageio_tiff_image_1.0"));
+        }
+        for (String space : new String[]{"RGB", "GRAY", "CMY", "CMYK", "Lab", "YCbCr", "XYZ", null}) {
+            for (String sample : new String[]{"Index", "Real", "SignedIntegral", "UnsignedIntegral"}) {
+                var root = new javax.imageio.metadata.IIOMetadataNode(format);
+                var chroma = new javax.imageio.metadata.IIOMetadataNode("Chroma");
+                root.appendChild(chroma);
+                var cs = new javax.imageio.metadata.IIOMetadataNode("ColorSpaceType");
+                if (space != null) {
+                    cs.setAttribute("name", space);
+                    chroma.appendChild(cs);
+                }
+                chroma.appendChild(value("BlackIsZero", "FALSE"));
+                chroma.appendChild(value("NumChannels", "3"));
+                var data = new javax.imageio.metadata.IIOMetadataNode("Data");
+                root.appendChild(data);
+                data.appendChild(value("BitsPerSample", "8  8 8"));
+                data.appendChild(value("SampleFormat", sample));
+                data.appendChild(value("SampleMSB", "7 0 7"));
+                System.out.println(space + " " + sample);
+                var d = TIFFDirectory.createFromMetadata(new NativeTree(root, true));
+                print(d.getAsMetadata().getAsTree("javax_imageio_tiff_image_1.0"));
+            }
+        }
+    }
     static void dimensions() throws Exception {
         var tags = BaselineTIFFTagSet.getInstance();
         for (int unit = 1; unit <= 3; unit++) {
@@ -291,6 +350,7 @@ public class TiffNodeProbe {
         metadata(base);
         nested();
         dimensions();
+        standardFields();
         palette();
         tagSetErrors();
         defaultsAndText();

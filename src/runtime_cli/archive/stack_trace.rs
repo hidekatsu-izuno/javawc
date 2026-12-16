@@ -12,7 +12,15 @@ use super::{
 };
 
 #[derive(Default)]
-pub(super) struct Traces(Vec<(Module, metadata::TraceMap)>);
+pub(super) struct Traces(Vec<ImageTraces>);
+
+struct ImageTraces {
+    image: Module,
+    locations: metadata::TraceMap,
+    // Keep the compiler's names as keys. The runtime can assign $Proxy0
+    // to the class originally called $Proxy1 and vice versa.
+    proxies: std::collections::HashMap<String, (String, Option<String>)>,
+}
 
 pub(in crate::runtime_cli) fn section(bytes: &[u8]) -> Option<&[u8]> {
     use wasmparser::{Parser, Payload};
@@ -31,11 +39,31 @@ pub(in crate::runtime_cli) fn section(bytes: &[u8]) -> Option<&[u8]> {
 }
 
 impl Traces {
+    pub(super) fn register_proxy(
+        &mut self,
+        image: &Module,
+        original: String,
+        actual: String,
+        module: Option<String>,
+    ) {
+        if let Some(map) = self
+            .0
+            .iter_mut()
+            .find(|map| Module::same(&map.image, image))
+        {
+            map.proxies.insert(original, (actual, module));
+        }
+    }
+
     pub fn register(&mut self, module: &Module, bytes: &[u8]) -> anyhow::Result<()> {
         if let Some(bytes) = section(bytes) {
             let locations =
                 metadata::decode(bytes).context("reading archive Java stack locations")?;
-            self.0.push((module.clone(), locations));
+            self.0.push(ImageTraces {
+                image: module.clone(),
+                locations,
+                proxies: Default::default(),
+            });
         }
         Ok(())
     }
@@ -61,14 +89,18 @@ pub(super) fn link<T: 'static>(
             let mut wrapping = None;
             let mut failure = None;
             for (depth, frame) in trace.frames().iter().enumerate() {
-                let Some((_, locations)) = maps
+                let Some(map) = maps
                     .iter()
-                    .find(|(module, _)| Module::same(module, frame.module()))
+                    .find(|map| Module::same(&map.image, frame.module()))
                 else {
                     continue;
                 };
+                let locations = &map.locations;
                 let index = frame.func_index();
                 let init = &locations.initialization;
+                if init.remote_calls.contains(&index) {
+                    break;
+                }
                 if let Some(&slot) = init.failures.get(&index) {
                     failure = Some((frame.module(), slot));
                     continue;
@@ -105,9 +137,9 @@ pub(super) fn link<T: 'static>(
                         // A defined class runs its initializer in its own image.
                         // Only an application reflection call can bridge that
                         // boundary without an intervening Java frame.
-                        Module::same(module, frame.module()) || init.invocations.contains_key(&index)
-                    })
-                {
+                        Module::same(module, frame.module())
+                            || init.invocations.contains_key(&index)
+                    }) {
                     let slot = class_new
                         .and_then(|next| init.class_new.get(&next))
                         .unwrap_or(slot);
@@ -134,12 +166,17 @@ pub(super) fn link<T: 'static>(
                 }
                 if let Some(chain) = chain {
                     for origin in chain.iter().take(1024 - frames.len()) {
+                        let (class, module) = map
+                            .proxies
+                            .get(&origin.class)
+                            .map(|(name, module)| (name, module))
+                            .unwrap_or((&origin.class, &origin.module));
                         frames.push((
-                            origin.class.clone(),
+                            class.clone(),
                             origin.method.clone(),
                             origin.file.clone(),
                             origin.loader.clone(),
-                            origin.module.clone(),
+                            module.clone(),
                             origin.version.clone(),
                             origin.line,
                         ));

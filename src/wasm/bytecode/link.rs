@@ -4776,6 +4776,29 @@ impl<R: Read + Seek> Linker<R> {
             .collect();
         interfaces.sort_unstable();
         interfaces.dedup();
+        // RMI collects remote interfaces from the complete superclass chain.
+        // Keep the same order as the guest stub factory, including inherited
+        // marker interfaces, without linking unrelated proxy combinations.
+        if self.classes.loaded("javawc/internal/RmiLocalRef")
+            .is_some_and(|id| self.allocated.contains(&id))
+            && let Some(remote) = self.classes.loaded("java/rmi/Remote")
+        {
+            for &class in &self.allocated {
+                if self.classes.file(class).is_none() || !self.classes.is_assignable(class, remote) {
+                    continue;
+                }
+                let chain: Vec<_> = self.classes.ancestors(class).collect();
+                let mut list = Vec::new();
+                for owner in chain.into_iter().rev() {
+                    for &itf in self.classes.interfaces(owner) {
+                        if self.classes.is_assignable(itf, remote) && !list.contains(&itf) {
+                            list.push(itf);
+                        }
+                    }
+                }
+                self.proxies.register(list);
+            }
+        }
         let mut proxies = std::mem::take(&mut self.proxies);
         let result = proxies.expand(&interfaces, self);
         self.proxies = proxies;
@@ -6299,6 +6322,11 @@ impl<R: Read + Seek> Linker<R> {
     /// A general Method.invoke discovered later widens the shared route.
     pub(super) fn invoke_bean_reader(&mut self, from: u32) -> Result<u32> {
         self.reflection.bean_readers = true;
+        self.scoped_invoke(from)
+    }
+
+    pub(super) fn invoke_remote_method(&mut self, from:u32, remote:u32) -> Result<u32> {
+        self.reflection.remote_interface = Some(remote);
         self.scoped_invoke(from)
     }
 
@@ -9868,6 +9896,16 @@ impl<R: Read + Seek> Linker<R> {
                                 self.classes.builtin(class),
                                 Some(
                                     Builtin::UrlLoaderResources
+                                        // Passing a proxy through reflection publishes its
+                                        // handler and reference. Keep the exact local RMI
+                                        // types with their export table and method adapters.
+                                        | Builtin::Language(super::language::Class::Management(
+                                            super::language::management::Class::Rmi(
+                                                super::language::management::rmi::Class::Invocation
+                                                | super::language::management::rmi::Class::LocalRef
+                                                | super::language::management::rmi::Class::NetworkRef
+                                            )
+                                        ))
                                         // Reified types participate in sets such as CDI
                                         // Bean.getTypes(). Use the matching local mirror for
                                         // hashCode, equals and generic type accessors.
@@ -16735,6 +16773,21 @@ fn emit_with_archive<R: Read + Seek>(
                     initialization.initializers.insert(target.direct());
                     None
                 }
+                Task::Method(ref method)
+                    if method.class == "javawc/internal/RmiLocalRef"
+                        && method.name == "dispatchSkeleton" =>
+                {
+                    initialization.remote_calls.insert(target.direct());
+                    None
+                }
+                Task::ReflectInvoke(caller, Call::Invoke)
+                    if linker.classes.builtin(caller) == Some(super::language::management::rmi::builtin(
+                        super::language::management::rmi::Class::LocalRef,
+                    )) =>
+                {
+                    initialization.remote_calls.insert(target.direct());
+                    None
+                }
                 Task::ReflectInvoke(caller, call)
                     if call != Call::CanAccess && linker.classes.builtin(caller).is_none() =>
                 {
@@ -16837,6 +16890,21 @@ fn emit_with_archive<R: Read + Seek>(
                 resource::lookup::lookup_frames(release, explicit)
             } else {
                 match &linker.queue[index] {
+                    Task::ProxyInvoke(class, _, method) => {
+                        // Generated forwarding methods have no classfile line table.
+                        let name = linker.classes.name(*class).replace('/', ".");
+                        let module = name.starts_with("jdk.proxy1.$Proxy").then(|| "jdk.proxy1".into());
+                        vec![archive_runtime::stack_trace::PlatformFrame {
+                            loader: (release >= 9 && !linker.classes.separate_application_loader()
+                                && linker.servlet.is_none()).then(|| "app".into()),
+                            class: name,
+                            method: method.name.clone(),
+                            file: None,
+                            module,
+                            version: None,
+                            line: -1,
+                        }]
+                    }
                     Task::ReflectHelper(helper) => helper.conversion_frames(release),
                     Task::ResolvedAccessError => vec![resource::lookup::platform_frame(
                         release,

@@ -11,6 +11,9 @@ if [[ ${1:-} == --bitmap ]]; then
 elif [[ ${1:-} == --passes ]]; then
     shift
     probe=ImagePngPassProbe
+elif [[ ${1:-} == --bands ]]; then
+    shift
+    probe=ImagePngBandsProbe
 elif [[ ${1:-} == --gray ]]; then
     shift
     probe=GrayPngWriterProbe
@@ -36,7 +39,7 @@ for java in "$@"; do
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    if [[ $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
+    if [[ $probe == ImagePngBandsProbe || $probe == ImageIoResourceProbe || $probe == ImageIoCacheProbe ]]; then
         echo "PASS $probe (Java $version)"
         continue
     fi

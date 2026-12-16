@@ -138,16 +138,29 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Dimension(KIND) => {
-                code.push(W::I32Const(palette::BINARY));
+                code.extend([
+                    W::I32Const(palette::INDEXED),
+                    W::I32Const(0),
+                    W::I32Const(palette::BINARY),
+                ]);
                 read(class, KIND, code);
                 read(class, KIND, code);
                 code.extend([W::I32Const(palette::GRAY2), W::I32GeU, W::Select]);
+                read(class, KIND, code);
+                code.extend([W::I32Const(gray::GRAY_ALPHA8), W::I32GeU, W::Select]);
+                read(class, KIND, code);
+                code.extend([W::I32Const(palette::GRAY_INDEXED), W::I32Eq, W::Select]);
             }
             Self::Dimension(field) => read(class, field, code),
             Self::Premultiplied => premultiplied(FormatField::image(class), code),
             Self::Transparency => {
                 premultiplied(FormatField::image(class), code);
-                for kind in [PACKED_ARGB, BYTE_ABGR] {
+                for kind in [
+                    PACKED_ARGB,
+                    BYTE_ABGR,
+                    gray::GRAY_ALPHA8,
+                    gray::GRAY_ALPHA16,
+                ] {
                     read(class, KIND, code);
                     code.extend([W::I32Const(kind), W::I32Eq, W::I32Or]);
                 }
@@ -474,8 +487,16 @@ fn components(
     ]);
     format.read(code);
     code.extend([
-        W::I32Const(gray::SHORT_GRAY),
-        W::I32GtU,
+        W::I32Const(palette::BINARY),
+        W::I32Sub,
+        W::I32Const(gray::GRAY_ALPHA8 - palette::BINARY),
+        W::I32LtU,
+    ]);
+    format.read(code);
+    code.extend([
+        W::I32Const(palette::GRAY_INDEXED),
+        W::I32Eq,
+        W::I32Or,
         W::If(BlockType::Result(ValType::I32)),
         W::LocalGet(color),
     ]);
@@ -520,7 +541,13 @@ fn components(
             format.read(code);
             code.extend([W::I32Const(kind), W::I32Ne]);
         }
+        code.push(W::I32And);
+        format.read(code);
         code.extend([
+            W::I32Const(gray::GRAY_ALPHA8),
+            W::I32Sub,
+            W::I32Const(2),
+            W::I32GeU,
             W::I32And,
             W::I32Const(0xff000000u32 as i32),
             W::I32Mul,

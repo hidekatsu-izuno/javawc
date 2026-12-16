@@ -38,6 +38,9 @@ pub type PlatformFrames = BTreeMap<u32, Vec<PlatformFrame>>;
 /// separately so ordinary target exceptions never acquire initializer frames.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct InitializationFrames {
+    /// Stop at the server adapter when collecting an in-process RMI trace.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub remote_calls: BTreeSet<u32>,
     pub initializers: BTreeSet<u32>,
     pub accessors: BTreeMap<u32, usize>,
     /// Reflection functions shared with other runtime services are only
@@ -95,7 +98,10 @@ pub(crate) fn encode(
         .collect();
     // A dynamically loaded class can be initialized by a reflective
     // accessor in another Wasm module, even if this one has no accessors.
-    if !initialization.invocations.is_empty() || !initialization.initializers.is_empty() {
+    if !initialization.invocations.is_empty()
+        || !initialization.initializers.is_empty()
+        || !initialization.remote_calls.is_empty()
+    {
         return Ok(serde_json::to_vec(&(
             loader,
             entries,

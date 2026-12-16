@@ -1,6 +1,7 @@
 //! Native StAX cursor imports for archive applications.
 
 mod cursor;
+mod output;
 pub(super) mod position;
 mod worker;
 
@@ -23,6 +24,7 @@ type State = Arc<Mutex<Cursor>>;
 type GuestRef = Option<Rooted<EqRef>>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    output::link(linker)?;
     linker.func_wrap(
         MODULE,
         Import::StaxOpen.name(),

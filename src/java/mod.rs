@@ -4,7 +4,7 @@ pub mod access_flags;
 pub mod binary_archive;
 pub(crate) mod classfile;
 #[doc(hidden)]
-pub use classfile::{ClassFormatFailure, append_write_utf, bound_declaration_stub, modified_utf8};
+pub use classfile::{ClassFormatFailure, append_modified_utf8, append_write_utf, bound_declaration_stub, modified_utf8};
 #[doc(hidden)]
 pub mod collation;
 pub mod compiler;

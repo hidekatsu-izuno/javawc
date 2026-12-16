@@ -8,6 +8,9 @@ if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 probe=ImageIoGifProbe
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+palette=ImageGifPaletteProbe
+javac --release 8 -Xlint:-options -d "$work/palette" "tests/fixtures/$palette.java"
+jar cfe "$work/palette.jar" "$palette" -C "$work/palette" .
 for java in "$@"; do
     version=$("$java" -XshowSettings:properties -version 2>&1 |
         awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
@@ -23,4 +26,13 @@ for java in "$@"; do
     "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
     echo "PASS $probe (Java $version)"
+    (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar") >"$work/expected"
+    "$cli" compile --java-version "$version" "$work/palette.jar" -o "$work/palette.wasm"
+    "$cli" run --dir "$runtime::." "$work/palette.wasm" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar" check) >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    "$cli" run --dir "$ref::." "$work/palette.wasm" -- check >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS $palette (Java $version)"
 done

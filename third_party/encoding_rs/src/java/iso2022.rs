@@ -12,9 +12,17 @@ pub const WIN8: i32 = 231;
 pub const MS20: i32 = 232;
 pub const MS21: i32 = 233;
 pub const KR: i32 = 234;
-pub const LAST: i32 = KR;
+#[path = "jis_auto.rs"]
+pub mod auto;
+#[path = "iso2022_cn.rs"]
+mod chinese;
+pub use auto::AUTO;
+pub const CN: i32 = 235;
+pub const CN_GB: i32 = 236;
+pub const CN_CNS: i32 = 237;
+pub const LAST: i32 = CN_CNS;
 pub fn replacement(k: i32) -> &'static [u8] {
-    if k == KR { b"?" } else { REPLACEMENT }
+    if k >= KR { b"?" } else { REPLACEMENT }
 }
 pub const REPLACEMENT: &[u8] = b"!)";
 pub const RESET: &[u8] = b"\x1b(B";
@@ -27,12 +35,16 @@ const NONE: u16 = 0xffff;
 
 pub fn historical(k: i32) -> Option<&'static str> {
     Some(match k {
+        AUTO => "JISAutoDetect",
         JP => "ISO2022JP",
         JP2 => "ISO2022JP2",
         WIN | WIN8 => "windows-iso2022jp",
         MS20 => "MS50220",
         MS21 => "MS50221",
         KR => "ISO2022KR",
+        CN => "ISO2022CN",
+        CN_GB => "ISO2022CN_GB",
+        CN_CNS => "ISO2022CN_CNS",
         _ => return None,
     })
 }
@@ -144,7 +156,7 @@ pub enum Item {
     Shift(Decoder, usize),
     Unit(u16, usize),
     Malformed(usize),
-    Unmappable,
+    Unmappable(usize),
     Incomplete,
 }
 fn korean(encode: bool) -> double_byte::View<'static> {
@@ -183,6 +195,12 @@ impl Decoder {
     }
     pub fn next(self, k: i32, input: &[u8]) -> Item {
         use Item::*;
+        if k == AUTO {
+            return auto::next(self, input);
+        }
+        if k >= CN {
+            return chinese::next(self, input);
+        }
         if k == KR {
             return self.korean(input);
         }
@@ -228,7 +246,7 @@ impl Decoder {
             KANA => Unit(0xff40 + u16::from(b), 1),
             MAIN | EXTRA if input.len() < 2 => Incomplete,
             MAIN | EXTRA => match graphic(k, mode == EXTRA, input) {
-                NONE => Unmappable,
+                NONE => Unmappable(2),
                 v => Unit(v, 2),
             },
             _ => Unit(b.into(), 1),
@@ -239,6 +257,12 @@ impl Decoder {
 #[derive(Clone, Copy, Default)]
 pub struct Encoder(pub u8);
 pub fn mapped(k: i32, ch: char) -> Option<u16> {
+    if k == CN || k == AUTO {
+        return None;
+    }
+    if k >= CN_GB {
+        return chinese::mapped(k, ch);
+    }
     if k == KR {
         return korean(true).encode(ch);
     }
@@ -255,13 +279,13 @@ impl Encoder {
         replacement: &[u8],
         mut emit: impl FnMut(&[u8]) -> bool,
     ) -> bool {
-        if k == KR {
-            // Korean designations are scoped to the current line. The entire
+        if k >= KR {
+            // Korean and Chinese designations are scoped to the current line. The entire
             // shift and character must fit before advancing either buffer.
             let Some(code) = code else {
                 return emit(replacement);
             };
-            let mut out = [0; 7];
+            let mut out = [0; 8];
             let mut n = 0;
             let mut state = self.0;
             if code < 128 {
@@ -275,9 +299,27 @@ impl Encoder {
                 if code == 10 {
                     state = 0;
                 }
+            } else if k == CN_CNS && code & 0x8080 != 0x8080 {
+                let (flag, designation, shift) = if code & 0x8000 == 0 {
+                    (4, b"\x1b$*H", b'N')
+                } else {
+                    (8, b"\x1b$+I", b'O')
+                };
+                if state & flag == 0 {
+                    out[..4].copy_from_slice(designation);
+                    state |= flag;
+                    n = 4;
+                }
+                out[n..n + 2].copy_from_slice(&[27, shift]);
+                out[n + 2..n + 4].copy_from_slice(&(code & 0x7f7f).to_be_bytes());
+                n += 4;
             } else {
                 if state & 2 == 0 {
-                    out[..4].copy_from_slice(b"\x1b$)C");
+                    out[..4].copy_from_slice(match k {
+                        CN_GB => b"\x1b$)A",
+                        CN_CNS => b"\x1b$)G",
+                        _ => b"\x1b$)C",
+                    });
                     n = 4;
                     state |= 2;
                 }
@@ -324,7 +366,7 @@ impl Encoder {
         emit(data)
     }
     pub fn finish(&mut self, k: i32, mut emit: impl FnMut(&[u8]) -> bool) -> bool {
-        if k != KR && self.0 != ASCII && !emit(RESET) {
+        if k < KR && self.0 != ASCII && !emit(RESET) {
             return false;
         }
         self.0 = ASCII;

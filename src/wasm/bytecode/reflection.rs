@@ -748,6 +748,7 @@ pub(super) struct Registry {
     pub no_arg_construct: bool,
     pub bean_readers: bool,
     pub model_operations: bool,
+    pub remote_interface: Option<u32>,
     pub literal_members: Option<(u32, u32)>,
     pub members: Vec<Member>,
     pub access: BTreeMap<u32, Vec<Access>>,
@@ -796,6 +797,7 @@ struct AdapterScan {
     invoke_callers: usize,
     reader_owners: Option<usize>,
     model_operations: bool,
+    remote_interface: Option<u32>,
     unrestricted_construct: bool,
     no_arg_construct: bool,
     unrestricted: bool,
@@ -1422,6 +1424,7 @@ impl Registry {
                 && self.adapter_scan.invoke_callers == invoke_callers.len()
                 && self.adapter_scan.reader_owners == reader_owners
                 && self.adapter_scan.model_operations == self.model_operations
+                && self.adapter_scan.remote_interface == self.remote_interface
                 && self.adapter_scan.unrestricted == unrestricted
                 && self.adapter_scan.unrestricted_construct == self.unrestricted_construct
                 && self.adapter_scan.no_arg_construct == self.no_arg_construct
@@ -1460,6 +1463,11 @@ impl Registry {
                                     && member.access & PUBLIC != 0
                                     && (allocated
                                         || member.access & crate::java::classfile::STATIC != 0))
+                        })
+                        && !self.remote_interface.is_some_and(|remote| {
+                            member.kind == Kind::Method
+                                && linker.classes.is_interface(member.owner)
+                                && linker.classes.is_assignable(member.owner, remote)
                         })
                         && !self.literal_members.is_some_and(|(_, annotation)| {
                             linker.classes.is_assignable(member.owner, annotation)
@@ -1501,6 +1509,7 @@ impl Registry {
                 invoke_callers: invoke_callers.len(),
                 reader_owners,
                 model_operations: self.model_operations,
+                remote_interface: self.remote_interface,
                 unrestricted_construct: self.unrestricted_construct,
                 no_arg_construct: self.no_arg_construct,
                 unrestricted,

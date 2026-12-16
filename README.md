@@ -350,7 +350,10 @@ The inventory includes [RMI](docs/COMPATIBILITY.md#rmi). JavaWC supports local
 RMI identifiers, leases, exceptions, explicit and dynamic stubs,
 `MarshalledObject`, `javax.rmi.ssl` socket factories, local JMX server management, and
 [OpenTelemetry context, W3C propagation, no-op metrics and logs](docs/COMPATIBILITY.md#local-jmx-and-opentelemetry).
-Remote JMX, JRMP and telemetry export remain pending.
+JRMP clients can manage registry references and call external services through
+remote interfaces packaged with the client. Clients can pass existing service
+proxies as arguments and receive them in return values. Wasmtime builds multi-interface
+proxies on demand. Remote JMX and telemetry export remain pending.
 
 Headless rendering, image processing, fonts, print output and JavaBeans
 remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
@@ -378,7 +381,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,600/3,115 | 21,283/27,521 | 3,612/5,429 | 157/157 packages have at least one matching type. |
+| **Java SE 25 total** | 2,613/3,115 | 21,464/27,521 | 3,637/5,429 | 157/157 packages have at least one matching type. |
 | **Jakarta total** | 420/905 | 2,072/4,797 | 240/543 | 39/63 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
@@ -445,27 +448,27 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.reflect` | 33/34 | 234/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
 | `java.lang.runtime` | 1/3 | 21/24 | — |  |
 | `java.math` | 4/4 | 121/147 | 28/28 | The Rust host uses OpenSSL BIGNUM for big-number arithmetic. |
-| `java.net` | 66/66 | 573/667 | 84/98 | DatagramSocket uses the WASI UDP provider. IDN uses ICU4X and Punycode. ResponseCache registration is available, automatic URLConnection caching is pending. UnixDomainSocketAddress retains a guest Path. Unix socket channels are pending. |
+| `java.net` | 66/66 | 580/667 | 84/98 | DatagramSocket uses the WASI UDP provider. IDN uses ICU4X and Punycode. ResponseCache registration is available, automatic URLConnection caching is pending. UnixDomainSocketAddress retains a guest Path. Unix socket channels are pending. |
 | `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. |
 | `java.net.spi` | 5/5 | 10/10 | 4/4 | Service providers are loaded from the application archive. |
 | `java.nio` | 14/14 | 359/362 | 2/2 | `ByteBuffer.allocateDirect` uses a WasmGC array. |
 | `java.nio.channels` | 49/56 | 207/269 | 3/7 |  |
 | `java.nio.channels.spi` | 4/6 | 14/47 | — |  |
-| `java.nio.charset` | 12/12 | 84/92 | 14/14 | Selected codecs use `encoding_rs`. |
+| `java.nio.charset` | 12/12 | 85/92 | 14/14 | Selected codecs use `encoding_rs`. |
 | `java.nio.charset.spi` | 1/1 | 3/3 | — |  |
 | `java.nio.file` | 47/47 | 226/226 | 26/26 | Paths and file stores are scoped to WASI preopens. Linux uses inotify and copies accessible `user.*` attributes with COPY_ATTRIBUTES. The built-in provider returns ordinary directory streams. No built-in ZipFS provider. |
 | `java.nio.file.attribute` | 19/25 | 61/86 | 9/34 | Native attributes depend on the host filesystem. |
 | `java.nio.file.spi` | 2/2 | 33/33 | — |  |
-| `java.rmi` | 20/20 | 42/42 | 1/1 | Naming resolves loopback registry names within one runtime. JRMP transport is pending. |
-| `java.rmi.dgc` | 3/3 | 10/10 | — | Lease and VM identifiers are local. Distributed collection is pending. |
-| `java.rmi.registry` | 3/3 | 14/14 | 1/1 | Bindings are isolated by runtime and port. No listening socket. |
-| `java.rmi.server` | 27/27 | 114/114 | 12/12 | Local exports retain guest object identity. Calls bypass serialization. |
+| `java.rmi` | 20/20 | 42/42 | 1/1 | Naming.lookup resolves external registry references and dynamic service proxies over JRMP. |
+| `java.rmi.dgc` | 3/3 | 10/10 | — | JRMP clients acquire, renew and release leases over TCP and OpenSSL with the standard TLS client factory. Registry lookups and service replies acknowledge registered references with `DGCAck`. Application-defined socket factories still lack distributed leases. |
+| `java.rmi.registry` | 3/3 | 14/14 | 1/1 | External registries support all five operations over TCP, including binding registry handles, dynamic service proxies and generated `_Stub` classes from the client JAR. Registry creation stays local. |
+| `java.rmi.server` | 27/27 | 114/114 | 12/12 | JRMP clients exchange values, external service proxies and server exceptions through Java object streams. Dynamic proxies, static stubs and registry handles can carry serializable client socket factories from the archive. Local calls support dynamic proxies and archive `_Stub` and `_Skel` classes. Input filters also check nested callbacks. `getClientHost()` reports loopback during dispatch. |
 | `java.security` | 65/94 | 327/615 | 8/27 | Platform OpenSSL via the Rust `openssl` crate. The host also handles JKS and PKCS#12. |
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
 | `java.security.spec` | 19/35 | 57/146 | 18/26 |  |
 | `java.sql` | 48/55 | 1,012/1,055 | 176/189 | JDBC drivers must be supplied separately. Database access is partial. |
-| `java.text` | 35/35 | 389/471 | 87/88 | ICU4X normalization preserves isolated UTF-16 surrogates and characters unassigned in the selected Java release. Bidi uses unicode-bidi on UTF-16. ListFormat and MessageFormat share JDK 25 locale patterns. |
+| `java.text` | 35/35 | 399/471 | 87/88 | ICU4X normalization preserves isolated UTF-16 surrogates and characters unassigned in the selected Java release. Bidi uses unicode-bidi on UTF-16. ListFormat and MessageFormat share JDK 25 locale patterns. |
 | `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
 | `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
@@ -523,7 +526,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.print.attribute` | 26/26 | 139/139 | 4/4 | WasmGC attribute sets indexed by category. |
 | `javax.print.attribute.standard` | 74/77 | 318/338 | 339/339 | IPP submission currently uses job names and copy counts. |
 | `javax.print.event` | 8/8 | 26/26 | 6/6 | Local job listeners. No remote job monitoring. |
-| `javax.rmi.ssl` | 2/2 | 13/13 | — |  |
+| `javax.rmi.ssl` | 2/2 | 13/13 | — | OpenSSL sockets support mutual TLS 1.2 and 1.3 for JRMP registry operations and service calls. Service proxies and registry handles retain the TLS factory when rebound. |
 | `javax.script` | 12/12 | 119/119 | 15/15 | Archive providers and a built-in [Wasmtime engine](#run-wasm-from-java). |
 | `javax.security.auth` | 8/8 | 41/41 | — | Subject scope follows the guest thread. Credential sets enforce read-only state. |
 | `javax.security.auth.callback` | 10/10 | 47/47 | 14/14 |  |
@@ -555,15 +558,15 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
 | `javax.xml.parsers` | 6/6 | 69/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts resolver-supplied external DTD streams and validates the resolved DOM against a local compiled XML Schema. |
-| `javax.xml.stream` | 9/15 | 121/197 | 0/27 | The input cursor and event reader use `fastxml`. |
-| `javax.xml.stream.events` | 14/14 | 59/59 | — | Snapshots from the `fastxml` cursor. |
-| `javax.xml.stream.util` | 1/4 | 1/66 | — |  |
+| `javax.xml.stream` | 15/15 | 186/197 | 25/27 | Input cursors use `fastxml`. Supports filtered readers, event factories and stream and event writers. Namespace repair is incomplete. |
+| `javax.xml.stream.events` | 14/14 | 59/59 | — | Events from cursor snapshots and XMLEventFactory. |
+| `javax.xml.stream.util` | 4/4 | 66/66 | — | Reader delegates and custom event allocators. |
 | `javax.xml.transform` | 12/12 | 67/73 | 12/12 | XSLT stylesheets are unsupported. |
 | `javax.xml.transform.dom` | 3/3 | 20/20 | 2/2 |  |
 | `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
 | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
 | `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
-| `javax.xml.validation` | 3/7 | 23/56 | — | Validators share schemas compiled by `fastxml`. A factory resolver can supply imports, includes and redefinitions. Validation buffers input. File and packaged inputs and file output are supported. Automatic dependency retrieval and `ValidatorHandler` are unavailable. |
+| `javax.xml.validation` | 7/7 | 56/56 | — | Validators share schemas compiled by `fastxml`. Resolvers support imports, includes, redefinitions and root schema hints. Validation buffers input. File and packaged inputs and file output are supported. Automatic downloads and built-in streaming validation are unavailable. |
 | `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
 | `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
 | `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands resolver-supplied general and parameter entities and handles external DTD conditional sections. Local XSD support includes named types, default and fixed attributes and ID lookup. DOM TypeInfo tracks anonymous types, restriction, extension and namespace-qualified `xsi:type`. Compiled XSD declarations drive list item derivation, nested union selection, whitespace normalization and checks on dynamic type overrides. |

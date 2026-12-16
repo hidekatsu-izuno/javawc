@@ -2407,7 +2407,16 @@ mod constant_pool_tests {
 pub fn append_write_utf(bytes: &mut Vec<u8>, text: &str) -> Result<()> {
     let offset = bytes.len();
     bytes.extend_from_slice(&[0, 0]);
-    for value in text.encode_utf16() {
+    append_modified_utf8(bytes, text.encode_utf16());
+    let size = u16::try_from(bytes.len() - offset - 2)
+        .context("modified UTF-8 text exceeds writeUTF limit")?;
+    bytes[offset..offset + 2].copy_from_slice(&size.to_be_bytes());
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn append_modified_utf8(bytes: &mut Vec<u8>, units: impl IntoIterator<Item = u16>) {
+    for value in units {
         match value {
             1..=0x7f => bytes.push(value as u8),
             0..=0x7ff => bytes
@@ -2419,10 +2428,6 @@ pub fn append_write_utf(bytes: &mut Vec<u8>, text: &str) -> Result<()> {
             ]),
         }
     }
-    let size = u16::try_from(bytes.len() - offset - 2)
-        .context("modified UTF-8 text exceeds writeUTF limit")?;
-    bytes[offset..offset + 2].copy_from_slice(&size.to_be_bytes());
-    Ok(())
 }
 
 #[doc(hidden)]

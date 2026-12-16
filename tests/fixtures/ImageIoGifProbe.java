@@ -3,6 +3,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.util.Arrays;
 import javax.imageio.*;
+import javax.imageio.metadata.*;
 import javax.imageio.stream.ImageOutputStream;
 import java.nio.file.Files;
 
@@ -39,6 +40,72 @@ public class ImageIoGifProbe {
             System.out.println(first + "/" + count + "/" + existing + " "
                     + Arrays.hashCode(output.getRGB(0, 0, w, h, null, 0, w)));
         } finally { reader.dispose(); }
+    }
+
+    static class Metadata extends IIOMetadata {
+        static final String GIF = "javax_imageio_gif_image_1.0";
+        final String scans;
+        final boolean flag;
+        String width = "9";
+        Metadata(String scans, boolean flag, boolean extra) {
+            super(true, scans == null && !extra ? GIF : null, null,
+                    extra ? new String[]{GIF} : null, extra ? new String[]{"unused"} : null);
+            this.scans = scans;
+            this.flag = flag;
+        }
+        public boolean isReadOnly() { return true; }
+        public void reset() {}
+        public void mergeTree(String name, org.w3c.dom.Node root) {}
+        public org.w3c.dom.Node getAsTree(String name) {
+            IIOMetadataNode root = new IIOMetadataNode(name);
+            if (GIF.equals(name)) {
+                IIOMetadataNode d = new IIOMetadataNode("ImageDescriptor");
+                d.setAttribute("imageLeftPosition", "0");
+                d.setAttribute("imageTopPosition", "0");
+                d.setAttribute("imageWidth", width);
+                d.setAttribute("imageHeight", "13");
+                d.setAttribute("interlaceFlag", flag ? "TRUE" : "FALSE");
+                root.appendChild(d);
+            } else {
+                IIOMetadataNode compression = new IIOMetadataNode("Compression");
+                root.appendChild(compression);
+                if (scans != null) {
+                    IIOMetadataNode n = new IIOMetadataNode("NumProgressiveScans");
+                    n.setAttribute("value", scans);
+                    compression.appendChild(n);
+                }
+            }
+            return root;
+        }
+    }
+
+    static void metadata() throws Exception {
+        boolean cache = ImageIO.getUseCache();
+        ImageIO.setUseCache(false);
+        BufferedImage image = new BufferedImage(9, 13, BufferedImage.TYPE_INT_RGB);
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("gif").next();
+        try {
+            Metadata invalid = new Metadata(null, true, false);
+            invalid.width = "65536";
+            for (int mode : new int[]{-1, 0, 1, 3}) {
+                ImageWriteParam param = mode < 0 ? null : writer.getDefaultWriteParam();
+                if (param != null) param.setProgressiveMode(mode);
+                for (Metadata meta : new Metadata[]{new Metadata(null, false, false),
+                        new Metadata(null, true, false), new Metadata("4", false, true),
+                        new Metadata("1", false, false), new Metadata("4", false, false),
+                        new Metadata("bad", false, false), new Metadata("", false, false),
+                        invalid, null}) {
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    try (ImageOutputStream out = ImageIO.createImageOutputStream(bytes)) {
+                        writer.setOutput(out);
+                        writer.write(null, new IIOImage(image, null, meta), param);
+                    }
+                    if (param != null && param.getProgressiveMode() != mode)
+                        throw new AssertionError("mutated write param");
+                    System.out.println("metadata " + mode + " " + interlaced(bytes.toByteArray()));
+                }
+            }
+        } finally { writer.dispose(); ImageIO.setUseCache(cache); }
     }
 
     static void explicit(int mode) throws Exception {
@@ -101,6 +168,7 @@ public class ImageIoGifProbe {
         System.out.println(Arrays.asList(ImageIO.getWriterFormatNames()).contains("GIF"));
         System.out.println(Arrays.asList(ImageIO.getWriterMIMETypes()).contains("image/gif"));
         System.out.println(Arrays.asList(ImageIO.getWriterFileSuffixes()).contains("gif"));
+        metadata();
         for (int mode : new int[]{0, 1, 3}) explicit(mode);
         BufferedImage image = new BufferedImage(5, 7, BufferedImage.TYPE_INT_ARGB);
         save(image, "clear");

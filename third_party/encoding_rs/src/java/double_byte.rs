@@ -8,7 +8,11 @@ mod ibm948;
 pub mod jis0213;
 #[path = "johab.rs"]
 mod johab;
+#[path = "taiwan.rs"]
+mod taiwan;
 use std::sync::{LazyLock, OnceLock};
+pub const EUC_TW: i32 = 529;
+pub const IBM964: i32 = 530;
 
 pub const BASE: i32 = 256;
 pub const IBM970_8: i32 = 501;
@@ -41,6 +45,7 @@ use super::record::Record;
 pub static CODECS: LazyLock<Vec<Codec>> = LazyLock::new(|| {
     super::double_byte_records()
         .iter()
+        .chain(&taiwan::RECORDS)
         .enumerate()
         .map(|(i, record)| {
             let mut fields = record.metadata.split('\t');
@@ -64,6 +69,8 @@ pub static CODECS: LazyLock<Vec<Codec>> = LazyLock::new(|| {
                 "x-SJIS_0213" => jis0213::FIRST,
                 "x-MS932_0213" => jis0213::LAST,
                 name if name.contains("HKSCS") => hkscs::kind(name, versions),
+                "x-EUC-TW" => EUC_TW,
+                "x-IBM964" => IBM964,
                 "GB18030" => GB18030,
                 "EUC-JP" => EUC_JP,
                 "x-eucJP-Open" if versions == "8" => EUC_OPEN_8,
@@ -226,8 +233,8 @@ impl View<'_> {
         let [hi, lo] = key.to_be_bytes();
         self.map.rows[self.index[hi as usize] as usize][lo as usize]
     }
-    pub(super) fn is_gb18030(&self) -> bool {
-        self.map.gb
+    pub(super) fn four_byte_supplementary(&self) -> bool {
+        self.map.gb || self.kind == EUC_TW
     }
     pub fn replacement(&self) -> &'static [u8] {
         replacement(self.kind)
@@ -256,6 +263,9 @@ impl View<'_> {
     }
     #[inline]
     pub fn write(&self, ch: char, out: &mut [u8; 4]) -> Option<usize> {
+        if matches!(self.kind, EUC_TW | IBM964) {
+            return taiwan::write(self.kind, ch, out);
+        }
         if self.map.gb && ch as u32 > 0xffff {
             *out = pointer_bytes(ch as u32 - 0x10000 + 189000);
             return Some(4);
@@ -335,15 +345,18 @@ impl View<'_> {
     ) -> Result<usize, E> {
         // Dispatch once per window so the two-byte loop never needs
         // supplementary or JIS state checks for individual characters.
+        if matches!(self.kind, EUC_TW | IBM964) {
+            return self.visit_window::<false, false, true, _>(input, end, emit);
+        }
         if self.map.gb {
-            self.visit_window::<true, false, _>(input, end, emit)
+            self.visit_window::<true, false, false, _>(input, end, emit)
         } else if jis(self.kind) {
-            self.visit_window::<false, true, _>(input, end, emit)
+            self.visit_window::<false, true, false, _>(input, end, emit)
         } else {
-            self.visit_window::<false, false, _>(input, end, emit)
+            self.visit_window::<false, false, false, _>(input, end, emit)
         }
     }
-    fn visit_window<const GB: bool, const JIS: bool, E>(
+    fn visit_window<const GB: bool, const JIS: bool, const TW: bool, E>(
         &self,
         input: &[u8],
         end: bool,
@@ -384,7 +397,7 @@ impl View<'_> {
                 i += 2;
             }
         }
-        if !GB && !JIS {
+        if !GB && !JIS && !TW {
             // Try a mapped pair first. High-byte pair keys exclude valid
             // singles. Lower keys also store singles and EUC-JP triples.
             while let [first, second, ..] = &input[i..] {
@@ -405,13 +418,17 @@ impl View<'_> {
             }
         }
         while i < input.len() {
-            let (unit, width, unmappable) = match self.next_unit::<GB, JIS>(&input[i..]) {
+            let (unit, width, unmappable) = match if TW {
+                taiwan::next(self.kind, &input[i..])
+            } else {
+                self.next_unit::<GB, JIS>(&input[i..])
+            } {
                 Decoded::Unit(u, n) => (Some(u.into()), n, false),
                 Decoded::Composite([a, b]) => {
                     emit(Some(a.into()), i, 0, false)?;
                     (Some(b.into()), 2, false)
                 }
-                Decoded::Supplementary(cp) => (Some(cp), if GB { 4 } else { 2 }, false),
+                Decoded::Supplementary(cp) => (Some(cp), if GB || TW { 4 } else { 2 }, false),
                 Decoded::Incomplete if !end => break,
                 Decoded::Incomplete => (None, input.len() - i, false),
                 Decoded::Malformed(n) => (None, n, false),
@@ -425,6 +442,9 @@ impl View<'_> {
     }
     #[inline]
     pub fn next(&self, input: &[u8]) -> Decoded {
+        if matches!(self.kind, EUC_TW | IBM964) {
+            return taiwan::next(self.kind, input);
+        }
         if self.map.gb {
             self.next_unit::<true, false>(input)
         } else if jis(self.kind) {
@@ -628,7 +648,10 @@ impl Codec {
         } else {
             self
         };
-        let map = if encode {
+        let map = if matches!(self.kind, EUC_TW | IBM964) {
+            static EMPTY: LazyLock<Table> = LazyLock::new(|| Table::new(false, false));
+            &*EMPTY
+        } else if encode {
             owner.encoder_table()
         } else if matches!(self.kind, JIS0212 | JIS0212_8) {
             jis0212_table()
@@ -894,6 +917,9 @@ impl Codec {
 
     // Used by build.rs to reject changes to the underlying dependency tables.
     pub fn verify(&self) {
+        if matches!(self.kind, EUC_TW | IBM964) {
+            return taiwan::verify(self.kind);
+        }
         for (direction, (table, hash)) in [self.decoder(), self.encoder()]
             .into_iter()
             .zip(self.hashes)

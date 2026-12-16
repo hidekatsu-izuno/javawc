@@ -6,10 +6,17 @@ mod log;
 pub(in crate::wasm::bytecode) mod marshalled;
 use loader::{ANNOTATION, LOAD, LOADER, NAME, PAIR, PROXY, SECURITY, URL_NAME};
 mod references;
+mod ref_stream;
 mod registry;
 mod server;
 mod sockets;
 mod unicast;
+mod local_ref;
+mod network;
+mod legacy;
+mod transfer;
+mod streams;
+mod stubs;
 pub(in crate::wasm::bytecode) mod wire;
 use super::{Builtin, Linker, PAYLOAD, field, virtual_call};
 use crate::{
@@ -64,6 +71,14 @@ rmi_classes! {
     Invocation => "java/rmi/server/RemoteObjectInvocationHandler",
     RemoteStub => "java/rmi/server/RemoteStub",
     RemoteRef => "java/rmi/server/RemoteRef",
+    LocalRef => "javawc/internal/RmiLocalRef",
+    NetworkRef => "javawc/internal/RmiNetworkRef",
+    LocalCall => "javawc/internal/RmiLocalCall",
+    CallOutput => "javawc/internal/RmiCallOutput",
+    NetworkOutput => "javawc/internal/RmiNetworkOutput",
+    NetworkInput => "javawc/internal/RmiNetworkInput",
+    CallInput => "javawc/internal/RmiCallInput",
+    CallToken => "javawc/internal/RmiCallToken",
     RemoteCall => "java/rmi/server/RemoteCall",
     Skeleton => "java/rmi/server/Skeleton",
     Remote => "java/rmi/Remote",
@@ -75,6 +90,7 @@ rmi_classes! {
     Naming => "java/rmi/Naming",
     Locate => "java/rmi/registry/LocateRegistry",
     LocalRegistry => "javawc/internal/LocalRegistry",
+    RegistryStub => "sun/rmi/registry/RegistryImpl_Stub",
     Registry => "java/rmi/registry/Registry",
     Handler => "java/rmi/registry/RegistryHandler",
     Unreferenced => "java/rmi/server/Unreferenced",
@@ -114,7 +130,7 @@ pub(in crate::wasm::bytecode) const fn builtin(class: Class) -> Builtin {
 }
 impl Class {
     pub(super) fn flags(self) -> u16 {
-        (if matches!(self, TcpSockets | LocalLoader | LocalRegistry) {
+        (if matches!(self, TcpSockets | LocalLoader | LocalRegistry | LocalRef | NetworkRef | LocalCall | CallInput | CallOutput | NetworkOutput | NetworkInput | CallToken) {
             0
         } else {
             PUBLIC
@@ -124,8 +140,8 @@ impl Class {
                 INTERFACE | ABSTRACT
             }
             RemoteObject | RemoteStub | RemoteServer | SocketFactory | LoaderSpi => ABSTRACT,
-            TcpSockets | LocalLoader | CallLog | CallHandler => FINAL,
-            Naming | Locate | LocalRegistry | Marshalled | Uid | ObjId | Vmid | Lease => FINAL,
+            TcpSockets | LocalLoader | CallLog | CallHandler | CallInput | CallOutput | NetworkOutput | NetworkInput | CallToken => FINAL,
+            Naming | Locate | LocalRegistry | LocalRef | NetworkRef | LocalCall | Marshalled | Uid | ObjId | Vmid | Lease => FINAL,
             _ => 0,
         }
     }
@@ -134,14 +150,18 @@ impl Class {
             Remote | Dgc | Registry | Handler | Unreferenced | ClientSockets | ServerSockets
             | Uid | ObjId | Vmid | Lease | Operation | RemoteObject | RemoteRef | RemoteCall
             | Skeleton | Marshalled | FailureHandler | ServerRef | SocketFactory
-            | LoaderHandler | LoaderSpi | RmiLoader | Naming | Locate | LocalRegistry => Builtin::Object,
+            | LoaderHandler | LoaderSpi | RmiLoader | Naming | Locate | LocalRegistry | LocalRef | NetworkRef | LocalCall => Builtin::Object,
             RmiSecurityManager => Builtin::SecurityDomain(
                 crate::wasm::bytecode::security_domain::Class::SecurityManager,
             ),
+            CallInput | NetworkInput => Builtin::ObjectInputStream,
+            CallOutput | NetworkOutput => Builtin::ObjectOutputStream,
+            CallToken => Builtin::Object,
             LogStream | CallLog => Builtin::PrintStream,
             CallHandler => server::HANDLER,
             LocalLoader => builtin(LoaderSpi),
             TcpSockets => builtin(SocketFactory),
+            RegistryStub => builtin(RemoteStub),
             Invocation | RemoteStub | RemoteServer => builtin(RemoteObject),
             Unicast => builtin(RemoteServer),
             RemoteException => Builtin::IOException,
@@ -156,20 +176,27 @@ impl Class {
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Marshalled | Uid | ObjId | Vmid | Lease => &[Builtin::Serializable],
+            CallToken | Marshalled | Uid | ObjId | Vmid | Lease => &[Builtin::Serializable],
             Invocation => &[crate::wasm::bytecode::proxy::HANDLER],
             RemoteObject => const { &[builtin(Remote), Builtin::Serializable] },
             SocketFactory => const { &[builtin(ClientSockets), builtin(ServerSockets)] },
-            ServerRef => const { &[builtin(RemoteRef)] },
+            LocalCall => const { &[builtin(RemoteCall)] },
+            LocalRef | NetworkRef | ServerRef => const { &[builtin(RemoteRef)] },
             RemoteRef => &[Builtin::Document(documents::Class::Externalizable)],
-            LocalRegistry => const { &[builtin(Registry)] },
+            LocalRegistry | RegistryStub => const { &[builtin(Registry)] },
             Registry | Dgc => const { &[builtin(Remote)] },
             _ => &[],
         }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
-            LocalRegistry => &[I32, PAYLOAD],
+            CallInput | CallOutput => &[PAYLOAD],
+            NetworkInput => &[PAYLOAD, I32],
+            CallToken => &[I32],
+            LocalRegistry => &[I32, PAYLOAD, PAYLOAD, I32, PAYLOAD],
+            NetworkRef => &[PAYLOAD, PAYLOAD, ValType::EXTERNREF],
+            LocalRef => &[PAYLOAD, PAYLOAD, I32, PAYLOAD, PAYLOAD, PAYLOAD],
+            LocalCall => legacy::FIELDS,
             CallLog => &[PAYLOAD, I32],
             LogStream => &[PAYLOAD, PAYLOAD, PAYLOAD],
             Marshalled => &[I32, PAYLOAD, PAYLOAD, PAYLOAD],
@@ -182,6 +209,7 @@ impl Class {
     }
     pub(super) fn instance_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
         match self {
+            CallToken => &[(0, crate::java::classfile::PRIVATE, "slot", "I")],
             RemoteObject => &[(
                 0,
                 PROTECTED | TRANSIENT,
@@ -206,6 +234,13 @@ impl Class {
 pub(in crate::wasm::bytecode) enum Method {
     RegistryOp(registry::Op),
     UnicastOp(unicast::Op),
+    Local(local_ref::Op),
+    Network(network::Op),
+    Legacy(legacy::Op),
+    AnnotateNetwork,
+    ReplaceStub,
+    ResolveStub,
+    ResolveTokenClass,
     Server(server::Op),
     Log(log::Op),
     Loader(loader::Op),
@@ -218,6 +253,7 @@ pub(in crate::wasm::bytecode) enum Method {
     SecurityInit,
     Handle,
     RefInit(bool),
+    RefStream(bool),
     RefHash,
     RefEquals,
     RefText,
@@ -294,12 +330,45 @@ impl Method {
         (Invocation,"<init>","(Ljava/rmi/server/RemoteRef;)V")=>Self::HandlerInit,
         (Invocation,"invoke","(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;")=>Self::Handle,
         (RemoteObject | RemoteStub | RemoteServer,"<init>",EMPTY | "(Ljava/rmi/server/RemoteRef;)V")=>Self::RefInit(descriptor!=EMPTY),
+        (RemoteObject,"writeObject","(Ljava/io/ObjectOutputStream;)V")=>Self::RefStream(true),
+        (RemoteObject,"readObject","(Ljava/io/ObjectInputStream;)V")=>Self::RefStream(false),
         (RemoteObject,"getRef","()Ljava/rmi/server/RemoteRef;")=>Self::Get(0),
         (RemoteObject,"toStub","(Ljava/rmi/Remote;)Ljava/rmi/Remote;")=>Self::ToStub,
         (RemoteObject,"hashCode","()I")=>Self::RefHash,
         (RemoteObject,"equals","(Ljava/lang/Object;)Z")=>Self::RefEquals,
         (RemoteObject,"toString",STR)=>Self::RefText,
         (RemoteStub,"setRef","(Ljava/rmi/server/RemoteStub;Ljava/rmi/server/RemoteRef;)V")=>Self::SetRef,
+        (NetworkRef,"invoke","(Ljava/rmi/Remote;Ljava/lang/reflect/Method;[Ljava/lang/Object;J)Ljava/lang/Object;")=>Self::Network(network::Op::Invoke),
+        (LocalRef,"invoke","(Ljava/rmi/Remote;Ljava/lang/reflect/Method;[Ljava/lang/Object;J)Ljava/lang/Object;")=>Self::Local(local_ref::Op::Invoke),
+        (NetworkOutput,"annotateClass"|"annotateProxyClass","(Ljava/lang/Class;)V")=>Self::AnnotateNetwork,
+        (CallOutput,"replaceObject","(Ljava/lang/Object;)Ljava/lang/Object;")=>Self::ReplaceStub,
+        (CallInput,"resolveObject","(Ljava/lang/Object;)Ljava/lang/Object;")=>Self::ResolveStub,
+        (CallInput,"resolveClass","(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;")=>Self::ResolveTokenClass,
+        (NetworkRef,"remoteHashCode","()I")=>Self::Network(network::Op::Hash),
+        (LocalRef,"remoteHashCode","()I")=>Self::Local(local_ref::Op::Hash),
+        (NetworkRef,"remoteEquals","(Ljava/rmi/server/RemoteRef;)Z")=>Self::Network(network::Op::Equal),
+        (LocalRef,"remoteEquals","(Ljava/rmi/server/RemoteRef;)Z")=>Self::Local(local_ref::Op::Equal),
+        (NetworkRef,"remoteToString",STR)=>Self::Network(network::Op::Text),
+        (LocalRef,"remoteToString",STR)=>Self::Local(local_ref::Op::Text),
+        (NetworkRef,"getRefClass","(Ljava/io/ObjectOutput;)Ljava/lang/String;")=>Self::Network(network::Op::RefClass),
+        (LocalRef,"getRefClass","(Ljava/io/ObjectOutput;)Ljava/lang/String;")=>Self::Local(local_ref::Op::RefClass),
+        (NetworkRef,"newCall","(Ljava/rmi/server/RemoteObject;[Ljava/rmi/server/Operation;IJ)Ljava/rmi/server/RemoteCall;")=>Self::Network(network::Op::Unsupported),
+        (LocalRef,"newCall","(Ljava/rmi/server/RemoteObject;[Ljava/rmi/server/Operation;IJ)Ljava/rmi/server/RemoteCall;")=>Self::Legacy(legacy::Op::New),
+        (LocalRef,"dispatchSkeleton","(Ljava/rmi/server/Skeleton;Ljava/rmi/Remote;Ljava/rmi/server/RemoteCall;IJ)V")=>Self::Legacy(legacy::Op::Dispatch),
+        (NetworkRef,"invoke","(Ljava/rmi/server/RemoteCall;)V")=>Self::Network(network::Op::Unsupported),
+        (LocalRef,"invoke","(Ljava/rmi/server/RemoteCall;)V")=>Self::Legacy(legacy::Op::Invoke),
+        (NetworkRef,"done","(Ljava/rmi/server/RemoteCall;)V")=>Self::Network(network::Op::Unsupported),
+        (LocalRef,"done","(Ljava/rmi/server/RemoteCall;)V")=>Self::Legacy(legacy::Op::Release),
+        (LocalCall,"getOutputStream","()Ljava/io/ObjectOutput;")=>Self::Legacy(legacy::Op::Output),
+        (LocalCall,"getInputStream","()Ljava/io/ObjectInput;")=>Self::Legacy(legacy::Op::Input),
+        (LocalCall,"getResultStream","(Z)Ljava/io/ObjectOutput;")=>Self::Legacy(legacy::Op::Result),
+        (LocalCall,"releaseOutputStream",EMPTY)=>Self::Legacy(legacy::Op::Flush),
+        (LocalCall,"releaseInputStream"|"done",EMPTY)=>Self::Legacy(legacy::Op::Done),
+        (LocalCall,"executeCall",EMPTY)=>Self::Legacy(legacy::Op::Execute),
+        (NetworkRef,"writeExternal","(Ljava/io/ObjectOutput;)V")=>Self::Network(network::Op::Unsupported),
+        (LocalRef,"writeExternal","(Ljava/io/ObjectOutput;)V")=>Self::Local(local_ref::Op::Write),
+        (NetworkRef,"readExternal","(Ljava/io/ObjectInput;)V")=>Self::Network(network::Op::Unsupported),
+        (LocalRef,"readExternal","(Ljava/io/ObjectInput;)V")=>Self::Local(local_ref::Op::Read),
         (RemoteRef,"invoke","(Ljava/rmi/Remote;Ljava/lang/reflect/Method;[Ljava/lang/Object;J)Ljava/lang/Object;")=>Self::Abstract,
         (RemoteRef,"newCall","(Ljava/rmi/server/RemoteObject;[Ljava/rmi/server/Operation;IJ)Ljava/rmi/server/RemoteCall;")=>Self::Abstract,
         (RemoteRef,"invoke"|"done","(Ljava/rmi/server/RemoteCall;)V")=>Self::Abstract,
@@ -323,11 +392,11 @@ impl Method {
         (Locate,"getRegistry","(Ljava/lang/String;ILjava/rmi/server/RMIClientSocketFactory;)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Get(3,true)),
         (Locate,"createRegistry","(I)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Create(1)),
         (Locate,"createRegistry","(ILjava/rmi/server/RMIClientSocketFactory;Ljava/rmi/server/RMIServerSocketFactory;)Ljava/rmi/registry/Registry;")=>Self::RegistryOp(registry::Op::Create(3)),
-        (Naming | LocalRegistry,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::RegistryOp(registry::Op::Action(class==Naming,if name=="bind"{registry::Action::Bind}else{registry::Action::Rebind})),
-        (Naming | LocalRegistry,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Lookup)),
-        (Naming | LocalRegistry,"unbind",MESSAGE)=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Unbind)),
+        (Naming | LocalRegistry | RegistryStub,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::RegistryOp(registry::Op::Action(class==Naming,if name=="bind"{registry::Action::Bind}else{registry::Action::Rebind})),
+        (Naming | LocalRegistry | RegistryStub,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Lookup)),
+        (Naming | LocalRegistry | RegistryStub,"unbind",MESSAGE)=>Self::RegistryOp(registry::Op::Action(class==Naming,registry::Action::Unbind)),
         (Naming,"list","(Ljava/lang/String;)[Ljava/lang/String;")=>Self::RegistryOp(registry::Op::Action(true,registry::Action::List)),
-        (LocalRegistry,"list","()[Ljava/lang/String;")=>Self::RegistryOp(registry::Op::Action(false,registry::Action::List)),
+        (LocalRegistry | RegistryStub,"list","()[Ljava/lang/String;")=>Self::RegistryOp(registry::Op::Action(false,registry::Action::List)),
         (Registry,"bind"|"rebind","(Ljava/lang/String;Ljava/rmi/Remote;)V")=>Self::Abstract,
         (Registry,"lookup","(Ljava/lang/String;)Ljava/rmi/Remote;")=>Self::Abstract,
         (Registry,"list","()[Ljava/lang/String;")=>Self::Abstract,
@@ -391,8 +460,10 @@ impl Method {
             Self::Log(op) => op.flags(),
             Self::Loader(op) => op.flags(),
             Self::Socket(op) => op.flags(),
-            Self::RefInit(_) => PROTECTED,
+            Self::RefInit(_) | Self::AnnotateNetwork | Self::ReplaceStub | Self::ResolveStub | Self::ResolveTokenClass => PROTECTED,
+            Self::RefStream(_) => crate::java::classfile::PRIVATE,
             Self::SetRef => PROTECTED | STATIC,
+            Self::Legacy(legacy::Op::Dispatch) => crate::java::classfile::PRIVATE | STATIC,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Read(_) | Self::Unique | Self::ToStub => PUBLIC | STATIC,
             _ => PUBLIC,
@@ -411,6 +482,19 @@ impl Method {
         let mut locals = vec![];
         match self {
             Self::RegistryOp(op) => return op.emit(class, l, c),
+            Self::RefStream(write) => return ref_stream::emit(class,write,l,c),
+            Self::Network(op) => return op.emit(class,l,c),
+            Self::Local(op) => return op.emit(class,l,c),
+            Self::Legacy(op) => return op.emit(class,l,c),
+            // MarshalInputStream consumes one codebase object per descriptor.
+            // Classes come from the deployment, so use a null location.
+            Self::AnnotateNetwork => c.extend([
+                W::LocalGet(0), W::RefNull(super::NULL_REF),
+                W::Call(virtual_call(Builtin::ObjectOutputStream,"writeObject","(Ljava/lang/Object;)V",l)?),
+            ]),
+            Self::ReplaceStub => return streams::replace(class,l,c),
+            Self::ResolveTokenClass => return streams::resolve_class(l,c),
+            Self::ResolveStub => return streams::resolve(class,l,c),
             Self::UnicastOp(op) => return op.emit(class, l, c),
             Self::Server(op) => return op.emit(class, l, c),
             Self::Log(op) => return op.emit(class, l, c),

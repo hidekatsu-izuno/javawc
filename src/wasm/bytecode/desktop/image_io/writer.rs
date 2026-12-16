@@ -1,9 +1,10 @@
+mod gif;
 use super::super::image_params::GIF_CODEC;
 use super::*;
 use crate::wasm::bytecode::{collections, documents::field, imagespi::Class as Spi};
 const WRITER: Builtin = Builtin::Desktop(CodecWriter);
 
-pub(super) const ENCODE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljavax/imageio/stream/ImageOutputStream;Ljavax/imageio/ImageWriteParam;[B)Z";
+pub(super) const ENCODE: &str = "(Ljava/awt/image/RenderedImage;Ljava/lang/String;Ljavax/imageio/stream/ImageOutputStream;Ljavax/imageio/ImageWriteParam;[BI)Z";
 pub(super) const LOOKUP: &str = "(Ljava/lang/String;)Ljava/util/Iterator;";
 pub(super) const WRITE: &str = "(Ljavax/imageio/metadata/IIOMetadata;Ljavax/imageio/IIOImage;Ljavax/imageio/ImageWriteParam;)V";
 
@@ -94,6 +95,7 @@ pub(super) fn write<R: Read + Seek>(
     ]);
     field(class, 8, 0, b);
     field(class, 1, 0, b);
+    gif::hint(class, l, b)?;
     b.push(W::LocalGet(3));
     // Tag 347 is optional. An empty byte array requests encoder defaults,
     // whereas null keeps each JPEG strip or tile self-contained.
@@ -143,19 +145,29 @@ pub(super) fn write<R: Read + Seek>(
     }
     b.extend([
         W::LocalGet(5),
+        W::LocalGet(gif::MODE),
         W::Call(static_call(class, WRITER, "encode", ENCODE, l)?),
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
     throw(IO_ERROR, l, b);
     b.push(W::End);
-    Ok(vec![PAYLOAD, PAYLOAD])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
 }
 
 // Pass primitive options across the existing image-encode boundary. Neither
 // the guest image nor the parameter object is retained by the host.
 pub(super) fn options<R: Read + Seek>(
     scratch: u32,
+    count: u32,
+    temp: u32,
     l: &mut Linker<R>,
     b: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -296,8 +308,11 @@ pub(super) fn options<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Result(ValType::I32)),
     ]);
+    // Slot 5 carries the GIF metadata hint, or 3 for absent metadata.
+    b.push(W::LocalGet(5));
     field(common, 11, 3, b);
-    b.push(W::Else);
+    field(common, 11, 3, b);
+    b.extend([W::I32Const(3), W::I32Eq, W::Select, W::Else]);
     field(common, 11, 3, b);
     b.extend([W::I32Const(1), W::I32Eq, W::End]);
     field(common, 15, 3, b);
@@ -307,7 +322,103 @@ pub(super) fn options<R: Read + Seek>(
         array_type_index: array,
         array_size: 17,
     });
+    b.push(W::LocalSet(scratch));
+    write_bands(scratch, count, temp, l, b)?;
+    b.push(W::LocalGet(scratch));
     jpeg_options(true, scratch, l, b)?;
     b.push(W::End);
+    Ok(())
+}
+
+// Only explicit PNG, JPEG and TIFF writes with source bands need the extended options.
+// Keep the first 17 entries compatible with the regular writer. Append
+// the count and up to four raster band indices for the codec to validate.
+fn write_bands<R: Read + Seek>(
+    out: u32,
+    count: u32,
+    scratch: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let array = l.classes.load("[I")?;
+    let param = l.classes.load_builtin(Builtin::Desktop(ImageWriteParam));
+    let copy = || W::ArrayCopy {
+        array_type_index_dst: array,
+        array_type_index_src: array,
+    };
+    field(param, 5, 3, b);
+    b.extend([
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        literal("png", l),
+        W::Call(l.string_equals()),
+        W::LocalGet(1),
+        literal("jpeg", l),
+        W::Call(l.string_equals()),
+        W::I32Or,
+        W::LocalGet(1),
+        literal("tiff", l),
+        W::Call(l.string_equals()),
+        W::I32Or,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(count),
+        W::I32Const(4),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+    ]);
+    b.extend([
+        W::LocalGet(1),
+        literal("jpeg", l),
+        W::Call(l.string_equals()),
+        W::If(BlockType::Empty),
+    ]);
+    throw(IO_ERROR, l, b);
+    b.push(W::End);
+    // For PNG zero and more than four bands fail identically. Let the codec
+    // choose the exception for the image type without copying a huge list.
+    b.extend([
+        W::I32Const(0),
+        W::LocalSet(count),
+        W::End,
+        W::I32Const(18),
+        W::LocalGet(count),
+        W::I32Add,
+        W::ArrayNewDefault(array),
+        W::LocalTee(scratch),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(out),
+        cast(array),
+        W::I32Const(0),
+        W::I32Const(17),
+        copy(),
+        W::LocalGet(scratch),
+        cast(array),
+        W::I32Const(17),
+        W::LocalGet(count),
+        W::ArraySet(array),
+        W::LocalGet(scratch),
+        cast(array),
+        W::I32Const(18),
+    ]);
+    field(param, 5, 3, b);
+    b.extend([
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(count),
+        copy(),
+        W::LocalGet(scratch),
+        W::LocalSet(out),
+        W::I32Const(1),
+        W::LocalSet(count),
+        W::End,
+        W::End,
+    ]);
     Ok(())
 }

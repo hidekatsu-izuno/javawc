@@ -2,7 +2,21 @@
 use super::*;
 use crate::wasm::bytecode::collections::Class as Collection;
 mod encode;
+mod factory;
 mod snapshot;
+
+pub(super) fn factory_signatures(
+    class: Class,
+) -> impl Iterator<Item = (&'static str, &'static str)> {
+    factory::Factory::operation_signatures(class)
+}
+
+pub(super) fn factory_op(class: Class, name: &str, desc: &str) -> Option<Op> {
+    factory::Factory::operation(class, name, desc).map(|op| match op {
+        factory::Factory::Abstract => Op::Abstract,
+        _ => Op::Build(op),
+    })
+}
 use encode::WRITE;
 
 const CURSOR: Builtin = Builtin::Document(XmlStreamReader);
@@ -21,6 +35,7 @@ const PENDING: u32 = 1;
 const CONSUMED: u32 = 2;
 const LAST: u32 = 3;
 const CLOSED: u32 = 4;
+const EVENT_ALLOCATOR: u32 = 5;
 // Event snapshots share the inherited layout but retain distinct Java interfaces.
 const KIND: u32 = 0;
 const WHERE: u32 = 1;
@@ -47,7 +62,7 @@ pub(in crate::wasm::bytecode::documents) enum Op {
     As(i32),
     Flag(i32),
     Null,
-    False,
+    Build(factory::Factory),
     Iterator(u32),
     Attribute,
     NamespaceUri,
@@ -98,7 +113,13 @@ impl Op {
         (XmlStartElement | XmlStartElementImpl, "getAttributeByName", "(Ljavax/xml/namespace/QName;)Ljavax/xml/stream/events/Attribute;") => Self::Attribute,
         (XmlCharacters | XmlCharactersImpl | XmlProcessingInstruction | XmlProcessingInstructionImpl, "getData", STRING) => Self::Field(TEXT),
         (XmlCharacters | XmlCharactersImpl, "isWhiteSpace", "()Z") => Self::Flag(1),
-        (XmlCharacters | XmlCharactersImpl, "isCData" | "isIgnorableWhiteSpace", "()Z") => Self::False,
+        (XmlCharacters | XmlCharactersImpl, "isCData", "()Z") => Self::Flag(2),
+        (XmlCharacters | XmlCharactersImpl, "isIgnorableWhiteSpace", "()Z") => Self::Flag(4),
+        (XmlEntityReferenceImpl, "getName", STRING) => Self::Field(TEXT),
+        (XmlEntityReferenceImpl, "getDeclaration", "()Ljavax/xml/stream/events/EntityDeclaration;") => Self::Field(EXTRA),
+        (XmlDTDImpl, "getDocumentTypeDeclaration", STRING) => Self::Field(TEXT),
+        (XmlDTDImpl, "getProcessedDTD", "()Ljava/lang/Object;") => Self::Null,
+        (XmlDTDImpl, "getEntities" | "getNotations", "()Ljava/util/List;") => Self::Null,
         (XmlComment | XmlCommentImpl, "getText", STRING) => Self::Field(TEXT),
         (XmlProcessingInstruction | XmlProcessingInstructionImpl, "getTarget", STRING) => Self::Field(EXTRA),
         (XmlAttribute | XmlAttributeImpl | XmlNamespaceImpl, "getValue", STRING) => Self::Field(TEXT),
@@ -147,12 +168,35 @@ impl Op {
                 } else {
                     code.push(W::LocalGet(1));
                 }
+                // The allocator belongs to the source cursor, even when a
+                // different factory wraps it. Prime the first custom event now.
                 code.extend([
+                    W::LocalTee(1),
                     NO_REF,
                     W::I32Const(0),
                     W::I32Const(0),
                     W::I32Const(0),
+                    W::LocalGet(1),
+                    W::Call(concat::word(ALLOCATOR, linker)),
+                    W::Call(virtual_call(CURSOR, "getProperty", GET_PROPERTY, linker)?),
                     W::StructNew(instance(XmlEventReaderImpl, linker)),
+                    W::LocalSet(1),
+                ]);
+                field(
+                    instance(XmlEventReaderImpl, linker),
+                    EVENT_ALLOCATOR,
+                    1,
+                    code,
+                );
+                code.extend([
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(READER, "peek", NEXT, linker)?),
+                    W::Drop,
+                    W::End,
+                    W::LocalGet(1),
                 ]);
             }
             Self::Close => {
@@ -211,6 +255,29 @@ impl Op {
                     W::End,
                 ]);
                 set(class, CONSUMED, W::I32Const(0), code);
+                field(class, EVENT_ALLOCATOR, 0, code);
+                code.extend([
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    cast(class),
+                ]);
+                field(class, EVENT_ALLOCATOR, 0, code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(virtual_call(
+                        Builtin::Document(XmlEventAllocator),
+                        "allocate",
+                        "(Ljavax/xml/stream/XMLStreamReader;)Ljavax/xml/stream/events/XMLEvent;",
+                        linker,
+                    )?),
+                    W::LocalTee(1),
+                    streams::store(class, PENDING),
+                    W::LocalGet(1),
+                    W::Return,
+                    W::End,
+                ]);
                 return snapshot::capture(class, linker, code);
             }
             Self::Next => {
@@ -254,7 +321,7 @@ impl Op {
                 code.extend([W::I32Const(mask), W::I32And, W::I32Eqz, W::I32Eqz]);
             }
             Self::Null => code.push(NO_REF),
-            Self::False => code.push(W::I32Const(0)),
+            Self::Build(factory) => return factory.emit(class, linker, code),
             Self::Iterator(slot) => {
                 field(class, slot, 0, code);
                 code.push(W::Call(virtual_call(LIST, "iterator", ITERATOR, linker)?));
@@ -303,6 +370,28 @@ impl Op {
                 return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
             }
             Self::NamespaceUri => {
+                let qname = Builtin::Document(XmlQualifiedName);
+                field(class, NAME, 0, code);
+                code.extend([
+                    W::Call(virtual_call(qname, "getPrefix", STRING, linker)?),
+                    W::LocalGet(1),
+                    W::Call(linker.string_equals()),
+                    W::If(BlockType::Empty),
+                ]);
+                field(class, NAME, 0, code);
+                code.extend([
+                    W::Call(virtual_call(qname, "getNamespaceURI", STRING, linker)?),
+                    W::Return,
+                    W::End,
+                ]);
+                field(class, SCOPE, 0, code);
+                code.extend([
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    NO_REF,
+                    W::Return,
+                    W::End,
+                ]);
                 field(class, SCOPE, 0, code);
                 code.extend([
                     W::LocalGet(1),

@@ -10,7 +10,7 @@ use encoding_rs::java::{host, iso2022 as iso};
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
 
-    for (name, legacy) in Import::CharsetDecoderStep.utf16_bindings() {
+    for (name, release) in Import::CharsetDecoderStep.named_decode_bindings() {
         linker.func_wrap(
             MODULE,
             name,
@@ -32,7 +32,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     &[]
                 };
                 let options = Options {
-                    legacy,
+                    release,
                     kind,
                     capacity: usize::try_from(capacity)?,
                     end: flags & decoder::END_OF_INPUT != 0,
@@ -43,7 +43,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     unmappable,
                 };
                 let order = match flags >> decoder::ORDER_SHIFT {
-                    v if (iso::JP..=iso::LAST).contains(&kind) => {
+                    v if kind == iso::AUTO || (iso::JP..=iso::LAST).contains(&kind) => {
                         Some(Order::Iso2022(iso::Decoder(v as u8)))
                     }
                     v if kind == decoder::ISCII => {
@@ -85,7 +85,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 struct Options<'a> {
-    legacy: bool,
+    release: u16,
     kind: i32,
     capacity: usize,
     end: bool,
@@ -201,15 +201,24 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
                     }
                 }
             }
-            iso::JP..=iso::LAST => {
+            iso::AUTO | iso::JP..=iso::LAST => {
                 let state = match order {
                     Some(Order::Iso2022(s)) => s,
                     _ => Default::default(),
                 };
-                if remaining == 0
-                    && (first < 128 || options.kind == iso::KR)
-                    && !matches!(first, 14 | 15 | 27)
-                {
+                let full = if options.kind == iso::AUTO {
+                    match state.0 {
+                        // JDK 8 waits for output space before probing even
+                        // a non-ASCII sequence. Later JDKs select first.
+                        0 => options.release == 8 || first < 128 && first != 27,
+                        iso::auto::SJIS.. => true,
+                        iso::auto::EUC => false,
+                        _ => first < 128 && !matches!(first, 14 | 15 | 27),
+                    }
+                } else {
+                    (first < 128 || options.kind >= iso::KR) && !matches!(first, 14 | 15 | 27)
+                };
+                if remaining == 0 && full {
                     Item::Overflow
                 } else {
                     match state.next(options.kind, bytes) {
@@ -218,11 +227,16 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
                             consumed += n;
                             continue;
                         }
+                        iso::Item::Unit(_, _) | iso::Item::Unmappable(_)
+                            if remaining == 0 && (iso::CN..=iso::LAST).contains(&options.kind) =>
+                        {
+                            Item::Overflow
+                        }
                         iso::Item::Unit(u, n) => Item::single(u, n),
                         iso::Item::Incomplete => Item::Underflow,
                         iso::Item::Malformed(n) => Item::malformed(n),
-                        iso::Item::Unmappable => Item::Fault {
-                            width: 2,
+                        iso::Item::Unmappable(width) => Item::Fault {
+                            width,
                             unmappable: true,
                         },
                     }
@@ -284,7 +298,7 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
             }
             decoder::UTF8 => utf8(bytes, remaining),
             decoder::UTF16 | decoder::UTF16_BE | decoder::UTF16_LE | decoder::UTF16_LE_BOM => {
-                utf16(bytes, order.unwrap_or(Order::Big), options.legacy)
+                utf16(bytes, order.unwrap_or(Order::Big), options.release <= 11)
             }
             decoder::DOUBLE_BYTE.. => {
                 use javawc::wasm::archive_runtime::double_byte::Decoded;
@@ -304,7 +318,8 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step 
                             Item::Character {
                                 units,
                                 count: 2,
-                                width: if options.kind == decoder::GB18030 {
+                                width: if matches!(options.kind, decoder::GB18030 | decoder::EUC_TW)
+                                {
                                     4
                                 } else {
                                     2

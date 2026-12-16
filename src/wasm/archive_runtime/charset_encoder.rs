@@ -18,12 +18,14 @@ pub const FLUSHED: i32 = 3;
 
 pub const END_OF_INPUT: i32 = 1;
 pub const BOM_WRITTEN: i32 = 2;
+// Kind-specific flag. Stateful encoders use these bits for their pending data.
+pub const SINGLE_BYTE_ARRAY: i32 = 4;
 
 pub fn widths(kind: i32) -> (f32, f32) {
     match kind {
         super::double_byte::hkscs::FIRST..=super::double_byte::jis0213::LAST => (2.0, 2.0),
-        super::double_byte::IBM33722 => (3.0, 4.0),
-        super::double_byte::GB18030 => (4.0, 4.0),
+        super::double_byte::IBM33722 | super::double_byte::IBM964 => (3.0, 4.0),
+        super::double_byte::GB18030 | super::double_byte::EUC_TW => (4.0, 4.0),
         super::double_byte::EUC_JP.. => (3.0, 3.0),
         super::double_byte::BASE.. => (2.0, 2.0),
         iso::JP..=iso::LAST => (4.0, if iso::extended(kind) { 9.0 } else { 8.0 }),
@@ -71,7 +73,9 @@ pub struct Step {
 
 pub fn encode(input: &[u16], capacity: usize, options: Options<'_>) -> Step {
     let estimate = match options.kind {
-        super::double_byte::GB18030 => input.len().saturating_mul(4),
+        super::double_byte::GB18030 | super::double_byte::EUC_TW | super::double_byte::IBM964 => {
+            input.len().saturating_mul(4)
+        }
         super::double_byte::EUC_JP.. => input.len().saturating_mul(3),
         super::double_byte::BASE.. => input.len().saturating_mul(2),
         UTF16 | UTF16_BE | UTF16_LE | UTF16_LE_BOM => {
@@ -219,7 +223,14 @@ fn encode_remaining(input: &[u16], capacity: usize, options: Options<'_>, mut st
     let double = super::double_byte::codec(options.kind).map(|c| c.encoder());
     let mapping = super::single_byte::codec(options.kind).map(|c| c.mapping());
     let mut storage = [0_u8; 6];
+    let single_byte_array =
+        (options.kind == LATIN1 || mapping.is_some()) && options.flags & SINGLE_BYTE_ARRAY != 0;
     while step.consumed < input.len() {
+        // SingleByte and ISO_8859_1 array loops only examine as many units as will fit.
+        if single_byte_array && step.bytes.len() == capacity {
+            step.status = OVERFLOW;
+            break;
+        }
         let remaining = &input[step.consumed..];
         if let Some(map) = double
             && map.is_0213()

@@ -254,6 +254,8 @@ impl Constructor {
                 | Document(
                     super::super::documents::Class::TransformError
                         | super::super::documents::Class::TransformConfigurationError
+                        | super::super::documents::Class::SchemaFactoryConfigurationError
+                        | super::super::documents::Class::XmlStreamError
                         | super::super::documents::Class::JsonError
                         | super::super::documents::Class::JsonGenerationError
                 )

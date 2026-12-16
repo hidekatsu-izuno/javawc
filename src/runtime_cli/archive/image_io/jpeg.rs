@@ -16,7 +16,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let n = opts.len(&c)? as usize;
             // The two pass-selection fields are unused by abbreviated JPEG.
             let n = if n == 16 { 14 } else { n };
-            if !matches!(n, 14 | 17) {
+            if !matches!(n, 14 | 17..=22)
+                && n != javawc::wasm::archive_runtime::image_storage::BAND_OPTIONS
+            {
                 return Ok(None);
             }
             let mut words = vec![0i32; n];
@@ -130,4 +132,30 @@ pub(super) fn restore(input: &[u8], tables: &[u8]) -> Option<Vec<u8>> {
     bytes.extend_from_slice(header);
     bytes.extend_from_slice(input.strip_prefix(&[0xff, 0xd8])?);
     Some(bytes)
+}
+
+// Inspect the first frame header only. Skip APP segments by length so
+// embedded thumbnails do not override the main image's component count.
+pub(super) fn components(bytes: &[u8]) -> Option<usize> {
+    let mut data = bytes.strip_prefix(&[0xff, 0xd8])?;
+    loop {
+        data = data.strip_prefix(&[0xff])?;
+        while data.first() == Some(&0xff) {
+            data = &data[1..];
+        }
+        let (&marker, rest) = data.split_first()?;
+        if matches!(marker, 0xda | 0xd9) {
+            return None;
+        }
+        let len = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
+        if len < 2 {
+            return None;
+        }
+        let segment = rest.get(..len)?;
+        if matches!(marker,0xc0..=0xc3|0xc5..=0xc7|0xc9..=0xcb|0xcd..=0xcf) {
+            let count = usize::from(*segment.get(7)?);
+            return (len >= 8 + count * 3).then_some(count);
+        }
+        data = &rest[len..];
+    }
 }

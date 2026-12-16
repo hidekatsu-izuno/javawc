@@ -1,7 +1,7 @@
 //! Attach XML Schema information to an already decoded, resolver-expanded DOM.
 mod types;
 mod values;
-use super::super::validation::{Diagnostic, locations::Span};
+use super::super::validation::{Diagnostic, Grammar, locations::Span};
 use super::*;
 use fastxml::schema::{
     Schema,
@@ -72,7 +72,7 @@ impl Xml {
         })
     }
 
-    pub(in super::super) fn apply_schema(&self, schema: &Arc<Schema>) -> Option<Vec<Diagnostic>> {
+    pub(in super::super) fn apply_schema(&self, schema: &Arc<Grammar>) -> Option<Vec<Diagnostic>> {
         self.with_tree(|at, tree| {
             // In-place DOM validation may start at a nested element.
             let (root, original) = if tree.nodes[at.id].code() == doc::ELEMENT {
@@ -132,6 +132,21 @@ impl Tree {
         })
     }
 
+    fn qname_error(
+        &self,
+        schema: &Grammar,
+        id: Id,
+        ty: Option<&TypeDef>,
+        inline: Option<&fastxml::schema::types::SimpleType>,
+        value: &str,
+    ) -> Option<Arc<str>> {
+        if let Some(prefix) = self.unbound_qname(id, value) {
+            return Some(Arc::from(format!("Undeclared QName prefix {prefix}")));
+        }
+        (!schema.accepts(ty, inline, value, |word| self.qname_value(id, word)))
+            .then(|| Arc::from(format!("QName '{value}' is not in the enumeration")))
+    }
+
     fn xsi_type(&self, id: Id) -> Option<NsName> {
         let attr = self.nodes[id].attributes().iter().copied().find(|&a| {
             matches_name(
@@ -147,7 +162,7 @@ impl Tree {
     fn annotate(
         &mut self,
         root: Id,
-        schema: &Schema,
+        schema: &Grammar,
         errors: &mut Vec<Diagnostic>,
         original: &[Span],
     ) {
@@ -234,12 +249,13 @@ impl Tree {
                 .as_ref()
                 .is_some_and(|info| info.has_qnames())
                 && let Some(text) = self.text(id)
-                && let Some(prefix) = self.unbound_qname(id, &String::from_utf16_lossy(&text))
+                && let Some(message) =
+                    self.qname_error(schema, id, ty, None, &String::from_utf16_lossy(&text))
             {
                 errors.push(Diagnostic {
                     ids: source.and_then(|span| span.ids(true)),
                     position: source.map_or(position, |span| span.end),
-                    message: Arc::from(format!("Undeclared QName prefix {prefix}")),
+                    message,
                 });
             }
             let mut current = ty;
@@ -308,12 +324,18 @@ impl Tree {
                     );
                     if info.has_qnames()
                         && self.attribute(a).specified
-                        && let Some(prefix) = self.unbound_qname(id, &normalized)
+                        && let Some(message) = self.qname_error(
+                            schema,
+                            id,
+                            definition,
+                            attr.inline_type.as_deref(),
+                            &normalized,
+                        )
                     {
                         errors.push(Diagnostic {
                             ids: source.and_then(|span| span.ids(false)),
                             position,
-                            message: Arc::from(format!("Undeclared QName prefix {prefix}")),
+                            message,
                         });
                     }
                     if raw != normalized {

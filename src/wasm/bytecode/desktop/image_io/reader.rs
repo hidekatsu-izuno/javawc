@@ -1,6 +1,7 @@
 //! Reader-side state extends the public ImageReader fields with the codec
 //! name, compressed input handle, dimensions and cached image count.
 use super::*;
+mod bands;
 use crate::wasm::bytecode::{
     collections,
     documents::{field, read_stream_from},
@@ -207,6 +208,7 @@ fn check_result<R: Read + Seek>(local: u32, l: &mut Linker<R>, b: &mut Vec<W<'st
     for (status, exception) in [
         (-1, IO_ERROR),
         (-2, Builtin::IllegalArgumentException),
+        (-4, Builtin::ArrayIndexOutOfBoundsException),
         (
             -3,
             Builtin::by_name("java/lang/IndexOutOfBoundsException").unwrap(),
@@ -314,19 +316,23 @@ fn read<R: Read + Seek>(
         array_type_index: array,
         array_size: 16,
     });
-    jpeg_options(false, 6, l, b)?;
-    b.extend([
-        W::End,
-        cast(array),
-        W::I32Const(0),
-        W::ArrayNewDefault(array),
-        W::Call(l.import(Import::ImageReaderRead)),
-    ]);
+    b.push(W::End);
+    bands::arguments(class, param, array, l, b)?;
+    b.push(W::Call(l.import(Import::ImageReaderRead)));
     for i in (6..=11).rev() {
         b.push(W::LocalSet(i));
     }
     check_result(11, l, b);
-    use crate::wasm::archive_runtime::image_storage::SPARSE_RGB;
+    use crate::wasm::archive_runtime::image_storage::{BANDS_WRITTEN, GRAY_ALPHA8, SPARSE_RGB};
+    b.extend([
+        W::LocalGet(11),
+        W::I32Const(BANDS_WRITTEN),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(3),
+        W::Return,
+        W::End,
+    ]);
     b.extend([
         W::LocalGet(3),
         W::RefIsNull,
@@ -408,7 +414,18 @@ fn read<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    for rgb in [true, false] {
+    for (rgb, band) in [(true, 0), (false, 0), (false, 1)] {
+        if band == 1 {
+            // The second sample is packed in the upper half of each gray-alpha pixel.
+            field(l.classes.load_builtin(IMAGE), 2, 3, b);
+            b.extend([
+                W::I32Const(GRAY_ALPHA8),
+                W::I32Sub,
+                W::I32Const(2),
+                W::I32LtU,
+                W::If(BlockType::Empty),
+            ]);
+        }
         b.extend([
             W::LocalGet(if rgb { 3 } else { 4 }),
             W::LocalGet(7),
@@ -419,7 +436,7 @@ fn read<R: Read + Seek>(
             W::I32Add,
         ]);
         if !rgb {
-            b.push(W::I32Const(0));
+            b.push(W::I32Const(band));
         }
         b.extend([
             W::LocalGet(6),
@@ -433,19 +450,21 @@ fn read<R: Read + Seek>(
                 W::Else,
             ]);
         } else {
-            b.extend([
-                W::Call(virtual_call(
-                    Builtin::Desktop(WritableRaster),
-                    "setSample",
-                    "(IIII)V",
-                    l,
-                )?),
-                W::End,
-            ]);
+            if band == 1 {
+                b.extend([W::I32Const(16), W::I32ShrU]);
+            }
+            b.push(W::Call(virtual_call(
+                Builtin::Desktop(WritableRaster),
+                "setSample",
+                "(IIII)V",
+                l,
+            )?));
         }
     }
     b.extend([
-        W::End,
+        W::End, // second band
+        W::End, // RGB or raw samples
+        W::End, // selected pixel
         W::LocalGet(12),
         W::I32Const(1),
         W::I32Add,

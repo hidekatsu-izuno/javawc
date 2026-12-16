@@ -652,7 +652,7 @@ fn write<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let width = if options { 5 } else { 3 };
+    let width = if options { 6 } else { 3 };
     let height = width + 1;
     let out = width + 2;
     let status = width + 3;
@@ -684,24 +684,25 @@ fn write<R: Read + Seek>(
     // the host replaces it with the encoded byte array.
     let ints = HeapType::Concrete(linker.classes.load("[I")?);
     if options {
-        writer::options(out, linker, code)?;
+        writer::options(out, status, cache, linker, code)?;
         code.push(W::LocalSet(out));
     }
     let emit_options = |code: &mut Vec<W<'static>>| {
-        if options {
-            code.extend([W::LocalGet(out), W::RefCastNullable(ints)]);
-        } else {
-            code.push(W::RefNull(ints));
-        }
+        code.extend([W::LocalGet(out), W::RefCastNullable(ints)]);
     };
-    // Single-band PNGs can use the unconverted raster, even for a translated view.
+    // Gray, gray-alpha and indexed PNGs can use the raster directly, even for a translated view.
     // Skip the name check and host call for other storage formats.
     use crate::wasm::bytecode::documents::field;
     let chars = linker.classes.load("[C")?;
     let name = standard::text(1, linker.runtime_string(), chars);
     code.push(W::Block(BlockType::Empty));
     field(image, 2, 0, code);
-    code.extend([W::I32Const(10), W::I32GeU, W::If(BlockType::Empty)]);
+    code.extend([W::I32Const(10), W::I32GeU]);
+    if options {
+        // write_bands leaves a flag in the status local until the host call.
+        code.extend([W::LocalGet(status), W::I32Or]);
+    }
+    code.push(W::If(BlockType::Empty));
     code.extend(name.clone());
     code.extend([
         W::ArrayLen,
@@ -740,12 +741,187 @@ fn write<R: Read + Seek>(
         W::Call(linker.import(Import::ImagePngSamples)),
         W::LocalSet(status),
         W::LocalSet(out),
-        W::Br(3),
-        W::End,
+    ]);
+    if options {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(-2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+        code.extend([
+            W::End,
+            W::LocalGet(status),
+            W::I32Const(-3),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::RuntimeException),
+            literal("Number of bands not 1-4!", linker),
+            code,
+        );
+        code.push(W::End);
+    }
+    code.extend([W::Br(3), W::End, W::End, W::End]);
+    use crate::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY4};
+    // Read JPEG and TIFF raster samples directly. getRGB would apply a
+    // transfer curve to gray, lose 16-bit precision and unpremultiply colors.
+    let array = linker.classes.load("[I")?;
+    let named = |names: &[&str], l: &mut Linker<R>, b: &mut Vec<W<'static>>| {
+        for (i, format) in names.iter().enumerate() {
+            b.extend([
+                W::LocalGet(1),
+                literal(format, l),
+                W::Call(l.string_equals()),
+            ]);
+            if i > 0 {
+                b.push(W::I32Or);
+            }
+        }
+    };
+    let color = |b: &mut Vec<W<'static>>| {
+        field(image, 2, 0, b);
+        b.extend([W::I32Const(1), W::I32Sub, W::I32Const(7), W::I32LtU]);
+    };
+    color(code);
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(10),
+        W::I32Eq,
+        W::I32Or,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    named(&["jpeg", "jpg", "JPEG", "JPG"], linker, code);
+    code.extend([W::Else, W::I32Const(0), W::End, W::LocalSet(status)]);
+    if linker.classes.target_release() >= 9 {
+        field(image, 2, 0, code);
+        code.extend([
+            W::I32Const(10),
+            W::I32Sub,
+            W::I32Const(GRAY4 - 10),
+            W::I32LeU,
+        ]);
+        field(image, 2, 0, code);
+        code.extend([W::I32Const(GRAY_INDEXED), W::I32Eq, W::I32Or]);
+        if options {
+            color(code);
+            code.extend([
+                W::LocalGet(out),
+                W::RefIsNull,
+                W::If(BlockType::Result(ValType::I32)),
+                W::I32Const(0),
+                W::Else,
+                W::LocalGet(out),
+                cast(array),
+                W::ArrayLen,
+                W::I32Const(17),
+                W::I32GtU,
+                W::End,
+                W::I32And,
+                W::I32Or,
+            ]);
+        }
+        code.push(W::If(BlockType::Empty));
+        named(&["tiff", "tif", "TIFF", "TIF"], linker, code);
+        code.extend([
+            W::If(BlockType::Empty),
+            W::I32Const(2),
+            W::LocalSet(status),
+            W::End,
+            W::End,
+        ]);
+    }
+    // Indexed and byte-gray GIFs already contain one sample per pixel.
+    field(image, 2, 0, code);
+    code.extend([W::I32Const(GRAY_INDEXED), W::I32Eq]);
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(12),
+        W::I32Sub,
+        W::I32Const(2),
+        W::I32LtU,
+        W::I32Or,
+    ]);
+    field(image, 2, 0, code);
+    code.extend([W::I32Const(10), W::I32Eq, W::I32Or, W::If(BlockType::Empty)]);
+    named(&["gif", "GIF"], linker, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::I32Const(3),
+        W::LocalSet(status),
         W::End,
         W::End,
     ]);
+    code.extend([
+        W::LocalGet(status),
+        W::If(BlockType::Empty),
+        W::LocalGet(out),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    for value in [
+        1,
+        0,
+        0,
+        0,
+        0,
+        i32::MAX,
+        i32::MAX,
+        1,
+        1,
+        0,
+        0,
+        75,
+        0,
+        0,
+        0,
+        0,
+        3,
+    ] {
+        code.push(W::I32Const(value));
+    }
+    code.extend([
+        W::ArrayNewFixed {
+            array_type_index: array,
+            array_size: 17,
+        },
+        W::LocalSet(out),
+        // With a synthetic options array keep the default GIF interlace policy.
+        W::LocalGet(status),
+        W::I32Const(3),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(out),
+        cast(array),
+        W::I32Const(13),
+        W::I32Const(3),
+        W::ArraySet(array),
+        W::End,
+        W::End,
+    ]);
+    // JPEG and GIF have no tiles. TIFF does not use BMP orientation or progressive
+    // passes. Reuse the corresponding pair of slots for stride and base.
+    for (index, slot) in [(1, 4), (2, 5)] {
+        code.extend([
+            W::LocalGet(out),
+            cast(array),
+            W::I32Const(index),
+            W::I32Const(index + 11),
+            W::LocalGet(status),
+            W::I32Const(2),
+            W::I32Ne,
+            W::Select,
+        ]);
+        field(image, slot, 0, code);
+        code.push(W::ArraySet(array));
+    }
+    code.push(W::End);
     code.extend(name);
+    code.extend([W::LocalGet(status), W::If(BlockType::Result(PAYLOAD))]);
+    field(image, 3, 0, code);
+    code.push(W::Else);
     // getRGB handles translated subimages, packed formats and premultiplication.
     code.extend([
         W::LocalGet(0),
@@ -757,11 +933,21 @@ fn write<R: Read + Seek>(
         W::I32Const(0),
         W::LocalGet(width),
         W::Call(virtual_call(IMAGE, "getRGB", "(IIII[III)[I", linker)?),
-        cast(linker.classes.load("[I")?),
+        W::End,
+        cast(array),
         W::LocalGet(width),
         W::LocalGet(height),
+        W::LocalGet(status),
+        W::I32Const(2),
+        W::I32GeU,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    field(image, 2, 0, code);
+    code.extend([
+        W::Else,
         W::LocalGet(0),
         W::Call(virtual_call(IMAGE, "getType", "()I", linker)?),
+        W::End,
         W::I32Const(i32::from(linker.classes.target_release())),
     ]);
     emit_options(code);
@@ -787,6 +973,18 @@ fn write<R: Read + Seek>(
         W::Call(linker.import(Import::ImageEncode)),
         W::LocalSet(status),
         W::LocalSet(out),
+    ]);
+    if options {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(-2),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        throw(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+        code.push(W::End);
+    }
+    code.extend([
         W::End,
         W::LocalGet(status),
         W::I32Const(0),

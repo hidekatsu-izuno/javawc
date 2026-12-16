@@ -61,6 +61,18 @@ pub(super) fn initialize<R: Read + Seek>(
     charset_decoder::begin_custom_reader(2, linker, code);
     store(class, IN, [W::LocalGet(1)], code);
     store(class, DECODER, [W::LocalGet(2)], code);
+    charset_decoder::is_auto_reader(2, linker, code);
+    code.push(W::If(BlockType::Empty));
+    store(
+        class,
+        NAME,
+        [W::Call(crate::wasm::bytecode::concat::word(
+            "JISAutoDetect",
+            linker,
+        ))],
+        code,
+    );
+    code.push(W::Else);
     store(
         class,
         NAME,
@@ -81,6 +93,7 @@ pub(super) fn initialize<R: Read + Seek>(
         ],
         code,
     );
+    code.push(W::End);
     // A null host state selects the guest path. Keep the same byte buffer
     // across calls, initially flipped to an empty window.
     store(

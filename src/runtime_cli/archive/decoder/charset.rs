@@ -157,7 +157,9 @@ pub(super) fn decode_prefix(
         host::FIRST..=host::LAST => {
             return decode_host(kind, input, end, order, out, report, abi::REPORT);
         }
-        iso::JP..=iso::LAST => return iso2022(kind, input, end, order, out, report, abi::REPORT),
+        iso::AUTO | iso::JP..=iso::LAST => {
+            return iso2022(kind, input, end, order, out, report, abi::REPORT);
+        }
         abi::ISCII => return iscii(input, end, order, out, report),
         abi::CESU8 => return cesu8(input, end, out, report),
         abi::UTF8 => utf8(input, end, &mut pending, out, report)?,
@@ -191,6 +193,16 @@ pub(super) fn reports_with_full_output(kind: Option<i32>, input: &[u8]) -> bool 
                         .decoder()
                         .next(input),
                     double_byte::Decoded::Malformed(_)
+                )
+        }
+        Some(abi::IBM964 | abi::EUC_TW) => {
+            !input.is_empty()
+                && matches!(
+                    double_byte::codec(kind.unwrap())
+                        .unwrap()
+                        .decoder()
+                        .next(input),
+                    double_byte::Decoded::Malformed(_) | double_byte::Decoded::Unmappable(_)
                 )
         }
         Some(abi::IBM33722) if matches!(input.first(), Some(0xa0 | 0xff)) => true,
@@ -253,7 +265,7 @@ pub(super) fn decode_complete(
                 unmappable,
             )?;
         }
-        iso::JP..=iso::LAST => {
+        iso::AUTO | iso::JP..=iso::LAST => {
             iso2022(
                 kind,
                 input,
@@ -482,13 +494,13 @@ fn iso2022(
                 action.handle(pos, n, false, out)?;
                 n
             }
-            Item::Unmappable => {
+            Item::Unmappable(n) => {
                 Action {
                     mode: unmappable,
                     ..action
                 }
-                .handle(pos, 2, true, out)?;
-                2
+                .handle(pos, n, true, out)?;
+                n
             }
         };
         pos += width;
@@ -590,6 +602,33 @@ fn cesu8(
     Ok(pos)
 }
 
+// Only inspect lead bytes after UTF-8 validation. Each three-byte scalar
+// then fits in a single non-surrogate UTF-16 unit. Keep short and mixed
+// prefixes on the general path.
+fn append_valid_utf8(mut text: &str, out: &mut Vec<u16>) {
+    let bytes = text.as_bytes();
+    if bytes.len() >= 96 && bytes[0] & 0xf0 == 0xe0 && bytes[3] & 0xf0 == 0xe0 {
+        let triples = bytes.as_chunks::<3>().0;
+        let count = triples
+            .iter()
+            .position(|t| t[0] & 0xf0 != 0xe0)
+            .unwrap_or(triples.len());
+        if count >= 32 {
+            text = &text[count * 3..];
+            out.reserve(count + text.len());
+            out.extend(triples[..count].iter().map(|&[a, b, c]| {
+                ((a as u16 & 15) << 12) | ((b as u16 & 63) << 6) | (c as u16 & 63)
+            }));
+        }
+    }
+    if !text.is_empty() {
+        let start = out.len();
+        out.resize(start + text.len(), 0);
+        let written = encoding_rs::mem::convert_str_to_utf16(text, &mut out[start..]);
+        out.truncate(start + written);
+    }
+}
+
 fn utf8(
     input: &[u8],
     end: bool,
@@ -602,10 +641,7 @@ fn utf8(
     while !bytes.is_empty() {
         match std::str::from_utf8(bytes) {
             Ok(text) => {
-                let start = out.len();
-                out.resize(start + text.len(), 0);
-                let written = encoding_rs::mem::convert_str_to_utf16(text, &mut out[start..]);
-                out.truncate(start + written);
+                append_valid_utf8(text, out);
                 break;
             }
             Err(error) => {

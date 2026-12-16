@@ -2,6 +2,8 @@
 //! disposal. Bounds queries parse headers only. Each read owns its result.
 use super::*;
 mod adam7;
+mod bands;
+use javawc::wasm::archive_runtime::image_storage::BAND_OPTIONS;
 use std::sync::Arc;
 use wasmtime::error::Context;
 
@@ -274,7 +276,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let existing = options[10] > 0;
             let invalid = || (template, 0, 0, 0, 0, -2);
             let failed = || (template, 0, 0, 0, 0, -1);
-            let (offset, width, height) = match src.locate(options[13]) {
+            let (offset, mut width, mut height) = match src.locate(options[13]) {
                 Ok(info) => info,
                 Err(status) => return Ok((template, 0, 0, 0, 0, status)),
             };
@@ -292,36 +294,173 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if !valid_size(w as i32, h as i32) {
                 return Ok(invalid());
             }
+            let mut raster_mapping = None;
+            let mut destination = None;
+            let mut raster_kind = None;
+            let mut jpeg_prefix = 14;
+            if src.format == ImageFormat::Jpeg {
+                let channels = jpeg::components(&src.data[offset..]).unwrap_or(3);
+                let default = if channels == 1 { 10 } else { 5 };
+                let mut marker = [0];
+                if opts.len(&c)? as usize >= BAND_OPTIONS {
+                    opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
+                }
+                if marker[0] == -1 {
+                    jpeg_prefix = BAND_OPTIONS as u32;
+                    let mut extra = [0; BAND_OPTIONS - 16];
+                    opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                    let target = if options[12] == 0 {
+                        default
+                    } else {
+                        options[12]
+                    };
+                    let mapping = match bands::Mapping::jpeg(channels, target, &extra) {
+                        Ok(value) => value,
+                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+                    };
+                    if existing {
+                        destination = bands::destination(&options, &extra, template.len(&c)?);
+                        if destination.is_none() {
+                            return Ok(failed());
+                        }
+                    }
+                    raster_mapping = Some(mapping);
+                    raster_kind = Some(target);
+                } else if channels == 1 && !existing && matches!(options[12], 0 | 10) {
+                    raster_kind = Some(10);
+                }
+            }
             if src.tiff {
-                let Some((bw, bh)) = tiff::block_size(&src.data, offset) else {
+                let Some(layout) = tiff::layout(&src.data, offset) else {
                     return Ok(failed());
                 };
+                let channels = layout.channels;
+                if opts.len(&c)? as usize == BAND_OPTIONS {
+                    let mut extra = [0; BAND_OPTIONS - 16];
+                    opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                    let target = if existing {
+                        options[12]
+                    } else {
+                        match channels {
+                            1 if layout.gray16 => 11,
+                            1 => 10,
+                            4 => 6,
+                            _ => 5,
+                        }
+                    };
+                    // The TIFF bilevel transfer only accepts a one-bit source palette.
+                    if target == 12 && layout.palette_bits > 1 {
+                        return Ok(invalid());
+                    }
+                    let mapping = match bands::Mapping::tiff(&layout, target, &extra) {
+                        Ok(value) => value,
+                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+                    };
+                    // New images use the expanded palette. An existing raster
+                    // receives the index in its selected band.
+                    if !layout.indexed || existing {
+                        if existing {
+                            destination = bands::destination(&options, &extra, template.len(&c)?);
+                            if destination.is_none() {
+                                return Ok(failed());
+                            }
+                        }
+                        raster_mapping = Some(mapping);
+                        raster_kind = Some(target);
+                    }
+                }
+                let padded = layout.tiled && destination.is_some();
                 x.cover_blocks(
-                    bw,
-                    width as usize,
+                    layout.block_width,
+                    if padded { usize::MAX } else { width as usize },
                     if existing { options[10] as usize } else { w },
                     options[8],
                 );
                 y.cover_blocks(
-                    bh,
-                    height as usize,
+                    layout.block_height,
+                    if padded { usize::MAX } else { height as usize },
                     if existing { options[11] as usize } else { h },
                     options[9],
                 );
+                if padded {
+                    width = width.max((x.start + x.count.saturating_sub(1) * x.step + 1) as i32);
+                    height = height.max((y.start + y.count.saturating_sub(1) * y.step + 1) as i32);
+                }
                 if existing {
                     (w, h) = (x.count, y.count);
                 }
             }
-            if src.format == ImageFormat::Png && src.data.get(28) == Some(&1) && opts.len(&c)? == 16
+            if src.format == ImageFormat::Bmp
+                && opts.len(&c)? as usize == BAND_OPTIONS
+                && (!existing || options[12] == 5)
+                && src.data.get(28..30) == Some(&[24, 0])
+                && src.data.get(30..34) == Some(&[0; 4])
             {
-                let mut passes = [0; 2];
-                opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
-                if passes[0] != 0 || passes[1] < 7 {
-                    return adam7::read(&mut c, template, &src, &options, passes, &x, &y);
+                let mut extra = [0; BAND_OPTIONS - 16];
+                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                let full = x.dst == 0
+                    && y.dst == 0
+                    && w == options[10] as usize
+                    && h == options[11] as usize;
+                match bands::Mapping::bmp(&extra, existing, full) {
+                    Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+                    Ok(None) => {}
+                    Ok(Some(mapping)) => {
+                        if existing {
+                            destination = bands::destination(&options, &extra, template.len(&c)?);
+                            if destination.is_none() {
+                                return Ok(failed());
+                            }
+                        }
+                        raster_mapping = Some(mapping);
+                        raster_kind = Some(5);
+                    }
                 }
             }
-            let samples = if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
-                gray_png::Samples::decode(&src.data, existing)
+            if src.format == ImageFormat::Png {
+                let interlaced = src.data.get(28) == Some(&1);
+                let mut passes = [0, 7];
+                let len = opts.len(&c)? as usize;
+                if interlaced && (len == 16 || len == BAND_OPTIONS) {
+                    opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
+                }
+                if len == BAND_OPTIONS || passes[0] != 0 || passes[1] < 7 {
+                    let mut extra = [0; BAND_OPTIONS - 16];
+                    let selection = if len == BAND_OPTIONS {
+                        opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                        Some(&extra)
+                    } else {
+                        None
+                    };
+                    return adam7::read(
+                        &mut c, template, &src, &options, passes, &x, &y, selection,
+                    );
+                }
+            }
+            let mut tiff_image = None;
+            let samples = if src.tiff {
+                match tiff::decode_for(&src.data, offset, destination.map(|_| (width, height))) {
+                    Some(tiff::Decoded::Samples(s)) => {
+                        if let Some(mapping) = &mut raster_mapping {
+                            mapping.gray_input(s.layout.kind);
+                            if !existing {
+                                raster_kind = Some(s.layout.kind);
+                            }
+                        }
+                        Some(s)
+                    }
+                    Some(tiff::Decoded::Color(image)) => {
+                        tiff_image = Some(image);
+                        None
+                    }
+                    None => return Ok(failed()),
+                }
+            } else if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
+                gray_png::Samples::decode(
+                    &src.data,
+                    existing,
+                    gray_png::Layout::use_key(src.legacy_png, options[12]),
+                )
             } else {
                 None
             };
@@ -332,16 +471,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let rgba;
             if let Some(ref source) = samples {
                 if (source.width, source.height) != (width, height)
-                    || (!existing && options[12] != 0 && options[12] != source.kind)
+                    || (!existing && options[12] != 0 && options[12] != source.layout.kind)
                 {
                     return Ok(failed());
                 }
-                if existing && !matches!(options[12], 10..=15) {
+                if existing && !src.tiff && !source.layout.accepts(options[12]) {
                     return Ok(invalid());
                 }
-                kind = if existing { 13 } else { source.kind };
+                kind = if existing { 13 } else { source.layout.kind };
                 gif = None;
-                rgba = &[][..];
+                rgba = source.data.as_slice();
             } else if src.format == ImageFormat::Gif {
                 let mut passes = [0, 4];
                 if opts.len(&c)? == 16 {
@@ -359,9 +498,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 rgba = &[][..];
             } else {
                 let decoded = if src.tiff {
-                    tiff::decode(&src.data, offset)
-                } else if src.format == ImageFormat::Jpeg && opts.len(&c)? > 16 {
-                    let tables = jpeg::tables(&mut c, opts, 14)?;
+                    tiff_image
+                } else if src.format == ImageFormat::Jpeg && opts.len(&c)? > jpeg_prefix.max(16) {
+                    let tables = jpeg::tables(&mut c, opts, jpeg_prefix)?;
                     jpeg::restore(&src.data[offset..], &tables)
                         .and_then(|bytes| decode_image(&bytes).ok())
                 } else {
@@ -383,6 +522,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     return Ok(failed());
                 }
                 rgba = data;
+                if src.tiff && !existing && image.alpha_type() == AlphaType::Premul {
+                    raster_kind = Some(7);
+                }
                 // PNG IHDR bytes 24 and 25 identify the sample depth and
                 // color type. Keep alpha even when every sample is opaque.
                 kind = if src.format == ImageFormat::Png
@@ -410,7 +552,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 0
             };
             let size = w * h + if sparse { mask.len() } else { 0 };
-            let result = ArrayRef::new(&mut c, &pre, &Val::I32(fill), size as u32)?;
+            let result = if destination.is_some() {
+                template
+            } else {
+                ArrayRef::new(&mut c, &pre, &Val::I32(fill), size as u32)?
+            };
             let kind = if sparse {
                 result.copy_i32_range_from_slice(&mut c, (w * h) as u32, &mask)?;
                 javawc::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
@@ -424,15 +570,32 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
                 let sy = y.start + row * y.step;
                 let gif_row = gif.as_ref().map(|frame| (frame, frame.row(sy)));
-                let dst = if existing {
+                let dst = if let Some((base, stride)) = destination {
+                    base + (row + y.dst) * stride + x.dst
+                } else if existing {
                     row * w
                 } else {
                     (row + y.dst) * w + x.dst
                 };
                 for first in (0..x.count).step_by(chunk.len()) {
                     let len = chunk.len().min(x.count - first);
+                    if destination.is_some() {
+                        result.copy_i32_range_to_slice(
+                            &mut c,
+                            (dst + first) as u32,
+                            &mut chunk[..len],
+                        )?;
+                    }
                     for (i, px) in chunk[..len].iter_mut().enumerate() {
                         let sx = x.start + (first + i) * x.step;
+                        if let Some(mapping) = &raster_mapping {
+                            *px = mapping.transfer(
+                                rgba,
+                                sy * width as usize + sx,
+                                if existing { *px } else { 0 },
+                            );
+                            continue;
+                        }
                         if let Some(source) = &samples {
                             *px = source.scaled_sample(
                                 sx,
@@ -455,6 +618,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             i32::from_be_bytes([a, r, g, b])
                         };
                         *px = match (existing, kind) {
+                            (false, _) if raster_kind == Some(10) => color & 255,
                             (false, 1 | 5) => color & 0xffffff,
                             (false, 4) => {
                                 (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff)
@@ -470,6 +634,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     )?;
                 }
             }
+            let kind = if destination.is_some() {
+                javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
+            } else {
+                raster_kind.unwrap_or(kind)
+            };
             Ok((result, x.dst as i32, y.dst as i32, w as i32, h as i32, kind))
         },
     )?;

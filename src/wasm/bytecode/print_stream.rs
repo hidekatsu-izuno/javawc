@@ -427,6 +427,7 @@ fn init<R: Read + Seek>(
     )?;
     code.push(W::LocalSet(chosen));
     streams::charset_arg(CharsetArg::Object, chosen, linker, code)?;
+    streams::require_encoder(chosen, linker, code);
     code.extend([
         W::I32Const(0),
         W::I32Const(i32::from(linker.classes.target_release())),

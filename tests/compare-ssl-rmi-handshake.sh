@@ -7,14 +7,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=SslRmiHandshakeProbe
 javac --release 8 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
-for role in server client; do
-    opts=(-storetype PKCS12 -storepass javawc-fixture -alias "$role")
-    store="$work/classes/$role.p12"
-    keytool -genkeypair "${opts[@]}" -keystore "$store" -keyalg RSA -keysize 2048 \
-        -validity 2 -dname "CN=$role" -ext SAN=ip:127.0.0.1
-    keytool -exportcert "${opts[@]}" -keystore "$store" |
-        keytool -importcert "${opts[@]}" -keystore "$work/classes/trust.p12" -noprompt
-done
+bash tests/rmi-test-keys.sh "$work"
 jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 for java in "$@"; do

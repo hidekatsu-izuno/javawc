@@ -110,10 +110,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut aot_enabled = true;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("-h" | "--help") => {
-                println!("{RUNTIME_HELP}");
-                return Ok(ExitCode::SUCCESS);
-            }
+            Some("-h" | "--help") => return crate::show_help(RUNTIME_HELP),
             Some("--") => {
                 trailing.extend(args);
                 break;

@@ -62,7 +62,9 @@ pub(super) fn emit<R: Read + Seek>(
         abi::CHARACTERS,
         abi::COMMENT,
         abi::PROCESSING_INSTRUCTION,
+        9,
         10,
+        11,
         13,
     ] {
         field(class, KIND, 0, code);
@@ -84,7 +86,21 @@ pub(super) fn emit<R: Read + Seek>(
                 code.extend([W::End, W::End]);
                 literal!("?>");
             }
+            9 => {
+                literal!("&");
+                value!(TEXT);
+                literal!(";");
+            }
+            11 => {
+                value!(TEXT);
+            }
             abi::CHARACTERS => {
+                field(class, FLAGS, 0, code);
+                code.extend([W::I32Const(2), W::I32And, W::If(BlockType::Empty)]);
+                literal!("<![CDATA[");
+                value!(TEXT);
+                literal!("]]>");
+                code.push(W::Else);
                 code.push(W::LocalGet(1));
                 field(class, TEXT, 0, code);
                 for (from, to) in [
@@ -99,7 +115,7 @@ pub(super) fn emit<R: Read + Seek>(
                         W::Call(replace),
                     ]);
                 }
-                code.push(W::Call(write));
+                code.extend([W::Call(write), W::End]);
             }
             abi::COMMENT => {
                 literal!("<!--");

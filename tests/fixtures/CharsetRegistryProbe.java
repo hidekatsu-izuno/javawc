@@ -35,6 +35,15 @@ public class CharsetRegistryProbe {
             }
             System.out.println(entry.name() + " " + count + " " + (Charset.forName(name) == entry));
         }
+        // These cached Charset objects carry IDs outside the single-byte table.
+        for (String name : new String[]{"ISO-2022-JP", "ISO-2022-KR", "x-IBM930", "x-IBM300",
+                "x-ISCII91", "CESU-8", "x-UTF-16LE-BOM", "X-UTF-32BE-BOM", "X-UTF-32LE-BOM",
+                "x-EUC-TW", "x-IBM964"}) {
+            Charset cs = all.get(name);
+            byte[] data = "A日한中अ\ud840\udc86".getBytes(cs);
+            System.out.println(name + " " + java.util.Arrays.hashCode(data) + " "
+                + new String(data, 0, data.length, cs).hashCode());
+        }
         System.out.println("default " + Charset.isSupported("default"));
         System.out.println("ibm1252 " + Charset.isSupported("ibm1252"));
         System.out.println("encoding " + new String(new byte[] {(byte) 0x80}, Charset.forName("cp819")).charAt(0)

@@ -23,9 +23,9 @@ pub(super) fn emit<R: Read + Seek>(
     read(class, KIND, code);
     code.push(W::LocalSet(IMAGE_KIND));
 
-    // All transfer arrays have one element except the RGB and RGBA byte formats.
+    // Gray-alpha transfers have one entry per band, including ushort images.
     let mut cases = Vec::new();
-    for (transfer, count) in [(0, 1), (0, 3), (0, 4), (1, 1), (3, 1)] {
+    for (transfer, count) in [(0, 1), (0, 2), (0, 3), (0, 4), (1, 1), (1, 2), (3, 1)] {
         let (array, primitive) = match transfer {
             0 => (byte, "byte/boolean"),
             1 => (short, "short"),
@@ -135,6 +135,14 @@ fn transfer_array(array: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
+fn shift(count: i32, index: usize) -> i32 {
+    if count == 2 {
+        16 * index as i32
+    } else {
+        SHIFTS[index]
+    }
+}
+
 fn read_element(
     class: u32,
     storage: u32,
@@ -147,7 +155,7 @@ fn read_element(
     pixel_storage(class, storage, code);
     code.push(W::ArrayGet(storage));
     if count > 1 {
-        code.extend([W::I32Const(SHIFTS[index]), W::I32ShrU]);
+        code.extend([W::I32Const(shift(count, index)), W::I32ShrU]);
     }
     code.push(W::ArraySet(array));
 }
@@ -166,7 +174,7 @@ fn write_element(
         pixel_storage(class, storage, code);
         code.extend([
             W::ArrayGet(storage),
-            W::I32Const(!(255 << SHIFTS[index])),
+            W::I32Const(!((if transfer == 1 { 65535 } else { 255 }) << shift(count, index))),
             W::I32And,
         ]);
     }
@@ -177,7 +185,7 @@ fn write_element(
         W::ArrayGetU(array)
     });
     if count > 1 {
-        code.extend([W::I32Const(SHIFTS[index]), W::I32Shl, W::I32Or]);
+        code.extend([W::I32Const(shift(count, index)), W::I32Shl, W::I32Or]);
     } else if transfer == 0 {
         by_kind(
             IMAGE_KIND,

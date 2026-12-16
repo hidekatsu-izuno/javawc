@@ -5,8 +5,10 @@ import java.rmi.server.*;
 
 @SuppressWarnings("deprecation")
 public final class RmiReferenceProbe {
-    private static final class Ref implements ServerRef {
-        private final int id;
+    public static final class Ref implements ServerRef {
+        private static final long serialVersionUID = 91L;
+        private int id;
+        public Ref() {}
         Ref(int id) { this.id = id; }
         public String getClientHost() { return "localhost"; }
         public RemoteStub exportObject(Remote target, Object data) { return new Stub(this); }
@@ -24,11 +26,12 @@ public final class RmiReferenceProbe {
         }
         public void invoke(RemoteCall call) { throw new AssertionError(); }
         public void done(RemoteCall call) { throw new AssertionError(); }
-        public void readExternal(ObjectInput in) { throw new AssertionError(); }
-        public void writeExternal(ObjectOutput out) { throw new AssertionError(); }
+        public void readExternal(ObjectInput in) throws IOException { id = in.readInt(); }
+        public void writeExternal(ObjectOutput out) throws IOException { out.writeInt(id); }
     }
 
     private static final class Stub extends RemoteStub {
+        private static final long serialVersionUID = 92L;
         Stub() { super(); }
         Stub(RemoteRef ref) { super(ref); }
         boolean holds(RemoteRef expected) { return ref == expected; }
@@ -45,6 +48,20 @@ public final class RmiReferenceProbe {
 
     public static void main(String[] args) throws Exception {
         RemoteRef first = new Ref(19);
+        if (args.length > 0) {
+            if ("write".equals(args[0])) {
+                ObjectOutputStream out = new ObjectOutputStream(System.out);
+                out.writeObject(new Stub(first));
+                out.writeObject(first);
+                out.flush();
+            } else {
+                ObjectInputStream in = new ObjectInputStream(System.in);
+                Stub copy = (Stub) in.readObject();
+                System.out.println(copy.getRef() == in.readObject());
+                System.out.println(copy.equals(new Stub(first)) + "/" + copy.hashCode());
+            }
+            return;
+        }
         Server localServer = new Server(first);
         System.out.println(localServer.getRef() == first);
         System.out.println(localServer.hashCode());

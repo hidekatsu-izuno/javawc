@@ -914,6 +914,38 @@ impl ArrayRef {
         Ok(read(data.slice(offset, count)?))
     }
 
+    /// Read packed i16 elements while the store is exclusively borrowed and
+    /// GC is disabled. Uses a temporary copy only for unaligned or big-endian
+    /// storage. Checks the root, element type and range before calling `read`.
+    pub fn with_i16_range<R>(
+        &self,
+        mut store: impl AsContextMut,
+        start: u32,
+        len: usize,
+        read: impl FnOnce(&[u16]) -> R,
+    ) -> Result<R> {
+        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+        let (array, offset, size) =
+            self.numeric_range(&store, start, len, false, StorageType::I16)?;
+        let bytes = store
+            .require_gc_store_mut()?
+            .gc_object_data(array.as_gc_ref())?
+            .slice(offset, size)?;
+        #[cfg(target_endian = "little")]
+        {
+            // SAFETY: Every bit pattern is a valid u16. align_to checks alignment
+            // and the callback cannot retain the slice beyond the no-GC guard.
+            let (prefix, units, suffix) = unsafe { bytes.align_to::<u16>() };
+            if prefix.is_empty() && suffix.is_empty() {
+                return Ok(read(units));
+            }
+        }
+        let mut units = Vec::new();
+        units.try_reserve_exact(len).context("copying packed i16 elements")?;
+        units.extend(bytes.as_chunks::<2>().0.iter().copied().map(u16::from_le_bytes));
+        Ok(read(&units))
+    }
+
     /// Copy `src` into a mutable `i8` array range, starting at `start`.
     ///
     /// Returns an error for an unrooted reference, immutable or non-`i8`

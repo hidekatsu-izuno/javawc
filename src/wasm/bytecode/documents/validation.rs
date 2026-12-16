@@ -2,6 +2,7 @@
 mod entity;
 mod reader;
 mod resolver;
+mod settings;
 mod stax;
 use super::*;
 use sax::RESOLVE_ENTITY2;
@@ -24,6 +25,8 @@ const VALIDATE: &str = "(Ljavax/xml/transform/Source;Ljavax/xml/transform/Result
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Constructor,
+    Abstract,
+    NamedFactory,
     Event(i32),
     ReaderError,
     Locator,
@@ -40,6 +43,8 @@ pub(super) enum Op {
     Handler(bool),
     Resolver(bool),
     Reset,
+    Feature(bool),
+    Property(bool),
 }
 
 impl Op {
@@ -53,7 +58,16 @@ impl Op {
         (SchemaEventSink, "endElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::Event(reader::END_ELEMENT),
         (SchemaEventSink, "characters" | "ignorableWhitespace", "([CII)V") => Self::Event(reader::CHARACTERS),
         (SchemaEventSink, "processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Event(reader::PROCESSING_INSTRUCTION),
-        (SchemaFactory | Schema | Validator, "<init>", "()V") => Self::Constructor,
+        (SchemaFactoryLoader, "newFactory", "(Ljava/lang/String;)Ljavax/xml/validation/SchemaFactory;") => Self::Abstract,
+        (TypeInfoProvider, "getElementTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::Abstract,
+        (TypeInfoProvider, "getAttributeTypeInfo", "(I)Lorg/w3c/dom/TypeInfo;") => Self::Abstract,
+        (TypeInfoProvider, "isIdAttribute" | "isSpecified", "(I)Z") => Self::Abstract,
+        (ValidatorHandler, "getTypeInfoProvider", "()Ljavax/xml/validation/TypeInfoProvider;") => Self::Abstract,
+        (ValidatorHandler, "getContentHandler", "()Lorg/xml/sax/ContentHandler;") => Self::Abstract,
+        (ValidatorHandler, "setContentHandler", "(Lorg/xml/sax/ContentHandler;)V") => Self::Abstract,
+        (Schema, "newValidatorHandler", "()Ljavax/xml/validation/ValidatorHandler;") => Self::Abstract,
+        (SchemaFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/validation/SchemaFactory;") => Self::NamedFactory,
+        (SchemaFactory | Schema | Validator | SchemaFactoryLoader | TypeInfoProvider | ValidatorHandler, "<init>", "()V") => Self::Constructor,
         (SchemaFactory, "newInstance", "(Ljava/lang/String;)Ljavax/xml/validation/SchemaFactory;") => Self::Factory(false),
         (SchemaFactory, "newDefaultInstance", "()Ljavax/xml/validation/SchemaFactory;") => Self::Factory(true),
         (SchemaFactory | SchemaFactoryImpl, "isSchemaLanguageSupported", "(Ljava/lang/String;)Z") => Self::Supported,
@@ -65,18 +79,26 @@ impl Op {
         (Schema | SchemaImpl, "newValidator", "()Ljavax/xml/validation/Validator;") => Self::NewValidator,
         (Validator, "validate", "(Ljavax/xml/transform/Source;)V") => Self::Delegate,
         (Validator | ValidatorImpl, "validate", VALIDATE) => Self::Validate,
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getFeature", "(Ljava/lang/String;)Z") => Self::Feature(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setFeature", "(Ljava/lang/String;Z)V") => Self::Feature(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Property(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setProperty", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Property(true),
         (Validator | ValidatorImpl, "reset", "()V") => Self::Reset,
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl, "setResourceResolver", "(Lorg/w3c/dom/ls/LSResourceResolver;)V") => Self::Resolver(true),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl, "getResourceResolver", "()Lorg/w3c/dom/ls/LSResourceResolver;") => Self::Resolver(false),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Self::Handler(true),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl, "getErrorHandler", "()Lorg/xml/sax/ErrorHandler;") => Self::Handler(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setResourceResolver", "(Lorg/w3c/dom/ls/LSResourceResolver;)V") => Self::Resolver(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getResourceResolver", "()Lorg/w3c/dom/ls/LSResourceResolver;") => Self::Resolver(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Self::Handler(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getErrorHandler", "()Lorg/xml/sax/ErrorHandler;") => Self::Handler(false),
     }
 
     pub(super) fn flags(self, owner: Class) -> u16 {
         match self {
             Self::Constructor => crate::java::classfile::PROTECTED,
-            Self::Factory(_) => PUBLIC | STATIC,
-            Self::Singleton | Self::Delegate | Self::Location(_) => PUBLIC,
+            Self::Factory(_) | Self::NamedFactory => PUBLIC | STATIC,
+            Self::Singleton
+            | Self::Delegate
+            | Self::Location(_)
+            | Self::Feature(_)
+            | Self::Property(_) => PUBLIC,
             _ if owner.access() & ABSTRACT != 0 => PUBLIC | ABSTRACT,
             _ => PUBLIC,
         }
@@ -95,6 +117,8 @@ impl Op {
         }
         match self {
             Self::Constructor => {}
+            Self::Abstract => unreachable!(),
+            Self::NamedFactory => return settings::named_factory(class, linker, code),
             Self::ResolveEntity => return entity::resolve(class, linker, code),
             Self::Locator => {
                 code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), store(class, 1)])
@@ -113,6 +137,16 @@ impl Op {
                     reject(ARGUMENT, linker, code);
                 }
                 code.push(W::StructNewDefault(instance(SchemaFactoryImpl, linker)));
+            }
+            Self::Feature(set) | Self::Property(set) => {
+                settings::emit(
+                    class,
+                    owner,
+                    matches!(self, Self::Property(_)),
+                    set,
+                    linker,
+                    code,
+                );
             }
             Self::Supported => {
                 nonnull(1, linker, code);
@@ -188,8 +222,10 @@ impl Op {
                 ]);
             }
             Self::Dynamic => {
-                new_pool(linker, code);
-                code.extend([W::I32Const(1), W::StructNew(instance(SchemaImpl, linker))]);
+                new_pool(None, linker, code);
+                code.push(W::I32Const(1));
+                field(class, settings::FACTORY_INSECURE, 0, code);
+                code.push(W::StructNew(instance(SchemaImpl, linker)));
             }
             Self::Compile => {
                 nonnull(1, linker, code);
@@ -258,12 +294,10 @@ impl Op {
                     W::If(BlockType::Empty),
                 ]);
                 report(class, 0, None, linker, code)?;
-                code.extend([
-                    W::End,
-                    W::LocalGet(8),
-                    W::I32Const(0),
-                    W::StructNew(instance(SchemaImpl, linker)),
-                ]);
+                code.extend([W::End, W::LocalGet(8)]);
+                field(class, settings::ALLOW_HINTS, 0, code);
+                field(class, settings::FACTORY_INSECURE, 0, code);
+                code.push(W::StructNew(instance(SchemaImpl, linker)));
                 return Ok(stax::locals(
                     2,
                     vec![
@@ -283,13 +317,18 @@ impl Op {
                 code.push(NONE);
                 field(class, 1, 0, code);
                 code.push(W::If(BlockType::Result(EXTERN)));
-                new_pool(linker, code);
+                new_pool(Some((class, 0)), linker, code);
                 code.push(W::Else);
                 field(class, 0, 0, code);
                 code.push(W::End);
                 code.push(NONE);
                 field(class, 1, 0, code);
-                code.push(W::StructNew(instance(ValidatorImpl, linker)));
+                if linker.classes.target_release() == 8 {
+                    field(class, 2, 0, code);
+                } else {
+                    code.push(W::I32Const(0));
+                }
+                code.extend([NONE, NONE, W::StructNew(instance(ValidatorImpl, linker))]);
             }
             Self::Delegate => {
                 code.extend([
@@ -511,9 +550,10 @@ impl Op {
             Self::Handler(true) | Self::Reset => {
                 if matches!(self, Self::Reset) {
                     code.extend([W::LocalGet(0), cast(class), NONE, store(class, 2)]);
+                    settings::reset(class, linker.classes.target_release() == 8, code);
                     field(class, 3, 0, code);
                     code.extend([W::If(BlockType::Empty), W::LocalGet(0), cast(class)]);
-                    new_pool(linker, code);
+                    new_pool(Some((class, 1)), linker, code);
                     code.extend([store(class, 1), W::End]);
                 }
                 code.extend([
@@ -532,12 +572,20 @@ impl Op {
     }
 }
 
-fn new_pool<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn new_pool<R: Read + Seek>(
+    seed: Option<(u32, u32)>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if let Some((class, index)) = seed {
+        field(class, index, 0, code);
+    } else {
+        code.push(W::RefNull(RefType::EXTERNREF.heap_type));
+    }
     code.extend([
         W::RefNull(RefType::EXTERNREF.heap_type),
-        W::RefNull(RefType::EXTERNREF.heap_type),
         NONE,
-        W::I32Const(4),
+        W::I32Const(if seed.is_some() { 6 } else { 4 }),
         W::Call(linker.import(Import::XmlSchemaStage)),
         W::Drop,
     ]);
@@ -703,6 +751,9 @@ pub(super) fn check<R: Read + Seek>(
         ]);
         field(class, 3, 0, code);
         code.push(W::I32Or);
+    }
+    if linker.classes.target_release() == 11 {
+        code.extend([W::I32Const(2), W::I32Or]);
     }
     code.extend([
         W::Call(linker.import(Import::XmlSchemaCheck)),

@@ -43,7 +43,7 @@ const fn format(
     }
 }
 
-const FORMATS: [Format; 15] = [
+const FORMATS: [Format; 18] = [
     format(IntegerInterleavedRaster, 3, 1, RGB),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
@@ -59,6 +59,9 @@ const FORMATS: [Format; 15] = [
     format(ByteInterleavedRaster, 0, 1, &[(0, 8)]),
     format(BytePackedRaster, 0, 1, &[(0, 2)]),
     format(BytePackedRaster, 0, 1, &[(0, 4)]),
+    format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
+    format(ShortInterleavedRaster, 1, 2, &[(0, 16), (16, 16)]),
+    format(ByteInterleavedRaster, 0, 1, &[(0, 8)]),
 ];
 
 #[derive(Clone, Copy)]
@@ -335,7 +338,9 @@ fn sample<R: Read + Seek>(
         W::I32Eq,
         W::LocalGet(kind),
         W::I32Const(palette::GRAY2),
-        W::I32GeU,
+        W::I32Sub,
+        W::I32Const(1),
+        W::I32LeU,
         W::I32Or,
         W::If(BlockType::Empty),
     ]);

@@ -15,14 +15,25 @@ struct Request {
 // Each dynamic validator owns a grammar pool until reset. Never
 // hold the lock while a resolver runs, or cache a failed compilation.
 #[derive(Default)]
-pub(super) struct Pool(Mutex<HashMap<String, Arc<Schema>>>);
+pub(super) struct Pool {
+    initial: Option<Arc<Grammar>>,
+    grammars: Mutex<HashMap<String, Arc<Grammar>>>,
+}
 
 impl Pool {
-    fn get(&self, ns: &str) -> Option<Arc<Schema>> {
-        self.0.lock().expect("schema pool").get(ns).cloned()
+    fn get(&self, ns: &str) -> Option<Arc<Grammar>> {
+        if let Some(schema) = &self.initial
+            && schema
+                .elements_ns
+                .keys()
+                .any(|name| name.namespace_uri.as_ref() == ns)
+        {
+            return Some(schema.clone());
+        }
+        self.grammars.lock().expect("schema pool").get(ns).cloned()
     }
 
-    pub(super) fn existing(&self, xml: &dom::Xml) -> Option<Arc<Schema>> {
+    pub(super) fn existing(&self, xml: &dom::Xml) -> Option<Arc<Grammar>> {
         let (ns, _) = xml.schema_hint()?;
         self.get(ns.as_deref().unwrap_or_default())
     }
@@ -31,7 +42,7 @@ impl Pool {
 #[derive(Default)]
 struct Compilation {
     pool: Option<Arc<Pool>>,
-    cached: Option<Arc<Schema>>,
+    cached: Option<Arc<Grammar>>,
     sources: Sources,
     seen: HashSet<(String, String)>,
     requests: Vec<Request>,
@@ -112,6 +123,9 @@ impl Compilation {
         if let Some(uri) = &id {
             self.seen.insert(key(ns, uri));
         }
+        if memchr::memmem::find(&bytes, b"enumeration").is_some() {
+            self.sources.facets.collect(&root, ns);
+        }
         for child in root.get_child_nodes().into_iter().rev() {
             if !child.is_element() || child.get_namespace_uri().as_deref() != Some(XSD) {
                 continue;
@@ -188,6 +202,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<(Option<Handle>, i32)> {
             // Operations 3–5 are the dynamic counterparts of loading
             // an explicit schema source and creating a compilation.
+            if op == 6 {
+                // A validator gets a private cache, retaining only the original
+                // explicit schema when newValidator() or reset() is called.
+                let value = state.context("missing schema")?;
+                let seed = value.data(&caller)?.context("missing schema object")?;
+                let initial = if let Some(pool) = seed.downcast_ref::<Arc<Pool>>() {
+                    pool.initial.clone()
+                } else {
+                    Some(data::<Arc<Grammar>, _>(&caller, &value)?.clone())
+                };
+                let pool = Pool {
+                    initial,
+                    ..Pool::default()
+                };
+                return Ok((Some(ExternRef::new(&mut caller, Arc::new(pool))?), 0));
+            }
             if op == 4 {
                 return Ok((
                     Some(ExternRef::new(&mut caller, Arc::new(Pool::default()))?),
@@ -255,15 +285,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     return Ok((Some(ExternRef::new(&mut caller, cached)?), 0));
                 }
                 let schema = if batch.sources.namespaces.is_empty() {
-                    Schema::builtin()
+                    Grammar::builtin()
                 } else if let Ok(schema) = batch.sources.builder.resolve() {
-                    schema
+                    let Some(grammar) = batch.sources.facets.finish(schema) else {
+                        return Ok((None, 0));
+                    };
+                    grammar
                 } else {
                     return Ok((None, 0));
                 };
                 let schema = Arc::new(schema);
                 if let Some(pool) = batch.pool {
-                    let mut pool = pool.0.lock().expect("schema pool");
+                    let mut pool = pool.grammars.lock().expect("schema pool");
                     for ns in batch.sources.namespaces {
                         pool.entry(ns).or_insert_with(|| schema.clone());
                     }

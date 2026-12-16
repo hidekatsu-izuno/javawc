@@ -95,7 +95,9 @@ impl Map {
             host::FIRST..=host::LAST => {
                 Self::Host(host::codec(k).unwrap(), false, k < host::IBM300)
             }
-            iso2022::JP..=iso2022::LAST => Self::Iso2022(k, Default::default(), Default::default()),
+            iso2022::AUTO | iso2022::JP..=iso2022::LAST => {
+                Self::Iso2022(k, Default::default(), Default::default())
+            }
             ISCII => Self::Iscii(iscii::State::default()),
             CESU8 => Self::Cesu8,
             ASCII => Self::Ascii,
@@ -189,7 +191,21 @@ impl JavaDecoder {
             let unit = match &mut self.map {
                 Map::Iso2022(k, state, _) => {
                     use iso2022::Item;
-                    match state.next(*k, data) {
+                    // Detection observes the entire offered window. The normal
+                    // six-byte lookahead only suffices once a codec is selected.
+                    let joined;
+                    let window =
+                        if *k == iso2022::AUTO && state.0 == 0 && (byte == 27 || byte >= 128) {
+                            if self.len == 0 {
+                                &src[read..]
+                            } else {
+                                joined = [&self.pending[..self.len], &src[read..]].concat();
+                                &joined[..]
+                            }
+                        } else {
+                            data
+                        };
+                    match state.next(*k, window) {
                         Item::Shift(next, n) => {
                             *state = next;
                             skip = true;
@@ -197,7 +213,7 @@ impl JavaDecoder {
                         }
                         Item::Unit(u, n) => Decoded::Unit(u, n),
                         Item::Malformed(n) => Decoded::Malformed(n),
-                        Item::Unmappable => Decoded::Unmappable(2),
+                        Item::Unmappable(n) => Decoded::Unmappable(n),
                         Item::Incomplete => Decoded::Incomplete,
                     }
                 }
@@ -229,7 +245,7 @@ impl JavaDecoder {
                     .map_or(Decoded::Unmappable(1), |u| Decoded::Unit(u, 1)),
                 Map::Double(m) => {
                     let unit = m.next(data);
-                    if matches!(unit, Decoded::Supplementary(_)) && !m.is_gb18030() {
+                    if matches!(unit, Decoded::Supplementary(_)) && !m.four_byte_supplementary() {
                         pair_width = 2;
                     }
                     unit

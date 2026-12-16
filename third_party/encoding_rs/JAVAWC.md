@@ -57,6 +57,13 @@ views with the standard codecs. The generator stores only changed runs
 and 63 half-width kana overrides. The workspace build checks the two
 graphic sets and BMP encoding of each variant against the Java dumps.
 
+For x-EUC-TW and x-IBM964 run tools/TaiwanCharsets.java on each JDK
+with a separate existing output directory. Pass those five directories
+to tools/taiwan-charsets.py in release order from the workspace root.
+The generator checks that all releases agree and that inverting the
+decoder in plane order reproduces the encoder. It writes data/taiwan.bin
+and data/taiwan.rs. The build checks both directions against the dumps.
+
 For x-ISCII91 run tools/IsciiCharsets.java from the workspace on each
 target JDK. Check that the five outputs agree before replacing
 data/iscii.rs. The generated tables cover the high 128 input bytes

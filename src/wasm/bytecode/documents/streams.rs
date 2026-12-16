@@ -80,6 +80,7 @@ pub(super) enum Op {
     CharsetCompare(bool),
     CharsetHash,
     CharsetNewDecoder,
+    CharsetCanEncode,
     CharsetNewEncoder,
     CharsetTransfer(bool, bool),
     Noop,
@@ -116,6 +117,7 @@ impl Op {
         (Charset, "compareTo", "(Ljava/nio/charset/Charset;)I" | "(Ljava/lang/Object;)I") => Self::CharsetCompare(descriptor == "(Ljava/lang/Object;)I"),
         (Charset, "hashCode", "()I") => Self::CharsetHash,
         (Charset, "newDecoder", "()Ljava/nio/charset/CharsetDecoder;") => Self::CharsetNewDecoder,
+        (Charset, "canEncode", "()Z") => Self::CharsetCanEncode,
         (Charset, "newEncoder", "()Ljava/nio/charset/CharsetEncoder;") => Self::CharsetNewEncoder,
         (Charset, "decode", DECODE) => Self::CharsetTransfer(true, false),
         (Charset, "encode", ENCODE | ENCODE_STRING) => Self::CharsetTransfer(false, descriptor == ENCODE_STRING),
@@ -176,6 +178,10 @@ impl Op {
                 return Ok(super::super::nio::charset_decoder::create(
                     class, linker, code,
                 ));
+            }
+            Self::CharsetCanEncode => {
+                decode_only(0, linker, code);
+                code.push(W::I32Eqz);
             }
             Self::CharsetNewEncoder => {
                 return super::super::nio::charset_encoder::create(class, linker, code);
@@ -777,6 +783,92 @@ pub(in crate::wasm::bytecode) fn known_string_encoding<R: Read + Seek>(
     ))
 }
 
+const DECODE_ONLY: [(i32, &str); 2] = [
+    (encoding_rs::java::iso2022::CN, "ISO-2022-CN"),
+    (encoding_rs::java::iso2022::AUTO, "x-JISAutoDetect"),
+];
+
+// The built-in decoders have no corresponding encoder. Custom providers
+// use their own newEncoder even if they have the same canonical name.
+fn decode_only<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let class = instance(Charset, linker);
+    // aliases() replaces the cached codec ID with an immutable Set.
+    field(class, charset_names::ALIASES, local, code);
+    code.extend([
+        W::RefTestNonNull(HeapType::I31),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    for (id, _) in DECODE_ONLY {
+        field(class, charset_names::ALIASES, local, code);
+        code.extend([W::I32Const(id), W::RefI31, W::RefEq]);
+    }
+    code.extend([
+        W::I32Or,
+        W::Else,
+        W::LocalGet(local),
+        W::Call(linker.object_class_function()),
+        W::Call(linker.class_mirror(class).1),
+        W::RefEq,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    for (_, name) in DECODE_ONLY {
+        field(class, 0, local, code);
+        code.extend([
+            W::Call(crate::wasm::bytecode::concat::word(name, linker)),
+            W::Call(linker.string_equals()),
+        ]);
+    }
+    code.extend([W::I32Or, W::Else, W::I32Const(0), W::End, W::End]);
+}
+
+pub(in crate::wasm::bytecode) fn require_encoder<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    decode_only(local, linker, code);
+    reject(Builtin::UnsupportedOperationException, linker, code);
+}
+
+pub(in crate::wasm::bytecode) fn encoder_label<R: Read + Seek>(
+    arg: CharsetArg,
+    local: u32,
+    scratch: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    codec_label(arg, local, scratch, linker, code)?;
+    match arg {
+        CharsetArg::Name => {
+            // Only recheck canonical labels of a possible decode-only length.
+            let array = linker.classes.load("[C")?;
+            code.push(W::LocalSet(scratch));
+            for (id, name) in DECODE_ONLY {
+                code.extend([
+                    W::LocalGet(scratch),
+                    cast(array),
+                    W::ArrayLen,
+                    W::I32Const(name.len() as i32),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(scratch),
+                    cast(array),
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::CharsetKindFor)),
+                    W::I32Const(id),
+                    W::I32Eq,
+                ]);
+                reject(Builtin::UnsupportedOperationException, linker, code);
+                code.push(W::End);
+            }
+            code.extend([W::LocalGet(scratch), cast(array)]);
+        }
+        CharsetArg::Object => require_encoder(local, linker, code),
+        CharsetArg::Default => {}
+    }
+    Ok(())
+}
+
 pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
     arg: CharsetArg,
     linker: &mut Linker<R>,
@@ -789,6 +881,11 @@ pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
     };
     if matches!(arg, CharsetArg::Object) {
         begin_known_codec(1, result, linker, code);
+        for (id, _) in DECODE_ONLY {
+            code.extend([W::LocalGet(result), W::I32Const(id), W::RefI31, W::RefEq]);
+        }
+        code.push(W::I32Or);
+        reject(Builtin::UnsupportedOperationException, linker, code);
         code.extend(standard::text(
             0,
             linker.runtime_string(),
@@ -840,7 +937,7 @@ pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
         linker.runtime_string(),
         linker.classes.load("[C")?,
     ));
-    codec_label(arg, 1, result, linker, code)?;
+    encoder_label(arg, 1, result, linker, code)?;
     template("[B", linker, code)?;
     code.push(W::I32Const(i32::from(linker.classes.target_release())));
     code.push(W::Call(linker.import(Import::TextEncodeFor)));

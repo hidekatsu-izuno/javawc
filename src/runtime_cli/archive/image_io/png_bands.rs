@@ -1,0 +1,106 @@
+//! PNG source-band selection operates on raster samples before color conversion.
+use super::*;
+use javawc::wasm::archive_runtime::image_storage::{
+    GRAY_ALPHA8, GRAY_ALPHA16, GRAY_INDEXED, GRAY2, GRAY4,
+};
+
+pub(super) struct Selection {
+    kind: i32,
+    count: usize,
+    // Shift and mask in the shared BufferedImage pixel representation.
+    channels: [(u32, u32); 4],
+}
+
+pub(super) fn channels(kind: i32) -> &'static [(u32, u32)] {
+    match kind {
+        1 | 5 => &[(16, 255), (8, 255), (0, 255)],
+        2 | 3 | 6 | 7 => &[(16, 255), (8, 255), (0, 255), (24, 255)],
+        4 => &[(0, 255), (8, 255), (16, 255)],
+        8 => &[(11, 31), (5, 63), (0, 31)],
+        9 => &[(10, 31), (5, 31), (0, 31)],
+        GRAY_ALPHA8 => &[(0, 255), (16, 255)],
+        GRAY_ALPHA16 => &[(0, 65535), (16, 65535)],
+        10 | 13 | GRAY_INDEXED => &[(0, 255)],
+        11 => &[(0, 65535)],
+        12 => &[(0, 1)],
+        GRAY2 => &[(0, 3)],
+        GRAY4 => &[(0, 15)],
+        _ => &[],
+    }
+}
+
+impl Selection {
+    pub fn new(kind: i32, indices: &[i32]) -> Result<Option<Self>, i32> {
+        match kind {
+            // MultiPixelPackedSampleModel ignores the index of a single selected band.
+            12 | GRAY2 | GRAY4 if indices.len() == 1 => return Ok(None),
+            10..=13 | GRAY_INDEXED if indices == [0] => return Ok(None),
+            10..=11 if indices.is_empty() => return Err(-3),
+            10..=15 | GRAY_INDEXED => return Err(-2),
+            _ => {}
+        }
+        let layout = channels(kind);
+        let count = indices.len();
+        if count == 0 {
+            return Err(-3);
+        }
+        if count > layout.len() || (kind == 3 && count < 4) {
+            return Err(-2);
+        }
+        let mut channels = [(0, 0); 4];
+        for (slot, &index) in indices.iter().enumerate() {
+            channels[slot] = *layout.get(index as usize).ok_or(-2)?;
+        }
+        Ok(Some(Self {
+            kind,
+            count,
+            channels,
+        }))
+    }
+
+    pub fn color(&self) -> png::ColorType {
+        match self.count {
+            1 => png::ColorType::Grayscale,
+            2 => png::ColorType::GrayscaleAlpha,
+            3 => png::ColorType::Rgb,
+            _ => png::ColorType::Rgba,
+        }
+    }
+
+    pub fn write(&self, pixel: i32, col: usize, row: &mut [u8]) -> bool {
+        let mut values = [0u32; 4];
+        for (v, &(shift, mask)) in values.iter_mut().zip(&self.channels[..self.count]) {
+            *v = (pixel as u32 >> shift) & mask;
+        }
+        if self.kind == GRAY_ALPHA16 {
+            let start = col * self.count * 2;
+            for (pair, v) in row[start..].chunks_exact_mut(2).zip(&values[..self.count]) {
+                pair.copy_from_slice(&(*v as u16).to_be_bytes());
+            }
+            return true;
+        }
+        // OpenJDK unpremultiplies the selected child raster using its last component.
+        if matches!(self.kind, 3 | 7) {
+            let alpha = values[self.count - 1];
+            if alpha != 0 {
+                let inv = 1.0f32 / (alpha as f32 * (1.0 / 255.0));
+                for v in &mut values[..self.count - 1] {
+                    *v = (*v as f32 * inv + 0.5) as u32 & 255;
+                }
+            }
+        }
+        for (i, &value) in values[..self.count].iter().enumerate() {
+            // The scale table is indexed by output position, even for a reordered 565 raster.
+            let max = match self.kind {
+                8 if i == 1 => 63,
+                8 | 9 => 31,
+                _ => 255,
+            };
+            if value > max {
+                return false;
+            }
+            row[col * self.count + i] = ((value * 255 + max / 2) / max) as u8;
+        }
+        true
+    }
+}

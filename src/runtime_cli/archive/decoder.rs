@@ -214,9 +214,11 @@ pub(super) fn host_codec(encoding: Encoding) -> Option<&'static encoding_rs::jav
 }
 
 pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<u8>> {
-    use abi::charset_encoder as encoder;
+    Some(encode_known(charset::kind(encoding)?, units))
+}
 
-    let kind = charset::kind(encoding)?;
+pub(super) fn encode_known(kind: i32, units: &[u16]) -> Vec<u8> {
+    use abi::charset_encoder as encoder;
     let mut step = encoder::encode(
         units,
         usize::MAX,
@@ -229,7 +231,7 @@ pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<
         },
     );
     debug_assert_eq!(step.consumed, units.len());
-    if kind != encoding_rs::java::iso2022::KR && step.iso2022.0 != 0 {
+    if kind < encoding_rs::java::iso2022::KR && step.iso2022.0 != 0 {
         step.bytes
             .extend_from_slice(encoding_rs::java::iso2022::RESET);
     }
@@ -239,7 +241,7 @@ pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<
     if encoding_rs::java::host::codec(kind).is_some() && step.bom_written {
         step.bytes.push(encoding_rs::java::host::SI);
     }
-    Some(step.bytes)
+    step.bytes
 }
 
 pub(super) fn decode_replacing(
@@ -249,20 +251,24 @@ pub(super) fn decode_replacing(
     out: &mut Vec<u16>,
 ) -> Result<()> {
     if let Some(kind) = charset::kind(encoding) {
-        charset::decode_complete(
-            legacy,
-            kind,
-            bytes,
-            &[0xfffd],
-            charset_decoder::REPLACE,
-            charset_decoder::REPLACE,
-            out,
-        )
-        .expect("replacement decoder cannot report errors");
+        decode_known(kind, bytes, legacy, out);
         Ok(())
     } else {
         charset::Decoder::new(encoding).decode(bytes, true, out)
     }
+}
+
+pub(super) fn decode_known(kind: i32, bytes: &[u8], legacy: bool, out: &mut Vec<u16>) {
+    charset::decode_complete(
+        legacy,
+        kind,
+        bytes,
+        &[0xfffd],
+        charset_decoder::REPLACE,
+        charset_decoder::REPLACE,
+        out,
+    )
+    .expect("replacement decoder cannot report errors");
 }
 
 fn decoder<'a, T>(

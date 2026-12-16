@@ -26,14 +26,15 @@ pub const fn bom(kind: i32) -> &'static [u8] {
     }
 }
 pub use super::double_byte::{
-    BASE as DOUBLE_BYTE, EUC_JP, EUC_LINUX, EUC_OPEN, GB18030, IBM970, IBM970_8, IBM1383,
-    IBM1383_8, IBM29626C, IBM33722, JIS0208, JIS0208_8, JIS0212, JIS0212_8,
+    BASE as DOUBLE_BYTE, EUC_JP, EUC_LINUX, EUC_OPEN, EUC_TW, GB18030, IBM964, IBM970, IBM970_8,
+    IBM1383, IBM1383_8, IBM29626C, IBM33722, JIS0208, JIS0208_8, JIS0212, JIS0212_8,
 };
 pub use super::double_byte::{hkscs, jis0213};
 pub use super::single_byte::BASE as SINGLE_BYTE;
 pub fn valid_kind(kind: i32) -> bool {
     (UTF8..=UTF32_LE).contains(&kind)
         || (ISCII..=UTF32_LE_BOM).contains(&kind)
+        || kind == super::iso2022::AUTO
         || (super::iso2022::JP..=super::iso2022::LAST).contains(&kind)
         || super::host::codec(kind).is_some()
         || super::single_byte::codec(kind).is_some()
@@ -53,7 +54,9 @@ pub const READ_ONLY_LOOP: i32 = 4;
 pub const READ_ONLY_REPLACEMENT: i32 = 5;
 
 pub fn average(kind: i32) -> f32 {
-    if matches!(kind, EUC_LINUX | GB18030 | IBM33722) {
+    if kind == EUC_TW {
+        2.0
+    } else if matches!(kind, EUC_LINUX | GB18030 | IBM33722 | IBM964) {
         1.0
     } else if Utf32::from_kind(kind).is_some() {
         0.25
@@ -61,6 +64,7 @@ pub fn average(kind: i32) -> f32 {
         || kind == UTF16_LE_BOM
         || (super::iso2022::JP..=super::iso2022::MS21).contains(&kind)
         || super::host::codec(kind).is_some()
+        || kind == super::iso2022::AUTO
         || kind >= DOUBLE_BYTE
     {
         0.5

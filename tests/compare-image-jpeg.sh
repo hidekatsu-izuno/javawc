@@ -5,7 +5,7 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-for probe in ImageJpegModeProbe JpegExternalTablesProbe; do
+for probe in ImageJpegModeProbe JpegExternalTablesProbe ImageJpegBandsProbe; do
     javac --release 8 -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     for java in "$@"; do

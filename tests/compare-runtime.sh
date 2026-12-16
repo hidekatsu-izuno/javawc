@@ -2058,6 +2058,8 @@ fi
 
 if [[ ${1:-} == --charset-conversion ]]; then
     release=8 compare_probe CharsetConversionProbe
+    release=8 compare_probe CharsetBoundaryProbe
+    release=8 compare_probe CharsetStreamSweep
     exit 0
 fi
 
@@ -2146,6 +2148,9 @@ if [[ ${1:-} == --iso2022 ]]; then
 fi
 
 if [[ ${1:-} == --charset-tables ]]; then
+    release=8 compare_probe JisAutoDetectProbe
+    release=8 compare_probe Iso2022CnProbe
+    release=8 compare_probe TaiwanCharsetProbe
     release=8 compare_probe Iso2022Probe
     release=8 compare_probe IsciiProbe
     release=8 compare_probe Jis0213Probe
@@ -2165,6 +2170,10 @@ fi
 if [[ ${1:-} == --charset-registry ]]; then
     release=8 compare_probe UnmodifiableSortedMapProbe
     release=8 compare_probe CharsetRegistryProbe
+    # Java 8 still has the X11-specific x-COMPOUND_TEXT entry.
+    if (( version >= 11 )); then
+        release=8 compare_probe CharsetInventoryProbe
+    fi
     release=8 compare_probe CharsetAliasesProbe
     release=8 compare_probe SingleByteProbe
     exit 0

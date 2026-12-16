@@ -26,11 +26,19 @@ public class XmlValidationSettingsProbe {
             try {
                 if (v == null) f.setProperty(key, "file"); else v.setProperty(key, "file");
                 System.out.println("set");
+                System.out.println(v == null ? f.getProperty(key) : v.getProperty(key));
             } catch (Exception e) { System.out.println(e.getClass().getSimpleName()); }
         }
     }
     public static void main(String[] args) throws Exception {
         SchemaFactory f = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+        for (String key : new String[]{StreamSource.FEATURE, javax.xml.transform.sax.SAXSource.FEATURE,
+                javax.xml.transform.dom.DOMSource.FEATURE, javax.xml.transform.stax.StAXSource.FEATURE}) {
+            try { System.out.println(f.getFeature(key)); }
+            catch (Exception e) { System.out.println(e.getClass().getSimpleName()); }
+            try { f.setFeature(key, true); }
+            catch (Exception e) { System.out.println(e.getClass().getSimpleName()); }
+        }
         Schema s = f.newSchema(new StreamSource(new StringReader(
             "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='r'/></xs:schema>")));
         System.out.println("factory");

@@ -10,6 +10,56 @@ public class RmiUnicastProbe {
         int number() throws RemoteException;
     }
 
+    public interface Missing extends Remote {
+        void broken();
+    }
+    public interface LocalParent {
+        String inherited(int value);
+    }
+    public interface Inherited extends LocalParent, Remote {}
+    public interface Narrow extends Remote {
+        void narrow() throws NoSuchObjectException;
+    }
+    public interface WithDefault extends Remote {
+        default int localDefault() { return 1; }
+    }
+    public interface WithStatic extends Remote {
+        static void localStatic() {}
+    }
+    public static final class Bad implements Missing {
+        public void broken() {}
+    }
+    public static final class BadInherited implements Inherited {
+        public String inherited(int value) { return ""; }
+    }
+    public static final class BadNarrow implements Narrow {
+        public void narrow() {}
+    }
+    public static final class BadDefault implements WithDefault {}
+    public static final class BadStatic implements WithStatic {}
+    public interface Broad extends Remote {
+        int read() throws IllegalStateException, java.io.IOException;
+        void write() throws Exception;
+        void ping() throws Throwable;
+    }
+    public static final class Valid implements Broad {
+        public int read() { return 123; }
+        public void write() {}
+        public void ping() {}
+    }
+
+    static void rejected(Remote server) throws Exception {
+        try {
+            UnicastRemoteObject.exportObject(server, 0);
+            UnicastRemoteObject.unexportObject(server, true);
+            throw new AssertionError("invalid interface was exported");
+        } catch (ExportException ex) {
+            System.out.println(ex.getCause() instanceof IllegalArgumentException);
+            System.out.println(ex.getCause().getMessage());
+        }
+        missing(server);
+    }
+
     public static final class Plain implements Echo {
         private final int id;
         Plain(int id) { this.id = id; }
@@ -33,6 +83,18 @@ public class RmiUnicastProbe {
     }
 
     public static void main(String[] args) throws Exception {
+        rejected(new Bad());
+        rejected(new BadInherited());
+        rejected(new BadNarrow());
+        rejected(new BadDefault());
+        rejected(new BadStatic());
+        Valid valid = new Valid();
+        Broad broad = (Broad) UnicastRemoteObject.exportObject(valid, 0);
+        try {
+            System.out.println(broad.read());
+        } finally {
+            UnicastRemoteObject.unexportObject(valid, true);
+        }
         Plain a = new Plain(7), b = new Plain(8);
         missing(a);
         Remote stub = UnicastRemoteObject.exportObject(a, 0);
@@ -50,7 +112,8 @@ public class RmiUnicastProbe {
             try {
                 System.out.println(((Echo) RemoteObject.toStub(b)).number());
             } finally {
-                System.out.println(UnicastRemoteObject.unexportObject(b, false));
+                // OpenJDK can still be draining the call after the client returns.
+                System.out.println(UnicastRemoteObject.unexportObject(b, true));
             }
             missing(b);
         } finally {
@@ -63,6 +126,16 @@ public class RmiUnicastProbe {
         } catch (NoSuchObjectException e) {
             System.out.println(e.getMessage());
         }
+        Plain idle = new Plain(9);
+        UnicastRemoteObject.exportObject(idle, 0);
+        boolean removed = false;
+        try {
+            removed = UnicastRemoteObject.unexportObject(idle, false);
+            System.out.println(removed);
+        } finally {
+            if (!removed) UnicastRemoteObject.unexportObject(idle, true);
+        }
+        missing(idle);
         Automatic auto = new Automatic();
         try {
             System.out.println(((Echo) RemoteObject.toStub(auto)).number());

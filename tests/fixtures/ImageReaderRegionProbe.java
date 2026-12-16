@@ -29,6 +29,27 @@ public class ImageReaderRegionProbe {
             reader.setInput(in);
         }
     }
+    static void checkPasses(String format) throws Exception {
+        byte[] wbmp = {0, 0, 11, 3, 0x55, 0x40, (byte)0xaa, (byte)0xa0, 0x0f, 0x20};
+        int[] expected = null;
+        for (int first : new int[]{-1, 0, 1, 7}) {
+            ImageReader reader = ImageIO.getImageReadersByFormatName(format).next();
+            try (ImageInputStream in = "WBMP".equals(format)
+                    ? ImageIO.createImageInputStream(new ByteArrayInputStream(wbmp))
+                    : input(format, 11, 9)) {
+                reader.setInput(in);
+                ImageReadParam param = reader.getDefaultReadParam();
+                if (first >= 0) param.setSourceProgressivePasses(first, 1);
+                BufferedImage result = reader.read(0, param);
+                int[] pixels = result.getRGB(0, 0, result.getWidth(), result.getHeight(),
+                        null, 0, result.getWidth());
+                if (expected != null && !Arrays.equals(expected, pixels))
+                    throw new AssertionError(format + " pass " + first);
+                expected = pixels;
+                show(result);
+            } finally { reader.dispose(); }
+        }
+    }
     static void test(String format) throws Exception {
         ImageReader reader = ImageIO.getImageReadersByFormatName(format).next();
         System.out.println(reader.getFormatName());
@@ -218,6 +239,10 @@ public class ImageReaderRegionProbe {
         // Non-byte-aligned rows with every grayscale index and a partial last byte.
         grayPng("iVBORw0KGgoAAAANSUhEUgAAABEAAAACAgAAAADR9HCyAAAAD0lEQVR4nGOQBoIGBjAJAAmIAdmjj5zHAAAAAElFTkSuQmCC");
         grayPng("iVBORw0KGgoAAAANSUhEUgAAABEAAAACBAAAAABetIUSAAAAFUlEQVR4nGNgVHZN71x99n0BA5wFAEjsCGEzYOc4AAAAAElFTkSuQmCC");
-        for (String format : args) test(format);
+        checkPasses("WBMP");
+        for (String format : args) {
+            test(format);
+            if (!"GIF".equals(format)) checkPasses(format);
+        }
     }
 }

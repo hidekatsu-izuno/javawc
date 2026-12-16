@@ -160,34 +160,10 @@ pub(super) fn emit<R: Read + Seek>(
         W::Throw(exceptions::TAG),
     ]);
     c.push(W::End);
-    let mt = "java/lang/invoke/MethodType";
-    c.extend([
-        W::LocalGet(4),
-        W::LocalGet(2),
-        W::Call(virtual_call(Builtin::Method, "getReturnType", CLASS, l)?),
-        W::LocalGet(2),
-        W::Call(params),
-        static_call(
-            class,
-            mt,
-            "methodType",
-            "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
-            l,
-        )?,
-        W::Call(virtual_call(
-            Builtin::Language(crate::wasm::bytecode::language::Class::MethodType),
-            "toMethodDescriptorString",
-            STR,
-            l,
-        )?),
-        W::Call(l.concatenate_strings(2)),
-        W::LocalSet(6),
-    ]);
     field(class, 0, 0, c);
     c.extend([W::LocalGet(1), W::LocalGet(2), W::LocalGet(3)]);
-    c.extend(standard::text(6, l.runtime_string(), l.classes.load("[C")?));
+    method_hash(class, 2, 6, l, c)?;
     c.extend([
-        W::Call(l.import(Import::RmiMethodHash)),
         W::Call(virtual_call(
             builtin(RemoteRef),
             "invoke",
@@ -423,5 +399,52 @@ fn object_method<R: Read + Seek>(
         W::LocalGet(6),
         c,
     );
+    Ok(())
+}
+
+// Both the client handler and the server export table use the JVM name
+// and descriptor, including the return type for covariant bridge methods.
+pub(super) fn method_hash<R: Read + Seek>(
+    class: u32,
+    method: u32,
+    scratch: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let mt = "java/lang/invoke/MethodType";
+    c.extend([
+        W::LocalGet(method),
+        W::Call(virtual_call(Builtin::Method, "getName", STR, l)?),
+        W::LocalGet(method),
+        W::Call(virtual_call(Builtin::Method, "getReturnType", CLASS, l)?),
+        W::LocalGet(method),
+        W::Call(virtual_call(
+            Builtin::Method,
+            "getParameterTypes",
+            CLASSES,
+            l,
+        )?),
+        static_call(
+            class,
+            mt,
+            "methodType",
+            "(Ljava/lang/Class;[Ljava/lang/Class;)Ljava/lang/invoke/MethodType;",
+            l,
+        )?,
+        W::Call(virtual_call(
+            Builtin::Language(crate::wasm::bytecode::language::Class::MethodType),
+            "toMethodDescriptorString",
+            STR,
+            l,
+        )?),
+        W::Call(l.concatenate_strings(2)),
+        W::LocalSet(scratch),
+    ]);
+    c.extend(standard::text(
+        scratch,
+        l.runtime_string(),
+        l.classes.load("[C")?,
+    ));
+    c.push(W::Call(l.import(Import::RmiMethodHash)));
     Ok(())
 }

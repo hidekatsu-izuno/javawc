@@ -127,6 +127,7 @@ pub(super) fn link<T: 'static>(
               base: Object,
               unnamed: Option<Object>,
               legacy: i32| {
+            let original = text(&mut caller, origin, MIRROR_NAME as usize)?;
             configure(
                 &mut caller,
                 state,
@@ -136,7 +137,24 @@ pub(super) fn link<T: 'static>(
                 base,
                 unnamed,
                 legacy != 0,
-            )
+            )?;
+            // The linker knows candidate proxy shapes, but the loader assigns
+            // actual names in order of first use. Resolve once per definition.
+            if let Some(original) = original
+                && let Some(actual) = text(&mut caller, class, MIRROR_NAME as usize)?
+                && let Some(frame) = wasmtime::WasmBacktrace::force_capture(&caller)
+                    .frames()
+                    .first()
+            {
+                let module = class_module(&mut caller, class)?.and_then(|m| m.name);
+                state(caller.data_mut()).traces.register_proxy(
+                    frame.module(),
+                    original,
+                    actual,
+                    module,
+                );
+            }
+            Ok::<_, wasmtime::Error>(())
         },
     )?;
     linker.func_wrap(

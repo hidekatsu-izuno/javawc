@@ -37,9 +37,12 @@ pub(in crate::wasm::bytecode::desktop::image::color_model) fn emit<R: Read + See
         Transfer::Byte,
         Transfer::Rgb,
         Transfer::Rgba,
+        Transfer::GrayAlpha8,
+        Transfer::GrayAlpha16,
     ] {
         let array = linker.classes.load(transfer.descriptor())?;
         let shifts: &[i32] = match transfer {
+            Transfer::GrayAlpha8 | Transfer::GrayAlpha16 => &[0, 16],
             Transfer::Rgb => &[16, 8, 0],
             Transfer::Rgba => &[16, 8, 0, 24],
             _ => &[0],

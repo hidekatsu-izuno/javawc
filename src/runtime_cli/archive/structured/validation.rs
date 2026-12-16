@@ -1,8 +1,10 @@
 //! Local JAXP schema compilation and validation. Never resolve external schema hints.
 pub(super) mod locations;
+mod qnames;
 mod resolver;
 use super::*;
 use fastxml::schema::{Schema, Validator};
+pub(super) use qnames::Grammar;
 
 fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> {
     // DOMSource and decoded SAX input already have a namespace-aware tree.
@@ -20,7 +22,7 @@ fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> 
     })
 }
 
-fn namespace(bytes: &[u8]) -> Option<String> {
+fn namespace(bytes: &[u8], facets: &mut qnames::Facets) -> Option<String> {
     let tree = fastxml::Parser::from_reader(bytes).parse().ok()?;
     let root = tree.get_root_element_ro().ok()?;
     if root.get_name() != "schema"
@@ -34,25 +36,33 @@ fn namespace(bytes: &[u8]) -> Option<String> {
     }) {
         return None;
     }
-    Some(root.get_attribute("targetNamespace").unwrap_or_default())
+    let ns = root.get_attribute("targetNamespace").unwrap_or_default();
+    if memchr::memmem::find(bytes, b"enumeration").is_some() {
+        facets.collect(&root, &ns);
+    }
+    Some(ns)
 }
 
-fn compile(bytes: Vec<u8>) -> Option<Schema> {
-    namespace(&bytes)?;
-    Schema::from_xsd(bytes).ok()
+fn compile(bytes: Vec<u8>) -> Option<Grammar> {
+    let mut facets = qnames::Facets::default();
+    namespace(&bytes, &mut facets)?;
+    facets.finish(Schema::from_xsd(bytes).ok()?)
 }
 
 #[derive(Default)]
 struct Sources {
+    facets: qnames::Facets,
     namespaces: std::collections::HashSet<String>,
     builder: fastxml::schema::SchemaBuilder,
 }
 
 impl Sources {
     fn add(&mut self, bytes: Vec<u8>) -> Option<()> {
-        let ns = namespace(&bytes)?;
+        let mut facets = qnames::Facets::default();
+        let ns = namespace(&bytes, &mut facets)?;
         // Xerces retains the first grammar per target namespace.
         if self.namespaces.insert(ns) {
+            self.facets.merge(facets);
             let uri = format!("urn:javawc:source:{}", self.namespaces.len());
             self.builder = std::mem::take(&mut self.builder).add(uri, bytes);
         }
@@ -60,6 +70,7 @@ impl Sources {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Diagnostic {
     pub message: Arc<str>,
     pub position: (i32, i32),
@@ -71,15 +82,29 @@ pub(super) fn position(line: Option<usize>, column: Option<usize>) -> (i32, i32)
     (number(line), number(column))
 }
 
+fn validate_input(
+    bytes: &[u8],
+    schema: &Arc<Grammar>,
+    source: &[locations::Span],
+) -> Option<Vec<Diagnostic>> {
+    if schema.has_checks() {
+        return dom::parse_characters(std::str::from_utf8(bytes).ok()?, true)?.apply_schema(schema);
+    }
+    diagnostics(bytes, schema, source)
+}
+
 // Keep the report separate from the builder. Handlers can re-enter the
 // runtime, throw, or start another validation without sharing a cursor.
 pub(super) fn diagnostics(
     bytes: &[u8],
-    schema: &Arc<Schema>,
+    schema: &Arc<Grammar>,
     source: &[locations::Span],
 ) -> Option<Vec<Diagnostic>> {
     use fastxml::error::ValidationErrorType;
-    let report = Validator::from(bytes).schema(schema.clone()).run().ok()?;
+    let report = Validator::from(bytes)
+        .schema(schema.schema.clone())
+        .run()
+        .ok()?;
     // fastxml treats a component-free schema as automatic detection.
     // JAXP's explicit empty Source[] still requires a declared root.
     if report.is_valid() && schema.elements_ns.is_empty() {
@@ -131,7 +156,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>,
          handle: Handle,
          schema: Handle,
-         dom: i32|
+         flags: i32|
          -> Result<(Option<Handle>, i32)> {
             let dynamic;
             let schema = if let Some(pool) = schema
@@ -146,12 +171,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 dynamic = pool
                     .existing(xml)
-                    .unwrap_or_else(|| Arc::new(Schema::builtin()));
+                    .unwrap_or_else(|| Arc::new(Grammar::builtin()));
                 &dynamic
             } else {
-                data::<Arc<Schema>, _>(&caller, &schema)?
+                data::<Arc<Grammar>, _>(&caller, &schema)?
             };
-            let errors = if dom != 0 {
+            let errors = if flags & 1 != 0 {
                 let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
                     return Ok((None, -1));
                 };
@@ -161,9 +186,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     if memchr::memmem::find(&bytes, b"<!ENTITY").is_some() {
                         let mut original = locations::Original::default();
                         let input = dom::dtd::validation_input(&bytes, &mut original).ok()?;
-                        diagnostics(&input, schema, &original.spans)
+                        validate_input(&input, schema, &original.spans)
                     } else {
-                        diagnostics(&bytes, schema, &[])
+                        validate_input(&bytes, schema, &[])
                     }
                 })
             };
@@ -173,6 +198,21 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if errors.is_empty() {
                 return Ok((None, 0));
             }
+            // OpenJDK 11 reports a missing required attribute twice.
+            // Preserve callback order and let the handler stop at either one.
+            let errors = if flags & 2 != 0 {
+                errors
+                    .into_iter()
+                    .flat_map(|e| {
+                        let repeat = e.message.contains("': required attribute '")
+                            && e.message.ends_with("' is missing");
+                        let extra = repeat.then(|| e.clone());
+                        std::iter::once(e).chain(extra)
+                    })
+                    .collect()
+            } else {
+                errors
+            };
             let count = i32::try_from(errors.len())?;
             Ok((Some(ExternRef::new(&mut caller, errors)?), count))
         },
@@ -256,9 +296,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok(Some(ExternRef::new(&mut caller, Mutex::new(sources))?));
             }
             let schema = if sources.namespaces.is_empty() {
-                Schema::builtin()
+                Grammar::builtin()
             } else if let Ok(schema) = sources.builder.resolve() {
-                schema
+                let Some(grammar) = sources.facets.finish(schema) else {
+                    return Ok(None);
+                };
+                grammar
             } else {
                 return Ok(None);
             };
@@ -269,7 +312,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::XmlSchemaApply.name(),
         |caller: Caller<'_, T>, handle: Handle, schema: Handle| -> Result<i32> {
-            let schema = data::<Arc<Schema>, _>(&caller, &schema)?;
+            let schema = data::<Arc<Grammar>, _>(&caller, &schema)?;
             let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
                 return Ok(0);
             };
@@ -283,14 +326,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         abi::MODULE,
         Import::XmlSchemaValidate.name(),
         |caller: Caller<'_, T>, handle: Handle, schema: Handle| -> Result<i32> {
-            let schema = data::<Arc<Schema>, _>(&caller, &schema)?;
+            let schema = data::<Arc<Grammar>, _>(&caller, &schema)?;
             let Some(bytes) = input(&caller, &handle)? else {
                 return Ok(-1);
             };
+            if schema.has_checks() {
+                return Ok(
+                    validate_input(&bytes, schema, &[]).map_or(-1, |v| i32::from(v.is_empty()))
+                );
+            }
             // An explicit schema prevents fastxml from using document-supplied locations.
             Ok(
                 match Validator::from(bytes.as_slice())
-                    .schema(schema.clone())
+                    .schema(schema.schema.clone())
                     .max_errors(1)
                     .run()
                 {

@@ -36,40 +36,48 @@ pub(super) fn read<T>(
     [min, count]: [i32; 2],
     x: &Axis,
     y: &Axis,
+    selection: Option<&[i32; 12]>,
 ) -> Result<ResultImage> {
     let failed = || (template, 0, 0, 0, 0, -1);
     let existing = options[10] > 0;
     let target = options[12];
-    let (mut reader, sample_kind) =
-        if let Some((reader, kind)) = Samples::reader(&src.data, existing) {
-            (reader, Some(kind))
-        } else {
-            let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
-            if src.data[25] != 0 {
-                decoder.set_transformations(png::Transformations::normalize_to_color8());
-            }
-            let Ok(reader) = decoder.read_info() else {
-                return Ok(failed());
-            };
-            (reader, None)
+    let (mut reader, layout) = if let Some((reader, kind)) = Samples::reader(
+        &src.data,
+        existing,
+        gray_png::Layout::use_key(src.legacy_png, target),
+    ) {
+        (reader, Some(kind))
+    } else {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
+        if selection.is_none() && src.data[25] != 0 {
+            decoder.set_transformations(png::Transformations::normalize_to_color8());
+        }
+        let Ok(reader) = decoder.read_info() else {
+            return Ok(failed());
         };
+        (reader, None)
+    };
     let info = reader.info();
     let (width, height) = (src.width as usize, src.height as usize);
     if info.size() != (width as u32, height as u32)
-        || !info.interlaced
+        || (!info.interlaced && selection.is_none())
         || info.animation_control.is_some()
     {
         return Ok(failed());
     }
     let (color, depth) = reader.output_color_type();
-    let raw = sample_kind.is_some();
+    let raw = layout.is_some();
     let transparency = info.trns.as_deref().and_then(|key| match key {
         [v] => Some(i32::from(*v)),
         [hi, lo] => Some(i32::from(u16::from_be_bytes([*hi, *lo]))),
         _ => None,
     });
-    let kind = if let Some(kind) = sample_kind {
-        if existing && !matches!(target, 10..=15) {
+    let interlaced = info.interlaced;
+    let kind = if selection.is_some() && existing {
+        target
+    } else if let Some(gray) = layout {
+        let kind = gray.kind;
+        if existing && !gray.accepts(target) {
             return Ok((template, 0, 0, 0, 0, -2));
         }
         if !existing && target != 0 && target != kind {
@@ -91,19 +99,47 @@ pub(super) fn read<T>(
     } else {
         (x.dst + x.count, y.dst + y.count)
     };
-    let ty = template.ty(&*c)?;
-    let pre = ArrayRefPre::new(&mut *c, ty);
-    let result = ArrayRef::new(
-        &mut *c,
-        &pre,
-        &Val::I32(0),
-        (w * h) as u32 + if existing { 8 } else { 0 },
-    )?;
-    if existing {
-        result.copy_i32_range_from_slice(&mut *c, (w * h) as u32, &pass_mask(x, y, min, count))?;
-    }
+    let mapping = if let Some(extra) = selection {
+        match bands::Mapping::new(info, kind, extra, src.legacy_png) {
+            Ok(mapping) => Some(mapping),
+            Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+        }
+    } else {
+        None
+    };
+    let direct = mapping.is_some() && existing;
+    let (result, base, stride) = if direct {
+        let Some((base, stride)) =
+            bands::destination(options, selection.unwrap(), template.len(&*c)?)
+        else {
+            return Ok(failed());
+        };
+        (template, base, stride)
+    } else {
+        let ty = template.ty(&*c)?;
+        let pre = ArrayRefPre::new(&mut *c, ty);
+        let result = ArrayRef::new(
+            &mut *c,
+            &pre,
+            &Val::I32(0),
+            (w * h) as u32 + if existing { 8 } else { 0 },
+        )?;
+        if existing {
+            result.copy_i32_range_from_slice(
+                &mut *c,
+                (w * h) as u32,
+                &pass_mask(x, y, min, count),
+            )?;
+        }
+        (result, 0, w)
+    };
     let mut chunk = [0i32; 4096];
-    for (pass, &(x0, y0, dx, dy)) in png_output::ADAM7.iter().enumerate() {
+    let passes: &[_] = if interlaced {
+        &png_output::ADAM7
+    } else {
+        &[(0, 0, 1, 1)]
+    };
+    for (pass, &(x0, y0, dx, dy)) in passes.iter().enumerate() {
         if pass as i32 >= min.saturating_add(count) {
             break;
         }
@@ -129,7 +165,9 @@ pub(super) fn read<T>(
                 continue;
             }
             let data = row.data();
-            let offset = if existing {
+            let offset = if direct {
+                base + (j + y.dst) * stride + x.dst
+            } else if existing {
                 j * w
             } else {
                 (j + y.dst) * w + x.dst
@@ -139,7 +177,9 @@ pub(super) fn read<T>(
             for first in (column..x.count).step_by(chunk.len()) {
                 let len = chunk.len().min(x.count - first);
                 let dst = (offset + first) as u32;
-                if step > 1 {
+                if direct {
+                    result.copy_i32_range_to_slice(&mut *c, dst, &mut chunk[..len])?;
+                } else if step > 1 {
                     if pass as i32 == min || y0 != 0 {
                         chunk[..len].fill(0);
                     } else {
@@ -150,13 +190,10 @@ pub(super) fn read<T>(
                     let sx = x.start + (first + i) * x.step;
                     let px = &mut chunk[i];
                     let col = sx / dx;
-                    *px = if raw {
-                        let value = Samples::row_sample(kind, data, col);
-                        if existing {
-                            Samples::scale(kind, value, target)
-                        } else {
-                            value
-                        }
+                    *px = if let Some(ref mapping) = mapping {
+                        mapping.transfer(data, col, *px)
+                    } else if let Some(gray) = layout {
+                        gray.sample(data, col, if existing { target } else { kind })
                     } else {
                         let pos = col * color.samples();
                         let (r, g, b, a) = match color {
@@ -188,6 +225,8 @@ pub(super) fn read<T>(
     }
     let status = if !existing {
         kind
+    } else if direct {
+        javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
     } else if raw {
         SPARSE_SAMPLE
     } else {

@@ -1,5 +1,5 @@
-//! Per-runtime exports. A local call keeps the guest receiver, so neither a
-//! serialized argument stream nor a transport socket is involved.
+//! Per-runtime export table keyed by guest identity. A new export always
+//! receives a fresh revocable reference, even if the server is reused.
 use super::*;
 use crate::wasm::bytecode::collections::{self, Class as Collection};
 
@@ -24,6 +24,18 @@ pub(super) fn return_exported<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    substitute(0, 1, W::Return, l, c)
+}
+
+// Marshal exported receivers as their current stubs on a registry call.
+// A registry accessed directly in its own VM still sees the original value.
+pub(super) fn substitute<R: Read + Seek>(
+    value: u32,
+    tmp: u32,
+    consume: W<'static>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     let slot = global(l);
     c.extend([
         W::GlobalGet(slot),
@@ -31,21 +43,24 @@ pub(super) fn return_exported<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::GlobalGet(slot),
-        W::LocalGet(0),
+        W::LocalGet(value),
         W::Call(virtual_call(TABLE, "get", GET, l)?),
-        W::LocalTee(1),
+        W::LocalTee(tmp),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(1),
-        W::Return,
-        W::End,
-        W::End,
     ]);
+    field(
+        l.classes.load_builtin(builtin(LocalRef)),
+        local_ref::STUB,
+        tmp,
+        c,
+    );
+    c.extend([consume, W::End, W::End]);
     Ok(())
 }
 
-fn fail<R: Read + Seek>(
+pub(super) fn fail<R: Read + Seek>(
     class: u32,
     kind: Class,
     msg: &str,
@@ -84,7 +99,7 @@ impl Op {
         let tmp = match self {
             Self::Unexport => {
                 registry::unexport_registry(l, c)?;
-                // Local dispatch has no outstanding transport calls to drain.
+                let ty = l.classes.load_builtin(builtin(LocalRef));
                 c.extend([
                     W::GlobalGet(slot),
                     W::RefIsNull,
@@ -93,27 +108,33 @@ impl Op {
                     W::Else,
                     W::GlobalGet(slot),
                     W::LocalGet(0),
-                    W::Call(virtual_call(TABLE, "remove", GET, l)?),
+                    W::Call(virtual_call(TABLE, "get", GET, l)?),
+                    W::LocalTee(2),
                     W::RefIsNull,
                     W::End,
                     W::If(BlockType::Empty),
                 ]);
                 fail(class, NoSuchObjectException, "object not exported", 2, l, c)?;
-                c.extend([W::End, W::I32Const(1)]);
+                c.extend([W::End, W::LocalGet(1), W::I32Eqz, W::If(BlockType::Empty)]);
+                field(ty, local_ref::CALLS, 2, c);
+                c.extend([
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::Return,
+                    W::End,
+                    W::End,
+                    W::GlobalGet(slot),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(TABLE, "remove", GET, l)?),
+                    W::Drop,
+                ]);
+                local_ref::revoke(ty, 2, c);
+                c.push(W::I32Const(1));
                 return Ok(vec![PAYLOAD]);
             }
             Self::Legacy => {
                 nonnull(0, l, c);
-                // The deprecated one-argument overload requires a generated _Stub.
-                fail(
-                    class,
-                    StubNotFoundException,
-                    "static stub not found",
-                    1,
-                    l,
-                    c,
-                )?;
-                return Ok(vec![PAYLOAD]);
+                1
             }
             Self::Clone => {
                 let (clone, _) = l.special_call(
@@ -154,20 +175,51 @@ impl Op {
             W::LocalGet(tmp),
             W::GlobalSet(slot),
             W::End,
-            // Identity keys bypass application-defined equals and hashCode.
             W::GlobalGet(slot),
             W::LocalGet(0),
-            W::LocalGet(0),
-            W::Call(virtual_call(TABLE, "put", PUT, l)?),
-            W::RefIsNull,
-            W::I32Eqz,
+            W::Call(virtual_call(
+                TABLE,
+                "containsKey",
+                "(Ljava/lang/Object;)Z",
+                l,
+            )?),
             W::If(BlockType::Empty),
         ]);
         fail(class, ExportException, "object already exported", tmp, l, c)?;
         c.push(W::End);
-        if !matches!(self, Self::Init(_)) {
-            c.push(W::LocalGet(0));
+        let filter = matches!(self, Self::Export(3 | 5)).then_some(tmp - 1);
+        let locals = local_ref::create(class, tmp, filter, matches!(self, Self::Legacy), l, c)?;
+        c.extend([
+            W::GlobalGet(slot),
+            W::LocalGet(0),
+            W::LocalGet(tmp),
+            W::Call(virtual_call(TABLE, "put", PUT, l)?),
+            W::Drop,
+        ]);
+        let remote_object = l.classes.load_builtin(builtin(RemoteObject));
+        c.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(wasm_encoder::HeapType::Concrete(remote_object)),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            cast(remote_object),
+            W::LocalGet(tmp),
+            W::StructSet {
+                struct_type_index: remote_object,
+                field_index: 0,
+            },
+            W::End,
+        ]);
+        match self {
+            Self::Init(_) => {}
+            Self::Clone => c.push(W::LocalGet(0)),
+            _ => field(
+                l.classes.load_builtin(builtin(LocalRef)),
+                local_ref::STUB,
+                tmp,
+                c,
+            ),
         }
-        Ok(vec![PAYLOAD])
+        Ok(locals)
     }
 }

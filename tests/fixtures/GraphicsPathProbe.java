@@ -6,7 +6,6 @@ public class GraphicsPathProbe implements Shape {
     private final int winding;
     private final double[][] points;
     int calls;
-    static boolean exactBounds;
     GraphicsPathProbe(int winding, double[][] points) {
         this.winding = winding;
         this.points = points;
@@ -54,15 +53,11 @@ public class GraphicsPathProbe implements Shape {
         Shape saved = g.getClip();
         if (crop != 0) {
             // Area may move a curve intersection just below an integer edge.
-            // Pass an argument to inspect the resulting integer enclosure.
             Rectangle2D b = saved.getBounds2D();
             if (Math.abs(b.getX() - 2) > 0.000001 || Math.abs(b.getY() - 2) > 0.000001 ||
                 Math.abs(b.getWidth() - 8) > 0.000001 || Math.abs(b.getHeight() - 6) > 0.000001)
                 throw new AssertionError();
-            if (exactBounds) {
-                Rectangle bounds = saved.getBounds();
-                System.out.println(bounds.x + "/" + bounds.y + "/" + bounds.width + "/" + bounds.height);
-            }
+            printBounds(saved.getBounds());
         }
         g.setClip(null);
         g.setClip(saved);
@@ -74,6 +69,37 @@ public class GraphicsPathProbe implements Shape {
             System.out.print(row + " ");
         }
         System.out.println();
+    }
+
+    static void printBounds(Rectangle b) {
+        System.out.println(b.x + "/" + b.y + "/" + b.width + "/" + b.height);
+    }
+
+    static void curveBounds(Shape shape) {
+        Graphics2D g = new BufferedImage(12, 10, BufferedImage.TYPE_INT_ARGB).createGraphics();
+        for (int left = 1; left <= 5; left++) {
+            for (int bottom = 7; bottom <= 10; bottom++) {
+                g.setClip(shape);
+                g.clipRect(left, 2, 12 - 2 * left, bottom - 2);
+                printBounds(g.getClipBounds());
+                Shape snapshot = g.getClip();
+                printBounds(snapshot.getBounds());
+                System.out.println(snapshot.getBounds2D().getX());
+                if (left == 2 || left == 3) {
+                    // The contour may be traversed in either direction.
+                    PathIterator it = snapshot.getPathIterator(null);
+                    double[] coords = new double[6];
+                    while (!it.isDone()) {
+                        if (it.currentSegment(coords) == PathIterator.SEG_QUADTO && coords[0] < 6) {
+                            System.out.println(coords[0] + "/" + coords[1]);
+                        }
+                        it.next();
+                    }
+                }
+                printBounds(g.getClipBounds());
+            }
+        }
+        g.dispose();
     }
 
     static void iterate(Shape shape) {
@@ -105,7 +131,6 @@ public class GraphicsPathProbe implements Shape {
     }
 
     public static void main(String[] args) {
-        exactBounds = args.length > 0;
         double[][] rings = {{0,1,1},{1,11,1},{1,11,9},{1,1,9},{4},
                             {0,4,3},{1,8,3},{1,8,7},{1,4,7},{4}};
         for (int rule = 0; rule < 2; rule++) {
@@ -129,5 +154,6 @@ public class GraphicsPathProbe implements Shape {
         lens.points[0][1] = 1;
         pixels(lens, 0);
         pixels(lens, 1);
+        curveBounds(lens);
     }
 }

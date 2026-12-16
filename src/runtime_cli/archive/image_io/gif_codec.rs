@@ -2,8 +2,9 @@
 //! binary transparency and incremental octree reduction before GIF LZW.
 use super::*;
 use gif::{Encoder, Frame};
+use javawc::wasm::archive_runtime::image_storage::GRAY_INDEXED;
 
-const PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
+pub(super) const PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
 
 // Keep one byte per pixel on the host. Feeding one full buffer to the LZW
 // decoder avoids short reads at row boundaries in highly compressed images.
@@ -12,7 +13,7 @@ pub(super) struct Indexed {
     height: usize,
     interlaced: bool,
     row_step: usize,
-    alpha: bool,
+    kind: i32,
     colors: [i32; 256],
     indices: Vec<u8>,
 }
@@ -105,7 +106,7 @@ impl Indexed {
     }
 
     pub(super) fn kind(&self) -> i32 {
-        if self.alpha { 6 } else { 5 }
+        self.kind
     }
 }
 
@@ -130,7 +131,23 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
         return None;
     }
     let mut colors = [0; 256];
-    for (index, &[r, g, b]) in reader.palette().ok()?.as_chunks::<3>().0.iter().enumerate() {
+    let table = reader.palette().ok()?;
+    let kind = if transparent.is_some() {
+        6
+    } else if table == [0, 0, 0, 255, 255, 255] {
+        12
+    } else if table == gray_png::DEFAULT_PALETTE.as_slice() {
+        13
+    } else if table == gray_png::GRAYS.as_slice() {
+        GRAY_INDEXED
+    } else {
+        5
+    };
+    for (index, &[r, g, b]) in table.as_chunks::<3>().0.iter().enumerate() {
+        if matches!(kind, 12 | 13 | GRAY_INDEXED) {
+            colors[index] = index as i32;
+            continue;
+        }
         let a = if transparent.is_some() && transparent != Some(index as u8) {
             255
         } else {
@@ -143,7 +160,7 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
         height,
         interlaced,
         row_step,
-        alpha: transparent.is_some(),
+        kind,
         colors,
         indices,
     })
@@ -176,12 +193,7 @@ pub(super) fn decode<T: 'static>(
             }
         }
     }
-    Ok((
-        result,
-        frame.width as i32,
-        frame.height as i32,
-        if frame.alpha { 6 } else { 5 },
-    ))
+    Ok((result, frame.width as i32, frame.height as i32, frame.kind))
 }
 
 #[derive(Default)]
@@ -360,15 +372,58 @@ pub(super) fn encode(
     } else {
         indices
     };
+    encode_frame(
+        width,
+        height,
+        pixels,
+        interlaced,
+        &table,
+        palette.transparent,
+    )
+}
+
+// Already in GIF pass order. Reuse the standard palette and bypass the
+// truecolor octree, including for images with only a few distinct indices.
+pub(super) fn encode_samples(
+    width: i32,
+    height: i32,
+    indices: &[u8],
+    interlaced: bool,
+    kind: i32,
+) -> Option<Vec<u8>> {
+    let table: &[u8] = match kind {
+        10 | GRAY_INDEXED => gray_png::GRAYS.as_slice(),
+        12 => &[0, 0, 0, 255, 255, 255],
+        13 => gray_png::DEFAULT_PALETTE.as_slice(),
+        _ => return None,
+    };
+    encode_frame(
+        width.try_into().ok()?,
+        height.try_into().ok()?,
+        indices,
+        interlaced,
+        table,
+        false,
+    )
+}
+
+fn encode_frame(
+    width: u16,
+    height: u16,
+    pixels: &[u8],
+    interlaced: bool,
+    table: &[u8],
+    transparent: bool,
+) -> Option<Vec<u8>> {
     let frame = Frame {
         width,
         height,
         interlaced,
-        transparent: palette.transparent.then_some(0),
+        transparent: transparent.then_some(0),
         buffer: std::borrow::Cow::Borrowed(pixels),
         ..Frame::default()
     };
-    let mut writer = Encoder::new(Vec::new(), width, height, &table).ok()?;
+    let mut writer = Encoder::new(Vec::new(), width, height, table).ok()?;
     writer.write_frame(&frame).ok()?;
     writer.into_inner().ok()
 }
@@ -376,7 +431,6 @@ pub(super) fn encode(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn reduce_and_reuse_nodes_across_the_color_cube() {
         let mut palette = Palette::default();

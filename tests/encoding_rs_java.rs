@@ -25,6 +25,8 @@ fn labels() {
 fn java_round_trip() {
     for (label, bytes, expected) in [
         ("CESU-8", &[0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80][..], "😀"),
+        ("x-EUC-TW", &[0x8e, 0xa4, 0xa1, 0xa1], "\u{20086}"),
+        ("x-IBM964", &[0x8e, 0xac, 0xa1, 0xa1], "\u{e000}"),
         ("Shift_JIS", &[0x81, 0x60][..], "〜"),
         ("windows-31j", &[0x81, 0x60], "～"),
         ("ISO-8859-1", &[0x80], "\u{80}"),
@@ -46,6 +48,8 @@ fn java_round_trip() {
         ("x-SJIS_0213", &[0xf0, 0x40], "𠂉"),
         ("x-ISCII91", &[0xa1, 0xe9], "ॐ"),
         ("x-ISCII91", &[0xe8, 0xe8], "\u{094d}\u{200c}"),
+        ("x-ISO-2022-CN-GB", b"\x1b$)A\x0eVP", "中"),
+        ("x-ISO-2022-CN-CNS", b"\x1b$*H\x1bN!!", "\u{4e42}"),
         ("ISO-2022-KR", b"\x1b$)C\x0e0!", "가"),
         ("ISO-2022-JP", b"\x1b$BF|K\\\x1b(B", "日本"),
         ("ISO-2022-JP-2", b"\x1b$(D\x22\x71\x1b(B", "№"),
@@ -264,4 +268,63 @@ fn iso2022kr_transitions() {
     );
     assert_eq!(&bytes, b"\x1b$)C\x0e0!\x0f\n\x1b$)C\x0e0!");
     assert_eq!(kr.decode_without_bom_handling(&bytes).0, "가\n가");
+}
+
+#[test]
+fn iso2022cn_transitions() {
+    let cn = Encoding::for_label(b"csISO2022CN").unwrap();
+    let data = b"\x1b$)G\x0eDc\x1bN!!VP\x0f\x1bO!!";
+    for split in 0..=data.len() {
+        let mut decoder = cn.new_decoder_without_bom_handling();
+        let mut output = [0; 8];
+        let (r, n, w, bad) = decoder.decode_to_utf16(&data[..split], &mut output, false);
+        assert_eq!((r, n, bad), (CoderResult::InputEmpty, split, false));
+        let (r, n, z, bad) = decoder.decode_to_utf16(&data[split..], &mut output[w..], true);
+        assert_eq!(
+            (r, n, bad),
+            (CoderResult::InputEmpty, data.len() - split, false)
+        );
+        assert_eq!(String::from_utf16(&output[..w + z]).unwrap(), "中乂中丨");
+    }
+    let mut encoder = Encoding::for_label(b"ISO2022CN_CNS").unwrap().new_encoder();
+    let mut out = [0; 8];
+    assert_eq!(
+        encoder.encode_from_utf8("乂", &mut out[..7], false),
+        (CoderResult::OutputFull, 0, 0, false)
+    );
+    assert_eq!(
+        encoder.encode_from_utf8("乂", &mut out, true),
+        (CoderResult::InputEmpty, 3, 8, false)
+    );
+    assert_eq!(&out, b"\x1b$*H\x1bN!!");
+}
+
+#[test]
+fn jis_auto_detect() {
+    let auto = Encoding::for_label(b"JISAutoDetect").unwrap();
+    for (input, expected) in [
+        (&b"abc"[..], "abc"),
+        (b"\x1b$B$\x22\x1b(B", "あ"),
+        (b"\x82\xa0", "あ"),
+        (b"\xa4\xa2\xa4\xa4", "あい"),
+        // The distinguishing kana lie beyond the raw decoder's byte buffer.
+        (b"\xa4\xa2abcde\xa4\xa4", "あabcdeい"),
+    ] {
+        assert_eq!(
+            auto.decode_without_bom_handling_and_without_replacement(input)
+                .unwrap(),
+            expected
+        );
+    }
+    let mut decoder = auto.new_decoder_without_bom_handling();
+    let mut out = [0; 8];
+    assert_eq!(
+        decoder.decode_to_utf16(&[0x82], &mut out, false),
+        (CoderResult::InputEmpty, 1, 0, false)
+    );
+    assert_eq!(
+        decoder.decode_to_utf16(&[0xa0], &mut out, true),
+        (CoderResult::InputEmpty, 1, 1, false)
+    );
+    assert_eq!(out[0], 0x3042);
 }

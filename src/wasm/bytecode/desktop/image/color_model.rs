@@ -59,7 +59,7 @@ impl Format {
     }
 
     fn has_alpha(self) -> bool {
-        self.sizes.len() == 4
+        matches!(self.sizes.len(), 2 | 4)
     }
 }
 
@@ -68,7 +68,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; 15] = [
+const FORMATS: [Format; 18] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -84,6 +84,9 @@ const FORMATS: [Format; 15] = [
     Format::other(IndexColorModel, 8, 0, RGB, false),
     Format::other(IndexColorModel, 2, 0, RGB, false),
     Format::other(IndexColorModel, 4, 0, RGB, false),
+    Format::other(ComponentColorModel, 16, 0, &[8, 8], false),
+    Format::other(ComponentColorModel, 32, 1, &[16, 16], false),
+    Format::other(IndexColorModel, 8, 0, RGB, false),
 ];
 
 #[derive(Clone, Copy)]
@@ -240,9 +243,13 @@ impl Method {
                 read(class, FORMAT, code);
                 code.extend([W::I32Const(gray::BYTE_GRAY), W::I32Eq]);
                 read(class, FORMAT, code);
+                code.extend([W::I32Const(gray::SHORT_GRAY), W::I32Eq, W::I32Or]);
+                read(class, FORMAT, code);
                 code.extend([
-                    W::I32Const(gray::SHORT_GRAY),
-                    W::I32Eq,
+                    W::I32Const(gray::GRAY_ALPHA8),
+                    W::I32Sub,
+                    W::I32Const(2),
+                    W::I32LtU,
                     W::I32Or,
                     W::Select,
                     W::Call(get_instance),

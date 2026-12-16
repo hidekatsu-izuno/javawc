@@ -519,7 +519,7 @@ fn read<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) -> Resul
     ))
 }
 
-pub(super) fn resolve_class<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn resolve_class<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {

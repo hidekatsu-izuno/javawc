@@ -45,10 +45,30 @@ public class CharsetConversionProbe {
         reversedMark(StandardCharsets.UTF_16, (byte)-2, (byte)-1, (byte)-1, (byte)-2);
         check(SETS[0], (byte)0xed, (byte)0xa0, (byte)0x80);
         check(SETS[2], (byte)0xd8, (byte)0, (byte)0, (byte)65);
+        // Leading three-byte UTF-8 runs around the bulk conversion threshold.
+        for (int length : new int[]{30, 31, 32, 33, 4096}) {
+            char[] units = new char[length];
+            String edges = "\u0800日\ud7ff\ue000\uffff";
+            for (int i = 0; i < length; i++) units[i] = edges.charAt(i % edges.length());
+            String prefix = new String(units);
+            for (String tail : new String[]{"", "A", "é", "🙂", "🙂日本A"}) {
+                check(SETS[0], (prefix + tail).getBytes(SETS[0]));
+            }
+            byte[] broken = (prefix + "abc" + prefix).getBytes(SETS[0]);
+            broken[length * 3] = (byte) 0xff;
+            check(SETS[0], broken);
+        }
         int seed = 31;
         char[] allChars = new char[65536];
         for (int i = 0; i < allChars.length; i++) allChars[i] = (char)i;
         String full = new String(allChars);
+        String triples = full.substring(0x800, 0xd800) + full.substring(0xe000);
+        byte[] utf8 = triples.getBytes(StandardCharsets.UTF_8);
+        if (utf8.length != triples.length() * 3 ||
+            !triples.equals(new String(utf8, StandardCharsets.UTF_8))) {
+            throw new AssertionError("three-byte UTF-8 round trip");
+        }
+        check(StandardCharsets.UTF_8, utf8);
         byte[] allBytes = new byte[256];
         for (int i = 0; i < allBytes.length; i++) allBytes[i] = (byte)i;
         for (Charset cs : SETS) {

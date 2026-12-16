@@ -1,5 +1,11 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
+pub mod rmi {
+    // Only used by RmiRegistryCall. The flag describes the bound reference,
+    // independent of the connection used to send the registry update.
+    pub const TLS_TARGET: i32 = 1 << 8;
+}
+
 pub mod bidi {
     pub const LENGTH: i32 = 0;
     pub const BASE: i32 = 1;
@@ -26,14 +32,22 @@ pub mod collation_cursor {
 pub mod filesystem;
 pub mod form_url;
 pub(crate) mod gregorian;
-// Internal BufferedImage storage codes. Both expose TYPE_BYTE_BINARY to Java.
+// Internal BufferedImage storage codes. GRAY2 and GRAY4 expose TYPE_BYTE_BINARY.
 pub mod image_storage {
     pub const GRAY2: i32 = 14;
     pub const GRAY4: i32 = 15;
+    // TYPE_CUSTOM. The low half holds linear gray, the high half holds alpha.
+    pub const GRAY_ALPHA8: i32 = 16;
+    pub const GRAY_ALPHA16: i32 = 17;
+    // TYPE_BYTE_INDEXED with the 256-entry sRGB gray ramp.
+    pub const GRAY_INDEXED: i32 = 18;
     // Only for reads into an existing destination. Eight trailing row
     // masks select the pixels to update in the repeating Adam7 grid.
     pub const SPARSE_RGB:i32=256;
     pub const SPARSE_SAMPLE:i32=257;
+    // The host updated the supplied destination array directly.
+    pub const BANDS_WRITTEN: i32 = 258;
+    pub const BAND_OPTIONS: usize = 28;
 }
 pub mod input_stream_reader;
 pub mod instant;
@@ -2061,6 +2075,20 @@ pub enum Import {
     NioMatcherCreate,
     NioMatcherMatches,
     RmiName,
+    RmiEndpoint,
+    RmiRegistryList,
+    RmiRegistryCall,
+    RmiRegistryBind,
+    RmiLookup,
+    RmiInvoke,
+    RmiInvokeTracked,
+    RmiDgcAck,
+    RmiRegistryAck,
+    RmiDgcRegister,
+    RmiDgcTls,
+    RmiDgcStream,
+    RmiRefParts,
+    RmiRefToken,
     UriCheck,
     UriCheckVersioned,
     UriCheckServer,
@@ -2287,6 +2315,8 @@ pub enum Import {
     StaxSnapshot,
     StaxLocation,
     StaxPrefixes,
+    StaxOutput,
+    StaxWrite,
     StaxClose,
     XmlCopy,
     XmlSchemaCopy,
@@ -2937,11 +2967,12 @@ pub enum Import {
 
 impl Import {
     // Java 8 and 11 share UTF-16 behavior, but disagree on the
-    // x-eucJP-Open mapping. Keep old imports usable by existing modules.
+    // x-eucJP-Open mapping and JISAutoDetect overflow behavior.
     pub fn java8_decode_name(self) -> Option<&'static str> {
         Some(match self {
             Self::ImageReaderOpen => "image-reader-open-java8",
             Self::TextDecode => "text-decode-java8",
+            Self::CharsetDecoderStep => "charset-decoder-step-java8",
             Self::StreamBufferText => "stream-buffer-text-java8",
             Self::InputReaderOpen => "input-reader-open-java8",
             _ => return None,
@@ -3534,6 +3565,20 @@ impl Import {
             Self::NioMatcherCreate => "nio-matcher-create",
             Self::NioMatcherMatches => "nio-matcher-matches",
             Self::RmiName => "rmi-name",
+            Self::RmiEndpoint => "rmi-endpoint",
+            Self::RmiRegistryList => "rmi-registry-list",
+            Self::RmiRegistryCall => "rmi-registry-call",
+            Self::RmiRegistryBind => "rmi-registry-bind",
+            Self::RmiLookup => "rmi-lookup",
+            Self::RmiInvoke => "rmi-invoke",
+            Self::RmiInvokeTracked => "rmi-invoke-tracked",
+            Self::RmiDgcAck => "rmi-dgc-ack",
+            Self::RmiRegistryAck => "rmi-registry-ack",
+            Self::RmiDgcRegister => "rmi-dgc-register",
+            Self::RmiDgcTls => "rmi-dgc-tls",
+            Self::RmiDgcStream => "rmi-dgc-stream",
+            Self::RmiRefParts => "rmi-ref-parts",
+            Self::RmiRefToken => "rmi-ref-token",
             Self::UriCheck => "uri-check",
             Self::UriCheckVersioned => "uri-check-versioned",
             Self::UriCheckServer => "uri-check-server",
@@ -3775,6 +3820,8 @@ impl Import {
             Self::StaxSnapshot => "stax-snapshot",
             Self::StaxLocation => "stax-location",
             Self::StaxPrefixes => "stax-prefixes",
+            Self::StaxOutput => "stax-output",
+            Self::StaxWrite => "stax-write",
             Self::StaxClose => "stax-close",
             Self::XmlCopy => "xml-copy",
             Self::XmlSchemaCopy => "xml-schema-copy",
@@ -5635,6 +5682,26 @@ impl Import {
             Self::NioMatcherMatches => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::UriCheckVersioned => (&[ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
             Self::RmiName => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
+            Self::RmiEndpoint => (&[ARRAY_REF], &[I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY]),
+            Self::RmiLookup => (
+                &[ARRAY_REF, I32, EXTERN, ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF],
+                &[I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
+            ),
+            Self::RmiRefParts => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF, I32]),
+            Self::RmiRefToken => (&[ARRAY_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::RmiDgcRegister => (&[ARRAY_REF], &[EXTERN]),
+            Self::RmiDgcTls => (&[ARRAY_REF, EXTERN], &[EXTERN]),
+            Self::RmiDgcStream => (&[ARRAY_REF, EXTERN], &[EXTERN]),
+            Self::RmiInvokeTracked => (&[ARRAY_REF, I64, EXTERN, ARRAY_REF], &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
+            Self::RmiDgcAck => (&[ARRAY_REF, EXTERN, ARRAY_REF], &[]),
+            Self::RmiRegistryAck => (&[ARRAY_REF, I32, EXTERN, ARRAY_REF], &[]),
+            Self::RmiInvoke => (&[ARRAY_REF, I64, EXTERN, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::RmiRegistryBind => (&[ARRAY_REF, I32, EXTERN, I32, ARRAY_REF], &[I32]),
+            Self::RmiRegistryCall => (
+                &[ARRAY_REF, I32, EXTERN, I32, ARRAY_REF, NULLABLE_ARRAY, I32],
+                &[I32, NULLABLE_ARRAY, I32],
+            ),
+            Self::RmiRegistryList => (&[ARRAY_REF, I32, EXTERN, ARRAY_REF, STRUCT_REF], &[I32, NULLABLE_ARRAY]),
             Self::UriCheck | Self::UriCheckServer => (&[ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::UriAuthorityParts => (
                 &[
@@ -6080,6 +6147,11 @@ impl Import {
                     ARRAY_REF,
                 ],
                 &[I32, NULLABLE_ARRAY],
+            ),
+            Self::StaxOutput => (&[I32], &[EXTERN_REF]),
+            Self::StaxWrite => (
+                &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
+                &[NULLABLE_ARRAY],
             ),
             Self::StaxClose => (&[EXTERN_REF], &[]),
             Self::StaxCopyText => (&[EXTERN_REF, ARRAY_REF, I32, I32, I32], &[I32]),
@@ -7644,6 +7716,24 @@ pub mod sax {
 
 /// XMLStreamReader event types, cursor operations and query selectors.
 pub mod stax {
+    pub mod output {
+        pub const START: i32 = 0;
+        pub const EMPTY: i32 = 1;
+        pub const END: i32 = 2;
+        pub const ATTR: i32 = 3;
+        pub const NS: i32 = 4;
+        pub const BIND: i32 = 5;
+        pub const PREFIX: i32 = 6;
+        pub const DOC: i32 = 7;
+        pub const END_DOC: i32 = 8;
+        pub const TEXT: i32 = 9;
+        pub const RAW: i32 = 10;
+        pub const CDATA: i32 = 11;
+        pub const COMMENT: i32 = 12;
+        pub const ENTITY: i32 = 13;
+        pub const PI: i32 = 14;
+    }
+
     // XmlSchemaEvent only. SAX reports mappings before their start tag.
     pub const SAX_PREFIX_MAPPING: i32 = -13;
     pub const SAX_ATTRIBUTE: i32 = -10;

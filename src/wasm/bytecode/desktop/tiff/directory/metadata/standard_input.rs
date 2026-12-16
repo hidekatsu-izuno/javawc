@@ -169,6 +169,9 @@ pub(in super::super) fn emit<R: Read + Seek>(
     when(GROUP, "Chroma", l, c);
     when(NAME, "ColorSpaceType", l, c);
     attribute("name", l, c)?;
+    // A missing color space (-1) permits BlackIsZero to imply grayscale.
+    // An explicit but unknown space (-2) does not.
+    c.extend([W::I32Const(-2), W::LocalSet(PHOTO)]);
     map(
         &[
             ("GRAY", 1),
@@ -299,6 +302,7 @@ pub(in super::super) fn emit<R: Read + Seek>(
             ("CCITT T.4", 3),
             ("CCITT T.6", 4),
             ("LZW", 5),
+            ("Old JPEG", 6),
             ("JPEG", 7),
             ("ZLib", 8),
             ("PackBits", 32773),
@@ -786,7 +790,9 @@ pub(in super::super) fn emit<R: Read + Seek>(
         W::LocalGet(WHITE),
         W::LocalGet(PHOTO),
         W::I32Const(1),
-        W::I32LeS,
+        W::I32Add,
+        W::I32Const(2),
+        W::I32LeU,
         W::I32And,
         W::If(BlockType::Empty),
         W::I32Const(0),

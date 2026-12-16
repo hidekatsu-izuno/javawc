@@ -1,8 +1,11 @@
 //! Java XMLStreamReader methods backed by the archive runtime cursor.
 
 mod events;
+mod input;
 mod metadata;
+mod output;
 mod qname;
+mod util;
 
 use super::*;
 use crate::wasm::{
@@ -24,6 +27,7 @@ const SET_PROPERTY: &str = "(Ljava/lang/String;Ljava/lang/Object;)V";
 const INDEXED_STRING: &str = "(I)Ljava/lang/String;";
 const READ_CALLBACK: &str =
     "(Ljavawc/internal/FastXmlStreamReader;Ljava/lang/Object;I)Ljava/lang/Throwable;";
+const ALLOCATOR: &str = "javax.xml.stream.allocator";
 const COALESCING: &str = "javax.xml.stream.isCoalescing";
 const NAMESPACE_AWARE: &str = "javax.xml.stream.isNamespaceAware";
 
@@ -37,9 +41,14 @@ const NO_REF: W<'static> = W::RefNull(NULL_REF);
 pub(super) enum Method {
     Abstract,
     Factory(u16),
+    EventFactory(u16),
+    OutputFactory(u16),
+    Output(output::Op),
     Constructor,
     FactoryProperty(Property),
     ReaderProperty,
+    SetCallback(u32),
+    Input(input::Op),
     Create(bool, SourceInfo),
     Advance(i32),
     Read,
@@ -61,6 +70,7 @@ pub(super) enum Method {
     Null,
     QName(qname::Method),
     Events(events::Op),
+    Delegate(util::Delegate),
 }
 
 #[derive(Clone, Copy)]
@@ -89,7 +99,14 @@ pub(super) enum Property {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (XmlInputFactory, "<init>", "()V") => Self::Constructor,
+        (XmlEventAllocator, "newInstance", "()Ljavax/xml/stream/util/XMLEventAllocator;") => Self::Abstract,
+        (XmlEventAllocator, "allocate", "(Ljavax/xml/stream/XMLStreamReader;)Ljavax/xml/stream/events/XMLEvent;") => Self::Abstract,
+        (XmlEventAllocator, "allocate", "(Ljavax/xml/stream/XMLStreamReader;Ljavax/xml/stream/util/XMLEventConsumer;)V") => Self::Abstract,
+        (XmlEventFactory, "newFactory" | "newInstance", "()Ljavax/xml/stream/XMLEventFactory;") => Self::EventFactory(8),
+        (XmlEventFactory, "newDefaultFactory", "()Ljavax/xml/stream/XMLEventFactory;") => Self::EventFactory(9),
+        (XmlOutputFactory, "newFactory" | "newInstance", "()Ljavax/xml/stream/XMLOutputFactory;") => Self::OutputFactory(8),
+        (XmlOutputFactory, "newDefaultFactory", "()Ljavax/xml/stream/XMLOutputFactory;") => Self::OutputFactory(9),
+        (XmlOutputFactory | XmlEventFactory | XmlInputFactory, "<init>", "()V") => Self::Constructor,
         (XmlInputFactory, "newFactory" | "newInstance", FACTORY) => Self::Factory(8),
         (XmlInputFactory, "newDefaultFactory", FACTORY) => Self::Factory(9),
         (XmlInputFactory, "createXMLStreamReader", CHAR_READER | BYTE_READER | ENCODED_READER | IDENTIFIED_CHAR_READER | IDENTIFIED_BYTE_READER) => Self::Abstract,
@@ -98,6 +115,18 @@ impl Method {
         (XmlInputFactoryImpl, "createXMLStreamReader", ENCODED_READER) => Self::Create(false, SourceInfo::Encoding),
         (XmlInputFactoryImpl, "createXMLStreamReader", IDENTIFIED_CHAR_READER) => Self::Create(true, SourceInfo::SystemId),
         (XmlInputFactoryImpl, "createXMLStreamReader", IDENTIFIED_BYTE_READER) => Self::Create(false, SourceInfo::SystemId),
+        (XmlInputFactory, "getXMLReporter", "()Ljavax/xml/stream/XMLReporter;") => Self::Abstract,
+        (XmlInputFactory, "setXMLReporter", "(Ljavax/xml/stream/XMLReporter;)V") => Self::Abstract,
+        (XmlInputFactory, "getXMLResolver", "()Ljavax/xml/stream/XMLResolver;") => Self::Abstract,
+        (XmlInputFactory, "setXMLResolver", "(Ljavax/xml/stream/XMLResolver;)V") => Self::Abstract,
+        (XmlInputFactoryImpl, "getXMLReporter", "()Ljavax/xml/stream/XMLReporter;") => Self::Field(2),
+        (XmlInputFactoryImpl, "setXMLReporter", "(Ljavax/xml/stream/XMLReporter;)V") => Self::SetCallback(2),
+        (XmlInputFactoryImpl, "getXMLResolver", "()Ljavax/xml/stream/XMLResolver;") => Self::Field(3),
+        (XmlInputFactoryImpl, "setXMLResolver", "(Ljavax/xml/stream/XMLResolver;)V") => Self::SetCallback(3),
+        (XmlInputFactory, "getEventAllocator", "()Ljavax/xml/stream/util/XMLEventAllocator;") => Self::Abstract,
+        (XmlInputFactory, "setEventAllocator", "(Ljavax/xml/stream/util/XMLEventAllocator;)V") => Self::Abstract,
+        (XmlInputFactoryImpl, "getEventAllocator", "()Ljavax/xml/stream/util/XMLEventAllocator;") => Self::Field(1),
+        (XmlInputFactoryImpl, "setEventAllocator", "(Ljavax/xml/stream/util/XMLEventAllocator;)V") => Self::SetCallback(1),
         (XmlInputFactory, "isPropertySupported", "(Ljava/lang/String;)Z") => Self::Abstract,
         (XmlInputFactory, "getProperty", GET_PROPERTY) => Self::Abstract,
         (XmlInputFactory, "setProperty", SET_PROPERTY) => Self::Abstract,
@@ -166,6 +195,10 @@ impl Method {
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let method = Self::operation(class, name, descriptor)
+            .or_else(|| output::find(class, name, descriptor).map(Self::Output))
+            .or_else(|| input::Op::operation(class, name, descriptor).map(Self::Input))
+            .or_else(|| util::find(class, name, descriptor).map(Self::Delegate))
+            .or_else(|| events::factory_op(class, name, descriptor).map(Self::Events))
             .or_else(|| events::Op::operation(class, name, descriptor).map(Self::Events))
             .or_else(|| qname::Method::operation(class, name, descriptor).map(Self::QName))?;
         Some(if class.access() & INTERFACE == 0 {
@@ -178,13 +211,23 @@ impl Method {
     pub(super) fn qname_signatures(
         class: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
-        qname::Method::operation_signatures(class).chain(events::Op::operation_signatures(class))
+        qname::Method::operation_signatures(class)
+            .chain(events::Op::operation_signatures(class))
+            .chain(events::factory_signatures(class))
+            .chain(util::signatures(class))
+            .chain(input::Op::operation_signatures(class))
+            .chain(output::signatures(class))
     }
 
     pub(super) fn flags(self) -> u16 {
         match self {
-            Self::Abstract | Self::Events(events::Op::Abstract) => PUBLIC | ABSTRACT,
-            Self::Factory(_) | Self::Read => PUBLIC | STATIC,
+            Self::Abstract
+            | Self::Output(output::Op::Abstract)
+            | Self::Input(input::Op::Abstract)
+            | Self::Events(events::Op::Abstract) => PUBLIC | ABSTRACT,
+            Self::OutputFactory(_) | Self::Factory(_) | Self::EventFactory(_) | Self::Read => {
+                PUBLIC | STATIC
+            }
             Self::Constructor => crate::java::classfile::PROTECTED,
             Self::QName(method) => method.flags(),
             _ => PUBLIC,
@@ -193,7 +236,9 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::Factory(release) => release,
+            Self::OutputFactory(release) | Self::Factory(release) | Self::EventFactory(release) => {
+                release
+            }
             _ => 8,
         }
     }
@@ -206,14 +251,32 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Delegate(d) => d.emit(class, linker, code)?,
             Self::Constructor => {}
+            Self::OutputFactory(_) => {
+                code.push(W::StructNewDefault(instance(XmlOutputFactoryImpl, linker)))
+            }
+            Self::Output(op) => return op.emit(class, linker, code),
+            Self::EventFactory(_) => {
+                code.push(W::StructNewDefault(instance(XmlEventFactoryImpl, linker)))
+            }
             Self::Factory(_) => code.extend([
                 W::I32Const(0),
+                NO_REF,
+                NO_REF,
+                NO_REF,
                 W::StructNew(instance(XmlInputFactoryImpl, linker)),
             ]),
             Self::FactoryProperty(property) => {
                 property_method(class, property, false, linker, code)?
             }
+            Self::SetCallback(slot) => code.extend([
+                W::LocalGet(0),
+                cast(class),
+                W::LocalGet(1),
+                streams::store(class, slot),
+            ]),
+            Self::Input(op) => return op.emit(class, linker, code),
             Self::ReaderProperty => property_method(class, Property::Get, true, linker, code)?,
             Self::Create(characters, source) => {
                 return create(class, characters, source, linker, code);
@@ -357,6 +420,32 @@ fn property_method<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let equals = linker.string_equals();
+    for (key, slot) in [
+        (ALLOCATOR, 1),
+        ("javax.xml.stream.reporter", 2),
+        ("javax.xml.stream.resolver", 3),
+    ] {
+        code.extend([
+            W::Call(concat::word(key, linker)),
+            W::LocalGet(1),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+        ]);
+        match property {
+            Property::Supports => code.push(W::I32Const(1)),
+            Property::Get => field(class, if reader { 4 + slot } else { slot }, 0, code),
+            Property::Set => {
+                nonnull_with(2, Builtin::IllegalArgumentException, linker, code);
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(2),
+                    streams::store(class, slot),
+                ]);
+            }
+        }
+        code.extend([W::Return, W::End]);
+    }
     for (name, namespace) in [(COALESCING, false), (NAMESPACE_AWARE, true)] {
         code.extend([
             W::Call(concat::word(name, linker)),
@@ -478,6 +567,11 @@ fn create<R: Read + Seek>(
         W::ArrayNewDefault(array),
         W::I32Const(0),
         if system_id { W::LocalGet(1) } else { NO_REF },
+    ]);
+    for slot in 1..=3 {
+        field(factory, slot, 0, code);
+    }
+    code.extend([
         W::StructNew(instance(XmlStreamReaderImpl, linker)),
         W::LocalTee(local),
         W::Call(virtual_call(

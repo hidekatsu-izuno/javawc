@@ -235,8 +235,11 @@ fn into<R: Read + Seek>(
     code.push(W::End);
     let release = linker.classes.target_release();
     if release >= 17 {
-        let message = r#"Cannot invoke "java.awt.Rectangle.setBounds(java.awt.Rectangle)" because "r" is null"#;
-        exceptions::throw_new_with_message(error, literal(message, linker), code);
+        let parameter = if release == 17 { "<parameter1>" } else { "r" };
+        let message = format!(
+            r#"Cannot invoke "java.awt.Rectangle.setBounds(java.awt.Rectangle)" because "{parameter}" is null"#
+        );
+        exceptions::throw_new_with_message(error, literal(&message, linker), code);
     } else {
         code.extend(exceptions::throw_new(error));
     }

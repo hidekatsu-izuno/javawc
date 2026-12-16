@@ -33,6 +33,8 @@ pub(in crate::wasm::bytecode) enum Kind {
     Iscii,
     IsoJp,
     IsoKr,
+    IsoCnGb,
+    IsoCnCns,
     Utf16,
     Utf16Be,
     Utf16Le,
@@ -49,6 +51,9 @@ pub(in crate::wasm::bytecode) enum Kind {
     HostLegacy,
     Gb18030,
     Gb18030Legacy,
+    EucTw,
+    EucTwLegacy,
+    Ibm964,
     Ibm33722,
     Ibm29626C,
     EucOpen,
@@ -69,6 +74,8 @@ impl Kind {
             Self::Cesu8 => "sun/nio/cs/CESU_8$Encoder",
             Self::Iscii => "sun/nio/cs/ext/ISCII91$Encoder",
             Self::IsoJp => "sun/nio/cs/ext/ISO2022_JP$Encoder",
+            Self::IsoCnGb => "sun/nio/cs/ext/ISO2022_CN_GB$Encoder",
+            Self::IsoCnCns => "sun/nio/cs/ext/ISO2022_CN_CNS$Encoder",
             Self::IsoKr => "sun/nio/cs/ext/ISO2022_KR$Encoder",
             Self::Utf16 => "sun/nio/cs/UTF_16$Encoder",
             Self::Utf16Be => "sun/nio/cs/UTF_16BE$Encoder",
@@ -86,6 +93,9 @@ impl Kind {
             Self::HostLegacy => "sun/nio/cs/ext/DoubleByte$Encoder_EBCDIC",
             Self::JisLegacy => "sun/nio/cs/ext/DoubleByte$Encoder_DBCSONLY",
             Self::Gb18030Legacy => "sun/nio/cs/ext/GB18030$Encoder",
+            Self::EucTw => "sun/nio/cs/EUC_TW$Encoder",
+            Self::EucTwLegacy => "sun/nio/cs/ext/EUC_TW$Encoder",
+            Self::Ibm964 => "sun/nio/cs/ext/IBM964$Encoder",
             Self::Ibm33722 => "sun/nio/cs/ext/IBM33722$Encoder",
             Self::Ibm29626C => "sun/nio/cs/ext/IBM29626C$Encoder",
             Self::EucOpen => "sun/nio/cs/ext/EUC_JP_Open$Encoder",
@@ -155,8 +165,8 @@ impl Method {
         (Encoder(Kind::Base), "averageBytesPerChar", "()F") => Self::Read(AVERAGE),
         (Encoder(Kind::Base), "maxBytesPerChar", "()F") => Self::Read(MAX),
         (Encoder(Kind::Base), "replacement", "()[B") => Self::Replacement,
-        (Encoder(Kind::Base | Kind::Utf8 | Kind::Cesu8 | Kind::Iscii | Kind::IsoJp | Kind::IsoKr | Kind::Ascii | Kind::Latin1 | Kind::SingleByte | Kind::DoubleByte | Kind::Ibm33722 | Kind::Ibm29626C | Kind::EucJp | Kind::EucOpen | Kind::EucLinux | Kind::Gb18030 | Kind::Gb18030Legacy | Kind::Jis | Kind::JisLegacy | Kind::Host | Kind::HostLegacy | Kind::EucSimple | Kind::EucSimpleLegacy), "isLegalReplacement", "([B)Z") => Self::Legal(class == Encoder(Kind::Latin1)),
-        (Encoder(Kind::Base | Kind::Utf8 | Kind::Cesu8 | Kind::Iscii | Kind::IsoJp | Kind::IsoKr | Kind::Ascii | Kind::Latin1 | Kind::SingleByte | Kind::DoubleByte | Kind::Ibm33722 | Kind::Ibm29626C | Kind::EucJp | Kind::EucOpen | Kind::EucLinux | Kind::Gb18030 | Kind::Gb18030Legacy | Kind::Jis | Kind::JisLegacy | Kind::Host | Kind::HostLegacy | Kind::EucSimple | Kind::EucSimpleLegacy), "canEncode", "(C)Z") => Self::CanEncode(false),
+        (Encoder(Kind::Base | Kind::Utf8 | Kind::Cesu8 | Kind::Iscii | Kind::IsoJp | Kind::IsoKr | Kind::IsoCnGb | Kind::IsoCnCns | Kind::Ascii | Kind::Latin1 | Kind::SingleByte | Kind::DoubleByte | Kind::EucTw | Kind::EucTwLegacy | Kind::Ibm964 | Kind::Ibm33722 | Kind::Ibm29626C | Kind::EucJp | Kind::EucOpen | Kind::EucLinux | Kind::Gb18030 | Kind::Gb18030Legacy | Kind::Jis | Kind::JisLegacy | Kind::Host | Kind::HostLegacy | Kind::EucSimple | Kind::EucSimpleLegacy), "isLegalReplacement", "([B)Z") => Self::Legal(class == Encoder(Kind::Latin1)),
+        (Encoder(Kind::Base | Kind::Utf8 | Kind::Cesu8 | Kind::Iscii | Kind::IsoJp | Kind::IsoKr | Kind::IsoCnGb | Kind::IsoCnCns | Kind::Ascii | Kind::Latin1 | Kind::SingleByte | Kind::DoubleByte | Kind::EucTw | Kind::EucTwLegacy | Kind::Ibm964 | Kind::Ibm33722 | Kind::Ibm29626C | Kind::EucJp | Kind::EucOpen | Kind::EucLinux | Kind::Gb18030 | Kind::Gb18030Legacy | Kind::Jis | Kind::JisLegacy | Kind::Host | Kind::HostLegacy | Kind::EucSimple | Kind::EucSimpleLegacy), "canEncode", "(C)Z") => Self::CanEncode(false),
         (Encoder(Kind::Base), "canEncode", "(Ljava/lang/CharSequence;)Z") => Self::CanEncode(true),
         (Encoder(Kind::Base), "replaceWith", "([B)Ljava/nio/charset/CharsetEncoder;") => Self::Replace,
         (Encoder(Kind::Base), "reset", ENCODER) => Self::Reset,
@@ -390,6 +400,22 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         W::Call(linker.import(Import::CharsetKindFor)),
         W::LocalSet(KIND_LOCAL),
     ]);
+    code.extend([
+        W::LocalGet(KIND_LOCAL),
+        W::I32Const(encoding_rs::java::iso2022::CN),
+        W::I32Eq,
+        W::LocalGet(KIND_LOCAL),
+        W::I32Const(encoding_rs::java::iso2022::AUTO),
+        W::I32Eq,
+        W::I32Or,
+        W::LocalGet(KIND_LOCAL),
+        W::I32Const(encoding_rs::java::iso2022::AUTO),
+        W::I32Eq,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    throw(Builtin::UnsupportedOperationException, linker, code);
+    code.push(W::End);
     let action = linker.object_constant(
         Builtin::Nio(Decoder(charset_decoder::Class::Action)),
         "REPORT",
@@ -410,6 +436,8 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         (encoding_rs::java::iso2022::WIN8, Kind::IsoJp),
         (encoding_rs::java::iso2022::MS20, Kind::IsoJp),
         (encoding_rs::java::iso2022::MS21, Kind::IsoJp),
+        (encoding_rs::java::iso2022::CN_GB, Kind::IsoCnGb),
+        (encoding_rs::java::iso2022::CN_CNS, Kind::IsoCnCns),
         (encoding_rs::java::iso2022::KR, Kind::IsoKr),
         (kinds::UTF16, Kind::Utf16),
         (kinds::UTF16_BE, Kind::Utf16Be),
@@ -470,6 +498,15 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
                 Kind::Gb18030
             },
         ),
+        (
+            kinds::EUC_TW,
+            if linker.classes.target_release() == 8 {
+                Kind::EucTwLegacy
+            } else {
+                Kind::EucTw
+            },
+        ),
+        (kinds::IBM964, Kind::Ibm964),
         (kinds::IBM33722, Kind::Ibm33722),
         (kinds::IBM29626C, Kind::Ibm29626C),
         (kinds::hkscs::FIRST, Kind::DoubleByte),
@@ -593,6 +630,38 @@ fn encode_step<R: Read + Seek>(
         W::LocalGet(LAST),
         W::I32Const(abi::END_OF_INPUT),
         W::I32And,
+        W::I32Or,
+    ]);
+    field(class, KIND, 0, code);
+    code.extend([
+        W::I32Const(kinds::LATIN1),
+        W::I32Eq,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.builtin_instance(Kind::SingleByte.builtin()),
+        )),
+        W::I32Or,
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(INPUT),
+        W::Call(virtual_call(
+            Builtin::Nio(CharBuffer),
+            "hasArray",
+            "()Z",
+            linker,
+        )?),
+        W::LocalGet(OUTPUT),
+        W::Call(virtual_call(
+            Builtin::Nio(ByteBuffer),
+            "hasArray",
+            "()Z",
+            linker,
+        )?),
+        W::I32And,
+        W::I32Const(abi::SINGLE_BYTE_ARRAY),
+        W::I32Mul,
+        W::Else,
+        W::I32Const(0),
+        W::End,
         W::I32Or,
     ]);
     field(class, REPLACEMENT, 0, code);

@@ -33,6 +33,14 @@ Module launch options are --add-modules, --add-reads, --add-exports, --add-opens
 Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
 Package JVM class files in a JAR or WAR before running archive commands.";
 
+fn show_help(text: &str) -> Result<ExitCode, String> {
+    // A filter such as grep -q can close its end before the last line.
+    match writeln!(io::stdout().lock(), "{text}") {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.to_string()),
+        _ => Ok(ExitCode::SUCCESS),
+    }
+}
+
 fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut args = cli_config::expand(args)?.into_iter().peekable();
     if args.next_if_eq("inspect").is_some() {
@@ -74,10 +82,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
 
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
-            (true, Some("--help" | "-h")) => {
-                println!("{USAGE}");
-                return Ok(ExitCode::SUCCESS);
-            }
+            (true, Some("--help" | "-h")) => return show_help(USAGE),
             (true, Some("--")) => read_options = false,
             (true, Some("--java-version")) => {
                 version = args
@@ -466,10 +471,7 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     let mut read_options = true;
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
-            (true, Some("--help" | "-h")) => {
-                println!("{USAGE}");
-                return Ok(ExitCode::SUCCESS);
-            }
+            (true, Some("--help" | "-h")) => return show_help(USAGE),
             (true, Some("--")) => read_options = false,
             (true, Some("--resolve-class-path")) => resolve = true,
             (true, Some("--java-version")) => {

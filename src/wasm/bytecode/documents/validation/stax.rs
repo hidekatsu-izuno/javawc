@@ -117,6 +117,7 @@ pub(super) fn read<R: Read + Seek>(
         W::I32Const(0),
         W::I32Const(0),
         W::I32Const(0),
+        NONE,
         W::StructNew(instance(XmlEventReaderImpl, l)),
         W::LocalSet(READER),
         W::End,

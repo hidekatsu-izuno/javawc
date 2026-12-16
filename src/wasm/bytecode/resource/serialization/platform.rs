@@ -221,6 +221,8 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             ],
             true,
         ),
+        Error => (4980196508277280342, &[], false),
+        AssertionError => (-5013299493970297370, &[], false),
         Exception => (-3387516993124229948, &[], false),
         RuntimeException => (-7034897190745766939, &[], false),
         IllegalArgumentException => (-5365630128856068164, &[], false),

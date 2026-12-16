@@ -18,12 +18,16 @@ enum Transfer {
     Byte,
     Rgb,
     Rgba,
+    GrayAlpha8,
+    GrayAlpha16,
 }
 
 impl Transfer {
     fn of(format: Format) -> Self {
         match (format.transfer, format.class, format.components()) {
             (3, _, _) => Self::Int,
+            (0, ComponentColorModel, 2) => Self::GrayAlpha8,
+            (1, ComponentColorModel, 2) => Self::GrayAlpha16,
             (1, _, _) => Self::Short,
             (_, ComponentColorModel, 3) => Self::Rgb,
             (_, ComponentColorModel, 4) => Self::Rgba,
@@ -34,13 +38,14 @@ impl Transfer {
     fn descriptor(self) -> &'static str {
         match self {
             Self::Int => "[I",
-            Self::Short => "[S",
+            Self::Short | Self::GrayAlpha16 => "[S",
             _ => "[B",
         }
     }
 
     fn channels(self) -> &'static [(i32, i32)] {
         match self {
+            Self::GrayAlpha8 | Self::GrayAlpha16 => &[(0, 0), (1, 16)],
             Self::Rgb => &[(0, 16), (1, 8), (2, 0)],
             Self::Rgba => &[(3, 24), (0, 16), (1, 8), (2, 0)],
             _ => &[(0, 0)],
@@ -67,6 +72,12 @@ pub(super) fn rgb<R: Read + Seek>(
             W::I32Const(BYTE_ABGR_PRE),
             W::I32LeU,
             W::I32And,
+            W::LocalGet(KIND),
+            W::I32Const(gray::GRAY_ALPHA8),
+            W::I32Sub,
+            W::I32Const(2),
+            W::I32LtU,
+            W::I32Or,
             W::If(BlockType::Empty),
         ]);
         exceptions::throw_new_with_message(
@@ -81,7 +92,7 @@ pub(super) fn rgb<R: Read + Seek>(
     // indexed models likewise ignore bits above their supported sample size.
     let masks = FORMATS.map(|format| match (format.class, format.size) {
         (ComponentColorModel, 8) | (IndexColorModel, 8) => 255,
-        (ComponentColorModel, 16) => 65_535,
+        (ComponentColorModel, 16) if !format.has_alpha() => 65_535,
         (IndexColorModel, bits) => (1 << bits) - 1,
         _ => -1,
     });
@@ -123,6 +134,8 @@ fn transfer_value<R: Read + Seek>(
         Transfer::Byte,
         Transfer::Rgb,
         Transfer::Rgba,
+        Transfer::GrayAlpha8,
+        Transfer::GrayAlpha16,
     ] {
         let array = linker.classes.load(transfer.descriptor())?;
         let mut body = vec![W::LocalGet(INPUT)];

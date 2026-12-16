@@ -104,6 +104,7 @@ pub(super) fn emit<R: Read + Seek>(
                 (3, "CCITT T.4"),
                 (4, "CCITT T.6"),
                 (5, "LZW"),
+                (6, "Old JPEG"),
                 (7, "JPEG"),
                 (8, "ZLib"),
                 (32773, "PackBits"),
@@ -111,7 +112,16 @@ pub(super) fn emit<R: Read + Seek>(
             ] {
                 when(code, c);
                 put("CompressionTypeName", name, l, c);
-                put("Lossless", if code == 7 { "FALSE" } else { "TRUE" }, l, c);
+                put(
+                    "Lossless",
+                    if matches!(code, 6 | 7) {
+                        "FALSE"
+                    } else {
+                        "TRUE"
+                    },
+                    l,
+                    c,
+                );
                 c.push(W::End);
             }
             put("NumProgressiveScans", "1", l, c);
@@ -479,6 +489,17 @@ pub(super) fn emit<R: Read + Seek>(
                 add(label, "value", W::LocalGet(TEMP), l, c);
                 c.push(W::End);
             }
+            // Pixel size uses any unit except NONE, but absolute positions
+            // require a recognized physical unit (inch or centimeter).
+            c.extend([
+                W::End,
+                W::LocalGet(VALUE),
+                W::I32Const(2),
+                W::I32Sub,
+                W::I32Const(1),
+                W::I32LeU,
+                W::If(BlockType::Empty),
+            ]);
             for (tag, label) in [(286, "HorizontalPosition"), (287, "VerticalPosition")] {
                 component(X, tag, c);
                 c.extend([
@@ -508,7 +529,11 @@ pub(super) fn emit<R: Read + Seek>(
                 c.push(W::End);
             }
             c.push(W::End);
-            scalar(274, 0, c);
+            // Orientation zero is a present field with a null standard name.
+            scalar(274, -1, c);
+            when(0, c);
+            add("ImageOrientation", "value", W::RefNull(NULL_REF), l, c);
+            c.push(W::End);
             for (n, s) in [
                 "Normal",
                 "FlipH",

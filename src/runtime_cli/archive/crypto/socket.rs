@@ -105,7 +105,7 @@ async fn timed<T>(
     }
 }
 
-struct Socket {
+pub(in crate::runtime_cli::archive) struct Socket {
     common: Common,
     phase: Mutex<Phase>,
     endpoints: SyncMutex<Option<Endpoints>>,
@@ -725,7 +725,7 @@ impl Socket {
         Ok(())
     }
 
-    async fn read(&self, buffer: &mut [u8]) -> SocketResult<usize> {
+    pub(in crate::runtime_cli::archive) async fn read(&self, buffer: &mut [u8]) -> SocketResult<usize> {
         self.common
             .waiting(self.common.timeout(), async {
                 let _plain = self.plain_io()?;
@@ -768,7 +768,7 @@ impl Socket {
             .await
     }
 
-    async fn write(&self, bytes: &[u8]) -> SocketResult<()> {
+    pub(in crate::runtime_cli::archive) async fn write(&self, bytes: &[u8]) -> SocketResult<()> {
         let _plain = self.plain_io()?;
         let streams = self
             .common
@@ -807,7 +807,7 @@ impl Socket {
         }
     }
 
-    async fn close(&self) -> SocketResult<()> {
+    pub(in crate::runtime_cli::archive) async fn close(&self) -> SocketResult<()> {
         self.common.closed.send_replace(true);
         // A concurrent close must wait until the TLS layer releases the TCP stream.
         let mut phase = self.phase.lock().await;
@@ -1149,6 +1149,73 @@ fn endpoint<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a End
         .data(caller)?
         .and_then(|data| data.downcast_ref::<Endpoint>())
         .context("invalid Java socket")
+}
+
+// A background task cannot call back into the Wasm store. Retain only
+// the configured OpenSSL client context and options for later connections.
+pub(in crate::runtime_cli::archive) struct TlsClient(Configuration);
+
+impl TlsClient {
+    pub(in crate::runtime_cli::archive) async fn connect(&self, host: &str, port: u16) -> Option<Socket> {
+        let socket = Socket::new(self.0.clone());
+        socket.connect(host, port, 5000).await.ok()?;
+        Some(socket)
+    }
+}
+
+pub(in crate::runtime_cli::archive) fn tls_client<T>(
+    caller: &Caller<'_, T>,
+    handle: &Handle,
+) -> Result<(TlsClient, Arc<Socket>)> {
+    let Endpoint::Socket(socket) = endpoint(caller, handle)? else {
+        wasmtime::bail!("expected connected TLS socket");
+    };
+    let configuration = socket.common.configuration.lock().expect("socket settings").clone();
+    if !configuration.client || configuration.tls.is_none() {
+        wasmtime::bail!("expected TLS client configuration");
+    }
+    Ok((TlsClient(configuration), Arc::clone(socket)))
+}
+
+pub(in crate::runtime_cli::archive) fn retain_socket<T>(
+    caller: &Caller<'_, T>,
+    handle: &Handle,
+) -> Result<Option<Arc<Socket>>> {
+    Ok(match endpoint(caller, handle)? {
+        Endpoint::Socket(socket) => Some(Arc::clone(socket)),
+        Endpoint::Listener(_) => None,
+    })
+}
+
+pub(in crate::runtime_cli::archive) fn connected<'a, T>(
+    caller: &'a Caller<'_, T>,
+    handle: &Handle,
+) -> Result<&'a Socket> {
+    endpoint(caller, handle)?.socket()
+}
+
+impl Socket {
+    // A single-operation transport owns this connection until peer EOF.
+    pub(in crate::runtime_cli::archive) async fn request_response(
+        &self,
+        header: &[u8],
+        payload: &[u8],
+        limit: usize,
+    ) -> SocketResult<Vec<u8>> {
+        self.write(header).await?;
+        self.write(payload).await?;
+        let mut data = Vec::new();
+        let mut buffer = [0; BLOCK];
+        while data.len() < limit {
+            let length = buffer.len().min(limit - data.len());
+            let count = self.read(&mut buffer[..length]).await?;
+            if count == 0 {
+                break;
+            }
+            data.extend_from_slice(&buffer[..count]);
+        }
+        Ok(data)
+    }
 }
 
 pub(super) fn link<T: 'static>(

@@ -1,6 +1,7 @@
 //! Classic TIFF adapter for Skia raster images. skia-rs-codec 0.6
 //! recognizes TIFF magic as camera RAW and has no general TIFF writer.
 use super::*;
+use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
 use std::borrow::Cow;
 
 pub(super) fn magic(b: &[u8]) -> bool {
@@ -10,7 +11,7 @@ pub(super) fn magic(b: &[u8]) -> bool {
 mod fax;
 use super::jpeg_tables::{self as shared, table_segments};
 mod write;
-pub(super) use write::encode;
+pub(super) use write::{Source, encode};
 
 struct Directory<'a> {
     data: &'a [u8],
@@ -194,17 +195,40 @@ pub(super) fn pages(data: &[u8]) -> Option<Vec<usize>> {
     Some(offsets)
 }
 
-pub(super) fn block_size(data: &[u8], offset: usize) -> Option<(usize, usize)> {
+pub(super) struct Layout {
+    pub block_width: usize,
+    pub block_height: usize,
+    pub tiled: bool,
+    pub channels: usize,
+    pub indexed: bool,
+    pub palette_bits: u32,
+    pub gray16: bool,
+    pub jpeg: bool,
+}
+
+pub(super) fn layout(data: &[u8], offset: usize) -> Option<Layout> {
     let d = directory(data, offset)?;
     let width = d.scalar(256, 0)?;
     let height = d.scalar(257, 0)?;
-    let tiled = d.scalar(322, 0)?;
-    let (w, h) = if tiled != 0 {
-        (tiled, d.scalar(323, 0)?)
+    let tile = d.scalar(322, 0)?;
+    let (w, h) = if tile != 0 {
+        (tile, d.scalar(323, 0)?)
     } else {
-        (width, d.scalar(278, height)?)
+        (width, d.scalar(278, height)?.min(height))
     };
-    (w > 0 && h > 0).then_some((w.min(width) as usize, h.min(height) as usize))
+    let channels = d.scalar(277, 1)? as usize;
+    let palette = d.scalar(262, 0)? == 3;
+    let bits = if channels == 1 { d.scalar(258, 1)? } else { 0 };
+    valid_size(w as i32, h as i32).then_some(Layout {
+        block_width: w as usize,
+        block_height: h as usize,
+        tiled: tile != 0,
+        channels,
+        indexed: palette || bits == 1,
+        gray16: !palette && bits == 16,
+        jpeg: d.scalar(259, 1)? == 7,
+        palette_bits: if palette { bits } else { 0 },
+    })
 }
 
 pub(super) fn dimensions(data: &[u8], offset: usize) -> Option<(i32, i32)> {
@@ -212,7 +236,22 @@ pub(super) fn dimensions(data: &[u8], offset: usize) -> Option<(i32, i32)> {
     Some((d.scalar(256, 0)? as i32, d.scalar(257, 0)? as i32))
 }
 
-pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
+pub(super) enum Decoded {
+    Color(Image),
+    Samples(gray_png::Samples),
+}
+
+pub(super) fn decode(data: &[u8], offset: usize) -> Option<Decoded> {
+    decode_for(data, offset, None)
+}
+
+// TIFF copies the source raster into a supplied image, including associated
+// alpha and palette indices. Only new images require palette expansion.
+pub(super) fn decode_for(
+    data: &[u8],
+    offset: usize,
+    destination: Option<(i32, i32)>,
+) -> Option<Decoded> {
     let d = directory(data, offset)?;
     let w = d.scalar(256, 0)? as i32;
     let h = d.scalar(257, 0)? as i32;
@@ -240,6 +279,12 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
         (1, colors)
     } else if fax {
         return None;
+    } else if photo <= 1 && channels == 1 {
+        let bits = d.scalar(258, 1)? as usize;
+        if !matches!(bits, 8 | 16) || d.scalar(339, 1)? != 1 || fill != 1 {
+            return None;
+        }
+        (bits, Vec::new())
     } else if (photo, channels) == (3, 1) {
         // Palette TIFF stores planar 16-bit tables and packed indices.
         let bits = d.scalar(258, 1)? as usize;
@@ -252,8 +297,16 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
             return None;
         }
         let mut palette = vec![[0, 0, 0, 255]; colors];
-        for (i, value) in map.enumerate() {
-            palette[i % colors][i / colors] = (u16::try_from(value).ok()? / 257) as u8;
+        if destination.is_some() {
+            // Each supported maximum (1, 3, 15, 255) divides 255 exactly.
+            // Transfer will scale the first component to the destination depth.
+            for (i, entry) in palette.iter_mut().enumerate() {
+                entry[0] = (i * 255 / (colors - 1)) as u8;
+            }
+        } else {
+            for (i, value) in map.enumerate() {
+                palette[i % colors][i / colors] = (u16::try_from(value).ok()? / 257) as u8;
+            }
         }
         (bits, palette)
     } else {
@@ -267,7 +320,7 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
     };
 
     let predictor = d.scalar(317, 1)?;
-    if !(1..=2).contains(&predictor) || (bits != 8 && predictor == 2) {
+    if !(1..=2).contains(&predictor) || (bits < 8 && predictor == 2) {
         return None;
     }
     let (width, height) = (w as usize, h as usize);
@@ -299,6 +352,23 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
     if tiled && blocks.checked_mul(block_width * rows)? > 4 * MAX_PIXELS as usize {
         return None;
     }
+    // The last tiles may include padding copied into a larger destination.
+    // Keep only the extra rows and columns reached by the sampled region.
+    let (w, h) = destination.unwrap_or((w, h));
+    if !valid_size(w, h)
+        || (w as usize) < width
+        || (h as usize) < height
+        || w as usize > columns * block_width
+        || h as usize
+            > if tiled {
+                height.div_ceil(rows) * rows
+            } else {
+                height
+            }
+    {
+        return None;
+    }
+    let (width, height) = (w as usize, h as usize);
     let offsets = d.values(offset_tag, blocks, 0)?;
     let sizes = d.values(size_tag, blocks, 0)?;
     if offsets.len() != blocks || sizes.len() != blocks {
@@ -311,7 +381,49 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
         &[]
     };
     let mut jpeg = Vec::new();
-    let mut rgba = vec![0; width * height * 4];
+    let gray = channels == 1 && palette.is_empty();
+    // New images can retain a standard palette. Existing images own their
+    // palette, so the transfer path handles sample scaling for them.
+    let binary = destination.is_none() && bits == 1 && matches!(photo, 0 | 1);
+    let palette_kind = if destination.is_some() || photo != 3 {
+        None
+    } else if bits == 8
+        && palette
+            .iter()
+            .zip(gray_png::DEFAULT_PALETTE.chunks_exact(3))
+            .all(|(entry, rgb)| &entry[..3] == rgb)
+    {
+        Some(13)
+    } else if palette
+        .iter()
+        .enumerate()
+        .all(|(i, entry)| entry[..3] == [(255 * i / (palette.len() - 1)) as u8; 3])
+    {
+        Some(match bits {
+            1 => 12,
+            2 => GRAY2,
+            4 => GRAY4,
+            8 => GRAY_INDEXED,
+            _ => return None,
+        })
+    } else {
+        None
+    };
+    let indexed = palette_kind.is_some();
+    let packed = binary || (indexed && bits < 8);
+    let pixel_bytes = if gray {
+        bits / 8
+    } else if indexed {
+        1
+    } else {
+        4
+    };
+    let row_bytes = if packed {
+        (width * bits).div_ceil(8)
+    } else {
+        width * pixel_bytes
+    };
+    let mut rgba = vec![0; row_bytes * height];
     let stride = (block_width * channels * bits).div_ceil(8);
     for (i, (offset, size)) in offsets.zip(sizes).enumerate() {
         let input = data.get(offset as usize..)?.get(..size as usize)?;
@@ -339,7 +451,7 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
                 block_width as i32,
                 if tiled { rows } else { visible_rows } as i32,
             );
-            if channels != 3
+            if (channels != 3 && !(gray && bits == 8 && jpeg::components(input) == Some(1)))
                 || predictor != 1
                 || ImageFormat::from_magic(input) != ImageFormat::Jpeg
                 || get_image_dimensions(input).ok()? != expected
@@ -352,11 +464,20 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
             }
             let decoded = image.peek_pixels()?;
             for dy in 0..visible_rows {
-                let start = ((y + dy) * width + x) * 4;
+                let start = ((y + dy) * width + x) * pixel_bytes;
                 let row = decoded
                     .get(dy * block_width * 4..)?
                     .get(..visible_width * 4)?;
-                rgba[start..start + row.len()].copy_from_slice(row);
+                if gray {
+                    for (dst, pixel) in rgba[start..start + visible_width]
+                        .iter_mut()
+                        .zip(row.chunks_exact(4))
+                    {
+                        *dst = if photo == 0 { !pixel[0] } else { pixel[0] };
+                    }
+                } else {
+                    rgba[start..start + row.len()].copy_from_slice(row);
+                }
             }
             continue;
         }
@@ -373,7 +494,7 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
             unpack(input, len, compression)?
         };
         let visible_bytes = (visible_width * channels * bits).div_ceil(8);
-        if predictor == 2 {
+        if predictor == 2 && bits == 8 {
             for row in block.to_mut().chunks_exact_mut(stride).take(visible_rows) {
                 for j in channels..visible_bytes {
                     row[j] = row[j].wrapping_add(row[j - channels])
@@ -381,10 +502,51 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
             }
         }
         for (dy, row) in block.chunks_exact(stride).take(visible_rows).enumerate() {
-            let start = ((y + dy) * width + x) * 4;
-            let target = &mut rgba[start..start + visible_width * 4];
             let row = &row[..visible_bytes];
-            if channels == 4 && !associated {
+            if packed {
+                let target = &mut rgba[(y + dy) * row_bytes..][..row_bytes];
+                // A tile may end in a partial byte. Never copy its padding
+                // over samples belonging to the next tile.
+                let mask = (1u8 << bits) - 1;
+                for i in 0..visible_width {
+                    let src = i * bits;
+                    let dst = (x + i) * bits;
+                    let value = (row[src / 8] >> (8 - bits - src % 8)) & mask;
+                    target[dst / 8] |= (value ^ u8::from(photo == 0)) << (8 - bits - dst % 8);
+                }
+                continue;
+            }
+            let start = ((y + dy) * width + x) * pixel_bytes;
+            let target = &mut rgba[start..start + visible_width * pixel_bytes];
+            if indexed {
+                target.copy_from_slice(row);
+                continue;
+            }
+            if gray {
+                if bits == 16 {
+                    // Reverse horizontal differencing before WhiteIsZero inversion.
+                    // Each row of each tile starts a new predictor sequence.
+                    let mut previous = 0u16;
+                    for (src, dst) in row.chunks_exact(2).zip(target.chunks_exact_mut(2)) {
+                        let value = d.short(src);
+                        previous = if predictor == 2 {
+                            previous.wrapping_add(value)
+                        } else {
+                            value
+                        };
+                        let sample = if photo == 0 { !previous } else { previous };
+                        dst.copy_from_slice(&sample.to_be_bytes());
+                    }
+                } else if photo == 0 {
+                    for (dst, src) in target.iter_mut().zip(row) {
+                        *dst = !*src;
+                    }
+                } else {
+                    target.copy_from_slice(row);
+                }
+                continue;
+            }
+            if channels == 4 {
                 target.copy_from_slice(row);
                 continue;
             }
@@ -403,30 +565,39 @@ pub(super) fn decode(data: &[u8], offset: usize) -> Option<Image> {
                         [g, g, g, 255]
                     }
                     [r, g, b] => [r, g, b, 255],
-                    [r, g, b, a] if associated && a > 0 => {
-                        let unpremul = |c: u8| {
-                            ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8
-                        };
-                        [unpremul(r), unpremul(g), unpremul(b), a]
-                    }
-                    [r, g, b, a] => [r, g, b, a],
                     _ => return None,
                 };
                 dst.copy_from_slice(&color)
             }
         }
     }
+    if gray || binary || indexed {
+        let kind = if binary {
+            12
+        } else if let Some(kind) = palette_kind {
+            kind
+        } else if bits == 16 {
+            11
+        } else {
+            10
+        };
+        return Some(Decoded::Samples(gray_png::Samples::single(
+            w, h, kind, rgba,
+        )));
+    }
     let info = ImageInfo::new(
         w,
         h,
         ColorType::Rgba8888,
-        if channels == 4 {
+        if associated {
+            AlphaType::Premul
+        } else if channels == 4 {
             AlphaType::Unpremul
         } else {
             AlphaType::Opaque
         },
     );
-    Image::from_raster_data_owned(info, rgba, w as usize * 4)
+    Image::from_raster_data_owned(info, rgba, w as usize * 4).map(Decoded::Color)
 }
 
 #[cfg(test)]
@@ -519,20 +690,35 @@ mod tests {
             data.extend(count.to_le_bytes());
             data.extend(value.to_le_bytes());
         }
+        let directory_end = data.len();
         for value in [0u32, 138, 142, 4, 4] {
             data.extend(value.to_le_bytes());
         }
         data.extend([250, 10, 30, 40, 100, 0, 120, 0]);
-        let image = decode(&data, 0).unwrap();
-        let gray: Vec<_> = image
-            .peek_pixels()
-            .unwrap()
-            .chunks_exact(4)
-            .map(|pixel| pixel[0])
-            .collect();
-        assert_eq!(gray, [250, 4, 100, 30, 70, 120]);
+        let Decoded::Samples(gray) = decode(&data, 0).unwrap() else {
+            panic!("expected grayscale")
+        };
+        assert_eq!(gray.data, [250, 4, 100, 30, 70, 120]);
         for end in 0..data.len() {
             assert!(decode(&data[..end], 0).is_none(), "prefix {end}");
+        }
+        // A 16-bit predictor wraps at 65536 and resets for every row.
+        // WhiteIsZero inversion follows reconstruction, including at tile edges.
+        data[42..46].copy_from_slice(&16u32.to_le_bytes());
+        data[54..58].copy_from_slice(&0u32.to_le_bytes());
+        data.truncate(directory_end);
+        for value in [0u32, 138, 146, 8, 8] {
+            data.extend(value.to_le_bytes());
+        }
+        for value in [65530u16, 10, 300, 400, 1000, 0, 1200, 0] {
+            data.extend(value.to_le_bytes());
+        }
+        let Decoded::Samples(gray) = decode(&data, 0).unwrap() else {
+            panic!("expected 16-bit gray")
+        };
+        assert_eq!(gray.layout.kind, 11);
+        for (i, v) in [65530, 4, 1000, 300, 700, 1200].into_iter().enumerate() {
+            assert_eq!(gray.sample(i % 3, i / 3), 65535 - v);
         }
         // Zero and overflowing dimensions must fail before allocation.
         for size in [0u32, u32::MAX, MAX_PIXELS as u32] {

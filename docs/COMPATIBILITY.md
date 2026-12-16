@@ -399,19 +399,183 @@ wrapping an unexpected checked exception in `UnexpectedException`.
 No network connection is opened by the handler itself.
 
 [Local exports](../tests/fixtures/RmiUnicastProbe.java) track object identity
-within a runtime. Calls on the returned reference use the guest receiver
-directly. Arguments and return values retain their identities. Serialization
-filters, generated stub discovery, JRMP transport and remote JMX remain pending.
+within a runtime. The compiler retains [generated stubs](../tests/fixtures/RmiStaticStubProbe.java)
+found on the archive class path. Export looks for the `_Stub` class of the
+most derived class that directly declares a remote interface and invokes
+its public `RemoteRef` constructor. The one-argument `exportObject` requires
+a generated stub. Other overloads use a dynamic proxy if the stub is absent
+or `java.rmi.server.ignoreStubClasses` was true at first export. All export
+overloads share the initial setting.
+
+Before creating a dynamic proxy, the runtime checks the public
+methods of every remote interface declared by the server or its superclasses.
+This includes inherited methods, default methods and static methods declared
+on the interface. Each method must allow `RemoteException` or a superclass
+in its throws clause. An invalid declaration raises `ExportException` with
+an `IllegalArgumentException` cause and leaves no export behind.
+
+Generated stubs and dynamic proxies share the local `RemoteRef` implementation.
+Without a skeleton, the [method dispatch table](../tests/fixtures/RmiDispatchProbe.java) maps
+the JRMP method hash to a public declaration on an exported interface.
+Overloads have distinct hashes. An unknown hash produces a `ServerException`
+with an `UnmarshalException` cause before the implementation runs.
+Direct calls with incompatible client and server signatures do not emulate
+the full JRMP byte stream.
+[Unexporting](../tests/fixtures/RmiRevocationProbe.java) invalidates that
+reference permanently. A subsequent export creates a new stub. Graceful
+unexport returns false during a call. Forced unexport lets the current call
+finish and rejects subsequent calls with `NoSuchObjectException`.
+
+[Local calls](../tests/fixtures/RmiValueProbe.java) use one object stream for
+reference arguments and a separate stream for the result. This preserves
+aliases across arguments and isolates mutable values from the caller.
+The direct method table path passes primitive parameters without a stream. Exported implementations become
+stubs even inside fields and arrays. Each request and response keeps its
+own list of stubs, with only an index written to its private stream.
+An unexported serializable implementation is copied by value.
+[Per-export filters](../tests/fixtures/RmiCallFilterProbe.java) apply to
+incoming serialized arguments, including resolved stubs. Filters can also
+observe the internal `javawc.internal.RmiCallToken` descriptor. Class names
+and byte counts in these filters can differ from those in JRMP streams.
+Server methods that throw `RemoteException` or `Error` produce
+`ServerException` or `ServerError`, respectively.
+
+Exceptions thrown by server methods travel through a separate response
+stream. The client receives a copy of the exception, its causes and
+serializable fields. Aliases within the graph survive the transfer.
+The server stack stops at the invocation adapter. Only the top-level
+exception receives the client stack. When `sun.rmi.server.suppressStackTraces`
+is true at first export, the server clears the outgoing exception's stack
+and each cause's stack before serialization. Suppressed exceptions keep
+their stacks. The client still appends its own frames once to the top-level
+exception. A replacement from `readResolve`
+that is not an exception raises `UnmarshalException`.
+
+[Legacy stubs](../tests/fixtures/RmiSkeletonProbe.java) can use
+`RemoteRef.newCall`, `invoke(RemoteCall)` and `done`. A matching public
+`_Skel` class in the archive receives the target, call, operation number and
+interface hash. The stub and skeleton exchange primitive and object data
+through separate request and response streams. Stack capture stops at the
+skeleton adapter for both thrown exceptions and exceptions written to
+`getResultStream(false)`. An operation requiring a
+missing skeleton raises a `ServerException` caused by `UnmarshalException`.
+When a skeleton is present, the newer `invoke(Remote, Method, Object[], long)`
+overload passes operation number `-1` and the method hash to that skeleton.
+The client method declaration determines how to write primitive and
+reference arguments and how to read the return value. The skeleton handles
+unknown hashes itself.
+
+[External application calls](../tests/compare-rmi-external-call.sh) use a
+JDK dynamic proxy with remote interfaces packaged in the client archive.
+`Registry.lookup` and `Naming.lookup` resolve the ordered interface list,
+endpoint and object ID. The client accepts up to 256 distinct interfaces.
+The linker retains single-interface proxies. Wasmtime creates other proxy
+classes on demand and reuses them for the same loader and interface order.
+Changing the order yields a different proxy class. Repeated lookups of the
+same reference produce equal proxies. The server implementation can run in
+a separate OpenJDK process.
+
+Calls use the JRMP method hash. Arguments share one Java object stream,
+preserving aliases across parameters and cycles within serializable values.
+The client writes a null codebase for each class descriptor. The response
+uses a separate object stream with the runtime's normal class resolution.
+Tests cover primitive values, strings, null, void, arrays, application data
+classes and a checked exception with a cause. The client appends its stack
+to the top-level exception and preserves the causes of `ServerException` and
+`ServerError`. A nonserializable argument raises `MarshalException` before
+the request reaches the service.
+
+The [external call test](../tests/compare-rmi-external-call.sh) passes a
+second OpenJDK service proxy directly and inside a serializable object and
+array. The server calls that service and returns the object. The client can
+invoke the returned proxy at its original endpoint. References use
+`UnicastRef` or `UnicastRef2`. A `UnicastRef2` endpoint can specify the
+standard `SslRMIClientSocketFactory` or use the default transport.
+For [dynamic proxies, static stubs and registry handles](../tests/compare-rmi-service-factory.sh)
+the endpoint can also carry an application-defined, serializable
+`RMIClientSocketFactory` from the client archive. The runtime checks the
+factory class name and any generated stub name before decoding the
+original stream. This preserves shared objects in the factory's fields.
+Reference equality considers the factory class and its `equals` method.
+A registry stub must carry the well-known registry object ID.
+The [custom reference test](../tests/compare-rmi-reference.sh) compares the
+serialized bytes of a stub whose `RemoteRef.getRefClass` returns an empty
+name. OpenJDK and javawc read each other's streams and preserve the shared
+reference.
+
+[Client-side distributed garbage collection](../tests/compare-rmi-lease.sh)
+covers standard TCP services and the JDK `SslRMIClientSocketFactory`.
+Registry lookups of dynamic proxies and generated stubs register the remote
+object with a JRMP `dirty` call. Once the client has a lease handle, it
+sends a `DGCAck` for each lookup to the registry using the registry's socket
+factory. The registry and service can use different ports and transports.
+Service responses retain nested references
+until the entire result stream has been decoded. The runtime then registers
+the references before returning control to the caller. When the response
+requests acknowledgement and the references have lease handles, the client
+sends `DGCAck` with the response UID to the original service endpoint.
+This lets OpenJDK release temporary references held during transmission.
+Recompile older client archives to enable this response handling.
+Duplicate lookups share the lease for a host, port, transport and object ID. A Tokio
+task renews the lease at half the granted duration, subject to a 50 ms
+minimum interval. When WasmGC releases the last owner, the task sends
+a best-effort `clean` call. If the client exits first, the server can
+reclaim the reference when its lease expires.
+
+For TLS, the first lease request uses a socket created by the standard
+factory. Background renewals and release use new connections with the
+OpenSSL context, endpoint verification and protocol settings captured at
+registration. Changes to the default context do not affect an existing
+lease. The comparison requires client certificates for TLS 1.2 and 1.3.
+Application-defined socket factories, including subclasses of the standard
+TLS factory, and server-side distributed collection remain pending.
+Local exports have no listening socket for incoming JRMP calls. Downloading stub classes from a remote
+codebase and remote JMX also remain pending.
 
 [Local registries](../tests/fixtures/RmiRegistryProbe.java) share bindings by
 port within a runtime. A handle from `LocateRegistry.getRegistry` resolves
-the port at call time. `Naming` accepts relative names and hierarchical RMI
+the port at call time. Registry handles and `Naming` substitute the current
+stub for an exported service during binding and lookup. A direct call on
+the registry implementation keeps the supplied value.
+`Naming` accepts relative names and hierarchical RMI
 URLs and decodes percent escapes in the name. Only local endpoints can
-resolve these bindings. Registries do not open listening sockets or connect
-to external processes. Custom transport factories require a network backend.
+resolve these bindings. Registry creation does not open a listening socket.
+
+[External registry operations](../tests/compare-rmi-external-list.sh) use a
+single JRMP call over TCP when no local registry matches. `Registry` and
+`Naming` can list names, remove bindings, and look up, bind or replace
+references to other registries and dynamic proxies for external services.
+The [service binding test](../tests/compare-rmi-external-call.sh) registers a
+proxy received in a return value under a new name, then replaces it with
+another service. It also checks the order of remote interfaces after
+rebinding a multi-interface proxy. A returned registry handle retains the
+remote host and port. Missing names and duplicate bindings raise
+`NotBoundException` and `AlreadyBoundException` with the requested name.
+
+The client recognizes JDK `RegistryImpl_Stub` references using `UnicastRef`
+or `UnicastRef2` with a null codebase. A reference can specify the default
+transport, the JDK TLS factory or a serializable client factory from the
+archive.
+[Generated service stubs](../tests/compare-rmi-external-stub.sh) can also
+be looked up, invoked via `RemoteRef.invoke`, bound and rebound. The client
+JAR must supply the matching `_Stub` class and remote interface. The wire
+descriptor must extend `RemoteStub` directly and have no persistent fields.
+An absent stub or mismatched serialVersionUID raises `UnmarshalException`.
+A registry handle created with a serializable factory or obtained by lookup
+retains its factory when bound to another registry. The transport used to
+update a name is independent of the transport stored in that binding.
+Local exports and handles with nonserializable factories cannot be bound
+externally.
+The client reads names in modified UTF-8, including long strings. Responses
+are limited to 16 MiB and lists to 100,000 names. The connect timeout is
+5 seconds and the exchange timeout is 10 seconds.
 
 [`RemoteServer`](../tests/fixtures/RmiServerProbe.java) supports both
-protected constructors. Outside a remote call, `getClientHost()` throws
+protected constructors. During [local dispatch](../tests/fixtures/RmiClientHostProbe.java),
+`getClientHost()` returns `127.0.0.1` on the serving thread, including while
+reading arguments and writing the response. A nested callback restores the
+outer call on return or exception. Child threads start outside the call.
+Outside a remote call, `getClientHost()` throws
 `ServerNotActiveException`. The call log sends complete lines to the JUL
 logger `sun.rmi.server.call` and honors `java.rmi.server.logCalls` on first
 log access. The runtime uses its own date format for the output prefix.
@@ -428,6 +592,15 @@ and change or clear its `RMIFailureHandler`. Factory lookup opens no sockets.
 Explicit calls to `createSocket` and `createServerSocket` use the normal
 socket implementation unless the application supplies its own.
 
+For [external registry calls](../tests/compare-rmi-external-list.sh), the
+client factory passed to `LocateRegistry.getRegistry` takes precedence over
+the installed `RMISocketFactory`. The client opens a connection lazily and
+closes it after each single-operation JRMP exchange. The factory must return
+a connected runtime TCP or TLS socket. Overrides providing independent
+Java input and output streams are unsupported. Service calls on references
+returned by lookup use their own endpoint. Recompile existing Wasm modules
+that import registry or service operations to use the updated socket parameters.
+
 `SslRMIClientSocketFactory` and `SslRMIServerSocketFactory` use the runtime's
 OpenSSL sockets. The listener is an `SSLServerSocket`. By default the client
 uses HTTPS endpoint identification on all targets, including older JDK
@@ -439,6 +612,14 @@ The [handshake test](../tests/compare-ssl-rmi-handshake.sh) checks TLS 1.2
 and 1.3 with separate client and server certificates, peer identities, data
 transfer in both directions and rejection of clients without certificates.
 It pairs JavaWC and OpenJDK in both roles and also runs JavaWC at both ends.
+The [TLS registry comparison](../tests/compare-rmi-tls-registry.sh) uses
+`SslRMIClientSocketFactory` for all five JRMP registry operations against
+an OpenJDK registry requiring client certificates. A separate plain TCP
+registry also returns references to that registry and a TLS service.
+The client switches a binding from a TLS registry to a plain registry and
+back, then calls the service, passes its proxy as an argument, invokes the
+returned proxy and rebinds it under another name. Each connection uses the
+factory from its own reference.
 The [client serialization test](../tests/fixtures/SslRmiWireProbe.java)
 runs separately with `bash tests/compare-runtime.sh --ssl-rmi-wire` and
 does not open sockets.
@@ -621,10 +802,20 @@ including subimages. The `gif` codec reads individual frames and writes
 single-frame GIFs. It treats alpha values below 255 as transparent and
 reduces truecolor input to at most 256 palette entries. The GIF writer
 accepts `LZW` (also `lzw` on Java 8). Its progressive mode selects sequential
-(`MODE_DISABLED`) or interlaced (`MODE_DEFAULT`) output. Without explicit
-selection, heights 2 through 4 use sequential rows to avoid losing pixels
-in OpenJDK readers. Other heights use interlacing. The writer does not
-copy the interlace flag from supplied metadata.
+(`MODE_DISABLED`) or interlaced (`MODE_DEFAULT`) output. With a null
+write parameter or `MODE_COPY_FROM_METADATA`, the writer checks the
+`IIOImage` metadata for a native or extra GIF tree first. It uses
+`ImageDescriptor.interlaceFlag` from that tree or a scan count greater
+than one from the standard `Compression/NumProgressiveScans` node.
+Explicit modes take precedence. With no image metadata or explicit mode,
+heights 2 through 4 use sequential rows to avoid losing pixels in OpenJDK
+readers. Other heights use interlacing. The GIF writer passes black-and-white
+indices, default 256-color indices and byte-gray samples directly to LZW.
+On read, opaque black-and-white GIFs retain their binary raster. The
+default 256-color palette and the 256-step gray ramp retain their indices
+and expose `TYPE_BYTE_INDEXED`. Other GIF palettes and metadata may change
+on a round trip.
+
 For GIF reads starting at pass zero, the decoder stops after the requested
 passes. Unread rows retain their previous samples in an existing image
 and use palette index zero in a new image. A positive start pass still
@@ -633,12 +824,23 @@ Full reads preserve every row of interlaced images. [A short GIF probe](../tests
 identifies missing or reordered rows in OpenJDK for heights 2 through 4.
 See the [GIF exchange test](../tests/compare-image-gif.sh).
 The Java 11, 17, 21 and 25 profiles
-also support classic TIFF through a Rust adapter over Skia raster images.
-It reads individual pages from strips or tiles with 8-bit grayscale, RGB or
-RGBA samples, or 1-, 2-, 4- or 8-bit palette indices. Input supports raw,
+also support classic TIFF through a Rust adapter. It reads individual
+pages from strips or tiles with unsigned 8- or 16-bit grayscale samples,
+8-bit RGB or RGBA components, or 1-, 2-, 4- or 8-bit palette indices. Input supports raw,
 PackBits, Deflate, TIFF LZW and JPEG blocks with local or shared tables. Edge tiles are cropped to the image
-bounds and indexed colors are expanded to RGB. Default output uses a single
-uncompressed RGB or RGBA strip. Explicit TIFF writers support strips or
+bounds for new images. Binary images retain one bit per sample. The
+standard 256-color palette and the evenly spaced 4-, 16- and 256-level
+gray ramps retain their TIFF ColorMap and sample depth. The
+[palette comparison](../tests/fixtures/ImageTiffPaletteProbe.java) covers
+strip and tile input, translated subimages and subsampled tile output.
+Other palettes expand to RGB. Default output
+uses a single uncompressed strip. The [single-band probe](../tests/fixtures/ImageTiffGrayProbe.java)
+checks grayscale, binary and indexed samples, including subimages,
+source band selection and subsampling. Among single-band types, JPEG
+compression accepts 8-bit gray and rejects 16-bit gray, binary and
+indexed input with `IIOException`. A JPEG-compressed
+TIFF read into a 16-bit destination retains the 8-bit values.
+Explicit TIFF writers support strips or
 tiles with raw, PackBits, LZW, ZLib or Deflate data. Tile dimensions round
 to the nearest positive multiple of 16. For opaque RGB output the JPEG
 option uses YCbCr 4:2:0 subsampling. By default each strip or tile is
@@ -689,8 +891,18 @@ precision. [Grayscale PNG output](../tests/fixtures/GrayPngWriterProbe.java)
 streams rows directly from the raster, including translated subimages
 and subsampled regions. Run `tests/compare-image-io.sh --gray` to exchange
 these files with OpenJDK.
+
+For a grayscale PNG with a transparency key, Java 8 ignores the key.
+On Java 11 and later the default destination is a two-band `TYPE_CUSTOM`
+image. The reader compares the key with the rescaled gray sample. A PNG
+with explicit gray and alpha samples retains both bands at 8 or 16 bits
+per component on all supported releases. PNG output preserves the samples
+of both bands, including subimages. Run
+`tests/compare-image-readers.sh --gray-key` to check [the reader and round trips](../tests/fixtures/ImageGrayKeyProbe.java).
+
 For the default 256-color `TYPE_BYTE_INDEXED` palette, PNG input and output
-retain the raster indices. The same `--gray` comparison covers all palette
+retain the raster indices. PNG input also recognizes an opaque 256-step
+gray ramp as an indexed image. The same `--gray` comparison covers all palette
 entries, subimages and subsampling. A supplied single-band destination can
 also receive indices from other palettes. A newly allocated image still
 uses expanded colors for arbitrary palettes.
@@ -723,7 +935,12 @@ mode, quality settings and JPEG tables as applicable. The
 copies and invalid combinations. These objects are independent of the
 `ImageIO.read` and `ImageIO.write` convenience methods. Explicit writers use the
 source region, subsampling periods and offsets, BMP row order, JPEG quality and TIFF
-tiling and compression settings. The [writer region probe](../tests/fixtures/ImageWriterRegionProbe.java)
+tiling and compression settings. The PNG writer applies `setSourceBands`
+to raster samples in the requested order. It reads selected pixels directly,
+including translated subimages, and retains 16-bit grayscale and alpha
+samples. Run `tests/compare-image-io.sh --bands` for the
+[band selection probe](../tests/fixtures/ImagePngBandsProbe.java).
+The [writer region probe](../tests/fixtures/ImageWriterRegionProbe.java)
 compares PNG, BMP and TIFF pixels with the source and checks the effect of JPEG
 quality on encoded size. The [JPEG comparison](../tests/compare-image-jpeg.sh)
 checks sequential and progressive output with and without optimized Huffman
@@ -737,8 +954,21 @@ any divisor exceeds 255.
 Explicit quality overrides these values. Progressive and optimized outputs
 retain their generated Huffman tables. Sequential output with optimization
 disabled uses the supplied DC and AC tables for IDs 0 and 1.
-The encoder accepts RGBA directly. The JPEG writer still calls `getRGB` on the whole image.
-Only selected pixels enter the host RGBA buffer.
+The JPEG writer reads standard `BufferedImage` types 1–7 and 10 directly,
+including the stride and offset of subimages. It avoids the full-image
+`getRGB` array for these types. Premultiplied ARGB and ABGR follow their
+respective child raster conversion and exception behavior. A single
+selected channel produces grayscale. Three channels from RGB can be
+reordered, and three selected from ARGB are treated as YCbCr.
+The [band probe](../tests/fixtures/ImageJpegBandsProbe.java) checks
+one- and three-component JPEG input, source ordering, destination band
+validation, subsampling, translated destinations and exception classes.
+Grayscale input defaults to `TYPE_BYTE_GRAY` with the original samples.
+Explicit band reads into 565, 555 and binary destinations keep the low
+bits of decoded samples. Reordering 565 channels across different bit
+widths on output remains incomplete. The comparison excludes moving a
+six-bit value of 32 into a five-bit slot because OpenJDK 25 gave different
+results across runs.
 
 `ImageIO.read` returns the first image. [Explicit readers](../tests/compare-image-sequences.sh)
 can count and seek to individual GIF frames, concatenated JPEG images and
@@ -747,8 +977,8 @@ search or nonzero index request. GIF frames are returned individually
 without compositing. [Region reads](../tests/compare-image-readers.sh)
 support source regions, subsampling, destination offsets and clipping to an
 existing destination. They retain compressed data until input replacement,
-reset or disposal. Except for partial Adam7 reads, decoding still uses a full
-intermediate raster.
+reset or disposal. PNG band selection and partial Adam7 reads decode by row.
+Other region reads may allocate a full intermediate raster.
 For 8-bit truecolor PNG, explicit readers accept RGB, BGR and 3-byte BGR
 destinations for RGB input, and ARGB and 4-byte ABGR for RGBA input.
 An RGB transparency key also enables 4-byte ABGR on Java 11 and later,
@@ -757,12 +987,48 @@ Recompile older Java 8 Wasm modules for this behavior in explicit readers.
 For grayscale PNG a requested destination type must match the input's
 sample depth and palette. The default binary specifier has only two colors. With an existing single-band destination the reader scales
 samples to its bit depth and writes the raster directly.
+Explicit PNG readers apply `setSourceBands` and `setDestinationBands` to
+raster samples, preserving other components in supplied destinations.
+Selecting just red from RGB works on Java 8. The Java 11, 17, 21 and 25
+profiles currently reproduce OpenJDK’s `IIOException` for this request.
+The cause is not reproduced and this compatibility choice is pending.
+Run `tests/compare-image-readers.sh --bands` for the
+[PNG reader probe](../tests/fixtures/ImagePngReadBandsProbe.java).
 For interlaced PNG, partial `setSourceProgressivePasses` reads consume
 the shared Deflate stream through the last requested Adam7 pass. The reader
 discards earlier passes and transfers selected pixels in blocks of up to
 4,096 pixels. Unselected pixels in a supplied destination are preserved.
-Noninterlaced PNG reads ignore this setting. Other destination type requests,
-band selection and progressive reads for other codecs remain incomplete.
+Noninterlaced PNG, BMP, WBMP and TIFF ignore the requested pass range.
+[Reader comparisons](../tests/fixtures/ImageReaderRegionProbe.java) cover
+one pass starting at 0, 1 or 7. Other destination type requests,
+two-component JPEG output, TIFF writes with fewer bands and progressive reads for JPEG and
+GIF remain incomplete.
+
+For uncompressed 24-bit BMP input the reader uses both band lists together.
+A new image follows the source band order. A supplied `TYPE_3BYTE_BGR`
+image receives the original bytes for a full read and uses BGR offsets
+for a partial read. Run `tests/compare-image-readers.sh --bmp-bands`
+for the [BMP probe](../tests/fixtures/ImageBmpBandsProbe.java).
+Custom output layouts, other BMP depths, out-of-range offsets in partial
+reads and BMP write bands remain open.
+
+The GIF writer accepts an omitted source band list or `[0]` and rejects
+other lists with `IllegalArgumentException`. GIF reads and WBMP reads and
+writes ignore the band lists. TIFF reads support selecting and reordering
+8-bit RGB and RGBA components. Reading RGB into a supplied RGBA image
+preserves its alpha. The TIFF writer supports full band permutations
+for RGB and RGBA images of standard types 1–7. It reads raster samples
+directly from subimages and records associated alpha in ExtraSamples.
+Default reads preserve associated samples using TYPE_4BYTE_ABGR_PRE.
+OpenJDK reports TYPE_CUSTOM for the corresponding TIFF layout.
+The [TIFF band probe](../tests/fixtures/ImageTiffBandsProbe.java) covers
+uncompressed strips and Deflate tiles with subsampling. The [destination probe](../tests/fixtures/ImageTiffDestinationProbe.java)
+checks transfers into existing subimages. The reader copies associated
+alpha samples directly and scales 1-, 2-, 4- and 8-bit palette indices
+to the destination sample depth. A binary destination rejects palettes
+wider than one bit. A larger destination can receive edge tile padding.
+Default reads keep the original image dimensions. Run `tests/compare-image-readers.sh --codec-bands` for
+the [format-specific checks](../tests/fixtures/ImageCodecBandsProbe.java).
 
 The Java 11, 17, 21 and 25 profiles provide all seven standard TIFF tag sets.
 The compiler uses [176 tag definitions](../src/runtime_data/tiff-tags.tsv)
@@ -790,7 +1056,12 @@ cause, respectively. The TIFF reader for metadata trees uses the SDK class
 catalogue. An application-defined tag set is invisible to the bootstrap
 loader used by OpenJDK 11, 17, 21 and 25.
 Standard tree conversion covers common color, compression, sample,
-orientation, text, alpha, dimension, palette and date tags. Palette channels
+orientation, text, alpha, dimension, palette and date tags. Compression
+code 6 maps to `Old JPEG` in both metadata directions. The codec does
+not decode old-style JPEG blocks. Orientation 0 produces an attribute
+with a null value. Unrecognized resolution units suppress both position
+nodes. An absent unit defaults to inches. An unrecognized color space
+prevents `BlackIsZero=FALSE` from implying grayscale. Palette channels
 are reduced from 16 to 8 bits by integer division by 257. Import multiplies
 by 257, fills gaps with black and uses the last entry for a repeated index.
 The importer rejects palette indices outside 0–65535 before allocating the
@@ -867,9 +1138,13 @@ For axis-aligned fractional rectangle clips, target 8 rounds outwards.
 Targets 11 and later select pixels by their centers.
 [The path comparison](../tests/fixtures/GraphicsPathProbe.java) checks the
 intersection within 0.000001 coordinate units and compares pixels exactly.
-Pass an argument to the probe to also print integer bounds. The last crop
-starts at x=2 in javawc. OpenJDK rounds one intersection just below 2, so
-its integer bounds start at x=1 despite identical pixels in this case.
+The same probe checks integer bounds for 20 rectangular crops of a curved
+path. At the identity transform, `getClipBounds()` uses the device path in
+double precision. For a nonrectangular clip, `getClip()` makes a snapshot
+with float coordinates, as OpenJDK does when cloning into `GeneralPath`.
+In the crop from (2,2) to (10,8), both integer enclosures start at x=1
+and their widths are 10 and 9 respectively. Arbitrary path intersections
+still use flattened segments and can differ near a boundary.
 `RenderingHints` validates keys and supports map operations. A weak registry
 rejects duplicate live key IDs within a subclass and permits reuse after GC.
 [Matrix comparison](../tests/compare-affine.sh)
@@ -2026,8 +2301,10 @@ and `bash tests/compare-runtime.sh --custom-writer` for the
 [output comparison](../tests/fixtures/CustomWriterProbe.java).
 
 `Charset.availableCharsets()` returns an unmodifiable sorted map keyed by
-canonical name. The runtime registry contains 164 encodings on Java 8 and
-167 on later targets. It covers a subset of OpenJDK's charset providers.
+canonical name. The runtime registry contains 170 encodings on Java 8 and
+173 on later targets. The [registry comparison](../tests/fixtures/CharsetInventoryProbe.java)
+checks names, aliases and encoder availability. The only missing entry
+relative to the tested Linux JDKs is Java 8 x-COMPOUND_TEXT.
 `Charset.forName`, `isSupported` and `aliases` share the selected release's
 [alias data](../third_party/encoding_rs/data/charset-aliases.tsv),
 [single-byte tables](../third_party/encoding_rs/data/single-byte.tsv) and
@@ -2055,6 +2332,12 @@ determines both directions, including unmappable bytes, duplicate mappings
 and encode-only aliases. The build packs differences against encoding_rs
 where it provides a single-byte table. Other mappings share identical
 blocks of eight UTF-16 units. Each single-byte table is initialized on demand.
+
+The [Taiwan charset comparison](../tests/fixtures/TaiwanCharsetProbe.java)
+covers x-EUC-TW and x-IBM964 with two- and four-byte sequences, supplementary
+characters, malformed input, small output windows and stream conversion.
+Only Java 11 and later expose the ibm-euctw alias. The two codecs share
+[CNS mappings](../third_party/encoding_rs/src/java/taiwan.rs).
 
 The [ISCII91 comparison](../tests/fixtures/IsciiProbe.java) covers
 contextual output, invalid bytes, reset, flush retries, and reader and
@@ -2104,6 +2387,17 @@ The implementation derives the encoder from the Java-corrected decoder.
 ISO-2022-JP, ISO-2022-JP-2 and the three Windows variants share the JIS
 tables. ISO-2022-KR uses EUC-KR mappings. Run `--iso2022` to compare
 incremental conversion, overflow handling and stream finalization.
+
+[x-JISAutoDetect](../tests/fixtures/JisAutoDetectProbe.java) is decode-only.
+It selects ISO-2022-JP, EUC-JP or Shift_JIS from the first non-ASCII or
+escape sequence and the remaining bytes in the input window. ASCII alone
+leaves the decoder undecided. Java 8 defers detection when the output is
+full. The Windows choice of windows-31j is unverified on Windows.
+
+The [ISO-2022-CN comparison](../tests/fixtures/Iso2022CnProbe.java) covers
+GB2312 and CNS 11643 planes 1–3, partial escape sequences and output retries.
+ISO-2022-CN is decode-only. Java callers can encode with x-ISO-2022-CN-GB
+or x-ISO-2022-CN-CNS. All three decoders share the existing mapping tables.
 
 Archives can supply `java.nio.charset.spi.CharsetProvider` through
 `META-INF/services/java.nio.charset.spi.CharsetProvider` or a named module's
@@ -8547,8 +8841,11 @@ checks an application namespace bound to `xsi`. The validation copy assigns
 it an unused prefix and rewrites element and attribute names and the type
 QName. [QName values](../tests/fixtures/DomSchemaQNameProbe.java) in typed
 attributes, elements and lists retain their spelling for pattern checks.
-Prefix bindings are checked against the original DOM. Enumeration constraints
-with different prefixes for the same namespace remain incomplete.
+Prefix bindings are checked against the original DOM. [QName enumerations](../tests/fixtures/DomQNameEnumerationProbe.java)
+compare the namespace URI and local name in the declaration and instance
+scopes. The DOM and Validator comparisons cover prefix aliases, rebinding,
+unqualified names, inherited patterns and inline element and attribute types.
+Stream input with these constraints uses a namespace-aware DOM for validation.
 
 The [entity location comparison](../tests/fixtures/DomEntityLocationProbe.java)
 covers validation errors within nested replacement text and in the surrounding
@@ -8860,7 +9157,16 @@ the validator requests a grammar for the root namespace from that resolver.
 Java 8 passes literal location hints. Later targets resolve them against
 the document system ID. A reset clears the validator's dynamic grammars.
 Hints introduced on descendants, automatic retrieval of missing dependencies
-and `ValidatorHandler` remain unsupported.
+and streaming validation via the built-in schema's `ValidatorHandler` remain unsupported.
+
+The [provider comparison](../tests/fixtures/XmlValidationProviderProbe.java)
+uses a public application factory with a no-argument constructor, an application
+ValidatorHandler and a TypeInfoProvider. Named provider selection uses the
+build-time class set. A custom class loader cannot load a new implementation
+at runtime. The [settings comparison](../tests/fixtures/XmlValidationSettingsProbe.java)
+covers source feature queries, secure processing, external access properties,
+reset and exceptions. These options do not enable external downloads or
+replace the runtime's fixed entity limits.
 
 [Local schema comparison](../tests/compare-xml-validation.sh)
 
@@ -8966,7 +9272,7 @@ The coalescing setting is captured at cursor
 creation. A worker thread per open cursor waits between events, and stream reads
 call Java on the owning Wasm store. Closing the cursor releases the worker and
 leaves the input stream open. Byte offsets, relative system ID resolution, DTD
-and entity events, additional factory properties, and XML output are in progress.
+and entity events, and additional factory properties are in progress.
 [Java XMLStreamReader](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/stream/XMLStreamReader.html)
 · [Java QName](https://docs.oracle.com/en/java/javase/25/docs/api/java.xml/javax/xml/namespace/QName.html)
 · [StAX comparison](../tests/fixtures/StaxStreamProbe.java)
@@ -8979,8 +9285,24 @@ ID or an explicit byte encoding. `peek()` keeps the same event object until
 names, values, declarations, comments, and processing instructions after
 the cursor advances. The [event comparison](../tests/compare-stax-events.sh)
 checks all six input paths, lookahead identity, `nextTag()`, `getElementText()`,
-and iterator exhaustion on Java 8, 11, 17, 21, and 25. The `Source` overload,
-filtered readers, and custom event allocation remain open.
+and iterator exhaustion on Java 8, 11, 17, 21, and 25. The [filter comparison](../tests/fixtures/StaxFilterProbe.java)
+uses a StreamSource backed by bytes or characters. A system ID alone is
+insufficient. XMLReporter and XMLResolver settings are retained on the
+reader, but parser warnings and external entities do not invoke them yet.
+
+The [delegate comparison](../tests/fixtures/StaxUtilProbe.java) covers
+parent replacement, subclass overrides and a custom allocator captured
+by the source cursor. The [event factory comparison](../tests/fixtures/StaxFactoryProbe.java)
+covers attributes, namespaces, iterator arguments, document metadata,
+CDATA, comments, references, DTD text and locations.
+
+`XMLOutputFactory` creates stream and event writers for a Java `Writer`,
+an `OutputStream`, or a `StreamResult` backed by either. A system ID alone
+is unsupported. The [output comparison](../tests/fixtures/StaxOutputProbe.java)
+covers UTF-8, explicit namespace bindings, escaping, character array slices,
+and empty elements followed by comments, CDATA or entity references.
+Automatic namespace repair, namespace context lookup and translation of
+underlying write failures to `XMLStreamException` remain incomplete.
 
 `TransformerFactory.newInstance().newTransformer()` copies a `DOMSource`
 or a `StreamSource` backed by an input stream or reader. `DOMResult` can

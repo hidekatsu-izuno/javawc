@@ -81,6 +81,7 @@ mod script;
 mod structured;
 mod fonts;
 mod image_io;
+mod rmi;
 mod uri;
 mod url;
 mod uuid;
@@ -157,6 +158,7 @@ pub(super) struct Runtime {
     cookies: http::cookies::Cookies,
     url_auth_cache: std::sync::Arc<http::UrlAuthCache>,
     tls_bindings: crypto::session::Bindings,
+    rmi_leases: rmi::Leases,
     traces: stack_trace::Traces,
     zip_inflaters: super::zip_stream::Streams,
     operating_system: management::Measurements,
@@ -422,6 +424,7 @@ pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
         |l, r, w, _| stdin::link(l, r, w),
         |l, r, _, _| assertions::link(l, r),
         |l, _, _, _| uri::link(l),
+        |l, r, _, _| rmi::link(l, r),
         |l, r, _, _| url::link(l, r),
         |l, r, _, _| locale::link(l, r),
         |l, _, _, _| string_case::link(l),

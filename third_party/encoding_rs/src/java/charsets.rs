@@ -87,6 +87,10 @@ pub fn registry(release: u16) -> &'static Registry {
         use super::iso2022;
         tables.extend([
             ("ISO-2022-KR", iso2022::KR),
+            ("x-JISAutoDetect", iso2022::AUTO),
+            ("ISO-2022-CN", iso2022::CN),
+            ("x-ISO-2022-CN-GB", iso2022::CN_GB),
+            ("x-ISO-2022-CN-CNS", iso2022::CN_CNS),
             ("ISO-2022-JP", iso2022::JP),
             ("ISO-2022-JP-2", iso2022::JP2),
             (

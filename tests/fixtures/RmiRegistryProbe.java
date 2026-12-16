@@ -19,12 +19,17 @@ public class RmiRegistryProbe {
         try {
             Remote a = UnicastRemoteObject.exportObject(one, 0);
             Remote b = UnicastRemoteObject.exportObject(two, 0);
-            server.bind("echo", a);
+            server.bind("echo", one);
+            System.out.println(server.lookup("echo") == one);
+            System.out.println(java.lang.reflect.Proxy.isProxyClass(handle.lookup("echo").getClass()));
+            System.out.println(handle.lookup("echo").equals(a));
             System.out.println(((Echo)handle.lookup("echo")).echo());
             try { handle.bind("echo", b); } catch (AlreadyBoundException ok) { System.out.println("duplicate"); }
             System.out.println(((Registry)RemoteObject.toStub(server)).list().length);
             System.out.println(Naming.list(base)[0].equals("//127.0.0.1:" + port + "/echo"));
-            Naming.rebind(base + "echo", b);
+            Naming.rebind(base + "echo", two);
+            System.out.println(java.lang.reflect.Proxy.isProxyClass(server.lookup("echo").getClass()));
+            System.out.println(server.lookup("echo").equals(b));
             System.out.println(((Echo)Naming.lookup(base + "%65cho")).echo());
             Naming.unbind(base + "echo");
             try { server.lookup("echo"); } catch (NotBoundException ok) { System.out.println("missing"); }

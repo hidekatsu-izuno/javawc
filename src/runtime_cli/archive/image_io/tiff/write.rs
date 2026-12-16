@@ -2,16 +2,35 @@
 //! independently compressed tile or strip is appended.
 use super::*;
 
+pub(in crate::runtime_cli::archive::image_io) struct Source<'a> {
+    pub pixels: &'a [u8],
+    pub width: i32,
+    pub height: i32,
+    pub alpha: AlphaType,
+    pub single_kind: i32,
+}
+
 pub(in crate::runtime_cli::archive::image_io) fn encode(
-    image: &Image,
-    opaque: bool,
+    image: Source<'_>,
     compression: i32,
     tw: i32,
     th: i32,
     quality: u8,
     tables: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
-    let (w, h) = image.dimensions();
+    let (w, h) = (image.width, image.height);
+    let opaque = image.alpha == AlphaType::Opaque;
+    let gray = matches!(image.single_kind, 10 | 11);
+    let binary = image.single_kind == 12;
+    let indexed = matches!(image.single_kind, 13 | GRAY2 | GRAY4 | GRAY_INDEXED);
+    let depth = match image.single_kind {
+        12 => 1,
+        GRAY2 => 2,
+        GRAY4 => 4,
+        _ => 8,
+    };
+    let colors = 1usize << depth;
+    let single = image.single_kind != 0;
     let (w, h) = (w as usize, h as usize);
     let jpeg = compression == 7;
     let tables = tables.filter(|_| jpeg);
@@ -19,16 +38,18 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     let mut shared = Vec::new();
     let mut recode = None;
     let fax = matches!(compression, 2..=4);
-    if (fax || jpeg) && !opaque {
+    if (fax && (!opaque || gray || indexed)) || (jpeg && (!opaque || image.single_kind > 10)) {
         return None;
     }
-    let channels = if fax {
+    let channels = if fax || single {
         1
     } else if opaque {
         3usize
     } else {
         4
     };
+    let pixel_bytes = if image.single_kind == 11 { 2 } else { channels };
+    let packed = depth < 8 && !fax;
     let tiled = tw != 0 || th != 0;
     let tile = |v: i32| -> Option<usize> {
         if v <= 0 {
@@ -42,14 +63,14 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         // Non-final strips end on a complete 4:2:0 MCU row.
         (
             w,
-            ((8192 / (w * channels)).max(1).next_multiple_of(16)).min(h),
+            ((8192 / (w * pixel_bytes)).max(1).next_multiple_of(16)).min(h),
         )
-    } else if fax {
-        (w, (8192 / w.div_ceil(8)).clamp(1, h))
+    } else if fax || packed && compression != 1 {
+        (w, (8192 / (w * depth).div_ceil(8)).clamp(1, h))
     } else if compression == 1 {
         (w, h)
     } else {
-        (w, (8192 / (w * channels)).clamp(1, h))
+        (w, (8192 / (w * pixel_bytes)).clamp(1, h))
     };
     let cols = w.div_ceil(bw);
     let blocks = cols * h.div_ceil(bh);
@@ -59,16 +80,29 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     let count = 10
         + u16::from(tables.is_some())
         + u16::from(compression == 3)
-        + u16::from(jpeg)
+        + u16::from(jpeg && !gray)
         + u16::from(!opaque)
+        + u16::from(indexed)
         + u16::from(tiled);
     let bits = 8 + 2 + 12 * usize::from(count) + 4;
-    let table = bits + if fax { 0 } else { 2 * channels };
+    let table = bits
+        + if indexed {
+            colors * 3 * 2
+        } else if channels == 1 {
+            0
+        } else {
+            2 * channels
+        };
+    let stride = if packed {
+        (bw * depth).div_ceil(8)
+    } else {
+        bw * pixel_bytes
+    };
     let pixels = table + if blocks > 1 { 8 * blocks } else { 0 };
     let mut out = Vec::with_capacity(
         pixels
             + if compression == 1 {
-                bw * bh * blocks * channels
+                stride * bh * blocks
             } else {
                 0
             },
@@ -85,7 +119,20 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     };
     entry(256, 4, 1, w);
     entry(257, 4, 1, h);
-    entry(258, 3, channels, if fax { 1 } else { bits });
+    entry(
+        258,
+        3,
+        channels,
+        if fax {
+            1
+        } else if packed {
+            depth
+        } else if single {
+            pixel_bytes * 8
+        } else {
+            bits
+        },
+    );
     entry(259, 3, 1, compression as usize);
     entry(
         262,
@@ -93,6 +140,10 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         1,
         if fax {
             0
+        } else if indexed {
+            3
+        } else if gray || binary {
+            1
         } else if jpeg {
             6
         } else {
@@ -104,6 +155,9 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         entry(284, 3, 1, 1);
         if compression == 3 {
             entry(292, 4, 1, 1);
+        }
+        if indexed {
+            entry(320, 3, colors * 3, bits);
         }
         entry(322, 4, 1, bw);
         entry(323, 4, 1, bh);
@@ -120,24 +174,52 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         if compression == 3 {
             entry(292, 4, 1, 1);
         }
+        if indexed {
+            entry(320, 3, colors * 3, bits);
+        }
         (offsets, sizes)
     };
     if !opaque {
-        entry(338, 3, 1, 2);
+        entry(
+            338,
+            3,
+            1,
+            if image.alpha == AlphaType::Premul {
+                1
+            } else {
+                2
+            },
+        );
     }
     // Reserve tag 347 and patch its length and offset after all blocks.
     let shared_entry = tables.map(|_| entry(347, 7, 1, 0) - 4);
-    if jpeg {
+    if jpeg && !gray {
         entry(530, 3, 2, 0x00020002);
     }
     out.extend([0; 4]);
-    if !fax {
+    if indexed {
+        // TIFF ColorMap stores red, green and blue as separate 16-bit planes.
+        for component in 0..3 {
+            for i in 0..colors {
+                let value = if image.single_kind == 13 {
+                    gray_png::DEFAULT_PALETTE[3 * i + component]
+                } else {
+                    (255 * i / (colors - 1)) as u8
+                };
+                out.extend((u16::from(value) * 257).to_le_bytes());
+            }
+        }
+    } else if channels > 1 {
         for _ in 0..channels {
             out.extend(8u16.to_le_bytes());
         }
     }
     out.resize(pixels, 0);
-    let input = image.peek_pixels()?;
+    let input = image.pixels;
+    let input_bytes = if single { pixel_bytes } else { 4 };
+    if input.len() != w * h * input_bytes {
+        return None;
+    }
     let mut scratch = Vec::new();
     // Edge tiles pad the original image with black. WhiteIsZero reverses
     // both visible and padding samples before CCITT compression.
@@ -145,7 +227,6 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     for i in 0..blocks {
         let (x, y) = (i % cols * bw, i / cols * bh);
         let (width, height) = (bw.min(w - x), bh.min(h - y));
-        let stride = bw * channels;
         let start = out.len();
         let block = if compression == 1 {
             &mut out
@@ -154,9 +235,21 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
             &mut scratch
         };
         for row in y..y + height {
-            let pos = 4 * (row * w + x);
-            let data = &input[pos..pos + 4 * width];
-            if fax {
+            let pos = input_bytes * (row * w + x);
+            let data = &input[pos..pos + input_bytes * width];
+            if packed {
+                let start = block.len();
+                block.resize(start + stride, 0);
+                for (i, &index) in data.iter().enumerate() {
+                    let bit = i * depth;
+                    block[start + bit / 8] |= (index & (colors - 1) as u8) << (8 - depth - bit % 8);
+                }
+                continue;
+            } else if gray || indexed {
+                block.extend_from_slice(data);
+            } else if binary {
+                block.extend(data.iter().map(|&index| 1 - (index & 1)));
+            } else if fax {
                 block.extend(data.chunks_exact(4).map(|p| u8::from(p[0] == 0)));
             } else if opaque {
                 for pixel in data.chunks_exact(4) {
@@ -165,7 +258,7 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
             } else {
                 block.extend_from_slice(data);
             }
-            block.resize(block.len() + (bw - width) * channels, padding);
+            block.resize(block.len() + (bw - width) * pixel_bytes, padding);
         }
         if tiled {
             block.resize(block.len() + (bh - height) * stride, padding);
@@ -183,13 +276,19 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
                 if let Some(q) = &quantizers {
                     shared::configure(&mut encoder, q);
                 }
-                encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+                if !gray {
+                    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+                }
                 encoder
                     .encode(
                         &scratch,
                         bw.try_into().ok()?,
                         (if tiled { bh } else { height }).try_into().ok()?,
-                        jpeg_encoder::ColorType::Rgb,
+                        if gray {
+                            jpeg_encoder::ColorType::Luma
+                        } else {
+                            jpeg_encoder::ColorType::Rgb
+                        },
                     )
                     .ok()?;
                 if let Some(tables) = tables {

@@ -81,7 +81,7 @@ pub(super) fn init<R: Read + Seek>(
         code.extend([W::Return, W::End]);
     }
     init_monitor(class, linker, code);
-    documents::streams::codec_label(charset, 2, scratch + 1, linker, code)?;
+    documents::streams::encoder_label(charset, 2, scratch + 1, linker, code)?;
     open_encoder(false, scratch, linker, code);
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), set(class, OUT)]);
     code.extend([
@@ -149,6 +149,7 @@ pub(super) fn file<R: Read + Seek>(
     // opening the stream so a failing factory cannot truncate the file.
     if let Some(cs) = charset {
         documents::nonnull(cs, linker, code);
+        documents::streams::require_encoder(cs, linker, code);
         let base = linker
             .classes
             .load_builtin(Builtin::Document(documents::Class::Charset));

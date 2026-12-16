@@ -12,7 +12,7 @@ mod settings;
 pub(super) mod signature;
 mod verification;
 pub(super) use settings::{packet_size, server_names};
-mod socket;
+pub(super) mod socket;
 mod trust;
 pub(super) use trust::principal::validate_dn;
 

@@ -21,25 +21,6 @@ pub(in crate::runtime_cli) enum Encoding {
 }
 
 impl Encoding {
-    fn known(kind: i32) -> Result<Self> {
-        use abi::charset_decoder as id;
-        Ok(match kind {
-            id::UTF8 => Self::Utf8,
-            id::UTF16 => Self::Utf16,
-            id::UTF16_BE => Self::Utf16Be,
-            id::UTF16_LE => Self::Utf16Le,
-            id::ASCII => Self::Ascii,
-            id::LATIN1 => Self::Latin1,
-            id::DOUBLE_BYTE.. => Self::Double(
-                abi::double_byte::codec(kind).context("invalid double byte encoding ID")?,
-            ),
-            id::SINGLE_BYTE.. => Self::Single(
-                abi::single_byte::codec(kind).context("invalid single byte encoding ID")?,
-            ),
-            _ => Self::Utf32(Utf32::from_kind(kind).context("invalid text encoding ID")?),
-        })
-    }
-
     pub(in crate::runtime_cli::archive) fn for_release(self, release: i32) -> Self {
         if let Self::Other(codec) = self
             && release == 8
@@ -597,7 +578,7 @@ impl StreamEncoder {
         }
         if close
             && let Some((kind, state)) = self.iso2022
-            && kind != encoding_rs::java::iso2022::KR
+            && kind < encoding_rs::java::iso2022::KR
             && state.0 != 0
         {
             self.push(encoding_rs::java::iso2022::RESET, packets);
@@ -863,8 +844,11 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::TextEncodeKnown.name(),
         |mut caller: Caller<'_, T>, chars: GuestArray, kind: i32, template: GuestArray| {
-            let encoding = Encoding::known(kind)?;
-            let bytes = encoding.encode_string(&units(&mut caller, &chars)?);
+            ensure!(
+                abi::charset_decoder::valid_kind(kind),
+                "invalid text encoding ID"
+            );
+            let bytes = super::super::decoder::encode_known(kind, &units(&mut caller, &chars)?);
             bytes_array(&mut caller, &template, &bytes)
         },
     )?;
@@ -886,16 +870,21 @@ pub(super) fn link<T: 'static>(
                   length: i32,
                   kind: i32,
                   template: GuestArray| {
-                let encoding = Encoding::known(kind)?;
-                decode_array(
-                    &mut caller,
-                    array,
-                    offset,
-                    length,
-                    encoding,
-                    template,
-                    legacy,
-                )
+                use abi::charset_decoder as id;
+                ensure!(id::valid_kind(kind), "invalid text encoding ID");
+                decode_array(&mut caller, array, offset, length, template, |bytes| {
+                    let capacity = if matches!(
+                        kind,
+                        id::UTF16 | id::UTF16_BE | id::UTF16_LE | id::UTF16_LE_BOM
+                    ) {
+                        bytes.len().div_ceil(2)
+                    } else {
+                        bytes.len()
+                    };
+                    let mut out = Vec::with_capacity(capacity);
+                    super::super::decoder::decode_known(kind, bytes, legacy, &mut out);
+                    Ok(out)
+                })
             },
         )?;
     }
@@ -914,15 +903,9 @@ pub(super) fn link<T: 'static>(
                     return Ok(None);
                 };
                 let encoding = encoding.for_release(i32::from(release));
-                decode_array(
-                    &mut caller,
-                    array,
-                    offset,
-                    length,
-                    encoding,
-                    template,
-                    legacy,
-                )
+                decode_array(&mut caller, array, offset, length, template, |bytes| {
+                    decode_chars(encoding, bytes, legacy)
+                })
                 .map(Some)
             },
         )?;
@@ -1063,15 +1046,14 @@ fn decode_array<T>(
     array: GuestArray,
     offset: i32,
     length: i32,
-    encoding: Encoding,
     template: GuestArray,
-    legacy: bool,
+    decode: impl FnOnce(&[u8]) -> Result<Vec<u16>>,
 ) -> Result<GuestArray> {
     let chars = array.with_i8_range(
         &mut *caller,
         u32::try_from(offset)?,
         usize::try_from(length)?,
-        |bytes| decode_chars(encoding, bytes, legacy),
+        decode,
     )??;
     super::super::http::char_array_from_slice(caller, &template, &chars)
 }

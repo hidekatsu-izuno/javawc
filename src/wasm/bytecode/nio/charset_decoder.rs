@@ -7,6 +7,7 @@ use self::step::{FLUSH, SIGNATURE};
 use std::io::{Read, Seek};
 
 use anyhow::Result;
+use encoding_rs::java::iso2022::auto;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
@@ -52,6 +53,8 @@ pub(in crate::wasm::bytecode) enum Class {
     Iscii,
     IsoJp,
     IsoKr,
+    JisAuto,
+    IsoCn,
     Utf16,
     Utf16Be,
     Utf16Le,
@@ -68,6 +71,9 @@ pub(in crate::wasm::bytecode) enum Class {
     HostLegacy,
     Gb18030,
     Gb18030Legacy,
+    EucTw,
+    EucTwLegacy,
+    Ibm964,
     Ibm33722,
     Ibm29626C,
     EucOpen,
@@ -87,6 +93,8 @@ impl Class {
             Cesu8 => "sun/nio/cs/CESU_8$Decoder",
             Iscii => "sun/nio/cs/ext/ISCII91$Decoder",
             IsoJp => "sun/nio/cs/ext/ISO2022_JP$Decoder",
+            JisAuto => "sun/nio/cs/ext/JISAutoDetect$Decoder",
+            IsoCn => "sun/nio/cs/ext/ISO2022_CN$Decoder",
             IsoKr => "sun/nio/cs/ext/ISO2022_KR$Decoder",
             Utf16 => "sun/nio/cs/UTF_16$Decoder",
             Utf16Be => "sun/nio/cs/UTF_16BE$Decoder",
@@ -104,6 +112,9 @@ impl Class {
             HostLegacy => "sun/nio/cs/ext/DoubleByte$Decoder_EBCDIC",
             JisLegacy => "sun/nio/cs/ext/DoubleByte$Decoder_DBCSONLY",
             Gb18030Legacy => "sun/nio/cs/ext/GB18030$Decoder",
+            EucTw => "sun/nio/cs/EUC_TW$Decoder",
+            EucTwLegacy => "sun/nio/cs/ext/EUC_TW$Decoder",
+            Ibm964 => "sun/nio/cs/ext/IBM964$Decoder",
             Ibm33722 => "sun/nio/cs/ext/IBM33722$Decoder",
             Ibm29626C => "sun/nio/cs/ext/IBM29626C$Decoder",
             EucOpen => "sun/nio/cs/ext/EUC_JP_Open$Decoder",
@@ -163,8 +174,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Flush,
     Max,
     Reset,
-    NoDetect,
-    Unsupported,
+    AutoDetect,
+    Detected(bool),
 }
 
 impl Method {
@@ -181,9 +192,9 @@ impl Method {
         (Decoder, "averageCharsPerByte", "()F") => Self::Field(AVERAGE),
         (Decoder, "maxCharsPerByte", "()F") => Self::Max,
         (Decoder, "reset", DECODER) => Self::Reset,
-        (Decoder, "isAutoDetecting", "()Z") => Self::NoDetect,
-        (Decoder, "isCharsetDetected", "()Z") => Self::Unsupported,
-        (Decoder, "detectedCharset", "()Ljava/nio/charset/Charset;") => Self::Unsupported,
+        (Decoder, "isAutoDetecting", "()Z") => Self::AutoDetect,
+        (Decoder, "isCharsetDetected", "()Z") => Self::Detected(false),
+        (Decoder, "detectedCharset", "()Ljava/nio/charset/Charset;") => Self::Detected(true),
         (Decoder, "decode", "(Ljava/nio/ByteBuffer;)Ljava/nio/CharBuffer;") => Self::Decode,
         (Decoder, "decode", SIGNATURE) => Self::DecodeStep,
         (Decoder, "flush", FLUSH) => Self::Flush,
@@ -194,8 +205,8 @@ impl Method {
             Self::ActionName
             | Self::Field(MALFORMED)
             | Self::Field(UNMAPPABLE)
-            | Self::NoDetect
-            | Self::Unsupported => 0,
+            | Self::AutoDetect
+            | Self::Detected(_) => 0,
             _ => FINAL,
         }
     }
@@ -259,8 +270,57 @@ impl Method {
                 code.push(W::LocalGet(0));
             }
             Self::Max => field(class, MAX, 0, code),
-            Self::NoDetect => code.push(W::I32Const(0)),
-            Self::Unsupported => throw(Builtin::UnsupportedOperationException, linker, code),
+            Self::AutoDetect => {
+                field(class, KIND, 0, code);
+                code.extend([W::I32Const(auto::AUTO), W::I32Eq]);
+            }
+            Self::Detected(name) => {
+                field(class, KIND, 0, code);
+                code.extend([W::I32Const(auto::AUTO), W::I32Ne, W::If(BlockType::Empty)]);
+                throw(Builtin::UnsupportedOperationException, linker, code);
+                code.push(W::End);
+                field(class, ORDER, 0, code);
+                code.push(W::I32Eqz);
+                if !name {
+                    code.push(W::I32Eqz);
+                } else {
+                    reject(
+                        Builtin::IllegalStateException,
+                        "charset not yet detected",
+                        linker,
+                        code,
+                    );
+                    // The running host records the platform-specific Shift_JIS
+                    // variant. A precompiled Wasm can run on another OS.
+                    code.push(W::Block(BlockType::Result(PAYLOAD)));
+                    for (tag, label) in [
+                        (auto::WINDOWS, "windows-31j"),
+                        (auto::SJIS, "Shift_JIS"),
+                        (auto::EUC, "EUC-JP"),
+                    ] {
+                        field(class, ORDER, 0, code);
+                        code.extend([
+                            W::I32Const(i32::from(tag)),
+                            W::I32Eq,
+                            W::If(BlockType::Empty),
+                            W::Call(word(label, linker)),
+                            W::Br(1),
+                            W::End,
+                        ]);
+                    }
+                    code.extend([
+                        W::Call(word("ISO-2022-JP", linker)),
+                        W::End,
+                        W::Call(static_call(
+                            class,
+                            Builtin::Document(crate::wasm::bytecode::documents::Class::Charset),
+                            "forName",
+                            "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+                            linker,
+                        )?),
+                    ]);
+                }
+            }
         }
         Ok(Vec::new())
     }
@@ -296,6 +356,10 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
         (encoding_rs::java::iso2022::WIN8, IsoJp),
         (encoding_rs::java::iso2022::MS20, IsoJp),
         (encoding_rs::java::iso2022::MS21, IsoJp),
+        (auto::AUTO, JisAuto),
+        (encoding_rs::java::iso2022::CN, IsoCn),
+        (encoding_rs::java::iso2022::CN_GB, IsoCn),
+        (encoding_rs::java::iso2022::CN_CNS, IsoCn),
         (encoding_rs::java::iso2022::KR, IsoKr),
         (abi::UTF16, Utf16),
         (abi::UTF16_BE, Utf16Be),
@@ -340,6 +404,15 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
                 Gb18030
             },
         ),
+        (
+            abi::EUC_TW,
+            if linker.classes.target_release() == 8 {
+                EucTwLegacy
+            } else {
+                EucTw
+            },
+        ),
+        (abi::IBM964, Ibm964),
         (abi::IBM33722, Ibm33722),
         (abi::IBM29626C, Ibm29626C),
         (abi::hkscs::FIRST, DoubleByte),
@@ -393,7 +466,14 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
             W::I32Const(0),
             W::I32Const(coder::RESET),
             W::I32Const(0),
-            W::F32Const(if kind == abi::GB18030 { 2.0 } else { 1.0 }.into()),
+            W::F32Const(
+                if matches!(kind, abi::GB18030 | abi::EUC_TW) {
+                    2.0
+                } else {
+                    1.0
+                }
+                .into(),
+            ),
             W::StructNew(linker.builtin_instance(class.builtin())),
             W::Return,
             W::End,
@@ -429,13 +509,16 @@ fn decode<R: Read + Seek>(
     } else {
         nonnull(1, linker, code);
     }
+    // JISAutoDetect exposes the selected codec after one-shot decoding.
     // ISCII may still hold context after reset. Use the incremental
     // decoder and flush even for a single decode(ByteBuffer) call.
     field(class, KIND, 0, code);
     code.extend([W::I32Const(custom_coder::CUSTOM), W::I32Eq]);
     field(class, KIND, 0, code);
+    code.extend([W::I32Const(abi::ISCII), W::I32Eq, W::I32Or]);
+    field(class, KIND, 0, code);
     code.extend([
-        W::I32Const(abi::ISCII),
+        W::I32Const(auto::AUTO),
         W::I32Eq,
         W::I32Or,
         W::If(BlockType::Empty),
@@ -509,6 +592,16 @@ fn put_field(class: u32, slot: u32, code: &mut Vec<W<'static>>) {
     ]);
 }
 
+pub(in crate::wasm::bytecode) fn is_auto_reader<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let decoder = linker.classes.load_builtin(Decoder.builtin());
+    field(decoder, KIND, local, code);
+    code.extend([W::I32Const(auto::AUTO), W::I32Eq]);
+}
+
 pub(in crate::wasm::bytecode) fn begin_custom_reader<R: Read + Seek>(
     local: u32,
     linker: &mut Linker<R>,
@@ -516,11 +609,9 @@ pub(in crate::wasm::bytecode) fn begin_custom_reader<R: Read + Seek>(
 ) {
     let decoder = linker.classes.load_builtin(Decoder.builtin());
     field(decoder, KIND, local, code);
-    code.extend([
-        W::I32Const(custom_coder::CUSTOM),
-        W::I32Eq,
-        W::If(BlockType::Empty),
-    ]);
+    code.extend([W::I32Const(custom_coder::CUSTOM), W::I32Eq]);
+    is_auto_reader(local, linker, code);
+    code.extend([W::I32Or, W::If(BlockType::Empty)]);
 }
 
 pub(in crate::wasm::bytecode) fn reader_charset<R: Read + Seek>(

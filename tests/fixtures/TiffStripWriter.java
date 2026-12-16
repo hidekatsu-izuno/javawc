@@ -10,10 +10,14 @@ import javax.imageio.plugins.tiff.*;
 import javax.imageio.stream.ImageOutputStream;
 
 public class TiffStripWriter {
-    private static BufferedImage indexed(int bits) {
+    private static BufferedImage indexed(int bits, boolean ramp) {
         int n = 1 << bits;
         byte[] red = new byte[n], green = new byte[n], blue = new byte[n];
         for (int i = 0; i < n; i++) {
+            if (ramp) {
+                red[i] = green[i] = blue[i] = (byte) (255 * i / (n - 1));
+                continue;
+            }
             red[i] = (byte) (i * 13 + 77);
             green[i] = (byte) (i * 17 + 19);
             blue[i] = (byte) (255 - i * 3);
@@ -37,7 +41,10 @@ public class TiffStripWriter {
             String compression = tiled ? name.substring(4) : name;
             BufferedImage image = raster;
             if (compression.startsWith("Palette")) {
-                image = indexed(Integer.parseInt(compression.substring(7)));
+                image = indexed(Integer.parseInt(compression.substring(7)), false);
+                compression = "LZW";
+            } else if (compression.startsWith("Ramp")) {
+                image = indexed(Integer.parseInt(compression.substring(4)), true);
                 compression = "LZW";
             }
             boolean tables = compression.equals("Tables");

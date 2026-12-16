@@ -3,7 +3,7 @@
 use super::*;
 use crate::java::classfile::SYNCHRONIZED;
 use crate::wasm::bytecode::{
-    boxing::Primitive, collections::constructor, instant::static_call, logging::jul,
+    boxing::Primitive, collections::constructor, instant::static_call, logging::jul, threads,
 };
 
 pub(super) const HANDLER: Builtin = Builtin::Logging(jul::Class::StreamHandler);
@@ -41,11 +41,18 @@ impl Op {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Client => exceptions::throw_new_with_message(
-                l.exception(builtin(ServerNotActiveException)),
-                W::Call(word("not in a remote call", l)),
-                c,
-            ),
+            Self::Client => {
+                current_host(class, 0, l, c)?;
+                c.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+                clear_host(l, c)?;
+                exceptions::throw_new_with_message(
+                    l.exception(builtin(ServerNotActiveException)),
+                    W::Call(word("not in a remote call", l)),
+                    c,
+                );
+                c.extend([W::End, W::LocalGet(0)]);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Log(set) => return log(class, set, l, c),
             Self::Byte => return byte(class, l, c),
             Self::Range => log::range(builtin(CallLog), l, c)?,
@@ -58,6 +65,126 @@ impl Op {
         }
         Ok(vec![])
     }
+}
+
+// Local callbacks can nest on the same guest thread. Keep the caller's
+// binding in the invocation frame so a failed callback cannot clear it.
+const LOCAL: Builtin = Builtin::ThreadLocal(threads::local::Class::ThreadLocal);
+
+fn host_key<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
+    l.object_constant(OWNER, "clientHost").index
+}
+
+pub(super) fn current_host<R: Read + Seek>(
+    class: u32,
+    dest: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let slot = host_key(l);
+    let (ty, ctor) = constructor(class, LOCAL, EMPTY, l)?;
+    c.extend([
+        W::GlobalGet(slot),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(ty),
+        W::LocalTee(dest),
+        W::Call(ctor),
+        W::LocalGet(dest),
+        W::GlobalSet(slot),
+        W::End,
+        W::GlobalGet(slot),
+        W::Call(virtual_call(LOCAL, "get", "()Ljava/lang/Object;", l)?),
+        W::LocalSet(dest),
+    ]);
+    Ok(())
+}
+
+fn clear_host<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    c.extend([
+        W::GlobalGet(host_key(l)),
+        W::Call(virtual_call(LOCAL, "remove", EMPTY, l)?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn switch_host<R: Read + Seek>(
+    request: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if !request {
+        c.extend([
+            W::LocalGet(transfer::CALLER),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        clear_host(l, c)?;
+        c.push(W::Else);
+    }
+    c.extend([
+        W::GlobalGet(host_key(l)),
+        if request {
+            W::Call(word("127.0.0.1", l))
+        } else {
+            W::LocalGet(transfer::CALLER)
+        },
+        W::Call(virtual_call(LOCAL, "set", "(Ljava/lang/Object;)V", l)?),
+    ]);
+    if !request {
+        c.push(W::End);
+    }
+    Ok(())
+}
+
+// UnicastServerRef and Util snapshot their flags on first use. All export
+// overloads must see the same value, including those emitted separately.
+pub(super) const SUPPRESS: &str = "sun.rmi.server.suppressStackTraces";
+pub(super) const IGNORE: &str = "java.rmi.server.ignoreStubClasses";
+const BOOLEAN: Builtin = Builtin::Wrapper(Primitive::Boolean);
+
+pub(super) fn init_flag<R: Read + Seek>(
+    class: u32,
+    name: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let key = l.object_constant(OWNER, name).index;
+    c.extend([
+        W::GlobalGet(key),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(word(name, l)),
+        W::Call(static_call(
+            class,
+            BOOLEAN,
+            "getBoolean",
+            "(Ljava/lang/String;)Z",
+            l,
+        )?),
+        W::Call(static_call(
+            class,
+            BOOLEAN,
+            "valueOf",
+            "(Z)Ljava/lang/Boolean;",
+            l,
+        )?),
+        W::GlobalSet(key),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn flag<R: Read + Seek>(
+    name: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::GlobalGet(l.object_constant(OWNER, name).index),
+        W::Call(virtual_call(BOOLEAN, "booleanValue", "()Z", l)?),
+    ]);
+    Ok(())
 }
 
 fn logger<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
