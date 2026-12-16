@@ -25,6 +25,7 @@ pub(super) struct Settings {
     pub(super) prefer_local_cipher_order: bool,
     server_names: Option<Arc<[ServerName]>>,
     sni_matchers: bool,
+    pub(super) packet_size: usize,
 }
 
 impl Settings {
@@ -41,6 +42,7 @@ impl Settings {
             prefer_local_cipher_order: false,
             server_names: None,
             sni_matchers: false,
+            packet_size: 0,
         }
     }
 
@@ -65,6 +67,7 @@ impl Settings {
         tls::prepare_metadata(&mut ssl, client)?;
         tls::identity::prepare(&mut ssl)?;
         tls::protocols(&mut ssl, protocols)?;
+        tls::configure_packet_size(&mut ssl, self.packet_size)?;
         if let Some(ciphers) = &self.ciphers {
             ciphers.apply(&mut ssl, protocols)?;
         }
@@ -185,6 +188,7 @@ pub(super) struct Update {
     server_names: Option<Arc<[ServerName]>>,
     client_auth: Option<i32>,
     sni_matchers: Option<bool>,
+    packet_size: Option<usize>,
     prefer_local_cipher_order: Option<bool>,
 }
 
@@ -224,6 +228,7 @@ impl Update {
             server_names: None,
             client_auth: None,
             sni_matchers: None,
+            packet_size: None,
             prefer_local_cipher_order: None,
         }))
     }
@@ -253,6 +258,7 @@ impl Update {
             return Ok(None);
         };
         update.server_names = server_names(caller, parameters)?;
+        update.packet_size = packet_size(caller, parameters)?;
         if parameters
             .ty(&*caller)?
             .payload_field(jca::PARAMETERS_SNI_MATCHERS)
@@ -288,6 +294,9 @@ impl Update {
         let status =
             settings.set_options(protocols, self.endpoint.as_deref(), self.ciphers, self.alpn);
         if status == jca::ENGINE_OK {
+            if let Some(size) = self.packet_size {
+                settings.packet_size = size;
+            }
             if let Some(names) = self.server_names {
                 settings.server_names = Some(names);
             }
@@ -303,6 +312,23 @@ impl Update {
         }
         status
     }
+}
+
+pub(in crate::runtime_cli::archive) fn packet_size<T>(
+    caller: &mut Caller<'_, T>,
+    parameters: &Rooted<StructRef>,
+) -> Result<Option<usize>> {
+    if parameters
+        .ty(&*caller)?
+        .payload_field(jca::PARAMETERS_PACKET_SIZE)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(parameters
+        .payload_field(&mut *caller, jca::PARAMETERS_PACKET_SIZE)?
+        .i32()
+        .and_then(|value| usize::try_from(value).ok()))
 }
 
 pub(in crate::runtime_cli::archive) fn server_names<T>(

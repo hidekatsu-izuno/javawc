@@ -3,7 +3,10 @@
 @SuppressWarnings("deprecation")
 public class ArchiveConstructorOpenProbe {
     public static class Original {}
-    public static class Replacement {}
+    public static class Replacement {
+        public Replacement() {}
+        public Replacement(int value) { System.out.println("argument=" + value); }
+    }
 
     private static void replace(String[] names, Class<?>[] types) {
         names[0] = Replacement.class.getName();
@@ -19,6 +22,8 @@ public class ArchiveConstructorOpenProbe {
         }
         for (Class<?> type : types) {
             System.out.println(type.getDeclaredConstructor().newInstance().getClass().getName());
+            // An unrestricted lookup must still find overloads after a no-arg call.
+            type.getDeclaredConstructor(int.class).newInstance(42);
         }
     }
 }

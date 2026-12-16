@@ -21,7 +21,7 @@ use super::{
     http::{char_array, units},
 };
 
-pub(super) const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+pub(super) use javawc::java::properties::PLATFORM_LINE_SEPARATOR;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
@@ -236,6 +236,7 @@ pub(super) fn link<T: 'static>(
             let keys = STANDARD_PROPERTIES
                 .iter()
                 .copied()
+                .chain(javawc::java::properties::PROFILE_KEYS.iter().copied())
                 .chain(state.properties.keys().map(String::as_str))
                 .map(|name| name.encode_utf16().collect::<Vec<_>>())
                 .chain(state.property_overrides.keys().cloned())
@@ -349,24 +350,13 @@ pub(super) fn link<T: 'static>(
 }
 
 const STANDARD_PROPERTIES: &[&str] = &[
-    "java.specification.version",
-    "java.vm.specification.version",
-    "java.vm.specification.name",
-    "java.vm.specification.vendor",
-    "java.class.version",
-    "java.vm.name",
-    "java.vm.vendor",
-    "java.vm.version",
     "java.class.path",
     "java.library.path",
     "os.name",
     "os.arch",
     "os.version",
-    "file.separator",
-    "path.separator",
     "user.dir",
     abi::filesystem::temporary::PROPERTY,
-    "line.separator",
 ];
 
 fn guest_environment_name(name: &str) -> bool {
@@ -440,26 +430,13 @@ fn replace_property(runtime: &mut Runtime, key: Vec<u16>, value: Option<Vec<u16>
 
 fn system_property(name: &str, release: i32) -> Option<String> {
     Some(match name {
-        "java.specification.version" | "java.vm.specification.version" if release == 8 => {
-            "1.8".into()
-        }
-        "java.specification.version" | "java.vm.specification.version" => release.to_string(),
-        "java.class.version" => format!("{}.0", release + 44),
-        "java.vm.name" => "JavaWC".into(),
-        "java.vm.vendor" => "JavaWC".into(),
-        "java.vm.version" => env!("CARGO_PKG_VERSION").into(),
-        "java.vm.specification.name" => "Java Virtual Machine Specification".into(),
-        "java.vm.specification.vendor" => "Oracle Corporation".into(),
         "java.class.path" | "java.library.path" => String::new(),
         "os.name" => super::management::system_name(),
         "os.arch" => super::management::architecture().into(),
         "os.version" => super::management::system_version(),
-        "file.separator" => "/".into(),
-        "path.separator" => ":".into(),
         "user.dir" => abi::filesystem::ROOT.into(),
         abi::filesystem::temporary::PROPERTY => abi::filesystem::temporary::DEFAULT.into(),
-        "line.separator" => PLATFORM_LINE_SEPARATOR.into(),
-        _ => return None,
+        _ => return javawc::java::properties::profile_value(name, release),
     })
 }
 

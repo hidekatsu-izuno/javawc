@@ -5,6 +5,7 @@ use crate::java::classfile::Number;
 use super::super::{
     Value,
     arrays::Element,
+    boxing::Primitive,
     decode::{CallKind, Op},
     resource::lookup,
 };
@@ -79,7 +80,98 @@ pub(super) fn proxy_interfaces<'a>(
     lists
 }
 
+/// Only an immediate, complete Class[] initializer proves the argument list.
+/// Keep the bytecode that loads each Class and performs the lookup: the JVM
+/// still checks loader identity, access and linkage at runtime.
+pub(super) fn lookup_parameters(block: &[(usize, Op)]) -> Option<String> {
+    let (
+        (
+            _,
+            Op::Call {
+                kind: CallKind::Virtual,
+                method,
+                ..
+            },
+        ),
+        before,
+    ) = block.split_last()?
+    else {
+        return None;
+    };
+    if method.class != "java/lang/Class"
+        || !matches!(
+            (method.name.as_str(), method.descriptor.as_str()),
+            (
+                "getConstructor" | "getDeclaredConstructor",
+                "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;"
+            ) | (
+                "getMethod" | "getDeclaredMethod",
+                "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;"
+            )
+        )
+    {
+        return None;
+    }
+    // Walk backwards over javac's dup, index, class, aastore sequences.
+    let mut array = before;
+    while matches!(
+        array.last(),
+        Some((
+            _,
+            Op::ArrayAccess {
+                element: Element::Reference,
+                write: true
+            }
+        ))
+    ) {
+        array = array.get(..array.len().checked_sub(4)?)?;
+    }
+    let start = array.len().checked_sub(2)?;
+    let entries = class_array(&before[start..])?;
+    if start + 2 + 4 * entries.len() != before.len() {
+        return None;
+    }
+    let mut descriptor = String::from("(");
+    for entry in entries {
+        match entry {
+            Op::ClassLiteral { name, .. } if name.starts_with('[') => descriptor.push_str(name),
+            Op::ClassLiteral { name, .. } => {
+                descriptor.push('L');
+                descriptor.push_str(name);
+                descriptor.push(';');
+            }
+            Op::Field {
+                field,
+                is_static: true,
+                write: false,
+                ..
+            } if field.name == "TYPE" && field.descriptor == "Ljava/lang/Class;" => {
+                let primitive = Primitive::by_wrapper(&field.class)?;
+                if primitive == Primitive::Void {
+                    return None;
+                }
+                descriptor.push_str(primitive.descriptor());
+            }
+            _ => return None,
+        }
+    }
+    // Java reflection selects by parameter types alone. Keep all return
+    // types for covariant overrides and compiler-generated bridge methods.
+    descriptor.push(')');
+    Some(descriptor)
+}
+
 fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
+    class_array(instructions)?
+        .into_iter()
+        .map(|entry| match entry {
+            Op::ClassLiteral { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn class_array(instructions: &[(usize, Op)]) -> Option<Vec<&Op>> {
     let [
         (_, Op::Constant(Number::Int(count))),
         (_, Op::NewReferenceArray { component, .. }),
@@ -93,7 +185,7 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
         return None;
     }
     let contents = contents.get(..count * 4)?;
-    let mut interfaces = vec![None; count];
+    let mut elements = vec![None; count];
     for entry in contents.chunks_exact(4) {
         let [
             (
@@ -104,12 +196,7 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
                 },
             ),
             (_, Op::Constant(Number::Int(element))),
-            (
-                _,
-                Op::ClassLiteral {
-                    name: interface, ..
-                },
-            ),
+            (_, value),
             (
                 _,
                 Op::ArrayAccess {
@@ -121,9 +208,9 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
         else {
             return None;
         };
-        *interfaces.get_mut(usize::try_from(*element).ok()?)? = Some(interface.as_str());
+        *elements.get_mut(usize::try_from(*element).ok()?)? = Some(value);
     }
-    interfaces.into_iter().collect()
+    elements.into_iter().collect()
 }
 
 /// Recognize fresh, fully initialized arrays that can never escape a JVM local.

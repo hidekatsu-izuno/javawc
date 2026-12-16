@@ -12,7 +12,8 @@ case ${1:-core} in
     context) name=ContextProbe; modules=(core beans context expression aop) ;;
     injection) name=InjectionProbe; modules=(core beans context expression aop) ;;
     scan) name=ScanProbe; modules=(core beans context expression aop) ;;
-    *) echo "usage: bash tests/compare-spring.sh [core|context|injection|scan] [--measure]" >&2; exit 2 ;;
+    nested-scan) name=NestedScanProbe; modules=(core beans context expression aop) ;;
+    *) echo "usage: bash tests/compare-spring.sh [core|context|injection|scan|nested-scan] [--measure|--measure-wasm]" >&2; exit 2 ;;
 esac
 root="$work/root"
 lib="$root/BOOT-INF/lib"
@@ -34,10 +35,72 @@ javac --release 17 -cp "$lib/*" -d "$classes" "tests/fixtures/boot/$name.java"
 echo 'hello spring' >"$classes/message.txt"
 main=$name
 if [[ $name == ScanProbe ]]; then main=example.scan.ScanProbe; fi
+if [[ $name == NestedScanProbe ]]; then
+    main=example.nested.NestedScanProbe
+    # Neither implementation appears in the application class files.
+    javac --release 17 -cp "$lib/*" -d "$work/destination" tests/fixtures/boot/nested/Destination.java
+    echo 'nested spring' >"$work/destination/example/nested/destination.txt"
+    jar cf "$lib/destination.jar" -C "$work/destination" .
+    javac --release 17 -cp "$lib/*:$classes" -d "$work/greeting" tests/fixtures/boot/nested/LibraryGreeting.java
+    jar cf "$lib/greeting.jar" -C "$work/greeting" .
+fi
 printf 'Main-Class: org.springframework.boot.loader.launch.JarLauncher\nStart-Class: %s\n' "$main" >"$work/manifest"
 jar c0fm "$work/app.jar" "$work/manifest" -C "$root" .
 java -jar "$work/app.jar" >"$work/reference"
+if [[ $name == NestedScanProbe ]]; then
+    diff -u - "$work/reference" <<'EXPECTED'
+hello nested spring from application
+1
+true
+false
+EXPECTED
+fi
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+if [[ $name == NestedScanProbe ]]; then
+    # Ensure discovery and resource reads use only the compiled deployment.
+    mv "$work/app.jar" "$work/original.jar"
+    mv "$root" "$work/original"
+fi
+# Inspect generated code without invoking the much heavier Wasmtime AOT pass.
+if [[ ${2:-} == --measure-wasm ]]; then
+    python3 - "$work/app.wasm" <<'PYWASM'
+import mmap
+import sys
+
+def uint(data):
+    value = 0
+    for shift in range(0, 35, 7):
+        byte = data.read_byte()
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value
+    raise ValueError("invalid u32")
+
+with open(sys.argv[1], "rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+    if data.read(8) != b"\0asm\1\0\0\0":
+        raise ValueError("expected a core Wasm module")
+    while data.tell() < len(data):
+        section = data.read_byte()
+        size = uint(data)
+        if section != 10:
+            data.seek(size, 1)
+            continue
+        end = data.tell() + size
+        count = uint(data)
+        largest = 0
+        for _ in range(count):
+            length = uint(data)
+            largest = max(largest, length)
+            data.seek(length, 1)
+        if data.tell() != end:
+            raise ValueError("invalid code section")
+        print(f"Wasm {len(data)} bytes, {count} functions, largest body {largest} bytes")
+        break
+    else:
+        raise ValueError("missing code section")
+PYWASM
+    exit 0
+fi
 if [[ ${2:-} == --measure ]]; then
     export JAVAWC_AOT_CACHE_DIR="$work/cache"
     mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"

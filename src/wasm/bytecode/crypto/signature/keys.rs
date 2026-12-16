@@ -7,6 +7,8 @@ use crate::wasm::bytecode::{instant::static_call, streams};
 const ALGORITHM: u32 = 0;
 const KIND: u32 = 1;
 const CONFIGURATION: u32 = 2;
+const DH_PARAMS: u32 = 3;
+const DH_RANDOM: u32 = 4;
 const KEY_SPEC_ERROR: Builtin = Builtin::Crypto(InvalidKeySpec);
 
 #[derive(Clone, Copy)]
@@ -100,7 +102,7 @@ impl Op {
                 open_status(kind + 1, linker, code);
                 code.extend([W::LocalGet(0), W::LocalGet(kind)]);
                 let class = if generator {
-                    code.push(W::I32Const(0));
+                    code.extend([W::I32Const(0), W::RefNull(HeapType::EXTERN), NULL]);
                     KeyPairGeneratorImpl
                 } else {
                     AsymmetricKeyFactory
@@ -196,6 +198,54 @@ fn initialize_generator<R: Read + Seek>(
     let local = if random { 3 } else { 2 };
     let spec_error = Builtin::Crypto(InvalidParameters);
     field(class, KIND, 0, code);
+    code.extend([W::I32Const(sig::DH), W::I32Eq, W::If(BlockType::Empty)]);
+    if named {
+        let spec = linker.classes.load_builtin(Builtin::Crypto(DhParameters));
+        code.push(W::LocalGet(1));
+        linker.type_test(spec, code);
+        code.push(W::I32Eqz);
+        fail_if(spec_error, linker, code);
+        let big = instance(BigInteger, linker);
+        for i in 0..2 {
+            field(spec, i, 1, code);
+            code.push(W::LocalSet(local));
+            nonnull(local, linker, code);
+            field(big, 0, local, code);
+        }
+        field(spec, 2, 1, code);
+    } else {
+        code.extend([
+            W::RefNull(HeapType::EXTERN),
+            W::RefNull(HeapType::EXTERN),
+            W::LocalGet(1),
+        ]);
+    }
+    let config = local + u32::from(named);
+    code.extend([
+        W::Call(linker.import(Import::DhConfigure)),
+        W::LocalSet(config),
+        W::LocalTee(config + 1),
+        W::RefIsNull,
+    ]);
+    fail_if(
+        if named {
+            spec_error
+        } else {
+            Builtin::Crypto(InvalidParameter)
+        },
+        linker,
+        code,
+    );
+    set_field(class, DH_PARAMS, [W::LocalGet(config + 1)], code);
+    set_field(class, CONFIGURATION, [W::LocalGet(config)], code);
+    set_field(
+        class,
+        DH_RANDOM,
+        [if random { W::LocalGet(2) } else { NULL }],
+        code,
+    );
+    code.extend([W::Return, W::End]);
+    field(class, KIND, 0, code);
     if named {
         code.push(W::I32Const(0));
         let ec = linker
@@ -242,9 +292,9 @@ fn initialize_generator<R: Read + Seek>(
     );
     set_field(class, CONFIGURATION, [W::LocalGet(configuration)], code);
     Ok(if named {
-        vec![PAYLOAD, ValType::I32]
+        vec![PAYLOAD, ValType::I32, EXTERN]
     } else {
-        vec![ValType::I32]
+        vec![ValType::I32, EXTERN]
     })
 }
 
@@ -343,20 +393,59 @@ fn generate<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let bytes = linker.classes.load("[B")?;
+    field(class, DH_PARAMS, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     field(class, KIND, 0, code);
     field(class, CONFIGURATION, 0, code);
     code.extend([
         W::I32Const(i32::from(linker.classes.target_release())),
         W::Call(linker.import(Import::AsymmetricGenerate)),
         W::LocalSet(1),
-        W::LocalTee(2),
+        W::LocalSet(2),
+        W::Else,
+        W::Loop(BlockType::Empty),
+    ]);
+    field(class, DH_RANDOM, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, DH_RANDOM, 0, code);
+    field(class, CONFIGURATION, 0, code);
+    code.extend([
+        W::I32Const(7),
+        W::I32Add,
+        W::I32Const(3),
+        W::I32ShrU,
+        W::ArrayNewDefault(bytes),
+        W::LocalTee(3),
+        W::Call(virtual_call(
+            Builtin::Crypto(SecureRandom),
+            "nextBytes",
+            "([B)V",
+            linker,
+        )?),
+        W::End,
+    ]);
+    field(class, DH_PARAMS, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::LocalGet(3),
+        W::RefCastNullable(HeapType::Concrete(bytes)),
+        W::Call(linker.import(Import::DhGenerate)),
+        W::LocalSet(4),
+        W::LocalSet(1),
+        W::LocalSet(2),
+        W::LocalGet(4),
+        W::BrIf(0),
+        W::End,
+        W::End,
+        W::LocalGet(2),
         W::RefIsNull,
     ]);
     fail_if(PROVIDER_ERROR, linker, code);
     wrap_key(1, false, linker, code);
     wrap_key(2, true, linker, code);
     code.push(W::StructNew(instance(KeyPair, linker)));
-    Ok(vec![EXTERN, EXTERN])
+    Ok(vec![EXTERN, EXTERN, PAYLOAD, ValType::I32])
 }
 
 fn decode<R: Read + Seek>(

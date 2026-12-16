@@ -330,7 +330,7 @@ elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
 elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
-elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-only ]]; then
+elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only ]]; then
     jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
     ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
     el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
@@ -366,6 +366,23 @@ JSP
     cat >"$work/library/META-INF/resources/library.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>library=${param.name}
 JSP
+    if [[ $1 == --jsp-tags ]]; then
+        # Jasper resolves the TLDs from the same WAR the Rust compiler reads.
+        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
+        tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
+        cp "$api" "$tags" "$work/app/WEB-INF/lib/"
+        cp tests/fixtures/functions.jsp tests/fixtures/conditions.jsp "$work/app/"
+        cat >"$work/app/current.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><%@ taglib prefix="f" uri="jakarta.tags.functions" %><c:out value="${param.x}" default="absent"/>|${f:escapeXml(param.x)}
+JSP
+        cat >"$work/app/WEB-INF/parts/tags.jspf" <<'JSP'
+<%@ taglib prefix="core" uri="http://java.sun.com/jsp/jstl/core" %><%@ taglib prefix="fn" uri="http://java.sun.com/jsp/jstl/functions" %>
+JSP
+        cat >"$work/app/tags.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="WEB-INF/parts/tags.jspf" %><core:out value="${param.x}" default="absent"/>|${fn:escapeXml(param.x)}|<core:out value="${param.x}" escapeXml="false"/>
+<core:out value="${param.x}">  fallback  </core:out>|<core:out value="${requestScope.missing}" default="${param.x}"/>|<core:out value="${null}" default="&missing"/>|<core:out value="a/>b"/>
+JSP
+    fi
     jar cf "$work/app/WEB-INF/lib/pages.jar" -C "$work/library" .
     printf 'start:' >"$work/app/WEB-INF/start.jspf"
     printf ':end' >"$work/app/WEB-INF/end.jspf"
@@ -386,6 +403,14 @@ JSP
   <servlet><servlet-name>named</servlet-name><jsp-file>/WEB-INF/view.jsp</jsp-file></servlet>
   <servlet-mapping><servlet-name>named</servlet-name><url-pattern>/named</url-pattern></servlet-mapping>
 XML
+    if [[ $1 == --jsp-tags ]]; then
+        javac --release 17 -encoding UTF-8 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java
+        cp tests/fixtures/objects.jsp "$work/app/WEB-INF/"
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <servlet><servlet-name>objects</servlet-name><servlet-class>ServletPageObjects</servlet-class></servlet>
+  <servlet-mapping><servlet-name>objects</servlet-name><url-pattern>/objects</url-pattern></servlet-mapping>
+XML
+    fi
     if [[ $1 == --jsp-pages ]]; then
         javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageController.java
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'

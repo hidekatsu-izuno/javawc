@@ -442,7 +442,7 @@ pub(super) fn point_at(text: &[u16], index: usize) -> (u32, usize) {
     }
 }
 
-fn point_before(text: &[u16], index: usize) -> (u32, usize) {
+pub(super) fn point_before(text: &[u16], index: usize) -> (u32, usize) {
     let low = text[index - 1];
     if (0xdc00..=0xdfff).contains(&low) && index > 1 && (0xd800..=0xdbff).contains(&text[index - 2])
     {

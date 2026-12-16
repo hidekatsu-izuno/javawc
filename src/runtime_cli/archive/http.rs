@@ -1062,6 +1062,7 @@ fn h2_receive_settings(runtime: &super::Runtime, release: i32) -> ReceiveSetting
     };
     let stream_window = setting("jdk.httpclient.windowsize", FRAME_MIN, WINDOW_MAX, 16 * MIB);
     ReceiveSettings {
+        idle_timeout: None,
         stream_window,
         connection_window: setting(
             "jdk.httpclient.connectionWindowSize",
@@ -1323,7 +1324,8 @@ async fn transfer(
             if let Some(limit) = &response_limit {
                 outgoing.extensions_mut().insert(limit.clone());
             }
-            if let Some(receive_settings) = receive_settings {
+            if let Some(mut receive_settings) = receive_settings {
+                receive_settings.idle_timeout = owner.and_then(|client| client.cleartext.http1.h2_timeout());
                 outgoing.extensions_mut().insert(receive_settings);
             }
             if let Some(head) = &head {
@@ -1569,7 +1571,11 @@ async fn transfer(
         };
         let (hop, next, transport, retry) = match result {
             Err(TransferError::CookieCallback { response_io: true }) if retry_cookie_response => {
-                // URLConnection resends the wire request without asking get() again.
+                // Replaying the same wire request is not a redirect or an
+                // authentication challenge. Do not spend another URL attempt.
+                if legacy.is_some() {
+                    attempts -= 1;
+                }
                 cookie_replayed = true;
                 continue;
             }
@@ -1613,7 +1619,11 @@ async fn transfer(
             }
             result => result?,
         };
-        hops.push(hop);
+        // Only HttpClient exposes previousResponse(). Legacy URL connections
+        // retain their latest redirect independently of the response stream.
+        if legacy.is_none() || next.is_none() {
+            hops.push(hop);
+        }
         match next {
             Some(mut next) => {
                 connect_started = None;
@@ -1621,6 +1631,9 @@ async fn transfer(
                 cookie_replayed = false;
                 filtered_headers = None;
                 if !retry {
+                    if let Some(url) = &legacy {
+                        url.redirects.record(redirects, &next);
+                    }
                     redirects += 1;
                     if legacy.is_some()
                         && request.method == Method::POST
@@ -1834,6 +1847,7 @@ fn tls_settings<T>(
     };
     let server_names = super::crypto::server_names(caller, &parameters)?;
     Ok(ClientTls {
+        packet_size: super::crypto::packet_size(caller, &parameters)?.unwrap_or_default(),
         context: ClientContext::Java(context),
         protocols,
         ciphers,

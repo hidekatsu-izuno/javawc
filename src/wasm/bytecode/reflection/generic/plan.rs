@@ -48,6 +48,14 @@ enum Failure {
     Annotation(String),
 }
 
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "invalid CDI annotated type: {self:?}")
+    }
+}
+
+impl std::error::Error for Failure {}
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 struct Scope {
     class: u32,
@@ -227,7 +235,34 @@ impl Plan {
             linker,
         )
         .map(|node| node.code)
-        .map_err(|failure| anyhow::anyhow!("invalid CDI annotated type {ty:?}: {failure:?}"))
+        .map_err(anyhow::Error::new)
+    }
+
+    // A reflected class is a candidate for createAnnotatedType, even if
+    // the application never asks CDI to inspect it. Resolve failures only
+    // in that class's branch, preserving the distinction between an erased
+    // descriptor and an optional type in the Signature attribute.
+    pub(in crate::wasm::bytecode) fn site_error<R: Read + Seek>(
+        error: anyhow::Error,
+        cause: u32,
+        linker: &mut Linker<R>,
+    ) -> Result<Code> {
+        use crate::wasm::bytecode::{classes::MissingRuntimeClass, exceptions::LinkageFailure};
+
+        if let Some(failure) = error.downcast_ref::<Failure>() {
+            return Ok(finish(Err(failure.clone()), linker));
+        }
+        let Some(name) = error
+            .downcast_ref::<LinkageFailure>()
+            .filter(|e| e.class == Builtin::NoClassDefFoundError && e.definitions.direct.is_none())
+            .and_then(|e| e.message.as_deref())
+            .or_else(|| error.downcast_ref::<MissingRuntimeClass>().map(|e| e.0.as_str()))
+        else {
+            return Err(error);
+        };
+        let mut code = Vec::new();
+        super::super::records::MissingType::new(name, linker).emit(cause, &mut code);
+        Ok(code)
     }
 
     pub(in crate::wasm::bytecode) fn site_parameters(

@@ -68,6 +68,19 @@ pub(super) fn delete_range<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> [ValType; 3] {
     let (start, end, length, buffer, remaining) = (1, 2, 3, 4, 5);
+    range_bounds(layout, string, length, linker, code);
+    erase(layout, [start, end, length, buffer, remaining], code);
+    [ValType::I32, PAYLOAD, ValType::I32]
+}
+
+fn range_bounds<R: Read + Seek>(
+    layout: Layout,
+    string: u32,
+    length: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let (start, end) = (1, 2);
     layout.receiver(code);
     code.extend([
         layout.get(LENGTH),
@@ -116,8 +129,6 @@ pub(super) fn delete_range<R: Read + Seek>(
         throw_indices([string, layout.chars], &parts, linker, code);
     }
     code.push(W::End);
-    erase(layout, [start, end, length, buffer, remaining], code);
-    [ValType::I32, PAYLOAD, ValType::I32]
 }
 
 fn erase(
@@ -152,18 +163,35 @@ fn erase(
     ]);
 }
 
-pub(super) fn insert_string<R: Read + Seek>(
+pub(super) fn splice_string<R: Read + Seek>(
     layout: Layout,
     string: u32,
+    replace: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<[ValType; 9]> {
-    let (offset, argument) = (1, 2);
-    let (length, source, added, total, buffer, capacity, grown, tail, after) =
-        (3, 4, 5, 6, 7, 8, 9, 10, 11);
-    layout.receiver(code);
-    code.extend([layout.get(LENGTH), W::LocalSet(length)]);
-    insertion_bounds(layout, string, [offset, length], false, linker, code);
+    let offset = 1;
+    let end = if replace { 2 } else { offset };
+    let argument = end + 1;
+    let [
+        length,
+        source,
+        added,
+        total,
+        buffer,
+        capacity,
+        grown,
+        tail,
+        after,
+    ] = std::array::from_fn(|i| argument + 1 + i as u32);
+    if replace {
+        range_bounds(layout, string, length, linker, code);
+        crate::wasm::bytecode::documents::nonnull(argument, linker, code);
+    } else {
+        layout.receiver(code);
+        code.extend([layout.get(LENGTH), W::LocalSet(length)]);
+        insertion_bounds(layout, string, [offset, length], false, linker, code);
+    }
 
     concat::argument_chars(
         Argument::String,
@@ -180,11 +208,14 @@ pub(super) fn insert_string<R: Read + Seek>(
         W::LocalTee(added),
         W::LocalGet(length),
     ]);
+    if replace {
+        code.extend([W::LocalGet(end), W::LocalGet(offset), W::I32Sub, W::I32Sub]);
+    }
     checked_add(total, linker.exception(Builtin::OutOfMemoryError), code);
     prepare_append(layout, [buffer, length, total, capacity, grown], code);
     shift_tail(
         layout,
-        [buffer, length, offset, tail, after],
+        [buffer, length, offset, end, tail, after],
         W::LocalGet(added),
         code,
     );
@@ -254,7 +285,7 @@ pub(super) fn insert_char<R: Read + Seek>(
     }
     shift_tail(
         layout,
-        [buffer, length, offset, tail, after],
+        [buffer, length, offset, offset, tail, after],
         W::I32Const(1),
         code,
     );
@@ -327,13 +358,13 @@ fn insertion_bounds<R: Read + Seek>(
 
 fn shift_tail(
     layout: Layout,
-    [buffer, length, offset, tail, after]: [u32; 5],
+    [buffer, length, offset, end, tail, after]: [u32; 6],
     added: W<'static>,
     code: &mut Vec<W<'static>>,
 ) {
     code.extend([
         W::LocalGet(length),
-        W::LocalGet(offset),
+        W::LocalGet(end),
         W::I32Sub,
         W::LocalSet(tail),
         W::LocalGet(offset),
@@ -345,7 +376,7 @@ fn shift_tail(
         buffer,
         W::LocalGet(after),
         buffer,
-        W::LocalGet(offset),
+        W::LocalGet(end),
         tail,
         code,
     );

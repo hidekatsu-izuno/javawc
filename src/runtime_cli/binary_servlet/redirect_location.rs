@@ -11,11 +11,17 @@ pub(super) fn resolve<'a>(exchange: &Exchange, location: &'a str) -> Option<Cow<
     if !valid_reference(location) {
         return None;
     }
-    if !matches!(exchange.version, Version::HTTP_09 | Version::HTTP_10) || has_scheme(location) {
+    if has_scheme(location)
+        || (exchange.relative_redirects
+            && !matches!(exchange.version, Version::HTTP_09 | Version::HTTP_10))
+    {
         return Some(Cow::Borrowed(location));
     }
     if location.starts_with("//") {
-        return Some(Cow::Owned(format!("{}:{location}", request_origin::scheme(exchange))));
+        return Some(Cow::Owned(format!(
+            "{}:{location}",
+            request_origin::scheme(exchange)
+        )));
     }
 
     let (path, suffix) = location.split_at(location.find(['?', '#']).unwrap_or(location.len()));

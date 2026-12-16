@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}/jakarta
+extra=()
+source tests/jakarta-extension-jars.sh
+classpath=$(IFS=:; echo "${extra[*]}")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+probes=(JakartaExtensionsProbe JakartaMessagePolicyProbe JakartaAuthModuleProbe JakartaAuthFactoryProbe JakartaRestProbe)
+if [[ ${1:-} == --rest ]]; then probes=(JakartaRestProbe); fi
+for probe in "${probes[@]}"; do
+    javac --release 17 -cp "$classpath" -d "$work/$probe" "tests/fixtures/$probe.java"
+    jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
+    java -cp "$work/app.jar:$classpath" "$probe" >"$work/expected"
+    args=()
+    if [[ $probe == JakartaRestProbe ]]; then args=(-- javax.ws.rs.Path); fi
+    target/debug/javawc-cli run --java-version 25 "$work/app.jar" "${args[@]}" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS $probe"
+done

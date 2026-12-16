@@ -1,4 +1,4 @@
-use super::super::super::dtd_values::Entities;
+use super::super::super::{dom::dtd::AttributeRule, dtd_values::Entities};
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -10,7 +10,9 @@ use model::Matcher;
 pub(super) struct Grammar {
     pub(super) root: String,
     pub(super) elements: HashMap<String, Declaration>,
-    pub(super) attributes: HashMap<String, Vec<(String, Attribute)>>,
+    pub(super) attributes: indexmap::IndexMap<String, Vec<Attribute>>,
+    pub(super) notations: HashSet<String>,
+    pub(super) unparsed: HashSet<String>,
 }
 
 pub(super) struct Declaration {
@@ -18,13 +20,12 @@ pub(super) struct Declaration {
     pub(super) model: Content,
 }
 
-pub(super) enum Attribute {
-    Required,
-    Implied,
-    Default(String),
-    Fixed(String),
+pub(super) struct Attribute {
+    pub rule: AttributeRule,
+    pub required: bool,
+    pub fixed: bool,
+    pub choices: Vec<String>,
 }
-
 pub(super) enum Content {
     Any,
     Empty,
@@ -82,7 +83,7 @@ impl Content {
 }
 
 impl Grammar {
-    pub(super) fn parse(mut xml: &str) -> io::Result<Option<Self>> {
+    pub(super) fn parse(mut xml: &str, resolved: bool) -> io::Result<Option<Self>> {
         xml = xml.trim_start_matches('\u{feff}');
         loop {
             xml = xml.trim_start_matches(is_space);
@@ -106,13 +107,15 @@ impl Grammar {
         let end = doctype.find(['[', '>']).ok_or_else(prolog_limit)?;
         let header = doctype[..end].trim_matches(is_space);
         let (root, external) = word(header);
-        if !external.is_empty() {
+        if !external.is_empty() && !resolved {
             return Err(unsupported("External DTD validation is unavailable"));
         }
         let mut grammar = Self {
             root: root.to_owned(),
             elements: HashMap::new(),
-            attributes: HashMap::new(),
+            attributes: indexmap::IndexMap::new(),
+            notations: HashSet::new(),
+            unparsed: HashSet::new(),
         };
         if doctype.as_bytes()[end] == b'[' {
             grammar.declarations(&doctype[end + 1..])?;
@@ -159,6 +162,13 @@ impl Grammar {
             {
                 let (name, value) = word(entity);
                 entities.declare(name, value)?;
+                if (value.starts_with("SYSTEM") || value.starts_with("PUBLIC"))
+                    && value.split_whitespace().rev().nth(1) == Some("NDATA")
+                {
+                    self.unparsed.insert(name.to_owned());
+                }
+            } else if let Some(notation) = declaration.strip_prefix("<!NOTATION") {
+                self.notations.insert(word(notation).0.to_owned());
             } else {
                 return Err(unsupported(
                     "This declaration is unavailable in SAX DTD validation",
@@ -171,35 +181,17 @@ impl Grammar {
         let (element, mut rest) = word(declaration);
         let attributes = self.attributes.entry(element.to_owned()).or_default();
         while !rest.is_empty() {
-            let (name, kind) = word(rest);
-            let (kind, value) = word(kind);
-            if kind != "CDATA" {
-                return Err(unsupported(
-                    "SAX DTD validation supports CDATA attribute declarations",
-                ));
+            let (rule, mode, choices) = AttributeRule::parse(&mut rest, entities)?;
+            if !attributes.iter().any(|a| a.rule.name == rule.name) {
+                attributes.push(Attribute {
+                    rule,
+                    required: mode == "#REQUIRED",
+                    fixed: mode == "#FIXED",
+                    choices: choices
+                        .map(|s| s.split('|').map(|t| t.trim().to_owned()).collect())
+                        .unwrap_or_default(),
+                });
             }
-            let (attribute, tail) = if let Some(tail) = value.strip_prefix("#REQUIRED") {
-                (Attribute::Required, tail)
-            } else if let Some(tail) = value.strip_prefix("#IMPLIED") {
-                (Attribute::Implied, tail)
-            } else if let Some(tail) = value.strip_prefix("#FIXED") {
-                let (literal, tail) = entities.attribute_literal(tail)?;
-                (Attribute::Fixed(literal), tail)
-            } else {
-                let (literal, tail) = entities.attribute_literal(value)?;
-                (Attribute::Default(literal), tail)
-            };
-            if matches!(&attribute, Attribute::Fixed(_) | Attribute::Default(_))
-                && (name == "xmlns" || name.starts_with("xmlns:"))
-            {
-                return Err(unsupported(
-                    "SAX DTD validation does not supply namespace defaults",
-                ));
-            }
-            if !attributes.iter().any(|(declared, _)| declared == name) {
-                attributes.push((name.to_owned(), attribute));
-            }
-            rest = tail.trim_start_matches(is_space);
         }
         Ok(())
     }

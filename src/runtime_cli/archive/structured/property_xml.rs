@@ -1,6 +1,7 @@
 //! Stream Java XML properties using only the standard local DTD grammar.
 
 mod legacy;
+pub(super) mod preferences;
 
 use std::{
     fmt::Write,
@@ -29,12 +30,18 @@ type Entry = (Vec<u16>, Vec<u16>);
 type Loaded = (GuestArray, Option<Rooted<EqRef>>, Option<GuestArray>, i32);
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(MODULE, Import::PropertyXmlLoad.name(), load::<T>)?;
+    linker.func_wrap(MODULE, Import::PropertyXmlLoad.name(), load::<T, false>)?;
+    linker.func_wrap(MODULE, Import::PreferencesXmlLoad.name(), load::<T, true>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::PreferencesXmlStore.name(),
+        preferences::store::<T>,
+    )?;
     linker.func_wrap(MODULE, Import::PropertyXmlStore.name(), store::<T>)?;
     Ok(())
 }
 
-fn load<T: 'static>(
+fn load<T: 'static, const PREFS: bool>(
     caller: Caller<'_, T>,
     context: Rooted<StructRef>,
     read: Option<Func>,
@@ -55,10 +62,21 @@ fn load<T: 'static>(
         failure: None,
     };
     let mut properties = Properties::new(release);
+    let mut status = 1;
     let result = (|| {
-        let mut input =
-            BufReader::new(Input::new(Mode::Properties, false, None, || reader.read())?);
-        let prefix = prologue(&mut input, release)?;
+        let mode = if PREFS { Mode::Sax } else { Mode::Properties };
+        let mut input = BufReader::new(Input::new(mode, false, None, || reader.read())?);
+        let prefix = prologue(&mut input, release, if PREFS { Some("preferences") } else { None }).map_err(|error| {
+            if PREFS && error.kind() == io::ErrorKind::InvalidData {
+                invalid("Expected the standard Java preferences DOCTYPE declaration")
+            } else {
+                error
+            }
+        })?;
+        if PREFS {
+            properties.entries = preferences::parse(Cursor::new(prefix).chain(input), &mut status)?;
+            return Ok(());
+        }
         if matches!(release, 11 | 17) {
             properties.parse(prefix, legacy::References::new(input))
         } else {
@@ -93,7 +111,7 @@ fn load<T: 'static>(
                     &chars,
                     message.to_string().encode_utf16(),
                 )?),
-                1,
+                status,
             )),
         },
     }
@@ -247,7 +265,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-fn prologue(reader: &mut impl Read, release: i32) -> io::Result<Vec<u8>> {
+fn prologue(reader: &mut impl Read, release: i32, prefs: Option<&str>) -> io::Result<Vec<u8>> {
     let mut bytes = reader.bytes();
     let mut prefix = Vec::new();
     let mut found = false;
@@ -270,8 +288,13 @@ fn prologue(reader: &mut impl Read, release: i32) -> io::Result<Vec<u8>> {
                 }
                 b'D' if !found => {
                     let start = prefix.len();
-                    copy_doctype(&mut bytes, &mut prefix, release)?;
-                    check_doctype(&prefix[start..])?;
+                    copy_doctype(&mut bytes, &mut prefix, prefs.is_none() && release == 8)?;
+                    let (name, id) = if let Some(name) = prefs {
+                        (name, preferences::SYSTEM_ID)
+                    } else {
+                        ("properties", SYSTEM_ID)
+                    };
+                    check_doctype(&prefix[start..], name, id)?;
                     found = true;
                 }
                 _ => return Err(invalid(REQUIRED)),
@@ -307,7 +330,7 @@ fn copy_through(
 fn copy_doctype(
     bytes: &mut impl Iterator<Item = io::Result<u8>>,
     prefix: &mut Vec<u8>,
-    release: i32,
+    allow_subset: bool,
 ) -> io::Result<()> {
     let mut quote = None;
     let mut subset = false;
@@ -320,7 +343,7 @@ fn copy_doctype(
         } else {
             match byte {
                 b'\'' | b'"' => quote = Some(byte),
-                b'[' if release > 8 => {
+                b'[' if !allow_subset => {
                     return Err(invalid(format!(
                         "Internal DTD subset is not allowed. The Properties XML document must have the following DOCTYPE declaration: \n{DOCTYPE}"
                     )));
@@ -334,7 +357,7 @@ fn copy_doctype(
     }
 }
 
-fn check_doctype(input: &[u8]) -> io::Result<()> {
+fn check_doctype(input: &[u8], name: &str, id: &str) -> io::Result<()> {
     let text = std::str::from_utf8(input).map_err(|_| invalid(REQUIRED))?;
     let text = text
         .strip_prefix("OCTYPE")
@@ -343,14 +366,17 @@ fn check_doctype(input: &[u8]) -> io::Result<()> {
         .ok_or_else(|| invalid(REQUIRED))?;
     let header = text.split_once('[').map_or(text, |(header, _)| header);
     let fields: Vec<_> = header.split_ascii_whitespace().collect();
-    let ["properties", "SYSTEM", url] = fields.as_slice() else {
+    let [root, "SYSTEM", url] = fields.as_slice() else {
         return Err(invalid(REQUIRED));
     };
-    if url.strip_prefix('"').and_then(|url| url.strip_suffix('"')) == Some(SYSTEM_ID)
+    if *root != name {
+        return Err(invalid(REQUIRED));
+    }
+    if url.strip_prefix('"').and_then(|url| url.strip_suffix('"')) == Some(id)
         || url
             .strip_prefix('\'')
             .and_then(|url| url.strip_suffix('\''))
-            == Some(SYSTEM_ID)
+            == Some(id)
     {
         Ok(())
     } else {

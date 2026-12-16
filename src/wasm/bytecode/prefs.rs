@@ -1,7 +1,10 @@
 //! Preferences backed by a pair of per-runtime WasmGC trees.
 mod events;
+mod spi;
+mod storage;
 mod tree;
 mod values;
+mod xml;
 
 use super::{
     Body, Value, base64, beans,
@@ -22,7 +25,10 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     Preferences,
+    AbstractPreferences,
     MemoryPreferences,
+    EventDispatcher,
+    Delivery,
     PreferencesFactory,
     NodeChangeEvent,
     PreferenceChangeEvent,
@@ -34,6 +40,10 @@ pub(super) enum Class {
 use Class::*;
 
 const PREFS: Builtin = Builtin::Prefs(Preferences);
+const BASE: Builtin = Builtin::Prefs(AbstractPreferences);
+const NEW_NODE: u32 = 9;
+const LOCK: u32 = 10;
+const CHILD_SPI: &str = "(Ljava/lang/String;)Ljava/util/prefs/AbstractPreferences;";
 const MEMORY: Builtin = Builtin::Prefs(MemoryPreferences);
 const MAP: Builtin = Builtin::Collections(Collection::TreeMap);
 const LIST: Builtin = Builtin::Collections(Collection::ArrayList);
@@ -60,7 +70,10 @@ const INSERT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
 impl Class {
     pub const ALL: &[Self] = &[
         Preferences,
+        AbstractPreferences,
         MemoryPreferences,
+        EventDispatcher,
+        Delivery,
         PreferencesFactory,
         NodeChangeEvent,
         PreferenceChangeEvent,
@@ -73,7 +86,10 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             Preferences => "java/util/prefs/Preferences",
+            AbstractPreferences => "java/util/prefs/AbstractPreferences",
             MemoryPreferences => "javawc/internal/MemoryPreferences",
+            EventDispatcher => "javawc/internal/PreferencesDispatcher",
+            Delivery => "javawc/internal/PreferencesDelivery",
             PreferencesFactory => "java/util/prefs/PreferencesFactory",
             NodeChangeEvent => "java/util/prefs/NodeChangeEvent",
             PreferenceChangeEvent => "java/util/prefs/PreferenceChangeEvent",
@@ -88,18 +104,19 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Preferences => PUBLIC | ABSTRACT,
+            Preferences | AbstractPreferences => PUBLIC | ABSTRACT,
             PreferencesFactory | NodeChangeListener | PreferenceChangeListener => {
                 PUBLIC | ABSTRACT | INTERFACE
             }
-            MemoryPreferences => 0,
+            MemoryPreferences | Delivery => 0,
             _ => PUBLIC,
         }
     }
 
     pub fn parent(self) -> Builtin {
         match self {
-            MemoryPreferences => PREFS,
+            AbstractPreferences => PREFS,
+            MemoryPreferences => BASE,
             NodeChangeEvent | PreferenceChangeEvent => Builtin::Beans(beans::Class::EventObject),
             BackingStoreException | InvalidPreferencesFormatException => Builtin::Exception,
             _ => Builtin::Object,
@@ -108,6 +125,7 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            EventDispatcher => &[Builtin::Sam(super::sam::RUNNABLE)],
             NodeChangeListener | PreferenceChangeListener => {
                 &[Builtin::Beans(beans::Class::EventListener)]
             }
@@ -115,9 +133,24 @@ impl Class {
         }
     }
 
+    pub fn instance_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
+        match self {
+            AbstractPreferences => &[
+                (NEW_NODE, PROTECTED, "newNode", "Z"),
+                (
+                    LOCK,
+                    PROTECTED | crate::java::classfile::FINAL,
+                    "lock",
+                    "Ljava/lang/Object;",
+                ),
+            ],
+            _ => &[],
+        }
+    }
+
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            MemoryPreferences => &[
+            AbstractPreferences => &[
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -126,9 +159,13 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
                 PAYLOAD,
             ],
-            NodeChangeEvent => &[PAYLOAD],
+            MemoryPreferences => &[ValType::I32],
+            EventDispatcher | NodeChangeEvent => &[PAYLOAD],
+            Delivery => &[PAYLOAD, PAYLOAD, ValType::I32],
             PreferenceChangeEvent => &[PAYLOAD; 2],
             _ => &[],
         }
@@ -138,6 +175,9 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Abstract,
+    Export(bool),
+    CollectXml,
+    ImportXml,
     Init,
     Exception(&'static str),
     Root(bool),
@@ -147,6 +187,11 @@ pub(super) enum Method {
     Node(bool),
     RemoveNode,
     Keys(u32),
+    Spi,
+    BaseInit,
+    Cached,
+    GetChild,
+    Refresh,
     Sync,
     Flush,
     Put,
@@ -155,6 +200,8 @@ pub(super) enum Method {
     Clear,
     Typed(bool, Option<Primitive>),
     Notify(bool),
+    Queue,
+    Dispatch,
     EventInit(bool),
     EventField(u32),
     Listener { node: bool, add: bool },
@@ -163,8 +210,24 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (MemoryPreferences, "notifyChild", "(Ljava/util/prefs/Preferences;Z)V") => Self::Notify(true),
-        (MemoryPreferences, "notifyValue", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Notify(false),
+        (AbstractPreferences, "<init>", "(Ljava/util/prefs/AbstractPreferences;Ljava/lang/String;)V") => Self::BaseInit,
+        (AbstractPreferences, "putSpi", PUT) => Self::Spi,
+        (AbstractPreferences, "removeSpi", REMOVE) => Self::Spi,
+        (AbstractPreferences, "getSpi", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Spi,
+        (AbstractPreferences, "removeNodeSpi" | "flushSpi" | "syncSpi", "()V") => Self::Spi,
+        (AbstractPreferences, "keysSpi" | "childrenNamesSpi", KEYS) => Self::Spi,
+        (AbstractPreferences, "childSpi", CHILD_SPI) => Self::Spi,
+        (AbstractPreferences, "getChild", CHILD_SPI) => Self::GetChild,
+        (AbstractPreferences, "cachedChildren", "()[Ljava/util/prefs/AbstractPreferences;") => Self::Cached,
+        (AbstractPreferences, "isRemoved", "()Z") => Self::Field(REMOVED),
+        (AbstractPreferences, "eventQueue", QUERY) => Self::Queue,
+        (EventDispatcher, "run", "()V") => Self::Dispatch,
+        (MemoryPreferences, "refresh", "(I)Z") => Self::Refresh,
+        (AbstractPreferences, "notifyChild", "(Ljava/util/prefs/Preferences;Z)V") => Self::Notify(true),
+        (AbstractPreferences, "notifyValue", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Notify(false),
+        (Preferences, "importPreferences", "(Ljava/io/InputStream;)V") => Self::ImportXml,
+        (Preferences | AbstractPreferences | MemoryPreferences, "exportNode" | "exportSubtree", "(Ljava/io/OutputStream;)V") => Self::Export(name == "exportSubtree"),
+        (AbstractPreferences, "collectXml", "(Ljava/util/ArrayList;Z)V") => Self::CollectXml,
         (Preferences, "<init>", "()V") => Self::Init,
         (Preferences, "userRoot" | "systemRoot", ROOT) => Self::Root(name == "userRoot"),
         (Preferences, "userNodeForPackage" | "systemNodeForPackage", PACKAGE) =>
@@ -188,54 +251,59 @@ impl Method {
         (PreferenceChangeEvent, "getNode", ROOT) => Self::EventField(0),
         (PreferenceChangeEvent, "getKey", STR) => Self::EventField(1),
         (PreferenceChangeEvent, "getNewValue", STR) => Self::EventField(2),
-        (Preferences | MemoryPreferences, "name", STR) => Self::Field(NAME),
-        (Preferences | MemoryPreferences, "absolutePath", STR) => Self::Field(PATH),
-        (Preferences | MemoryPreferences, "isUserNode", "()Z") => Self::Field(USER),
-        (Preferences | MemoryPreferences, "parent", ROOT) => Self::Field(PARENT),
-        (Preferences | MemoryPreferences, "node", NODE) => Self::Node(true),
-        (Preferences | MemoryPreferences, "nodeExists", "(Ljava/lang/String;)Z") => Self::Node(false),
-        (Preferences | MemoryPreferences, "removeNode", "()V") => Self::RemoveNode,
-        (Preferences | MemoryPreferences, "keys", KEYS) => Self::Keys(VALUES),
-        (Preferences | MemoryPreferences, "childrenNames", KEYS) => Self::Keys(CHILDREN),
-        (Preferences | MemoryPreferences, "toString", STR) => Self::Text,
-        (Preferences | MemoryPreferences, "sync", "()V") => Self::Sync,
-        (Preferences | MemoryPreferences, "flush", "()V") => Self::Flush,
-        (Preferences | MemoryPreferences, "put", PUT) => Self::Put,
-        (Preferences | MemoryPreferences, "get", GET) => Self::Get,
-        (Preferences | MemoryPreferences, "remove", REMOVE) => Self::Remove,
-        (Preferences | MemoryPreferences, "clear", "()V") => Self::Clear,
-        (Preferences | MemoryPreferences, "addNodeChangeListener" | "removeNodeChangeListener", "(Ljava/util/prefs/NodeChangeListener;)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "name", STR) => Self::Field(NAME),
+        (Preferences | AbstractPreferences | MemoryPreferences, "absolutePath", STR) => Self::Field(PATH),
+        (Preferences | AbstractPreferences | MemoryPreferences, "isUserNode", "()Z") => Self::Field(USER),
+        (Preferences | AbstractPreferences | MemoryPreferences, "parent", ROOT) => Self::Field(PARENT),
+        (Preferences | AbstractPreferences | MemoryPreferences, "node", NODE) => Self::Node(true),
+        (Preferences | AbstractPreferences | MemoryPreferences, "nodeExists", "(Ljava/lang/String;)Z") => Self::Node(false),
+        (Preferences | AbstractPreferences | MemoryPreferences, "removeNode", "()V") => Self::RemoveNode,
+        (Preferences | AbstractPreferences | MemoryPreferences, "keys", KEYS) => Self::Keys(VALUES),
+        (Preferences | AbstractPreferences | MemoryPreferences, "childrenNames", KEYS) => Self::Keys(CHILDREN),
+        (Preferences | AbstractPreferences | MemoryPreferences, "toString", STR) => Self::Text,
+        (Preferences | AbstractPreferences | MemoryPreferences, "sync", "()V") => Self::Sync,
+        (Preferences | AbstractPreferences | MemoryPreferences, "flush", "()V") => Self::Flush,
+        (Preferences | AbstractPreferences | MemoryPreferences, "put", PUT) => Self::Put,
+        (Preferences | AbstractPreferences | MemoryPreferences, "get", GET) => Self::Get,
+        (Preferences | AbstractPreferences | MemoryPreferences, "remove", REMOVE) => Self::Remove,
+        (Preferences | AbstractPreferences | MemoryPreferences, "clear", "()V") => Self::Clear,
+        (Preferences | AbstractPreferences | MemoryPreferences, "addNodeChangeListener" | "removeNodeChangeListener", "(Ljava/util/prefs/NodeChangeListener;)V") =>
             Self::Listener { node: true, add: name.starts_with("add") },
-        (Preferences | MemoryPreferences, "addPreferenceChangeListener" | "removePreferenceChangeListener", "(Ljava/util/prefs/PreferenceChangeListener;)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "addPreferenceChangeListener" | "removePreferenceChangeListener", "(Ljava/util/prefs/PreferenceChangeListener;)V") =>
             Self::Listener { node: false, add: name.starts_with("add") },
-        (Preferences | MemoryPreferences, "putInt", "(Ljava/lang/String;I)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "putInt", "(Ljava/lang/String;I)V") =>
             Self::Typed(true, Some(Primitive::Int)),
-        (Preferences | MemoryPreferences, "getInt", "(Ljava/lang/String;I)I") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "getInt", "(Ljava/lang/String;I)I") =>
             Self::Typed(false, Some(Primitive::Int)),
-        (Preferences | MemoryPreferences, "putLong", "(Ljava/lang/String;J)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "putLong", "(Ljava/lang/String;J)V") =>
             Self::Typed(true, Some(Primitive::Long)),
-        (Preferences | MemoryPreferences, "getLong", "(Ljava/lang/String;J)J") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "getLong", "(Ljava/lang/String;J)J") =>
             Self::Typed(false, Some(Primitive::Long)),
-        (Preferences | MemoryPreferences, "putBoolean", "(Ljava/lang/String;Z)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "putBoolean", "(Ljava/lang/String;Z)V") =>
             Self::Typed(true, Some(Primitive::Boolean)),
-        (Preferences | MemoryPreferences, "getBoolean", "(Ljava/lang/String;Z)Z") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "getBoolean", "(Ljava/lang/String;Z)Z") =>
             Self::Typed(false, Some(Primitive::Boolean)),
-        (Preferences | MemoryPreferences, "putFloat", "(Ljava/lang/String;F)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "putFloat", "(Ljava/lang/String;F)V") =>
             Self::Typed(true, Some(Primitive::Float)),
-        (Preferences | MemoryPreferences, "getFloat", "(Ljava/lang/String;F)F") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "getFloat", "(Ljava/lang/String;F)F") =>
             Self::Typed(false, Some(Primitive::Float)),
-        (Preferences | MemoryPreferences, "putDouble", "(Ljava/lang/String;D)V") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "putDouble", "(Ljava/lang/String;D)V") =>
             Self::Typed(true, Some(Primitive::Double)),
-        (Preferences | MemoryPreferences, "getDouble", "(Ljava/lang/String;D)D") =>
+        (Preferences | AbstractPreferences | MemoryPreferences, "getDouble", "(Ljava/lang/String;D)D") =>
             Self::Typed(false, Some(Primitive::Double)),
-        (Preferences | MemoryPreferences, "putByteArray", "(Ljava/lang/String;[B)V") => Self::Typed(true, None),
-        (Preferences | MemoryPreferences, "getByteArray", "(Ljava/lang/String;[B)[B") => Self::Typed(false, None),
+        (Preferences | AbstractPreferences | MemoryPreferences, "putByteArray", "(Ljava/lang/String;[B)V") => Self::Typed(true, None),
+        (Preferences | AbstractPreferences | MemoryPreferences, "getByteArray", "(Ljava/lang/String;[B)[B") => Self::Typed(false, None),
     }
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let m = Self::operation(class, name, descriptor)?;
         Some(
-            if class == Preferences && !matches!(m, Self::Root(_) | Self::Package(_) | Self::Init) {
+            if class == Preferences
+                && !matches!(
+                    m,
+                    Self::Root(_) | Self::Package(_) | Self::Init | Self::ImportXml
+                )
+            {
                 Self::Abstract
             } else {
                 m
@@ -245,10 +313,13 @@ impl Method {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Root(_) | Self::Package(_) => PUBLIC | STATIC,
-            Self::Notify(_) => 0,
+            Self::Root(_) | Self::Package(_) | Self::ImportXml => PUBLIC | STATIC,
+            Self::Queue => STATIC,
+            Self::Notify(_) | Self::CollectXml | Self::Refresh => 0,
             Self::Abstract => PUBLIC | ABSTRACT,
-            Self::Init => PROTECTED,
+            Self::BaseInit | Self::GetChild | Self::Field(REMOVED) | Self::Init => PROTECTED,
+            Self::Cached => PROTECTED | crate::java::classfile::FINAL,
+            Self::Spi => PROTECTED | ABSTRACT,
             _ => PUBLIC,
         }
     }
@@ -260,11 +331,19 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
-            Self::Abstract => {
+            Self::BaseInit | Self::GetChild | Self::Cached => {
+                spi::emit(self, class, linker, &mut code)?
+            }
+            Self::Abstract | Self::Spi => {
                 code.push(W::Unreachable);
                 vec![]
             }
-            Self::Init | Self::Flush => vec![],
+            Self::Init => vec![],
+            Self::Refresh => storage::emit(class, linker, &mut code)?,
+            Self::ImportXml | Self::CollectXml | Self::Export(_) => {
+                xml::emit(self, class, linker, &mut code)?
+            }
+
             Self::Exception(desc) => {
                 let parent = linker.classes.load_builtin(Builtin::Exception);
                 let ctor = linker
@@ -277,9 +356,12 @@ impl Method {
                 code.push(W::Call(ctor));
                 vec![]
             }
-            Self::Notify(_) | Self::EventInit(_) | Self::EventField(_) | Self::Listener { .. } => {
-                events::emit(self, class, linker, &mut code)?
-            }
+            Self::Queue
+            | Self::Dispatch
+            | Self::Notify(_)
+            | Self::EventInit(_)
+            | Self::EventField(_)
+            | Self::Listener { .. } => events::emit(self, class, linker, &mut code)?,
             Self::Put | Self::Get | Self::Remove | Self::Clear | Self::Typed(..) => {
                 values::emit(self, class, linker, &mut code)?
             }

@@ -1,5 +1,8 @@
 //! Stream fastxml events into the owning Java SAX reader.
 
+mod bindings;
+mod external;
+pub(super) mod lexical;
 mod namespace;
 mod scope;
 mod validation;
@@ -24,12 +27,35 @@ type EventGuest = TypedFunc<(GuestRef, i32, GuestRef, i32, i32), GuestRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     namespace::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::SaxParseResolved.name(),
+        external::parse::<T>,
+    )?;
     linker.func_wrap(MODULE, Import::SaxParse.name(), parse::<T>)?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn parse<T: 'static>(
+    caller: Caller<'_, T>,
+    context: Rooted<StructRef>,
+    read: Option<Func>,
+    event: Option<Func>,
+    scratch: GuestArray,
+    chars: GuestArray,
+    text: Rooted<StructRef>,
+    items: GuestArray,
+    encoding: Option<GuestArray>,
+    flags: i32,
+) -> Result<GuestRef> {
+    parse_input(
+        caller, context, read, event, scratch, chars, text, items, encoding, flags, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_input<T: 'static>(
     mut caller: Caller<'_, T>,
     context: Rooted<StructRef>,
     read: Option<Func>,
@@ -40,6 +66,7 @@ fn parse<T: 'static>(
     items: GuestArray,
     encoding: Option<GuestArray>,
     flags: i32,
+    resolver: Option<super::dom::SaxResolver>,
 ) -> Result<GuestRef> {
     let label = encoding
         .map(|array| string(&mut caller, &array))
@@ -71,8 +98,7 @@ fn parse<T: 'static>(
     });
     let mut cursor = scope::Events::new(flags);
     let validation = flags & abi::VALIDATION != 0;
-    let prolog = RefCell::new(validation::Prolog::default());
-    let mut validator = validation.then(validation::Validator::default);
+    let mut validator = validation.then(|| validation::Validator::new(flags));
 
     let result = (|| {
         bridge.borrow_mut().send(abi::START_DOCUMENT, &[], 1, 1)?;
@@ -102,20 +128,158 @@ fn parse<T: 'static>(
                 0,
             )?;
         }
-        let input = validation::Observe {
-            input,
-            prolog: validation.then_some(&prolog),
+        use std::io::Read;
+        let mut input = io::BufReader::new(input);
+        let mut prefix = Vec::new();
+        let mut defaults = None;
+        let mut entities = None;
+        let lexical =
+            (flags & abi::LEXICAL_EVENTS != 0).then_some(flags & abi::LEGACY_BYTE_ERRORS != 0);
+        let doctype = external::doctype(&mut input, &mut prefix)?;
+        let has_dtd = doctype.is_some();
+        let mut replayed = 0;
+        let resolved = has_dtd && resolver.is_some();
+        if let Some(start) = doctype {
+            if lexical.is_some() {
+                if start > 0 {
+                    // Replay the original prolog for offsets and XML checks,
+                    // but notify Java of preceding PIs/comments before the DTD.
+                    let head = (&prefix[..start]).chain(&b"<r/>"[..]);
+                    Parser::from_reader(head).for_each_event(|event| {
+                        if lexical::preamble(event) {
+                            cursor.accept(
+                                event,
+                                0,
+                                validation::Event::Unchanged,
+                                || bridge.borrow_mut().options(),
+                                |kind, values, line, column| {
+                                    bridge.borrow_mut().send(kind, values, line, column)
+                                },
+                            )?;
+                            replayed += 1;
+                        }
+                        Ok(())
+                    })?;
+                }
+                let fields = super::dom::dtd::identifiers(&prefix)
+                    .ok_or_else(|| io::Error::other("Invalid SAX DOCTYPE"))?;
+                bridge.borrow_mut().send(abi::START_DTD, &fields, 0, 0)?;
+            }
+            let notify = |start: bool, name: &str| {
+                let kind = if start {
+                    abi::START_ENTITY
+                } else {
+                    abi::END_ENTITY
+                };
+                bridge
+                    .borrow_mut()
+                    .send(kind, &[name.to_owned()], 0, 0)
+                    .ok()
+            };
+            if let Some(resolver) = resolver {
+                let read = bridge.borrow().read.clone();
+                let result = resolver.open(
+                    || std::cell::RefMut::map(bridge.borrow_mut(), |b| &mut b.caller),
+                    read,
+                    chars,
+                    &mut prefix,
+                    &mut defaults,
+                    lexical.map(|_| notify),
+                );
+                entities = Some(external::extract(&mut bridge.borrow_mut(), result)?);
+            } else if lexical.is_some() {
+                entities = Some(super::dom::dtd::SaxEntities::local(
+                    &mut prefix,
+                    &mut defaults,
+                    notify,
+                )?);
+            } else if prefix.windows(9).any(|s| s == b"<!ATTLIST") {
+                defaults = super::dom::dtd::defaults(&prefix);
+            }
+            if lexical.is_some() {
+                bridge.borrow_mut().send(abi::END_DTD, &[], 0, 0)?;
+            }
+            if let Some(validator) = &mut validator {
+                validator.load(&prefix, resolved)?;
+            }
+        }
+        let expand = entities.is_some() || lexical.is_some();
+        let mut replace = |raw: Option<&str>| {
+            let Some(entities) = entities.as_mut() else {
+                let raw = raw.ok_or_else(|| io::Error::other("Missing entity reference"))?;
+                let name = raw
+                    .strip_prefix('&')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .ok_or_else(|| io::Error::other("Invalid entity"))?;
+                if !matches!(name, "amp" | "lt" | "gt" | "apos" | "quot") && !name.starts_with('#')
+                {
+                    return Ok((raw.to_string(), false));
+                }
+                let mut out = String::new();
+                lexical::reference(&mut out, name, lexical.unwrap());
+                return Ok((out, false));
+            };
+            let mut b = bridge.borrow_mut();
+            let result = entities.replace(&mut b.caller, raw, lexical);
+            external::extract(&mut b, result)
         };
-        Parser::from_reader(io::BufReader::new(input)).for_each_event(|event| {
+        let bindings = bindings::Bindings::new(&defaults);
+        let expanded;
+        let mut original;
+        let mut buffered;
+        let mut bound;
+        let mut replay;
+        // An ordinary document already starts at the root (or XML declaration)
+        // in the original BufReader. Only replay a prolog we actually consumed.
+        let stream: &mut dyn io::BufRead = if prefix.is_empty() && !expand {
+            &mut input
+        } else {
+            let body: &mut dyn io::BufRead = if expand {
+                let source: &mut dyn io::BufRead = if !has_dtd && !prefix.is_empty() {
+                    original = io::Cursor::new(std::mem::take(&mut prefix)).chain(input);
+                    &mut original
+                } else {
+                    &mut input
+                };
+                expanded = external::Body::new(source, Some(&mut replace), None);
+                buffered = io::BufReader::new(expanded);
+                &mut buffered
+            } else {
+                &mut input
+            };
+            let body: &mut dyn Read = if let Some(bindings) = &bindings {
+                bound = external::Body::new(body, None, Some(bindings));
+                &mut bound
+            } else {
+                body
+            };
+            replay = io::BufReader::new(io::Cursor::new(prefix).chain(body));
+            &mut replay
+        };
+        Parser::from_reader(stream).for_each_event(|event| {
             let mut send = |kind, values: &[String], line, column| {
                 bridge.borrow_mut().send(kind, values, line, column)
             };
+            if replayed > 0 && lexical::preamble(event) {
+                replayed -= 1;
+                return Ok(());
+            }
+            if expand && cursor.inside() && lexical::dispatch(event, &mut send)? {
+                return Ok(());
+            }
+            let injected = bindings.as_ref().map_or(Ok(0), |b| b.count(event))?;
             let validity = if let Some(validator) = &mut validator {
-                validator.accept(event, &prolog, &mut send)?
+                validator.accept(event, injected, &mut send)?
             } else {
-                validation::Event::Unchanged
+                external::attributes(event, injected, &defaults)
             };
-            cursor.accept(event, validity, || bridge.borrow_mut().options(), send)
+            cursor.accept(
+                event,
+                injected,
+                validity,
+                || bridge.borrow_mut().options(),
+                send,
+            )
         })
     })();
 
@@ -209,7 +373,7 @@ impl<T: 'static> Bridge<'_, T> {
         let mut entries = Vec::with_capacity(values.len());
         for value in values {
             // An omitted declaration field is null in ContentHandler.declaration.
-            if kind == abi::XML_DECLARATION && value.is_empty() {
+            if matches!(kind, abi::XML_DECLARATION | abi::START_DTD) && value.is_empty() {
                 entries.push(Val::AnyRef(None));
                 continue;
             }

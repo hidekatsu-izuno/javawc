@@ -461,7 +461,14 @@ impl Engine {
                 self.outbound_done = stream.get_shutdown().contains(ShutdownState::SENT);
             } else if !source.is_empty() {
                 // Leave the source position unchanged when the destination cannot hold the record.
-                if target.len() < source.len() + (PACKET - APPLICATION) {
+                let limit = tls::fragment_limit(self.settings.packet_size);
+                let source = &source[..source.len().min(limit)];
+                let required = if limit < APPLICATION {
+                    source.len() + tls::RECORD_OVERHEAD
+                } else {
+                    source.len() + (PACKET - APPLICATION)
+                };
+                if target.len() < required {
                     return Transfer::status(jca::OVERFLOW);
                 }
                 let stream = self.stream.as_mut().expect("initialized TLS stream");
@@ -1022,6 +1029,35 @@ mod tests {
         let (client, server) = tls::test_contexts();
         for (protocol, name) in [(jca::TLS_1_2, "TLSv1.2"), (jca::TLS_1_3, "TLSv1.3")] {
             exchange(client.clone(), server.clone(), protocol, name);
+        }
+    }
+
+    #[test]
+    fn packet_size_limits_each_application_record() {
+        let (client, server) = tls::test_contexts();
+        for protocol in [jca::TLS_1_2, jca::TLS_1_3] {
+            let (mut sender, mut receiver) =
+                pair(client.clone(), server.clone(), protocol, "test.javawc");
+            sender.settings.packet_size = 1024;
+            assert_eq!(handshake(&mut sender, &mut receiver), jca::ENGINE_OK);
+            let message = vec![0x73; 5000];
+            let mut offset = 0;
+            let mut packet = [0; 1024];
+            while offset < message.len() {
+                let wrapped = sender.transfer(true, &message[offset..], &mut packet);
+                assert_eq!(wrapped.status, jca::ENGINE_OK);
+                assert!(wrapped.consumed > 0);
+                assert_eq!(record_size(&packet), Some(wrapped.produced));
+                let mut decoded = [0; APPLICATION];
+                let read = receiver.transfer(false, &packet[..wrapped.produced], &mut decoded);
+                assert_eq!(read.status, jca::ENGINE_OK);
+                assert_eq!(read.produced, wrapped.consumed);
+                assert_eq!(
+                    &decoded[..read.produced],
+                    &message[offset..offset + read.produced]
+                );
+                offset += read.produced;
+            }
         }
     }
 

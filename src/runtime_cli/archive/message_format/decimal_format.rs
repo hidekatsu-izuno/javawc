@@ -128,46 +128,22 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
         },
     )?;
+    linker.func_wrap(MODULE, Import::DecimalFields.name(), render_fields::<T>)?;
     linker.func_wrap(
         MODULE,
         Import::DecimalFormatPosition.name(),
-        |mut caller: Caller<'_, T>,
-         reference: Handle,
-         symbols: Handle,
-         template: GuestArray,
-         coefficient: Option<Handle>,
-         bits: i64,
-         kind: i32,
-         selector: i32|
-         -> Result<(Option<GuestArray>, i32, i32)> {
-            let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
-            let decimal = reference
-                .data(&caller)?
-                .and_then(|state| state.downcast_ref::<Decimal>())
-                .context("invalid DecimalFormat handle")?;
-            let mut pos = Position::new(selector);
-            let text = if let Some(coefficient) = coefficient {
-                let value = super::super::big_integer::value(&caller, &coefficient)?;
-                let digits = super::super::big_integer::render(value, 10)
-                    .context("decimal coefficient conversion failed")?;
-                decimal.format_coefficient(&symbols, &digits, bits as i32, kind == 2, &mut pos)
-            } else {
-                let number = if kind == 0 {
-                    Number::Int(bits)
-                } else {
-                    Number::Float(f64::from_bits(bits as u64))
-                };
-                decimal.format_positioned(&symbols, number, &mut pos)
-            };
-            let Some(text) = text else {
-                return Ok((None, -1, -1));
-            };
-            let (begin, end) = pos.indices(&text);
-            Ok((
-                Some(char_array(&mut caller, &template, text.encode_utf16())?),
-                begin,
-                end,
-            ))
+        |caller: Caller<'_, T>, reference, symbols, template, coefficient, bits, kind, selector| {
+            render_fields(
+                caller,
+                reference,
+                symbols,
+                template,
+                coefficient,
+                bits,
+                kind,
+                selector,
+                None,
+            )
         },
     )?;
     linker.func_wrap(
@@ -276,4 +252,55 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn render_fields<T>(
+    mut caller: Caller<'_, T>,
+    reference: Handle,
+    symbols: Handle,
+    template: GuestArray,
+    coefficient: Option<Handle>,
+    bits: i64,
+    kind: i32,
+    selector: i32,
+    runs: Option<Handle>,
+) -> Result<(Option<GuestArray>, i32, i32)> {
+    let symbols = decimal_symbols::format_symbols(&caller, &symbols)?;
+    let decimal = reference
+        .data(&caller)?
+        .and_then(|state| state.downcast_ref::<Decimal>())
+        .context("invalid DecimalFormat handle")?;
+    let mut pos = if runs.is_some() {
+        Position::all()
+    } else {
+        Position::new(selector)
+    };
+    let text = if let Some(coefficient) = coefficient {
+        let value = super::super::big_integer::value(&caller, &coefficient)?;
+        let digits = super::super::big_integer::render(value, 10)
+            .context("decimal coefficient conversion failed")?;
+        decimal.format_coefficient(&symbols, &digits, bits as i32, kind == 2, &mut pos)
+    } else {
+        let number = if kind == 0 {
+            Number::Int(bits)
+        } else {
+            Number::Float(f64::from_bits(bits as u64))
+        };
+        decimal.format_positioned(&symbols, number, &mut pos)
+    };
+    let Some(text) = text else {
+        return Ok((None, -1, -1));
+    };
+    let (begin, end) = pos.indices(&text);
+    if let Some(handle) = runs {
+        let mut runs = super::attributes::runs(&caller, &handle)?;
+        for (field, start, end) in pos.spans(&text) {
+            runs.add(field, start, end, 0);
+        }
+    }
+    Ok((
+        Some(char_array(&mut caller, &template, text.encode_utf16())?),
+        begin,
+        end,
+    ))
 }

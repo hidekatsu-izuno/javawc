@@ -156,6 +156,8 @@ pub(super) enum Class {
     SchemaImpl,
     Validator,
     ValidatorImpl,
+    SchemaEventSink,
+    SchemaEntityResolver,
     TransformFactory,
     TransformFactoryImpl,
     Transformer,
@@ -465,6 +467,8 @@ impl Class {
         SchemaImpl,
         Validator,
         ValidatorImpl,
+        SchemaEventSink,
+        SchemaEntityResolver,
         TransformFactory,
         TransformFactoryImpl,
         Transformer,
@@ -774,6 +778,8 @@ impl Class {
             SchemaImpl => "javawc/internal/XsdSchema",
             Validator => "javax/xml/validation/Validator",
             ValidatorImpl => "javawc/internal/XsdValidator",
+            SchemaEventSink => "javawc/internal/SchemaEventSink",
+            SchemaEntityResolver => "javawc/internal/SchemaEntityResolver",
             TransformFactory => "javax/xml/transform/TransformerFactory",
             TransformFactoryImpl => "javawc/internal/XmlTransformerFactory",
             Transformer => "javax/xml/transform/Transformer",
@@ -1253,7 +1259,8 @@ impl Class {
             SaxParsingError | SaxNotRecognized | SaxNotSupported => Builtin::Document(SaxError),
             SaxFactoryImpl => Builtin::Document(SaxFactory),
             SaxParserImpl => Builtin::Document(SaxParser),
-            SaxDefaultHandler2 => Builtin::Document(SaxDefaultHandler),
+            SchemaEntityResolver => Builtin::Document(SaxDefaultHandler2),
+            SaxDefaultHandler2 | SchemaEventSink => Builtin::Document(SaxDefaultHandler),
             XmlStartDocumentImpl
             | XmlEndDocumentImpl
             | XmlStartElementImpl
@@ -1459,8 +1466,8 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            Factory => &[ValType::I32],
-            Builder => &[ValType::I32, PAYLOAD],
+            Factory => &[ValType::I32, PAYLOAD, PAYLOAD],
+            Builder => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             ReaderImpl => &[PAYLOAD, ValType::I32],
             CharacterReader => &[PAYLOAD; READER_FIELDS as usize],
             FilterReader => &[PAYLOAD],
@@ -1486,9 +1493,11 @@ impl Class {
             SaxResult | StaxSource | StaxResult => &[PAYLOAD; 3],
             TransformError => &[PAYLOAD],
             Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
-            SchemaFactoryImpl => &[PAYLOAD],
+            SchemaFactoryImpl => &[PAYLOAD; 2],
+            SchemaEntityResolver => &[PAYLOAD],
             SchemaImpl => &[EXTERN],
-            ValidatorImpl => &[PAYLOAD, EXTERN],
+            SchemaEventSink => &[EXTERN, PAYLOAD, ValType::I32],
+            ValidatorImpl => &[PAYLOAD, EXTERN, PAYLOAD],
             TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             DomSource => &[PAYLOAD; 2],
             DomResult | StreamResult => &[PAYLOAD; 3],
@@ -1680,10 +1689,13 @@ enum Op {
     Dom(dom::Op),
     NewFactory(bool),
     ParserFeature(bool),
+    ParserAttribute(bool),
     ParserSet(i32),
     ParserGet(i32),
     NewBuilder,
     BuilderResolver(bool),
+    BuilderSchema(bool),
+    BuilderErrors,
     Parse,
     Values,
     ValueOf,
@@ -1778,6 +1790,12 @@ impl Method {
         (Factory, "newNSInstance" | "newDefaultNSInstance", "()Ljavax/xml/parsers/DocumentBuilderFactory;") => Op::NewFactory(true),
         (Factory, "getFeature", "(Ljava/lang/String;)Z") => Op::ParserFeature(false),
         (Factory, "setFeature", "(Ljava/lang/String;Z)V") => Op::ParserFeature(true),
+        (Factory, "setValidating", "(Z)V") => Op::ParserSet(doc::PARSE_VALIDATING),
+        (Factory | Builder, "isValidating", "()Z") => Op::ParserGet(doc::PARSE_VALIDATING),
+        (Factory, "setIgnoringElementContentWhitespace", "(Z)V") => Op::ParserSet(doc::PARSE_SKIP_ELEMENT_SPACE),
+        (Factory, "isIgnoringElementContentWhitespace", "()Z") => Op::ParserGet(doc::PARSE_SKIP_ELEMENT_SPACE),
+        (Factory, "setAttribute", "(Ljava/lang/String;Ljava/lang/Object;)V") => Op::ParserAttribute(true),
+        (Factory, "getAttribute", "(Ljava/lang/String;)Ljava/lang/Object;") => Op::ParserAttribute(false),
         (Factory, "setNamespaceAware", "(Z)V") => Op::ParserSet(doc::PARSE_NAMESPACES),
         (Factory | Builder, "isNamespaceAware", "()Z") => Op::ParserGet(doc::PARSE_NAMESPACES),
         (Factory, "setCoalescing", "(Z)V") => Op::ParserSet(doc::PARSE_COALESCE),
@@ -1786,6 +1804,9 @@ impl Method {
         (Factory, "isIgnoringComments", "()Z") => Op::ParserGet(doc::PARSE_SKIP_COMMENTS),
         (Factory, "newDocumentBuilder", "()Ljavax/xml/parsers/DocumentBuilder;") => Op::NewBuilder,
         (Builder, "parse", DOC_PARSE) => Op::Parse,
+        (Factory, "setSchema", "(Ljavax/xml/validation/Schema;)V") => Op::BuilderSchema(true),
+        (Factory | Builder, "getSchema", "()Ljavax/xml/validation/Schema;") => Op::BuilderSchema(false),
+        (Builder, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Op::BuilderErrors,
         (Builder, "setEntityResolver", "(Lorg/xml/sax/EntityResolver;)V") => Op::BuilderResolver(true),
         (Builder, "reset", "()V") => Op::BuilderResolver(false),
 
@@ -2267,20 +2288,60 @@ impl Method {
                 nonnull_with(1, Builtin::IllegalArgumentException, linker, &mut code);
                 locals.extend(transform::parse_input(class, false, false, linker, &mut code)?);
             }
+            Op::BuilderSchema(false) => field(class, if owner == Factory { 1 } else { 2 }, 0, &mut code),
+            Op::BuilderSchema(true) | Op::BuilderErrors => {
+                code.extend([W::LocalGet(0), cast(class), W::LocalGet(1),
+                    streams::store(class, if owner == Factory { 1 } else { 3 })]);
+            }
             Op::BuilderResolver(set) => {
+                if !set {
+                    code.extend([W::LocalGet(0), cast(class), W::RefNull(RefType::EQREF.heap_type), streams::store(class, 3)]);
+                }
                 code.extend([W::LocalGet(0), cast(class),
                     if set { W::LocalGet(1) } else { W::RefNull(RefType::EQREF.heap_type) },
                     W::StructSet { struct_type_index: class, field_index: 1 }]);
             }
             Op::NewFactory(namespace) => code.extend([
                 W::I32Const(i32::from(namespace)),
+                W::RefNull(RefType::EQREF.heap_type),
+                W::RefNull(RefType::EQREF.heap_type),
                 W::StructNew(instance(Factory, linker)),
             ]),
             Op::ParserSet(flag) => parser_flag(class, flag, Some(1), &mut code),
             Op::ParserGet(flag) => parser_flag(class, flag, None, &mut code),
+            Op::ParserAttribute(set) => {
+                nonnull(1, linker, &mut code);
+                code.extend([
+                    W::LocalGet(1),
+                    W::Call(super::concat::word(
+                        "http://java.sun.com/xml/jaxp/properties/schemaLanguage", linker,
+                    )),
+                    W::Call(linker.string_equals()),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                throw(Builtin::IllegalArgumentException, linker, &mut code);
+                code.push(W::End);
+                if set {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(2),
+                        W::StructSet { struct_type_index: class, field_index: 2 },
+                    ]);
+                } else {
+                    field(class, 2, 0, &mut code);
+                }
+            }
             Op::ParserFeature(set) => {
                 nonnull(1, linker, &mut code);
                 for (key, flag, invert) in [
+                    ("http://xml.org/sax/features/validation", doc::PARSE_VALIDATING, false),
+                    (
+                        "http://apache.org/xml/features/dom/include-ignorable-whitespace",
+                        doc::PARSE_SKIP_ELEMENT_SPACE,
+                        true,
+                    ),
                     (
                         "http://xml.org/sax/features/namespaces",
                         doc::PARSE_NAMESPACES,
@@ -2315,7 +2376,17 @@ impl Method {
                 throw(Builtin::Document(ParserConfigError), linker, &mut code);
             }
             Op::NewBuilder => {
+                // JAXP disallows combining a Schema with the legacy schema language.
+                field(class, 1, 0, &mut code);
+                code.push(W::RefIsNull);
+                field(class, 2, 0, &mut code);
+                code.extend([W::RefIsNull, W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
+                throw(Builtin::Document(ParserConfigError), linker, &mut code);
+                code.push(W::End);
+
                 field(class, 0, 0, &mut code);
+                code.push(W::RefNull(RefType::EQREF.heap_type));
+                field(class, 1, 0, &mut code);
                 code.extend([W::RefNull(RefType::EQREF.heap_type), W::StructNew(instance(Builder, linker))]);
             }
             Op::As(kind) => {
@@ -2633,6 +2704,23 @@ pub(super) fn nonnull_with<R: Read + Seek>(
     code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
     throw(error, linker, code);
     code.push(W::End);
+}
+
+fn exception_constructor<R: Read + Seek>(
+    from: u32,
+    parent: Builtin,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    let target = MethodRef {
+        class: parent.name().into(),
+        name: "<init>".into(),
+        descriptor: descriptor.into(),
+    };
+    let parent = linker.classes.load_builtin(parent);
+    linker
+        .construct(from, &target, parent, from)?
+        .ok_or_else(|| anyhow::anyhow!("missing XML exception constructor {descriptor}"))
 }
 
 pub(super) fn virtual_call<R: Read + Seek>(

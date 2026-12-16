@@ -126,6 +126,16 @@ fn stream<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Strea
         .context("invalid file output stream")
 }
 
+pub(super) fn write_new(location: Location, bytes: Vec<u8>) -> std::result::Result<(), ErrorCode> {
+    let mut file = in_tokio(OutputFile::open(location.clone(), abi::EXCLUSIVE))?;
+    if file.write(bytes) {
+        Ok(())
+    } else {
+        location.mutate(None, 0, super::mutation::DELETE);
+        Err(ErrorCode::Io)
+    }
+}
+
 pub(super) fn write_bytes(
     location: Location,
     bytes: Vec<u8>,

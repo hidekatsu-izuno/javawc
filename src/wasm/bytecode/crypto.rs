@@ -148,9 +148,12 @@ pub(super) enum Class {
     DhGenParameters,
     DhPublicSpec,
     DhPrivateSpec,
+    DesKeySpec,
+    DesEdeKeySpec,
     PbeKeySpec,
     PbeParameters,
     PbeKeyImpl,
+    RawSecretKey,
     SecretKeyFactory,
     SecretKey,
     SecretKeySpec,
@@ -460,9 +463,12 @@ impl Class {
         DhGenParameters,
         DhPublicSpec,
         DhPrivateSpec,
+        DesKeySpec,
+        DesEdeKeySpec,
         PbeKeySpec,
         PbeParameters,
         PbeKeyImpl,
+        RawSecretKey,
         SecretKeyFactory,
         SecretKey,
         SecretKeySpec,
@@ -768,8 +774,11 @@ impl Class {
             DhGenParameters => "javax/crypto/spec/DHGenParameterSpec",
             DhPublicSpec => "javax/crypto/spec/DHPublicKeySpec",
             DhPrivateSpec => "javax/crypto/spec/DHPrivateKeySpec",
+            DesKeySpec => "javax/crypto/spec/DESKeySpec",
+            DesEdeKeySpec => "javax/crypto/spec/DESedeKeySpec",
             PbeKeySpec => "javax/crypto/spec/PBEKeySpec",
             PbeParameters => "javax/crypto/spec/PBEParameterSpec",
+            RawSecretKey => "javawc/internal/SunJceRawSecretKey",
             PbeKeyImpl => "javawc/internal/OpenSslPbkdf2Key",
             SecretKeyFactory => "javax/crypto/SecretKeyFactory",
             SecretKey => "javax/crypto/SecretKey",
@@ -1182,7 +1191,7 @@ impl Class {
             | TrustedCertificateEntry
             | PrivateKeyEntry
             | Pkcs12Attribute => PUBLIC | FINAL,
-            SignatureImpl | DhPublicImpl | DhPrivateImpl | PbeKeyImpl | KeyPairGeneratorImpl | MessageDigestImpl
+            SignatureImpl | DhPublicImpl | DhPrivateImpl | PbeKeyImpl | RawSecretKey | KeyPairGeneratorImpl | MessageDigestImpl
             | XmlFactoryImpl | SslEngineImpl | HttpSessionImpl | SessionContextImpl | XmlDigest
             | CertificateImpl | TrustManagerImpl | PkixTrustManager
             | KeyManagerImpl | SslSessionValues | SslSessionValueEntry | RawSniServerName
@@ -1270,9 +1279,10 @@ impl Class {
             DhPrivateKey => &[Api(DhKey), Api(PrivateKey)],
             DhPublicImpl => &[Api(DhPublicKey)],
             DhPrivateImpl => &[Api(DhPrivateKey)],
-            DhPrivateSpec | DhPublicSpec | PbeKeySpec => &[Api(KeySpec)],
+            DhPrivateSpec | DhPublicSpec | DesKeySpec | DesEdeKeySpec | PbeKeySpec => &[Api(KeySpec)],
             DhParameters | DhGenParameters | PbeParameters => &[Api(AlgorithmParameterSpec)],
             PbeKey => &[Api(SecretKey)],
+            RawSecretKey => &[Api(SecretKey)],
             PbeKeyImpl => &[Api(PbeKey)],
             SecretKey => &[Api(Key), Api(Destroyable)],
             SecretKeySpec => &[Api(SecretKey), Api(KeySpec)],
@@ -1339,7 +1349,7 @@ impl Class {
             | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
             PublicKeyImpl => &[EXTERN],
             KeyPair => &[PAYLOAD, PAYLOAD],
-            KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32],
+            KeyPairGenerator => &[PAYLOAD, ValType::I32, ValType::I32, EXTERN, PAYLOAD],
             AsymmetricKeyFactory => &[PAYLOAD, ValType::I32],
             EncodedKeySpec | EcGenParameterSpec | NamedParameterSpec | MgfParameterSpec => {
                 &[PAYLOAD]
@@ -1400,9 +1410,11 @@ impl Class {
             DhGenParameters => &[ValType::I32; 2],
             DhPrivateSpec | DhPublicSpec => &[PAYLOAD; 3],
             PbeParameters => &[PAYLOAD, ValType::I32, PAYLOAD],
+            DesKeySpec | DesEdeKeySpec => &[PAYLOAD],
             PbeKeySpec => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SecretKeyFactory => &[PAYLOAD, ValType::I32],
             PbeKeyImpl => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
+            RawSecretKey => &[PAYLOAD, PAYLOAD, ValType::I32],
             SecretKeySpec => &[PAYLOAD, PAYLOAD],
             SslParameters => &[
                 PAYLOAD,
@@ -1585,9 +1597,9 @@ impl Method {
         (Key, "getEncoded", "()[B") => Op::Abstract,
         (SecretKeySpec, "<init>", "([BLjava/lang/String;)V") => Op::KeyInit(false),
         (SecretKeySpec, "<init>", "([BIILjava/lang/String;)V") => Op::KeyInit(true),
-        (SecretKeySpec, "getAlgorithm", STRING) => Op::Algorithm,
-        (SecretKeySpec, "getFormat", STRING) => Op::KeyFormat,
-        (SecretKeySpec, "getEncoded", "()[B") => Op::KeyBytes,
+        (SecretKeySpec | RawSecretKey, "getAlgorithm", STRING) => Op::Algorithm,
+        (SecretKeySpec | RawSecretKey, "getFormat", STRING) => Op::KeyFormat,
+        (SecretKeySpec | RawSecretKey, "getEncoded", "()[B") => Op::KeyBytes,
         (XmlFactory, "getInstance", "()Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Op::XmlFactory(false),
         (XmlFactory, "getInstance", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/XMLSignatureFactory;") => Op::XmlFactory(true),
         (XmlFactory, "getMechanismType", STRING) => Op::Mechanism,
@@ -2143,7 +2155,7 @@ impl Method {
                 set_field(class, 1, [W::LocalGet(algorithm)], &mut code);
             }
             Op::KeyBytes | Op::ParameterArray(_) => {
-                let bytes = owner == SecretKeySpec;
+                let bytes = matches!(owner, SecretKeySpec | RawSecretKey);
                 let index = match self.op {
                     Op::ParameterArray(index) => index,
                     _ => 0,

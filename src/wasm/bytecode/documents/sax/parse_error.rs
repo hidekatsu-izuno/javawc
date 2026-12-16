@@ -49,7 +49,7 @@ impl Method {
                     } else {
                         "()V"
                     };
-                    code.push(W::Call(constructor(
+                    code.push(W::Call(exception_constructor(
                         class,
                         Builtin::Exception,
                         descriptor,
@@ -63,7 +63,7 @@ impl Method {
                     }
                     code.extend([
                         W::LocalGet(cause),
-                        W::Call(constructor(
+                        W::Call(exception_constructor(
                             class,
                             Builtin::Exception,
                             if message {
@@ -84,7 +84,7 @@ impl Method {
                 } else {
                     "(Ljava/lang/String;)V"
                 };
-                code.push(W::Call(constructor(
+                code.push(W::Call(exception_constructor(
                     class,
                     Builtin::Document(SaxError),
                     descriptor,
@@ -165,23 +165,6 @@ impl Method {
         }
         Ok(Vec::new())
     }
-}
-
-fn constructor<R: Read + Seek>(
-    from: u32,
-    parent: Builtin,
-    descriptor: &str,
-    linker: &mut Linker<R>,
-) -> Result<u32> {
-    let target = MethodRef {
-        class: parent.name().into(),
-        name: "<init>".into(),
-        descriptor: descriptor.into(),
-    };
-    let parent = linker.classes.load_builtin(parent);
-    linker
-        .construct(from, &target, parent, from)?
-        .ok_or_else(|| anyhow::anyhow!("missing SAX exception constructor"))
 }
 
 fn set_location(class: u32, slot: u32, code: &mut Vec<W<'static>>) {

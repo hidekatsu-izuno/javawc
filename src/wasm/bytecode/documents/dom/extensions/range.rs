@@ -39,15 +39,18 @@ pub(super) fn compare<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     nonnull(2, l, c);
-    for how in 0..4 {
+    // OpenJDK falls through to END_TO_END for any other short value.
+    for how in [0, 1, 3, 2] {
         let first = if how == 0 || how == 3 { 1 } else { 3 };
         let source_start = how < 2;
-        c.extend([
-            W::LocalGet(1),
-            W::I32Const(how),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-        ]);
+        if how != 2 {
+            c.extend([
+                W::LocalGet(1),
+                W::I32Const(how),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+        }
         field(k, first, 0, c);
         c.push(W::LocalSet(3));
         native(instance(NodeImpl, l), 3, c);
@@ -85,9 +88,11 @@ pub(super) fn compare<R: Read + Seek>(
             W::I32Eq,
         ]);
         guard(4, l, c);
-        c.extend([W::LocalGet(4), W::Return, W::End]);
+        c.push(W::LocalGet(4));
+        if how != 2 {
+            c.extend([W::Return, W::End]);
+        }
     }
-    throw_dom([W::I32Const(9)], l, c);
     Ok(vec![PAYLOAD, ValType::I32])
 }
 
@@ -110,7 +115,10 @@ pub(super) fn edit<R: Read + Seek>(
     }
     locals.push(PAYLOAD);
     locals.extend([ValType::I32; 8]);
-    if matches!(op, doc::RANGE_CLONE | doc::RANGE_EXTRACT | doc::RANGE_DELETE) {
+    if matches!(
+        op,
+        doc::RANGE_CLONE | doc::RANGE_EXTRACT | doc::RANGE_DELETE
+    ) {
         events::ranges::leaf_selection(k, op, l, c)?;
     }
     if op != doc::RANGE_CLONE {
@@ -135,7 +143,11 @@ pub(super) fn edit<R: Read + Seek>(
             ValType::I32,
             ValType::I32,
         ]);
-        let scratch = if matches!(op, doc::RANGE_DELETE | doc::RANGE_EXTRACT) {12} else {6};
+        let scratch = if matches!(op, doc::RANGE_DELETE | doc::RANGE_EXTRACT) {
+            12
+        } else {
+            6
+        };
         locals.extend(std::iter::repeat_n(PAYLOAD, scratch));
         // A single live range only needs the returned start/end triples.
         field(k, NEXT, 0, c);
@@ -427,7 +439,10 @@ pub(in crate::wasm::bytecode::documents::dom) fn mutate<R: Read + Seek>(
 
 // Multiple phases of a single edit share the same scratch locals.
 pub(super) fn begin_mutation<R: Read + Seek>(
-    operation: Import, status: u32, l: &mut Linker<R>, c: &mut Code,
+    operation: Import,
+    status: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
 ) {
     let document = instance(DocumentImpl, l);
     let node = instance(NodeImpl, l);
@@ -462,7 +477,12 @@ pub(super) fn begin_mutation<R: Read + Seek>(
 // Java can detach the previous head range during an insertion callback.
 pub(super) fn finish_mutation<R: Read + Seek>(status: u32, l: &mut Linker<R>, c: &mut Code) {
     let owner = status + 1;
-    c.extend([W::LocalGet(owner + 2), W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    c.extend([
+        W::LocalGet(owner + 2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
     field(instance(DocumentImpl, l), HEAD, owner, c);
     c.push(W::LocalSet(owner + 1));
     apply(owner, false, l, c);

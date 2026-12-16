@@ -10,12 +10,14 @@ version=${version#1.}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/InheritedMainProbe.java
+javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/main-change/UpdatedMain.java
 flags=()
 if [[ ${1:-} == --enable-preview ]]; then
     [[ $version == 21 ]]
     flags+=(--enable-preview)
 fi
-for main in StaticChild InstanceChild NoConstructor AbstractChild DefaultChild HiddenChild InvalidChild InvalidImplementation; do
+for main in StaticChild InstanceChild NoConstructor AbstractChild DefaultChild HiddenChild InvalidChild InvalidImplementation \
+    ConflictingMain ReabstractedMain UncaughtConflict UncaughtReabstraction; do
     jar cfe "$work/app.jar" "$main" -C "$work/classes" .
     expected=0
     actual=0

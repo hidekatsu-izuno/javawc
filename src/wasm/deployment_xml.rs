@@ -41,7 +41,9 @@ impl Document {
                 || !after_prolog(xml).is_some_and(|s| s.starts_with("<!DOCTYPE")),
             "DTD is not allowed in this descriptor"
         );
-        let tree = Parser::from(xml.as_bytes()).parse()?;
+        // JSP and descriptor inputs have already been converted to Rust strings.
+        // Do not apply the original XML encoding declaration a second time.
+        let tree = Parser::from_reader(xml.as_bytes()).parse()?;
         let root = tree.get_root_element_ro()?.id();
         Ok(Self {
             tree,
@@ -89,5 +91,20 @@ impl<'a> Node<'a> {
     }
     pub fn is_text(&self) -> bool {
         matches!(self.view().get_type(), NodeType::Text | NodeType::CData)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decoded_descriptors_keep_java_characters() {
+        let xml = "<?xml version='1.0' encoding='Shift_JIS'?><page>〜雪</page>";
+        let document = Document::parse(xml).unwrap();
+        assert_eq!(
+            document.root_element().view().get_content().as_deref(),
+            Some("〜雪")
+        );
     }
 }

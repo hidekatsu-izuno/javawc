@@ -5,6 +5,7 @@ use wasmtime::{ArrayRef, Caller, Linker, Result, Rooted, ensure};
 
 use super::charset::{self, Order};
 use crate::runtime_cli::archive::http::char_array;
+use encoding_rs::java::{host, iso2022 as iso};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -23,16 +24,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                   replacement: Rooted<ArrayRef>,
                   malformed: i32,
                   unmappable: i32| {
-                ensure!(
-                    (decoder::UTF8..=decoder::UTF32_LE).contains(&kind),
-                    "invalid charset decoder kind"
-                );
-                let replacement_char =
-                    if malformed == decoder::REPLACE || unmappable == decoder::REPLACE {
-                        replacement.get(&mut caller, 0)?.unwrap_i32() as u16
-                    } else {
-                        0
-                    };
+                ensure!(decoder::valid_kind(kind), "invalid charset decoder kind");
+                let mut units = [0; 2];
+                let value = if malformed == decoder::REPLACE || unmappable == decoder::REPLACE {
+                    super::replacement_units(&mut caller, &replacement, &mut units)?
+                } else {
+                    &[]
+                };
                 let options = Options {
                     legacy,
                     kind,
@@ -40,11 +38,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     end: flags & decoder::END_OF_INPUT != 0,
                     array_path: flags & decoder::ARRAY_PATH != 0,
                     read_only: flags & decoder::READ_ONLY_OUTPUT != 0,
-                    replacement: replacement_char,
+                    replacement: value,
                     malformed,
                     unmappable,
                 };
                 let order = match flags >> decoder::ORDER_SHIFT {
+                    v if (iso::JP..=iso::LAST).contains(&kind) => {
+                        Some(Order::Iso2022(iso::Decoder(v as u8)))
+                    }
+                    v if kind == decoder::ISCII => {
+                        Some(Order::Iscii(encoding_rs::java::iscii::State(v)))
+                    }
                     decoder::ORDER_BIG => Some(Order::Big),
                     decoder::ORDER_LITTLE => Some(Order::Little),
                     _ => charset::initial_order(Some(kind)),
@@ -61,6 +65,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     Some(char_array(&mut caller, &replacement, step.output)?)
                 };
                 let order = match step.order {
+                    Some(Order::Iso2022(s)) => s.0.into(),
+                    Some(Order::Iscii(s)) => s.0,
                     Some(Order::Big) => decoder::ORDER_BIG,
                     Some(Order::Little) => decoder::ORDER_LITTLE,
                     None => 0,
@@ -78,14 +84,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-struct Options {
+struct Options<'a> {
     legacy: bool,
     kind: i32,
     capacity: usize,
     end: bool,
     array_path: bool,
     read_only: bool,
-    replacement: u16,
+    replacement: &'a [u16],
     malformed: i32,
     unmappable: i32,
 }
@@ -129,21 +135,31 @@ impl Item {
     }
 }
 
-fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
+fn decode(input: &[u8], mut order: Option<Order>, options: Options<'_>) -> Step {
     let mut consumed = 0;
     if decoder::Utf32::from_kind(options.kind).is_some() {
         consumed = charset::utf32_start(options.kind, input, &mut order);
     }
-    if options.kind == decoder::UTF16 && order.is_none() && input.len() >= 2 {
-        let (initial, skip) = charset::utf16_order(input);
+    if matches!(options.kind, decoder::UTF16 | decoder::UTF16_LE_BOM)
+        && order.is_none()
+        && input.len() >= 2
+    {
+        let (initial, skip) = charset::utf16_order(input, options.kind);
         order = Some(initial);
         consumed = skip;
     }
     let mut output = Vec::with_capacity(options.capacity.min(input.len()));
-    let ascii_compatible = matches!(
-        options.kind,
-        decoder::UTF8 | decoder::ASCII | decoder::WINDOWS_1252
-    );
+    let table =
+        javawc::wasm::archive_runtime::single_byte::codec(options.kind).map(|c| c.mapping());
+    let double =
+        javawc::wasm::archive_runtime::double_byte::codec(options.kind).map(|c| c.decoder());
+    let ascii_compatible = (double.is_some()
+        && !javawc::wasm::archive_runtime::double_byte::non_ascii(options.kind))
+        || matches!(
+            options.kind,
+            decoder::UTF8 | decoder::ASCII | decoder::WINDOWS_1252
+        )
+        || table.is_some_and(|t| t.ascii);
     let (status, width) = loop {
         let bytes = &input[consumed..];
         let remaining = options.capacity - output.len();
@@ -170,28 +186,152 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
             }
         }
         let item = match options.kind {
-            decoder::UTF32..=decoder::UTF32_LE => match bytes.first_chunk::<4>() {
-                None => Item::Underflow,
-                Some(word) => {
-                    match charset::utf32_units(order.expect("UTF-32 byte order"), *word) {
-                        Some((units, count)) => Item::Character {
-                            units,
-                            count,
-                            width: 4,
-                        },
-                        None => Item::malformed(4),
+            decoder::UTF32..=decoder::UTF32_LE | decoder::UTF32_BE_BOM | decoder::UTF32_LE_BOM => {
+                match bytes.first_chunk::<4>() {
+                    None => Item::Underflow,
+                    Some(word) => {
+                        match charset::utf32_units(order.expect("UTF-32 byte order"), *word) {
+                            Some((units, count)) => Item::Character {
+                                units,
+                                count,
+                                width: 4,
+                            },
+                            None => Item::malformed(4),
+                        }
                     }
                 }
-            },
+            }
+            iso::JP..=iso::LAST => {
+                let state = match order {
+                    Some(Order::Iso2022(s)) => s,
+                    _ => Default::default(),
+                };
+                if remaining == 0
+                    && (first < 128 || options.kind == iso::KR)
+                    && !matches!(first, 14 | 15 | 27)
+                {
+                    Item::Overflow
+                } else {
+                    match state.next(options.kind, bytes) {
+                        iso::Item::Shift(next, n) => {
+                            order = Some(Order::Iso2022(next));
+                            consumed += n;
+                            continue;
+                        }
+                        iso::Item::Unit(u, n) => Item::single(u, n),
+                        iso::Item::Incomplete => Item::Underflow,
+                        iso::Item::Malformed(n) => Item::malformed(n),
+                        iso::Item::Unmappable => Item::Fault {
+                            width: 2,
+                            unmappable: true,
+                        },
+                    }
+                }
+            }
+            decoder::ISCII => {
+                let state = match order {
+                    Some(Order::Iscii(s)) => s,
+                    _ => Default::default(),
+                };
+                match state.step(first) {
+                    None => Item::Fault {
+                        width: 1,
+                        unmappable: true,
+                    },
+                    Some((next, None)) => {
+                        order = Some(Order::Iscii(next));
+                        consumed += 1;
+                        continue;
+                    }
+                    Some((next, Some(value))) => {
+                        if remaining > 0 && !options.read_only {
+                            order = Some(Order::Iscii(next));
+                        }
+                        Item::single(value, 1)
+                    }
+                }
+            }
+            host::FIRST..=host::LAST => {
+                use host::HostUnit;
+                let mut shifted = order.is_some();
+                match host::codec(options.kind).unwrap().next(
+                    bytes,
+                    &mut shifted,
+                    options.kind < host::IBM300,
+                ) {
+                    HostUnit::Shift => {
+                        order = shifted.then_some(Order::Big);
+                        consumed += 1;
+                        continue;
+                    }
+                    HostUnit::Incomplete => Item::Underflow,
+                    HostUnit::Unit(u, n) => Item::single(u, n),
+                    HostUnit::Malformed(n) => Item::malformed(n),
+                    HostUnit::Unmappable(width) => Item::Fault {
+                        width,
+                        unmappable: true,
+                    },
+                }
+            }
+            decoder::CESU8 => {
+                use javawc::wasm::archive_runtime::double_byte::Decoded;
+                match encoding_rs::java::cesu8::next(bytes) {
+                    Decoded::Unit(u, n) => Item::single(u, n),
+                    Decoded::Malformed(n) => Item::malformed(n),
+                    Decoded::Incomplete => Item::Underflow,
+                    _ => unreachable!(),
+                }
+            }
             decoder::UTF8 => utf8(bytes, remaining),
-            decoder::UTF16 | decoder::UTF16_BE | decoder::UTF16_LE => {
+            decoder::UTF16 | decoder::UTF16_BE | decoder::UTF16_LE | decoder::UTF16_LE_BOM => {
                 utf16(bytes, order.unwrap_or(Order::Big), options.legacy)
             }
-            decoder::ASCII | decoder::LATIN1 | decoder::WINDOWS_1252 => {
+            decoder::DOUBLE_BYTE.. => {
+                use javawc::wasm::archive_runtime::double_byte::Decoded;
+                if remaining == 0 && options.kind < decoder::EUC_LINUX {
+                    Item::Overflow
+                } else {
+                    match double.unwrap().next(bytes) {
+                        Decoded::Unit(u, n) => Item::single(u, n),
+                        Decoded::Composite(units) => Item::Character {
+                            units,
+                            count: 2,
+                            width: 2,
+                        },
+                        Decoded::Supplementary(cp) => {
+                            let mut units = [0; 2];
+                            char::from_u32(cp).unwrap().encode_utf16(&mut units);
+                            Item::Character {
+                                units,
+                                count: 2,
+                                width: if options.kind == decoder::GB18030 {
+                                    4
+                                } else {
+                                    2
+                                },
+                            }
+                        }
+                        Decoded::Reserved if remaining == 0 => Item::Overflow,
+                        Decoded::Reserved => Item::malformed(4),
+                        Decoded::Malformed(n) => Item::malformed(n),
+                        Decoded::Unmappable(width) => Item::Fault {
+                            width,
+                            unmappable: true,
+                        },
+                        Decoded::Incomplete => Item::Underflow,
+                    }
+                }
+            }
+            decoder::ASCII | decoder::LATIN1 | decoder::WINDOWS_1252 | decoder::SINGLE_BYTE.. => {
                 if remaining == 0 && options.array_path {
                     Item::Overflow
                 } else {
-                    match charset::single_byte(options.kind, first) {
+                    let unit = match table {
+                        Some(t) => t.decode(first).ok_or(true),
+                        None if options.kind == decoder::ASCII && !first.is_ascii() => Err(false),
+                        None => Ok(first as u16),
+                    };
+                    match unit {
                         Ok(ch) => Item::single(ch, 1),
                         Err(unmappable) => Item::Fault {
                             width: 1,
@@ -217,6 +357,7 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
                     // These multibyte loops update the input marker before
                     // the failed CharBuffer.put. Single-byte loops update it after.
                     if options.kind <= decoder::UTF16_LE
+                        || options.kind == decoder::UTF16_LE_BOM
                         || decoder::Utf32::from_kind(options.kind).is_some()
                     {
                         consumed += width;
@@ -242,13 +383,13 @@ fn decode(input: &[u8], mut order: Option<Order>, options: Options) -> Step {
         match action {
             decoder::IGNORE => {}
             decoder::REPLACE => {
-                if remaining == 0 {
+                if remaining < options.replacement.len() {
                     break (coder::OVERFLOW, 0);
                 }
                 if options.read_only {
                     break (decoder::READ_ONLY_REPLACEMENT, 0);
                 }
-                output.push(options.replacement);
+                output.extend_from_slice(options.replacement);
             }
             _ => {
                 break (

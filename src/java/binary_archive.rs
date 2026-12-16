@@ -190,6 +190,10 @@ enum Dependency {
 pub struct BinaryArchive<R> {
     /// Preserve Java assertion bytecode for runtime selection.
     pub keep_assertions: bool,
+    /// Additional roots for closed-world linking. None keeps the open-world ABI.
+    pub(crate) native_classes: Option<Vec<String>>,
+    /// Prefer the bundled OpenTelemetry API over identically named application classes.
+    pub opentelemetry: bool,
     /// Honor archive-local CDI Full alternative declarations in beans.xml.
     pub cdi_xml_alternatives: bool,
     release: u16,
@@ -255,6 +259,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
             module_reads: HashMap::new(),
             resolved_system_modules: None,
             keep_assertions: false,
+            native_classes: None,
+            opentelemetry: false,
             cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         })
@@ -493,6 +499,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
             module_reads: HashMap::new(),
             resolved_system_modules: None,
             keep_assertions: false,
+            native_classes: None,
+            opentelemetry: false,
             cdi_xml_alternatives: false,
             module_options: ModuleOptions::default(),
         };
@@ -511,6 +519,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
     pub fn main_class(&self) -> Option<&str> {
         self.main_class.as_deref()
     }
+
+    /// Check the outer JAR only. Libraries and WARs need no launcher.
+    pub fn require_jar_main(&self) -> Result<&str> {
+        self.main_class()
+            .filter(|name| !name.is_empty())
+            .context("JAR requires a non-empty Main-Class in META-INF/MANIFEST.MF")
+    }
+
     pub fn launch_class(&self) -> Option<&str> {
         self.launch.main.as_deref().or(self.start_class())
     }
@@ -582,7 +598,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     /// Add compiler-generated servlet classes before the WAR's web root or launcher.
-    pub(crate) fn add_page_classes(&mut self, classes: BTreeMap<String, Vec<u8>>) -> Result<()> {
+    pub(crate) fn add_servlet_classes(&mut self, classes: BTreeMap<String, Vec<u8>>) -> Result<()> {
         if classes.is_empty() {
             return Ok(());
         }
@@ -593,7 +609,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         for (name, bytes) in classes {
             ensure!(
                 existing.candidates(&name).is_empty(),
-                "JSP class collision: {name}"
+                "generated servlet class collision: {name}"
             );
             jar.start_file(format!("{name}.class"), options)?;
             jar.write_all(&bytes)?;

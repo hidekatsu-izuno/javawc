@@ -5,6 +5,7 @@ pub(in crate::runtime_cli) mod expect;
 pub(in crate::runtime_cli) mod h2_settings;
 pub(in crate::runtime_cli) mod header_size;
 pub(in crate::runtime_cli) mod legacy;
+pub(in crate::runtime_cli) mod idle;
 mod native_h2;
 mod pool;
 mod response_head;
@@ -110,6 +111,7 @@ pub(super) enum ClientContext {
 
 #[derive(Clone, Default)]
 pub(super) struct ClientTls {
+    pub packet_size: usize,
     pub context: ClientContext,
     pub protocols: Option<i32>,
     pub ciphers: Option<tls::CipherSuites>,
@@ -120,7 +122,8 @@ pub(super) type Session = Arc<tls::Session>;
 
 impl ClientTls {
     pub(super) fn matches(&self, other: &Self) -> bool {
-        self.protocols == other.protocols
+        self.packet_size == other.packet_size
+            && self.protocols == other.protocols
             && self.ciphers == other.ciphers
             && self.server_names == other.server_names
             && match (&self.context, &other.context) {
@@ -183,6 +186,7 @@ impl ClientTls {
             )));
         }
         tls::protocols(&mut ssl, protocols).map_err(tls_error)?;
+        tls::configure_packet_size(&mut ssl, self.packet_size).map_err(tls_error)?;
         if let Some(ciphers) = &self.ciphers {
             ciphers.apply(&mut ssl, protocols).map_err(tls_error)?;
         }
@@ -320,9 +324,9 @@ pub(super) async fn send(
                 if let Some(connection) = cached
                     .as_deref()
                     .and_then(Option::as_ref)
-                    .filter(|connection| connection.matches(config))
+                    .and_then(|entry| entry.acquire(|connection| connection.matches(config)))
                 {
-                    return Ok::<_, Error>(Dispatch::Shared(Arc::clone(connection)));
+                    return Ok::<_, Error>(Dispatch::Shared(connection));
                 }
                 if callbacks.is_some() {
                     // A Java callback can send another request through this client.
@@ -346,17 +350,15 @@ pub(super) async fn send(
                     Sender::Http2(sender) => {
                         if let Some(connection) = cached
                             .as_ref()
-                            .filter(|connection| connection.matches(config))
+                            .and_then(|entry| entry.acquire(|connection| connection.matches(config)))
                         {
-                            return Ok(Dispatch::Shared(Arc::clone(connection)));
+                            return Ok(Dispatch::Shared(connection));
                         }
-                        let connection = Arc::new(pool::Connection::new(
-                            sender,
-                            driver,
-                            session,
-                            config.clone(),
-                        ));
-                        *cached = Some(Arc::clone(&connection));
+                        let (entry, connection) = idle::Entry::new(
+                            pool::Connection::new(sender, driver, session, config.clone()),
+                            expect.receive_settings().and_then(|s| s.idle_timeout),
+                        );
+                        *cached = Some(entry);
                         Ok(Dispatch::Shared(connection))
                     }
                     sender @ Sender::Http1(..) => {
@@ -396,7 +398,7 @@ pub(super) async fn send(
                                 .map_err(|_| Error::ConnectionTimeout)?;
                             if cached
                                 .as_ref()
-                                .is_some_and(|cached| Arc::ptr_eq(cached, &connection))
+                                .is_some_and(|cached| cached.owns(&connection))
                             {
                                 *cached = None;
                             }
@@ -823,7 +825,7 @@ pub(super) fn prepare_http1(request: &mut Request<WasiBody>, absolute: bool) -> 
 }
 
 enum Dispatch {
-    Shared(Arc<pool::Connection>),
+    Shared(Arc<idle::Lease<pool::Connection>>),
     Exclusive(Sender, Driver, Session),
 }
 
@@ -1124,6 +1126,7 @@ mod tests {
                 .await
         });
         let config = ClientTls {
+            packet_size: 0,
             context: ClientContext::Java(Some((Arc::new(client), jca::TLS_1_2 | jca::TLS_1_3))),
             protocols: Some(jca::TLS_1_3),
             ciphers: None,
@@ -1193,6 +1196,7 @@ mod tests {
                 while connection.accept().await.is_some() {}
             });
             let config = ClientTls {
+                packet_size: 0,
                 context: ClientContext::Java(Some((Arc::new(client), jca::TLS_1_2 | jca::TLS_1_3))),
                 protocols: None,
                 ciphers: None,
@@ -1280,6 +1284,7 @@ mod tests {
                 .await
         });
         let config = ClientTls {
+            packet_size: 0,
             context: ClientContext::Java(Some((Arc::new(client), jca::TLS_1_2 | jca::TLS_1_3))),
             protocols: None,
             ciphers: None,

@@ -93,9 +93,19 @@ pub(super) fn new_handle<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
+    code.push(W::Call(ty));
+    new_typed_handle(adapter, varargs, temporary, linker, code);
+}
+
+pub(super) fn new_typed_handle<R: Read + Seek>(
+    adapter: u32,
+    varargs: bool,
+    temporary: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let class = linker.builtin_instance(HANDLE);
     code.extend([
-        W::Call(ty),
         W::RefNull(NULL_REF),
         W::I32Const(BASE + adapter as i32),
         W::I32Const(0),

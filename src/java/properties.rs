@@ -3,6 +3,42 @@ pub mod index;
 pub type Entry = (Vec<u16>, Vec<u16>);
 const BACKSLASH: u16 = 92;
 
+// These defaults are available both before linking a PropertiesLauncher
+// deployment and when the application reads System.getProperties().
+pub const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+pub const PROFILE_KEYS: &[&str] = &[
+    "java.specification.version",
+    "java.vm.specification.version",
+    "java.vm.specification.name",
+    "java.vm.specification.vendor",
+    "java.class.version",
+    "java.vm.name",
+    "java.vm.vendor",
+    "java.vm.version",
+    "file.separator",
+    "path.separator",
+    "line.separator",
+];
+
+pub fn profile_value(name: &str, release: i32) -> Option<String> {
+    Some(match name {
+        "java.specification.version" | "java.vm.specification.version" if release == 8 => {
+            "1.8".into()
+        }
+        "java.specification.version" | "java.vm.specification.version" => release.to_string(),
+        "java.class.version" => format!("{}.0", release + 44),
+        "java.vm.name" => "JavaWC".into(),
+        "java.vm.vendor" => "JavaWC".into(),
+        "java.vm.version" => env!("CARGO_PKG_VERSION").into(),
+        "java.vm.specification.name" => "Java Virtual Machine Specification".into(),
+        "java.vm.specification.vendor" => "Oracle Corporation".into(),
+        "file.separator" => "/".into(),
+        "path.separator" => ":".into(),
+        "line.separator" => PLATFORM_LINE_SEPARATOR.into(),
+        _ => return None,
+    })
+}
+
 pub struct Lines {
     line: Vec<u16>,
     start: bool,

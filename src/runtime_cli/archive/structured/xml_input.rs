@@ -194,6 +194,40 @@ impl<F: FnMut() -> io::Result<Vec<u8>>> Input<F> {
     }
 }
 
+// DocumentBuilder records the encoding selected before processing the
+// declaration. An ASCII-compatible declaration may switch the decoder
+// later without changing Document.getInputEncoding().
+pub(super) fn initial_encoding(bytes: &[u8], decoder: &'static str) -> &'static str {
+    if bytes.starts_with(b"<?xml") || bytes.starts_with(b"\xef\xbb\xbf") {
+        "UTF-8"
+    } else {
+        decoder
+    }
+}
+
+// DOM and XSD share the Java decoder used by streaming XML parsers.
+// Keep the original allocation for UTF-8 and
+// preserve the XML declaration so diagnostic coordinates do not move.
+pub(super) fn document_bytes(mut bytes: Vec<u8>) -> Option<(Vec<u8>, &'static str)> {
+    let mut chunks = bytes.chunks(16384);
+    let mut stream = Input::new(Mode::Sax, false, None, || {
+        Ok(chunks.next().unwrap_or_default().to_vec())
+    })
+    .ok()?;
+    let encoding = stream.encoding();
+    if encoding == "UTF-8" {
+        drop(stream);
+        if bytes.starts_with(b"\xef\xbb\xbf") {
+            bytes.drain(..3);
+        }
+        std::str::from_utf8(&bytes).ok()?;
+        return Some((bytes, encoding));
+    }
+    let mut decoded = Vec::new();
+    stream.read_to_end(&mut decoded).ok()?;
+    Some((decoded, initial_encoding(&bytes, encoding)))
+}
+
 fn open_encoding(label: &str) -> io::Result<Encoding> {
     Encoding::open(label)
         .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, label.to_owned()))
@@ -302,13 +336,19 @@ enum Decoder {
     },
     Ebcdic(ebcdic::Table),
     SingleByte(Encoding),
+    Double(
+        javawc::wasm::archive_runtime::double_byte::View<'static>,
+        Vec<u8>,
+    ),
     Multibyte(encoding_rs::Decoder),
 }
 
 impl Decoder {
     fn new(encoding: Encoding, ucs4: bool) -> Self {
         let codec = match encoding {
-            Encoding::Ascii | Encoding::Latin1 => return Self::SingleByte(encoding),
+            Encoding::Ascii | Encoding::Latin1 | Encoding::Single(_) => {
+                return Self::SingleByte(encoding);
+            }
             Encoding::Utf32(order) => {
                 return Self::Utf32 {
                     order,
@@ -320,6 +360,7 @@ impl Decoder {
             Encoding::Utf8 => UTF_8,
             Encoding::Utf16 | Encoding::Utf16Be => UTF_16BE,
             Encoding::Utf16Le => UTF_16LE,
+            Encoding::Double(codec) => return Self::Double(codec.decoder(), Vec::new()),
             Encoding::Other(codec) => codec,
         };
         Self::Multibyte(codec.new_decoder_with_bom_removal())
@@ -359,6 +400,16 @@ impl Decoder {
                     return Err(malformed());
                 }
                 pending.drain(..pending.len() - tail.len());
+            }
+            Self::Double(table, pending) => {
+                pending.extend_from_slice(raw);
+                output.clear();
+                let n = table.visit(pending, eof, |u, _, _, _| {
+                    let ch = u.and_then(char::from_u32).ok_or_else(malformed)?;
+                    output.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+                    Ok::<_, io::Error>(())
+                })?;
+                pending.drain(..n);
             }
             Self::Ebcdic(table) => {
                 output.clear();

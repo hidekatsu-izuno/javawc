@@ -19,7 +19,10 @@ use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use crate::runtime_cli::http_tls::{
-    ConnectionLabel, Driver, deadline_after, expect, h2_settings::ReceiveSettings, timed_response,
+    ConnectionLabel, Driver, deadline_after, expect,
+    h2_settings::ReceiveSettings,
+    idle::{Entry, Lease},
+    timed_response,
 };
 
 use super::h2_exchange::{self, by_deadline, h2_error, wrap};
@@ -34,33 +37,35 @@ const CONNECTION_RECEIVE_WINDOW: u32 = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(in crate::runtime_cli) struct Pool {
     pub(super) http1: Arc<keep_alive::Pool>,
-    origins: Mutex<HashMap<Origin, Arc<Connection>>>,
+    origins: Mutex<HashMap<Origin, Entry<Connection>>>,
 }
 
 impl Pool {
-    fn get(&self, origin: &Origin) -> Option<Arc<Connection>> {
+    fn get(&self, origin: &Origin) -> Option<Arc<Lease<Connection>>> {
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
-        entries.retain(|_, entry| !entry.driver.is_finished());
-        entries.get(origin).cloned()
+        entries.retain(|_, entry| entry.matches(|conn| !conn.driver.is_finished()));
+        entries
+            .get(origin)?
+            .acquire(|conn| !conn.driver.is_finished())
     }
 
-    fn insert(&self, origin: Origin, connection: Arc<Connection>) {
+    fn insert(&self, origin: Origin, connection: Entry<Connection>) {
         // Concurrent first requests can both upgrade. Keep the existing live
         // connection for later requests and let the other response own its I/O.
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
-        let entry = entries
-            .entry(origin)
-            .or_insert_with(|| Arc::clone(&connection));
-        if entry.driver.is_finished() {
-            *entry = connection;
+        if !entries
+            .get(&origin)
+            .is_some_and(|entry| entry.matches(|conn| !conn.driver.is_finished()))
+        {
+            entries.insert(origin, connection);
         }
     }
 
-    fn remove(&self, origin: &Origin, connection: &Arc<Connection>) {
+    fn remove(&self, origin: &Origin, connection: &Lease<Connection>) {
         let mut entries = self.origins.lock().expect("cleartext HTTP/2 connections");
         if entries
             .get(origin)
-            .is_some_and(|entry| Arc::ptr_eq(entry, connection))
+            .is_some_and(|entry| entry.owns(connection))
         {
             entries.remove(origin);
         }
@@ -197,16 +202,19 @@ async fn exchange(
         .map_err(h2_error)?;
     // The peer already has the request from the HTTP/1.1 exchange.
     let response = sender.adopt_upgrade_stream(&method).map_err(h2_error)?;
-    let connection = Arc::new(Connection {
-        sender,
-        driver: runtime::spawn(h2),
-        label,
-    });
+    let (entry, connection) = Entry::new(
+        Connection {
+            sender,
+            driver: runtime::spawn(h2),
+            label,
+        },
+        receive_settings.and_then(|s| s.idle_timeout),
+    );
     // Stream 1 already belongs to the upgraded connection. Keep its driver
     // alive for RST_STREAM and later requests even if the original sender
     // is interrupted before the first response headers arrive.
     if let Some(pool) = pool {
-        pool.insert(origin, Arc::clone(&connection));
+        pool.insert(origin, entry);
     }
     let response = by_deadline(
         head_deadline,
@@ -234,7 +242,7 @@ fn has_token(headers: &HeaderMap, name: header::HeaderName, token: &str) -> bool
 async fn send_again(
     request: Request<WasiBody>,
     sender: client::SendRequest<Bytes>,
-    connection: Arc<Connection>,
+    connection: Arc<Lease<Connection>>,
     deadline: Option<Instant>,
     options: RequestOptions,
 ) -> Result<(Response<WasiBody>, Option<Driver>), Error> {

@@ -8,8 +8,11 @@ extra=()
 if [[ ${1:-} == --packages ]]; then
     shift
     options+=(-Djavawc.byPackage=true)
-    extra+=("${CDI_API_JAR:-$repo/enterprise/jakarta.enterprise.cdi-api/4.1.0/jakarta.enterprise.cdi-api-4.1.0.jar}")
-    extra+=("${CDI_MODEL_JAR:-$repo/enterprise/jakarta.enterprise.lang-model/4.1.0/jakarta.enterprise.lang-model-4.1.0.jar}")
+    source tests/jakarta-extension-jars.sh
+    extra+=("${CDI_API_JAR:-$(jakarta_api enterprise/jakarta.enterprise.cdi-api/4.1.0/jakarta.enterprise.cdi-api-4.1.0.jar)}")
+    extra+=("${CDI_MODEL_JAR:-$(jakarta_api enterprise/jakarta.enterprise.lang-model/4.1.0/jakarta.enterprise.lang-model-4.1.0.jar)}")
+    extra+=("$(jakarta_api validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar)")
+    extra+=("$(jakarta_api servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar)")
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

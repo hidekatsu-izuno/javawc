@@ -4,6 +4,7 @@ use h2::client::Builder;
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime_cli) struct ReceiveSettings {
+    pub idle_timeout: Option<std::time::Duration>,
     pub stream_window: u32,
     pub connection_window: u32,
     pub frame_size: u32,

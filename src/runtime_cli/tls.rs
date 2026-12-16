@@ -147,6 +147,43 @@ pub(super) fn trust_store(anchors: Option<&[X509]>) -> Result<X509StoreBuilder, 
     Ok(store)
 }
 
+// SSLParameters.maximumPacketSize includes the TLS header and protection.
+// Before negotiation reserve room for the largest supported CBC expansion
+// (header, explicit IV, SHA384 MAC, one block of padding). OpenSSL accepts
+// plaintext limits of 512..=16384. A smaller Java hint is best effort.
+pub(super) const RECORD_OVERHEAD: usize = 5 + 16 + 48 + 16;
+
+pub(super) fn fragment_limit(packet_size: usize) -> usize {
+    if packet_size == 0 {
+        return jca::APPLICATION_SIZE as usize;
+    }
+    packet_size
+        .saturating_sub(RECORD_OVERHEAD)
+        .clamp(512, jca::APPLICATION_SIZE as usize)
+}
+
+pub(super) fn configure_packet_size(ssl: &mut SslRef, packet_size: usize) -> io::Result<()> {
+    let limit = fragment_limit(packet_size);
+    if limit == jca::APPLICATION_SIZE as usize {
+        return Ok(());
+    }
+    // SSL_set_max_send_fragment is a macro over SSL_ctrl. The handle is
+    // exclusive here, before any handshake or I/O on this connection.
+    const SET_MAX_SEND_FRAGMENT: i32 = 52;
+    if unsafe {
+        ffi::SSL_ctrl(
+            ssl.as_ptr(),
+            SET_MAX_SEND_FRAGMENT,
+            limit as _,
+            ptr::null_mut(),
+        )
+    } != 1
+    {
+        return Err(io::Error::other("cannot set TLS send fragment length"));
+    }
+    Ok(())
+}
+
 pub(super) fn protocols(ssl: &mut SslRef, protocols: i32) -> Result<(), ErrorStack> {
     let (min, max) = versions(protocols);
     ssl.set_max_proto_version(Some(max))?;

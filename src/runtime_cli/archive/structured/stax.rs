@@ -1,7 +1,7 @@
 //! Native StAX cursor imports for archive applications.
 
 mod cursor;
-mod position;
+pub(super) mod position;
 mod worker;
 
 use std::{

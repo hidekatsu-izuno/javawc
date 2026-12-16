@@ -5,11 +5,24 @@ mod dtd_values;
 mod json;
 mod output;
 mod property_xml;
+mod rowset;
+pub(super) use property_xml::preferences::{read_map, write_map};
 mod sax;
 mod stax;
 mod validation;
 mod xml_input;
 pub(in crate::runtime_cli) use output::Encoding;
+
+// Catalog input is borrowed from guest memory. Keep the Java decoder
+// streaming instead of allocating a second copy of the entire document.
+pub(super) fn xml_reader(bytes: &[u8]) -> Option<impl std::io::BufRead + '_> {
+    let mut chunks = bytes.chunks(16384);
+    xml_input::Input::new(xml_input::Mode::Sax, false, None, move || {
+        Ok(chunks.next().unwrap_or_default().to_vec())
+    })
+    .ok()
+    .map(std::io::BufReader::new)
+}
 
 pub(in crate::runtime_cli) use output::char_range;
 
@@ -107,6 +120,7 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     property_xml::link(linker)?;
+    rowset::link(linker)?;
     sax::link(linker)?;
     stax::link(linker)?;
     linker.func_wrap(
@@ -151,14 +165,14 @@ pub(super) fn link<T: 'static>(
                 InputData::Bytes(Vec::new()),
             );
             let node = match input {
-                InputData::Bytes(bytes) => parse(&bytes, kind),
+                InputData::Bytes(bytes) => parse(bytes, kind),
                 InputData::Chars(chars) => {
                     String::from_utf16(&chars).ok().and_then(|text| match kind {
                         doc::XML | doc::XML_NAMESPACE_AWARE => {
                             dom::parse_characters(&text, kind == doc::XML_NAMESPACE_AWARE)
                                 .map(Node::Xml)
                         }
-                        _ => parse(text.as_bytes(), kind),
+                        _ => parse(text.into_bytes(), kind),
                     })
                 }
             };
@@ -192,7 +206,7 @@ pub(super) fn link<T: 'static>(
                         Some(xml)
                     })
                 }
-                (InputData::Bytes(bytes), None) => dom::parse_xml(&bytes, flags, true),
+                (InputData::Bytes(bytes), None) => dom::parse_bytes(bytes, flags),
                 (InputData::Chars(chars), _) => String::from_utf16(&chars)
                     .ok()
                     .and_then(|text| dom::parse_text(&text, flags)),
@@ -283,17 +297,18 @@ fn result<T>(caller: &mut Caller<'_, T>, node: Option<Node>) -> Result<(i32, Opt
     }
 }
 
-fn parse(bytes: &[u8], kind: i32) -> Option<Node> {
+fn parse(bytes: impl Into<Vec<u8>>, kind: i32) -> Option<Node> {
+    let bytes = bytes.into();
     match kind {
         doc::JSON => {
-            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
             sonic_rs::from_slice(bytes)
                 .ok()
                 .map(Json::Parsed)
                 .map(Node::Json)
         }
         doc::XML | doc::XML_NAMESPACE_AWARE => {
-            dom::parse(bytes, kind == doc::XML_NAMESPACE_AWARE).map(Node::Xml)
+            dom::parse_bytes(bytes, i32::from(kind == doc::XML_NAMESPACE_AWARE)).map(Node::Xml)
         }
         _ => None,
     }

@@ -276,24 +276,11 @@ fn active_definition<T: 'static>(
     result
 }
 
-pub(super) fn link<T: 'static>(
+pub(super) fn link_shared<T: 'static>(
     linker: &mut Linker<T>,
     state: fn(&mut T) -> &mut super::Runtime,
-    wasi: super::WasiAccess<T>,
 ) -> Result<()> {
-    constraints::link(linker, state)?;
-    preparation::link(linker, state)?;
-    overrides::link(linker, state)?;
-    linked_archive::link(linker, state)?;
-    builtin_reflection::link(linker, state, wasi)?;
-    fields::link(linker, state, wasi)?;
-    nests::link(linker, state)?;
-    class_resolution::link(linker, state, wasi)?;
-    construction::link(linker, state, wasi)?;
-    proxy::link(linker, state, wasi)?;
-    proxy_default::link(linker, state, wasi)?;
     proxy_modules::link(linker, state)?;
-    member_classes::link(linker, state, wasi)?;
     linker.func_wrap(
         MODULE,
         Import::ClassLoadingMetric.name(),
@@ -319,6 +306,26 @@ pub(super) fn link<T: 'static>(
             }
         },
     )?;
+    Ok(())
+}
+
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    state: fn(&mut T) -> &mut super::Runtime,
+    wasi: super::WasiAccess<T>,
+) -> Result<()> {
+    constraints::link(linker, state)?;
+    preparation::link(linker, state)?;
+    overrides::link(linker, state)?;
+    linked_archive::link(linker, state)?;
+    builtin_reflection::link(linker, state, wasi)?;
+    fields::link(linker, state, wasi)?;
+    nests::link(linker, state)?;
+    class_resolution::link(linker, state, wasi)?;
+    construction::link(linker, state, wasi)?;
+    proxy::link(linker, state, wasi)?;
+    proxy_default::link(linker, state, wasi)?;
+    member_classes::link(linker, state, wasi)?;
     linker.func_wrap(
         MODULE,
         Import::PrepareDefinedClass.name(),
@@ -1318,8 +1325,16 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CallDefinedMethod.name(),
         move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
-            let (bits, kind, status, message, _) =
-                invoke(&mut caller, state, wasi, id, None, args, chars, false)?;
+            let (bits, kind, status, message, _) = invoke(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                None,
+                args,
+                chars,
+                Invocation::Legacy,
+            )?;
             Ok((bits, kind, status, message))
         },
     )?;
@@ -1327,20 +1342,34 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::CallDefinedTypedMethod.name(),
         move |mut caller: Caller<'_, T>, id: i32, args: Option<GuestArray>, chars: GuestArray| {
-            invoke(&mut caller, state, wasi, id, None, args, chars, true)
+            invoke(
+                &mut caller,
+                state,
+                wasi,
+                id,
+                None,
+                args,
+                chars,
+                Invocation::Typed,
+            )
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::CallDefinedInstance.name(),
-        move |mut caller: Caller<'_, T>,
-              id: i32,
-              receiver: Option<Rooted<EqRef>>,
-              args: Option<GuestArray>,
-              chars: GuestArray| {
-            invoke(&mut caller, state, wasi, id, receiver, args, chars, true)
-        },
-    )?;
+    for (import, mode) in [
+        (Import::CallDefinedInstance, Invocation::Typed),
+        (Import::CallDefinedSpecial, Invocation::Special),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  id: i32,
+                  receiver: Option<Rooted<EqRef>>,
+                  args: Option<GuestArray>,
+                  chars: GuestArray| {
+                invoke(&mut caller, state, wasi, id, receiver, args, chars, mode)
+            },
+        )?;
+    }
     public_methods::link(linker)?;
     Ok(())
 }
@@ -1467,6 +1496,13 @@ fn signature_descriptor<T>(caller: &mut Caller<'_, T>, value: Val) -> Result<Opt
 
 type Outcome = (i64, i32, i32, Option<GuestArray>, Option<Rooted<EqRef>>);
 
+#[derive(Clone, Copy, PartialEq)]
+enum Invocation {
+    Legacy,
+    Typed,
+    Special,
+}
+
 fn invoke<T: 'static>(
     caller: &mut Caller<'_, T>,
     state: fn(&mut T) -> &mut super::Runtime,
@@ -1475,7 +1511,7 @@ fn invoke<T: 'static>(
     receiver: Option<Rooted<EqRef>>,
     args: Option<GuestArray>,
     chars: GuestArray,
-    transfer_throwable: bool,
+    mode: Invocation,
 ) -> Result<Outcome> {
     let (class_id, method, class, archive) = {
         let classes = &state(caller.data_mut()).defined_classes;
@@ -1568,7 +1604,11 @@ fn invoke<T: 'static>(
     let Some(method) = method else {
         return Ok((0, i32::from(b'V'), 0, None, None));
     };
-    let export = if let Some(key) = archive {
+    // Retain the receiver image for its GC layout, but bypass virtual
+    // dispatch when a method handle selects the declaring body.
+    let export = if mode == Invocation::Special && !method.is_private() && archive.is_none() {
+        dynamic_class::special_export(class_id, method.name, method.descriptor)
+    } else if let Some(key) = archive {
         dynamic_class::archive_method_export(&key, method.name, method.descriptor)
     } else if has_instance_members {
         dynamic_class::method_export(class_id, method.name, method.descriptor)
@@ -1592,7 +1632,7 @@ fn invoke<T: 'static>(
         &args,
         &mut results[..usize::from(kind != b'V')],
     ) {
-        if transfer_throwable && error.is::<ThrownException>() {
+        if mode != Invocation::Legacy && error.is::<ThrownException>() {
             let throwable = pending_throwable(caller)?
                 .as_eqref(&mut *caller)?
                 .context("invalid Java throwable reference")?;
@@ -1840,7 +1880,11 @@ fn instantiate_image<T: 'static>(
     let instance = linker
         .instantiate(&mut *caller, &module)
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
-    state(caller.data_mut()).record_native_image(&module);
+    let runtime = state(caller.data_mut());
+    runtime.record_native_image(&module);
+    // The same Java stack can span the application and several images
+    // compiled by application class loaders.
+    runtime.traces.register(&module, wasm)?;
     Ok(instance)
 }
 
@@ -1886,7 +1930,9 @@ fn invocation_failure<T>(
         .iter()
         .position(|&candidate| name.as_deref() == Some(candidate))
         .unwrap_or(0);
-    Ok((0, 0, status + kind as i32, detail, None))
+    // Older callers reconstruct the error from the status and detail.
+    // Typed callers also receive the original throwable, including its cause.
+    Ok((0, 0, status + kind as i32, detail, value))
 }
 
 fn pending_throwable<T>(caller: &mut Caller<'_, T>) -> Result<Rooted<AnyRef>> {

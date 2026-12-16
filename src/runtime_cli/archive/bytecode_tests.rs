@@ -97,7 +97,16 @@ fn package_queries_use_the_spring_boot_callers_loader() {
         &ClassPath::with_platform(target),
     )
     .unwrap();
-    let archive = jar("BOOT-INF/classes/probe/Probe.class", &classes[0].bytes);
+    let archive = executable_jar(
+        "org.springframework.boot.loader.launch.JarLauncher",
+        [
+            ("BOOT-INF/classes/", b"".as_slice()),
+            (
+                "BOOT-INF/classes/probe/Probe.class",
+                classes[0].bytes.as_slice(),
+            ),
+        ],
+    );
     let wasm = compile_binary_archive(archive, target, false, "probe.Probe.run()Z").unwrap();
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();
@@ -240,11 +249,15 @@ fn enforces_package_sealing_at_the_first_archive_class_use() {
         ("mix/Locked.class", bytes("mix/Locked")),
     ])
     .into_inner();
-    let archive = class_archive([
-        ("BOOT-INF/classes/probe/Probe.class", bytes("probe/Probe")),
-        ("BOOT-INF/lib/plain.jar", plain.as_slice()),
-        ("BOOT-INF/lib/locked.jar", locked.as_slice()),
-    ]);
+    let archive = executable_jar(
+        "org.springframework.boot.loader.launch.JarLauncher",
+        [
+            ("BOOT-INF/classes/", b"".as_slice()),
+            ("BOOT-INF/classes/probe/Probe.class", bytes("probe/Probe")),
+            ("BOOT-INF/lib/plain.jar", plain.as_slice()),
+            ("BOOT-INF/lib/locked.jar", locked.as_slice()),
+        ],
+    );
     let wasm = compile_binary_archive(archive, target, false, "probe.Probe.run(Z)Z").unwrap();
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();
@@ -309,7 +322,8 @@ fn reflects_annotations_from_package_and_module_descriptors() {
         .iter()
         .map(|class| format!("{}.class", class.internal_name))
         .collect();
-    let jar = class_archive(
+    let jar = executable_jar(
+        "probe.Probe",
         paths
             .iter()
             .zip(&classes)
@@ -397,13 +411,16 @@ fn instantiates_binary_classpath_providers_through_service_loader() {
         words(&mut class, &[0, 0]);
     }
     words(&mut class, &[0]);
-    let archive = class_archive([
-        (
-            "META-INF/services/Probe",
-            b"# Test provider\n Probe\n".as_slice(),
-        ),
-        ("Probe.class", &class),
-    ]);
+    let archive = executable_jar(
+        "Probe",
+        [
+            (
+                "META-INF/services/Probe",
+                b"# Test provider\n Probe\n".as_slice(),
+            ),
+            ("Probe.class", &class),
+        ],
+    );
     let wasm = compile_binary_archive(archive, JavaVersion::Java8, false, "Probe.run()I").unwrap();
     let engine = wasmtime::Engine::default();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();
@@ -1059,7 +1076,7 @@ fn link_unexpected_stack_capture<T: 'static>(linker: &mut wasmtime::Linker<T>) {
 fn reflection_uses_the_backing_constructor_and_field_storage_of_a_virtual_class() {
     let implementation = member_reflection_probe();
     let declaration = javawc::java::bound_declaration_stub(&implementation).unwrap();
-    let backing = jar("Probe.class", &implementation).into_inner();
+    let backing = class_archive([("Probe.class", implementation.as_slice())]).into_inner();
     let archive = class_archive([
         ("WEB-INF/classes/Probe.class", declaration.as_slice()),
         ("WEB-INF/lib/implementation.jar", backing.as_slice()),

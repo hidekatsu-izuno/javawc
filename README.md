@@ -79,9 +79,52 @@ javawc-cli inspect --java-version 17 app.jar
 javawc-cli run --java-version 17 app.jar -- first "two words"
 ```
 
-JavaWC uses the manifest's `Main-Class` for ordinary JARs and `Start-Class`
-for Spring Boot executable archives. Choose the Java version when compiling
+For JAR input, `javawc-cli compile`, `native` and `run` require a non-empty
+`Main-Class` in `META-INF/MANIFEST.MF`, including when using `--entry`.
+The Rust compiler API applies the same rule to archives identified as JARs.
+Spring Boot JARs need the launcher in `Main-Class` and select the application
+using `Start-Class` or the configured `loader.main`. You can still inspect
+library JARs without a main class. Choose the Java version when compiling
 or running the archive. The compiled Wasm artifact retains that choice.
+
+### Build a single native executable
+
+`native` compiles a JAR or WAR ahead of time for the build host and links
+the application with a release build of the JavaWC runtime. Build from a
+trusted JavaWC checkout with the Rust toolchain, linker and cached Cargo
+dependencies available. The CLI uses the source directory it was built from
+and runs Cargo offline. The first build compiles the runtime library.
+Subsequent builds reuse it while the sources and build settings stay the same.
+
+```sh
+javawc-cli native --java-version 17 app.jar -o app \
+  --keep-class 'com.example.plugins.**' --keep-class 'com.example.Factory'
+./app first "two words"
+
+javawc-cli native --java-version 17 app.war -o web
+./web --addr 127.0.0.1:8080 --context-path /demo
+```
+
+Without `-o`, the output uses the archive name with the platform's executable
+extension. A command passes all arguments to Java and returns its exit status.
+An ordinary Servlet WAR starts an HTTP server (default `0.0.0.0:8080`).
+As with `compile`, a WAR with a main class uses the command entry point unless
+you select a Servlet with `--servlet CLASS`.
+
+Use repeatable `--keep-class` options for classes looked up by name at run
+time. Patterns match the entire Java binary name, including `$` for nested
+classes. A single `*` stays within one name segment. A whole `**` segment
+can span subpackages. Quote patterns to prevent shell expansion. An invalid
+pattern or a pattern matching no class fails the build. A trusted
+`--config` file can supply defaults in its `"native"` array.
+
+The executable embeds the AOT code and resources. It runs without JavaWC,
+a JVM, the original archive, external Wasm files or an AOT cache. Use a
+compatible OS, CPU and system libraries. JavaWC links the archive services
+needed by the application's imports as groups, along with shared host code.
+There is no runtime Wasm compiler. New class definitions at run time,
+split modules, standalone method exports and WASI HTTP component output
+are unsupported in this mode.
 
 ### Java 8 installed extensions
 
@@ -120,6 +163,22 @@ When running an archive directly, an enabling switch such as `-ea` also
 preserves assertions. A Wasm file marked as stripped must be recompiled
 before assertions can be enabled. In `jwc.config.json`, add
 `"--keep-assertions"` to the `compile` or `run` argument array.
+
+### OpenTelemetry API selection
+
+JavaWC uses the application's OpenTelemetry classes by default. To give the
+[bundled API](docs/COMPATIBILITY.md#local-jmx-and-opentelemetry) priority
+for matching class names, enable it when converting a JAR or WAR.
+
+```sh
+javawc-cli compile --enable-opentelemetry app.war -o app.wasm
+javawc-cli run --enable-opentelemetry app.jar
+```
+
+The same switches work in the `compile` and `run` arrays of `jwc.config.json`.
+Use `--disable-opentelemetry` to override an enabled default. Recompile an
+existing Wasm artifact to change providers. The bundled API does not export
+telemetry.
 
 ### Inspect allocation decisions
 
@@ -298,7 +357,9 @@ remain in scope. See [Headless AWT](docs/COMPATIBILITY.md#headless-awt)
 for the boundaries and [the inventory](docs/JAVA_SE_25.md) for counting rules.
 
 The references are [OpenJDK 25](docs/JAVA_SE_25.md) and Jakarta Servlet 6.1, Annotations 3.0,
-Dependency Injection 2.0, JSON Processing 2.1 and CDI 4.1. The CDI counts
+Dependency Injection 2.0, JSON Processing 2.1, CDI 4.1, Validation 3.1, Tags 3.0,
+EL 6.0, Pages 4.0, Transactions 2.0, WebSocket 2.2, XML Binding 4.0,
+Authentication 3.1 and RESTful Web Services 4.0. The CDI counts
 include the full API. JavaWC targets CDI Lite. For Servlet archives that
 select alternatives in `beans.xml`, use
 `javawc-cli compile --cdi-xml-alternatives app.war -o app.wasm`.
@@ -317,8 +378,8 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,535/3,115 | 20,816/27,521 | 3,415/5,429 | 157/157 packages have at least one matching type. |
-| **Jakarta total** | 340/340 | 1,940/1,940 | 216/216 | 27/27 packages have at least one matching type. |
+| **Java SE 25 total** | 2,545/3,115 | 20,934/27,521 | 3,440/5,429 | 157/157 packages have at least one matching type. |
+| **Jakarta total** | 420/905 | 2,072/4,797 | 240/543 | 39/63 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
@@ -342,10 +403,22 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.json` | 23/23 | 192/192 | 22/22 | The Rust runtime uses `sonic-rs` and preserves JSON number text. |
 | `jakarta.json.spi` | 1/1 | 35/35 | 1/1 | The built-in provider can be replaced through `ServiceLoader`. |
 | `jakarta.json.stream` | 9/9 | 69/69 | 11/11 | The parser uses `sonic-rs` for JSON values. |
-| `jakarta.servlet` | 45/45 | 378/378 | 36/36 | Embedded Servlet 6.1 container for core Wasm and WASI HTTP. JSP pages compile at build time. No scriptlets or tag libraries. |
+| `jakarta.security.auth.message` | 9/9 | 26/26 | 8/8 | Message policies preserve array component types and application-defined targets. Default responses reuse the same `AuthStatus` objects as static field reads. |
+| `jakarta.security.auth.message.callback` | 14/14 | 42/42 | — | Key and certificate callbacks retain Java object identity. Caller and group principal callbacks share the JAAS subject. Password validation copies the input and clears the stored array in place. |
+| `jakarta.security.auth.message.config` | 9/9 | 28/28 | 1/1 | An explicit factory takes precedence over the Java security property. Application factories own registrations and listener notifications. |
+| `jakarta.security.auth.message.module` | 2/2 | 4/4 | — | Applications can invoke their own client and server modules. Servlet container dispatch is pending. |
+| `jakarta.servlet` | 45/45 | 378/378 | 36/36 | Embedded Servlet 6.1 container for core Wasm and WASI HTTP. JSP pages compile at build time with JSTL `c:out`, nested `c:if` and `c:choose`, and 16 JSTL functions, including array joins and collection lengths. Scriptlets and custom tags remain unsupported. |
 | `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
 | `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
-| `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. |
+| `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. WARs support [Tomcat context settings](docs/COMPATIBILITY.md#tomcat-context-settings) for redirects and session cookies. |
+| `jakarta.transaction` | 3/19 | 5/56 | 6/17 | Annotation metadata and transaction type constants only. Transaction boundaries are pending. |
+| `jakarta.websocket` | 4/42 | 1/144 | 0/16 | Lifecycle and message annotations only. Transport is pending. |
+| `jakarta.websocket.server` | 1/8 | 1/37 | 0/4 | Path parameter annotation only. |
+| `jakarta.ws.rs` | 24/45 | 15/179 | 9/25 | Runtime annotations, HTTP method constants and RuntimeType. [WAR dispatch](docs/COMPATIBILITY.md#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports fixed paths and one trailing variable. Binds path, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Handles string, byte array and JSON-P bodies. |
+| `jakarta.ws.rs.container` | 2/13 | 0/83 | 0/1 | PreMatching and Suspended annotations only. |
+| `jakarta.ws.rs.core` | 1/42 | 0/452 | 0/127 | Context annotation only. |
+| `jakarta.ws.rs.ext` | 1/16 | 0/54 | 0/1 | Provider annotation only. |
+| `jakarta.xml.bind.annotation` | 10/40 | 10/67 | 0/10 | Selected runtime annotations and defaults. Object binding is pending. |
 | `java.awt` | 18/54 | 180/586 | 99/385 | Headless only. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
 | `java.awt.font` | 4/20 | 42/216 | 5/199 | Physical fonts use `skrifa` outlines and `harfrust` shaping. Text runs use `unicode-bidi` and `icu_segmenter`. |
@@ -356,7 +429,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.beans` | 24/41 | 158/274 | 4/8 |  |
 | `java.beans.beancontext` | 23/23 | 168/168 | 20/20 | Headless child membership and service lookup. Persistence is incomplete. |
 | `java.io` | 81/86 | 784/833 | 39/89 | Host paths require WASI directory preopens. Object serialization is partial. |
-| `java.lang` | 113/128 | 1,226/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
+| `java.lang` | 113/128 | 1,230/1,538 | 144/666 | WasmGC objects and cooperative threads. Class loading is partial. |
 | `java.lang.annotation` | 11/12 | 14/20 | 15/15 |  |
 | `java.lang.classfile` | 54/102 | 165/674 | 252/429 | The runtime uses JavaWC's Rust classfile implementation. |
 | `java.lang.classfile.attribute` | 38/55 | 19/246 | 0/16 |  |
@@ -365,14 +438,14 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.constant` | 9/12 | 60/91 | 64/77 | All 64 Java 25 ConstantDescs fields are available, including bootstrap handles and the symbolic null and boolean constants. |
 | `java.lang.foreign` | 22/25 | 228/244 | 17/17 | WasmGC shares seven primitive array types with heap segments and backs direct buffers and arenas. File-backed segments share NIO mappings up to `Integer.MAX_VALUE` bytes. Address loads use the storing scope. `reinterpret` can resolve live explicit and global arena allocations by guest address. Layout VarHandles use the same guest bounds and scope checks. Native calls and GC-triggered cleanup remain unsupported. |
 | `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup, guest class enumeration and transformer registration. No bytecode rewriting. |
-| `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. |
+| `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. `findSpecial` supports named and hidden runtime-defined callers with separate Wasm entry points for non-virtual calls. |
 | `java.lang.management` | 16/20 | 135/159 | 9/13 | Compilation counters include Wasmtime compilation. |
 | `java.lang.module` | 16/19 | 86/136 | 12/12 |  |
 | `java.lang.ref` | 7/7 | 22/22 | — |  |
 | `java.lang.reflect` | 33/34 | 234/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
 | `java.lang.runtime` | 1/3 | 21/24 | — |  |
 | `java.math` | 4/4 | 121/147 | 28/28 | The Rust host uses OpenSSL BIGNUM for big-number arithmetic. |
-| `java.net` | 48/66 | 430/667 | 25/98 | Host sockets, WASI HTTP and an in-memory cookie store. |
+| `java.net` | 48/66 | 432/667 | 25/98 | Host sockets, WASI HTTP and an in-memory cookie store. |
 | `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. |
 | `java.net.spi` | 5/5 | 10/10 | 4/4 | Service providers are loaded from the application archive. |
 | `java.nio` | 14/14 | 359/362 | 2/2 | `ByteBuffer.allocateDirect` uses a WasmGC array. |
@@ -391,22 +464,22 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.security.cert` | 44/54 | 242/390 | 26/30 | OpenSSL handles X.509 certificate operations. |
 | `java.security.interfaces` | 19/19 | 44/44 | 8/8 | OpenSSL-backed keys expose algorithm-specific interfaces and components. Multi-prime RSA generation is pending. |
 | `java.security.spec` | 19/35 | 57/146 | 18/26 |  |
-| `java.sql` | 47/55 | 1,010/1,055 | 171/189 | JDBC drivers must be supplied separately. Database access is partial. |
-| `java.text` | 22/35 | 296/471 | 49/88 |  |
+| `java.sql` | 48/55 | 1,012/1,055 | 176/189 | JDBC drivers must be supplied separately. Database access is partial. |
+| `java.text` | 27/35 | 325/471 | 67/88 |  |
 | `java.text.spi` | 6/6 | 21/21 | — | Providers are loaded from the archive. Locale matching ignores extensions. |
 | `java.time` | 19/19 | 719/748 | 37/43 |  |
 | `java.time.chrono` | 9/21 | 160/375 | 3/17 |  |
 | `java.time.format` | 6/8 | 49/107 | 24/34 |  |
 | `java.time.temporal` | 15/16 | 111/115 | 51/58 |  |
 | `java.time.zone` | 3/6 | 28/62 | 0/3 | The Rust host uses `jiff` with bundled time zone data. |
-| `java.util` | 124/134 | 1,859/2,108 | 113/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
+| `java.util` | 125/134 | 1,863/2,108 | 113/126 | Rust handles Base64 and UUID text. UUID generation uses OpenSSL. XML properties use `fastxml`. |
 | `java.util.concurrent` | 68/73 | 905/1,157 | 12/12 | Tasks share the cooperative Java scheduler. |
 | `java.util.concurrent.atomic` | 16/16 | 319/319 | — |  |
 | `java.util.concurrent.locks` | 11/14 | 114/201 | — |  |
 | `java.util.function` | 43/43 | 79/79 | — |  |
 | `java.util.jar` | 8/8 | 73/73 | 20/20 | Archive resources are embedded in Wasm. Class resources expose virtual classfiles. |
 | `java.util.logging` | 10/17 | 122/184 | 10/18 |  |
-| `java.util.prefs` | 8/9 | 54/104 | 3/5 | Per-application memory trees. Listener callbacks are synchronous. No persistent store or XML import/export. |
+| `java.util.prefs` | 9/9 | 104/104 | 5/5 | [Preferences](docs/COMPATIBILITY.md#preferences) support XML import/export, custom stores and Linux OpenJDK stores on WASI mounts. Listener callbacks are synchronous. |
 | `java.util.random` | 7/7 | 90/90 | — | All 13 OpenJDK generators, including Xoroshiro and Xoshiro. Defaults to `L32X64MixRandom`. |
 | `java.util.regex` | 4/4 | 72/73 | 9/9 | The Rust host uses `regex` with Java-specific handling. Pattern syntax is partial. |
 | `java.util.spi` | 4/10 | 9/33 | — |  |
@@ -414,9 +487,9 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.util.zip` | 21/21 | 210/210 | 30/30 | DEFLATE uses `zlib-rs`. |
 | `javax.accessibility` | 28/28 | 186/186 | 163/163 | Headless contexts, relations and localized state names. Swing remains excluded. |
 | `javax.annotation.processing` | 2/13 | 4/54 | 0/1 |  |
-| `javax.crypto` | 9/35 | 58/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
+| `javax.crypto` | 9/35 | 59/253 | 8/9 | Platform OpenSSL via the Rust `openssl` crate. |
 | `javax.crypto.interfaces` | 4/4 | 8/8 | 3/3 | Runtime DH keys use OpenSSL key handles. PBKDF2 uses the platform OpenSSL implementation. |
-| `javax.crypto.spec` | 9/22 | 41/97 | 0/4 |  |
+| `javax.crypto.spec` | 11/22 | 50/97 | 0/4 |  |
 | `javax.imageio` | 11/11 | 259/273 | 26/61 | ImageIO reads and writes PNG, JPEG, BMP, WBMP, GIF and classic TIFF (Java 11+). ImageReader supports multiple GIF, JPEG and TIFF images. Writers produce single images. Explicit cache directories must be preopened. |
 | `javax.imageio.event` | 5/5 | 24/24 | — | Guest listeners run on the codec caller’s thread. |
 | `javax.imageio.metadata` | 6/6 | 165/165 | 31/31 | WasmGC metadata trees implement DOM interfaces. Codec-specific metadata is incomplete. |
@@ -481,7 +554,7 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.crypto.dsig.spec` | 4/12 | 0/21 | 0/4 |  |
 | `javax.xml.datatype` | 6/6 | 98/98 | 38/38 | Rust calendar and duration arithmetic uses checked, fixed-width integers. Custom provider discovery and arbitrary-precision arithmetic are incomplete. |
 | `javax.xml.namespace` | 2/2 | 13/13 | — |  |
-| `javax.xml.parsers` | 6/6 | 58/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts external DTD streams from EntityResolver and EntityResolver2. |
+| `javax.xml.parsers` | 6/6 | 69/90 | — | DOM and SAX use `fastxml`. DocumentBuilder accepts resolver-supplied external DTD streams and validates the resolved DOM against a local compiled XML Schema. |
 | `javax.xml.stream` | 9/15 | 121/197 | 0/27 | The input cursor and event reader use `fastxml`. |
 | `javax.xml.stream.events` | 14/14 | 59/59 | — | Snapshots from the `fastxml` cursor. |
 | `javax.xml.stream.util` | 1/4 | 1/66 | — |  |
@@ -490,19 +563,51 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `javax.xml.transform.sax` | 5/5 | 33/33 | 4/4 |  |
 | `javax.xml.transform.stax` | 2/2 | 13/13 | 2/2 |  |
 | `javax.xml.transform.stream` | 2/2 | 29/29 | 2/2 |  |
-| `javax.xml.validation` | 3/7 | 16/56 | — | Validators share a local XSD compiled by `fastxml`. Inputs are buffered. No external schema retrieval. |
+| `javax.xml.validation` | 3/7 | 22/56 | — | Validators share schemas compiled by `fastxml`. A factory resolver can supply imports, includes and redefinitions. Validation buffers input. File and packaged inputs and file output are supported. Automatic dependency retrieval and `ValidatorHandler` are unavailable. |
 | `javax.xml.xpath` | 14/14 | 60/60 | 14/14 | Uses `fastxml` to compile expressions and evaluate current DOM snapshots. Node results reuse Java DOM wrappers. Supports Java variable and extension function resolvers, including node sets from other documents. Operator limits approximate JDK counting. |
 | `org.ietf.jgss` | 8/8 | 115/115 | 35/35 | DER OIDs and Kerberos principal name tokens use Rust. Credential acquisition and authenticated message protection are pending. |
-| `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands local parameter entities and external DTD conditional sections. External parameter resources and schema typing are incomplete. |
+| `org.w3c.dom` | 29/29 | 177/177 | 48/48 | Rust arena populated by `fastxml`. Internal DTD attribute types, ID lookup, defaults with internal entity references, document configuration and document-scoped user data. Clone and import follow source edits made by callbacks. DocumentBuilder expands resolver-supplied general and parameter entities and handles external DTD conditional sections. Local XSD support includes named types, default and fixed attributes and ID lookup. DOM TypeInfo tracks anonymous types, restriction, extension and namespace-qualified `xsi:type`. Compiled XSD declarations drive list item derivation, nested union selection, whitespace normalization and checks on dynamic type overrides. |
 | `org.w3c.dom.bootstrap` | 1/1 | 4/4 | 1/1 | Built-in feature lookup and explicitly registered sources. |
 | `org.w3c.dom.events` | 8/8 | 36/36 | 8/8 | Capture, target and bubble phases. Listeners stay scoped to their registering document across adoption. Mutation events cover direct edits, text replacement and normalization. Root replacement preserves the original document element during callbacks. |
-| `org.w3c.dom.ls` | 11/11 | 56/56 | 14/14 | Synchronous parsing and serialization. System IDs use filesystem mounts and built-in or application URL handlers. HTTP output does not confirm delivery. Parser filters run while `fastxml` builds the tree and can interrupt input. |
+| `org.w3c.dom.ls` | 11/11 | 56/56 | 14/14 | Synchronous parsing and serialization. System IDs use filesystem mounts and built-in or application URL handlers. HTTP output does not confirm delivery. Parser filters run while `fastxml` builds the tree and can interrupt input. Serializer filters inspect original nodes and omit nodes per write. |
 | `org.w3c.dom.ranges` | 3/3 | 26/26 | 7/7 | Live UTF-16 boundaries track DOM and range edits. Range events cover document, attribute, element and character data boundaries. CDATA, comment and processing instruction edits follow OpenJDK sibling traversal. |
 | `org.w3c.dom.traversal` | 4/4 | 23/23 | 16/16 | Iterators and tree walkers support Java filters. NodeIterator tracks removals and moves in the original document. |
 | `org.w3c.dom.views` | 2/2 | 2/2 | — | Applications can implement both view interfaces. |
-| `org.xml.sax` | 17/17 | 122/122 | — | `fastxml` streams events to Java handlers. SAX1 and SAX2 share the reader through adapters. |
+| `org.xml.sax` | 17/17 | 122/122 | — | `fastxml` streams events to Java handlers. SAX1 and SAX2 share the reader through adapters. Supports DTD attribute types, defaults, ID checks and resolver-supplied external entities. |
 | `org.xml.sax.ext` | 8/8 | 55/55 | — | The reader exposes XML version, encoding and DTD attribute flags through Locator2 and Attributes2. |
 | `org.xml.sax.helpers` | 10/10 | 160/160 | 2/2 | Rust namespace contexts, mutable attributes and locators, reader discovery and filter chains. |
+
+<details>
+<summary>Packages with no matching declarations (24)</summary>
+
+| Package | Types | Methods + constructors | Fields | Runtime notes |
+|---|---:|---:|---:|---|
+| `jakarta.el` | 0/36 | 0/227 | — | A subset of expressions compiles directly into JSP servlet bytecode. |
+| `jakarta.servlet.jsp` | 0/12 | 0/94 | 0/18 | Classic JSP pages are translated at build time. |
+| `jakarta.servlet.jsp.el` | 0/4 | 0/24 | — |  |
+| `jakarta.servlet.jsp.jstl.core` | 0/8 | 0/70 | 0/21 |  |
+| `jakarta.servlet.jsp.jstl.fmt` | 0/2 | 0/10 | — |  |
+| `jakarta.servlet.jsp.jstl.sql` | 0/3 | 0/9 | — |  |
+| `jakarta.servlet.jsp.jstl.tlv` | 0/2 | 0/6 | — |  |
+| `jakarta.servlet.jsp.tagext` | 0/26 | 0/160 | 0/28 |  |
+| `jakarta.validation` | 0/52 | 0/185 | 0/11 |  |
+| `jakarta.validation.bootstrap` | 0/2 | 0/4 | — |  |
+| `jakarta.validation.constraints` | 0/45 | 0/105 | 0/7 |  |
+| `jakarta.validation.constraintvalidation` | 0/2 | 0/3 | 0/2 |  |
+| `jakarta.validation.executable` | 0/3 | 0/7 | 0/6 |  |
+| `jakarta.validation.groups` | 0/3 | 0/3 | — |  |
+| `jakarta.validation.metadata` | 0/18 | 0/53 | 0/7 |  |
+| `jakarta.validation.spi` | 0/3 | 0/14 | — |  |
+| `jakarta.validation.valueextraction` | 0/9 | 0/14 | — |  |
+| `jakarta.ws.rs.client` | 0/17 | 0/261 | 0/1 |  |
+| `jakarta.ws.rs.sse` | 0/9 | 0/49 | 0/2 |  |
+| `jakarta.xml.bind` | 0/30 | 0/252 | 0/14 |  |
+| `jakarta.xml.bind.annotation.adapters` | 0/7 | 0/17 | — |  |
+| `jakarta.xml.bind.attachment` | 0/2 | 0/9 | — |  |
+| `jakarta.xml.bind.helpers` | 0/8 | 0/99 | — |  |
+| `jakarta.xml.bind.util` | 0/3 | 0/10 | — |  |
+
+</details>
 
 <!-- api-support:end -->
 
@@ -553,8 +658,10 @@ tools/low-load bash tests/compare-runtime.sh --checksums
 ```
 
 To refresh both the package counts above and `docs/JAVA_SE_25.md`, run
-`python3 tests/update-api-support.py` with JDK 25 and the reference API JARs
-in the [local Maven repository](tests/compare-jakarta-api.sh). Set `CDI_API_JAR`
+`tools/low-load python3 tests/update-api-support.py` with JDK 25 and the reference API JARs
+in the [local Maven repository](tests/compare-jakarta-api.sh).
+The [additional reference JARs](tests/jakarta-extension-jars.sh) can also
+be placed directly in a directory named by `JAVAWC_JAKARTA_API_DIR`. Set `CDI_API_JAR`
 and `CDI_MODEL_JAR` to use local copies of the CDI 4.1.0 API and language model JARs. The script preserves runtime notes by package.
 
 ## Documentation

@@ -102,6 +102,7 @@ pub(super) enum Method {
     DeleteRange,
     DeleteCharAt,
     InsertString,
+    Replace,
     InsertChar,
     Length,
     SetLength,
@@ -192,6 +193,11 @@ impl Method {
             "appendCodePoint",
             "(I)Ljava/lang/StringBuffer;",
             Self::AppendCodePoint,
+        ),
+        (
+            "replace",
+            "(IILjava/lang/String;)Ljava/lang/StringBuffer;",
+            Self::Replace,
         ),
         (
             "delete",
@@ -291,6 +297,11 @@ impl Method {
             "subSequence",
             "(II)Ljava/lang/CharSequence;",
             Self::Substring { end: true },
+        ),
+        (
+            "replace",
+            "(IILjava/lang/String;)Ljava/lang/StringBuilder;",
+            Self::Replace,
         ),
         (
             "delete",
@@ -510,8 +521,10 @@ impl Method {
             Self::DeleteRange => {
                 locals.extend(mutations::delete_range(layout, string, linker, &mut code));
             }
-            Self::InsertString => {
-                locals.extend(mutations::insert_string(layout, string, linker, &mut code)?);
+            Self::InsertString | Self::Replace => {
+                locals.extend(mutations::splice_string(
+                    layout, string, matches!(self, Self::Replace), linker, &mut code,
+                )?);
             }
             Self::InsertChar => {
                 locals.extend(mutations::insert_char(layout, string, linker, &mut code));

@@ -119,6 +119,17 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::CharsetKindFor.name(),
+        |mut caller: Caller<'_, T>, label: Rooted<ArrayRef>, release: i32| -> Result<i32> {
+            let name = string(&mut caller, &label)?;
+            Ok(Encoding::open(&name)
+                .map(|enc| enc.for_release(release))
+                .and_then(charset::kind)
+                .unwrap_or(-1))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::CharsetDecoderKind.name(),
         |mut caller: Caller<'_, T>, label: Rooted<ArrayRef>| -> Result<i32> {
             Ok(Encoding::open(&string(&mut caller, &label)?)
@@ -140,7 +151,7 @@ pub(super) fn link<T: 'static>(
                   unmappable: i32|
                   -> Result<(Option<Rooted<ArrayRef>>, i32, i32, i32)> {
                 ensure!(
-                    (charset_decoder::UTF8..=charset_decoder::UTF32_LE).contains(&kind),
+                    charset_decoder::valid_kind(kind),
                     "invalid charset decoder kind"
                 );
                 let replacement = if malformed == charset_decoder::REPLACE
@@ -194,11 +205,19 @@ pub(super) fn link<T: 'static>(
     input_reader::link(linker, runtime)
 }
 
+pub(super) fn iso2022_kind(encoding: Encoding) -> Option<i32> {
+    charset::kind(encoding).filter(|&kind| encoding_rs::java::iso2022::historical(kind).is_some())
+}
+
+pub(super) fn host_codec(encoding: Encoding) -> Option<&'static encoding_rs::java::host::Codec> {
+    charset::kind(encoding).and_then(encoding_rs::java::host::codec)
+}
+
 pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<u8>> {
     use abi::charset_encoder as encoder;
 
     let kind = charset::kind(encoding)?;
-    let step = encoder::encode(
+    let mut step = encoder::encode(
         units,
         usize::MAX,
         encoder::Options {
@@ -210,6 +229,16 @@ pub(super) fn encode_replacing(encoding: Encoding, units: &[u16]) -> Option<Vec<
         },
     );
     debug_assert_eq!(step.consumed, units.len());
+    if kind != encoding_rs::java::iso2022::KR && step.iso2022.0 != 0 {
+        step.bytes
+            .extend_from_slice(encoding_rs::java::iso2022::RESET);
+    }
+    if let Some(base) = step.pending_base {
+        step.bytes.extend_from_slice(&base.to_be_bytes());
+    }
+    if encoding_rs::java::host::codec(kind).is_some() && step.bom_written {
+        step.bytes.push(encoding_rs::java::host::SI);
+    }
     Some(step.bytes)
 }
 
@@ -391,4 +420,18 @@ mod tests {
         assert_eq!(completed(&mut decoder), "z");
         assert!(matches!(decoder.line(), Line::End));
     }
+}
+
+// GB18030 allows two UTF-16 units in a decoder replacement.
+fn replacement_units<'a, T>(
+    caller: &mut Caller<'_, T>,
+    value: &Rooted<ArrayRef>,
+    units: &'a mut [u16; 2],
+) -> Result<&'a [u16]> {
+    let n = value.len(&*caller)? as usize;
+    ensure!((1..=2).contains(&n), "invalid decoder replacement length");
+    for (i, unit) in units[..n].iter_mut().enumerate() {
+        *unit = value.get(&mut *caller, i as u32)?.unwrap_i32() as u16;
+    }
+    Ok(&units[..n])
 }

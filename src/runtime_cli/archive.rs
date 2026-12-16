@@ -76,6 +76,7 @@ mod string_tokenizer;
 mod kerberos;
 mod catalog;
 mod sasl;
+#[cfg(feature = "compiler")]
 mod script;
 mod structured;
 mod fonts;
@@ -126,6 +127,7 @@ pub(super) struct Runtime {
     watch_event_limit: std::sync::OnceLock<usize>,
     url_mime_types: std::sync::OnceLock<Option<Box<HashMap<String, String>>>>,
     user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
+    preferences: filesystem::PreferencesStore,
     delete_on_exit: filesystem::PendingDeletions,
     nio_sockets: super::datagrams::Datagrams,
     pub(super) finalizers: super::finalization::Finalizers,
@@ -145,6 +147,7 @@ pub(super) struct Runtime {
     strict_post_redirect: std::sync::Arc<std::sync::atomic::AtomicBool>,
     http_keep_alive: Option<http::keep_alive::Policy>,
     http_retry_limit: Option<usize>,
+    url_redirect_limit: Option<i32>,
     http_retry_all_methods: Option<bool>,
     http_retry_connect: Option<bool>,
     http_interim_limit: Option<u32>,
@@ -371,7 +374,110 @@ pub(super) fn link_with_exchange<T: 'static>(
     wasi: WasiAccess<T>,
     exchange: request_context::Exchange<T>,
 ) -> Result<()> {
-    request_context::link(linker, runtime, exchange)?;
+    for register in services() {
+        register(linker, runtime, wasi, exchange)?;
+    }
+    #[cfg(feature = "compiler")]
+    {
+        dynamic_classes::link(linker, runtime, wasi)?;
+        script::link(linker)?;
+    }
+    link_base(linker, runtime)
+}
+
+pub(super) type Service<T> = fn(
+    &mut Linker<T>,
+    fn(&mut T) -> &mut Runtime,
+    WasiAccess<T>,
+    request_context::Exchange<T>,
+) -> Result<()>;
+
+// A native launcher evaluates its selection at compile time. The resulting
+// function-pointer table has no references to unneeded registration routines.
+pub(super) const SERVICE_COUNT: usize = 74;
+pub(super) const fn services<T: 'static>() -> [Service<T>; SERVICE_COUNT] {
+    [
+        |l, r, _, e| request_context::link(l, r, e),
+        |l, _, _, _| array_order::link(l),
+        |l, _, _, _| array_wire::link(l),
+        |l, r, _, _| http::link(l, r),
+        |l, _, _, _| servlet_cookie::link(l),
+        |l, r, _, _| language::link(l, r),
+        |l, _, _, _| credential_permission::link(l),
+        |l, _, _, _| property_permission::link(l),
+        |l, _, _, _| printdoc::link(l),
+        |l, _, _, _| jndildap::link(l),
+        |l, _, _, _| ipp::link(l),
+        |l, _, _, _| midi_file::link(l),
+        |l, _, _, _| sampled::link(l),
+        |l, _, _, _| jndiname::link(l),
+        |l, _, _, _| socket_permission::link(l),
+        |l, r, _, _| management::link(l, r),
+        |l, r, _, _| super::finalization::link_archive(l, r),
+        |l, r, _, _| zip_input::link(l, r),
+        |l, _, _, _| jar_manifest::link(l),
+        |l, _, _, _| module_descriptor::link(l),
+        |l, _, _, _| class_name::link(l),
+        |l, r, _, _| array_classes::link(l, r),
+        |l, r, w, _| stdin::link(l, r, w),
+        |l, r, _, _| assertions::link(l, r),
+        |l, _, _, _| uri::link(l),
+        |l, r, _, _| url::link(l, r),
+        |l, r, _, _| locale::link(l, r),
+        |l, _, _, _| string_case::link(l),
+        |l, _, _, _| string_text::link(l),
+        |l, r, _, _| string_intern::link(l, r),
+        |l, _, _, _| string_replace::link(l),
+        |l, _, _, _| string_tokenizer::link(l),
+        |l, _, _, _| uuid::link(l),
+        |l, _, _, _| break_iterator::link(l),
+        |l, _, _, _| collator::link(l),
+        |l, r, _, _| regex::link(l, r),
+        |l, r, _, _| message_format::link(l, r),
+        |l, r, _, _| formatter::link(l, r),
+        |l, r, _, _| date_format::link(l, r),
+        |l, r, _, _| sql_date_time::link(l, r),
+        |l, r, _, _| calendar::link(l, r),
+        |l, _, _, _| class_file::link(l),
+        |l, r, _, _| legacy_time_zone::link(l, r),
+        |l, _, _, _| chrono::link(l),
+        |l, r, _, _| local_date::link(l, r),
+        |l, r, _, _| properties::link(l, r),
+        |l, r, _, _| serial_filter::link(l, r),
+        |l, r, _, _| process::link(l, r),
+        |l, r, _, _| references::link(l, r),
+        |l, r, _, _| command_line::link(l, r),
+        |l, r, _, _| compiler::link(l, r),
+        |l, r, _, _| decoder::link(l, r),
+        |l, r, _, _| form_url::link(l, r),
+        |l, _, _, _| stream_tokenizer::link(l),
+        |l, r, _, _| filesystem::link(l, r),
+        |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| &mut r(value).nio_sockets),
+        |l, _, _, _| floating_parse::link(l),
+        |l, _, _, _| instant::link(l),
+        |l, r, _, _| zoned_date_time::link(l, r),
+        |l, _, _, _| integer_parse::link(l),
+        |l, r, _, _| stages::link(l, r),
+        |l, _, _, _| base64::link(l),
+        |l, _, _, _| kerberos::link(l),
+        |l, _, _, _| catalog::link(l),
+        |l, _, _, _| sasl::link(l),
+        |l, r, _, _| structured::link(l, r),
+        |l, r, _, _| fonts::link_hints(l, r),
+        |l, _, _, _| fonts::link(l),
+        |l, _, _, _| image_io::link(l),
+        |l, _, _, _| big_decimal::link(l),
+        |l, _, _, _| big_integer::link(l),
+        |l, r, _, _| crypto::link(l, r),
+        |l, r, _, _| stack_trace::link(l, r),
+        |l, r, _, _| dynamic_classes::link_shared(l, r),
+    ]
+}
+
+pub(super) fn link_base<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
         Import::ResolveArchiveClassName.name(),
@@ -402,80 +508,6 @@ pub(super) fn link_with_exchange<T: 'static>(
             http::char_array(&mut caller, &template, encoding.name().encode_utf16())
         },
     )?;
-    array_order::link(linker)?;
-    array_wire::link(linker)?;
-    http::link(linker, runtime)?;
-    servlet_cookie::link(linker)?;
-    language::link(linker, runtime)?;
-    credential_permission::link(linker)?;
-    property_permission::link(linker)?;
-    printdoc::link(linker)?;
-    jndildap::link(linker)?;
-    ipp::link(linker)?;
-    midi_file::link(linker)?;
-    sampled::link(linker)?;
-    jndiname::link(linker)?;
-    socket_permission::link(linker)?;
-    management::link(linker, runtime)?;
-    super::finalization::link_archive(linker, runtime)?;
-    zip_input::link(linker, runtime)?;
-    jar_manifest::link(linker)?;
-    module_descriptor::link(linker)?;
-    class_name::link(linker)?;
-    array_classes::link(linker, runtime)?;
-    dynamic_classes::link(linker, runtime, wasi)?;
-    stdin::link(linker, runtime, wasi)?;
-    assertions::link(linker, runtime)?;
-    uri::link(linker)?;
-    url::link(linker, runtime)?;
-    locale::link(linker, runtime)?;
-    string_case::link(linker)?;
-    string_text::link(linker)?;
-    string_intern::link(linker, runtime)?;
-    string_replace::link(linker)?;
-    string_tokenizer::link(linker)?;
-    uuid::link(linker)?;
-    break_iterator::link(linker)?;
-    collator::link(linker)?;
-    regex::link(linker, runtime)?;
-    message_format::link(linker, runtime)?;
-    formatter::link(linker, runtime)?;
-    date_format::link(linker, runtime)?;
-    sql_date_time::link(linker, runtime)?;
-    calendar::link(linker, runtime)?;
-    class_file::link(linker)?;
-    legacy_time_zone::link(linker, runtime)?;
-    chrono::link(linker)?;
-    local_date::link(linker, runtime)?;
-    properties::link(linker, runtime)?;
-    serial_filter::link(linker, runtime)?;
-    process::link(linker, runtime)?;
-    references::link(linker, runtime)?;
-    command_line::link(linker, runtime)?;
-    compiler::link(linker, runtime)?;
-    decoder::link(linker, runtime)?;
-    form_url::link(linker, runtime)?;
-    stream_tokenizer::link(linker)?;
-    filesystem::link(linker, runtime)?;
-    super::datagrams::tcp::archive::link(linker, move |value| &mut runtime(value).nio_sockets)?;
-    floating_parse::link(linker)?;
-    instant::link(linker)?;
-    zoned_date_time::link(linker, runtime)?;
-    integer_parse::link(linker)?;
-    stages::link(linker, runtime)?;
-    base64::link(linker)?;
-    kerberos::link(linker)?;
-    catalog::link(linker)?;
-    sasl::link(linker)?;
-    script::link(linker)?;
-    structured::link(linker, runtime)?;
-    fonts::link_hints(linker, runtime)?;
-    fonts::link(linker)?;
-    image_io::link(linker)?;
-    big_decimal::link(linker)?;
-    big_integer::link(linker)?;
-    crypto::link(linker, runtime)?;
-    stack_trace::link(linker, runtime)?;
     // Guest threads share a cooperative WasmGC store. Keep host memory
     // ordering explicit without requiring WebAssembly shared linear memory.
     use std::sync::atomic::{Ordering, fence};

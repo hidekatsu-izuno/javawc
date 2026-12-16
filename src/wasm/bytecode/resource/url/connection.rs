@@ -4,6 +4,7 @@ mod auth;
 mod cache_defaults;
 mod cookies;
 mod output;
+mod properties;
 
 use super::*;
 use crate::{
@@ -103,7 +104,9 @@ pub(in crate::wasm::bytecode) enum Method {
     NoResponseHeader,
     IndexedHeader(bool),
     NoLastModified,
-    RequestHeader(bool),
+    RequestHeader(i32),
+    HeaderMap(bool),
+    EmptyHeaders,
     CurrentUrl,
     Permission,
     Connect,
@@ -276,9 +279,11 @@ impl Method {
             "(I)Ljava/lang/String;",
             Self::NoResponseHeader,
         ),
-        ("getRequestProperty", STRING_KEY, Self::RequestHeader(false)),
-        ("setRequestProperty", SET_HEADER, Self::RequestHeader(true)),
-        ("addRequestProperty", SET_HEADER, Self::RequestHeader(true)),
+        ("getRequestProperties", "()Ljava/util/Map;", Self::HeaderMap(true)),
+        ("getHeaderFields", "()Ljava/util/Map;", Self::EmptyHeaders),
+        ("getRequestProperty", STRING_KEY, Self::RequestHeader(op::GET_REQUEST_HEADER)),
+        ("setRequestProperty", SET_HEADER, Self::RequestHeader(op::SET_REQUEST_HEADER)),
+        ("addRequestProperty", SET_HEADER, Self::RequestHeader(op::ADD_REQUEST_HEADER)),
     ];
     const HTTP: &[(&str, &str, Self)] = &[
         (
@@ -343,6 +348,7 @@ impl Method {
             Self::Output(output::Method::Open),
         ),
         ("getErrorStream", INPUT, Self::HttpInput(true)),
+        ("getHeaderFields", "()Ljava/util/Map;", Self::HeaderMap(false)),
         (
             "getHeaderField",
             "(I)Ljava/lang/String;",
@@ -644,7 +650,22 @@ impl Method {
                 code.push(W::I64Const(0));
                 Vec::new()
             }
-            Self::RequestHeader(set) => base_header(base, set, linker, &mut code)?,
+            Self::RequestHeader(operation) => {
+                disconnected(true, linker, &mut code);
+                if operation != op::GET_REQUEST_HEADER {
+                    nonnull(1, linker, &mut code);
+                }
+                properties::request(base, operation, linker, &mut code)?;
+                vec![PAYLOAD]
+            }
+            Self::EmptyHeaders => {
+                code.push(W::Call(crate::wasm::bytecode::instant::static_call(
+                    base, Builtin::Collections(collections::Class::Collections),
+                    "emptyMap", "()Ljava/util/Map;", linker,
+                )?));
+                Vec::new()
+            }
+            Self::HeaderMap(request) => properties::snapshot(base, request, linker, &mut code)?,
             Self::Permission => {
                 super::super::url_loader::permissions::connection(class, base, linker, &mut code)?
             }
@@ -667,7 +688,7 @@ impl Method {
                     W::I32LtS,
                     W::If(BlockType::Empty),
                 ]);
-                ordinary::transport_error(1, linker, &mut code);
+                ordinary::transport_error(1, linker, &mut code)?;
                 code.push(W::End);
                 if matches!(self, Self::Response) {
                     code.push(W::LocalGet(1));
@@ -683,7 +704,7 @@ impl Method {
                     W::I32LtS,
                     W::If(BlockType::Empty),
                 ]);
-                ordinary::transport_error(3, linker, &mut code);
+                ordinary::transport_error(3, linker, &mut code)?;
                 code.push(W::End);
                 let mut locals = text(op::RESPONSE_MESSAGE, 1, false, linker, &mut code)?;
                 locals.push(ValType::I32);
@@ -893,72 +914,6 @@ fn disconnected<R: Read + Seek>(
         code,
     );
     code.push(W::End);
-}
-
-fn base_header<R: Read + Seek>(
-    base: u32,
-    set: bool,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    let map = Builtin::Collections(collections::Class::LinkedHashMap);
-    disconnected(true, linker, code);
-    if set {
-        nonnull(1, linker, code);
-        field(base, REQUEST_HEADERS, 0, code);
-        code.extend([W::LocalTee(3), W::RefIsNull, W::If(BlockType::Empty)]);
-        let implementation = linker.builtin_instance(map);
-        let constructor = linker
-            .construct(
-                base,
-                &MethodRef {
-                    class: map.name().into(),
-                    name: "<init>".into(),
-                    descriptor: "()V".into(),
-                },
-                implementation,
-                implementation,
-            )?
-            .expect("LinkedHashMap constructor");
-        code.extend([
-            W::StructNewDefault(implementation),
-            W::LocalTee(3),
-            W::Call(constructor),
-        ]);
-        store(base, REQUEST_HEADERS, W::LocalGet(3), code);
-        code.extend([
-            W::End,
-            W::LocalGet(3),
-            W::LocalGet(1),
-            W::LocalGet(2),
-            W::Call(virtual_call(
-                map,
-                "put",
-                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-                linker,
-            )?),
-            W::Drop,
-        ]);
-    } else {
-        field(base, REQUEST_HEADERS, 0, code);
-        code.extend([
-            W::LocalTee(2),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::RefNull(NULL_REF),
-            W::Return,
-            W::End,
-            W::LocalGet(2),
-            W::LocalGet(1),
-            W::Call(virtual_call(
-                map,
-                "get",
-                "(Ljava/lang/Object;)Ljava/lang/Object;",
-                linker,
-            )?),
-        ]);
-    }
-    Ok(vec![PAYLOAD])
 }
 
 fn store(class: u32, index: u32, value: W<'static>, code: &mut Vec<W<'static>>) {
@@ -1695,6 +1650,10 @@ fn text<R: Read + Seek>(
             code,
         );
         code.push(W::End);
+    }
+    if matches!(operation, op::SET_REQUEST_HEADER | op::ADD_REQUEST_HEADER) {
+        // Record only successful application writes, never transport-generated headers.
+        properties::record_http(operation, linker, code)?;
     }
     if !setter {
         ordinary::optional_text(value, chars, string, code);

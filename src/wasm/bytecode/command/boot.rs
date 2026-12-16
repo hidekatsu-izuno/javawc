@@ -97,7 +97,7 @@ impl Phase {
                     signature = linker.signature(MAIN_DESCRIPTOR)?;
                     code.push(W::LocalGet(0));
                 }
-                code.push(W::Call(launch.main));
+                launch.main.emit(&mut code);
                 if launch.discard_result {
                     code.push(W::Drop);
                 }
@@ -219,7 +219,11 @@ impl Phase {
         frames
     }
 
-    fn reflection(self, release: u16, missing: bool) -> Vec<PlatformFrame> {
+    pub(in crate::wasm::bytecode) fn reflection(
+        self,
+        release: u16,
+        missing: bool,
+    ) -> Vec<PlatformFrame> {
         let mut frames = vec![];
         let mut add = |class: &str, method: &str, line: i32| {
             let file =

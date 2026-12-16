@@ -3,7 +3,7 @@
 mod archive;
 pub mod archive_runtime;
 mod bytecode;
-pub use bytecode::compile_array_list_step;
+pub use bytecode::{compile_array_list_step, select_native_classes};
 pub use bytecode::datatype::host as xml_datatype_host;
 mod checksum;
 mod component;

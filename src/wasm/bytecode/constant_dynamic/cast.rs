@@ -64,13 +64,7 @@ fn convert<R: Read + Seek>(
     if explicit {
         code.extend([zero(kind), W::Br(1)]);
     } else if linker.classes.target_release() >= 17 {
-        let method = match target {
-            Primitive::Boolean | Primitive::Char => "int",
-            other => other.name(),
-        };
-        let detail = format!(
-            r#"Cannot invoke "java.lang.Number.{method}Value()" because the return value of "sun.invoke.util.ValueConversions.primitiveConversion(sun.invoke.util.Wrapper, Object, boolean)" is null"#
-        );
+        let detail = null_unbox_detail(target);
         code.extend([
             W::RefNull(super::NULL_REF),
             W::RefNull(super::NULL_REF),
@@ -154,4 +148,14 @@ fn conversion_failure<R: Read + Seek>(
         W::LocalGet(TEMPORARY),
         code,
     );
+}
+
+pub(in crate::wasm::bytecode) fn null_unbox_detail(target: Primitive) -> String {
+    let method = match target {
+        Primitive::Boolean | Primitive::Char => "int",
+        other => other.name(),
+    };
+    format!(
+        r#"Cannot invoke "java.lang.Number.{method}Value()" because the return value of "sun.invoke.util.ValueConversions.primitiveConversion(sun.invoke.util.Wrapper, Object, boolean)" is null"#
+    )
 }

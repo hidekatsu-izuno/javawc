@@ -3,12 +3,15 @@
 use super::*;
 use gif::{Encoder, Frame};
 
+const PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
+
 // Keep one byte per pixel on the host. Feeding one full buffer to the LZW
 // decoder avoids short reads at row boundaries in highly compressed images.
 pub(super) struct Indexed {
     width: usize,
     height: usize,
     interlaced: bool,
+    row_step: usize,
     alpha: bool,
     colors: [i32; 256],
     indices: Vec<u8>,
@@ -70,12 +73,22 @@ pub(super) fn dimensions(data: impl std::io::Read) -> Option<(i32, i32)> {
 }
 
 impl Indexed {
-    pub(super) fn index(&self, x: usize, y: usize) -> u8 {
+    pub(super) fn row_mask(&self, start: usize, step: usize) -> [i32; 8] {
+        std::array::from_fn(|i| {
+            if (start + i * (step % 8)) % self.row_step == 0 {
+                255
+            } else {
+                0
+            }
+        })
+    }
+
+    pub(super) fn row(&self, y: usize) -> &[u8] {
         let row = if !self.interlaced {
             y
         } else {
             let mut offset = 0;
-            for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
+            for (start, step) in PASSES {
                 if y >= start && (y - start) % step == 0 {
                     offset += (y - start) / step;
                     break;
@@ -84,22 +97,19 @@ impl Indexed {
             }
             offset
         };
-        self.indices[row * self.width + x]
+        &self.indices[row * self.width..(row + 1) * self.width]
     }
-    pub(super) fn argb(&self, x: usize, y: usize) -> i32 {
-        let color = self.colors[usize::from(self.index(x, y))];
-        if self.alpha {
-            color
-        } else {
-            color | 0xff000000u32 as i32
-        }
+
+    pub(super) fn color(&self, index: u8) -> i32 {
+        self.colors[usize::from(index)]
     }
+
     pub(super) fn kind(&self) -> i32 {
         if self.alpha { 6 } else { 5 }
     }
 }
 
-pub(super) fn first_frame(data: impl std::io::Read) -> Option<Indexed> {
+pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexed> {
     let mut reader = gif::DecodeOptions::new().read_info(data).ok()?;
     let frame = reader.next_frame_info().ok()??;
     let (width, height) = (usize::from(frame.width), usize::from(frame.height));
@@ -108,7 +118,14 @@ pub(super) fn first_frame(data: impl std::io::Read) -> Option<Indexed> {
     }
     let interlaced = frame.interlaced;
     let transparent = frame.transparent;
-    let mut indices = vec![0; width * height];
+    // Each prefix of the four passes covers every 8th, 4th, 2nd or all
+    // rows. LZW emits this prefix contiguously in interlaced order.
+    let row_step = if interlaced {
+        1usize << (4 - count.clamp(1, 4))
+    } else {
+        1
+    };
+    let mut indices = vec![0; width * height.div_ceil(row_step)];
     if !reader.fill_buffer(&mut indices).ok()? {
         return None;
     }
@@ -125,6 +142,7 @@ pub(super) fn first_frame(data: impl std::io::Read) -> Option<Indexed> {
         width,
         height,
         interlaced,
+        row_step,
         alpha: transparent.is_some(),
         colors,
         indices,
@@ -136,17 +154,13 @@ pub(super) fn decode<T: 'static>(
     data: &[u8],
     template: GuestArray,
 ) -> Result<(GuestArray, i32, i32, i32)> {
-    let Some(frame) = first_frame(data) else {
+    let Some(frame) = first_frame(data, 4) else {
         return Ok((template, 0, 0, -1));
     };
     let ty = template.ty(&*caller)?;
     let pre = ArrayRefPre::new(&mut *caller, ty);
     let result = ArrayRef::new(&mut *caller, &pre, &Val::I32(0), frame.indices.len() as u32)?;
-    let passes: &[(usize, usize)] = if frame.interlaced {
-        &[(0, 8), (4, 8), (2, 4), (1, 2)]
-    } else {
-        &[(0, 1)]
-    };
+    let passes: &[(usize, usize)] = if frame.interlaced { &PASSES } else { &[(0, 1)] };
     let mut rows = frame.indices.chunks_exact(frame.width);
     let mut packed = [0i32; 4096];
     for &(start, step) in passes {
@@ -305,7 +319,12 @@ impl Palette {
     }
 }
 
-pub(super) fn encode(width: i32, height: i32, mut rgba: Vec<u8>) -> Option<Vec<u8>> {
+pub(super) fn encode(
+    width: i32,
+    height: i32,
+    mut rgba: Vec<u8>,
+    interlaced: bool,
+) -> Option<Vec<u8>> {
     let width = u16::try_from(width).ok()?;
     let height = u16::try_from(height).ok()?;
     let mut palette = Palette::default();
@@ -324,8 +343,31 @@ pub(super) fn encode(width: i32, height: i32, mut rgba: Vec<u8>) -> Option<Vec<u
         let pixel = rgba[4 * i..4 * i + 4].try_into().unwrap();
         rgba[i] = palette.index(pixel);
     }
-    rgba.truncate(n);
-    let frame = Frame::from_indexed_pixels(width, height, rgba, palette.transparent.then_some(0));
+    // Palette reduction depends on raster order. Reorder only the indices
+    // in the unused part of the RGBA allocation, then let LZW borrow them.
+    let (indices, spare) = rgba.split_at_mut(n);
+    let pixels = if interlaced {
+        let out = &mut spare[..n];
+        let stride = usize::from(width);
+        let mut rows = out.chunks_exact_mut(stride);
+        for (start, step) in PASSES {
+            for y in (start..usize::from(height)).step_by(step) {
+                rows.next()?
+                    .copy_from_slice(&indices[y * stride..(y + 1) * stride]);
+            }
+        }
+        out
+    } else {
+        indices
+    };
+    let frame = Frame {
+        width,
+        height,
+        interlaced,
+        transparent: palette.transparent.then_some(0),
+        buffer: std::borrow::Cow::Borrowed(pixels),
+        ..Frame::default()
+    };
     let mut writer = Encoder::new(Vec::new(), width, height, &table).ok()?;
     writer.write_frame(&frame).ok()?;
     writer.into_inner().ok()
@@ -360,7 +402,7 @@ mod tests {
 
     #[test]
     fn reject_dimensions_which_do_not_fit_gif() {
-        assert!(encode(65536, 1, vec![]).is_none());
-        assert!(encode(1, 65536, vec![]).is_none());
+        assert!(encode(65536, 1, vec![], true).is_none());
+        assert!(encode(1, 65536, vec![], false).is_none());
     }
 }

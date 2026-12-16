@@ -10,12 +10,35 @@ pub const WINDOWS_1252: i32 = 6;
 pub const UTF32: i32 = 7;
 pub const UTF32_BE: i32 = 8;
 pub const UTF32_LE: i32 = 9;
-pub const WINDOWS_1252_EXTENDED: [u16; 32] = [
-    0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039,
-    0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc,
-    0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178,
-];
-
+// Reserved below the double-byte IDs, outside the single-byte table.
+pub const ISCII: i32 = 238;
+pub const CESU8: i32 = 239;
+pub const UTF16_LE_BOM: i32 = 240;
+pub const UTF32_BE_BOM: i32 = 241;
+pub const UTF32_LE_BOM: i32 = 242;
+pub const fn bom(kind: i32) -> &'static [u8] {
+    match kind {
+        UTF16 => &[0xfe, 0xff],
+        UTF16_LE_BOM => &[0xff, 0xfe],
+        UTF32_BE_BOM => &[0, 0, 0xfe, 0xff],
+        UTF32_LE_BOM => &[0xff, 0xfe, 0, 0],
+        _ => &[],
+    }
+}
+pub use super::double_byte::{
+    BASE as DOUBLE_BYTE, EUC_JP, EUC_LINUX, EUC_OPEN, GB18030, IBM970, IBM970_8, IBM1383,
+    IBM1383_8, IBM29626C, IBM33722, JIS0208, JIS0208_8, JIS0212, JIS0212_8,
+};
+pub use super::double_byte::{hkscs, jis0213};
+pub use super::single_byte::BASE as SINGLE_BYTE;
+pub fn valid_kind(kind: i32) -> bool {
+    (UTF8..=UTF32_LE).contains(&kind)
+        || (ISCII..=UTF32_LE_BOM).contains(&kind)
+        || (super::iso2022::JP..=super::iso2022::LAST).contains(&kind)
+        || super::host::codec(kind).is_some()
+        || super::single_byte::codec(kind).is_some()
+        || super::double_byte::codec(kind).is_some()
+}
 pub const IGNORE: i32 = 0;
 pub const REPLACE: i32 = 1;
 pub const REPORT: i32 = 2;
@@ -30,9 +53,16 @@ pub const READ_ONLY_LOOP: i32 = 4;
 pub const READ_ONLY_REPLACEMENT: i32 = 5;
 
 pub fn average(kind: i32) -> f32 {
-    if (UTF32..=UTF32_LE).contains(&kind) {
+    if matches!(kind, EUC_LINUX | GB18030 | IBM33722) {
+        1.0
+    } else if Utf32::from_kind(kind).is_some() {
         0.25
-    } else if (UTF16..=UTF16_LE).contains(&kind) {
+    } else if (UTF16..=UTF16_LE).contains(&kind)
+        || kind == UTF16_LE_BOM
+        || (super::iso2022::JP..=super::iso2022::MS21).contains(&kind)
+        || super::host::codec(kind).is_some()
+        || kind >= DOUBLE_BYTE
+    {
         0.5
     } else {
         1.0
@@ -91,8 +121,8 @@ impl Utf32 {
     pub fn from_kind(kind: i32) -> Option<Self> {
         match kind {
             UTF32 => Some(Self::Auto),
-            UTF32_BE => Some(Self::Big),
-            UTF32_LE => Some(Self::Little),
+            UTF32_BE | UTF32_BE_BOM => Some(Self::Big),
+            UTF32_LE | UTF32_LE_BOM => Some(Self::Little),
             _ => None,
         }
     }

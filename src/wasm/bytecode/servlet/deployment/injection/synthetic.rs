@@ -245,17 +245,7 @@ pub(super) fn factory<R: Read + Seek>(bean: Bean, index: usize, l: &mut Linker<R
     let component = l.bean_discovery.synthetic[index].clone();
     let scope = component.scope;
     let proxy = client_proxy(&bean, scope, l)?;
-    let lookup = instance_for(
-        Request {
-            archive: selection::archive(component.creator, l),
-            ty: OBJECT,
-            qualifiers: Qualifiers::any(),
-            arguments: vec![],
-        },
-        &[],
-        None,
-        l,
-    )?;
+    let lookup = cdi_instance(selection::archive(component.creator, l), l)?;
     let storage = Storage::new(scope, bean.class, 2, 5, l)?;
     let mut code = vec![];
     storage.lookup(&mut code, &[]);

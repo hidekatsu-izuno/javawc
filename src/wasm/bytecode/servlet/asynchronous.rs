@@ -304,18 +304,7 @@ pub(super) fn create_component<R: Read + Seek>(
             exception,
         )?
         .expect("ServletException constructor");
-    let lookup = reflection_call(
-        Builtin::Class,
-        "getConstructor",
-        "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
-        linker,
-    )?;
-    let instantiate = reflection_call(
-        Builtin::ReflectConstructor,
-        "newInstance",
-        "([Ljava/lang/Object;)Ljava/lang/Object;",
-        linker,
-    )?;
+    let (lookup, instantiate) = linker.no_arg_constructor(OBJECT, true)?;
     linker.classes.load("[Ljava/lang/Class;")?;
     linker.classes.load("[Ljava/lang/Object;")?;
     let array = linker.classes.reference_array().expect("reference array");
@@ -365,24 +354,6 @@ pub(super) fn create_component<R: Read + Seek>(
     Ok(())
 }
 
-fn reflection_call<R: Read + Seek>(
-    owner: Builtin,
-    name: &str,
-    descriptor: &str,
-    linker: &mut Linker<R>,
-) -> Result<u32> {
-    Ok(linker
-        .virtual_call(
-            OBJECT,
-            &MethodRef {
-                class: owner.name().into(),
-                name: name.into(),
-                descriptor: descriptor.into(),
-            },
-            false,
-        )?
-        .0)
-}
 
 pub(super) struct Notifications {
     event: u32,

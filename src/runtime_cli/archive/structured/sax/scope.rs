@@ -33,9 +33,14 @@ impl Events {
         }
     }
 
+    pub(super) fn inside(&self) -> bool {
+        !self.elements.is_empty()
+    }
+
     pub(super) fn accept(
         &mut self,
         event: &XmlEvent,
+        injected: usize,
         validity: validation::Event,
         mut options: impl FnMut() -> io::Result<i32>,
         mut send: impl FnMut(i32, &[String], i32, i32) -> io::Result<()>,
@@ -106,31 +111,8 @@ impl Events {
                 values.extend(element_names(&names, flags));
                 // fastxml separates namespace bindings from ordinary attributes.
                 // Emit bindings before explicit attributes and DTD defaults.
-                for ns in namespace_decls {
-                    let default = ns.prefix().is_empty();
-                    let declaration = self.scanner_namespaces || default;
-                    let aware = flags & abi::NAMESPACES != 0;
-                    if declaration && aware && flags & abi::NAMESPACE_PREFIXES == 0 {
-                        continue;
-                    }
-                    let qualified = if default {
-                        "xmlns".to_owned()
-                    } else {
-                        format!("xmlns:{}", ns.prefix())
-                    };
-                    let (uri, local) = if declaration && aware && flags & abi::XMLNS_URIS == 0 {
-                        ("", "")
-                    } else if self.scanner_namespaces {
-                        (XMLNS, if default { "xmlns" } else { ns.prefix() })
-                    } else {
-                        ("", qualified.as_str())
-                    };
-                    values.extend([
-                        uri.to_owned(),
-                        local.to_owned(),
-                        qualified,
-                        ns.uri().to_owned(),
-                    ]);
+                for ns in &namespace_decls[..namespace_decls.len() - injected] {
+                    self.namespace_attr(&mut values, ns.prefix(), ns.uri(), flags);
                 }
                 let mut expanded = HashSet::new();
                 for (qname, value) in attributes
@@ -142,6 +124,10 @@ impl Events {
                             .map(|(key, value)| (key.as_str(), value.as_str())),
                     )
                 {
+                    if let Some(p) = super::bindings::prefix(qname) {
+                        self.namespace_attr(&mut values, p, value, flags);
+                        continue;
+                    }
                     let (prefix, local) = qname
                         .split_once(':')
                         .map_or((None, qname), |(p, l)| (Some(p), l));
@@ -162,16 +148,28 @@ impl Events {
                 // flag string is ignored by older readers' integer division.
                 if let validation::Event::Attributes(_, declared) = &validity {
                     let flags: String = values[3..]
-                        .chunks_exact(4)
+                        .chunks_exact_mut(4)
                         .map(|row| {
                             let qname = &row[2];
-                            if defaults.iter().any(|(n, _)| n == qname) {
-                                '1'
-                            } else if declared.contains(qname) {
-                                '3'
+                            let Some((_, kind)) = declared.iter().find(|(n, _)| n == qname) else {
+                                return '2';
+                            };
+                            let flags = if defaults.iter().any(|(n, _)| n == qname) {
+                                1
                             } else {
-                                '2'
+                                3
+                            };
+                            let ty = abi::ATTRIBUTE_TYPES
+                                .iter()
+                                .position(|n| n == kind)
+                                .unwrap_or(0);
+                            if ty != 0 {
+                                row[3] = super::super::dom::dtd::normalize(
+                                    kind,
+                                    std::mem::take(&mut row[3]),
+                                );
                             }
+                            char::from(b'0' + flags + 4 * ty as u8)
                         })
                         .collect();
                     values.push(flags);
@@ -231,6 +229,33 @@ impl Events {
             _ => {}
         }
         Ok(())
+    }
+
+    fn namespace_attr(&self, values: &mut Vec<String>, prefix: &str, value: &str, flags: i32) {
+        let default = prefix.is_empty();
+        let declaration = self.scanner_namespaces || default;
+        let aware = flags & abi::NAMESPACES != 0;
+        if declaration && aware && flags & abi::NAMESPACE_PREFIXES == 0 {
+            return;
+        }
+        let qualified = if default {
+            "xmlns".to_owned()
+        } else {
+            format!("xmlns:{prefix}")
+        };
+        let (uri, local) = if declaration && aware && flags & abi::XMLNS_URIS == 0 {
+            ("", "")
+        } else if self.scanner_namespaces {
+            (XMLNS, if default { "xmlns" } else { prefix })
+        } else {
+            ("", qualified.as_str())
+        };
+        values.extend([
+            uri.to_owned(),
+            local.to_owned(),
+            qualified,
+            value.to_owned(),
+        ]);
     }
 
     fn name(

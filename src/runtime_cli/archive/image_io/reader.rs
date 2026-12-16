@@ -12,9 +12,46 @@ struct Source {
     height: i32,
     format: ImageFormat,
     tiff: bool,
+    legacy_png: bool,
 }
+// An RGB color key adds ABGR to the destination choices from Java 11,
+// even if no pixel matches it. Explicit RGBA always retains its alpha.
+pub(super) fn png_default(color: u8, alpha: bool, legacy: bool) -> i32 {
+    if color == 6 || (alpha && !legacy) {
+        6
+    } else {
+        5
+    }
+}
+
 impl Source {
-    fn open(data: Vec<u8>, name: &str) -> Option<Self> {
+    fn png_destination(
+        &self,
+        alpha: bool,
+        existing: bool,
+        target: i32,
+    ) -> std::result::Result<i32, i32> {
+        let color = self.data[25];
+        let default = png_default(color, alpha, self.legacy_png);
+        if existing {
+            // A supplied raster is checked by band count, whereas
+            // setDestinationType must select one of the advertised types.
+            return match target {
+                1 | 4 | 5 | 8 | 9 if color == 2 => Ok(default),
+                2 | 3 | 6 | 7 if default == 6 => Ok(default),
+                _ => Err(-2),
+            };
+        }
+        match target {
+            0 => Ok(default),
+            1 | 4 | 5 if color == 2 => Ok(target),
+            2 if color == 6 => Ok(target),
+            6 if default == 6 => Ok(target),
+            _ => Err(-1),
+        }
+    }
+
+    fn open(data: Vec<u8>, name: &str, legacy_png: bool) -> Option<Self> {
         let format = ImageFormat::from_magic(&data);
         let tiff = name == "tiff";
         let (width, height) = match (name, format) {
@@ -33,6 +70,7 @@ impl Source {
             height,
             format,
             tiff,
+            legacy_png,
         })
     }
 }
@@ -181,18 +219,23 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             })
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ImageReaderOpen.name(),
-        |mut c: Caller<'_, T>, input: Rooted<ExternRef>, name: GuestArray| -> Result<_> {
-            let bytes = super::super::structured::take_bytes(&c, &input)?;
-            let Some(src) = Source::open(bytes, &string(&mut c, &name)?) else {
-                return Ok((None, 0, 0));
-            };
-            let (w, h) = (src.width, src.height);
-            Ok((Some(ExternRef::new(&mut c, Arc::new(src))?), w, h))
-        },
-    )?;
+    for (name, legacy_png) in [
+        (Import::ImageReaderOpen.name(), false),
+        (Import::ImageReaderOpen.java8_decode_name().unwrap(), true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            name,
+            move |mut c: Caller<'_, T>, input: Rooted<ExternRef>, name: GuestArray| -> Result<_> {
+                let bytes = super::super::structured::take_bytes(&c, &input)?;
+                let Some(src) = Source::open(bytes, &string(&mut c, &name)?, legacy_png) else {
+                    return Ok((None, 0, 0));
+                };
+                let (w, h) = (src.width, src.height);
+                Ok((Some(ExternRef::new(&mut c, Arc::new(src))?), w, h))
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::ImageReaderFrame.name(),
@@ -277,16 +320,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     return adam7::read(&mut c, template, &src, &options, passes, &x, &y);
                 }
             }
-            let gray = if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
-                gray_png::Gray::decode(&src.data)
+            let samples = if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
+                gray_png::Samples::decode(&src.data, existing)
             } else {
                 None
             };
+            let mut mask = [255; 8];
             let gif;
             let image;
             let kind;
             let rgba;
-            if let Some(ref source) = gray {
+            if let Some(ref source) = samples {
                 if (source.width, source.height) != (width, height)
                     || (!existing && options[12] != 0 && options[12] != source.kind)
                 {
@@ -299,12 +343,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 gif = None;
                 rgba = &[][..];
             } else if src.format == ImageFormat::Gif {
-                let Some(indexed) =
-                    gif_codec::frame(&src.data, offset).and_then(gif_codec::first_frame)
+                let mut passes = [0, 4];
+                if opts.len(&c)? == 16 {
+                    opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
+                }
+                let count = if passes[0] == 0 { passes[1] } else { 4 };
+                let Some(indexed) = gif_codec::frame(&src.data, offset)
+                    .and_then(|data| gif_codec::first_frame(data, count))
                 else {
                     return Ok(failed());
                 };
                 kind = if existing { 13 } else { indexed.kind() };
+                mask = indexed.row_mask(y.start, y.step);
                 gif = Some(indexed);
                 rgba = &[][..];
             } else {
@@ -335,16 +385,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 rgba = data;
                 // PNG IHDR bytes 24 and 25 identify the sample depth and
                 // color type. Keep alpha even when every sample is opaque.
-                kind = if !existing
-                    && src.format == ImageFormat::Png
-                    && let Some([8, color @ (2 | 6)]) = src.data.get(24..26)
+                kind = if src.format == ImageFormat::Png
+                    && matches!(src.data.get(24..26), Some([8, 2 | 6]))
                 {
-                    match (*color, options[12]) {
-                        (2, 0) if !image.is_opaque() => 6, // RGB with a transparent color key
-                        (2, 0) => 5,
-                        (6, 0) => 6,
-                        (2, ty @ (1 | 4 | 5)) | (6, ty @ (2 | 6)) => ty,
-                        _ => return Ok(failed()),
+                    match src.png_destination(!image.is_opaque(), existing, options[12]) {
+                        Ok(kind) => kind,
+                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
                     }
                 } else if src.format == ImageFormat::Wbmp {
                     12
@@ -357,10 +403,27 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             let ty = template.ty(&c)?;
             let pre = ArrayRefPre::new(&mut c, ty);
-            let result = ArrayRef::new(&mut c, &pre, &Val::I32(0), (w * h) as u32)?;
+            let sparse = existing && mask.contains(&0);
+            let fill = if !existing && (mask.contains(&0) || x.dst != 0 || y.dst != 0) {
+                gif.as_ref().map_or(0, |frame| frame.color(0))
+            } else {
+                0
+            };
+            let size = w * h + if sparse { mask.len() } else { 0 };
+            let result = ArrayRef::new(&mut c, &pre, &Val::I32(fill), size as u32)?;
+            let kind = if sparse {
+                result.copy_i32_range_from_slice(&mut c, (w * h) as u32, &mask)?;
+                javawc::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
+            } else {
+                kind
+            };
             let mut chunk = [0i32; 4096];
             for row in 0..y.count {
+                if mask[row % 8] == 0 {
+                    continue;
+                }
                 let sy = y.start + row * y.step;
+                let gif_row = gif.as_ref().map(|frame| (frame, frame.row(sy)));
                 let dst = if existing {
                     row * w
                 } else {
@@ -370,7 +433,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     let len = chunk.len().min(x.count - first);
                     for (i, px) in chunk[..len].iter_mut().enumerate() {
                         let sx = x.start + (first + i) * x.step;
-                        if let Some(source) = &gray {
+                        if let Some(source) = &samples {
                             *px = source.scaled_sample(
                                 sx,
                                 sy,
@@ -378,11 +441,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             );
                             continue;
                         }
-                        let color = if let Some(frame) = &gif {
+                        let color = if let Some((frame, indices)) = gif_row {
                             if existing {
-                                i32::from(frame.index(sx, sy))
+                                i32::from(indices[sx])
                             } else {
-                                frame.argb(sx, sy)
+                                frame.color(indices[sx])
                             }
                         } else {
                             let pos = (sy * width as usize + sx) * 4;

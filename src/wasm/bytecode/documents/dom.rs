@@ -70,7 +70,6 @@ pub(super) enum Op {
     Adopt,
     Normalize,
     SetStrict,
-    Whitespace,
     Characters(i32),
     Exception,
 }
@@ -97,7 +96,8 @@ impl Op {
         (AttrImpl | ElementImpl, "getTypeName", STRING) => Self::Text(doc::DOM_TYPE_NAME, Query::NoName),
         (AttrImpl | ElementImpl, "getTypeNamespace", STRING) => Self::Text(doc::DOM_TYPE_NAMESPACE, Query::NoName),
         (TypeInfo | DomTypeImpl, "getTypeName" | "getTypeNamespace", STRING) => Self::Level3(level3::Action::NoType),
-        (TypeInfo | DomTypeImpl | AttrImpl | ElementImpl, "isDerivedFrom", "(Ljava/lang/String;Ljava/lang/String;I)Z") => Self::Level3(level3::Action::NotDerived),
+        (AttrImpl | ElementImpl, "isDerivedFrom", "(Ljava/lang/String;Ljava/lang/String;I)Z") => Self::Level3(level3::Action::Derived),
+        (TypeInfo | DomTypeImpl, "isDerivedFrom", "(Ljava/lang/String;Ljava/lang/String;I)Z") => Self::Level3(level3::Action::NotDerived),
         (DOMConfiguration | DomConfigImpl, "getParameterNames", "()Lorg/w3c/dom/DOMStringList;") => Self::Level3(level3::Action::Names),
         (DOMConfiguration | DomConfigImpl, "getParameter", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Level3(level3::Action::Parameter(0)),
         (DOMConfiguration | DomConfigImpl, "setParameter", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Level3(level3::Action::Parameter(1)),
@@ -239,7 +239,7 @@ impl Op {
         (CharacterData | CharacterDataImpl, "replaceData", "(IILjava/lang/String;)V") => Self::Characters(doc::DOM_REPLACE_DATA),
         (Text | TextImpl, "getWholeText", STRING) => Self::Text(doc::WHOLE_TEXT, Query::NoName),
         (Text | TextImpl, "replaceWholeText", "(Ljava/lang/String;)Lorg/w3c/dom/Text;") => Self::Set(doc::DOM_REPLACE_WHOLE),
-        (Text | TextImpl, "isElementContentWhitespace", "()Z") => Self::Whitespace,
+        (Text | TextImpl, "isElementContentWhitespace", "()Z") => Self::Int(doc::ELEMENT_CONTENT_WHITESPACE),
         (Text | TextImpl, "splitText", "(I)Lorg/w3c/dom/Text;") => Self::Characters(doc::DOM_SPLIT_TEXT),
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "getData", STRING) => Self::Text(doc::NODE_VALUE, Query::NoName),
         (CharacterData | CharacterDataImpl | ProcessingInstruction | ProcessingInstructionImpl, "setData", SET_STRING) => Self::Set(doc::DOM_SET_NODE_VALUE),
@@ -859,7 +859,6 @@ impl Op {
                 }
             }
             // This parser does not have a validating DTD grammar to mark ignorable whitespace.
-            Self::Whitespace => code.push(W::I32Const(0)),
             Self::SetStrict | Self::Normalize => {
                 if matches!(self, Self::Normalize) {
                     Mutation::new(1).normalize(None, &mut locals, linker, code)?;

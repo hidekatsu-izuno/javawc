@@ -13,7 +13,7 @@ use wasmtime_wasi_http::Error;
 
 use super::{ClientTls, ConnectionLabel, Driver, Session};
 
-type Slot = Arc<AsyncMutex<Option<Arc<Connection>>>>;
+type Slot = Arc<AsyncMutex<Option<super::idle::Entry<Connection>>>>;
 
 #[derive(Default)]
 pub(in crate::runtime_cli) struct Pool {
@@ -34,7 +34,7 @@ impl Pool {
                 || slot.try_lock().ok().is_none_or(|entry| {
                     entry
                         .as_ref()
-                        .is_some_and(|connection| connection.is_open())
+                        .is_some_and(|cached| cached.matches(Connection::is_open))
                 })
         });
         Arc::clone(origins.entry(key).or_default())

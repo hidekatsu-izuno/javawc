@@ -6,13 +6,15 @@ use crate::wasm::bytecode::instant::static_call;
 const FOR_NAME: &str = "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;";
 const GET_LOADER: &str = "()Ljava/lang/ClassLoader;";
 
+pub(super) const CLASSES: u32 = 3;
+
 pub(super) fn check_arguments<R: Read + Seek>(
     method: u32,
+    accessor: Option<Call>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const ARGUMENTS: u32 = 2;
-    const CLASSES: u32 = 3;
     const INDEX: u32 = 4;
     const PARAMETER: u32 = 5;
     const ARGUMENT: u32 = 6;
@@ -27,15 +29,23 @@ pub(super) fn check_arguments<R: Read + Seek>(
         "(Ljava/lang/Object;)Z",
         linker,
     )?;
+    documents::field(method, PARAMETERS, 0, code);
+    code.push(W::LocalSet(CLASSES));
+    if let Some(call) = accessor {
+        code.extend([
+            W::LocalGet(ARGUMENTS),
+            W::LocalGet(CLASSES),
+            W::RefCastNonNull(HeapType::Concrete(storage)),
+            W::ArrayLen,
+            W::Call(linker.reflect_helper(InvokeHelper::ExecutableArity(call))),
+        ]);
+    }
     code.extend([
         W::LocalGet(ARGUMENTS),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-    ]);
-    documents::field(method, PARAMETERS, 0, code);
-    code.extend([
-        W::LocalTee(CLASSES),
+        W::LocalGet(CLASSES),
         W::RefCastNonNull(HeapType::Concrete(storage)),
         W::ArrayLen,
         W::LocalGet(ARGUMENTS),
@@ -52,16 +62,42 @@ pub(super) fn check_arguments<R: Read + Seek>(
         W::I32GeU,
         W::BrIf(1),
     ]);
+    read_element(ARGUMENTS, INDEX, storage, code);
+    code.push(W::LocalSet(ARGUMENT));
     read_element(CLASSES, INDEX, storage, code);
     code.extend([
         W::LocalTee(PARAMETER),
         W::Call(primitive),
-        W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    read_element(ARGUMENTS, INDEX, storage, code);
+    if let Some(call) = accessor {
+        // Validate against the actual primitive mirror. The host reads the
+        // original boxed values, so the caller's argument array stays intact.
+        code.push(W::Block(BlockType::Empty));
+        for target in Primitive::VALUES {
+            let param = super::super::Type::Primitive(target);
+            let helper = if call == Call::Construct {
+                InvokeHelper::ConstructorArgument(param)
+            } else {
+                InvokeHelper::MethodArgument(param)
+            };
+            code.extend([
+                W::LocalGet(PARAMETER),
+                W::Call(linker.primitive_mirror(target).1),
+                W::RefEq,
+                W::If(BlockType::Empty),
+                W::LocalGet(ARGUMENT),
+                W::Call(linker.reflect_helper(helper)),
+                W::Drop,
+                W::Br(1),
+                W::End,
+            ]);
+        }
+        code.push(W::End);
+    }
     code.extend([
-        W::LocalTee(ARGUMENT),
+        W::Else,
+        W::LocalGet(ARGUMENT),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
@@ -71,9 +107,33 @@ pub(super) fn check_arguments<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::IllegalArgumentException),
-    ));
+    if let Some(call) = accessor {
+        if call == Call::Construct {
+            exceptions::open_catch(code);
+            code.extend([
+                W::LocalGet(ARGUMENT),
+                W::LocalGet(PARAMETER),
+                W::Call(documents::virtual_call(
+                    Builtin::Class,
+                    "getName",
+                    "()Ljava/lang/String;",
+                    linker,
+                )?),
+                W::Call(linker.reflect_helper(InvokeHelper::CastCause { unboxing: false })),
+            ]);
+            exceptions::close_catch(code);
+        } else {
+            code.push(W::RefNull(NULL_REF));
+        }
+        code.extend([
+            W::Call(linker.reflect_helper(InvokeHelper::ConversionFailure(call, None))),
+            W::Unreachable,
+        ]);
+    } else {
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IllegalArgumentException),
+        ));
+    }
     code.extend([W::End, W::End, W::End]);
     advance(INDEX, code);
     code.extend([W::End, W::End]);

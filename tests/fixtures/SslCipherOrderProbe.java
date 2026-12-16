@@ -60,6 +60,10 @@ public class SslCipherOrderProbe {
         client.setEnabledProtocols(new String[] {version});
         server.setEnabledProtocols(new String[] {version});
         client.setEnabledCipherSuites(new String[] {a, b});
+        SSLParameters sending = client.getSSLParameters();
+        sending.setMaximumPacketSize(1024);
+        sending.setEnableRetransmissions(local);
+        client.setSSLParameters(sending);
         SSLParameters parameters = server.getSSLParameters();
         parameters.setProtocols(new String[] {version});
         parameters.setCipherSuites(new String[] {b, a});
@@ -85,6 +89,23 @@ public class SslCipherOrderProbe {
                 if (!cipher.equals(client.getSession().getCipherSuite())) {
                     throw new AssertionError("Client and server sessions differ");
                 }
+                ByteBuffer data = ByteBuffer.allocate(5000);
+                int records = 0;
+                while (data.hasRemaining()) {
+                    toServer.clear();
+                    SSLEngineResult sent = client.wrap(data, toServer);
+                    if (sent.bytesConsumed() == 0 || sent.bytesProduced() > 1024) {
+                        throw new AssertionError("Unexpected TLS record " + sent);
+                    }
+                    toServer.flip();
+                    serverApp.clear();
+                    SSLEngineResult read = server.unwrap(toServer, serverApp);
+                    if (toServer.hasRemaining() || read.bytesProduced() != sent.bytesConsumed()) {
+                        throw new AssertionError("Unexpected TLS payload " + read);
+                    }
+                    records++;
+                }
+                if (records < 5) throw new AssertionError("Unfragmented application data");
                 return cipher;
             }
             if (!progressed) {

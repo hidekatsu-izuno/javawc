@@ -20,6 +20,7 @@ pub(in crate::wasm::bytecode::documents) enum Action {
     Data(bool),
     Type,
     NoType,
+    Derived,
     NotDerived,
     Names,
     Parameter(u8),
@@ -154,6 +155,12 @@ impl Action {
             Self::Data(set) => return data(set, k, l, c),
             Self::Type => c.push(W::LocalGet(0)),
             Self::NoType => c.push(NULL),
+            Self::Derived => {
+                native(k, 0, c);
+                string_chars(1, true, l, c)?;
+                string_chars(2, true, l, c)?;
+                c.extend([W::LocalGet(3), W::Call(l.import(Import::DomDerived))]);
+            }
             Self::NotDerived => c.push(W::I32Const(0)),
             Self::Config => config(k, CONFIG, l, c),
             Self::Names => c.push(W::LocalGet(0)),
@@ -481,19 +488,46 @@ pub(super) fn config<R: Read + Seek>(k: u32, slot: u32, l: &mut Linker<R>, c: &m
         W::LocalGet(0),
         cast(k),
     ]);
+    new_config(None, l, c);
+    c.extend([put(k, slot), W::End]);
+    field(k, slot, 0, c);
+}
+
+// Both DOMConfiguration and the LS parser factory accept a nullable
+// schema language. An unknown URI is ignored by setParameter but rejected
+// by createLSParser.
+pub(super) fn valid_schema_type<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Code) {
+    c.extend([W::LocalGet(local), W::RefIsNull]);
+    for uri in [
+        "http://www.w3.org/2001/XMLSchema",
+        "http://www.w3.org/TR/REC-xml",
+    ] {
+        c.extend([
+            W::Call(concat::word(uri, l)),
+            W::LocalGet(local),
+            W::Call(l.string_equals()),
+            W::I32Or,
+        ]);
+    }
+}
+
+pub(super) fn new_config<R: Read + Seek>(
+    parser_schema: Option<u32>,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) {
     let boolean = l.wrapper_factory(Primitive::Boolean);
-    for (_, kind) in PARAMETERS {
-        match kind {
-            Flag(b) | Fixed(b) => c.extend([W::I32Const(i32::from(*b)), W::Call(boolean)]),
-            Reference(_) => c.push(NULL),
+    for &(name, kind) in PARAMETERS {
+        match (parser_schema, name, kind) {
+            (Some(local), "schema-type", _) => c.push(W::LocalGet(local)),
+            (Some(_), "entities" | "cdata-sections", _) => {
+                c.extend([W::I32Const(0), W::Call(boolean)])
+            }
+            (_, _, Flag(b) | Fixed(b)) => c.extend([W::I32Const(i32::from(b)), W::Call(boolean)]),
+            (_, _, Reference(_)) => c.push(NULL),
         }
     }
-    c.extend([
-        W::StructNew(instance(DomConfigImpl, l)),
-        put(k, slot),
-        W::End,
-    ]);
-    field(k, slot, 0, c);
+    c.push(W::StructNew(instance(DomConfigImpl, l)));
 }
 
 fn parameters<R: Read + Seek>(
@@ -543,6 +577,14 @@ fn parameters<R: Read + Seek>(
                     throw_dom([W::I32Const(17)], l, c);
                 }
                 c.push(W::End);
+                if name == "schema-type" {
+                    valid_schema_type(2, l, c);
+                    c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+                    if matches!(action, Action::Parameter(2)) {
+                        c.push(W::I32Const(0));
+                    }
+                    c.extend([W::Return, W::End]);
+                }
                 if let Fixed(required) = kind {
                     c.extend([
                         W::LocalGet(2),

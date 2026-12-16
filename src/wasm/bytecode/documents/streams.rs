@@ -842,7 +842,8 @@ pub(in crate::wasm::bytecode) fn string_encode<R: Read + Seek>(
     ));
     codec_label(arg, 1, result, linker, code)?;
     template("[B", linker, code)?;
-    code.push(W::Call(linker.import(Import::TextEncode)));
+    code.push(W::I32Const(i32::from(linker.classes.target_release())));
+    code.push(W::Call(linker.import(Import::TextEncodeFor)));
     result_array(
         result,
         matches!(arg, CharsetArg::Name).then_some(1),

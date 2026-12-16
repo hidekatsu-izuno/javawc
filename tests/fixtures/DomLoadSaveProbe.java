@@ -29,6 +29,21 @@ public class DomLoadSaveProbe {
     public static void main(String[] args) throws Exception {
         DOMImplementationLS ls = (DOMImplementationLS)
                 DOMImplementationRegistry.newInstance().getDOMImplementation("LS");
+        for (String schema : new String[] {null, "http://www.w3.org/2001/XMLSchema",
+                "http://www.w3.org/TR/REC-xml", "urn:unsupported"}) {
+            try {
+                DOMConfiguration config = ls.createLSParser(
+                        DOMImplementationLS.MODE_SYNCHRONOUS, schema).getDomConfig();
+                config.setParameter("schema-type", "urn:unsupported");
+                System.out.println("schema " + config.getParameter("schema-type")
+                        + ":" + config.canSetParameter("schema-type", schema)
+                        + ":" + config.canSetParameter("schema-type", "urn:unsupported")
+                        + ":" + config.getParameter("entities")
+                        + ":" + config.getParameter("cdata-sections"));
+            } catch (DOMException ex) {
+                System.out.println("schema error " + ex.code);
+            }
+        }
         interrupt(ls, true);
         interrupt(ls, false);
         LSParser parser = ls.createLSParser(DOMImplementationLS.MODE_SYNCHRONOUS, null);
@@ -55,16 +70,30 @@ public class DomLoadSaveProbe {
         try {
             parser.parseWithContext(input, document.getDocumentElement(), LSParser.ACTION_APPEND_AS_CHILDREN);
         } catch (DOMException ex) { System.out.println("context " + ex.code); }
+        final Node hidden = document.getDocumentElement().getLastChild();
+        final int[] callbacks = new int[2];
+        hidden.setUserData("token", "original", new UserDataHandler() {
+            public void handle(short op, String key, Object data, Node src, Node dst) {
+                if (op == NODE_CLONED) callbacks[0]++;
+            }
+        });
         LSSerializerFilter omit = new LSSerializerFilter() {
             public int getWhatToShow() { return NodeFilter.SHOW_ELEMENT; }
             public short acceptNode(Node node) {
-                return "hide".equals(node.getNodeName()) ? FILTER_REJECT : FILTER_ACCEPT;
+                if (node == hidden && node.getOwnerDocument() == document
+                        && "original".equals(node.getUserData("token"))) {
+                    callbacks[1]++;
+                    return FILTER_REJECT;
+                }
+                return FILTER_ACCEPT;
             }
         };
         writer.setFilter(omit);
         String xml = writer.writeToString(document);
         System.out.println("serialized " + (writer.getFilter() == omit) + ":"
                 + xml.contains("<a>yes</a>") + ":" + xml.contains("hidden") + ":" + xml.contains("<hide>"));
+        System.out.println("filter identity " + callbacks[0] + ":" + (callbacks[1] > 0)
+                + ":" + (hidden == document.getDocumentElement().getLastChild()));
         writer.setFilter(null);
         parser.setFilter(null);
         System.out.println("original " + writer.writeToString(document).contains("hidden"));

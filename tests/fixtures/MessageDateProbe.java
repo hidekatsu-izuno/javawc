@@ -49,6 +49,12 @@ public class MessageDateProbe {
         fmt.setLocale(Locale.JAPAN);
         System.out.println(fmt.format(new Object[]{date}));
         System.out.println(fmt.format(new Object[]{null}));
+        java.text.DateFormat saved = (java.text.DateFormat)fmt.getFormats()[1];
+        System.out.println(saved.getTimeZone().getID() + " " + saved.format(date));
+        MessageFormat clone = (MessageFormat)fmt.clone();
+        ((java.text.DateFormat)clone.getFormats()[1]).setTimeZone(TimeZone.getDefault());
+        System.out.println(clone.format(new Object[]{date}));
+        System.out.println(fmt.format(new Object[]{date}));
         try {
             new MessageFormat("{0,time}", Locale.US).format(new Object[]{"bad"});
         } catch (IllegalArgumentException ex) {

@@ -694,21 +694,14 @@ fn write<R: Read + Seek>(
             code.push(W::RefNull(ints));
         }
     };
-    // A grayscale PNG can use the unconverted raster, even for a translated view.
+    // Single-band PNGs can use the unconverted raster, even for a translated view.
     // Skip the name check and host call for other storage formats.
     use crate::wasm::bytecode::documents::field;
     let chars = linker.classes.load("[C")?;
     let name = standard::text(1, linker.runtime_string(), chars);
     code.push(W::Block(BlockType::Empty));
     field(image, 2, 0, code);
-    code.extend([W::I32Const(10), W::I32GeU]);
-    field(image, 2, 0, code);
-    code.extend([
-        W::I32Const(13),
-        W::I32Ne,
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
+    code.extend([W::I32Const(10), W::I32GeU, W::If(BlockType::Empty)]);
     code.extend(name.clone());
     code.extend([
         W::ArrayLen,

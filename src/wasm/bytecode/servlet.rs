@@ -779,6 +779,8 @@ enum Op {
     Options,
     TraceDisabled,
     Text(i32, bool),
+    RestResponseMedia,
+    RestResourceIndex,
     GetInput(bool),
     Parameters(parameters::Method),
     Constraint(constraints::Method),
@@ -1302,6 +1304,11 @@ impl Method {
             (Input | InputImpl, "isFinished", "()Z") => Op::BodyState(abi::SERVLET_BODY_FINISHED),
             (Input | InputImpl, "isReady", "()Z") => Op::BodyReady,
             (InputImpl, "close", "()V") => Op::BodyState(abi::SERVLET_BODY_CLOSE),
+            (RequestImpl, "restQuery", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::SERVLET_PARAMETER, true),
+            (RequestImpl, "restCookie", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_COOKIE, true),
+            (RequestImpl, "restForm", "(Ljakarta/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;") => Op::Text(abi::REST_FORM, true),
+            (RequestImpl, "selectResource", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I") => Op::RestResourceIndex,
+            (RequestImpl, "selectResponseMedia", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Op::RestResponseMedia,
             (HttpRequest | RequestImpl, "getHeader", QUERY_STRING) => {
                 Op::Text(abi::SERVLET_HEADER_VALUE, true)
             },
@@ -1488,7 +1495,9 @@ impl Method {
                         | parameters::Method::DefaultResponseCharset
                 )
         ) && !(class == Input && name == "<init>");
-        let flags = if matches!(class, DispatcherType | MappingMatch | SessionTrackingMode) {
+        let flags = if matches!(class, DispatcherType | MappingMatch | SessionTrackingMode)
+            || matches!(operation, Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
+        {
             PUBLIC | STATIC
         } else if abstract_api
             || matches!(

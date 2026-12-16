@@ -61,7 +61,7 @@ impl Tree {
         self.nodes[id].attribute().expect("DOM attribute")
     }
 
-    fn attribute_mut(&mut self, id: Id) -> &mut Attribute {
+    pub(super) fn attribute_mut(&mut self, id: Id) -> &mut Attribute {
         let Kind::Attribute(attribute) = &mut self.nodes[id].kind else {
             unreachable!("DOM attribute");
         };
@@ -289,7 +289,7 @@ impl Tree {
         self.attribute_mut(attribute).owner = Some(owner);
     }
 
-    fn insert_sorted(&mut self, element: Id, attribute: Id) {
+    pub(super) fn insert_sorted(&mut self, element: Id, attribute: Id) {
         let name = &self.attribute(attribute).name.qualified;
         let index = self.nodes[element].attributes().partition_point(|&id| {
             self.attribute(id)

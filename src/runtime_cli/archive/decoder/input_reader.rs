@@ -21,7 +21,8 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
-    for (name, legacy) in Import::InputReaderOpen.utf16_bindings() {
+    for (name, release) in Import::InputReaderOpen.named_decode_bindings() {
+        let legacy = release <= 11;
         linker.func_wrap(
             MODULE,
             name,
@@ -42,6 +43,7 @@ pub(super) fn link<T: 'static>(
                 let Some(encoding) = encoding else {
                     return Ok((None, None));
                 };
+                let encoding = encoding.for_release(i32::from(release));
                 let name = char_array(
                     &mut caller,
                     &template,
@@ -90,8 +92,8 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
-        Import::InputReaderRead.name(),
-        |mut caller: Caller<'_, T>,
+        "input-reader-read",
+        |caller: Caller<'_, T>,
          handle: Handle,
          output: GuestArray,
          offset: i32,
@@ -101,28 +103,54 @@ pub(super) fn link<T: 'static>(
          replacement: i32,
          revision: i32|
          -> Result<(i32, i32)> {
-            let state = reader(&caller, &handle)?;
-            let offset = u32::try_from(offset)?;
-            let count = u32::try_from(count)?;
-            let length = output.len(&caller)?;
-            ensure!(
-                offset <= length && count <= length - offset,
-                "invalid reader character range"
-            );
-            ensure!(
-                matches!(output.ty(&caller)?.element_type(), StorageType::I16),
-                "expected reader character array"
-            );
-            let options = Options {
-                malformed,
-                unmappable,
-                replacement: replacement as u16,
-                revision,
+            let value = &[replacement as u16];
+            read_into(
+                caller,
+                handle,
+                output,
+                offset,
+                count,
+                Options {
+                    malformed,
+                    unmappable,
+                    replacement: value,
+                    revision,
+                },
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::InputReaderRead.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         output: GuestArray,
+         offset: i32,
+         count: i32,
+         malformed: i32,
+         unmappable: i32,
+         replacement: Option<GuestArray>,
+         revision: i32|
+         -> Result<(i32, i32)> {
+            let mut units = [0; 2];
+            let value = if let Some(value) = replacement {
+                super::replacement_units(&mut caller, &value, &mut units)?
+            } else {
+                &[0xfffd]
             };
-            let answer = state.lock().unwrap().read(count, options, |index, units| {
-                output.copy_i16_range_from_slice(&mut caller, offset + index, units)
-            })?;
-            Ok(answer)
+            read_into(
+                caller,
+                handle,
+                output,
+                offset,
+                count,
+                Options {
+                    malformed,
+                    unmappable,
+                    replacement: value,
+                    revision,
+                },
+            )
         },
     )?;
     linker.func_wrap(
@@ -140,6 +168,32 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+fn read_into<T>(
+    mut caller: Caller<'_, T>,
+    handle: Handle,
+    output: GuestArray,
+    offset: i32,
+    count: i32,
+    options: Options<'_>,
+) -> Result<(i32, i32)> {
+    let state = reader(&caller, &handle)?;
+    let offset = u32::try_from(offset)?;
+    let count = u32::try_from(count)?;
+    let length = output.len(&caller)?;
+    ensure!(
+        offset <= length && count <= length - offset,
+        "invalid reader character range"
+    );
+    ensure!(
+        matches!(output.ty(&caller)?.element_type(), StorageType::I16),
+        "expected reader character array"
+    );
+    let answer = state.lock().unwrap().read(count, options, |index, units| {
+        output.copy_i16_range_from_slice(&mut caller, offset + index, units)
+    })?;
+    Ok(answer)
+}
+
 fn reader<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Mutex<Reader>>> {
     handle
         .data(caller)?
@@ -149,9 +203,24 @@ fn reader<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Arc<Mutex<Reader
 }
 
 fn historical_name(encoding: Encoding) -> &'static str {
+    if let Encoding::Double(codec) = encoding {
+        return codec.historical;
+    }
+    if let Encoding::Single(codec) = encoding {
+        return codec.historical;
+    }
+    if let Some(codec) = charset::kind(encoding).and_then(encoding_rs::java::host::codec) {
+        return codec.historical;
+    }
+    if let Some(name) = charset::kind(encoding).and_then(encoding_rs::java::iso2022::historical) {
+        return name;
+    }
     match encoding.name() {
         "UTF-8" => "UTF8",
         "UTF-16BE" => "UnicodeBigUnmarked",
+        "x-ISCII91" => "ISCII91",
+        "CESU-8" => "CESU8",
+        "x-UTF-16LE-BOM" => "UnicodeLittle",
         "UTF-16LE" => "UnicodeLittleUnmarked",
         "US-ASCII" => "ASCII",
         "ISO-8859-1" => "ISO8859_1",
@@ -162,10 +231,10 @@ fn historical_name(encoding: Encoding) -> &'static str {
     }
 }
 
-struct Options {
+struct Options<'a> {
     malformed: i32,
     unmappable: i32,
-    replacement: u16,
+    replacement: &'a [u16],
     revision: i32,
 }
 
@@ -210,7 +279,7 @@ impl Reader {
     fn read(
         &mut self,
         count: u32,
-        options: Options,
+        options: Options<'_>,
         mut write: impl FnMut(u32, &[u16]) -> Result<()>,
     ) -> Result<(i32, i32)> {
         if self.revision != options.revision {
@@ -256,16 +325,17 @@ impl Reader {
                     ));
                 }
                 if mode == action::REPLACE {
-                    if written == count {
+                    if count - written < options.replacement.len() as u32 {
                         return Ok((written as i32, 0));
                     }
-                    write(written, &[options.replacement])?;
-                    written += 1;
+                    write(written, options.replacement)?;
+                    written += options.replacement.len() as u32;
                 }
                 self.input_position += fault.length;
                 self.fault = None;
             }
             if self.input_position < self.input.len()
+                || self.eof && self.kind == Some(action::ISCII) && self.order.is_some()
                 || self.eof && self.other.is_some() && !self.flushed_other
             {
                 self.decode_prefix()?;
@@ -321,7 +391,10 @@ impl Reader {
         self.bad_end = false;
         self.eof = false;
         self.fault = None;
-        if matches!(self.kind, Some(action::UTF32..=action::UTF32_LE)) {
+        if matches!(
+            self.kind,
+            Some(action::UTF32..=action::UTF32_LE | action::UTF32_BE_BOM | action::UTF32_LE_BOM)
+        ) {
             // Two adjacent surrogate code units can come from one or two
             // UTF-32 words. Rewind by inspecting the actual input words.
             let mut unread = self.output.len() - self.output_position;
@@ -335,13 +408,15 @@ impl Reader {
             }
             self.output.clear();
             self.output_position = 0;
-        } else if self.kind == Some(action::UTF16) {
+        } else if matches!(self.kind, Some(action::UTF16 | action::UTF16_LE_BOM)) {
             // A reset must inspect any unread UTF-16 bytes for a new byte-order mark.
             self.input_position -= (self.output.len() - self.output_position) * 2;
             self.output.clear();
             self.output_position = 0;
         }
-        self.order = charset::initial_order(self.kind);
+        if self.kind != Some(action::ISCII) {
+            self.order = charset::initial_order(self.kind);
+        }
     }
 }
 
@@ -357,7 +432,7 @@ mod tests {
         let options = || Options {
             malformed: action::REPORT,
             unmappable: action::REPORT,
-            replacement: 0xfffd,
+            replacement: &[0xfffd],
             revision: 0,
         };
         let mut writes = Vec::new();

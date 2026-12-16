@@ -29,6 +29,7 @@ pub(super) mod upload;
 pub(super) mod uri;
 pub(super) mod websocket;
 
+pub(super) use headers::factory::new_collection;
 pub(super) use emit::{
     EXCHANGE_FAILURES, connect_timeout, exchange_failure, protocol_failure, request_timeout,
 };

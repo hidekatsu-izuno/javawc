@@ -51,7 +51,10 @@ impl Points {
                 if target.descriptor.starts_with('(') {
                     let owner = l.classes.load(&target.class)?;
                     let (_, signature) = producer::metadata(owner, &target, l)?;
-                    let sites = Sites::build(owner, array, l, c)?;
+                    let Some(sites) = Sites::build(owner, Some(owner), array, l, c)? else {
+                        c.push(W::End);
+                        continue;
+                    };
                     count = callable(
                         owner,
                         owner,
@@ -65,7 +68,10 @@ impl Points {
                     )?;
                 }
             } else {
-                let sites = Sites::build(class, array, l, c)?;
+                let Some(sites) = Sites::build(class, Some(class), array, l, c)? else {
+                    c.push(W::End);
+                    continue;
+                };
                 let mut current = Some(class);
                 while let Some(owner) = current {
                     current = l.classes.parent(owner);

@@ -98,6 +98,10 @@ pub(super) fn entries(class: Class) -> &'static [(&'static str, &'static str)] {
             ("setNextWarning", "(Ljavax/sql/rowset/RowSetWarning;)V"),
         ],
         Event => &[("<init>", "(Ljavax/sql/RowSet;)V")],
+        RowIdLifetime => &[
+            ("values", "()[Ljava/sql/RowIdLifetime;"),
+            ("valueOf", "(Ljava/lang/String;)Ljava/sql/RowIdLifetime;"),
+        ],
         JdbcType => &[
             ("values", "()[Ljava/sql/JDBCType;"),
             ("valueOf", "(Ljava/lang/String;)Ljava/sql/JDBCType;"),

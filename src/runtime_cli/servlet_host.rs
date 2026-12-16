@@ -1,5 +1,6 @@
 //! A WASI HTTP host that preserves one Java deployment across requests.
 
+#[cfg(feature = "compiler")]
 mod binary_component;
 
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -73,14 +74,19 @@ pub(super) fn serve(
                     binary_servlet::Deployment::instantiate(bytes, libraries, routes, context_path, environment, directories, realm, https_redirect, cache)
                 })?;
                 Serving::Binary(Arc::new(Mutex::new(instance)))
-            } else if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
-                let instance = binary_component::Deployment::instantiate(
-                    bytes, core, context_path, directories, environment, realm, https_redirect, cache,
-                ).await?;
-                Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
             } else {
-                let instance = Deployment::instantiate_with_realm(bytes, directories, environment, realm, cache).await?;
-                Serving::Component(Arc::new(Mutex::new(instance)))
+                #[cfg(not(feature = "compiler"))]
+                anyhow::bail!("missing native Servlet routes");
+                #[cfg(feature = "compiler")]
+                if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
+                    let instance = binary_component::Deployment::instantiate(
+                        bytes, core, context_path, directories, environment, realm, https_redirect, cache,
+                    ).await?;
+                    Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
+                } else {
+                    let instance = Deployment::instantiate_with_realm(bytes, directories, environment, realm, cache).await?;
+                    Serving::Component(Arc::new(Mutex::new(instance)))
+                }
             };
             let (shutdown, _) = watch::channel(false);
             let mut connections = JoinSet::new();
@@ -143,7 +149,9 @@ pub(super) fn serve(
                 }
             }
             let stopped = match deployment {
+                #[cfg(feature = "compiler")]
                 Serving::Component(instance) => instance.lock().await.stop().await,
+                #[cfg(feature = "compiler")]
                 Serving::BinaryComponent(instance) => instance.lock().await.stop().await,
                 Serving::Binary(instance) => {
                     let mut instance = instance.lock().await;
@@ -167,9 +175,11 @@ async fn serve_client<S>(
     let (close, mut close_requested) = CloseConnection::channel();
     let result = {
         let deployment = deployment.clone();
-        let connection_object =
-            matches!(deployment, Serving::Binary(_) | Serving::BinaryComponent(_))
-                .then(binary_servlet::ConnectionObject::default);
+        let connection_object = match &deployment {
+            #[cfg(feature = "compiler")]
+            Serving::Component(_) => None,
+            _ => Some(binary_servlet::ConnectionObject::default()),
+        };
         let tls_attributes = tls.as_ref().and_then(|tls| tls.attributes.clone());
         let service = service_fn(move |mut request: Request<_>| {
             let deployment = deployment.clone();
@@ -235,28 +245,34 @@ async fn serve_client<S>(
     if let Err(error) = result {
         eprintln!("error serving HTTP client {}: {error}", sockets.remote());
     }
-    if let Some(upgrade) = upgraded.recv().await
-        && let Serving::Binary(instance) = deployment
-    {
-        upgrade.run(instance, stopping).await;
+    if let Some(upgrade) = upgraded.recv().await {
+        match deployment {
+            Serving::Binary(instance) => upgrade.run(instance, stopping).await,
+            #[cfg(feature = "compiler")]
+            _ => {}
+        }
     }
 }
 
 #[derive(Clone)]
 enum Serving {
+    #[cfg(feature = "compiler")]
     Component(Arc<Mutex<Deployment>>),
     Binary(Arc<Mutex<binary_servlet::Deployment>>),
+    #[cfg(feature = "compiler")]
     BinaryComponent(Arc<Mutex<binary_component::Deployment>>),
 }
 
 impl Serving {
     async fn expire_sessions(&self) -> anyhow::Result<()> {
         match self {
+            #[cfg(feature = "compiler")]
             Self::Component(instance) => {
                 if let Ok(mut instance) = instance.try_lock() {
                     instance.expire_sessions().await?;
                 }
             }
+            #[cfg(feature = "compiler")]
             Self::BinaryComponent(instance) => {
                 if let Ok(mut instance) = instance.try_lock() {
                     instance.expire_sessions().await?;
@@ -278,7 +294,9 @@ impl Serving {
         upgrade: mpsc::UnboundedSender<binary_servlet::Handshake>,
     ) -> std::io::Result<Response<WasiBody>> {
         match self {
+            #[cfg(feature = "compiler")]
             Self::Component(instance) => Ok(handle(instance, request).await),
+            #[cfg(feature = "compiler")]
             Self::BinaryComponent(instance) => Ok(binary_component::Deployment::handle(
                 instance.lock_owned().await,
                 request,

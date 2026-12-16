@@ -26,8 +26,40 @@ public class RowSetProbe {
         r.moveToCurrentRow();
     }
 
+    static void originals(RowSetFactory factory) throws Exception {
+        CachedRowSet rows = factory.createCachedRowSet();
+        rows.setMetaData(schema());
+        append(rows, 1, "one");
+        append(rows, 2, "two");
+        rows.beforeFirst();
+        while (rows.next()) rows.setOriginalRow();
+        append(rows, 3, "three");
+        rows.first();
+        rows.updateString("name", "first");
+        rows.updateRow();
+        try (ResultSet old = rows.getOriginalRow()) {
+            System.out.println(old.next() + ":" + old.getString(2) + ":" + old.next());
+        }
+        rows.next();
+        rows.deleteRow();
+        try (ResultSet old = rows.getOriginal()) {
+            rows.restoreOriginal();
+            System.out.println(rows.size() + ":" + rows.isBeforeFirst());
+            while (rows.next()) {
+                System.out.println(rows.getString(2) + ":" + rows.rowUpdated() + ":" + rows.rowDeleted()
+                    + ":" + rows.columnUpdated(2));
+            }
+            rows.last();
+            rows.deleteRow();
+            rows.setOriginalRow();
+            System.out.println("after delete " + rows.size());
+            while (old.next()) System.out.println("original " + old.getString(2));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         RowSetFactory f = RowSetProvider.newFactory();
+        originals(f);
         System.out.println(f.createJdbcRowSet() != null);
         System.out.println(f.createWebRowSet() != null);
         System.out.println(f.createFilteredRowSet() != null);
@@ -49,6 +81,10 @@ public class RowSetProbe {
                 r.beforeFirst();
                 try (CachedRowSet copy = f.createCachedRowSet()) {
                     copy.populate(r);
+                    RowSetMetaData source = (RowSetMetaData) r.getMetaData();
+                    source.setColumnName(2, "changed");
+                    System.out.println(copy.getMetaData().getColumnName(2));
+                    source.setColumnName(2, "name");
                     System.out.println(copy.size() + ":" + copy.isBeforeFirst());
                     while (copy.next()) {
                         System.out.println(copy.getString("name") + ":" + copy.rowInserted());

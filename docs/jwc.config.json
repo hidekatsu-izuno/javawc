@@ -1,5 +1,6 @@
 {
   "compile": ["--java-version", "17"],
+  "native": ["--java-version", "17"],
   "inspect": ["--resolve-class-path"],
   "run": ["--env", "APP_MODE=local", "-Dapp.name=Example App"],
   "serve": ["--addr", "127.0.0.1:8080"]

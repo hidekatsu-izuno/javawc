@@ -15,6 +15,8 @@ mod move_file;
 mod output;
 mod path;
 mod principal;
+mod preferences;
+pub(super) use preferences::Store as PreferencesStore;
 mod real_path;
 mod store;
 mod temp_entries;
@@ -59,6 +61,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    preferences::link(linker, runtime)?;
     watch::link(linker, runtime)?;
     path::link(linker, runtime)?;
     access::link(linker, runtime)?;
@@ -395,6 +398,10 @@ pub(super) fn read_bytes(
     release: i32,
 ) -> std::result::Result<Vec<u8>, ErrorCode> {
     let location = Location::resolve(runtime, path, release).ok_or(ErrorCode::Access)?;
+    read_location(location)
+}
+
+fn read_location(location: Location) -> std::result::Result<Vec<u8>, ErrorCode> {
     in_tokio(async {
         let mut fs = Filesystem::default();
         let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;

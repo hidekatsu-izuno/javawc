@@ -18,14 +18,14 @@ public class GrayPngWriterProbe {
         return new BufferedImage(4121, 4, depth == 1 ? 12 : depth == 8 ? 10 : 11);
     }
 
-    static void test(int depth, boolean sample, boolean interlaced, boolean check) throws Exception {
-        BufferedImage src = source(depth);
+    static void test(int depth, boolean indexed, boolean sample, boolean interlaced, boolean check) throws Exception {
+        BufferedImage src = indexed ? new BufferedImage(4121, 4, BufferedImage.TYPE_BYTE_INDEXED) : source(depth);
         int mask = (1 << depth) - 1;
         for (int y = 0; y < src.getHeight(); y++)
             for (int x = 0; x < src.getWidth(); x++)
                 src.getRaster().setSample(x, y, 0, (x * 251 + y * 127) & mask);
         BufferedImage view = src.getSubimage(1, 0, src.getWidth() - 2, src.getHeight());
-        File file = new File("gray" + depth + (sample ? "-sample" : "") + (interlaced ? "-adam7" : "") + ".png");
+        File file = new File((indexed ? "indexed" : "gray") + depth + (sample ? "-sample" : "") + (interlaced ? "-adam7" : "") + ".png");
         if (!check && !sample) {
             if (!ImageIO.write(view, "PNG", file)) throw new AssertionError();
         } else if (!check) {
@@ -40,8 +40,15 @@ public class GrayPngWriterProbe {
             } finally { writer.dispose(); }
         }
         byte[] bytes = Files.readAllBytes(file.toPath());
-        if (bytes[24] != depth || bytes[25] != 0 || bytes[28] != (interlaced ? 1 : 0)) throw new AssertionError(file + " IHDR");
+        if (bytes[24] != depth || bytes[25] != (indexed ? 3 : 0) || bytes[28] != (interlaced ? 1 : 0)) throw new AssertionError(file + " IHDR");
         BufferedImage image = ImageIO.read(file);
+        if (indexed) {
+            if (image.getType() != BufferedImage.TYPE_BYTE_INDEXED) throw new AssertionError("lost palette");
+            for (int i = 0; i < 256; i++) {
+                if (image.getColorModel().getRGB(i) != src.getColorModel().getRGB(i))
+                    throw new AssertionError("palette entry " + i);
+            }
+        }
         int w = sample ? view.getWidth() / 3 : view.getWidth();
         int h = sample ? view.getHeight() / 2 : view.getHeight();
         if (image.getWidth() != w || image.getHeight() != h) throw new AssertionError(file + " dimensions");
@@ -74,9 +81,12 @@ public class GrayPngWriterProbe {
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
         for (int depth : new int[]{1, 2, 4, 8, 16}) {
-            test(depth, false, false, args.length > 0);
-            test(depth, true, false, args.length > 0);
-            test(depth, true, true, args.length > 0);
+            test(depth, false, false, false, args.length > 0);
+            test(depth, false, true, false, args.length > 0);
+            test(depth, false, true, true, args.length > 0);
         }
+        test(8, true, false, false, args.length > 0);
+        test(8, true, true, false, args.length > 0);
+        test(8, true, true, true, args.length > 0);
     }
 }

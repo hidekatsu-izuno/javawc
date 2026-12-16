@@ -11,7 +11,7 @@ pub(super) mod session;
 mod settings;
 pub(super) mod signature;
 mod verification;
-pub(super) use settings::server_names;
+pub(super) use settings::{packet_size, server_names};
 mod socket;
 mod trust;
 pub(super) use trust::principal::validate_dn;

@@ -10,6 +10,18 @@ exclude = ["/third_party/openjdk", "/third_party/tomcat"]
 [[bin]]
 name = "javawc-cli"
 path = "src/main.rs"
+required-features = ["compiler"]
+
+[[bin]]
+name = "javawc-native"
+path = "src/native_main.rs"
+required-features = ["native-runtime"]
+test = false
+
+[features]
+default = ["compiler"]
+compiler = ["wasmtime/cranelift"]
+native-runtime = []
 
 # A development CLI also compiles application Wasm at startup.
 [profile.dev.package.cranelift-codegen]
@@ -23,6 +35,9 @@ opt-level = 2
 
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 2
+
+[build-dependencies]
+encoding_rs = "0.8"
 
 [dependencies]
 anyhow = "1"
@@ -73,7 +88,7 @@ wasm-encoder = { version = "0.264", features = ["wasmparser"] }
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model"] }
 wasm-compose = "0.264"
 wat = "1.264"
-wasmtime = { version = "51", default-features = false, features = ["anyhow", "async", "component-model", "cranelift", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
+wasmtime = { version = "51", default-features = false, features = ["anyhow", "async", "component-model", "gc", "gc-copying", "gc-drc", "runtime", "stack-switching", "std"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p1", "p2"] }
 wasmtime-wasi-http = { version = "51", default-features = false, features = ["p2"] }
 wiggle = { version = "51", default-features = false }
@@ -97,5 +112,6 @@ windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock", "Win3
 tokio = { version = "1", features = ["test-util"] }
 
 [patch.crates-io]
+encoding_rs = { path = "third_party/encoding_rs" }
 h2 = { path = "third_party/h2" }
 wasmtime = { path = "third_party/wasmtime" }

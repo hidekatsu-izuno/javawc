@@ -610,6 +610,13 @@ pub(super) fn compile<R: Read + Seek>(
                 Some((_, Op::Drop(width))) => *width,
                 _ => 0,
             };
+            if !legacy
+                && let Some(descriptor) =
+                    literal_arrays::lookup_parameters(&instructions[start..=start + position])
+                && !frame.stack.is_empty()
+            {
+                frame.set_top_hint(link.lookup_parameter_hint(descriptor));
+            }
             link.begin_module_operand(owner, operation);
             let emitted = emit(
                 (
@@ -1114,7 +1121,7 @@ pub(super) fn compile<R: Read + Seek>(
     body.defer_catches(catches);
     body.loop_entries = loop_entries;
     body.trace = Some(TraceFrame {
-        class: class.name.replace('/', "."),
+        class: link.classes.binary_name(owner),
         method: current.name.clone(),
         file: class.source_file.clone(),
         entry: trace_entry,

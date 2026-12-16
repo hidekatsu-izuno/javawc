@@ -7,7 +7,7 @@ use hyper::{
 use javawc::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
-use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_uri, valid_escapes};
+use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_input, valid_escapes};
 
 pub(super) const DEFAULT_ATTEMPTS: usize = 5;
 
@@ -20,6 +20,19 @@ pub(super) fn retry_limit(runtime: &mut Runtime, release: i32) -> usize {
             .map_or(DEFAULT_ATTEMPTS, |limit| {
                 usize::try_from(limit).unwrap_or_default()
             })
+    })
+}
+
+// HttpURLConnection reads the property once at class initialization.
+// Authentication challenges and redirects consume the same attempt budget.
+pub(super) fn url_limit(runtime: &mut Runtime, release: i32) -> i32 {
+    *runtime.url_redirect_limit.get_or_insert_with(|| {
+        runtime
+            .properties
+            .get("http.maxRedirects")
+            .and_then(|text| proxy::decode_number(text, release))
+            .unwrap_or(20)
+            .max(1)
     })
 }
 
@@ -93,14 +106,14 @@ pub(super) fn next(
     {
         return Ok(None);
     }
-    if url_connection && attempts >= 20 {
-        return Err(Error::HttpProtocolError.into());
-    }
     if !url_connection && attempts >= limit {
         return Ok(None);
     }
     let (target, target_form) = if url_connection {
-        url_uri(&address).map(|uri| (uri, super::TargetForm::default()))
+        if url_input::missing_authority(&address) {
+            return Err(Failure::MissingAuthority);
+        }
+        url_input::transport_uri(&address).map(|uri| (uri, super::TargetForm::default()))
     } else {
         use super::super::uri::{TargetError, http_target};
         let (target, form) =

@@ -203,6 +203,33 @@ pub(super) fn flush<R: Read + Seek>(
     charset_encoder::state_error(class, PHASE, 2, 3, linker, code);
     code.push(W::End);
     custom_coder::flush(class, PHASE, linker, code)?;
+    field(class, KIND, 0, code);
+    code.extend([W::I32Const(abi::ISCII), W::I32Eq, W::If(BlockType::Empty)]);
+    field(class, ORDER, 0, code);
+    code.extend([
+        W::I32Const(encoding_rs::java::iscii::PENDING),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    Layout::for_storage(Nio::CharBuffer, linker)?.remaining(1, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    coder_result::common(coder::OVERFLOW as usize, linker, code);
+    code.extend([W::Return, W::End, W::LocalGet(1)]);
+    field(class, ORDER, 0, code);
+    code.extend([
+        W::I32Const(65535),
+        W::I32And,
+        W::Call(virtual_call(
+            Builtin::Nio(Nio::CharBuffer),
+            "put",
+            "(C)Ljava/nio/CharBuffer;",
+            linker,
+        )?),
+        W::Drop,
+        W::End,
+    ]);
+    set_slot(class, ORDER, W::I32Const(0), code);
+    code.push(W::End);
     set_slot(class, PHASE, W::I32Const(coder::FLUSHED), code);
     coder_result::common(coder::UNDERFLOW as usize, linker, code);
     Ok(vec![ValType::I32, PAYLOAD])

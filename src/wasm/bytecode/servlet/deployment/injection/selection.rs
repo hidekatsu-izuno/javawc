@@ -243,7 +243,7 @@ pub(super) fn member_rank<R: Read + Seek>(
         .or_else(|| xml.then_some(Rank::Xml)))
 }
 
-type Candidate = (u32, Option<MethodRef>, Option<usize>);
+pub(super) type Candidate = (u32, Option<MethodRef>, Option<usize>);
 
 // Only an empty or tied candidate set can be repaired by a portable
 // injection point observer. Discovery and metadata errors are always fatal.

@@ -99,7 +99,7 @@ fn open<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
-    ordinary::transport_error(STATUS, linker, code);
+    ordinary::transport_error(STATUS, linker, code)?;
     code.push(W::End);
     for (status, message) in [
         (

@@ -137,6 +137,11 @@ impl ResponseEncoding {
                 }
                 bytes
             }
+            TextEncoding::Double(codec) => codec.encoder().encode_text(&text, false).unwrap(),
+            TextEncoding::Single(codec) => text
+                .chars()
+                .map(|ch| codec.mapping().encode(ch).unwrap_or(b'?'))
+                .collect(),
             TextEncoding::Other(codec) => {
                 let (bytes, _, unmappable) = codec.encode(&text);
                 if !unmappable {

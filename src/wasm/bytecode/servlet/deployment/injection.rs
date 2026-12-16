@@ -954,7 +954,14 @@ fn instance<R: Read + Seek>(
     };
     // getType() is T. The Annotated member still describes the declared
     // Instance<T> or Provider<T> and is loaded separately from the class file.
-    instance_for(key, annotations, location.map(|site| (site, payload)), l)
+    let candidates = selection::ranked(&key, l)?;
+    instance_for(
+        key,
+        candidates,
+        annotations,
+        location.map(|site| (site, payload)),
+        l,
+    )
 }
 
 // Empty injection-site metadata is represented by a null annotation array.
@@ -1197,6 +1204,7 @@ pub(in crate::wasm::bytecode) fn manager_lookup<R: Read + Seek>(
         let site = l.event_points.manager();
         event::inject(&[payload], &Qualifiers::read(&[], l)?, &[], site, l)
     } else {
+        selection::discover(l)?;
         let mut code = vec![W::Drop];
         let manager =
             l.builtin_instance(Builtin::Cdi(crate::wasm::bytecode::cdi::Class::CdiManager));
@@ -1206,17 +1214,7 @@ pub(in crate::wasm::bytecode) fn manager_lookup<R: Read + Seek>(
                 code.extend([W::I32Const(archive), W::I32Eq, W::If(BlockType::Empty)]);
             }
             code.push(W::LocalGet(0));
-            code.extend(instance_for(
-                Request {
-                    archive,
-                    ty: OBJECT,
-                    qualifiers: Qualifiers::any(),
-                    arguments: vec![],
-                },
-                &[],
-                None,
-                l,
-            )?);
+            code.extend(cdi_instance(archive, l)?);
             if archive != 0 {
                 code.extend([W::Return, W::End]);
             }
@@ -1225,8 +1223,27 @@ pub(in crate::wasm::bytecode) fn manager_lookup<R: Read + Seek>(
     }
 }
 
+// BeanManager and synthetic factories enumerate CDI beans only. The
+// standalone @Inject fallback would turn every constructible class on the
+// classpath into a bean, even for methods linked only by reflection.
+fn cdi_instance<R: Read + Seek>(archive: i32, l: &mut Linker<R>) -> Result<Vec<W<'static>>> {
+    let key = Request {
+        archive,
+        ty: OBJECT,
+        qualifiers: Qualifiers::any(),
+        arguments: vec![],
+    };
+    let candidates = if l.bean_discovery.active {
+        selection::ranked(&key, l)?
+    } else {
+        Vec::new()
+    };
+    instance_for(key, candidates, &[], None, l)
+}
+
 fn instance_for<R: Read + Seek>(
     key: Request,
+    candidates: Vec<(selection::Rank, selection::Candidate)>,
     annotations: &[RuntimeAnnotation],
     origin: Option<(&InjectionSite<'_>, &Type)>,
     l: &mut Linker<R>,
@@ -1234,7 +1251,6 @@ fn instance_for<R: Read + Seek>(
     use crate::wasm::bytecode::cdi::Class as C;
     let ty = key.ty;
     let arguments = &key.arguments;
-    let candidates = selection::ranked(&key, l)?;
     let array = l.classes.load("[Ljava/lang/Object;")?;
     let view = l.builtin_instance(Builtin::Cdi(C::View));
     let mut code = vec![W::Drop];

@@ -11,7 +11,9 @@ enum Link {
 }
 
 struct Record {
+    schema_type: Option<Arc<super::schema::Info>>,
     kind: Kind,
+    ignorable_space: bool,
     link: Link,
 }
 
@@ -69,16 +71,17 @@ impl Xml {
         target: &Self,
         next: Option<&Self>,
         new_document: bool,
+        validated: bool,
     ) -> DomResult<()> {
         let (metadata, snapshots) = self.with_tree(|at, source| {
             let is_document = source.nodes[at.id].code() == doc::DOCUMENT;
             let snapshots = if is_document {
                 source
                     .children(at.id)
-                    .map(|id| source.snapshot(id, true, true))
+                    .map(|id| source.snapshot_inner(id, true, true, validated))
                     .collect()
             } else {
-                vec![source.snapshot(at.id, true, true)]
+                vec![source.snapshot_inner(at.id, true, true, validated)]
             };
             (is_document.then(|| source.metadata.clone()), snapshots)
         });
@@ -174,6 +177,10 @@ impl Tree {
     }
 
     fn snapshot(&self, root: Id, deep: bool, retain_ids: bool) -> Vec<Record> {
+        self.snapshot_inner(root, deep, retain_ids, false)
+    }
+
+    fn snapshot_inner(&self, root: Id, deep: bool, retain_ids: bool, validated: bool) -> Vec<Record> {
         let mut records = Vec::new();
         let mut pending = vec![(root, Link::Root)];
         while let Some((id, link)) = pending.pop() {
@@ -195,7 +202,12 @@ impl Tree {
                     child = self.nodes[id].previous;
                 }
             }
-            records.push(Record { kind, link });
+            records.push(Record {
+                schema_type: if validated { entry.schema_type.clone() } else { None },
+                kind,
+                link,
+                ignorable_space: retain_ids && entry.ignorable_space,
+            });
         }
         records
     }
@@ -207,13 +219,15 @@ impl Tree {
                 .len()
                 .saturating_sub(self.free.len() + usize::from(document)),
         );
-        for Record { kind, link } in records {
+        for Record { kind, link, ignorable_space, schema_type } in records {
             if matches!(kind, Kind::Document) {
                 debug_assert!(document && matches!(link, Link::Root));
                 nodes.push(0);
                 continue;
             }
             let id = self.add(kind);
+            self.nodes[id].ignorable_space = ignorable_space;
+            self.nodes[id].schema_type = schema_type;
             match link {
                 Link::Root => {}
                 Link::Child(parent) => self.insert(nodes[parent], id, None),
@@ -253,7 +267,10 @@ struct Frame {
 
 impl Frame {
     fn new(source: Xml, destination: &Arc<Mutex<Tree>>, importing: bool, root: bool) -> Self {
-        let kind = source.with_tree(|at, tree| tree.nodes[at.id].copied_kind(!importing, root));
+        let (kind, ignorable_space) = source.with_tree(|at, tree| {
+            let node = &tree.nodes[at.id];
+            (node.copied_kind(!importing, root), !importing && node.ignorable_space)
+        });
         let attribute = matches!(kind, Kind::Attribute(_));
         let phase = if importing && matches!(kind, Kind::Element(..)) {
             Phase::Attributes(0)
@@ -267,6 +284,7 @@ impl Frame {
             } else {
                 tree.add(kind)
             };
+            tree.nodes[id].ignorable_space = ignorable_space;
             tree.handle(destination, id)
         };
         Self {

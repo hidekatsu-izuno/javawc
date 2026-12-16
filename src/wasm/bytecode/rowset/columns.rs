@@ -99,7 +99,7 @@ pub(super) fn access<R: Read + Seek>(
     } else {
         3
     };
-    let (col, value) = (first, first + 1);
+    let (col, value, width) = (first, first + 1, first + 2);
     if by_name {
         c.extend([
             W::LocalGet(0),
@@ -116,9 +116,13 @@ pub(super) fn access<R: Read + Seek>(
     }
     c.extend([W::I32Const(1), W::I32Sub, W::LocalTee(col)]);
     count(class, l, c)?;
-    c.push(W::I32GeU);
+    c.extend([W::LocalTee(width), W::I32GeU]);
     reject(l, c);
     let array = l.classes.load(ROW)?;
+    if name == "columnUpdated" {
+        field(class, INSERT, 0, c);
+        reject(l, c);
+    }
     field(class, BUFFER, 0, c);
     c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     cursor::valid(class, l, c)?;
@@ -126,9 +130,12 @@ pub(super) fn access<R: Read + Seek>(
         c.extend([W::LocalGet(0), cast(class)]);
         current(class, ROWS, l, c)?;
         c.extend([
-            W::LocalTee(value),
-            cast(array),
-            W::ArrayLen,
+            W::LocalSet(value),
+            // Only edited rows carry a second half of per-column markers.
+            // Copy markers on subsequent edits so cancel cannot mutate the saved row.
+            W::LocalGet(width),
+            W::I32Const(2),
+            W::I32Mul,
             W::ArrayNewDefault(array),
             set(class, BUFFER),
         ]);
@@ -148,12 +155,45 @@ pub(super) fn access<R: Read + Seek>(
             },
             W::End,
         ]);
+        field(class, INSERT, 0, c);
+        c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        field(class, BUFFER, 0, c);
+        c.extend([
+            cast(array),
+            W::LocalGet(width),
+            W::LocalGet(col),
+            W::I32Add,
+            W::Call(concat::word("1", l)),
+            W::ArraySet(array),
+            W::End,
+        ]);
         field(class, BUFFER, 0, c);
     } else {
         current(class, ROWS, l, c)?;
         c.extend([W::LocalSet(value), W::Else]);
         field(class, BUFFER, 0, c);
         c.extend([W::LocalSet(value), W::End, W::LocalGet(value)]);
+        if name == "columnUpdated" {
+            c.extend([
+                cast(array),
+                W::ArrayLen,
+                W::LocalGet(width),
+                W::I32GtU,
+                W::If(BlockType::Result(I)),
+                W::LocalGet(value),
+                cast(array),
+                W::LocalGet(width),
+                W::LocalGet(col),
+                W::I32Add,
+                W::ArrayGet(array),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::Else,
+                W::I32Const(0),
+                W::End,
+            ]);
+            return Ok(vec![I, PAYLOAD, I]);
+        }
     }
     c.extend([cast(array), W::LocalGet(col)]);
     if write {
@@ -295,5 +335,5 @@ pub(super) fn access<R: Read + Seek>(
             }
         }
     }
-    Ok(vec![I, PAYLOAD])
+    Ok(vec![I, PAYLOAD, I])
 }

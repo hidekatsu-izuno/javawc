@@ -3,7 +3,6 @@
 mod providers;
 
 use super::*;
-use crate::wasm::archive_runtime::charsets::registry;
 use crate::wasm::bytecode::{
     collections::{self, Class as Collection},
     concat::word,
@@ -132,25 +131,18 @@ pub(super) fn aliases<R: Read + Seek>(
     ]);
     field(class, 0, 0, code);
     code.push(W::LocalSet(NAME));
-    let equals = linker.string_equals();
-    for entry in &registry(linker.classes.target_release()).entries {
-        code.extend([
-            W::LocalGet(NAME),
-            W::Call(word(entry.name, linker)),
-            W::Call(equals),
-            W::If(BlockType::Empty),
-        ]);
-        for alias in &entry.aliases {
-            code.extend([
-                W::LocalGet(SET),
-                W::Call(word(alias, linker)),
-                W::Call(add),
-                W::Drop,
-            ]);
-        }
-        code.push(W::End);
-    }
-    code.push(W::Else);
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    code.extend(standard::text(NAME, string, chars));
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(0),
+        W::ArrayNewDefault(array),
+        W::StructNewDefault(string),
+        W::Call(linker.import(Import::CharsetAliases)),
+        W::LocalSet(INPUT),
+        W::End,
+    ]);
     for_alias(array, INPUT, LOCALS, code, |code| {
         code.extend([
             W::LocalGet(SET),
@@ -159,7 +151,6 @@ pub(super) fn aliases<R: Read + Seek>(
             W::Drop,
         ]);
     });
-    code.push(W::End);
     let immutable = static_call(
         class,
         Builtin::Collections(Collection::Collections),
@@ -316,7 +307,11 @@ pub(super) fn lookup<R: Read + Seek>(
     code.extend(standard::text(0, string, chars));
     code.extend([
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::JavaCharsetName)),
+        W::I32Const(-1),
+        W::Call(linker.import(Import::CharsetEntry)),
+        W::LocalSet(COUNT),
+        W::LocalSet(KIND),
+        W::LocalSet(SLOT),
         W::LocalTee(NAME),
         W::RefIsNull,
         W::If(BlockType::Empty),
@@ -345,13 +340,20 @@ pub(super) fn lookup<R: Read + Seek>(
         W::StructNew(string),
         W::LocalSet(NAME),
     ]);
-    resolved(NAME, linker, code);
+    resolved(NAME, linker, code)?;
     code.extend([W::LocalSet(NAME), W::End]);
     if let Some(cache) = cache {
         cache.insert(code);
     }
     code.push(W::LocalGet(NAME));
-    Ok(vec![PAYLOAD; if cache.is_some() { 3 } else { 1 }])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ])
 }
 
 pub(super) fn available<R: Read + Seek>(
@@ -399,18 +401,51 @@ pub(super) fn available<R: Read + Seek>(
         ]);
     }
     code.push(W::Call(init));
-    for entry in &registry(linker.classes.target_release()).entries {
-        let name = word(entry.name, linker);
-        code.extend([W::LocalGet(0), W::Call(name), W::Call(name), W::LocalSet(1)]);
-        registered(entry.name, 1, linker, code);
-        code.extend([W::Call(put), W::Drop]);
-    }
+    template("[C", linker, code)?;
+    code.extend([
+        W::LocalSet(2),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(2),
+        cast(linker.classes.load("[C")?),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::LocalGet(SLOT),
+        W::Call(linker.import(Import::CharsetEntry)),
+        W::LocalSet(COUNT),
+        W::LocalSet(KIND),
+        W::LocalSet(SLOT),
+        cast(linker.classes.load("[C")?),
+        W::StructNew(linker.runtime_string()),
+        W::LocalSet(1),
+        W::LocalGet(0),
+        W::LocalGet(1),
+    ]);
+    resolved(1, linker, code)?;
+    code.extend([
+        W::Call(put),
+        W::Drop,
+        W::LocalGet(SLOT),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(SLOT),
+        W::LocalGet(COUNT),
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+    ]);
     let providers = linker.classes.declares_charset_provider();
     if providers {
         providers::enumerate(class, linker, code)?;
     }
     code.extend([W::LocalGet(0), W::Call(wrap)]);
-    Ok(vec![PAYLOAD; if providers { 4 } else { 2 }])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ])
 }
 
 pub(super) fn default_charset<R: Read + Seek>(
@@ -426,70 +461,103 @@ pub(super) fn default_charset<R: Read + Seek>(
         W::StructNew(string),
         W::LocalSet(0),
     ]);
-    resolved(0, linker, code);
+    code.extend(standard::text(0, string, linker.classes.load("[C")?));
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(-1),
+        W::Call(linker.import(Import::CharsetEntry)),
+        W::LocalSet(COUNT),
+        W::LocalSet(KIND),
+        W::LocalSet(SLOT),
+        W::Drop,
+    ]);
+    resolved(0, linker, code)?;
     code.extend([W::GlobalSet(slot), W::End, W::GlobalGet(slot)]);
-    Ok(vec![PAYLOAD])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+    ])
 }
 
-fn registered<R: Read + Seek>(
-    canonical: &'static str,
+// Shared local layout in lookup, availableCharsets and defaultCharset.
+const SLOT: u32 = 4;
+const KIND: u32 = 5;
+const COUNT: u32 = 6;
+
+fn resolved<R: Read + Seek>(
     name: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
-    let charset = instance(Charset, linker);
-    if let Some(standard) = charsets(linker.classes.target_release())
-        .iter()
-        .find(|s| s.replace('_', "-") == canonical)
-    {
-        let constant = linker.object_constant(Builtin::Document(StandardCharsets), standard);
-        code.extend([
-            W::Call(linker.initialize(constant.owner)),
-            W::GlobalGet(constant.index),
-        ]);
-    } else {
-        let slot = linker.charset_instance(canonical);
-        code.extend([
-            W::GlobalGet(slot),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::LocalGet(name),
-        ]);
-        if let Some(kind) = registry(linker.classes.target_release()).encoding_kind(canonical) {
-            code.extend([W::I32Const(kind), W::RefI31]);
-        } else {
-            code.push(W::RefNull(NULL_REF));
-        }
-        code.extend([
-            W::StructNew(charset),
-            W::GlobalSet(slot),
-            W::End,
-            W::GlobalGet(slot),
-        ]);
-    }
-}
-
-fn resolved<R: Read + Seek>(name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+) -> Result<()> {
     let equals = linker.string_equals();
     let charset = instance(Charset, linker);
+    let array = linker.classes.load("[Ljava/nio/charset/Charset;")?;
+    let cache = linker.charset_instances(array);
     code.push(W::Block(BlockType::Result(PAYLOAD)));
-    for entry in &registry(linker.classes.target_release()).entries {
+    for &standard in charsets(linker.classes.target_release()) {
+        let constant = linker.object_constant(Builtin::Document(StandardCharsets), standard);
         code.extend([
             W::LocalGet(name),
-            W::Call(word(entry.name, linker)),
+            W::Call(word(&standard.replace('_', "-"), linker)),
             W::Call(equals),
             W::If(BlockType::Empty),
+            W::Call(linker.initialize(constant.owner)),
+            W::GlobalGet(constant.index),
+            W::Br(1),
+            W::End,
         ]);
-        registered(entry.name, name, linker, code);
-        code.extend([W::Br(1), W::End]);
     }
-    // Startup encoding can come from a host setting outside this release's registry.
     code.extend([
+        W::LocalGet(SLOT),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
         W::LocalGet(name),
         W::RefNull(NULL_REF),
         W::StructNew(charset),
+        W::Br(1),
+        W::End,
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::ArrayNewDefault(array),
+        W::GlobalSet(cache),
+        W::End,
+        W::GlobalGet(cache),
+        cast(array),
+        W::LocalGet(SLOT),
+        W::ArrayGet(array),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::GlobalGet(cache),
+        cast(array),
+        W::LocalGet(SLOT),
+        W::LocalGet(name),
+        W::LocalGet(KIND),
+        W::I32Const(0),
+        W::I32GeS,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(KIND),
+        W::RefI31,
+        W::Else,
+        W::RefNull(NULL_REF),
+        W::End,
+        W::StructNew(charset),
+        W::ArraySet(array),
+        W::End,
+        W::GlobalGet(cache),
+        cast(array),
+        W::LocalGet(SLOT),
+        W::ArrayGet(array),
         W::End,
     ]);
+    Ok(())
 }
 
 fn validate_name<R: Read + Seek>(chars: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

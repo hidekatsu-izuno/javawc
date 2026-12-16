@@ -1,5 +1,7 @@
 //! Host-side parsing and formatting for Java MessageFormat.
 
+pub(super) mod attributes;
+mod choice;
 mod decimal_format;
 mod decimal_symbols;
 mod list;
@@ -40,6 +42,8 @@ pub(super) fn link<T: 'static>(
         temporal::render::<T>,
     )?;
     linker.func_wrap(MODULE, Import::MessageList.name(), list::pattern::<T>)?;
+    attributes::link(linker)?;
+    choice::link(linker)?;
     decimal_symbols::link(linker)?;
     decimal_format::link(linker)?;
     linker.func_wrap(
@@ -81,6 +85,27 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::MessageDateState.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, step: i32, template: GuestArray| -> Result<_> {
+            let Some(Part::Argument {
+                format: Format::Date(date),
+                ..
+            }) = program(&caller, &handle)?.parts.get(step as usize)
+            else {
+                wasmtime::bail!("invalid message date position");
+            };
+            let (program, rules) = date.snapshot();
+            let id = char_array(&mut caller, &template, rules.id().iter().copied())?;
+            let state = std::sync::Arc::new(std::sync::Mutex::new(rules));
+            Ok((
+                ExternRef::new(&mut caller, program)?,
+                id,
+                ExternRef::new(&mut caller, state)?,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::MessageDefault.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -115,6 +140,25 @@ pub(super) fn link<T: 'static>(
                 }) => {
                     let raw = date.raw.clone();
                     Ok((0, None, Some(char_array(&mut caller, &template, raw)?)))
+                }
+                Some(Part::Argument {
+                    format: Format::Choice(choice),
+                    ..
+                }) => {
+                    let value = choice.clone();
+                    Ok((3, Some(ExternRef::new(&mut caller, value)?), None))
+                }
+                Some(Part::Argument {
+                    format: format @ (Format::List(_) | Format::Temporal(_)),
+                    ..
+                }) => {
+                    let tag = if matches!(format, Format::List(_)) {
+                        4
+                    } else {
+                        5
+                    };
+                    let adapter = Program::adapter(format);
+                    Ok((tag, Some(ExternRef::new(&mut caller, adapter)?), None))
                 }
                 _ => Ok((0, None, None)),
             }
@@ -202,7 +246,34 @@ pub(super) fn link<T: 'static>(
         Import::MessageRender.name(),
         move |caller: Caller<'_, T>, handle, template, index, integral, bits, locale, release| {
             render(
-                caller, handle, template, index, integral, bits, locale, release, runtime,
+                caller, handle, template, index, integral, bits, locale, release, runtime, None,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::MessageRenderAttributed.name(),
+        move |caller: Caller<'_, T>,
+              handle,
+              template,
+              index,
+              integral,
+              bits,
+              locale,
+              release,
+              runs,
+              offset| {
+            render(
+                caller,
+                handle,
+                template,
+                index,
+                integral,
+                bits,
+                locale,
+                release,
+                runtime,
+                Some((runs, offset)),
             )
         },
     )?;
@@ -306,6 +377,19 @@ fn slot_pattern<T>(
     let Some(data) = reference.data(&*caller)? else {
         return Ok(Vec::new());
     };
+    if let Some(adapter) = data.downcast_ref::<Program>() {
+        let mut result = Vec::new();
+        if let [Part::Argument { format, .. }] = adapter.parts.as_slice() {
+            format.write_pattern(&mut result);
+        }
+        return Ok(result);
+    }
+    if let Some(choice) = data.downcast_ref::<pattern::Choice>() {
+        return Ok(",choice,"
+            .encode_utf16()
+            .chain(choice.pattern.iter().copied())
+            .collect());
+    }
     if let Some(decimal) = data.downcast_ref::<number::Decimal>() {
         let symbols = location.map(|loc| number::symbols(release, loc));
         return Ok(decimal
@@ -339,6 +423,27 @@ fn program<'a, T>(caller: &'a Caller<'_, T>, handle: &'a Handle) -> Result<&'a P
         .context("invalid message format program")
 }
 
+fn date_text<T>(
+    caller: &Caller<'_, T>,
+    date: &MessageDate,
+    bits: i64,
+    attributes: Option<(Handle, i32)>,
+) -> Result<Vec<u16>> {
+    if let Some((handle, offset)) = attributes {
+        let mut runs = attributes::runs(caller, &handle)?;
+        Ok(date.attributed(bits, |field, start, end| {
+            runs.add(
+                abi::DATE_BASE + field as usize,
+                offset + start,
+                offset + end,
+                0,
+            )
+        }))
+    } else {
+        Ok(date.render(bits))
+    }
+}
+
 fn render<T>(
     mut caller: Caller<'_, T>,
     handle: Handle,
@@ -349,6 +454,7 @@ fn render<T>(
     locale: Option<Object>,
     release: i32,
     runtime: fn(&mut T) -> &mut Runtime,
+    attributes: Option<(Handle, i32)>,
 ) -> Result<Option<GuestArray>> {
     let location = locale
         .as_ref()
@@ -384,7 +490,7 @@ fn render<T>(
         Part::Argument {
             format: Format::Date(date),
             ..
-        } => date.render(bits),
+        } => date_text(&caller, date, bits, attributes)?,
         Part::Argument {
             format: Format::Plain,
             ..
@@ -392,9 +498,9 @@ fn render<T>(
             let Some(location) = location else {
                 return Ok(None);
             };
-            MessageDate::new(runtime(caller.data_mut()), release, &location, None, &[])
-                .map_err(wasmtime::Error::msg)?
-                .render(bits)
+            let date = MessageDate::new(runtime(caller.data_mut()), release, &location, None, &[])
+                .map_err(wasmtime::Error::msg)?;
+            date_text(&caller, &date, bits, attributes)?
         }
         Part::Argument { format, .. } => {
             let Some(location) = location else {
@@ -404,7 +510,21 @@ fn render<T>(
                 Format::Number(style) => style,
                 _ => &Style::Number,
             };
-            let text = number::symbols(release, &location).format(style, number);
+            let symbols = number::symbols(release, &location);
+            let text = if let Some((handle, offset)) = attributes {
+                let mut pos = number::Position::all();
+                let text = symbols
+                    .decimal(style)
+                    .format_positioned(symbols, number, &mut pos)
+                    .context("invalid message number")?;
+                let mut runs = attributes::runs(&caller, &handle)?;
+                for (field, start, end) in pos.spans(&text) {
+                    runs.add(field, offset + start, offset + end, 0);
+                }
+                text
+            } else {
+                symbols.format(style, number)
+            };
             text.encode_utf16().collect()
         }
         Part::Literal(_) => unreachable!("literal message format position"),

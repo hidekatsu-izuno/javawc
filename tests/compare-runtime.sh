@@ -730,7 +730,7 @@ PYZIP
         runner=(python3 tests/fixtures/http_route_pool.py)
     elif [[ $name == HttpKeepAliveProbe ]]; then
         runner=(python3 tests/fixtures/http_keep_alive.py)
-    elif [[ $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe || $name == HttpRedirectTargetProbe || $name == UrlRedirectTargetProbe ]]; then
+    elif [[ $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlHeaderMapProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe || $name == HttpRedirectTargetProbe || $name == UrlRedirectTargetProbe || $name == UrlRedirectAddressProbe || $name == UrlRedirectLimitProbe ]]; then
         runner=(python3 tests/fixtures/cross_image_http.py)
     elif [[ $name == Http2HeaderSizeProbe || $name == Http2TargetProbe || $name == Http2PushProbe || $name == Http2LatePushProbe || $name == Http2PublisherPushProbe ]]; then
         runner=(python3 tests/fixtures/http2_push.py)
@@ -775,12 +775,47 @@ PYZIP
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
     case "$name" in
         ArchiveConstructorProbe|ArchiveClassArrayProbe)
+            if [[ $name == ArchiveConstructorProbe ]]; then
+                python3 - "$dir/app.wasm" <<'PYCTOR'
+import pathlib, sys
+frames = pathlib.Path(sys.argv[1]).read_bytes().count(b'["ArchiveConstructorProbe$Application","<init>",')
+if frames != 1:
+    sys.exit(f"Expected only the no-argument Application constructor, found {frames}")
+PYCTOR
+            fi
             # Neither closed list can construct unrelated request controllers.
             echo "$name Wasm bytes: $(wc -c <"$dir/app.wasm")"
             if LC_ALL=C grep -aFq 'servlet-request-control' "$dir/app.wasm"; then
                 echo "A closed constructor list linked the Servlet request controller" >&2
                 return 1
             fi ;;
+        ArchiveConstructorOpenProbe|ArchiveConstructorParametersProbe)
+            echo "$name Wasm bytes: $(wc -c <"$dir/app.wasm")"
+            if [[ $name == ArchiveConstructorParametersProbe ]]; then
+                python3 - "$dir/app.wasm" <<'PYCTOR'
+import pathlib, sys
+frames = pathlib.Path(sys.argv[1]).read_bytes().count(b'["ArchiveConstructorParametersProbe$Target","<init>",')
+if frames != 2:
+    sys.exit(f"Expected only the two requested Target constructors, found {frames}")
+PYCTOR
+            fi ;;
+        MethodParametersLookupProbe)
+            echo "$name Wasm bytes: $(wc -c <"$dir/app.wasm")"
+            # A return-type bridge and a mutable parameter array both require
+            # two entries. The other lookups each have one eligible overload.
+            python3 - "$dir/app.wasm" <<'PYMETHOD'
+import pathlib, sys
+wasm = pathlib.Path(sys.argv[1]).read_bytes()
+for owner, method, expected in [
+    ("Child", "read", 2), ("Child", "select", 2),
+    ("Base", "join", 1), ("Child", "hidden", 1),
+]:
+    prefix = f'["MethodParametersLookupProbe${owner}","{method}",'.encode()
+    count = wasm.count(prefix)
+    if count != expected:
+        sys.exit(f"Expected {expected} frames for {owner}.{method}, found {count}")
+PYMETHOD
+            ;;
         JmxStandardProbe)
             # String literals can survive pruning. Count compiled Java frames instead.
             python3 - "$dir/app.wasm" <<'PYJMX'
@@ -913,6 +948,13 @@ PYJMX
         "$cli" run "$dir/app.wasm" -- check-compilation >"$dir/actual"
     else
         "${runner[@]}" "$cli" run "$dir/app.wasm" -- >"$dir/actual"
+    fi
+    if [[ $name == UrlRedirectLimitProbe && $version == 25 ]]; then
+        local limit
+        for limit in 0 -1 0x3 invalid; do
+            "${runner[@]}" "$reference_java" -jar "$dir/app.jar" "$limit" >>"$dir/reference"
+            "${runner[@]}" "$cli" run "$dir/app.wasm" -- "$limit" >>"$dir/actual"
+        done
     fi
     if [[ $name == WebSocketTargetProbe || $name == WebSocketValidationProbe ]]; then
         local allow=-Djdk.httpclient.allowRestrictedHeaders=host,connection
@@ -1406,12 +1448,14 @@ if [[ ${1:-} == --archive-constructors ]]; then
     release=8 compare_probe ArchiveConstructorProbe
     release=8 compare_probe ArchiveClassArrayProbe
     release=8 compare_probe ArchiveConstructorOpenProbe
+    release=8 compare_probe ArchiveConstructorParametersProbe
     exit 0
 fi
 
 if [[ ${1:-} == --branch-reflection ]]; then
     release=8 compare_probe BranchReflectionProbe
     release=8 compare_probe BranchReflectionFallbackProbe
+    release=8 compare_probe MethodParametersLookupProbe
     exit 0
 fi
 
@@ -1502,9 +1546,15 @@ if [[ ${1:-} == --handle-initialization ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --reflect-validation ]]; then
+    release=8 compare_probe ReflectValidationProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --reflect-initialization ]]; then
     release=8 compare_probe ReflectInitializationProbe
     release=8 compare_probe ReflectInitializationTraceProbe
+    release=8 compare_probe ReflectConstructorTraceProbe
     release=8 compare_probe MemberLiteralLookupProbe 'MemberLiteralLookupProbe$Missing' missing
     exit 0
 fi
@@ -1804,11 +1854,14 @@ if [[ ${1:-} == --message-format ]]; then
     release=8
     compare_probe MessageFormatProbe
     compare_probe MessageSlotsProbe
+    compare_probe MessageChoiceProbe
+    compare_probe MessageAttributeProbe
     compare_probe MessageDateProbe
     if (( version >= 25 )); then
         compare_probe MessageCompactProbe
         release=25 compare_probe MessageTemporalProbe
         release=25 compare_probe MessageListProbe
+        release=25 compare_probe MessageAdapterProbe
     fi
     if (( version >= 17 )); then
         release=17 compare_probe CompactNumberProbe
@@ -1921,7 +1974,7 @@ if [[ ${1:-} == --charset-coders ]]; then
 fi
 
 if [[ ${1:-} == --sax-api ]]; then
-    for probe in SaxLegacyProbe SaxExtensionProbe SaxHelpersProbe SaxFilterProbe; do
+    for probe in SaxLegacyProbe SaxExtensionProbe SaxHelpersProbe SaxFilterProbe SaxExternalEntityProbe SaxAttributeTypesProbe SaxNamespaceDefaultsProbe SaxEntityEventsProbe SaxNestedEntityProbe; do
         release=8 compare_probe "$probe"
     done
     exit 0
@@ -1931,6 +1984,32 @@ if [[ ${1:-} == --dom-api ]]; then
     for probe in DomLevel3Probe DomDtdProbe DomLoadSaveProbe DomRangeEditProbe; do
         release=8 compare_probe "$probe"
     done
+    exit 0
+fi
+
+if [[ ${1:-} == --builder-replace ]]; then
+    release=8 compare_probe BuilderReplaceProbe
+    release=8 compare_probe StringBuilderDeleteProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-header-map ]]; then
+    release=8 compare_probe UrlHeaderMapProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-properties ]]; then
+    release=8 compare_probe UrlPropertiesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --abstract-split ]]; then
+    release=8 compare_probe AbstractSplitProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --sequence-streams ]]; then
+    release=8 compare_probe IntStreamUnicodeProbe
     exit 0
 fi
 
@@ -2010,10 +2089,58 @@ MODULE
     exit 0
 fi
 
+if [[ ${1:-} == --gb18030 ]]; then
+    release=8 compare_probe Gb18030Probe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-bom ]]; then
+    release=8 compare_probe CharsetBomProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-host ]]; then
+    release=8 compare_probe HostCharsetProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --jis0213 ]]; then
+    release=8 compare_probe Jis0213Probe
+    exit 0
+fi
+
+if [[ ${1:-} == --iscii ]]; then
+    release=8 compare_probe IsciiProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --iso2022 ]]; then
+    release=8 compare_probe Iso2022Probe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-tables ]]; then
+    release=8 compare_probe Iso2022Probe
+    release=8 compare_probe IsciiProbe
+    release=8 compare_probe Jis0213Probe
+    release=8 compare_probe HostCharsetProbe
+    release=8 compare_probe CharsetBomProbe
+    release=8 compare_probe Gb18030Probe
+    release=8 compare_probe SingleByteProbe
+    release=8 compare_probe DoubleByteProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --double-byte ]]; then
+    release=8 compare_probe DoubleByteProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --charset-registry ]]; then
     release=8 compare_probe UnmodifiableSortedMapProbe
     release=8 compare_probe CharsetRegistryProbe
     release=8 compare_probe CharsetAliasesProbe
+    release=8 compare_probe SingleByteProbe
     exit 0
 fi
 
@@ -2188,6 +2315,16 @@ fi
 
 if [[ ${1:-} == --final-override ]]; then
     release=8 compare_probe FinalOverrideProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-redirect-limit ]]; then
+    release=8 compare_probe UrlRedirectLimitProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --url-redirect-address ]]; then
+    release=8 compare_probe UrlRedirectAddressProbe
     exit 0
 fi
 

@@ -16,6 +16,8 @@ enum Method {
 }
 
 struct Output<'a> {
+    validator_output: bool,
+    validation_alias: Option<String>,
     text: String,
     method: Method,
     encoding: Encoding,
@@ -40,6 +42,22 @@ pub(super) fn serialize(
     root: Id,
     dom_source: bool,
     options: &Options,
+) -> Option<(String, Encoding)> {
+    render(tree, root, dom_source, options, false)
+}
+
+pub(super) fn schema_input(tree: &Tree, root: Id) -> Option<String> {
+    let mut options = Options::default();
+    options.properties.insert("method".into(), "xml".into());
+    render(tree, root, true, &options, true).map(|(text, _)| text)
+}
+
+fn render(
+    tree: &Tree,
+    root: Id,
+    dom_source: bool,
+    options: &Options,
+    validating: bool,
 ) -> Option<(String, Encoding)> {
     let document = tree.nodes[root].code() == doc::DOCUMENT;
     let kind = match options.explicit("method") {
@@ -100,6 +118,25 @@ pub(super) fn serialize(
         .and_then(|amount| amount.parse::<usize>().ok())
         .unwrap_or(4);
     let mut output = Output {
+        validator_output: options.validator_output,
+        validation_alias: validating.then(|| {
+            let prefixes: std::collections::HashSet<_> = tree
+                .nodes
+                .iter()
+                .filter_map(|node| {
+                    if let Kind::Attribute(a) = &node.kind {
+                        declaration_prefix(&a.name)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let mut alias = String::from("javawcXsi");
+            while prefixes.contains(alias.as_str()) {
+                alias.push('_');
+            }
+            alias
+        }),
         text: String::new(),
         method: kind,
         encoding,
@@ -139,7 +176,7 @@ pub(super) fn serialize(
             }
         }
     } else {
-        output.walk(tree, root)?;
+        output.walk(tree, root, options)?;
     }
     if output.indent != 0 && !output.text.is_empty() && !output.text.ends_with('\n') {
         output.text.push('\n');
@@ -148,7 +185,7 @@ pub(super) fn serialize(
 }
 
 impl Output<'_> {
-    fn walk(&mut self, tree: &Tree, root: Id) -> Option<()> {
+    fn walk(&mut self, tree: &Tree, root: Id, options: &Options) -> Option<()> {
         let mut inherited = Namespaces::new();
         let mut inherited_preserve = false;
         let ancestors: Vec<_> =
@@ -163,7 +200,14 @@ impl Output<'_> {
         let mut entering = true;
         loop {
             let node = &tree.nodes[cursor];
-            if entering {
+            // LS skips the wrapper for both FILTER_SKIP and FILTER_REJECT.
+            // Descendants still participate in the output and namespace fixup.
+            if options.omitted.contains(&cursor) {
+                if entering && let Some(child) = node.first {
+                    cursor = child;
+                    continue;
+                }
+            } else if entering {
                 let parent = frames.last();
                 let parent_indent = parent.is_some_and(|parent| parent.indent_children);
                 if parent_indent
@@ -297,6 +341,21 @@ impl Output<'_> {
                 .iter()
                 .map(|(prefix, namespace)| (prefix.clone(), namespace.clone())),
         );
+        // The fastxml validator looks for the literal attribute xsi:type.
+        // Reserve that prefix in the validation copy, including when the
+        // document uses it for application names or the type QName itself.
+        const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
+        let alias = self
+            .validation_alias
+            .as_ref()
+            .filter(|_| scope.get("xsi").is_some_and(|ns| ns != XSI))
+            .cloned();
+        let alias = alias.as_deref();
+        if let Some(alias) = alias
+            && let Some(uri) = declarations.remove("xsi")
+        {
+            declarations.insert(alias.to_owned(), uri);
+        }
         let mut used = Namespaces::new();
         let (prefix, local) = split_name(&name.qualified);
         let prefix = prefix.unwrap_or_default();
@@ -306,13 +365,25 @@ impl Output<'_> {
                 .flatten()
         });
         let namespace = namespace.unwrap_or_default().to_owned();
+        let prefix = if prefix == "xsi" {
+            alias.unwrap_or(prefix)
+        } else {
+            prefix
+        };
         self.bind(prefix, &namespace, rendered, &mut declarations, &mut used)?;
-        let qualified = name.qualified.to_string();
+        let qualified = if Some(prefix) == alias {
+            format!("{prefix}:{local}")
+        } else {
+            name.qualified.to_string()
+        };
 
         let mut attributes = Vec::new();
         for &attribute in tree.nodes[id].attributes() {
             let name = &tree.attribute(attribute).name;
-            if declaration_prefix(name).is_some() {
+            // The OpenJDK StreamValidatorHelper forwards element names but
+            // reports no ordinary attributes to its TransformerHandler.
+            // Keep the original attributes until after schema validation.
+            if self.validator_output || declaration_prefix(name).is_some() {
                 continue;
             }
             let (existing, local) = split_name(&name.qualified);
@@ -322,6 +393,13 @@ impl Output<'_> {
                 .or_else(|| existing.and_then(|prefix| scope.get(prefix).map(String::as_str)));
             let attribute_name =
                 if let Some(namespace) = namespace.filter(|value| !value.is_empty()) {
+                    let existing = if self.validation_alias.is_some() && namespace == XSI {
+                        Some("xsi")
+                    } else if existing == Some("xsi") {
+                        alias.or(existing)
+                    } else {
+                        existing
+                    };
                     let prefix = match existing
                         .filter(|prefix| used.get(*prefix).is_none_or(|value| value == namespace))
                     {
@@ -338,14 +416,22 @@ impl Output<'_> {
                 } else {
                     name.qualified.to_string()
                 };
-            let value = String::from_utf16(&tree.attribute_value(attribute)).ok()?;
+            let mut value = String::from_utf16(&tree.attribute_value(attribute)).ok()?;
+            if attribute_name == "xsi:type"
+                && let Some(alias) = alias
+                && let Some(local) = value.trim().strip_prefix("xsi:")
+            {
+                value = format!("{alias}:{local}");
+            }
             attributes.push((attribute_name, value));
         }
-        scope.extend(
-            declarations
-                .iter()
-                .map(|(prefix, namespace)| (prefix.clone(), namespace.clone())),
-        );
+        if self.validation_alias.is_none() {
+            scope.extend(
+                declarations
+                    .iter()
+                    .map(|(prefix, namespace)| (prefix.clone(), namespace.clone())),
+            );
+        }
         if let Some((system, public)) = self.doctype.take() {
             self.text.push_str("<!DOCTYPE ");
             self.verbatim(&qualified)?;

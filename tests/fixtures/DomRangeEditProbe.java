@@ -357,7 +357,7 @@ public final class DomRangeEditProbe {
         r.setEnd(right.getFirstChild(), 2);
         Range other = range(d);
         other.selectNode(middle);
-        for (short i = 0; i < 4; i++) System.out.println("compare " + r.compareBoundaryPoints(i, other));
+        for (short i = -1; i <= 4; i++) System.out.println("compare " + r.compareBoundaryPoints(i, other));
         DocumentFragment copy = r.cloneContents();
         System.out.println(copy.getTextContent() + ":" + ((Element)copy.getFirstChild()).getAttribute("key")
                 + ":" + (copy.getFirstChild().getNextSibling() == middle) + ":" + root.getTextContent());

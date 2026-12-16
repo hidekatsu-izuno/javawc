@@ -1,7 +1,7 @@
 //! Partial reads stop at the last requested Adam7 pass. PNG shares one
 //! Deflate stream across passes, so preceding pass rows must be consumed.
 use super::*;
-use gray_png::Gray;
+use gray_png::Samples;
 use javawc::wasm::archive_runtime::image_storage::{SPARSE_RGB, SPARSE_SAMPLE};
 use png::ColorType;
 
@@ -40,14 +40,19 @@ pub(super) fn read<T>(
     let failed = || (template, 0, 0, 0, 0, -1);
     let existing = options[10] > 0;
     let target = options[12];
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
-    // Packed gray and 16-bit gray samples have a native Wasm raster.
-    if src.data[25] != 0 {
-        decoder.set_transformations(png::Transformations::normalize_to_color8());
-    }
-    let Ok(mut reader) = decoder.read_info() else {
-        return Ok(failed());
-    };
+    let (mut reader, sample_kind) =
+        if let Some((reader, kind)) = Samples::reader(&src.data, existing) {
+            (reader, Some(kind))
+        } else {
+            let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
+            if src.data[25] != 0 {
+                decoder.set_transformations(png::Transformations::normalize_to_color8());
+            }
+            let Ok(reader) = decoder.read_info() else {
+                return Ok(failed());
+            };
+            (reader, None)
+        };
     let info = reader.info();
     let (width, height) = (src.width as usize, src.height as usize);
     if info.size() != (width as u32, height as u32)
@@ -57,14 +62,13 @@ pub(super) fn read<T>(
         return Ok(failed());
     }
     let (color, depth) = reader.output_color_type();
-    let gray = color == ColorType::Grayscale && info.trns.is_none();
+    let raw = sample_kind.is_some();
     let transparency = info.trns.as_deref().and_then(|key| match key {
         [v] => Some(i32::from(*v)),
         [hi, lo] => Some(i32::from(u16::from_be_bytes([*hi, *lo]))),
         _ => None,
     });
-    let kind = if gray {
-        let kind = Gray::kind(depth);
+    let kind = if let Some(kind) = sample_kind {
         if existing && !matches!(target, 10..=15) {
             return Ok((template, 0, 0, 0, 0, -2));
         }
@@ -72,10 +76,10 @@ pub(super) fn read<T>(
             return Ok(failed());
         }
         kind
-    } else if !existing && src.data[24] == 8 && matches!(src.data[25], 2 | 6) && target != 0 {
-        match (src.data[25], target) {
-            (2, 1 | 4 | 5) | (6, 2 | 6) => target,
-            _ => return Ok(failed()),
+    } else if src.data[24] == 8 && matches!(src.data[25], 2 | 6) {
+        match src.png_destination(info.trns.is_some(), existing, target) {
+            Ok(kind) => kind,
+            Err(status) => return Ok((template, 0, 0, 0, 0, status)),
         }
     } else if matches!(color, ColorType::Rgb) {
         5
@@ -146,10 +150,10 @@ pub(super) fn read<T>(
                     let sx = x.start + (first + i) * x.step;
                     let px = &mut chunk[i];
                     let col = sx / dx;
-                    *px = if gray {
-                        let value = Gray::row_sample(kind, data, col);
+                    *px = if raw {
+                        let value = Samples::row_sample(kind, data, col);
                         if existing {
-                            Gray::scale(kind, value, target)
+                            Samples::scale(kind, value, target)
                         } else {
                             value
                         }
@@ -164,9 +168,9 @@ pub(super) fn read<T>(
                                 (data[pos], data[pos], data[pos], data[pos + 1])
                             }
                             ColorType::Grayscale => {
-                                let value = Gray::row_sample(Gray::kind(depth), data, col);
+                                let value = Samples::row_sample(Samples::kind(depth), data, col);
                                 let transparent = transparency == Some(value);
-                                let v = Gray::scale(Gray::kind(depth), value, 10) as u8;
+                                let v = Samples::scale(Samples::kind(depth), value, 10) as u8;
                                 (v, v, v, if transparent { 0 } else { 255 })
                             }
                             _ => return Ok(failed()),
@@ -184,7 +188,7 @@ pub(super) fn read<T>(
     }
     let status = if !existing {
         kind
-    } else if gray {
+    } else if raw {
         SPARSE_SAMPLE
     } else {
         SPARSE_RGB

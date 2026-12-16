@@ -3,6 +3,7 @@
 use super::super::{Runtime, date_format::MessageDate};
 use super::list::{Kind, List};
 use super::number::{self, Decimal, Style};
+use std::sync::Arc;
 
 pub(super) struct Context<'a> {
     pub runtime: &'a Runtime,
@@ -37,6 +38,7 @@ pub(super) struct Program {
     pub argument_count: usize,
     pub occurrences: usize,
     pub element_limit: usize,
+    quote_braces: bool,
 }
 
 pub(super) enum Part {
@@ -49,8 +51,8 @@ pub(super) enum Format {
     Number(Style),
     Choice(Choice),
     Date(Box<MessageDate>),
-    List(Box<List>),
-    Temporal(Box<super::temporal::Temporal>),
+    List(Arc<List>),
+    Temporal(Arc<super::temporal::Temporal>),
 }
 
 impl Format {
@@ -65,7 +67,7 @@ impl Format {
         }
     }
 
-    fn write_pattern(&self, result: &mut Vec<u16>) {
+    pub(super) fn write_pattern(&self, result: &mut Vec<u16>) {
         match self {
             Self::Plain | Self::Temporal(_) => {}
             Self::List(list) => result.extend(
@@ -93,6 +95,22 @@ impl Format {
 }
 
 impl Program {
+    // A format returned by getFormats() is independent of subsequent applyPattern calls.
+    pub(super) fn adapter(format: &Format) -> Self {
+        let format = match format {
+            Format::List(list) => Format::List(list.clone()),
+            Format::Temporal(temporal) => Format::Temporal(temporal.clone()),
+            _ => unreachable!(),
+        };
+        Self {
+            parts: vec![Part::Argument { index: 0, format }],
+            argument_count: 1,
+            occurrences: 1,
+            element_limit: 1,
+            quote_braces: true,
+        }
+    }
+
     pub fn compile(pattern: &[u16], ctx: &Context) -> Result<Self, Error> {
         let mut parts = Vec::new();
         let mut literal = Vec::new();
@@ -132,6 +150,7 @@ impl Program {
             argument_count,
             occurrences,
             element_limit: occurrences,
+            quote_braces: ctx.release >= 25,
         })
     }
 
@@ -143,16 +162,56 @@ impl Program {
                 Part::Argument { index, format } => {
                     result.push(OPEN);
                     result.extend(index.to_string().encode_utf16());
+                    let start = result.len();
                     if let Some(Some(value)) = overrides.get(step) {
                         result.extend_from_slice(value);
                     } else {
                         format.write_pattern(&mut result);
+                    }
+                    if self.quote_braces {
+                        quote_subpattern(&mut result, start);
                     }
                     result.push(CLOSE);
                 }
             }
         }
         result
+    }
+}
+
+// JDK 25 protects braces in embedded patterns, preserving existing quotes.
+// Rebuild only when an unquoted brace actually requires a change.
+fn quote_subpattern(output: &mut Vec<u16>, start: usize) {
+    let source = &output[start..];
+    if !source.iter().any(|c| matches!(*c, OPEN | CLOSE)) {
+        return;
+    }
+    let mut input = source.iter().copied().peekable();
+    let (mut quoted, mut emitting, mut changed) = (false, false, false);
+    let mut result = Vec::new();
+    while let Some(ch) = input.next() {
+        if ch == QUOTE {
+            if input.next_if_eq(&QUOTE).is_some() {
+                result.extend([QUOTE, QUOTE]);
+            } else {
+                quoted = !quoted;
+            }
+        } else {
+            let brace = matches!(ch, OPEN | CLOSE);
+            changed |= brace && !quoted;
+            if emitting != (quoted || brace) {
+                result.push(QUOTE);
+                emitting = !emitting;
+            }
+            result.push(ch);
+        }
+    }
+    if changed {
+        if emitting {
+            result.push(QUOTE);
+        }
+        output.truncate(start);
+        output.extend(result);
     }
 }
 
@@ -268,7 +327,7 @@ fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
                 Style::Custom(decimal, pattern)
             }
         })),
-        "choice" => Ok(Format::Choice(Choice::compile(style)?)),
+        "choice" => Ok(Format::Choice(Choice::compile(style, release)?)),
         "date" | "time" => {
             let location = ctx.location.ok_or_else(|| Error {
                 status: abi::NULL_LOCALE,
@@ -294,22 +353,23 @@ fn format(name: &[u16], style: &[u16], ctx: &Context) -> Result<Format, Error> {
                 status: abi::NULL_LOCALE,
                 message: vec![],
             })?;
-            Ok(Format::List(Box::new(List::new(location, kind))))
+            Ok(Format::List(Arc::new(List::new(location, kind))))
         }
         _ if release >= 25 => super::temporal::compile(&name, &keyword, style, ctx)?
-            .map(|value| Format::Temporal(Box::new(value)))
+            .map(|value| Format::Temporal(Arc::new(value)))
             .ok_or_else(|| Error::invalid(format!("unknown format type: {spelling}"))),
         _ => Err(Error::invalid(format!("unknown format type: {spelling}"))),
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Choice {
-    pattern: Vec<u16>,
+    pub pattern: Vec<u16>,
     arms: Vec<(f64, Vec<u16>)>,
 }
 
 impl Choice {
-    fn compile(pattern: &[u16]) -> Result<Self, Error> {
+    pub fn compile(pattern: &[u16], release: i32) -> Result<Self, Error> {
         let mut arms = Vec::new();
         let mut limit = None;
         let mut text = Vec::new();
@@ -357,10 +417,48 @@ impl Choice {
         if let Some(bound) = limit {
             arms.push((bound, text));
         }
-        Ok(Self {
-            pattern: pattern.to_vec(),
-            arms,
-        })
+        let mut pattern = Vec::new();
+        for (i, (bound, text)) in arms.iter().enumerate() {
+            if i > 0 {
+                pattern.push(b'|' as u16);
+            }
+            // Choose the shorter inclusive or exclusive representation.
+            let lower = bound.next_down();
+            let label = if bound.is_infinite() {
+                if bound.is_sign_negative() {
+                    "-∞<".into()
+                } else {
+                    "∞<".into()
+                }
+            } else {
+                let inclusive = (bound - bound.round_ties_even()).abs()
+                    < (lower - lower.round_ties_even()).abs();
+                let mut label = javawc::wasm::archive_runtime::floating_text_for_release(
+                    (if inclusive { *bound } else { lower }).to_bits() as i64,
+                    true,
+                    release as u16,
+                );
+                label.push(if inclusive { '#' } else { '<' });
+                label
+            };
+            pattern.extend(label.encode_utf16());
+            let quoted = text
+                .iter()
+                .any(|ch| matches!(ch, 0x23 | 0x3c | 0x2264 | 0x7c));
+            if quoted {
+                pattern.push(QUOTE);
+            }
+            for &ch in text {
+                pattern.push(ch);
+                if ch == QUOTE {
+                    pattern.push(QUOTE);
+                }
+            }
+            if quoted {
+                pattern.push(QUOTE);
+            }
+        }
+        Ok(Self { pattern, arms })
     }
 
     pub fn select(&self, value: f64) -> Option<&[u16]> {

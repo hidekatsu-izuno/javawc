@@ -70,6 +70,14 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if let Annotation(kind) = class {
+            // Annotation-specific exceptions have their own payload constructors.
+            if kind != super::super::annotation::Class::FormatError
+                || !matches!(descriptor, MESSAGE | MESSAGE_CAUSE | CAUSE)
+            {
+                return None;
+            }
+        }
         if class == Collections(super::super::collections::Class::IllformedLocaleException) {
             return None;
         }
@@ -198,6 +206,7 @@ impl Constructor {
         let cause_message = matches!(
             class,
             Throwable
+                | Annotation(super::super::annotation::Class::FormatError)
                 | Datatype(super::super::datatype::Class::ConfigException)
                 | Xpath(_)
                 | Exception
@@ -206,6 +215,7 @@ impl Constructor {
                 | Error
                 | BootstrapMethodError
                 | LambdaConversionException
+                | LayerInstantiationException
                 | ReflectiveOperationException
                 | IOException
                 | IllegalArgumentException

@@ -54,6 +54,13 @@ public class XmlCatalogProbe {
 
     public static void main(String[] args) throws Exception {
         features();
+        Path encoded = Path.of("encoded.xml");
+        String xml = "<?xml version='1.0' encoding='Shift_JIS'?>" + HEADER
+                + "<public publicId='-//Local//\u301c' uri='https://example.org/wave'/></catalog>";
+        Files.write(encoded, xml.getBytes("Shift_JIS"));
+        Catalog mapped = CatalogManager.catalog(CatalogFeatures.defaults(), encoded.toUri());
+        System.out.println(mapped.matchPublic("-//Local//\u301c"));
+        System.out.println(mapped.matchPublic("-//Local//\uff5e"));
         Files.writeString(Path.of("body.txt"), "resolved");
         Files.writeString(Path.of("extra.xml"), HEADER +
                 "<system systemId='urn:other' uri='https://example.org/extra'/></catalog>");

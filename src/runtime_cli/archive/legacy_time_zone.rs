@@ -30,6 +30,10 @@ pub(super) struct Rules {
 }
 
 impl Rules {
+    pub(super) fn id(&self) -> &[u16] {
+        &self.id
+    }
+
     fn new(id: &str, zone: TimeZone) -> Self {
         Self {
             id: id.encode_utf16().collect(),

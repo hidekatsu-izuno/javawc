@@ -4,6 +4,7 @@ mod errors;
 mod settings;
 mod sources;
 mod stax_copy;
+pub(super) mod system;
 
 use std::io::{Read, Seek};
 
@@ -42,9 +43,9 @@ const SECURE_PROCESSING: &str = "http://javax.xml.XMLConstants/feature/secure-pr
 
 const BYTE_STREAM: u32 = 0;
 const CHAR_STREAM: u32 = 1;
-const SYSTEM_ID: u32 = 2;
-const PUBLIC_ID: u32 = 3;
-const ENCODING: u32 = 4;
+pub(super) const SYSTEM_ID: u32 = 2;
+pub(super) const PUBLIC_ID: u32 = 3;
+pub(super) const ENCODING: u32 = 4;
 
 const OPTIONS: u32 = 0;
 const RESOLVER: u32 = 1;
@@ -570,7 +571,7 @@ fn check_sibling<R: Read + Seek>(
     Ok(())
 }
 
-fn chars<R: Read + Seek>(
+pub(super) fn chars<R: Read + Seek>(
     local: u32,
     nullable: bool,
     linker: &mut Linker<R>,
@@ -723,15 +724,20 @@ pub(super) fn read_source<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Result(EXTERN)),
     ]);
+    field(class, SYSTEM_ID, source, code);
+    code.extend([
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Result(EXTERN)),
+    ]);
     if required {
         throw(error, linker, code);
     } else {
-        field(class, SYSTEM_ID, source, code);
-        code.extend([W::RefIsNull, W::I32Eqz]);
-        reject(error, linker, code);
         code.push(NO_HANDLE);
     }
     code.push(W::Else);
+    system::read(class, input, scratch, linker, code)?;
+    code.extend([W::End, W::Else]);
     read_stream(input, scratch, false, linker, code)?;
     code.extend([W::End, W::Else]);
     read_stream(input, scratch, true, linker, code)?;
@@ -752,12 +758,7 @@ pub(super) fn parse_input<R: Read + Seek>(
     let encoding = input + 5;
     let uri = input + 6;
     let resolver = input + 7;
-    let public = input + 8;
-    let system = input + 9;
-    let absolute = input + 10;
-    let resolved = input + 11;
-    let external = input + 12;
-    let label = input + 13;
+    let error = input + 8;
     let source = instance(InputSource, linker);
     if input_source {
         nonnull(1, linker, code);
@@ -775,28 +776,93 @@ pub(super) fn parse_input<R: Read + Seek>(
     }
     code.push(W::LocalSet(buffer));
     field(class, 1, 0, code);
-    code.extend([
-        W::LocalTee(resolver),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(buffer),
-        W::RefAsNonNull,
-    ]);
-    chars(encoding, true, linker, code)?;
-    chars(uri, true, linker, code)?;
-    template("[C", linker, code)?;
-    code.extend([
-        W::Call(linker.import(Import::XmlDtdIds)),
-        W::LocalSet(absolute),
-        W::LocalSet(system),
-        W::LocalSet(public),
-        W::LocalGet(system),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(resolver),
-    ]);
+    code.extend([W::LocalTee(resolver), W::RefIsNull, W::If(BlockType::Empty)]);
+    let context = instance(SaxContext, linker);
+    let mut callback = |name: &str, descriptor: &str| {
+        linker.call(
+            context,
+            &super::MethodRef {
+                class: SaxContext.name().into(),
+                name: name.into(),
+                descriptor: descriptor.into(),
+            },
+            false,
+        )
+    };
+    let resolve = callback("resolve", super::sax::GUEST_RESOLVE)?;
+    let read = callback("read", super::sax::GUEST_READ)?;
+    for supplied in [false, true] {
+        if supplied {
+            code.push(W::Else);
+        }
+        code.extend([W::LocalGet(buffer), W::RefAsNonNull]);
+        field(class, 0, 0, code);
+        field(class, 2, 0, code);
+        code.extend([W::RefIsNull, W::I32Eqz, W::I32Const(doc::PARSE_SCHEMA_LOCATIONS), W::I32Mul, W::I32Or]);
+        chars(encoding, true, linker, code)?;
+        chars(uri, true, linker, code)?;
+        if supplied {
+            code.extend([
+                W::LocalGet(resolver),
+                W::StructNewDefault(context),
+                W::RefFunc(resolve),
+                W::RefFunc(read),
+                W::I32Const(4096),
+                W::ArrayNewDefault(linker.classes.load("[B")?),
+                W::I32Const(4096),
+                W::ArrayNewDefault(linker.classes.load("[C")?),
+                W::Call(linker.import(Import::XmlParseResolver)),
+                W::LocalTee(error),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(error),
+                W::Throw(exceptions::TAG),
+                W::End,
+            ]);
+        } else {
+            code.push(W::Call(linker.import(Import::XmlParseInput)));
+        }
+        code.extend([W::LocalSet(buffer), W::I32Eqz]);
+        reject(SAX, linker, code);
+    }
+    code.push(W::End);
+    field(class, 2, 0, code);
+    code.extend([W::LocalTee(resolver), W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty),
+        W::LocalGet(buffer), W::RefAsNonNull]);
+    field(instance(SchemaImpl, linker), 0, resolver, code);
+    code.push(W::RefAsNonNull);
+    // Reuse the encoding local once the input has been decoded.
+    if input_source { field(source, PUBLIC_ID, 1, code); } else { code.push(NONE); }
+    code.push(W::LocalSet(encoding));
+    super::validation::check(class, true, input + 2, input + 3, input + 9, (encoding, uri), linker, code)?;
+    code.extend([W::End, W::LocalGet(buffer)]);
+    dom::new_document(linker, code)?;
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+        EXTERN,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+    ])
+}
+
+// The SAX read bridge consumes the selected stream in slot 2. The other
+// fields carry encoding, returned system ID and stream kind for each request.
+pub(super) fn resolve_entity<R: Read + Seek>(
+    context: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (resolver, public, base, system, absolute) = (1, 2, 3, 4, 5);
+    let (resolved, value) = (6, 7);
+    exceptions::open_catch(code);
+    code.push(W::LocalGet(resolver));
     let resolver2 = linker
         .classes
         .load_builtin(Builtin::Document(SaxEntityResolver2));
@@ -806,9 +872,9 @@ pub(super) fn parse_input<R: Read + Seek>(
         W::LocalGet(resolver),
         NONE,
     ]);
-    wrap_string(public, linker, code);
-    code.push(W::LocalGet(uri));
-    wrap_string(system, linker, code);
+    for arg in [public, base, system] {
+        wrap_string(arg, linker, code);
+    }
     code.extend([
         W::Call(virtual_call(
             Builtin::Document(SaxEntityResolver2),
@@ -831,55 +897,53 @@ pub(super) fn parse_input<R: Read + Seek>(
         W::End,
         W::LocalTee(resolved),
         W::RefIsNull,
-        W::I32Eqz,
         W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(context),
+        W::I32Const(0),
+        store(context, 3),
+        NONE,
+        W::Return,
+        W::End,
     ]);
-    read_source(resolved, source, input, scratch, true, SAX, linker, code)?;
-    code.push(W::LocalSet(external));
-    field(source, ENCODING, resolved, code);
-    code.extend([W::LocalSet(label), W::End, W::End, W::End]);
-
-    code.extend([W::LocalGet(external), W::RefIsNull, W::If(BlockType::Empty)]);
-    for supplied in [false, true] {
-        if supplied {
-            code.push(W::Else);
-        }
-        code.extend([W::LocalGet(buffer), W::RefAsNonNull]);
-        field(class, 0, 0, code);
-        chars(encoding, true, linker, code)?;
-        chars(uri, true, linker, code)?;
-        let parse = if supplied {
-            code.extend([W::LocalGet(external), W::RefAsNonNull]);
-            chars(label, true, linker, code)?;
-            Import::XmlParseResolved
-        } else {
-            Import::XmlParseInput
-        };
+    let source = Builtin::Document(InputSource);
+    for (slot, name) in [(0, "getEncoding"), (1, "getSystemId")] {
         code.extend([
-            W::Call(linker.import(parse)),
-            W::LocalSet(buffer),
-            W::I32Eqz,
+            W::LocalGet(resolved),
+            W::Call(virtual_call(source, name, GET_STRING, linker)?),
+            W::LocalSet(value),
+            W::LocalGet(0),
+            cast(context),
         ]);
-        reject(SAX, linker, code);
+        chars(value, true, linker, code)?;
+        code.push(store(context, slot));
     }
-    code.extend([W::End, W::LocalGet(buffer)]);
-    dom::new_document(linker, code)?;
-    Ok(vec![
-        PAYLOAD,
-        PAYLOAD,
-        EXTERN,
-        ValType::I32,
-        EXTERN,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        EXTERN,
-        PAYLOAD,
-    ])
+    for (mode, name, sig) in [
+        (1, "getCharacterStream", "()Ljava/io/Reader;"),
+        (2, "getByteStream", "()Ljava/io/InputStream;"),
+    ] {
+        code.extend([
+            W::LocalGet(resolved),
+            W::Call(virtual_call(source, name, sig, linker)?),
+            W::LocalTee(value),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        set(context, 2, 0, value, code);
+        code.extend([
+            W::LocalGet(0),
+            cast(context),
+            W::I32Const(mode),
+            store(context, 3),
+            NONE,
+            W::Return,
+            W::End,
+        ]);
+    }
+    throw(SAX, linker, code);
+    exceptions::close_catch(code);
+    Ok(vec![PAYLOAD, PAYLOAD])
 }
 
 fn transform<R: Read + Seek>(
@@ -990,70 +1054,8 @@ fn transform<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(sax_result)),
         W::If(BlockType::Empty),
     ]);
-    field(sax_result, 0, 2, code);
-    code.extend([W::LocalTee(TARGET), W::RefIsNull]);
-    reject(TRANSFORM, linker, code);
-    // Feed serialized characters into the existing namespace-aware fastxml SAX bridge.
-    code.push(W::LocalGet(SOURCE));
-    handle(class, 0, code);
-    code.extend([W::LocalGet(MODE), W::I32Const(1), W::I32Or]);
-    template("[C", linker, code)?;
-    code.extend([
-        W::Call(linker.import(Import::XmlWrite)),
-        W::LocalTee(OUTPUT),
-        W::RefIsNull,
-    ]);
-    reject(TRANSFORM, linker, code);
-    let reader = instance(StringReader, linker);
-    let ctor = linker
-        .construct(
-            class,
-            &crate::java::classfile::MethodRef {
-                class: StringReader.name().into(),
-                name: "<init>".into(),
-                descriptor: SET_STRING.into(),
-            },
-            reader,
-            reader,
-        )?
-        .expect("StringReader constructor");
-    code.extend([
-        W::StructNewDefault(reader),
-        W::LocalTee(OBJECT),
-        W::LocalGet(OUTPUT),
-        W::StructNew(linker.runtime_string()),
-        W::Call(ctor),
-    ]);
-    let namespaces = crate::wasm::archive_runtime::sax::NAMESPACES;
-    code.extend([
-        W::LocalGet(TARGET),
-        NONE,
-        NONE,
-        NONE,
-        W::I32Const(namespaces),
-        W::I32Const(0),
-    ]);
-    field(sax_result, 1, 2, code);
-    code.extend([
-        W::I32Const(namespaces),
-        NONE,
-        NONE,
-        W::StructNew(instance(SaxReaderImpl, linker)),
-        NONE,
-        W::LocalGet(OBJECT),
-        NONE,
-        NONE,
-        NONE,
-        W::StructNew(instance(InputSource, linker)),
-        W::Call(virtual_call(
-            Builtin::Document(SaxReader),
-            "parse",
-            "(Lorg/xml/sax/InputSource;)V",
-            linker,
-        )?),
-        W::Return,
-        W::End,
-    ]);
+    sax_output(class, Some(MODE), SOURCE, TARGET, OBJECT, OUTPUT, linker, code)?;
+    code.extend([W::Return, W::End]);
     let dom_result = instance(DomResult, linker);
     let stream_result = instance(StreamResult, linker);
     code.extend([
@@ -1061,44 +1063,16 @@ fn transform<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(dom_result)),
         W::If(BlockType::Empty),
     ]);
-    field(dom_result, 0, 2, code);
-    code.push(W::LocalSet(TARGET));
-    field(dom_result, 1, 2, code);
-    code.push(W::LocalSet(OBJECT));
-    code.push(W::LocalGet(SOURCE));
-    optional_node(TARGET, linker, code);
-    optional_node(OBJECT, linker, code);
-    code.extend([
-        W::Call(linker.import(Import::XmlCopy)),
-        W::LocalSet(CREATED),
-    ]);
-    reject(TRANSFORM, linker, code);
-    code.extend([
-        W::LocalGet(CREATED),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(2),
-        cast(dom_result),
-        W::LocalGet(CREATED),
-    ]);
-    dom::new_document(linker, code)?;
-    code.extend([store(dom_result, 0), W::End, W::Else]);
+    dom_output(false, SOURCE, TARGET, OBJECT, CREATED, linker, code)?;
+    code.push(W::Else);
     code.extend([
         W::LocalGet(2),
         W::RefTestNonNull(HeapType::Concrete(stream_result)),
         W::I32Eqz,
     ]);
     reject(TRANSFORM, linker, code);
-    field(stream_result, CHAR_STREAM, 2, code);
-    code.extend([W::LocalTee(TARGET), W::RefIsNull, W::If(BlockType::Empty)]);
-    field(stream_result, BYTE_STREAM, 2, code);
-    code.extend([W::LocalTee(TARGET), W::RefIsNull]);
-    reject(TRANSFORM, linker, code);
-    emit_output(class, SOURCE, TARGET, MODE, OUTPUT, false, linker, code)?;
-    code.push(W::Else);
-    emit_output(class, SOURCE, TARGET, MODE, OUTPUT, true, linker, code)?;
-    code.extend([W::End, W::End, W::Return]);
+    stream_output(Some(class), SOURCE, TARGET, MODE, OUTPUT, linker, code)?;
+    code.extend([W::End, W::Return]);
     exceptions::close_catch(code);
     code.push(W::LocalTee(FAILURE));
     let io = linker.classes.load_builtin(Builtin::IOException);
@@ -1159,8 +1133,205 @@ fn transform<R: Read + Seek>(
     ])
 }
 
-fn emit_output<R: Read + Seek>(
+fn result_reader<R: Read + Seek>(
     class: u32,
+    mode: Option<u32>,
+    source: u32,
+    object: u32,
+    output: u32,
+    error: Builtin,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Feed serialized characters into the existing namespace-aware XML event readers.
+    code.push(W::LocalGet(source));
+    if let Some(mode) = mode {
+        handle(class, 0, code);
+        code.extend([W::LocalGet(mode), W::I32Const(1), W::I32Or]);
+    } else {
+        // Forward schema-defaulted attributes and text to the content handler.
+        code.extend([
+            W::Call(linker.import(Import::XmlOptionsNew)),
+            W::I32Const(1),
+        ]);
+    }
+    template("[C", linker, code)?;
+    code.extend([
+        W::Call(linker.import(Import::XmlWrite)),
+        W::LocalTee(output),
+        W::RefIsNull,
+    ]);
+    reject(error, linker, code);
+    let reader = instance(StringReader, linker);
+    let ctor = linker
+        .construct(
+            class,
+            &crate::java::classfile::MethodRef {
+                class: StringReader.name().into(),
+                name: "<init>".into(),
+                descriptor: SET_STRING.into(),
+            },
+            reader,
+            reader,
+        )?
+        .expect("StringReader constructor");
+    code.extend([
+        W::StructNewDefault(reader),
+        W::LocalTee(object),
+        W::LocalGet(output),
+        W::StructNew(linker.runtime_string()),
+        W::Call(ctor),
+    ]);
+    Ok(())
+}
+
+pub(super) fn stax_output<R: Read + Seek>(
+    class: u32,
+    source: u32,
+    object: u32,
+    output: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    result_reader(class, None, source, object, output, SAX, linker, code)?;
+    // The existing identity transformer selects the writer API from the
+    // StAXResult. Reader and writer styles are independent.
+    code.extend([
+        W::Call(linker.import(Import::XmlOptionsNew)),
+        NONE, NONE, NONE, NONE,
+        W::StructNew(instance(TransformerImpl, linker)),
+        NONE, W::LocalGet(object), NONE, NONE, NONE,
+        W::StructNew(instance(StreamSource, linker)),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            Builtin::Document(Transformer),
+            "transform",
+            "(Ljavax/xml/transform/Source;Ljavax/xml/transform/Result;)V",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn sax_output<R: Read + Seek>(
+    class: u32,
+    mode: Option<u32>,
+    source: u32,
+    target: u32,
+    object: u32,
+    output: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let sax_result = instance(SaxResult, linker);
+    let error = if mode.is_some() { TRANSFORM } else { SAX };
+    field(sax_result, 0, 2, code);
+    code.extend([W::LocalTee(target), W::RefIsNull]);
+    if mode.is_some() {
+        reject(error, linker, code);
+    } else {
+        // A SAXResult with no handler requests validation only.
+        code.extend([W::If(BlockType::Empty), W::Return, W::End]);
+    }
+    result_reader(class, mode, source, object, output, error, linker, code)?;
+    let namespaces = crate::wasm::archive_runtime::sax::NAMESPACES;
+    code.extend([
+        W::LocalGet(target),
+        NONE,
+        NONE,
+        NONE,
+        W::I32Const(namespaces),
+        W::I32Const(0),
+    ]);
+    if mode.is_some() {
+        field(sax_result, 1, 2, code);
+    } else {
+        code.push(NONE);
+    }
+    code.extend([
+        W::I32Const(namespaces),
+        NONE,
+        NONE,
+        W::StructNew(instance(SaxReaderImpl, linker)),
+        NONE,
+        W::LocalGet(object),
+        NONE,
+        NONE,
+        NONE,
+        W::StructNew(instance(InputSource, linker)),
+        W::Call(virtual_call(
+            Builtin::Document(SaxReader),
+            "parse",
+            "(Lorg/xml/sax/InputSource;)V",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+pub(super) fn dom_output<R: Read + Seek>(
+    validated: bool,
+    source: u32,
+    target: u32,
+    object: u32,
+    created: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let dom_result = instance(DomResult, linker);
+    let (import, error) = if validated {
+        (Import::XmlSchemaCopy, SAX)
+    } else {
+        (Import::XmlCopy, TRANSFORM)
+    };
+    field(dom_result, 0, 2, code);
+    code.push(W::LocalSet(target));
+    field(dom_result, 1, 2, code);
+    code.push(W::LocalSet(object));
+    code.push(W::LocalGet(source));
+    optional_node(target, linker, code);
+    optional_node(object, linker, code);
+    code.extend([W::Call(linker.import(import)), W::LocalSet(created)]);
+    reject(error, linker, code);
+    code.extend([
+        W::LocalGet(created),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        cast(dom_result),
+        W::LocalGet(created),
+    ]);
+    dom::new_document(linker, code)?;
+    code.extend([store(dom_result, 0), W::End]);
+    Ok(())
+}
+
+// Both Transformer.transform and Validator.validate receive their Result
+// in slot 2. A validator owns no Transformer and uses fresh output options.
+pub(super) fn stream_output<R: Read + Seek>(
+    class: Option<u32>,
+    source: u32,
+    target: u32,
+    mode: u32,
+    output: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let stream_result = instance(StreamResult, linker);
+    field(stream_result, CHAR_STREAM, 2, code);
+    code.extend([W::LocalTee(target), W::RefIsNull, W::If(BlockType::Empty)]);
+    field(stream_result, BYTE_STREAM, 2, code);
+    code.push(W::LocalSet(target));
+    emit_output(class, source, target, mode, output, false, linker, code)?;
+    code.push(W::Else);
+    emit_output(class, source, target, mode, output, true, linker, code)?;
+    code.push(W::End);
+    Ok(())
+}
+
+fn emit_output<R: Read + Seek>(
+    class: Option<u32>,
     source: u32,
     target: u32,
     mode: u32,
@@ -1170,8 +1341,13 @@ fn emit_output<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     code.push(W::LocalGet(source));
-    handle(class, 0, code);
-    code.push(W::LocalGet(mode));
+    if let Some(class) = class {
+        handle(class, 0, code);
+        code.push(W::LocalGet(mode));
+    } else {
+        code.push(W::Call(linker.import(Import::XmlOptionsNew)));
+        code.push(W::I32Const(doc::WRITE_VALIDATOR));
+    }
     if characters {
         code.extend([W::I32Const(1), W::I32Or]);
     }
@@ -1181,7 +1357,13 @@ fn emit_output<R: Read + Seek>(
         W::LocalTee(output),
         W::RefIsNull,
     ]);
-    reject(TRANSFORM, linker, code);
+    let error = if class.is_some() { TRANSFORM } else { Builtin::Document(SaxError) };
+    reject(error, linker, code);
+    if !characters {
+        code.extend([W::LocalGet(target), W::RefIsNull, W::If(BlockType::Empty)]);
+        system::write(instance(StreamResult, linker), target, output, error, linker, code)?;
+        code.push(W::Else);
+    }
     code.extend([W::LocalGet(target), W::LocalGet(output)]);
     let (stream, descriptor) = if characters {
         code.push(W::StructNew(linker.runtime_string()));
@@ -1197,5 +1379,8 @@ fn emit_output<R: Read + Seek>(
         W::LocalGet(target),
         W::Call(virtual_call(stream, "flush", "()V", linker)?),
     ]);
+    if !characters {
+        code.push(W::End);
+    }
     Ok(())
 }

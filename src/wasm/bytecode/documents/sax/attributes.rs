@@ -67,6 +67,45 @@ impl Method {
                     W::Else,
                 ]);
                 if slot == TYPE {
+                    // A missing flag string denotes an untyped CDATA row.
+                    field(class, 0, 0, code);
+                    code.extend([
+                        cast(array),
+                        W::ArrayLen,
+                        W::I32Const(3),
+                        W::I32And,
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                    ]);
+                    field(class, 0, 0, code);
+                    code.push(cast(array));
+                    field(class, 0, 0, code);
+                    code.extend([
+                        cast(array),
+                        W::ArrayLen,
+                        W::I32Const(1),
+                        W::I32Sub,
+                        W::ArrayGet(array),
+                        W::LocalGet(1),
+                        W::Call(virtual_call(Builtin::String, "charAt", "(I)C", linker)?),
+                        W::I32Const(i32::from(b'0')),
+                        W::I32Sub,
+                        W::I32Const(2),
+                        W::I32ShrU,
+                        W::LocalSet(1),
+                    ]);
+                    for (id, name) in abi::ATTRIBUTE_TYPES.iter().enumerate().skip(1) {
+                        code.extend([
+                            W::LocalGet(1),
+                            W::I32Const(id as i32),
+                            W::I32Eq,
+                            W::If(BlockType::Empty),
+                            W::Call(concat::word(name, linker)),
+                            W::Return,
+                            W::End,
+                        ]);
+                    }
+                    code.push(W::End);
                     code.push(W::Call(crate::wasm::bytecode::concat::word(
                         "CDATA", linker,
                     )));

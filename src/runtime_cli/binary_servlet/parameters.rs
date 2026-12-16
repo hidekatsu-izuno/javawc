@@ -79,6 +79,9 @@ enum State {
 struct Parsed {
     values: IndexMap<String, Vec<String>>,
     count: usize,
+    // A servlet filter may have parsed the combined request before REST dispatch.
+    // The map only appends entries, so query counts stay aligned by index.
+    form_start: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -230,7 +233,36 @@ pub(super) fn decode_query(input: &str) -> Option<String> {
     decode_component(input.as_bytes(), TextEncoding::Utf8)
 }
 
+// A null name checks the parse result before the generated servlet binds fields.
+pub(super) fn rest_form(
+    caller: &mut Caller<'_, Host>,
+    token: i64,
+    name: Option<&str>,
+) -> Result<Option<Vec<u16>>> {
+    if !active(caller, token).is_some_and(|exchange| is_form(exchange)) {
+        return Ok(None);
+    }
+    parse_request(caller, token, true)?;
+    let Some(exchange) = active(caller, token) else {
+        return Ok(None);
+    };
+    let State::Complete(Ok(parsed)) = &exchange.parameters_state.state else {
+        return Ok(None);
+    };
+    let Some(name) = name else {
+        return Ok(Some(Vec::new()));
+    };
+    let value = parsed.values.get_full(name).and_then(|(index, _, values)| {
+        values.get(parsed.form_start.get(index).copied().unwrap_or(0))
+    });
+    Ok(value.map(|v| v.encode_utf16().collect()))
+}
+
 fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
+    parse_request(caller, token, false)
+}
+
+fn parse_request(caller: &mut Caller<'_, Host>, token: i64, rest: bool) -> Result<()> {
     let Some(exchange) = active(caller, token) else {
         return Ok(());
     };
@@ -286,15 +318,29 @@ fn parse(caller: &mut Caller<'_, Host>, token: i64) -> Result<()> {
         }
         return Ok(());
     }
+    let form = is_form(exchange);
+    if form {
+        parsed
+            .form_start
+            .extend(parsed.values.values().map(Vec::len));
+    }
     if exchange.parameters_state.input != Input::Unselected
-        || exchange.method != Method::POST
-        || !is_form(exchange)
+        || (!rest && exchange.method != Method::POST)
+        || !form
     {
         exchange.parameters_state.state = State::Complete(Ok(Arc::new(parsed)));
         return Ok(());
     }
 
-    let charset = exchange.parameters_state.form_encoding();
+    let charset = if rest {
+        exchange
+            .parameters_state
+            .explicit_encoding()
+            .and_then(TextEncoding::open)
+            .unwrap_or(TextEncoding::Utf8)
+    } else {
+        exchange.parameters_state.form_encoding()
+    };
     let too_large = exchange
         .request_headers
         .get(header::CONTENT_LENGTH)

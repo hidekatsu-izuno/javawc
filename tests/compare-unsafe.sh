@@ -12,17 +12,36 @@ mkdir "$work/classes"
 if (($# == 0)); then set -- Arrays Fields Allocate Native Runtime; fi
 for test in "$@"; do
     case "$test" in
-        Arrays|Fields|Allocate|Native|Runtime) ;;
+        Arrays|Fields|Allocate|AllocatePages|Native|Runtime) ;;
         *) echo "Unknown comparison probe $test" >&2; exit 2 ;;
     esac
     probe="Unsafe${test}Probe"
+    sources=("tests/fixtures/$probe.java")
+    if [[ $test == AllocatePages ]]; then
+        {
+            echo 'class AllocationTargets {'
+            for ((i=0; i<193; i++)); do
+                modifier=final
+                if ((i % 7 == 0)); then modifier=abstract; fi
+                echo "    static $modifier class Target$i extends UnsafeAllocatePagesProbe.Base {"
+                echo "        static { UnsafeAllocatePagesProbe.initialized($i); }"
+                echo "        int index() { return $i; }"
+                echo '    }'
+            done
+            echo '    static final Class<?>[] types = {'
+            for ((i=0; i<193; i++)); do echo "        Target$i.class,"; done
+            echo '    };'
+            echo '}'
+        } >"$work/AllocationTargets.java"
+        sources+=("$work/AllocationTargets.java")
+    fi
     # --release 8 omits the nonstandard sun.misc API.
     flags=(-source 8 -target 8 -Xlint:-options)
     if [[ $test == Runtime ]]; then
         if ((release < 11)); then continue; fi
         flags=(--release 11)
     fi
-    javac -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "tests/fixtures/$probe.java" \
+    javac -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "${sources[@]}" \
         2>"$work/javac.log" || { cat "$work/javac.log" >&2; exit 1; }
     jar -J-XX:-UsePerfData cfe "$work/probe.jar" "$probe" -C "$work/classes/$probe" .
     "$java" -XX:-UsePerfData -jar "$work/probe.jar" >"$work/expected"

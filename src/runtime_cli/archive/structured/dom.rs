@@ -14,12 +14,15 @@ use super::{GuestArray, Handle, Node, char_array, data, units};
 mod adopt;
 mod attributes;
 mod copy;
-mod dtd;
+pub(super) mod dtd;
+pub(super) use dtd::{Defaults, Expansion, SaxResolver};
 mod iterator;
 mod ls_filter;
 mod ls_stream;
 mod navigation;
 mod range;
+mod schema;
+mod schema_event;
 mod signature;
 mod transform;
 mod xpath;
@@ -62,6 +65,7 @@ enum Selector {
 }
 
 struct Tree {
+    schema_locations: Vec<super::validation::locations::Span>,
     nodes: Vec<Entry>,
     copy_views: HashMap<Id, Weak<Mutex<Location>>>,
     has_copy_handlers: bool,
@@ -78,7 +82,9 @@ struct Entry {
     // A live handle owns the arena through its location. The slot keeps a
     // weak reference so that unreferenced documents can be collected.
     handle: Weak<Mutex<Location>>,
+    schema_type: Option<Arc<schema::Info>>,
     copy_handler: bool,
+    ignorable_space: bool,
     kind: Kind,
     parent: Option<Id>,
     previous: Option<Id>,
@@ -168,20 +174,23 @@ fn split_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn valid_name(name: &str) -> bool {
-    fn starts(c: char) -> bool {
-        matches!(c,
+fn name_start(c: char) -> bool {
+    matches!(c,
             ':' | '_' | 'a'..='z' | 'A'..='Z'
             | '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
             | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}'
             | '\u{200C}'..='\u{200D}' | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}'
             | '\u{3001}'..='\u{D7FF}' | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}'
             | '\u{10000}'..='\u{EFFFF}'
-        )
-    }
+    )
+}
 
-    let mut chars = name.chars();
-    chars.next().is_some_and(starts) && chars.all(|c| starts(c) || matches!(
+pub(super) fn valid_name(name: &str) -> bool {
+    name.chars().next().is_some_and(name_start) && valid_token(name)
+}
+
+pub(super) fn valid_token(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| name_start(c) || matches!(
         c, '0'..='9' | '-' | '.' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
     ))
 }
@@ -190,7 +199,9 @@ impl Entry {
     fn new(kind: Kind) -> Self {
         Self {
             handle: Weak::new(),
+            schema_type: None,
             copy_handler: false,
+            ignorable_space: false,
             kind,
             parent: None,
             previous: None,
@@ -280,6 +291,7 @@ impl Entry {
 impl Tree {
     fn new() -> Self {
         Self {
+            schema_locations: Vec::new(),
             nodes: vec![Entry::new(Kind::Document)],
             copy_views: HashMap::new(),
             has_copy_handlers: false,
@@ -567,7 +579,7 @@ impl Tree {
             doc::ELEMENT | doc::XML_FRAGMENT | doc::XML_ENTITY | doc::XML_ENTITY_REFERENCE => {
                 let mut text = Vec::new();
                 for node in self.descendants(id).map(|child| &self.nodes[child]) {
-                    if matches!(node.code(), doc::XML_TEXT_NODE | doc::XML_CDATA) {
+                    if !node.ignorable_space && matches!(node.code(), doc::XML_TEXT_NODE | doc::XML_CDATA) {
                         text.extend_from_slice(node.value().expect("text node"));
                     }
                 }
@@ -804,8 +816,14 @@ impl Tree {
     }
 }
 
-pub(super) fn parse(bytes: &[u8], aware: bool) -> Option<Xml> {
-    parse_xml(bytes, i32::from(aware), true)
+#[cfg(test)]
+fn parse(bytes: &[u8], aware: bool) -> Option<Xml> {
+    parse_bytes(bytes.to_vec(), i32::from(aware))
+}
+
+pub(super) fn parse_bytes(bytes: Vec<u8>, flags: i32) -> Option<Xml> {
+    let (decoded, initial) = super::xml_input::document_bytes(bytes)?;
+    parse_xml_with_subset(&decoded, flags, Some(initial), None)
 }
 
 pub(super) fn parse_characters(text: &str, aware: bool) -> Option<Xml> {
@@ -817,11 +835,7 @@ pub(super) fn parse_text(text: &str, flags: i32) -> Option<Xml> {
 }
 
 fn parse_text_with_subset(text: &str, flags: i32, external: Option<dtd::External<'_>>) -> Option<Xml> {
-    // The reader has already decoded the input, irrespective of the declaration.
-    let mut bytes = Vec::with_capacity(text.len() + 3);
-    bytes.extend_from_slice(b"\xef\xbb\xbf");
-    bytes.extend_from_slice(text.as_bytes());
-    parse_xml_with_subset(&bytes, flags, false, external)
+    parse_xml_with_subset(text.as_bytes(), flags, None, external)
 }
 
 type NamespaceScope = Vec<(String, Option<Arc<str>>)>;
@@ -829,6 +843,7 @@ type NamespaceScope = Vec<(String, Option<Arc<str>>)>;
 #[derive(Default)]
 struct Builder {
     declarations: Option<Arc<dtd::AttributeLists>>,
+    element_only: std::collections::HashSet<String>,
     stack: Vec<(Id, NamespaceScope)>,
     scopes: HashMap<String, Arc<str>>,
 }
@@ -837,7 +852,7 @@ impl Builder {
     fn accept(&mut self, tree: &mut Tree, event: &XmlEvent, flags: i32, byte_input: bool) -> fastxml::Result<()> {
         let aware = flags & doc::PARSE_NAMESPACES != 0;
         let coalesce = flags & doc::PARSE_COALESCE != 0;
-        let Self { stack, scopes, declarations } = self;
+        let Self { stack, scopes, declarations, element_only } = self;
         let parent = stack.last().map_or(0, |entry| entry.0);
         match event {
             XmlEvent::StartElement {
@@ -926,6 +941,19 @@ impl Builder {
                     }
                 }
             }
+            XmlEvent::Text(text)
+                if !text.is_empty() && element_only.contains(tree.nodes[parent].node_name())
+                    && text.bytes().all(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t')) =>
+            {
+                if flags & doc::PARSE_SKIP_ELEMENT_SPACE == 0 {
+                    let id = tree.add(Kind::Characters(
+                        doc::XML_TEXT_NODE,
+                        text.encode_utf16().collect(),
+                    ));
+                    tree.nodes[id].ignorable_space = true;
+                    tree.insert(parent, id, None);
+                }
+            }
             XmlEvent::Comment(_) if flags & doc::PARSE_SKIP_COMMENTS != 0 => {}
             XmlEvent::Text(text) | XmlEvent::CData(text)
                 if parent != 0 && (coalesce || matches!(event, XmlEvent::Text(_))) =>
@@ -991,36 +1019,36 @@ impl Builder {
     }
 }
 
-pub(super) fn parse_xml(bytes: &[u8], flags: i32, byte_input: bool) -> Option<Xml> {
-    parse_xml_with_subset(bytes, flags, byte_input, None)
-}
-
 fn parse_xml_with_subset(
-    bytes: &[u8], flags: i32, byte_input: bool, external: Option<dtd::External<'_>>,
+    bytes: &[u8], flags: i32, initial: Option<&str>, external: Option<dtd::External<'_>>,
 ) -> Option<Xml> {
     let mut tree = Tree::new();
-    if !byte_input && flags & doc::PARSE_LS != 0 {
-        tree.metadata.input_encoding = Some("UTF-16".to_owned());
-    }
-    if byte_input {
-        let encoding = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"<\0") {
-            "UTF-16LE"
-        } else if bytes.starts_with(b"\xfe\xff") || bytes.starts_with(b"\0<") {
-            "UTF-16BE"
-        } else {
-            "UTF-8"
-        };
-        tree.metadata.input_encoding = Some(encoding.to_owned());
-    }
-    let (input, doctype) = dtd::prepare(bytes, flags & doc::PARSE_SKIP_COMMENTS != 0, external).ok()?;
+    tree.metadata.input_encoding = initial
+        .or_else(|| (flags & doc::PARSE_LS != 0).then_some("UTF-16"))
+        .map(str::to_owned);
+    let (input, mut doctype) = dtd::prepare(bytes, flags & doc::PARSE_SKIP_COMMENTS != 0, external).ok()?;
     let mut builder = Builder {
         declarations: doctype.as_ref().map(|(info, _)| info.attributes.clone()),
+        element_only: doctype.as_mut()
+            .map(|(info, _)| std::mem::take(&mut info.element_only))
+            .unwrap_or_default(),
         ..Builder::default()
     };
     let ls = flags & doc::PARSE_LS != 0;
-    let parsed = Parser::from(input.as_ref()).for_each_event(|event| {
-        builder.accept(&mut tree, event, flags, byte_input)
-    });
+    let parsed = if flags & doc::PARSE_SCHEMA_LOCATIONS != 0 {
+        let mut spans = Vec::new();
+        let result = super::validation::locations::track(input.as_ref(), &mut spans, |event| {
+            builder.accept(&mut tree, event, flags, false)
+        });
+        tree.schema_locations = spans;
+        result
+    } else {
+        // The byte-slice API sniffs the declaration again using WHATWG labels.
+        // The reader API accepts the UTF-8 already produced by the Java decoder.
+        Parser::from_reader(input.as_ref()).for_each_event(|event| {
+            builder.accept(&mut tree, event, flags, false)
+        })
+    };
     let stack = builder.stack;
     if parsed.is_err() || !stack.is_empty() || tree.root(0).is_none() {
         if !ls || flags & doc::PARSE_LS_FILTERED == 0 {
@@ -1192,6 +1220,16 @@ impl Xml {
                 doc::DOM_VERSION => tree.metadata.version.as_str(),
                 doc::DOM_URI => tree.metadata.uri.as_deref()?,
                 doc::DOM_BASE_URI => return Some(tree.base_uri(at.id)?.encode_utf16().collect()),
+                doc::DOM_TYPE_NAME if entry.schema_type.is_some() => {
+                    let name = &entry.schema_type.as_ref()?.name.local_name;
+                    if name.is_empty() { return None; }
+                    name.as_ref()
+                }
+                doc::DOM_TYPE_NAMESPACE if entry.schema_type.is_some() => {
+                    let uri = &entry.schema_type.as_ref()?.name.namespace_uri;
+                    if uri.is_empty() { return None; }
+                    uri.as_ref()
+                }
                 doc::DOM_TYPE_NAME => entry.attribute()?.type_name?,
                 doc::DOM_TYPE_NAMESPACE => {
                     entry.attribute()?.type_name?;
@@ -1265,6 +1303,7 @@ impl Xml {
             ),
             doc::HAS_ATTRIBUTES => i32::from(!entry.attributes().is_empty()),
             doc::ATTRIBUTE_COUNT => entry.attributes().len() as i32,
+            doc::ELEMENT_CONTENT_WHITESPACE => i32::from(entry.ignorable_space),
             doc::ATTRIBUTE_SPECIFIED => i32::from(entry.attribute().is_some_and(|attr| attr.specified)),
             doc::ATTRIBUTE_IS_ID => i32::from(entry.attribute().is_some_and(|attr| attr.is_id)),
             doc::ATTRIBUTE_CHILD_COUNT => entry
@@ -1596,6 +1635,7 @@ fn input<T>(caller: &mut Caller<'_, T>, value: Option<GuestArray>) -> Result<Opt
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     copy::link(linker)?;
+    schema_event::link(linker)?;
     ls_stream::link(linker)?;
     xpath::link(linker)?;
     dtd::link(linker)?;
@@ -1736,6 +1776,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .mutate(op, child, reference)
                 .err()
                 .unwrap_or(0))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::DomDerived.name(),
+        |mut caller: Caller<'_, T>, node: Handle, ns: Option<GuestArray>, name: Option<GuestArray>, mask: i32| {
+            let ns = input(&mut caller, ns)?.and_then(|v| String::from_utf16(&v).ok());
+            let name = input(&mut caller, name)?.and_then(|v| String::from_utf16(&v).ok());
+            Ok(xml(&caller, &node)?.with_tree(|at, tree| {
+                i32::from(tree.nodes[at.id].schema_type.as_ref().is_some_and(|info|
+                    info.derived(ns.as_deref().unwrap_or(""), name.as_deref(), mask)))
+            }))
         },
     )?;
     linker.func_wrap(

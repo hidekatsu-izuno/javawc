@@ -47,6 +47,7 @@ pub(in crate::wasm::bytecode) enum Method {
     DefaultPreceding,
     StringText,
     SetText,
+    LiveMove,
     GetText,
     Current,
     Locate(i32),
@@ -84,6 +85,7 @@ impl Method {
         (RuleBreakIterator | GraphemeBreakIterator, "isBoundary", BOUNDARY) => Self::Locate(abi::BOUNDARY),
         (RuleBreakIterator | GraphemeBreakIterator, "getText", GET_ITERATOR) => Self::GetText,
         (RuleBreakIterator | GraphemeBreakIterator, "setText", SET_ITERATOR) => Self::SetText,
+        (RuleBreakIterator, "moveLive", "(II)I") => Self::LiveMove,
         (RuleBreakIterator, "clone", CLONE) => Self::Clone(true),
         (RuleBreakIterator | GraphemeBreakIterator, "equals", EQUALS) => Self::Equals,
         (RuleBreakIterator | GraphemeBreakIterator, "hashCode", INT) => Self::Hash,
@@ -94,6 +96,7 @@ impl Method {
         match self {
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Init => PROTECTED,
+            Self::LiveMove => 0,
             Self::Factory(_, _) => PUBLIC | STATIC,
             Self::Available => PUBLIC | STATIC,
             _ => PUBLIC,
@@ -122,6 +125,7 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::GetText => read(class, 0, TEXT, code),
+            Self::LiveMove => return live_move(class, linker, code),
             Self::SetText => return set_text(class, grapheme, linker, code),
             Self::Current => {
                 if grapheme {
@@ -381,42 +385,52 @@ fn set_text<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.extend([
-        W::LocalGet(END),
-        W::LocalGet(BEGIN),
-        W::I32Sub,
-        W::LocalTee(TO),
-        W::ArrayNewDefault(chars),
-        W::LocalSet(CHARS),
-        W::LocalGet(BEGIN),
-        W::LocalSet(INDEX),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
-        W::LocalGet(END),
-        W::I32GeS,
-        W::BrIf(1),
-        W::LocalGet(1),
-        W::LocalGet(INDEX),
-        W::Call(set_index),
-        W::Drop,
-        W::LocalGet(CHARS),
-        cast(chars),
-        W::LocalGet(INDEX),
-        W::LocalGet(BEGIN),
-        W::I32Sub,
-        W::LocalGet(1),
-        W::Call(current),
-        W::ArraySet(chars),
-        W::LocalGet(INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(INDEX),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::End,
-    ]);
+    if grapheme {
+        code.extend([
+            W::LocalGet(END),
+            W::LocalGet(BEGIN),
+            W::I32Sub,
+            W::LocalTee(TO),
+            W::ArrayNewDefault(chars),
+            W::LocalSet(CHARS),
+            W::LocalGet(BEGIN),
+            W::LocalSet(INDEX),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(INDEX),
+            W::LocalGet(END),
+            W::I32GeS,
+            W::BrIf(1),
+            W::LocalGet(1),
+            W::LocalGet(INDEX),
+            W::Call(set_index),
+            W::Drop,
+            W::LocalGet(CHARS),
+            cast(chars),
+            W::LocalGet(INDEX),
+            W::LocalGet(BEGIN),
+            W::I32Sub,
+            W::LocalGet(1),
+            W::Call(current),
+            W::ArraySet(chars),
+            W::LocalGet(INDEX),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(INDEX),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    } else {
+        // Only the checksum is needed at installation. Read mutable input
+        // lazily, including when the caller has supplied a safe wrapper.
+        code.extend([
+            W::I32Const(0),
+            W::ArrayNewDefault(chars),
+            W::LocalSet(CHARS),
+        ]);
+    }
+    code.push(W::End);
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(CHARS), cast(chars)]);
     read(class, 0, LOCATION, code);
     let locale = linker.classes.load_builtin(LOCALE_CLASS);
@@ -518,6 +532,23 @@ fn locate<R: Read + Seek>(
             W::Call(set_index),
             W::Drop,
             W::End,
+            W::Else,
+            W::LocalGet(0),
+            W::I32Const(operation),
+            if has_input {
+                W::LocalGet(1)
+            } else {
+                W::I32Const(constant.unwrap_or(0))
+            },
+        ]);
+        let target = MethodRef {
+            class: RuleBreakIterator.builtin().name().into(),
+            name: "moveLive".into(),
+            descriptor: "(II)I".into(),
+        };
+        code.extend([
+            W::Call(linker.virtual_call(class, &target, false)?.0),
+            W::Return,
             W::End,
         ]);
     }
@@ -768,4 +799,111 @@ fn hash<R: Read + Seek>(
         ]);
     }
     Ok(())
+}
+
+// The host returns (result, cursor, start, length). A nonzero length
+// requests more input. Save the original cursor until the move is resolved.
+fn live_move<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 3;
+    const BUFFER: u32 = 4;
+    const BEGIN: u32 = 5;
+    const END: u32 = 6;
+    const PRIOR: u32 = 7;
+    const FROM: u32 = 8;
+    const LEN: u32 = 9;
+    const INDEX: u32 = 10;
+    const RESULT: u32 = 11;
+    const NEXT: u32 = 12;
+    let ci = CharacterIterator.builtin();
+    let chars = l.classes.load("[C")?;
+    let locale = l.classes.load_builtin(LOCALE_CLASS);
+    let set = virtual_call(ci, "setIndex", SET_INDEX, l)?;
+    read(class, 0, TEXT, c);
+    c.push(W::LocalSet(SOURCE));
+    for (method, slot) in [
+        ("getBeginIndex", BEGIN),
+        ("getEndIndex", END),
+        ("getIndex", PRIOR),
+    ] {
+        c.extend([
+            W::LocalGet(SOURCE),
+            W::Call(virtual_call(ci, method, INT, l)?),
+            W::LocalSet(slot),
+        ]);
+    }
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(LEN),
+        W::ArrayNewDefault(chars),
+        W::LocalSet(BUFFER),
+        W::I32Const(0),
+        W::LocalSet(INDEX),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(LEN),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(BUFFER),
+        cast(chars),
+        W::LocalGet(INDEX),
+        W::LocalGet(SOURCE),
+        W::LocalGet(FROM),
+        W::LocalGet(INDEX),
+        W::I32Add,
+        W::Call(set),
+        W::ArraySet(chars),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(BUFFER),
+        cast(chars),
+    ]);
+    read(class, 0, LOCATION, c);
+    c.push(cast(locale));
+    read(class, 0, KIND, c);
+    c.extend([
+        W::I32Const(l.classes.target_release().into()),
+        W::LocalGet(BEGIN),
+        W::LocalGet(END),
+        W::LocalGet(PRIOR),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(FROM),
+        W::Call(l.import(Import::BreakWindow)),
+        W::LocalSet(LEN),
+        W::LocalSet(FROM),
+        W::LocalSet(NEXT),
+        W::LocalSet(RESULT),
+        W::LocalGet(LEN),
+        W::BrIf(0),
+        W::End,
+        W::End,
+        W::LocalGet(RESULT),
+        W::I32Const(abi::INVALID),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    invalid_offset(class, false, 0, l, c)?;
+    c.extend([
+        W::End,
+        W::LocalGet(SOURCE),
+        W::LocalGet(NEXT),
+        W::Call(set),
+        W::Drop,
+        W::LocalGet(RESULT),
+    ]);
+    Ok([PAYLOAD, PAYLOAD]
+        .into_iter()
+        .chain([ValType::I32; 8])
+        .collect())
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const AS_TYPE: &str = "(Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
-pub(super) const KIND_ID: i32 = 5;
+pub(super) const KIND_ID: i32 = member::CONSTRUCTOR + 1;
 
 pub(super) fn create<R: Read + Seek>(
     class: u32,

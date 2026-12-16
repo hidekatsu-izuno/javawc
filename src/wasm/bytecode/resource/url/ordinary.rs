@@ -410,7 +410,7 @@ pub(super) fn http_error<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
-    transport_error(status, linker, code);
+    transport_error(status, linker, code)?;
     code.extend([
         W::End,
         W::LocalGet(status),
@@ -466,10 +466,38 @@ pub(super) fn transport_error<R: Read + Seek>(
     status: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     use super::super::super::crypto::Class;
+    use crate::wasm::archive_runtime::url_connection as connection;
     use crate::wasm::archive_runtime::url_output as output;
     let release = linker.classes.target_release();
+    for (kind, protocol) in [
+        (connection::MISSING_HTTP_HOST, "http"),
+        (connection::MISSING_HTTPS_HOST, "https"),
+    ] {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(kind),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        let cause = concat::word(&format!("protocol = {protocol} host = null"), linker);
+        code.extend(exceptions::new_throwable(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::RefNull(NULL_REF),
+            W::Call(cause),
+            false,
+        ));
+        if release >= 17 {
+            code.extend(exceptions::new_throwable(
+                linker.exception(Builtin::IOException),
+                W::Nop,
+                W::Call(concat::word("Failed to select a proxy", linker)),
+                true,
+            ));
+        }
+        code.extend([W::Throw(TAG), W::End]);
+    }
     for (kind, exception, detail) in [
         (
             output::INCOMPLETE_STREAM,
@@ -491,15 +519,6 @@ pub(super) fn transport_error<R: Read + Seek>(
             Builtin::ProtocolException,
             "HTTP method TRACE doesn't support output",
         ),
-        (
-            crate::wasm::archive_runtime::url_auth::TOO_MANY_ATTEMPTS,
-            Builtin::ProtocolException,
-            if release >= 21 {
-                "Server redirected too many times (20)"
-            } else {
-                "Server redirected too many  times (20)"
-            },
-        ),
     ] {
         code.extend([
             W::LocalGet(status),
@@ -511,6 +530,38 @@ pub(super) fn transport_error<R: Read + Seek>(
         exceptions::throw_new_with_message(linker.exception(exception), W::Call(detail), code);
         code.push(W::End);
     }
+    code.extend([
+        W::LocalGet(status),
+        W::I32Const(crate::wasm::archive_runtime::url_auth::TOO_MANY_ATTEMPTS),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    let prefix = if release >= 21 {
+        "Server redirected too many times ("
+    } else {
+        "Server redirected too many  times ("
+    };
+    let integer = linker.call(
+        0,
+        &MethodRef {
+            class: "java/lang/Integer".into(),
+            name: "toString".into(),
+            descriptor: "(I)Ljava/lang/String;".into(),
+        },
+        false,
+    )?;
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::ProtocolException),
+        [
+            W::Call(concat::word(prefix, linker)),
+            W::Call(linker.import(Import::HttpUrlRedirectLimit)),
+            W::Call(integer),
+            W::Call(concat::word(")", linker)),
+            W::Call(linker.concatenate_strings(3)),
+        ],
+        code,
+    );
+    code.push(W::End);
     let timeout = linker.exception(Builtin::Crypto(Class::SocketTimeout));
     if release == 8 {
         code.extend([
@@ -560,4 +611,5 @@ pub(super) fn transport_error<R: Read + Seek>(
         W::Call(concat::word("Failed to open URL", linker)),
         code,
     );
+    Ok(())
 }

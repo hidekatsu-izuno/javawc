@@ -1,7 +1,9 @@
 //! JAAS callbacks and SASL client mechanism selection.
 mod api;
+pub(super) mod authentication;
 mod callbacks;
 mod client;
+mod factory;
 use super::{
     Body, collections, concat, crypto,
     documents::{cast, field, nonnull, throw, virtual_call},
@@ -17,6 +19,40 @@ const NIL: W<'static> = W::RefNull(NULL_REF);
 const INT: ValType = ValType::I32;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    AuthStatus,
+    AuthException,
+    ClientAuth,
+    ServerAuth,
+    ClientAuthModule,
+    ServerAuthModule,
+    AuthConfigFactory,
+    RegistrationContext,
+    AuthConfig,
+    AuthConfigProvider,
+    ClientAuthConfig,
+    ServerAuthConfig,
+    ClientAuthContext,
+    ServerAuthContext,
+    MessagePolicy,
+    TargetPolicy,
+    PolicyTarget,
+    ProtectionPolicy,
+    PrivateKeyCallback,
+    PrivateKeyRequest,
+    PrivateAliasRequest,
+    SecretKeyCallback,
+    SecretKeyRequest,
+    SecretAliasRequest,
+    DigestRequest,
+    SubjectKeyIDRequest,
+    IssuerSerialNumRequest,
+    CertStoreCallback,
+    TrustStoreCallback,
+    MessageInfo,
+    RegistrationListener,
+    CallerPrincipalCallback,
+    GroupPrincipalCallback,
+    PasswordValidationCallback,
     CallbackHandler,
     UnsupportedCallbackException,
     NameCallback,
@@ -44,6 +80,40 @@ pub(super) enum Class {
 }
 impl Class {
     pub(super) const ALL: &[Self] = &[
+        AuthStatus,
+        AuthException,
+        ClientAuth,
+        ServerAuth,
+        ClientAuthModule,
+        ServerAuthModule,
+        AuthConfigFactory,
+        RegistrationContext,
+        AuthConfig,
+        AuthConfigProvider,
+        ClientAuthConfig,
+        ServerAuthConfig,
+        ClientAuthContext,
+        ServerAuthContext,
+        MessagePolicy,
+        TargetPolicy,
+        PolicyTarget,
+        ProtectionPolicy,
+        PrivateKeyCallback,
+        PrivateKeyRequest,
+        PrivateAliasRequest,
+        SecretKeyCallback,
+        SecretKeyRequest,
+        SecretAliasRequest,
+        DigestRequest,
+        SubjectKeyIDRequest,
+        IssuerSerialNumRequest,
+        CertStoreCallback,
+        TrustStoreCallback,
+        MessageInfo,
+        RegistrationListener,
+        CallerPrincipalCallback,
+        GroupPrincipalCallback,
+        PasswordValidationCallback,
         CallbackHandler,
         UnsupportedCallbackException,
         NameCallback,
@@ -71,6 +141,60 @@ impl Class {
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
+            AuthStatus => "jakarta/security/auth/message/AuthStatus",
+            AuthException => "jakarta/security/auth/message/AuthException",
+            ClientAuth => "jakarta/security/auth/message/ClientAuth",
+            ServerAuth => "jakarta/security/auth/message/ServerAuth",
+            ClientAuthModule => "jakarta/security/auth/message/module/ClientAuthModule",
+            ServerAuthModule => "jakarta/security/auth/message/module/ServerAuthModule",
+            AuthConfigFactory => "jakarta/security/auth/message/config/AuthConfigFactory",
+            RegistrationContext => {
+                "jakarta/security/auth/message/config/AuthConfigFactory$RegistrationContext"
+            }
+            AuthConfig => "jakarta/security/auth/message/config/AuthConfig",
+            AuthConfigProvider => "jakarta/security/auth/message/config/AuthConfigProvider",
+            ClientAuthConfig => "jakarta/security/auth/message/config/ClientAuthConfig",
+            ServerAuthConfig => "jakarta/security/auth/message/config/ServerAuthConfig",
+            ClientAuthContext => "jakarta/security/auth/message/config/ClientAuthContext",
+            ServerAuthContext => "jakarta/security/auth/message/config/ServerAuthContext",
+            MessagePolicy => "jakarta/security/auth/message/MessagePolicy",
+            TargetPolicy => "jakarta/security/auth/message/MessagePolicy$TargetPolicy",
+            PolicyTarget => "jakarta/security/auth/message/MessagePolicy$Target",
+            ProtectionPolicy => "jakarta/security/auth/message/MessagePolicy$ProtectionPolicy",
+            PrivateKeyCallback => "jakarta/security/auth/message/callback/PrivateKeyCallback",
+            PrivateKeyRequest => {
+                "jakarta/security/auth/message/callback/PrivateKeyCallback$Request"
+            }
+            PrivateAliasRequest => {
+                "jakarta/security/auth/message/callback/PrivateKeyCallback$AliasRequest"
+            }
+            SecretKeyCallback => "jakarta/security/auth/message/callback/SecretKeyCallback",
+            SecretKeyRequest => "jakarta/security/auth/message/callback/SecretKeyCallback$Request",
+            SecretAliasRequest => {
+                "jakarta/security/auth/message/callback/SecretKeyCallback$AliasRequest"
+            }
+            DigestRequest => {
+                "jakarta/security/auth/message/callback/PrivateKeyCallback$DigestRequest"
+            }
+            SubjectKeyIDRequest => {
+                "jakarta/security/auth/message/callback/PrivateKeyCallback$SubjectKeyIDRequest"
+            }
+            IssuerSerialNumRequest => {
+                "jakarta/security/auth/message/callback/PrivateKeyCallback$IssuerSerialNumRequest"
+            }
+            CertStoreCallback => "jakarta/security/auth/message/callback/CertStoreCallback",
+            TrustStoreCallback => "jakarta/security/auth/message/callback/TrustStoreCallback",
+            MessageInfo => "jakarta/security/auth/message/MessageInfo",
+            RegistrationListener => "jakarta/security/auth/message/config/RegistrationListener",
+            CallerPrincipalCallback => {
+                "jakarta/security/auth/message/callback/CallerPrincipalCallback"
+            }
+            GroupPrincipalCallback => {
+                "jakarta/security/auth/message/callback/GroupPrincipalCallback"
+            }
+            PasswordValidationCallback => {
+                "jakarta/security/auth/message/callback/PasswordValidationCallback"
+            }
             CallbackHandler => "javax/security/auth/callback/CallbackHandler",
             UnsupportedCallbackException => {
                 "javax/security/auth/callback/UnsupportedCallbackException"
@@ -101,7 +225,12 @@ impl Class {
     }
     pub(super) fn access(self) -> u16 {
         match self {
-            Callback | CallbackHandler | SaslClient | SaslServer | SaslClientFactory
+            AuthConfigFactory => PUBLIC | ABSTRACT,
+            RegistrationContext | ClientAuth | ServerAuth | ClientAuthModule | ServerAuthModule
+            | AuthConfig | AuthConfigProvider | ClientAuthConfig | ServerAuthConfig
+            | ClientAuthContext | ServerAuthContext | ProtectionPolicy | PolicyTarget
+            | PrivateKeyRequest | SecretKeyRequest | MessageInfo | RegistrationListener
+            | Callback | CallbackHandler | SaslClient | SaslServer | SaslClientFactory
             | SaslServerFactory => PUBLIC | INTERFACE | ABSTRACT,
             ClientImpl | FactoryImpl | ServerImpl | ServerFactoryImpl => FINAL,
             _ => PUBLIC,
@@ -109,6 +238,7 @@ impl Class {
     }
     pub(super) fn parent(self) -> Builtin {
         match self {
+            AuthException => Builtin::Login(super::login::Class::LoginException),
             RealmCallback => Builtin::Sasl(TextInputCallback),
             RealmChoiceCallback => Builtin::Sasl(ChoiceCallback),
             UnsupportedCallbackException => Builtin::Exception,
@@ -119,6 +249,20 @@ impl Class {
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            ClientAuthModule | ClientAuthContext => &[Builtin::Sasl(ClientAuth)],
+            ServerAuthModule | ServerAuthContext => &[Builtin::Sasl(ServerAuth)],
+            ClientAuthConfig | ServerAuthConfig => &[Builtin::Sasl(AuthConfig)],
+            PrivateAliasRequest | DigestRequest | SubjectKeyIDRequest | IssuerSerialNumRequest => {
+                &[Builtin::Sasl(PrivateKeyRequest)]
+            }
+            SecretAliasRequest => &[Builtin::Sasl(SecretKeyRequest)],
+            PrivateKeyCallback
+            | SecretKeyCallback
+            | CertStoreCallback
+            | TrustStoreCallback
+            | CallerPrincipalCallback
+            | GroupPrincipalCallback
+            | PasswordValidationCallback => &[Builtin::Sasl(Callback)],
             AuthorizeCallback | ChoiceCallback | ConfirmationCallback | LanguageCallback
             | NameCallback | PasswordCallback | TextInputCallback | TextOutputCallback => {
                 &[Builtin::Sasl(Callback), Builtin::Serializable]
@@ -135,6 +279,16 @@ impl Class {
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            AuthStatus => &[PAYLOAD],
+            MessagePolicy => &[PAYLOAD, INT],
+            TargetPolicy | DigestRequest | IssuerSerialNumRequest | SecretKeyCallback => {
+                &[PAYLOAD; 2]
+            }
+            SubjectKeyIDRequest | PrivateAliasRequest | SecretAliasRequest | CertStoreCallback
+            | TrustStoreCallback => &[PAYLOAD],
+            PrivateKeyCallback | CallerPrincipalCallback => &[PAYLOAD; 3],
+            GroupPrincipalCallback => &[PAYLOAD; 2],
+            PasswordValidationCallback => &[PAYLOAD, PAYLOAD, PAYLOAD, INT],
             NameCallback | TextInputCallback => &[PAYLOAD; 3],
             LanguageCallback | UnsupportedCallbackException => &[PAYLOAD],
             PasswordCallback => &[PAYLOAD, INT, PAYLOAD],
@@ -163,8 +317,20 @@ impl Method {
     }
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if self.owner == Sasl {
+            | if self.owner == AuthConfigFactory {
+                match self.name {
+                    "getFactory" | "setFactory" => STATIC | crate::java::classfile::SYNCHRONIZED,
+                    "<init>" => 0,
+                    _ => ABSTRACT,
+                }
+            } else if self.owner == Sasl {
                 STATIC
+            } else if matches!(
+                (self.owner, self.name),
+                (ClientAuth, "validateResponse" | "cleanSubject")
+                    | (ServerAuth, "secureResponse" | "cleanSubject")
+            ) {
+                0
             } else if self.owner.access() & INTERFACE != 0 {
                 ABSTRACT
             } else {
@@ -189,6 +355,22 @@ impl Method {
                 Sasl | ClientImpl | FactoryImpl | ServerImpl | ServerFactoryImpl => {
                     client::emit(self, class, l, c)?
                 }
+                AuthConfigFactory => factory::emit(self, class, l, c)?,
+                AuthStatus
+                | AuthException
+                | ClientAuth
+                | ServerAuth
+                | MessagePolicy
+                | TargetPolicy
+                | PrivateAliasRequest
+                | SecretAliasRequest
+                | DigestRequest
+                | SubjectKeyIDRequest
+                | IssuerSerialNumRequest
+                | PrivateKeyCallback
+                | SecretKeyCallback
+                | CertStoreCallback
+                | TrustStoreCallback => authentication::emit(self, class, l, c),
                 _ => callbacks::emit(self, class, l, c)?,
             }
         };
@@ -220,6 +402,24 @@ fn store(class: u32, index: u32) -> W<'static> {
 
 pub(crate) fn method_exceptions(owner: &str, name: &str) -> Option<&'static [&'static str]> {
     match (owner, name) {
+        (
+            "jakarta/security/auth/message/ClientAuth" | "jakarta/security/auth/message/ServerAuth",
+            _,
+        )
+        | (
+            "jakarta/security/auth/message/module/ClientAuthModule"
+            | "jakarta/security/auth/message/module/ServerAuthModule",
+            "initialize",
+        )
+        | (
+            "jakarta/security/auth/message/config/ClientAuthConfig"
+            | "jakarta/security/auth/message/config/ServerAuthConfig",
+            "getAuthContext",
+        )
+        | (
+            "jakarta/security/auth/message/config/AuthConfigProvider",
+            "getClientAuthConfig" | "getServerAuthConfig",
+        ) => Some(&["jakarta/security/auth/message/AuthException"]),
         ("javax/security/auth/callback/CallbackHandler", "handle") => Some(&[
             "java/io/IOException",
             "javax/security/auth/callback/UnsupportedCallbackException",

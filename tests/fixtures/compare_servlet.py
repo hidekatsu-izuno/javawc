@@ -325,7 +325,7 @@ fixed_length_probe = options in (["--fixed-length"], ["--legacy-fixed-length"])
 default_mapping_probe = options in (["--default-mapping"], ["--legacy-default-mapping"])
 event_source_probe = options in (["--event-source"], ["--legacy-event-source"])
 mounted = options in (["--context-path"], ["--context-utf8"])
-pages_probe = options in (["--jsp-pages"], ["--jsp-only"])
+pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
 dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
 availability_probe = dynamic_availability or options == ["--unavailable"]
@@ -532,6 +532,17 @@ if pages_probe:
               ("GET", "/send.jsp?view=/WEB-INF/view.jsp&name=internal"),
               ("GET", "/welcome/?name=welcome"), ("GET", "/name.page?name=custom"),
               ("GET", "/library.jsp?name=jar"), ("OPTIONS", "/hello.jsp")]
+    if options == ["--jsp-tags"]:
+        cases += [("GET", "/conditions.jsp" + query) for query in
+                  ("", "?x=", "?x=abc", "?x=another", "?x=b", "?x=x%3D%3Dy",
+                   "?x=%3Ca%3E", "?forward=TrUe&name=sent", "?forward=false&x=+abc+")]
+        cases += [("GET", "/objects" + query) for query in
+                  ("", "?fill=1&x=a&x=&x=b", "?x=")]
+        cases += [("GET", "/functions.jsp" + query) for query in
+                  ("", "?x=", "?x=abc,,DeF;b&start=2", "?x=+AbC%3C%26+&a%2Cb=right",
+                   "?x=,;;,", "?x=a%F0%9F%92%BBb&start=3")]
+        cases += [("GET", page + query) for page in ("/tags.jsp", "/current.jsp") for query in
+                  ("", "?x=", "?x=%26%3C%3E%27%22", "?x=%E6%97%A5%F0%9F%92%BB%26amp%3B")]
     if options == ["--jsp-pages"]:
         cases += [("GET", "/go?name=forward"), ("GET", "/embed?name=include")]
 

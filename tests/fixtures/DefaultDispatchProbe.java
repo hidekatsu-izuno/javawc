@@ -38,46 +38,54 @@ class Restored extends PrivateChild { public int f(int i) { return 50; } }
 class IndependentCaller {
     static void call(A obj) {
         try { System.out.println(obj.f(3)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
     }
 }
 
 public class DefaultDispatchProbe {
+    private static boolean trace;
+
+    static void report(LinkageError error) {
+        System.out.println(error);
+        if (trace) System.out.println(error.getStackTrace()[0]);
+    }
+
     static void call(A obj) {
         try { System.out.println(obj.f(3)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
     }
 
     static void test(Both obj) {
         try { System.out.println(obj.value()); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(((Left) obj).value()); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
     }
 
     public static void main(String[] args) {
+        trace = args.length > 0;
         test(new Both());
         test(new Fixed());
         Single single = new Single();
         try { System.out.println(single.value()); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(((Old) single).value()); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         System.out.println(new Diamond().f(41));
         try { System.out.println(new Back().f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(new Indirect().f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(new Sub().f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(new ReImpl().f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(((Re) new ReImpl()).f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(((A) new ReImpl()).f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         try { System.out.println(new Bar().f(0)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         call(new ProtectedChild());
         call(new PackageChild());
         call(new PrivateChild());
@@ -93,11 +101,11 @@ public class DefaultDispatchProbe {
         IndependentCaller.call(new ProtectedChild());
         Required required = new MissingChild();
         try { System.out.println(required.f(3)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         // A missing implementation leaves the symbolic reference unresolved.
         required = new RestrictedChild();
         try { System.out.println(required.f(3)); }
-        catch (LinkageError e) { System.out.println(e); }
+        catch (LinkageError e) { DefaultDispatchProbe.report(e); }
         // Same-package class calls still have access to these methods.
         System.out.println(new ProtectedChild().f(3));
         System.out.println(new PackageChild().f(3));

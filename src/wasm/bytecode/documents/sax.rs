@@ -9,6 +9,7 @@ mod features;
 mod filter;
 mod legacy;
 mod parse_error;
+pub(super) const ERROR_LOCATION: u32 = parse_error::LOCATION;
 
 use super::*;
 use crate::wasm::{
@@ -36,6 +37,8 @@ const SET_FEATURE: &str = "(Ljava/lang/String;Z)V";
 const LEXICAL_PROPERTY: &str = "http://xml.org/sax/properties/lexical-handler";
 pub(super) const GUEST_READ: &str =
     "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;I)Ljava/lang/Throwable;";
+pub(super) const GUEST_RESOLVE: &str =
+    "(Ljavawc/internal/FastSaxContext;Ljava/lang/Object;[C[C[C[C)Ljava/lang/Throwable;";
 pub(super) const GUEST_DOM: &str =
     "(Ljavawc/internal/FastSaxContext;II)Ljava/lang/Throwable;";
 const GUEST_EVENT: &str =
@@ -79,6 +82,7 @@ pub(super) enum Method {
     ParseWithHandler(bool, bool),
     GuestRead,
     GuestDom,
+    GuestResolve,
     GuestEvent,
     Attributes(attributes::Method),
     Extension(ext::Method),
@@ -163,6 +167,7 @@ impl Method {
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getLineNumber", "()I") => Self::Location(2),
         (SaxLocator | SaxLocatorImpl | SaxParsingError, "getColumnNumber", "()I") => Self::Location(3),
         (SaxContext, "read", GUEST_READ) => Self::GuestRead,
+        (SaxContext, "resolve", GUEST_RESOLVE) => Self::GuestResolve,
         (SaxContext, "domFilter", GUEST_DOM) => Self::GuestDom,
         (SaxContext, "event", GUEST_EVENT) => Self::GuestEvent,
     }
@@ -217,7 +222,7 @@ impl Method {
             Self::Filter(_) if class == SaxXmlReaderFactory => PUBLIC | STATIC,
             Self::Abstract => PUBLIC | ABSTRACT,
             Self::Legacy(legacy::Method::Factory(_)) => PUBLIC | STATIC,
-            Self::Factory(..) | Self::GuestRead | Self::GuestDom | Self::GuestEvent => PUBLIC | STATIC,
+            Self::Factory(..) | Self::GuestRead | Self::GuestDom | Self::GuestResolve | Self::GuestEvent => PUBLIC | STATIC,
             Self::Ignore if matches!(class, SaxFactory | SaxParser) => {
                 crate::java::classfile::PROTECTED
             }
@@ -375,6 +380,7 @@ impl Method {
             }
             Self::Parse => return bridge::parse(class, linker, code),
             Self::GuestRead => return bridge::read(class, linker, code),
+            Self::GuestResolve => return super::transform::resolve_entity(class, linker, code),
             Self::GuestDom => return super::dom::filter_event(class, linker, code),
             Self::GuestEvent => return bridge::event(class, linker, code),
             Self::Extension(method) => return method.emit(class, owner, linker, code),

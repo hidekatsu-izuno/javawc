@@ -11,6 +11,18 @@ const OWNER: u32 = 1;
 const FLAGS: u32 = 2;
 const RECEIVER: u32 = 3;
 
+fn null_receiver<R: Read + Seek>(
+    accessible: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(2),
+        W::Call(linker.reflect_helper(InvokeHelper::NullReceiver { accessible })),
+        W::Unreachable,
+    ]);
+}
+
 pub(in crate::wasm::bytecode) fn check_executable<R: Read + Seek>(
     kind: Kind,
     linker: &mut Linker<R>,
@@ -26,7 +38,25 @@ pub(in crate::wasm::bytecode) fn check_executable<R: Read + Seek>(
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
-        documents::nonnull(2, linker, &mut code);
+        let release = linker.classes.target_release();
+        code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
+        // Java 8 always checks the receiver inside the accessor. From Java
+        // 11 onward only suppressed access checks defer it to that point.
+        if release >= 11 {
+            documents::field(method, super::super::ACCESSIBLE, 0, &mut code);
+            code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+            null_receiver(false, linker, &mut code);
+            code.push(W::End);
+        }
+        // Linked built-ins bypass the generated invocation adapter.
+        documents::field(method, super::super::MEMBER_ID, 0, &mut code);
+        code.extend([
+            W::I32Const(dynamic_class::BUILTIN_METHOD_ID),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        null_receiver(true, linker, &mut code);
+        code.extend([W::End, W::End]);
         code.push(W::End);
     }
     documents::field(

@@ -52,10 +52,17 @@ fn change_flag<R: Read + Seek>(
 ) -> Result<()> {
     field(class, FLAGS, 0, c);
     field(class, POS, 0, c);
+    c.extend([W::I32Const(1), W::I32Sub]);
+    if value == 0 {
+        c.push(W::I32Const(0));
+    } else {
+        flag(class, l, c)?;
+        c.extend([
+            W::I32Const(value),
+            if value < 0 { W::I32And } else { W::I32Or },
+        ]);
+    }
     c.extend([
-        W::I32Const(1),
-        W::I32Sub,
-        W::I32Const(value),
         W::Call(static_call(
             class,
             Builtin::Wrapper(Primitive::Int),
@@ -66,6 +73,23 @@ fn change_flag<R: Read + Seek>(
         list_call("set", "(ILjava/lang/Object;)Ljava/lang/Object;", l)?,
         W::Drop,
     ]);
+    Ok(())
+}
+fn remove_current<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    for idx in [ROWS, ORIGINALS, FLAGS] {
+        field(class, idx, 0, c);
+        field(class, POS, 0, c);
+        c.extend([
+            W::I32Const(1),
+            W::I32Sub,
+            list_call("remove", "(I)Ljava/lang/Object;", l)?,
+            W::Drop,
+        ])
+    }
     Ok(())
 }
 pub(super) fn emit<R: Read + Seek>(
@@ -79,6 +103,10 @@ pub(super) fn emit<R: Read + Seek>(
     match name {
         "size" => size(class, l, c)?,
         "getRow" => {
+            field(class, rowbase::DELETED, 0, c);
+            c.push(W::If(BlockType::Empty));
+            field(class, POS, 0, c);
+            c.extend([W::Return, W::End]);
             field(class, POS, 0, c);
             size(class, l, c)?;
             c.extend([
@@ -254,8 +282,7 @@ pub(super) fn emit<R: Read + Seek>(
                 field(class, POS, 0, c);
                 c.push(W::End);
                 match idx {
-                    ROWS => field(class, BUFFER, 0, c),
-                    ORIGINALS => c.push(NIL),
+                    ROWS | ORIGINALS => field(class, BUFFER, 0, c),
                     _ => c.extend([
                         W::I32Const(1),
                         W::Call(static_call(
@@ -290,6 +317,15 @@ pub(super) fn emit<R: Read + Seek>(
         }
         "updateRow" | "refreshRow" | "setOriginalRow" => {
             valid(class, l, c)?;
+            if name == "setOriginalRow" {
+                field(class, INSERT, 0, c);
+                reject(l, c);
+                flag(class, l, c)?;
+                c.extend([W::I32Const(4), W::I32And, W::If(BlockType::Empty)]);
+                remove_current(class, l, c)?;
+                threads::store(class, 0, BUFFER, NIL, c);
+                c.extend([W::Return, W::End]);
+            }
             let target = if name == "setOriginalRow" {
                 ORIGINALS
             } else {
@@ -311,8 +347,36 @@ pub(super) fn emit<R: Read + Seek>(
                 list_call("set", "(ILjava/lang/Object;)Ljava/lang/Object;", l)?,
                 W::Drop,
             ]);
+            if name == "setOriginalRow" {
+                let array = l.classes.load(ROW)?;
+                current(class, ROWS, l, c)?;
+                c.extend([W::LocalTee(1), cast(array), W::ArrayLen]);
+                count(class, l, c)?;
+                c.extend([
+                    W::LocalTee(2),
+                    W::I32GtU,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    cast(array),
+                    W::LocalGet(2),
+                    NIL,
+                    W::LocalGet(2),
+                    W::ArrayFill(array),
+                    W::End,
+                ]);
+                locals.extend([PAYLOAD, I]);
+            }
             threads::store(class, 0, BUFFER, NIL, c);
-            change_flag(class, if name == "updateRow" { 2 } else { 0 }, l, c)?;
+            change_flag(
+                class,
+                match name {
+                    "updateRow" => 2,
+                    "refreshRow" => !2,
+                    _ => 0,
+                },
+                l,
+                c,
+            )?;
             notify(class, "notifyRowChanged", l, c)?;
         }
         "undoInsert" | "undoUpdate" => {
@@ -320,21 +384,12 @@ pub(super) fn emit<R: Read + Seek>(
             flag(class, l, c)?;
             c.extend([W::I32Const(1), W::I32And, W::I32Eqz]);
             reject(l, c);
-            for idx in [ROWS, ORIGINALS, FLAGS] {
-                field(class, idx, 0, c);
-                field(class, POS, 0, c);
-                c.extend([
-                    W::I32Const(1),
-                    W::I32Sub,
-                    list_call("remove", "(I)Ljava/lang/Object;", l)?,
-                    W::Drop,
-                ])
-            }
+            remove_current(class, l, c)?;
             notify(class, "notifyRowChanged", l, c)?;
         }
         "deleteRow" | "undoDelete" => {
             valid(class, l, c)?;
-            change_flag(class, if name == "deleteRow" { 4 } else { 0 }, l, c)?;
+            change_flag(class, if name == "deleteRow" { 4 } else { !4 }, l, c)?;
             notify(class, "notifyRowChanged", l, c)?;
         }
         "close" | "release" => {
@@ -366,17 +421,6 @@ pub(super) fn emit<R: Read + Seek>(
                 "(Ljava/lang/String;)Ljavax/sql/rowset/spi/SyncProvider;",
                 l,
             )?),
-        ]),
-        "getMatchColumnIndexes" => field(class, MATCH, 0, c),
-        "setMatchColumn" if desc == "(I)V" => c.extend([
-            W::LocalGet(0),
-            cast(class),
-            W::LocalGet(1),
-            W::ArrayNewFixed {
-                array_type_index: l.classes.load("[I")?,
-                array_size: 1,
-            },
-            set(class, MATCH),
         ]),
         _ => throw(UNSUPPORTED, l, c),
     }

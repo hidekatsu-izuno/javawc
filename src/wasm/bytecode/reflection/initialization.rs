@@ -1,4 +1,4 @@
-//! Java frames between a reflective accessor and the class initializer.
+//! Java frames for reflective initialization, invocation and exception wrapping.
 //! Source locations follow the reference builds used by compare-runtime.sh.
 use super::{Call, FIELD_PRIMITIVES};
 use crate::wasm::{
@@ -10,6 +10,31 @@ impl Call {
         self,
         release: u16,
         class_new: bool,
+    ) -> Vec<PlatformFrame> {
+        self.accessor_frames(release, class_new, None)
+    }
+
+    pub(in crate::wasm::bytecode) fn invocation_frames(
+        self,
+        release: u16,
+        class_new: bool,
+        wrapping: bool,
+    ) -> Vec<PlatformFrame> {
+        if self == Self::Invoke {
+            use super::super::command::boot::Phase;
+            let phase = if wrapping { Phase::Wrap } else { Phase::Invoke };
+            return phase.reflection(release, false);
+        }
+        debug_assert_eq!(self, Self::Construct);
+        self.accessor_frames(release, class_new, Some(wrapping))
+    }
+
+    // Constructor acquisition and invocation share the public caller path.
+    fn accessor_frames(
+        self,
+        release: u16,
+        class_new: bool,
+        invocation: Option<bool>,
     ) -> Vec<PlatformFrame> {
         let line = |a, b, c, d| match release {
             8 => a,
@@ -32,7 +57,7 @@ impl Call {
         let factory = format!("{internal}.ReflectionFactory");
         let modern = release >= 21;
         let accessor = "jdk.internal.reflect.MethodHandleAccessorFactory";
-        if modern || matches!(self, Self::Get(_) | Self::Set(_)) {
+        if invocation.is_none() && (modern || matches!(self, Self::Get(_) | Self::Set(_))) {
             if release == 8 {
                 add("sun.misc.Unsafe", "ensureClassInitialized", -2);
             } else {
@@ -124,9 +149,17 @@ impl Call {
             Self::Construct => {
                 let ctor = "java.lang.reflect.Constructor";
                 if modern {
-                    add(accessor, "newConstructorAccessor", line(0, 0, 103, 104));
-                    add(&factory, "newConstructorAccessor", line(0, 0, 200, 138));
-                    add(ctor, "acquireConstructorAccessor", line(0, 0, 549, 546));
+                    if let Some(wrapping) = invocation {
+                        add(
+                            "jdk.internal.reflect.DirectConstructorHandleAccessor",
+                            "newInstance",
+                            if wrapping { 74 } else { 62 },
+                        );
+                    } else {
+                        add(accessor, "newConstructorAccessor", line(0, 0, 103, 104));
+                        add(&factory, "newConstructorAccessor", line(0, 0, 200, 138));
+                        add(ctor, "acquireConstructorAccessor", line(0, 0, 549, 546));
+                    }
                 } else {
                     let native = format!("{internal}.NativeConstructorAccessorImpl");
                     add(&native, "newInstance0", -2);
@@ -138,7 +171,12 @@ impl Call {
                     );
                 }
                 if release >= 17 {
-                    add(ctor, "newInstanceWithCaller", line(0, 0, 499, 496));
+                    let site = if invocation.is_some() {
+                        line(0, 0, 502, 499)
+                    } else {
+                        line(0, 0, 499, 496)
+                    };
+                    add(ctor, "newInstanceWithCaller", site);
                 }
                 if class_new && release >= 17 {
                     add(
@@ -157,5 +195,127 @@ impl Call {
             Self::CanAccess => {}
         }
         frames
+    }
+}
+
+impl super::InvokeHelper {
+    /// The accessor checks its arguments before entering the target. Only
+    /// expose these locations when an application reflection dispatcher
+    /// uses the helper, since method handles can share the adapter.
+    pub(in crate::wasm::bytecode) fn failure_frames(
+        self,
+        release: u16,
+    ) -> Option<Vec<PlatformFrame>> {
+        if release < 21 {
+            return None;
+        }
+        let line = |old, new| if release == 21 { old } else { new };
+        let accessor = "jdk.internal.reflect.DirectMethodHandleAccessor";
+        let mut frames = match self {
+            Self::ConversionFailure(call, null_target) => {
+                let mut frames = call.invocation_frames(release, false, false);
+                frames[0].line = match (call, null_target.is_some()) {
+                    (Call::Invoke, false) => line(107, 108),
+                    (Call::Invoke, true) => line(113, 114),
+                    (_, false) => 65,
+                    (_, true) => 70,
+                };
+                return Some(frames);
+            }
+            Self::WrapNull(call) | Self::WrapCast(call) => {
+                let mut frames = call.invocation_frames(release, false, true);
+                frames[0].line = match (self, call) {
+                    (Self::WrapNull(_), Call::Invoke) => line(115, 116),
+                    (Self::WrapCast(_), Call::Invoke) => line(109, 110),
+                    (Self::WrapNull(_), _) => 72,
+                    _ => 67,
+                };
+                return Some(frames);
+            }
+            Self::ExecutableArity(Call::Construct) => {
+                let mut frames = Call::Construct.invocation_frames(release, false, false);
+                frames[0].line = 59;
+                return Some(frames);
+            }
+            Self::NullReceiver { accessible: false } => {
+                return Some(vec![platform_frame(
+                    release,
+                    "java.lang.reflect.Method",
+                    "invoke",
+                    Some("Method.java".into()),
+                    line(572, 557),
+                )]);
+            }
+            Self::NullReceiver { accessible: true }
+            | Self::InvalidReceiver
+            | Self::ExecutableArity(Call::Invoke) => {
+                Call::Invoke.invocation_frames(release, false, false)
+            }
+            _ => return None,
+        };
+        let (method, check, invoke) = match self {
+            Self::ExecutableArity(_) => ("checkArgumentCount", line(329, 324), line(101, 102)),
+            Self::InvalidReceiver => ("checkReceiver", line(197, 199), line(99, 100)),
+            _ => ("checkReceiver", line(196, 197), line(99, 100)),
+        };
+        frames[0].line = invoke;
+        frames.insert(
+            0,
+            platform_frame(
+                release,
+                accessor,
+                method,
+                Some("DirectMethodHandleAccessor.java".into()),
+                check,
+            ),
+        );
+        Some(frames)
+    }
+}
+
+impl super::InvokeHelper {
+    pub(in crate::wasm::bytecode) fn conversion_frames(self, release: u16) -> Vec<PlatformFrame> {
+        use super::Primitive;
+        let conversion = |method: &str, line| {
+            platform_frame(
+                release,
+                "sun.invoke.util.ValueConversions",
+                method,
+                Some("ValueConversions.java".into()),
+                line,
+            )
+        };
+        match self {
+            Self::UnboxCause(target) => {
+                let line = match target {
+                    Primitive::Int => 81,
+                    Primitive::Byte => 90,
+                    Primitive::Short => 99,
+                    Primitive::Boolean => 108,
+                    Primitive::Char => 117,
+                    Primitive::Long => 126,
+                    Primitive::Float => 135,
+                    Primitive::Double => 144,
+                    Primitive::Void => unreachable!(),
+                };
+                let wrapper = target.wrapper().rsplit('/').next().unwrap();
+                vec![conversion(&format!("unbox{wrapper}"), line)]
+            }
+            Self::NumberCastCause => vec![conversion("primitiveConversion", 247)],
+            Self::CastCause { unboxing } => {
+                let mut frames = vec![platform_frame(
+                    release,
+                    "java.lang.Class",
+                    "cast",
+                    Some("Class.java".into()),
+                    if release == 21 { 4067 } else { 3492 },
+                )];
+                if unboxing {
+                    frames.push(conversion("primitiveConversion", 252));
+                }
+                frames
+            }
+            _ => Vec::new(),
+        }
     }
 }

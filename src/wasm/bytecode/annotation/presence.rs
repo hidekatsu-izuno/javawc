@@ -309,7 +309,96 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
             use super::jakarta::Class::*;
             let runtime = retention("RUNTIME");
             match class {
+                RestGet | RestHead | RestPost | RestPut | RestPatch | RestDelete | RestOptions => {
+                    let verb = class.name().rsplit('/').next()?;
+                    return Some(vec![
+                        target(&["METHOD"]),
+                        runtime,
+                        RuntimeAnnotation {
+                            descriptor: "Ljakarta/ws/rs/HttpMethod;".into(),
+                            elements: [(
+                                "value".into(),
+                                AnnotationValue::String(verb.encode_utf16().collect()),
+                            )]
+                            .into(),
+                        },
+                        documented,
+                    ]);
+                }
+                RestProduces | RestConsumes => {
+                    return Some(vec![
+                        RuntimeAnnotation {
+                            descriptor: "Ljava/lang/annotation/Inherited;".into(),
+                            elements: Default::default(),
+                        },
+                        target(&["TYPE", "METHOD"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                RestPath => {
+                    return Some(vec![target(&["TYPE", "METHOD"]), runtime, documented]);
+                }
+                RestApplicationPath => return Some(vec![documented, target(&["TYPE"]), runtime]),
+                RestConstrainedTo | RestProvider | RestPreMatching => {
+                    return Some(vec![target(&["TYPE"]), runtime, documented]);
+                }
+                RestPathParam | RestQueryParam | RestMatrixParam | RestCookieParam
+                | RestHeaderParam | RestFormParam | RestDefaultValue | RestBeanParam
+                | RestContext => {
+                    return Some(vec![
+                        target(&["PARAMETER", "METHOD", "FIELD"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                RestEncoded => {
+                    return Some(vec![
+                        target(&["PARAMETER", "METHOD", "FIELD", "CONSTRUCTOR", "TYPE"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                RestHttpMethod | RestNameBinding => {
+                    return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
+                }
+                RestSuspended => return Some(vec![target(&["PARAMETER"]), runtime, documented]),
                 Provider => return None,
+                OnOpen | OnClose | OnError | OnMessage => {
+                    return Some(vec![runtime, target(&["METHOD"])]);
+                }
+                PathParam => return Some(vec![runtime, target(&["PARAMETER"])]),
+                XmlRootElement | XmlRegistry => return Some(vec![runtime, target(&["TYPE"])]),
+                XmlAttribute | XmlValue | XmlID | XmlIDREF | XmlElementWrapper => {
+                    return Some(vec![runtime, target(&["FIELD", "METHOD"])]);
+                }
+                XmlTransient => return Some(vec![runtime, target(&["FIELD", "METHOD", "TYPE"])]),
+                XmlList | XmlMimeType => {
+                    return Some(vec![runtime, target(&["FIELD", "METHOD", "PARAMETER"])]);
+                }
+                TransactionScoped => {
+                    return Some(vec![
+                        runtime,
+                        target(&["TYPE", "METHOD", "FIELD"]),
+                        RuntimeAnnotation {
+                            descriptor: format!("L{};", NormalScope.name()),
+                            elements: [("passivating".into(), AnnotationValue::Boolean(true))]
+                                .into(),
+                        },
+                    ]);
+                }
+                Transactional => {
+                    let marker = |descriptor: &str| RuntimeAnnotation {
+                        descriptor: descriptor.into(),
+                        elements: Default::default(),
+                    };
+                    return Some(vec![
+                        marker("Ljava/lang/annotation/Inherited;"),
+                        marker("Ljakarta/interceptor/InterceptorBinding;"),
+                        target(&["TYPE", "METHOD"]),
+                        runtime,
+                    ]);
+                }
                 Generated => {
                     return Some(vec![
                         documented,

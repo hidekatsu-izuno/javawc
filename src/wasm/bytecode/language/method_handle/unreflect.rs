@@ -262,10 +262,29 @@ pub(super) fn reflect_as<R: Read + Seek>(
     ]);
     field(handle, TARGET, 1, code);
     code.push(W::LocalSet(MIRROR));
+    special::is_conflict(handle, 1, code);
+    let pair = linker.classes.load("[Ljava/lang/Object;")?;
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(MIRROR),
+        cast(pair),
+        W::I32Const(0),
+        W::ArrayGet(pair),
+        W::LocalTee(MIRROR),
+        W::RefTestNonNull(wasm_encoder::HeapType::I31),
+        W::If(BlockType::Empty),
+        W::LocalGet(MIRROR),
+        W::RefCastNonNull(wasm_encoder::HeapType::I31),
+        W::I31GetU,
+        W::Call(linker.direct_handle_member()?),
+        W::LocalSet(MIRROR),
+        W::End,
+        W::End,
+    ]);
     for kind in Kind::ALL {
         let class = linker.builtin_instance(kind.builtin());
         let (low, high) = match kind {
-            Kind::Method => (member::STATIC_METHOD, member::VIRTUAL_METHOD),
+            Kind::Method => (member::STATIC_METHOD, member::SPECIAL_METHOD),
             Kind::Constructor => (member::CONSTRUCTOR, member::CONSTRUCTOR),
             Kind::Field => (fields::PUT_STATIC, fields::GET_FIELD),
         };

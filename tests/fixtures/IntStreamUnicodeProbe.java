@@ -2,8 +2,23 @@ import java.util.Arrays;
 import java.util.stream.IntStream;
 
 public final class IntStreamUnicodeProbe {
+    private static final class Mutable implements CharSequence {
+        String value = "";
+        public int length() { return value.length(); }
+        public char charAt(int index) { return value.charAt(index); }
+        public CharSequence subSequence(int from, int to) { return value.substring(from, to); }
+        public String toString() { throw new AssertionError("unexpected materialization"); }
+    }
+
     public static void main(String[] args) {
         String text = "x\ud83d\ude00\ud800y\udc00\ud83d\ude01";
+        Mutable mutable = new Mutable();
+        CharSequence sequence = mutable;
+        IntStream units = sequence.chars(), points = sequence.codePoints(), size = sequence.chars();
+        mutable.value = text;
+        System.out.println(Arrays.toString(units.toArray()));
+        System.out.println(Arrays.toString(points.toArray()));
+        System.out.println(size.count());
         text.codePoints().forEach(value -> System.out.println(Integer.toHexString(value)));
         System.out.println(Arrays.toString(text.chars().toArray()));
         System.out.println(Arrays.toString(text.codePoints().toArray()));

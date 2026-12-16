@@ -263,6 +263,7 @@ pub(super) enum Builtin {
     StackOverflowError,
     OutOfMemoryError,
     InternalError,
+    UnknownError,
     LinkageError,
     UnsatisfiedLinkError,
     ClassFormatError,
@@ -301,6 +302,7 @@ pub(super) enum Builtin {
     BusyConversationException,
     NonexistentConversationException,
     IllegalCallerException,
+    LayerInstantiationException,
     InaccessibleObjectException,
     InvalidModuleDescriptorException,
     MalformedParametersException,
@@ -563,6 +565,7 @@ impl Builtin {
             Self::StackOverflowError => "java/lang/StackOverflowError",
             Self::OutOfMemoryError => "java/lang/OutOfMemoryError",
             Self::InternalError => "java/lang/InternalError",
+            Self::UnknownError => "java/lang/UnknownError",
             Self::LinkageError => "java/lang/LinkageError",
             Self::UnsatisfiedLinkError => "java/lang/UnsatisfiedLinkError",
             Self::ClassFormatError => "java/lang/ClassFormatError",
@@ -607,6 +610,7 @@ impl Builtin {
                 "jakarta/enterprise/context/NonexistentConversationException"
             }
             Self::IllegalCallerException => "java/lang/IllegalCallerException",
+            Self::LayerInstantiationException => "java/lang/LayerInstantiationException",
             Self::InaccessibleObjectException => "java/lang/reflect/InaccessibleObjectException",
             Self::InvalidModuleDescriptorException => {
                 "java/lang/module/InvalidModuleDescriptorException"
@@ -784,6 +788,7 @@ impl Builtin {
         Self::StackOverflowError,
         Self::OutOfMemoryError,
         Self::InternalError,
+        Self::UnknownError,
         Self::LinkageError,
         Self::UnsatisfiedLinkError,
         Self::ClassFormatError,
@@ -821,6 +826,7 @@ impl Builtin {
         Self::BusyConversationException,
         Self::NonexistentConversationException,
         Self::IllegalCallerException,
+        Self::LayerInstantiationException,
         Self::InaccessibleObjectException,
         Self::InvalidModuleDescriptorException,
         Self::MalformedParametersException,
@@ -1014,6 +1020,17 @@ impl Builtin {
         libraries.chain(extensions)
     }
 
+    // The complete catalogue is shared, while provider selection belongs
+    // to each archive. Never suppress unrelated classes in the same package.
+    pub fn enabled(self, opentelemetry: bool) -> bool {
+        opentelemetry || !matches!(
+            self,
+            Self::Language(super::language::Class::Management(
+                super::language::management::Class::Telemetry(_)
+            ))
+        )
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         static BY_NAME: LazyLock<HashMap<&'static str, Builtin>> = LazyLock::new(|| {
             let mut by_name = HashMap::new();
@@ -1108,6 +1125,9 @@ impl Builtin {
             Self::Http(http::Class::Resolver | http::Class::LookupPolicy | http::Class::ResolverProvider
                 | http::Class::ResolverConfig | http::Class::BuiltinResolver | http::Class::ResolverConfigImpl) => return 18,
             _ => {}
+        }
+        if matches!(self, Self::Text(super::text::Class::ListFormat)) {
+            return 22;
         }
         if matches!(self, Self::Text(super::text::Class::CompactNumberFormat | super::text::Class::NumberStyle)) {
             return 12;
@@ -1272,6 +1292,7 @@ impl Builtin {
                     | language::Class::FieldVarHandle
             ) | Self::UnmodifiableModuleException
                 | Self::IllegalCallerException
+                | Self::LayerInstantiationException
                 | Self::InaccessibleObjectException
                 | Self::InvalidModuleDescriptorException
         ) {
@@ -1578,7 +1599,7 @@ impl Builtin {
             Self::CompletionException | Self::UncheckedIOException => Some(Self::RuntimeException),
             Self::CancellationException => Some(Self::IllegalStateException),
             Self::VirtualMachineError => Some(Self::Error),
-            Self::OutOfMemoryError | Self::InternalError | Self::StackOverflowError => {
+            Self::OutOfMemoryError | Self::InternalError | Self::StackOverflowError | Self::UnknownError => {
                 Some(Self::VirtualMachineError)
             }
             Self::LinkageError | Self::AssertionError | Self::ThreadDeath => Some(Self::Error),
@@ -1610,6 +1631,7 @@ impl Builtin {
             | Self::InjectionException
             | Self::ContextException
             | Self::IllegalCallerException
+            | Self::LayerInstantiationException
             | Self::InaccessibleObjectException
             | Self::InvalidModuleDescriptorException
             | Self::MalformedParametersException
@@ -2501,7 +2523,7 @@ impl Builtin {
             || matches!(self, Self::Writer(super::writers::Class::Appendable))
             || matches!(
                 self,
-                Self::Text(super::text::Class::CharacterIterator | super::text::Class::MatchResult)
+                Self::Text(super::text::Class::CharacterIterator | super::text::Class::AttributedIterator | super::text::Class::MatchResult)
             )
             || matches!(self, Self::NioPath(class)
                 if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -3501,13 +3523,19 @@ pub(super) fn new_throwable(
 }
 
 pub(super) fn throw_new_with_message(class: u32, message: W<'static>, code: &mut Vec<W<'static>>) {
-    code.extend(new_throwable(
-        class,
-        W::RefNull(super::link::NULL_REF),
-        message,
-        true,
-    ));
-    code.push(W::Throw(TAG));
+    throw_new_with_detail(class, [message], code);
+}
+
+pub(super) fn throw_new_with_detail(
+    class: u32,
+    detail: impl IntoIterator<Item = W<'static>>,
+    code: &mut Vec<W<'static>>,
+) {
+    let [cause, trace, _, flags, suppressed, construct] =
+        new_throwable(class, W::RefNull(super::link::NULL_REF), W::Nop, true);
+    code.extend([cause, trace]);
+    code.extend(detail);
+    code.extend([flags, suppressed, construct, W::Throw(TAG)]);
 }
 
 pub(super) fn check_nonnull(code: &mut Vec<W<'static>>, local: u32, exception: u32) {

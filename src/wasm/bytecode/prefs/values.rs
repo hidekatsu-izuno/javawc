@@ -9,8 +9,41 @@ pub(super) fn emit<R: Read + Seek>(
     if let Method::Typed(put, kind) = method {
         return typed(put, kind, class, linker, code);
     }
+    let custom = class == linker.classes.load_builtin(BASE);
+    if custom && matches!(method, Method::Clear) {
+        check_live(class, linker, code);
+        let array = linker.classes.load("[Ljava/lang/String;")?;
+        code.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(PREFS, "keys", KEYS, linker)?),
+            W::LocalSet(1),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(2),
+            W::LocalGet(1),
+            cast(array),
+            W::ArrayLen,
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            cast(array),
+            W::LocalGet(2),
+            W::ArrayGet(array),
+            W::Call(virtual_call(PREFS, "remove", REMOVE, linker)?),
+            W::LocalGet(2),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(2),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+        return Ok(vec![PAYLOAD, ValType::I32]);
+    }
     if matches!(method, Method::Clear) {
         check_live(class, linker, code);
+        storage::poll(class, linker, code)?;
         field(class, VALUES, 0, code);
         code.extend([
             W::LocalSet(1),
@@ -72,6 +105,61 @@ pub(super) fn emit<R: Read + Seek>(
         }
     }
     check_live(class, linker, code);
+    if custom {
+        match method {
+            Method::Get => {
+                exceptions::open_catch(code);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(spi::call(
+                        linker,
+                        "getSpi",
+                        "(Ljava/lang/String;)Ljava/lang/String;",
+                    )?),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(2),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Return,
+                ]);
+                exceptions::close_catch(code);
+                let exception = linker.exception(Builtin::Exception);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(exception)),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::LocalGet(2),
+                ]);
+            }
+            Method::Put | Method::Remove => {
+                let put = matches!(method, Method::Put);
+                code.extend([W::LocalGet(0), W::LocalGet(1)]);
+                if put {
+                    code.push(W::LocalGet(2));
+                }
+                let (name, desc) = if put {
+                    ("putSpi", PUT)
+                } else {
+                    ("removeSpi", REMOVE)
+                };
+                code.push(W::Call(spi::call(linker, name, desc)?));
+                events::notify(false, 0, 1, put.then_some(2), linker, code)?;
+            }
+            _ => unreachable!(),
+        }
+        return Ok(vec![]);
+    }
+    if matches!(method, Method::Get) {
+        storage::poll(class, linker, code)?;
+    }
     field(class, VALUES, 0, code);
     code.push(W::LocalGet(1));
     match method {
@@ -81,6 +169,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::Call(virtual_call(MAP, "put", INSERT, linker)?),
                 W::Drop,
             ]);
+            storage::change(class, linker, code, method);
             events::notify(false, 0, 1, Some(2), linker, code)?;
         }
         Method::Remove => {
@@ -88,6 +177,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::Call(virtual_call(MAP, "remove", QUERY, linker)?),
                 W::Drop,
             ]);
+            storage::change(class, linker, code, method);
             events::notify(false, 0, 1, None, linker, code)?;
         }
         Method::Get => code.extend([

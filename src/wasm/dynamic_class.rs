@@ -290,6 +290,8 @@ pub const BUILTIN_METHOD_ID: i32 = i32::MAX;
 pub const INCLUDE_THROWS: i32 = 2;
 // QueryDefinedMethods uses bit zero for public lookup.
 pub const JAVA8_PUBLIC_LOOKUP: i32 = 2;
+/// Look up an exact JVM descriptor, including its result type.
+pub const SPECIAL_LOOKUP: i32 = 4;
 pub const METHOD_OWNER: u32 = 3;
 pub const METHOD_NAME: u32 = 4;
 pub const METHOD_PARAMETERS: u32 = 5;
@@ -311,6 +313,7 @@ pub const THROWABLE_DETAIL: u32 = 2;
 pub const CLASS_LOADER_SCOPE: u32 = 0;
 pub const SYSTEM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/system";
 pub const PLATFORM_LOADER_GLOBAL: &str = "java/lang/ClassLoader/platform";
+pub const ABSTRACT_ACCESS: u16 = crate::java::classfile::ABSTRACT;
 pub const INTERFACE_ACCESS: u16 = crate::java::classfile::INTERFACE;
 pub const PUBLIC_ACCESS: u16 = PUBLIC;
 pub const PRIVATE_ACCESS: u16 = PRIVATE;
@@ -891,6 +894,10 @@ impl LinkedNames {
     pub fn is_hidden(&self, id: i32) -> bool {
         self.hidden.contains(&id)
     }
+}
+
+pub fn special_export(id: i32, name: &str, descriptor: &str) -> String {
+    format!("javawc.special/{id}/{name}{descriptor}")
 }
 
 pub fn method_export(id: i32, name: &str, descriptor: &str) -> String {

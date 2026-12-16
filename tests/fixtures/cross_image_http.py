@@ -7,6 +7,56 @@ from threading import Event, Thread
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/redirect-limit/challenge":
+            self.send_response(302)
+            self.send_header("Location", "/redirect-limit/credentials")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/redirect-limit/credentials":
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="test"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path.startswith("/redirect-limit/"):
+            left = int(self.path.rsplit("/", 1)[1])
+            self.send_response(302 if left else 200)
+            if left:
+                self.send_header("Location", f"/redirect-limit/{left - 1}")
+            self.send_header("Content-Length", "1")
+            self.end_headers()
+            self.wfile.write(b"x")
+            return
+        if self.path.startswith("/redirect-address/"):
+            host = f"127.0.0.1:{self.server.server_port}"
+            locations = {
+                "/redirect-address/absolute": f"http://viewer@{host}/redirect-address/result?x=1#tail",
+                "/redirect-address/network": f"//viewer@{host}/redirect-address/result?x=2#tail",
+                "/redirect-address/relative": "result?x=3#tail",
+                "/redirect-address/multi": f"http://viewer@{host}/redirect-address/relative",
+            }
+            if self.path in locations:
+                self.send_response(302)
+                self.send_header("Location", locations[self.path])
+                body = b""
+            else:
+                self.send_response(200)
+                body = (f"{self.path}|{self.headers.get('Host') == host}|"
+                        f"{'Authorization' in self.headers}").encode()
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path in ("/url-header-map", "/url-header-map/empty"):
+            body = b"" if self.path.endswith("/empty") else b"ok"
+            self.send_response(200)
+            for value in self.headers.get_all("X-Probe", []):
+                self.send_header("X-Received", value)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path.startswith("/size/"):
             self.close_connection = True
             name = self.path.split("/")[-1]
@@ -111,11 +161,18 @@ class Handler(BaseHTTPRequestHandler):
             "/redirect-target/dots": ["child//../next#part"],
             "/redirect-target/percent": ["../literal%Q0?tail=%"],
             "/redirect-target/fragment": ["/visible#ignored%"],
+            "/redirect-target/scheme-relative": ["hTtP:child//next?q=1"],
+            "/redirect-target/scheme-absolute": ["http:/sibling"],
+            "/redirect-target/scheme-query": ["http:?new"],
+            "/redirect-target/see-other": ["/redirect-target/received"],
+            "/redirect-target/temporary": ["/redirect-target/received"],
         }
         if self.command == "POST" and self.path == "/redirect-target/empty?keep":
             locations[self.path] = [""]
         if self.path in locations:
-            self.send_response(302)
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response({"/redirect-target/see-other": 303,
+                                "/redirect-target/temporary": 307}.get(self.path, 302))
             for location in locations[self.path]:
                 self.send_header("Location", location)
             self.send_header("Content-Length", "0")

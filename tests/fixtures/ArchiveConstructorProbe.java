@@ -7,6 +7,10 @@ import java.util.List;
 public class ArchiveConstructorProbe {
     public static class Application extends ArrayList<String> {
         static int constructions;
+        // Class.newInstance cannot select this overload.
+        public Application(int unused) {
+            throw new AssertionError("unreachable constructor");
+        }
         public Application() {
             add("app-" + ++constructions);
         }

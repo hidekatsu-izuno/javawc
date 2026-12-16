@@ -68,7 +68,7 @@ fn request_pair(pair: &[u8]) -> Option<(&str, &[u8])> {
     Some((std::str::from_utf8(name).ok()?, value))
 }
 
-fn unquote(value: &[u8]) -> &[u8] {
+pub(super) fn unquote(value: &[u8]) -> &[u8] {
     value
         .strip_prefix(b"\"")
         .and_then(|value| value.strip_suffix(b"\""))

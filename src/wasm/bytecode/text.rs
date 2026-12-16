@@ -1,8 +1,10 @@
 //! Java text formatting types and their WasmGC storage.
 
+mod attributed;
 mod boundaries;
 pub(super) use boundaries::locales_array;
 mod character_iterator;
+mod choice;
 mod collator;
 pub(super) mod date_format;
 mod date_symbols;
@@ -83,12 +85,19 @@ pub(super) enum Class {
     NumberField,
     NumberStyle,
     CompactNumberFormat,
+    ChoiceFormat,
+    ListFormat,
+    ClassicFormat,
+    AttributedIterator,
+    AttributeCursor,
+    DateField,
+    Collector,
 }
 
 use Class::*;
 
 impl Class {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 48] = [
         LocaleServiceProvider,
         BreakIteratorProvider,
         CollatorProvider,
@@ -130,6 +139,13 @@ impl Class {
         NumberField,
         NumberStyle,
         CompactNumberFormat,
+        ChoiceFormat,
+        ListFormat,
+        ClassicFormat,
+        AttributedIterator,
+        AttributeCursor,
+        DateField,
+        Collector,
     ];
 
     pub(self) fn builtin(self) -> Builtin {
@@ -173,14 +189,21 @@ impl Class {
             DecimalFormat => "java/text/DecimalFormat",
             DecimalSymbols => "java/text/DecimalFormatSymbols",
             FieldPosition => "java/text/FieldPosition",
+            Collector => "java/text/DontCareFieldPosition",
             ParsePosition => "java/text/ParsePosition",
             ParseException => "java/text/ParseException",
             CharacterAttribute => "java/text/AttributedCharacterIterator$Attribute",
             FormatField => "java/text/Format$Field",
             MessageField => "java/text/MessageFormat$Field",
             NumberField => "java/text/NumberFormat$Field",
+            DateField => "java/text/DateFormat$Field",
             NumberStyle => "java/text/NumberFormat$Style",
             CompactNumberFormat => "java/text/CompactNumberFormat",
+            ChoiceFormat => "java/text/ChoiceFormat",
+            ListFormat => "java/text/ListFormat",
+            ClassicFormat => "java/time/format/DateTimeFormatter$ClassicFormat",
+            AttributedIterator => "java/text/AttributedCharacterIterator",
+            AttributeCursor => "java/text/AttributedString$AttributedStringIterator",
         }
     }
 
@@ -196,12 +219,15 @@ impl Class {
             Format | DateFormat | NumberFormat | BreakIterator | Collator | CollationKey => {
                 PUBLIC | ABSTRACT
             }
-            CharacterIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
+            CharacterIterator | AttributedIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
             NumberStyle => PUBLIC | FINAL | crate::java::classfile::ENUM,
-            StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat => {
+            StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat | ListFormat => {
                 PUBLIC | FINAL
             }
-            SafeCharacterIterator
+            Collector
+            | AttributeCursor
+            | ClassicFormat
+            | SafeCharacterIterator
             | GraphemeBreakIterator
             | ImmutableMatchResult
             | RuleBasedCollationKey
@@ -223,13 +249,14 @@ impl Class {
             DictionaryBreakIterator => RuleBreakIterator.builtin(),
             RuleBasedCollator => Collator.builtin(),
             RuleBasedCollationKey => CollationKey.builtin(),
-            MessageFormat | DateFormat | NumberFormat => Format.builtin(),
+            MessageFormat | DateFormat | NumberFormat | ListFormat | ClassicFormat => Format.builtin(),
             SimpleDateFormat => DateFormat.builtin(),
-            DecimalFormat | CompactNumberFormat => NumberFormat.builtin(),
+            Collector => FieldPosition.builtin(),
+            DecimalFormat | CompactNumberFormat | ChoiceFormat => NumberFormat.builtin(),
             NumberStyle => Builtin::Enum,
             ParseException => Builtin::Exception,
             FormatField => CharacterAttribute.builtin(),
-            MessageField | NumberField => FormatField.builtin(),
+            MessageField | NumberField | DateField => FormatField.builtin(),
             _ => Builtin::Object,
         }
     }
@@ -259,18 +286,22 @@ impl Class {
             Format => &[],
             MessageFormat => message::FIELDS,
             DateFormat => date_format::DATE_FIELDS,
+            Collector => &[EXTERN],
             NumberFormat => &[ValType::I32, EXTERN],
             SimpleDateFormat => date_format::FIELDS,
             DateSymbols => date_symbols::FIELDS,
             DecimalSymbols => decimal_symbols::FIELDS,
             DecimalFormat | CompactNumberFormat => decimal_format::FIELDS,
+            ChoiceFormat | AttributedIterator => &[],
+            AttributeCursor => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32, EXTERN],
+            ListFormat | ClassicFormat => &[PAYLOAD, EXTERN],
             NumberStyle => &[],
             FieldPosition => &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
             ParsePosition => &[ValType::I32; 2],
             ParseException => &[ValType::I32],
             CharacterAttribute => &[PAYLOAD],
             FormatField | MessageField => &[],
-            NumberField => &[ValType::I32],
+            NumberField | DateField => &[ValType::I32],
         }
     }
 }
@@ -285,6 +316,11 @@ pub(super) enum Method {
     FormatOne,
     Clone,
     CloneMessage,
+    CalendarField,
+    Attributed(attributed::Method),
+    CloneDate,
+    Adapter(bool),
+    Choice(choice::Method),
     ParseObject,
     ParseObjectAlias,
     Init(bool),
@@ -343,6 +379,9 @@ impl Method {
         (MessageFormat, "<init>", "(Ljava/lang/String;)V" | "(Ljava/lang/String;Ljava/util/Locale;)V") => Self::Init(descriptor != "(Ljava/lang/String;)V"),
         (MessageFormat, "format", "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;") => Self::StaticFormat,
         (MessageFormat, "format", "([Ljava/lang/Object;Ljava/lang/StringBuffer;Ljava/text/FieldPosition;)Ljava/lang/StringBuffer;" | FORMAT_BUFFER) => Self::FormatInto(descriptor == FORMAT_BUFFER),
+        (ListFormat | ClassicFormat, "format", FORMAT_BUFFER) => Self::Adapter(false),
+        (ListFormat | ClassicFormat, "parseObject", PARSE_OBJECT) => Self::Adapter(true),
+        (DateFormat, "clone", "()Ljava/lang/Object;") => Self::CloneDate,
         (MessageFormat, "clone", "()Ljava/lang/Object;") => Self::CloneMessage,
         (MessageFormat, "applyPattern", "(Ljava/lang/String;)V") => Self::Apply,
         (MessageFormat, "toPattern", STRING) => Self::Pattern,
@@ -375,6 +414,7 @@ impl Method {
         (ParseException, "<init>", "(Ljava/lang/String;I)V") => Self::ExceptionInit,
         (ParseException, "getErrorOffset", "()I") => Self::PositionField(ERROR_OFFSET, false),
         (CharacterAttribute | FormatField | MessageField | NumberField, "<init>", "(Ljava/lang/String;)V") => Self::AttributeInit,
+        (DateField, "getCalendarField", "()I") => Self::CalendarField,
         (CharacterAttribute, "getName", STRING) => Self::AttributeName,
         (CharacterAttribute, "toString", STRING) => Self::AttributeString,
     }
@@ -383,6 +423,8 @@ impl Method {
         Self::operation_signatures(class)
             .chain(boundaries::Method::operation_signatures(class))
             .chain(character_iterator::Method::operation_signatures(class))
+            .chain(attributed::Method::operation_signatures(class))
+            .chain(choice::Method::operation_signatures(class))
             .chain(collator::Method::operation_signatures(class))
             .chain(regular::Method::operation_signatures(class))
             .chain(date_format::Method::operation_signatures(class))
@@ -399,6 +441,8 @@ impl Method {
                     .map(Self::CharacterIterator)
             })
             .or_else(|| regular::Method::operation(class, name, descriptor).map(Self::Regex))
+            .or_else(|| attributed::Method::operation(class, name, descriptor).map(Self::Attributed))
+            .or_else(|| choice::Method::operation(class, name, descriptor).map(Self::Choice))
             .or_else(|| collator::Method::operation(class, name, descriptor).map(Self::Collator))
             .or_else(|| date_format::Method::operation(class, name, descriptor).map(Self::Date))
             .or_else(|| {
@@ -436,7 +480,7 @@ impl Method {
             Self::DateSymbols(method) => method.access(),
             Self::DecimalSymbols(method) => method.access(),
             Self::Decimal(method) => method.access(),
-            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::Abstract | Self::Attributed(attributed::Method::Abstract) => PUBLIC | ABSTRACT,
             Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
             Self::StaticFormat | Self::Available(_) => PUBLIC | STATIC,
             Self::FormatOne | Self::FormatInto(_) => PUBLIC | FINAL,
@@ -469,7 +513,10 @@ impl Method {
             Self::SupportsLocale => spi::supports_locale(linker, &mut code)?,
             Self::CompactProvider => spi::compact_error(linker, &mut code)?,
             Self::FormatOne => format_one(class, linker, &mut code)?,
-            Self::Clone | Self::CloneMessage => {
+            Self::Adapter(parse) => message::slots::adapter(class, parse, linker, &mut code)?,
+            Self::Attributed(method) => method.emit(class, linker, &mut code)?,
+            Self::Choice(method) => method.emit(class, linker, &mut code)?,
+            Self::Clone | Self::CloneMessage | Self::CloneDate => {
                 let (clone, _) = linker.special_call(
                     class,
                     &MethodRef {
@@ -482,6 +529,17 @@ impl Method {
                 code.extend([W::LocalGet(0), W::Call(clone)]);
                 if matches!(self, Self::CloneMessage) {
                     message::slots::clone_table(class, linker, &mut code)?
+                } else if matches!(self, Self::CloneDate) {
+                    let calendar = Builtin::Calendar(super::calendar::Class::Calendar);
+                    let copy = virtual_call(calendar, "clone", "()Ljava/lang/Object;", linker)?;
+                    code.extend([W::LocalTee(1), cast(class)]);
+                    read(class, 0, date_format::CALENDAR, &mut code);
+                    code.extend([
+                        W::Call(copy),
+                        write(class, date_format::CALENDAR),
+                        W::LocalGet(1),
+                    ]);
+                    vec![PAYLOAD]
                 } else {
                     Vec::new()
                 }
@@ -499,7 +557,7 @@ impl Method {
             }
             Self::Init(locale) => message::init(class, locale, linker, &mut code)?,
             Self::StaticFormat => message::static_format(class, linker, &mut code)?,
-            Self::FormatInto(generic) => message::format_into(class, generic, linker, &mut code)?,
+            Self::FormatInto(generic) => message::format_into(class, generic, false, linker, &mut code)?,
             Self::Apply => message::apply(class, linker, &mut code)?,
             Self::Pattern => message::pattern(class, linker, &mut code)?,
             Self::Slots(method) => method.emit(class,linker,&mut code)?,
@@ -552,6 +610,10 @@ impl Method {
             }
             Self::AttributeInit => {
                 put(class, 0, 0, W::LocalGet(1), &mut code);
+                Vec::new()
+            }
+            Self::CalendarField => {
+                read(class, 0, 1, &mut code);
                 Vec::new()
             }
             Self::AttributeName => {

@@ -99,7 +99,12 @@ pub(super) fn emit<R: Read + Seek>(
         Action::Parser => {
             c.extend([W::LocalGet(1), W::I32Const(1), W::I32Ne]);
             guard(9, l, c);
-            c.push(W::StructNewDefault(instance(ParserLSImpl, l)));
+            super::super::level3::valid_schema_type(2, l, c);
+            c.push(W::I32Eqz);
+            guard(9, l, c);
+            c.extend([NULL, W::I32Const(0)]);
+            super::super::level3::new_config(Some(2), l, c);
+            c.push(W::StructNew(instance(ParserLSImpl, l)));
         }
         Action::Sync => c.push(W::I32Const(0)),
         Action::Parse => {
@@ -320,7 +325,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalSet(options),
             ]);
             exceptions::open_catch(c);
-            serializer_filter(k, 1, target + 1, &mut locals, l, c)?;
+            serializer_filter(k, options, target + 1, &mut locals, l, c)?;
             if write {
                 nonnull(2, l, c);
                 c.extend([
@@ -811,175 +816,90 @@ pub(in crate::wasm::bytecode::documents) fn filter_event<R: Read + Seek>(
 
 fn serializer_filter<R: Read + Seek>(
     k: u32,
-    root: u32,
+    options: u32,
     base: u32,
     locals: &mut Vec<ValType>,
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
+    let root = 1;
     let filter = base;
     let current = base + 1;
-    let parent = base + 2;
-    let next = base + 3;
-    let child = base + 4;
-    let mask = base + 5;
-    let kind = base + 6;
-    let decision = base + 7;
-    let leaving = base + 8;
-    let boundary = base + 9;
-    locals.extend([
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        ValType::I32,
-        ValType::I32,
-        ValType::I32,
-        ValType::I32,
-        PAYLOAD,
-    ]);
+    let next = base + 2;
+    let mask = base + 3;
+    locals.extend([PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]);
     field(k, 1, 0, c);
+    // Visit the original nodes without invoking clone handlers or modifying
+    // the tree. Only the native output pass consumes the filter decisions.
     c.extend([
         W::LocalTee(filter),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-    ]);
-    // Never mutate the source tree when filtering the serialized view.
-    c.extend([
-        W::LocalGet(root),
-        W::I32Const(1),
-        call(Node, "cloneNode", "(Z)Lorg/w3c/dom/Node;", l)?,
-        W::LocalSet(root),
-    ]);
-    c.extend([
         W::LocalGet(filter),
         call(LSSerializerFilter, "getWhatToShow", "()I", l)?,
+        // Element, text, CDATA, entity reference, PI and comment.
+        W::I32Const(0xdd),
+        W::I32And,
         W::LocalSet(mask),
         W::LocalGet(root),
-    ]);
-    c.extend([
-        W::LocalTee(boundary),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(boundary),
-        node("getFirstChild", l)?,
         W::LocalSet(current),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
-        W::LocalGet(current),
-        W::RefIsNull,
-        W::BrIf(1),
-    ]);
-    c.extend([
-        W::LocalGet(current),
-        node("getParentNode", l)?,
-        W::LocalSet(parent),
-        W::LocalGet(current),
-        node("getNextSibling", l)?,
-        W::LocalSet(next),
-        W::I32Const(1),
-        W::LocalSet(decision),
-        W::LocalGet(current),
-        call(Node, "getNodeType", "()S", l)?,
-        W::LocalSet(kind),
-    ]);
-    c.extend([
         W::LocalGet(mask),
         W::I32Const(1),
-        W::LocalGet(kind),
+        W::LocalGet(current),
+        call(Node, "getNodeType", "()S", l)?,
         W::I32Const(1),
         W::I32Sub,
         W::I32Shl,
         W::I32And,
-    ]);
-    c.extend([W::LocalGet(leaving), W::I32Eqz, W::I32Mul]);
-    c.extend([
         W::If(BlockType::Empty),
         W::LocalGet(filter),
         W::LocalGet(current),
         call(NodeFilter, "acceptNode", "(Lorg/w3c/dom/Node;)S", l)?,
-        W::LocalSet(decision),
-        W::End,
-    ]);
-    c.extend([
-        W::LocalGet(decision),
         W::I32Const(1),
-        W::I32Eq,
+        W::I32Ne,
         W::If(BlockType::Empty),
-        W::LocalGet(leaving),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(current),
-        node("getFirstChild", l)?,
-        W::LocalTee(child),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(child),
-        W::LocalSet(current),
-        W::Br(3),
-        W::End,
+        W::LocalGet(options),
+        W::RefAsNonNull,
     ]);
-    c.extend([W::End, W::Else]);
-    // OpenJDK's DOM3TreeWalker visits the children of rejected elements.
+    native(instance(NodeImpl, l), current, c);
     c.extend([
+        W::Call(l.import(Import::XmlFilterOmit)),
+        W::End,
+        W::End,
         W::LocalGet(current),
         node("getFirstChild", l)?,
-        W::LocalTee(child),
+        W::LocalTee(next),
         W::RefIsNull,
-        W::I32Eqz,
-        W::LocalGet(leaving),
-        W::I32Eqz,
-        W::I32And,
         W::If(BlockType::Empty),
-        W::LocalGet(child),
-        W::LocalSet(next),
-        W::End,
-        W::Block(BlockType::Empty),
+        // Ascend until a sibling exists, stopping at the supplied subtree.
         W::Loop(BlockType::Empty),
-        W::LocalGet(child),
-        W::RefIsNull,
-        W::BrIf(1),
-        W::LocalGet(parent),
-        W::LocalGet(child),
         W::LocalGet(current),
-        call(Node, "insertBefore", NODE_ARGS, l)?,
-        W::Drop,
+        W::LocalGet(root),
+        W::RefEq,
+        W::BrIf(3),
         W::LocalGet(current),
-        node("getFirstChild", l)?,
-        W::LocalSet(child),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(parent),
-        W::LocalGet(current),
-        call(Node, "removeChild", NODE_ARG, l)?,
-        W::Drop,
-        W::End,
-        W::LocalGet(next),
+        node("getNextSibling", l)?,
+        W::LocalTee(next),
         W::RefIsNull,
         W::If(BlockType::Empty),
-        W::LocalGet(parent),
-        W::LocalGet(boundary),
-        W::RefEq,
-        W::BrIf(2),
-        W::LocalGet(parent),
-        W::LocalSet(current),
-        W::I32Const(1),
-        W::LocalSet(leaving),
-        W::Else,
+        W::LocalGet(current),
+        node("getParentNode", l)?,
+        W::LocalTee(current),
+        W::RefIsNull,
+        W::BrIf(4),
+        W::Br(1),
+        W::End,
+        W::End,
+        W::End,
         W::LocalGet(next),
         W::LocalSet(current),
-        W::I32Const(0),
-        W::LocalSet(leaving),
-        W::End,
         W::Br(0),
+        W::End,
         W::End,
         W::End,
     ]);
-    c.extend([W::End, W::End]);
     Ok(())
 }

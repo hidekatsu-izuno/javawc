@@ -40,6 +40,8 @@ macro_rules! runtime_methods {
 }
 
 mod annotation;
+mod native;
+pub use native::select_native_classes;
 mod arrays;
 mod base64;
 mod unsupported;
@@ -357,7 +359,7 @@ mod tests {
         class.extend([0x2a, 0xb7, 0, 8, 0xb1]); // super()
         words(&mut class, &[0, 0, 1, 10, 0, 14, 1, 11, 1, 12]);
         class.extend([b'[', 0, 1, b's', 0, 13]);
-        let library = jar("Probe.class", &class).into_inner();
+        let library = class_archive([("Probe.class", class.as_slice())]).into_inner();
 
         for (descriptor, path) in [
             (r#"<web-app/>"#, "/annotated"),
@@ -394,7 +396,7 @@ mod tests {
         let target = JavaVersion::Java21;
         let class = branch_class(1);
         let stub = crate::java::bound_declaration_stub(&class).unwrap();
-        let library = jar("Probe.class", &class).into_inner();
+        let library = class_archive([("Probe.class", class.as_slice())]).into_inner();
         let war = class_archive([
             ("WEB-INF/classes/Probe.class", &class[..]),
             ("WEB-INF/lib/example.jar", &library[..]),
@@ -662,16 +664,42 @@ mod tests {
     }
 
     #[test]
+    fn requires_main_class_for_jar_compilation_even_with_an_explicit_entry() {
+        use crate::java::binary_archive::BinaryArchive;
+
+        let target = JavaVersion::Java8;
+        let class = branch_class(1);
+        for path in ["Probe.class", "BOOT-INF/classes/Probe.class"] {
+            let input = class_archive([(path, class.as_slice())]);
+            let open = || BinaryArchive::open(input.clone(), target, false).unwrap();
+            for result in [
+                compile_binary_archive(input.clone(), target, false, "Probe.run(I)I"),
+                compile_binary_command(open(), target, false),
+                compile_binary_servlet(open(), target, false, "Probe", true),
+            ] {
+                let error = result.unwrap_err();
+                assert!(
+                    error.to_string().contains("Main-Class"),
+                    "{path}: {error:#}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn compiles_classfiles_even_when_a_jar_also_contains_java_sources() {
         use crate::java::binary_archive::BinaryArchive;
 
         let target = JavaVersion::Java8;
         let class = branch_class(1);
         let source = b"public class Probe { public static int run(int n) { return 9; } }";
-        let mixed = class_archive([
-            ("Probe.java", source.as_slice()),
-            ("Probe.class", class.as_slice()),
-        ]);
+        let mixed = executable_jar(
+            "Probe",
+            [
+                ("Probe.java", source.as_slice()),
+                ("Probe.class", class.as_slice()),
+            ],
+        );
         let wasm = compile_binary_archive(mixed, target, false, "Probe.run(I)I").unwrap();
         let engine = wasmtime::Engine::default();
         let module = wasmtime::Module::new(&engine, wasm).unwrap();
@@ -700,7 +728,7 @@ mod tests {
             "archive contains no compiled Java classes"
         );
 
-        let source_only = jar("WEB-INF/classes/Probe.java", source);
+        let source_only = class_archive([("WEB-INF/classes/Probe.java", source.as_slice())]);
         let archive = BinaryArchive::open(source_only, target, true).unwrap();
         let error = compile_binary_web_archive(archive, target, false, None, true).unwrap_err();
         assert_eq!(
@@ -780,7 +808,7 @@ mod tests {
             [0x01, 0xbf]
         );
 
-        let backing = jar("Probe.class", &implementation).into_inner();
+        let backing = class_archive([("Probe.class", implementation.as_slice())]).into_inner();
         let deployment = class_archive([
             ("WEB-INF/classes/Probe.class", declaration.as_slice()),
             ("WEB-INF/lib/implementation.jar", backing.as_slice()),
@@ -961,11 +989,14 @@ mod tests {
             let caller = interface_caller(count);
             let interface = default_interface();
             let implementation = interface_implementation();
-            class_archive([
-                ("Caller.class", caller.as_slice()),
-                ("Default.class", interface.as_slice()),
-                ("Impl.class", implementation.as_slice()),
-            ])
+            executable_jar(
+                "Caller",
+                [
+                    ("Caller.class", caller.as_slice()),
+                    ("Default.class", interface.as_slice()),
+                    ("Impl.class", implementation.as_slice()),
+                ],
+            )
         };
         let bytes = compile_binary_archive(archive(1), JavaVersion::Java8, false, "Caller.run(I)I")
             .unwrap();

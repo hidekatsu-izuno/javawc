@@ -1,6 +1,9 @@
 //! fastxml consumes the prolog without emitting DTD events. Only application
 //! resolvers supply external subsets. No system identifier is fetched here.
 mod external;
+pub(in crate::runtime_cli::archive::structured) use external::{
+    Entities as SaxEntities, Expansion, SaxResolver,
+};
 mod parameters;
 use super::super::dtd_values::Entities;
 use super::*;
@@ -8,16 +11,28 @@ use std::borrow::Cow;
 use std::io;
 
 #[derive(Clone)]
-pub(super) struct AttributeRule {
-    pub(super) name: Arc<str>,
-    pub(super) kind: &'static str,
-    pub(super) default: Option<Arc<str>>,
+pub(in super::super) struct AttributeRule {
+    pub(in super::super) name: Arc<str>,
+    pub(in super::super) kind: &'static str,
+    pub(in super::super) default: Option<Arc<str>>,
 }
 
-pub(super) type AttributeLists = HashMap<String, Vec<AttributeRule>>;
+pub(in super::super) type AttributeLists = HashMap<String, Vec<AttributeRule>>;
+
+pub(in super::super) type Defaults = Option<Arc<AttributeLists>>;
+
+pub(in super::super) fn defaults(bytes: &[u8]) -> Defaults {
+    parse(bytes, false)
+        .ok()
+        .flatten()
+        .map(|(dt, _)| dt.attributes)
+}
 
 impl AttributeRule {
-    fn parse(input: &mut &str, entities: &mut Entities) -> io::Result<Self> {
+    pub(in super::super) fn parse<'a>(
+        input: &mut &'a str,
+        entities: &mut Entities,
+    ) -> io::Result<(Self, &'a str, Option<&'a str>)> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -25,8 +40,18 @@ impl AttributeRule {
             )
         };
         let name = Arc::from(word(input).ok_or_else(invalid)?);
+        let mut choices = None;
+        let mut enumeration = |input: &mut &'a str| -> io::Result<()> {
+            let (list, rest) = input
+                .strip_prefix('(')
+                .and_then(|s| s.split_once(')'))
+                .ok_or_else(invalid)?;
+            choices = Some(list);
+            *input = rest.trim_start();
+            Ok(())
+        };
         let kind = if input.starts_with('(') {
-            *input = input.split_once(')').ok_or_else(invalid)?.1.trim_start();
+            enumeration(input)?;
             "NMTOKEN"
         } else {
             match word(input).ok_or_else(invalid)? {
@@ -39,12 +64,13 @@ impl AttributeRule {
                 "ENTITY" => "ENTITY",
                 "ENTITIES" => "ENTITIES",
                 "NOTATION" => {
-                    *input = input.split_once(')').ok_or_else(invalid)?.1.trim_start();
+                    enumeration(input)?;
                     "NOTATION"
                 }
                 _ => return Err(invalid()),
             }
         };
+        let mode = input.split_whitespace().next().unwrap_or("");
         let default = if input.starts_with("#REQUIRED") || input.starts_with("#IMPLIED") {
             word(input).ok_or_else(invalid)?;
             None
@@ -54,23 +80,31 @@ impl AttributeRule {
             *input = rest.trim_start();
             Some(Arc::from(normalize(kind, literal)))
         };
-        Ok(Self {
-            name,
-            kind,
-            default,
-        })
+        Ok((
+            Self {
+                name,
+                kind,
+                default,
+            },
+            mode,
+            choices,
+        ))
     }
 }
 
-pub(super) fn normalize(kind: &str, text: String) -> String {
-    if kind == "CDATA" {
-        text
-    } else {
-        text.split(' ')
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+pub(in super::super) fn normalize(kind: &str, mut text: String) -> String {
+    if kind != "CDATA" && text.contains(' ') {
+        let mut space = true;
+        text.retain(|c| {
+            let keep = c != ' ' || !space;
+            space = c == ' ';
+            keep
+        });
+        if space {
+            text.pop();
+        }
     }
+    text
 }
 
 #[derive(Default, Clone)]
@@ -84,6 +118,7 @@ pub(super) struct Declaration {
     pub(super) attached: bool,
     declarations: Vec<Declaration>,
     pub(super) attributes: Arc<AttributeLists>,
+    pub(super) element_only: std::collections::HashSet<String>,
     ids: HashMap<usize, Id>,
 }
 
@@ -145,6 +180,15 @@ impl Declaration {
             let mut declaration = &input[..end];
             input = &input[end + 1..];
             let kind = match word(&mut declaration) {
+                Some("<!ELEMENT") => {
+                    if let Some(name) = word(&mut declaration)
+                        && declaration.starts_with('(')
+                        && !declaration.contains("#PCDATA")
+                    {
+                        self.element_only.insert(name.to_owned());
+                    }
+                    continue;
+                }
                 Some("<!ATTLIST") => {
                     let Some(element) = word(&mut declaration) else {
                         continue;
@@ -153,7 +197,7 @@ impl Declaration {
                         .entry(element.to_owned())
                         .or_default();
                     while !declaration.is_empty() {
-                        let rule = AttributeRule::parse(&mut declaration, &mut entities)?;
+                        let (rule, _, _) = AttributeRule::parse(&mut declaration, &mut entities)?;
                         if !rules.iter().any(|old| old.name == rule.name) {
                             rules.push(rule);
                         }
@@ -278,28 +322,54 @@ pub(super) fn prepare<'a>(
         return Err(invalid());
     }
     let mut input = Cow::Borrowed(bytes);
-    if (external.is_some() && dt.system.is_some())
-        || dt.subset.as_ref().is_some_and(|s| s.contains("<!ENTITY") && s.contains('%'))
-    {
-        let expanded = match external {
-            Some(External::Resolver(base, resolve)) => parameters::resolved(&dt, base, resolve),
-            Some(External::Supplied(text)) => parameters::declarations(dt.subset.as_deref(), Some(text)),
-            None => parameters::declarations(dt.subset.as_deref(), None),
-        }.ok_or_else(invalid)?;
-        dt.read_subset(&expanded)?;
+    let expand_subset = dt
+        .subset
+        .as_ref()
+        .is_some_and(|s| s.contains("<!ENTITY") && (external.is_some() || s.contains('%')));
+    if expand_subset || (external.is_some() && dt.system.is_some()) {
         let end = offset + dt.subset.as_ref().map_or(0, |text| text.len() + 2);
+        let mut content = None;
+        let expanded = match external {
+            Some(External::Resolver(base, resolve)) => {
+                let tail = std::str::from_utf8(&bytes[end..]).map_err(|_| invalid())?;
+                let (expanded, body) =
+                    parameters::resolved(&dt, base, resolve, tail).ok_or_else(invalid)?;
+                content = body;
+                Some(expanded)
+            }
+            Some(External::Supplied(text)) => {
+                parameters::declarations(dt.subset.as_deref(), Some(text))
+            }
+            None => parameters::declarations(dt.subset.as_deref(), None),
+        }
+        .ok_or_else(invalid)?;
+        dt.read_subset(&expanded)?;
         let mut output = Vec::with_capacity(bytes.len() - (end - offset) + expanded.len() + 2);
         output.extend_from_slice(&bytes[..offset]);
         output.push(b'[');
         output.extend_from_slice(expanded.as_bytes());
         output.push(b']');
-        output.extend_from_slice(&bytes[end..]);
+        output.extend_from_slice(
+            content
+                .as_deref()
+                .map(str::as_bytes)
+                .unwrap_or(&bytes[end..]),
+        );
         input = Cow::Owned(output);
     } else if let Some(subset) = dt.subset.take() {
         dt.read_subset(&subset)?;
         dt.subset = Some(subset);
     }
     Ok((input, Some((dt, before))))
+}
+
+pub(in super::super) fn identifiers(bytes: &[u8]) -> Option<[String; 3]> {
+    let (dt, _, _) = header(bytes, false)?;
+    Some([
+        dt.name,
+        dt.public.unwrap_or_default(),
+        dt.system.unwrap_or_default(),
+    ])
 }
 
 fn header(bytes: &[u8], skip_comments: bool) -> Option<(Declaration, usize, usize)> {

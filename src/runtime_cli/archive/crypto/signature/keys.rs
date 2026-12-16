@@ -14,6 +14,7 @@ use openssl_sys as ffi;
 
 use super::*;
 mod components;
+mod dh;
 mod specs;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,7 +134,7 @@ impl Algorithm {
         };
         let valid = match self {
             Self::Rsa | Self::RsaPss => !named && (512..=16384).contains(&size),
-            Self::Dh => matches!(size, 768 | 1024 | 1536 | 2048 | 3072 | 4096 | 6144 | 8192),
+            Self::Dh => matches!(size, 512 | 768 | 1024 | 1536 | 2048 | 3072 | 4096 | 6144 | 8192),
             Self::Dsa => {
                 !named
                     && ((512..=1024).contains(&size) && size % 64 == 0
@@ -162,7 +163,7 @@ impl Algorithm {
                 ctx.set_rsa_keygen_bits(size)?;
                 ctx.keygen()
             }
-            Self::Dh => specs::generate(size),
+            Self::Dh => dh::generate(size),
             Self::Dsa => PKey::from_dsa(Dsa::generate(size)?),
             Self::Ec => {
                 let curve = match size {
@@ -197,6 +198,7 @@ pub(in crate::runtime_cli::archive::crypto) fn key_name(id: Id) -> &'static str 
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    dh::link(linker)?;
     specs::link(linker)?;
     components::link(linker)?;
     linker.func_wrap(

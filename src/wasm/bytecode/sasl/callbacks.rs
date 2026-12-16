@@ -96,6 +96,28 @@ pub(super) fn emit<R: Read + Seek>(
     let mut locals = vec![];
     let Method { owner, name, desc } = m;
     match (owner, name) {
+        (CallerPrincipalCallback, "<init>") => {
+            set(class, 0, 1, c);
+            set(class, if desc.contains("Principal;") { 1 } else { 2 }, 2, c);
+        }
+        (GroupPrincipalCallback | PasswordValidationCallback, "<init>") => {
+            set(class, 0, 1, c);
+            set(class, 1, 2, c);
+            if owner == PasswordValidationCallback {
+                // Jakarta Authentication clones the input only. The getter exposes
+                // the same array that clearPassword overwrites.
+                crypto::clone_array(l.classes.load("[C")?, 3, 4, 5, true, c);
+                set(class, 2, 4, c);
+                locals = vec![PAYLOAD, INT];
+            }
+        }
+        (_, "getSubject") => field(class, 0, 0, c),
+        (_, "getPrincipal" | "getGroups" | "getUsername") => field(class, 1, 0, c),
+        (CallerPrincipalCallback, "getName") | (PasswordValidationCallback, "getPassword") => {
+            field(class, 2, 0, c)
+        }
+        (PasswordValidationCallback, "getResult") => field(class, 3, 0, c),
+        (PasswordValidationCallback, "setResult") => set(class, 3, 1, c),
         (UnsupportedCallbackException, "<init>") => {
             set(class, exceptions::THROWABLE_FIELDS.len() as u32, 1, c);
             if desc.contains("String;") {

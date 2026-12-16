@@ -1,3 +1,4 @@
+use super::super::image_params::GIF_CODEC;
 use super::*;
 use crate::wasm::bytecode::{collections, documents::field, imagespi::Class as Spi};
 const WRITER: Builtin = Builtin::Desktop(CodecWriter);
@@ -16,6 +17,7 @@ pub(super) fn params<R: Read + Seek>(
         ("jpeg", JPEGImageWriteParam),
         ("bmp", BMPImageWriteParam),
         ("png", ImageWriteParam),
+        ("gif", ImageWriteParam),
         ("", ImageWriteParam),
     ] {
         if name == "tiff" && l.classes.target_release() < 9 {
@@ -44,12 +46,24 @@ pub(super) fn params<R: Read + Seek>(
             field(class, 3, 0, b);
         }
         b.push(W::Call(init));
-        if name == "png" {
+        if matches!(name, "png" | "gif") {
             use crate::wasm::bytecode::threads::store;
             let common = l.classes.load_builtin(Builtin::Desktop(ImageWriteParam));
-            store(common, 1, 9, W::I32Const(4), b);
+            store(
+                common,
+                1,
+                9,
+                W::I32Const(if name == "gif" { GIF_CODEC } else { 4 }),
+                b,
+            );
             store(common, 1, 11, W::I32Const(3), b);
-            store(common, 1, 12, W::I32Const(1), b);
+            store(
+                common,
+                1,
+                12,
+                W::I32Const(if name == "gif" { 3 } else { 1 }),
+                b,
+            );
         }
         b.push(W::LocalGet(1));
         if !name.is_empty() {
@@ -274,10 +288,18 @@ pub(super) fn options<R: Read + Seek>(
     ]);
     field(bmp, 15, 3, b);
     b.extend([W::Else, W::I32Const(0), W::End]);
-    // JPEG and PNG MODE_DEFAULT requests progressive scans. COPY_FROM_METADATA
-    // with no source metadata produces a sequential image.
+    // With no metadata GIF defaults to interlacing, JPEG and PNG to sequential.
+    // Preserve the GIF copy mode separately from an explicit MODE_DEFAULT.
+    field(common, 9, 3, b);
+    b.extend([
+        W::I32Const(GIF_CODEC),
+        W::I32Eq,
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
     field(common, 11, 3, b);
-    b.extend([W::I32Const(1), W::I32Eq]);
+    b.push(W::Else);
+    field(common, 11, 3, b);
+    b.extend([W::I32Const(1), W::I32Eq, W::End]);
     field(common, 15, 3, b);
     b.extend([W::LocalGet(4), W::RefIsNull, W::I32Eqz]);
     field(common, 12, 3, b);

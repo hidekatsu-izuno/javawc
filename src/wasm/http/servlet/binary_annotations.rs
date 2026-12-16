@@ -1,5 +1,6 @@
 //! Servlet deployment annotations on classfiles in a WAR.
 
+mod rest;
 use crate::java::classfile::JakartaNamespace;
 use std::{
     collections::HashSet,
@@ -33,7 +34,9 @@ pub(super) fn scan<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
     libraries: &Libraries,
     namespace: JakartaNamespace<'_>,
+    generated: &mut std::collections::BTreeMap<String, Vec<u8>>,
 ) -> crate::wasm::Result<DeploymentAnnotations> {
+    let mut rest = rest::Resources::default();
     let mut deployment = DeploymentAnnotations::default();
     let (mut servlets, mut filters, mut listeners) =
         (HashSet::new(), HashSet::new(), HashSet::new());
@@ -44,7 +47,15 @@ pub(super) fn scan<R: Read + Seek>(
                 let annotations = runtime_annotations(&bytes, namespace, |descriptor| {
                     matches!(
                         descriptor,
-                        SERVLET | FILTER | LISTENER | MULTIPART | DECLARE_ROLES | RUN_AS
+                        SERVLET
+                            | FILTER
+                            | LISTENER
+                            | MULTIPART
+                            | DECLARE_ROLES
+                            | RUN_AS
+                            | rest::PROVIDER
+                            | rest::APPLICATION
+                            | rest::PATH
                     )
                 })?;
                 if annotations.is_empty() {
@@ -56,6 +67,9 @@ pub(super) fn scan<R: Read + Seek>(
                 for annotation in annotations {
                     let values = Values(&annotation);
                     match annotation.descriptor.as_str() {
+                        rest::PROVIDER => rest.providers.push(class.clone()),
+                        rest::APPLICATION => rest.applications.push((unit, entry)),
+                        rest::PATH => rest.resources.push((unit, entry)),
                         SERVLET => {
                             let registration =
                                 values.registration(&class, "name", values.startup()?)?;
@@ -137,6 +151,8 @@ pub(super) fn scan<R: Read + Seek>(
             })?;
         }
     }
+    rest.deploy(archive, namespace, &mut deployment, generated)
+        .map_err(|error| super::fragments::input("REST deployment", format!("{error:#}")))?;
     Ok(deployment)
 }
 

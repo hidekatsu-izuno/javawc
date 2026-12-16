@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep the hidden class out of the linked hierarchy.
+# Keep runtime definitions out of the linked hierarchy.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
@@ -10,8 +10,23 @@ trap 'rm -rf "$work"' EXIT
 compare() {
     local probe=$1 main=$2 resource=$3
     local classes="$work/$probe"
-    javac --release 17 -d "$classes" "tests/fixtures/$probe.java"
+    local sources=("tests/fixtures/$probe.java")
+    if [[ $probe == DefinedAccessProbe ]]; then
+        sources+=(tests/fixtures/SpecialBase.java)
+    fi
+    javac --release 17 -d "$classes" "${sources[@]}"
     mv "$classes/${main//.//}\$Body.class" "$classes/$resource"
+    if [[ -n ${4:-} ]]; then
+        mv "$classes/${main//.//}\$Child.class" "$classes/$4"
+    fi
+    if [[ -n ${5:-} ]]; then
+        mv "$classes/${main//.//}\$Intermediate.class" "$classes/$5"
+    fi
+    if [[ $probe == DefinedInterfaceProbe ]]; then
+        for type in Root Left Right Diamond; do
+            mv "$classes/${main//.//}\$$type.class" "$classes/$type.bin"
+        done
+    fi
     jar cfe "$work/app.jar" "$main" -C "$classes" .
     "$java" -jar "$work/app.jar" >"$work/ref"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
@@ -21,4 +36,7 @@ compare() {
     echo "PASS $probe"
 }
 compare DefinedLookupScopeProbe DefinedLookupScopeProbe lookup.bin
+compare DefinedSpecialProbe DefinedSpecialProbe special.bin child.bin intermediate.bin
+compare DefinedInterfaceProbe DefinedInterfaceProbe Body.bin
+compare DefinedAccessProbe special.DefinedAccessProbe body.bin loader.bin
 compare SharedBuiltinStateProbe imagestate.SharedBuiltinStateProbe state-body.bin

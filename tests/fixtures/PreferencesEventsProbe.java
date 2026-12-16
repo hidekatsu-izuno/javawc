@@ -4,8 +4,15 @@ public class PreferencesEventsProbe implements NodeChangeListener, PreferenceCha
     static volatile int count;
     static String trace = "";
     static Preferences parent;
+    static Thread caller, dispatcher;
+    static boolean singleDaemon = true;
+    static boolean inCallback;
+    static boolean recursive;
 
     private static void record(String text) {
+        Thread thread = Thread.currentThread();
+        if (dispatcher == null) dispatcher = thread;
+        singleDaemon &= thread != caller && thread == dispatcher && thread.isDaemon();
         trace += text + ";";
         count++;
     }
@@ -16,8 +23,12 @@ public class PreferencesEventsProbe implements NodeChangeListener, PreferenceCha
         record("remove:" + (event.getSource() == parent) + ":" + event.getChild().name());
     }
     public void preferenceChange(PreferenceChangeEvent event) {
+        recursive |= inCallback;
+        inCallback = true;
+        if ("cascade".equals(event.getKey())) parent.put("followup", "2");
         record("put:" + (event.getNode() == parent && event.getSource() == parent)
                 + ":" + event.getKey() + ":" + event.getNewValue());
+        inCallback = false;
     }
 
     // Listener removal uses reference equality, even for listeners that compare equal.
@@ -30,6 +41,7 @@ public class PreferencesEventsProbe implements NodeChangeListener, PreferenceCha
     }
 
     public static void main(String[] args) throws Exception {
+        caller = Thread.currentThread();
         parent = Preferences.userRoot().node("events");
         PreferencesEventsProbe listener = new PreferencesEventsProbe();
         parent.addNodeChangeListener(listener);
@@ -53,6 +65,9 @@ public class PreferencesEventsProbe implements NodeChangeListener, PreferenceCha
         await(5);
         child.removeNode();
         await(6);
+        parent.put("cascade", "1");
+        await(8);
+        System.out.println("single dispatcher=" + singleDaemon + ", recursive=" + recursive);
         parent.removeNodeChangeListener(listener);
         parent.removePreferenceChangeListener(listener);
         try {

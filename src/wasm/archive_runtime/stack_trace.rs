@@ -45,6 +45,14 @@ pub struct InitializationFrames {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub handles: BTreeMap<u32, (u32, usize)>,
     pub class_new: BTreeMap<u32, usize>,
+    /// Reflective method and constructor calls have separate locations for the target and its exception wrapper.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub invocations: BTreeMap<u32, (usize, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_exception: Option<u32>,
+    /// Accessor-specific failure paths, indexed by the throwing helper.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failures: BTreeMap<u32, usize>,
     pub chains: Vec<Vec<PlatformFrame>>,
 }
 
@@ -85,9 +93,9 @@ pub(crate) fn encode(
             )
         })
         .collect();
-    if (!initialization.accessors.is_empty() || !initialization.handles.is_empty())
-        && !initialization.initializers.is_empty()
-    {
+    // A dynamically loaded class can be initialized by a reflective
+    // accessor in another Wasm module, even if this one has no accessors.
+    if !initialization.invocations.is_empty() || !initialization.initializers.is_empty() {
         return Ok(serde_json::to_vec(&(
             loader,
             entries,

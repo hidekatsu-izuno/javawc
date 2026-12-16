@@ -1,0 +1,230 @@
+use super::*;
+use anyhow::{Context, Result, ensure};
+use std::{collections::HashSet, fs, io::Write, path::Path, process::Command};
+use wasmtime::{Engine, Store};
+
+// Preserve only the records used by the Java host. Executable sections and
+// passive Wasm data are already present in the serialized Wasmtime module.
+fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
+    let mut records = wasm_encoder::Module::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CustomSection(section) = payload? {
+            records.section(&wasm_encoder::CustomSection {
+                name: section.name().into(),
+                data: section.data().into(),
+            });
+        }
+    }
+    Ok(records.finish())
+}
+
+fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
+    let engine = module.engine();
+    let imports: HashSet<_> = module.imports().map(|i| (i.module(), i.name())).collect();
+    let mut plan = vec![0; SERVICES + archive::SERVICE_COUNT];
+    plan[SERVLET] = servlet as u8;
+    plan[SYSTEM] = imports
+        .iter()
+        .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE)) as u8;
+    plan[PROCESS_EXIT] = javawc::wasm::uses_core_process_exit(wasm) as u8;
+
+    // No guest code is executed. Use the actual registrations, including ABI
+    // aliases, to discover which groups implement the application's imports.
+    let probe = core_host::host(
+        Path::new(""),
+        &[],
+        &[],
+        &[],
+        &Default::default(),
+        wasm,
+        None,
+    )?;
+    let mut store = Store::new(engine, probe);
+    for (slot, register) in plan[SERVICES..].iter_mut().zip(archive::services()) {
+        let mut group = Linker::new(engine);
+        register(
+            &mut group,
+            core_host::runtime,
+            Some(core_host::wasi),
+            |_| None,
+        )?;
+        *slot = group
+            .iter(&mut store)
+            .any(|(m, n, _)| imports.contains(&(m, n))) as u8;
+    }
+    // Check the exact target host before invoking the native linker.
+    if servlet {
+        let mut linker = Linker::new(engine);
+        archive::link_base(&mut linker, binary_servlet::runtime)?;
+        for (slot, register) in plan[SERVICES..].iter().zip(archive::services()) {
+            if *slot != 0 {
+                register(
+                    &mut linker,
+                    binary_servlet::runtime,
+                    None,
+                    binary_servlet::exchange,
+                )?;
+            }
+        }
+        binary_servlet::link_servlet(&mut linker)?;
+        verify(linker, module)?;
+    } else {
+        let mut linker = Linker::new(engine);
+        archive::link_base(&mut linker, core_host::runtime)?;
+        for (slot, register) in plan[SERVICES..].iter().zip(archive::services()) {
+            if *slot != 0 {
+                register(
+                    &mut linker,
+                    core_host::runtime,
+                    Some(core_host::wasi),
+                    |_| None,
+                )?;
+            }
+        }
+        if plan[SYSTEM] != 0 {
+            core_host::link_system(&mut linker, plan[PROCESS_EXIT] != 0)?;
+        }
+        verify(linker, module)?;
+    }
+    Ok(plan)
+}
+
+fn verify<T: 'static>(mut linker: Linker<T>, module: &Module) -> Result<()> {
+    for helper in helpers(module) {
+        match helper {
+            Helper::Registry => {
+                for import in module
+                    .imports()
+                    .filter(|i| i.module() == foreign_upcalls::MODULE)
+                {
+                    linker.func_new(
+                        import.module(),
+                        import.name(),
+                        import.ty().unwrap_func().clone(),
+                        |_, _, _| unreachable!(),
+                    )?;
+                }
+            }
+            Helper::Function { name, .. } => {
+                let import = module
+                    .imports()
+                    .find(|i| i.module() == MODULE && i.name() == name)
+                    .unwrap();
+                linker.func_new(
+                    MODULE,
+                    name,
+                    import.ty().unwrap_func().clone(),
+                    |_, _, _| unreachable!(),
+                )?;
+            }
+        }
+    }
+    linker.instantiate_pre(module).map_err(|error| anyhow::anyhow!(
+        "native application requires an unavailable host import or runtime code generation: {error:#}"
+    ))?;
+    Ok(())
+}
+
+fn write_image(file: &mut fs::File, image: &[u8]) -> Result<()> {
+    file.write_all(&(image.len() as u64).to_le_bytes())?;
+    file.write_all(image)?;
+    Ok(())
+}
+
+fn write_helpers(file: &mut fs::File, module: &Module, engine: &Engine) -> Result<()> {
+    for helper in helpers(module) {
+        let bytes = match helper {
+            Helper::Registry => foreign_upcalls::registry(),
+            Helper::Function { name, export } => {
+                let (_, release) = name.split_once('/').unwrap();
+                let version = release.parse().map_err(anyhow::Error::msg)?;
+                if export == "step" {
+                    javawc::wasm::compile_array_list_step(version)?
+                } else {
+                    javawc::java::identifier::compile_loop_table(version)?
+                }
+            }
+        };
+        write_image(file, &engine.precompile_module(&bytes)?)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    ensure!(
+        root.join("src/native_main.rs").is_file(),
+        "native builds require the matching JavaWC source tree at {}",
+        root.display()
+    );
+    let engine = super::super::archive_engine(
+        javawc::wasm::uses_thread_scheduler(wasm),
+        archive::stack_trace::section(wasm).is_some(),
+    )?;
+    let module = Module::from_binary(&engine, wasm)
+        .map_err(|e| anyhow::anyhow!("compiling native application: {e:#}"))?;
+    let plan = select(&module, servlet, wasm)?;
+    let temp = tempfile::Builder::new()
+        .prefix("javawc-native-")
+        .tempdir()?;
+    let code = temp.path().join("app.aot");
+    let records = temp.path().join("metadata.wasm");
+    let selection = temp.path().join("selection");
+    let mut file = fs::File::create(&code)?;
+    write_image(&mut file, &module.serialize()?)?;
+    write_helpers(&mut file, &module, &engine)?;
+    drop(file);
+    fs::write(&records, metadata(wasm)?)?;
+    fs::write(&selection, &plan)?;
+    drop(module);
+    drop(engine);
+
+    // Only the small launcher is specialized per image. The host library
+    // uses the checkout's usual release directory across native builds.
+    let parent = output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = tempfile::Builder::new()
+        .prefix(".javawc-")
+        .tempdir_in(parent)?;
+    let executable = staging.path().canonicalize()?.join("application");
+    let mut cargo = Command::new("cargo");
+    cargo
+        .current_dir(root)
+        .env("JAVAWC_NATIVE_CODE", &code)
+        .env("JAVAWC_NATIVE_METADATA", &records)
+        .env("JAVAWC_NATIVE_SELECTION", &selection)
+        .args([
+            "rustc",
+            "--release",
+            "--locked",
+            "--offline",
+            "--no-default-features",
+            "--features",
+            "native-runtime",
+            "--bin",
+            "javawc-native",
+            "--",
+            "--cfg",
+            "javawc_image",
+            "-Cstrip=symbols",
+        ])
+        .arg(format!("--emit=link={}", executable.display()));
+    ensure!(
+        cargo
+            .status()
+            .context("starting Cargo for the native host")?
+            .success(),
+        "building the native host failed"
+    );
+    fs::rename(&executable, output).with_context(|| format!("publishing {}", output.display()))?;
+    eprintln!(
+        "{}: {} bytes, {} of {} archive service groups",
+        output.display(),
+        fs::metadata(output)?.len(),
+        plan[SERVICES..].iter().filter(|v| **v != 0).count(),
+        archive::SERVICE_COUNT
+    );
+    Ok(())
+}

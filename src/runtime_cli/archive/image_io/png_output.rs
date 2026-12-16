@@ -34,6 +34,9 @@ impl Output {
         info.bit_depth = self.depth;
         info.color_type = self.color;
         info.interlaced = self.interlaced;
+        if self.color == png::ColorType::Indexed {
+            info.palette = Some(std::borrow::Cow::Borrowed(&gray_png::DEFAULT_PALETTE[..]));
+        }
         let mut writer = png::Encoder::with_info(&mut bytes, info)?.write_header()?;
         let bits = self.depth as usize * self.color.samples();
         if !self.interlaced && !matches!(self.compression, 0 | 2) {

@@ -1,21 +1,23 @@
 //! Resolve parameter entities in declaration order. External resources can
 //! only be supplied by the application's resolver, never by host I/O.
+mod content;
 use super::super::super::dtd_values::character;
 use super::{delimiter, quoted, valid_name, word};
+pub(super) use content::Stream;
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_DEPTH: usize = 64;
 const MAX_REFERENCES: usize = 64_000;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
-pub(super) struct Request {
+pub(in super::super) struct Request {
     pub base: Option<Arc<str>>,
     pub public: Option<String>,
     pub system: String,
 }
 
 #[derive(Clone)]
-pub(super) struct Resource {
+pub(in super::super) struct Resource {
     pub text: Arc<str>,
     pub base: Option<Arc<str>>,
 }
@@ -25,10 +27,13 @@ enum Parameter {
     External(Request),
 }
 
-pub(super) type Resolve<'a> = dyn FnMut(&Request) -> Option<Resource> + 'a;
+pub(in super::super) type Resolve<'a> = dyn FnMut(&Request) -> Option<Resource> + 'a;
+
+pub(super) type Notify<'a> = dyn FnMut(bool, &str) -> Option<()> + 'a;
 
 #[derive(Default)]
-struct Subset<'a> {
+pub(super) struct Subset<'a> {
+    general: HashMap<String, Option<Parameter>>,
     parameters: HashMap<String, Parameter>,
     base: Option<Arc<str>>,
     resolver: Option<&'a mut Resolve<'a>>,
@@ -36,6 +41,7 @@ struct Subset<'a> {
     bytes: usize,
     references: usize,
     output: String,
+    notify: Option<&'a mut Notify<'a>>,
 }
 
 pub(super) fn declarations(internal: Option<&str>, external: Option<&str>) -> Option<String> {
@@ -49,18 +55,63 @@ pub(super) fn declarations(internal: Option<&str>, external: Option<&str>) -> Op
     Some(subset.output)
 }
 
-pub(super) fn resolved<'a>(doctype: &super::Declaration, base: Option<Arc<str>>, resolver: &'a mut Resolve<'a>) -> Option<String> {
-    let mut subset = Subset { base: base.clone(), resolver: Some(resolver), ..Subset::default() };
+pub(super) fn resolved<'a>(
+    doctype: &super::Declaration,
+    base: Option<Arc<str>>,
+    resolver: &'a mut Resolve<'a>,
+    tail: &str,
+) -> Option<(String, Option<String>)> {
+    let mut subset = load(doctype, base, resolver, None)?;
+    let content = subset.content(tail)?;
+    Some((subset.output, content))
+}
+
+pub(super) fn load<'a>(
+    doctype: &super::Declaration,
+    base: Option<Arc<str>>,
+    resolver: &'a mut Resolve<'a>,
+    notify: Option<&'a mut Notify<'a>>,
+) -> Option<Subset<'a>> {
+    let mut subset = Subset {
+        base: base.clone(),
+        notify,
+        resolver: Some(resolver),
+        ..Subset::default()
+    };
     if let Some(text) = &doctype.subset {
         subset.read(text, false, 0)?;
     }
     if let Some(system) = &doctype.system {
-        let request = Request { base, public: doctype.public.clone(), system: system.clone() };
+        let request = Request {
+            base,
+            public: doctype.public.clone(),
+            system: system.clone(),
+        };
         let resource = (subset.resolver.as_mut()?)(&request)?;
         subset.base = resource.base;
+        if let Some(notify) = &mut subset.notify {
+            notify(true, "[dtd]")?;
+        }
         subset.read(&resource.text, true, 0)?;
+        if let Some(notify) = &mut subset.notify {
+            notify(false, "[dtd]")?;
+        }
     }
-    Some(subset.output)
+    Some(subset)
+}
+
+impl Subset<'_> {
+    pub(super) fn detach(self) -> (String, Subset<'static>) {
+        (
+            self.output,
+            Subset {
+                general: self.general,
+                bytes: self.bytes,
+                references: self.references,
+                ..Subset::default()
+            },
+        )
+    }
 }
 
 impl Subset<'_> {
@@ -101,7 +152,13 @@ impl Subset<'_> {
                 let (replacement, loaded) = self.reference(&mut text)?;
                 let previous = std::mem::replace(&mut self.base, replacement.base);
                 self.active.push(name.to_owned());
+                if let Some(notify) = &mut self.notify {
+                    notify(true, &format!("%{name}"))?;
+                }
                 self.read(&replacement.text, external || loaded, depth + 1)?;
+                if let Some(notify) = &mut self.notify {
+                    notify(false, &format!("%{name}"))?;
+                }
                 self.active.pop();
                 self.base = previous;
             } else if let Some(section) = text.strip_prefix("<![") {
@@ -159,8 +216,14 @@ impl Subset<'_> {
                     _ => return None,
                 };
                 let system = quoted(&mut body)?.to_owned();
-                if !body.is_empty() { return None; }
-                Parameter::External(Request { public, system, base: self.base.clone() })
+                if !body.is_empty() {
+                    return None;
+                }
+                Parameter::External(Request {
+                    public,
+                    system,
+                    base: self.base.clone(),
+                })
             };
             self.parameters.entry(name.into()).or_insert(value);
             return Some(());
@@ -184,6 +247,9 @@ impl Subset<'_> {
         let checked = format!("{expanded}>");
         if delimiter(&checked, b"<[]>")? != expanded.len() {
             return None;
+        }
+        if kind == "ENTITY" && self.resolver.is_some() {
+            self.remember(&expanded)?;
         }
         self.output.push_str("\n<!");
         self.output.push_str(kind);

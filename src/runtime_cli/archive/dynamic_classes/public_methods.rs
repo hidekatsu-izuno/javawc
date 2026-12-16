@@ -27,7 +27,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          interfaces: Option<Func>,
          metadata: Option<Func>,
          subtype: Option<Func>| {
+            // Single-method searches need no result array. A special lookup
+            // passes the requested return class in that otherwise unused slot.
+            let special_result = if flags & dynamic_class::SPECIAL_LOOKUP != 0 {
+                let value = template.get(&mut caller, 0)?;
+                let result =
+                    structure(&mut caller, value)?.context("missing special method result type")?;
+                Some(type_key(&mut caller, result)?)
+            } else {
+                None
+            };
             let callbacks = Callbacks {
+                special_result,
                 java8_lookup: flags & dynamic_class::JAVA8_PUBLIC_LOOKUP != 0,
                 declared: declared
                     .context("missing declared methods callback")?
@@ -60,6 +71,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let methods = callbacks.collect(&mut caller, owner, flags & 1 != 0, key.as_ref())?;
             if let Some(key) = key {
                 let candidates = methods.get(&key).map_or(&[][..], Vec::as_slice);
+                // merge already removed overridden declarations. For an exact
+                // descriptor, a single concrete default wins over abstract
+                // peers. Multiple defaults resolve to a throwing JVM stub.
+                if special_result.is_some() && candidates.len() > 1 {
+                    let mut defaults = candidates.iter().filter(|m| m.concrete_default);
+                    if let Some(first) = defaults.next() {
+                        if defaults.next().is_some() {
+                            // Signal the conflict through the unused enumeration
+                            // result and retain the reflective declaration.
+                            return Ok((Some(template), Some(candidates[0].object)));
+                        }
+                        return Ok((None, Some(first.object)));
+                    }
+                }
                 let candidate = callbacks.most_specific(&mut caller, candidates)?;
                 return Ok((None, candidate));
             }
@@ -75,6 +100,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 struct Callbacks {
+    special_result: Option<TypeKey>,
     java8_lookup: bool,
     declared: ReadReference,
     superclass: ReadReference,
@@ -99,6 +125,7 @@ struct Method {
     object: Object,
     owner: Object,
     interface: bool,
+    concrete_default: bool,
     result: Object,
     result_key: TypeKey,
 }
@@ -148,6 +175,12 @@ impl Callbacks {
                 if !include_static && access & i32::from(dynamic_class::STATIC_ACCESS) != 0 {
                     continue;
                 }
+                if self.special_result.is_some()
+                    && !include_static
+                    && access & i32::from(dynamic_class::PRIVATE_ACCESS) != 0
+                {
+                    continue;
+                }
                 let name = guest_array(caller, name)?.context("missing reflected method name")?;
                 let name = units(caller, &name)?;
                 if search.is_some_and(|search| search.name != name) {
@@ -163,10 +196,18 @@ impl Callbacks {
                 let result =
                     structure(caller, result)?.context("missing reflected method result type")?;
                 let result_key = type_key(caller, result)?;
+                if self
+                    .special_result
+                    .is_some_and(|requested| requested != result_key)
+                {
+                    continue;
+                }
                 let method = Method {
                     object,
                     owner,
                     interface,
+                    concrete_default: interface
+                        && access & i32::from(dynamic_class::ABSTRACT_ACCESS) == 0,
                     result,
                     result_key,
                 };
@@ -181,7 +222,7 @@ impl Callbacks {
                 floor = interface_base;
             }
             // Lookup stops at the first declaration along each inheritance path.
-            if !public || search.is_some() && matched {
+            if (!public && self.special_result.is_none()) || search.is_some() && matched {
                 continue;
             }
             let siblings = pending.len();

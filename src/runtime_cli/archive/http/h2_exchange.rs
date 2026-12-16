@@ -135,7 +135,7 @@ pub(in crate::runtime_cli) async fn send(
     let push = push_context(
         head.extensions.remove::<PushHandler>(),
         options,
-        connection,
+        connection.clone(),
         label,
         session,
     );
@@ -160,7 +160,10 @@ pub(in crate::runtime_cli) async fn send(
         (receive.await?, None)
     } else {
         let mut receive = pin!(receive);
-        let mut upload: Driver = Box::pin(send_body(body, stream));
+        let mut upload: Driver = Box::pin(async move {
+            let _lease = connection;
+            send_body(body, stream).await
+        });
         tokio::select! {
             biased;
             response = &mut receive => {

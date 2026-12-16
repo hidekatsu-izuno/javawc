@@ -227,6 +227,7 @@ impl BufferCalls {
 pub(super) fn format_into<R: Read + Seek>(
     class: u32,
     generic: bool,
+    attributed: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -238,6 +239,18 @@ pub(super) fn format_into<R: Read + Seek>(
     let chars = linker.classes.load("[C")?;
     let calls = BufferCalls::new(linker)?;
     let step = linker.import(Import::MessageStep);
+    if attributed {
+        nonnull(1, linker, code);
+        let buffer = linker.builtin_instance(Builtin::StringBuffer);
+        let init = constructor(class, Builtin::StringBuffer, buffer, "()V", linker)?;
+        code.extend([
+            W::StructNewDefault(buffer),
+            W::LocalTee(2),
+            W::Call(init),
+            W::Call(linker.import(Import::FormatRuns)),
+            W::LocalSet(3),
+        ]);
+    }
     if generic {
         code.push(W::LocalGet(1));
         linker.checked_cast(args, ARGUMENT, code);
@@ -290,7 +303,11 @@ pub(super) fn format_into<R: Read + Seek>(
     ]);
     calls.placeholder(code);
     code.push(W::Else);
-    begin_argument(&calls, code);
+    if attributed {
+        code.extend([W::LocalGet(2), W::Call(calls.length), W::LocalSet(BEGIN)]);
+    } else {
+        begin_argument(&calls, code);
+    }
     code.extend([
         W::LocalGet(1),
         cast(array),
@@ -333,17 +350,26 @@ pub(super) fn format_into<R: Read + Seek>(
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(2),
+    ]);
+    formatted_text(TEXT, ARGUMENT, attributed, linker, code)?;
+    code.extend([
+        W::LocalSet(NESTED),
         W::LocalGet(TEXT),
-        W::LocalGet(ARGUMENT),
-        W::Call(virtual_call(
-            Format.builtin(),
-            "format",
-            OBJECT_STRING,
-            linker,
-        )?),
+        W::RefTestNonNull(HeapType::Concrete(
+            linker.classes.load_builtin(ChoiceFormat.builtin()),
+        )),
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(standard::text(NESTED, linker.runtime_string(), chars));
+    code.push(W::LocalSet(TEXT));
+    choice(class, chars, &calls, attributed, linker, code)?;
+    code.extend([
+        W::Else,
+        W::LocalGet(2),
+        W::LocalGet(NESTED),
         W::Call(calls.string),
         W::Drop,
+        W::End,
         W::Else,
     ]);
     let extended = linker.classes.target_release() >= 25;
@@ -424,7 +450,7 @@ pub(super) fn format_into<R: Read + Seek>(
     ]);
     number_bits(linker, code)?;
     code.push(W::End);
-    render_value(class, chars, &calls, linker, code)?;
+    render_value(class, chars, &calls, attributed, linker, code)?;
     code.push(W::Else);
     code.extend([W::LocalGet(KIND), W::If(BlockType::Empty)]);
     throw_message(
@@ -449,7 +475,19 @@ pub(super) fn format_into<R: Read + Seek>(
         code.extend([W::End, W::End]);
     }
     code.push(W::End);
-    end_argument(&calls, linker, code)?;
+    if attributed {
+        code.extend([
+            W::LocalGet(3),
+            W::RefAsNonNull,
+            W::LocalGet(INDEX),
+            W::LocalGet(BEGIN),
+            W::LocalGet(2),
+            W::Call(calls.length),
+            W::Call(linker.import(Import::FormatArgument)),
+        ]);
+    } else {
+        end_argument(&calls, linker, code)?;
+    }
     code.extend([
         W::End,
         W::I32Const(1),
@@ -464,7 +502,25 @@ pub(super) fn format_into<R: Read + Seek>(
         W::End,
         W::LocalGet(2),
     ]);
-    Ok(vec![
+    let mut locals = Vec::new();
+    if attributed {
+        locals.extend([PAYLOAD, EXTERN]);
+        code.extend([
+            W::Call(virtual_call(
+                Builtin::StringBuffer,
+                "toString",
+                STRING,
+                linker,
+            )?),
+            W::I32Const(0),
+            W::LocalGet(2),
+            W::Call(calls.length),
+            W::I32Const(0),
+            W::LocalGet(3),
+            W::StructNew(linker.builtin_instance(AttributeCursor.builtin())),
+        ]);
+    }
+    locals.extend([
         EXTERN,
         PAYLOAD,
         ValType::I32,
@@ -479,7 +535,8 @@ pub(super) fn format_into<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         PAYLOAD,
-    ])
+    ]);
+    Ok(locals)
 }
 
 fn begin_argument(calls: &BufferCalls, code: &mut Vec<W<'static>>) {
@@ -584,6 +641,7 @@ fn render_value<R: Read + Seek>(
     class: u32,
     chars: u32,
     calls: &BufferCalls,
+    attributed: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -610,7 +668,18 @@ fn render_value<R: Read + Seek>(
         W::LocalGet(LOCAL_LOCALE),
         W::RefCastNullable(HeapType::Concrete(locale)),
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::MessageRender)),
+    ]);
+    if attributed {
+        code.extend([
+            W::LocalGet(3),
+            W::RefAsNonNull,
+            W::LocalGet(BEGIN),
+            W::Call(linker.import(Import::MessageRenderAttributed)),
+        ]);
+    } else {
+        code.push(W::Call(linker.import(Import::MessageRender)));
+    }
+    code.extend([
         W::LocalTee(TEXT),
         W::RefIsNull,
         W::If(BlockType::Empty),
@@ -633,7 +702,7 @@ fn render_value<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    choice(class, chars, calls, linker, code)?;
+    choice(class, chars, calls, attributed, linker, code)?;
     code.extend([
         W::Else,
         W::LocalGet(2),
@@ -645,10 +714,87 @@ fn render_value<R: Read + Seek>(
     Ok(())
 }
 
+// Return the rendered string and merge child field ranges at the current offset.
+fn formatted_text<R: Read + Seek>(
+    receiver: u32,
+    argument: u32,
+    attributed: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([W::LocalGet(receiver), W::LocalGet(argument)]);
+    if !attributed {
+        code.push(W::Call(virtual_call(
+            Format.builtin(),
+            "format",
+            OBJECT_STRING,
+            linker,
+        )?));
+        return Ok(());
+    }
+    let cursor = linker.classes.load_builtin(AttributeCursor.builtin());
+    code.extend([
+        W::Call(virtual_call(
+            Format.builtin(),
+            "formatToCharacterIterator",
+            attributed::FORMAT,
+            linker,
+        )?),
+        W::LocalTee(FIELD),
+        W::RefTestNonNull(HeapType::Concrete(cursor)),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(3),
+        W::RefAsNonNull,
+    ]);
+    read(cursor, FIELD, 4, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::LocalGet(BEGIN),
+        W::Call(linker.import(Import::FormatMerge)),
+    ]);
+    read(cursor, FIELD, 0, code);
+    code.push(W::Else);
+    // Application iterators can supply their own character sequence.
+    let iterator = CharacterIterator.builtin();
+    let first = virtual_call(iterator, "first", "()C", linker)?;
+    let next = virtual_call(iterator, "next", "()C", linker)?;
+    let append = virtual_call(
+        Builtin::StringBuffer,
+        "append",
+        "(C)Ljava/lang/StringBuffer;",
+        linker,
+    )?;
+    code.extend([
+        W::LocalGet(FIELD),
+        W::Call(first),
+        W::LocalSet(INTEGRAL),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INTEGRAL),
+        W::I32Const(65535),
+        W::I32Eq,
+        W::BrIf(1),
+        W::LocalGet(2),
+        W::LocalGet(INTEGRAL),
+        W::Call(append),
+        W::Drop,
+        W::LocalGet(FIELD),
+        W::Call(next),
+        W::LocalSet(INTEGRAL),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::Call(concat::word("", linker)),
+        W::End,
+    ]);
+    Ok(())
+}
+
 fn choice<R: Read + Seek>(
     class: u32,
     chars: u32,
     calls: &BufferCalls,
+    attributed: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -672,14 +818,22 @@ fn choice<R: Read + Seek>(
         W::LocalGet(TEXT),
     ]);
     read(class, 0, CURRENT_LOCALE, code);
+    code.push(W::Call(init));
+    if attributed {
+        code.push(W::LocalGet(2));
+        formatted_text(NESTED, 1, true, linker, code)?;
+        code.extend([W::Call(calls.string), W::Drop]);
+    } else {
+        code.extend([
+            W::LocalGet(NESTED),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::RefNull(NULL_REF),
+            W::Call(format),
+            W::Drop,
+        ]);
+    }
     code.extend([
-        W::Call(init),
-        W::LocalGet(NESTED),
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::RefNull(NULL_REF),
-        W::Call(format),
-        W::Drop,
         W::Else,
         W::LocalGet(2),
         W::LocalGet(TEXT),

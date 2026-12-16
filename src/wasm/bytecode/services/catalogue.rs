@@ -196,7 +196,7 @@ impl Catalogue {
                                     // but its parent cannot see a child-only implementation.
                                     let internal = provider_name.replace('.', "/");
                                     let visible = linker.classes.extension_class(&internal)
-                                        || Builtin::by_name(&internal).is_some();
+                                        || linker.classes.runtime_class(&internal).is_some();
                                     let parent = if visible {
                                         id
                                     } else {
@@ -269,7 +269,7 @@ impl Catalogue {
                 .clone();
             for (service_name, implementations) in declarations {
                 for implementation in implementations {
-                    if !Builtin::by_name(&implementation)
+                    if !linker.classes.runtime_class(&implementation)
                         .is_some_and(|builtin| builtin.available(release))
                     {
                         continue;

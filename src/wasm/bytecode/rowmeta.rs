@@ -36,9 +36,18 @@ pub(super) enum Class {
     Warning,
     Types,
     JdbcType,
+    RowIdLifetime,
 }
 impl Class {
-    pub(super) const ALL: &[Self] = &[Metadata, Column, Event, Warning, Types, JdbcType];
+    pub(super) const ALL: &[Self] = &[
+        Metadata,
+        Column,
+        Event,
+        Warning,
+        Types,
+        JdbcType,
+        RowIdLifetime,
+    ];
     pub(super) fn name(self) -> &'static str {
         match self {
             Metadata => "javax/sql/rowset/RowSetMetaDataImpl",
@@ -47,6 +56,7 @@ impl Class {
             Warning => "javax/sql/rowset/RowSetWarning",
             Types => "java/sql/Types",
             JdbcType => "java/sql/JDBCType",
+            RowIdLifetime => "java/sql/RowIdLifetime",
         }
     }
     pub(super) fn since(self) -> u16 {
@@ -55,13 +65,13 @@ impl Class {
     pub(super) fn access(self) -> u16 {
         match self {
             Column => FINAL,
-            JdbcType => PUBLIC | ENUM | FINAL,
+            JdbcType | RowIdLifetime => PUBLIC | ENUM | FINAL,
             _ => PUBLIC,
         }
     }
     pub(super) fn parent(self) -> Builtin {
         match self {
-            JdbcType => Builtin::Enum,
+            JdbcType | RowIdLifetime => Builtin::Enum,
             Warning => SQL,
             Event => Builtin::Beans(beans::Class::EventObject),
             _ => Builtin::Object,
@@ -181,6 +191,8 @@ impl Method {
                 );
                 c.extend([W::End, W::LocalGet(1)])
             }
+            (RowIdLifetime, "values") => enums::values(Builtin::RowMeta(owner), l, c)?,
+            (RowIdLifetime, "valueOf") => enums::value_of(Builtin::RowMeta(owner), l, c),
             (JdbcType, "values") => enums::values(JDBC, l, c)?,
             (JdbcType, "valueOf") if desc.starts_with("(Ljava") => enums::value_of(JDBC, l, c),
             (JdbcType, "valueOf") => {

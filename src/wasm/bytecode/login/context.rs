@@ -479,18 +479,7 @@ fn instantiate<R: Read + Seek>(
         "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
         l,
     )?;
-    let lookup = virtual_call(
-        Builtin::Class,
-        "getConstructor",
-        "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
-        l,
-    )?;
-    let ctor = crate::java::classfile::MethodRef {
-        class: Builtin::ReflectConstructor.name().into(),
-        name: "newInstance".into(),
-        descriptor: "([Ljava/lang/Object;)Ljava/lang/Object;".into(),
-    };
-    let create = l.virtual_call(class, &ctor, false)?.0;
+    let (lookup, create) = l.no_arg_constructor(class, true)?;
     l.classes.load("[Ljava/lang/Class;")?;
     let refs = l
         .classes

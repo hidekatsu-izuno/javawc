@@ -5,9 +5,25 @@ import com.sun.nio.file.SensitivityWatchEventModifier;
 import java.nio.file.*;
 import java.util.concurrent.TimeUnit;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
+import static java.nio.file.StandardWatchEventKinds.ENTRY_DELETE;
 
 @SuppressWarnings("removal")
 public class ExtendedWatchProbe {
+    static final class Hint implements WatchEvent.Modifier {
+        public String name() { return "HIGH"; }
+        public String toString() { return "HIGH"; }
+    }
+
+    static void rejected(Path dir, WatchService service, WatchEvent.Modifier... modifiers)
+            throws Exception {
+        try {
+            dir.register(service, new WatchEvent.Kind<?>[]{ENTRY_DELETE}, modifiers);
+            throw new AssertionError("custom modifier accepted");
+        } catch (UnsupportedOperationException | NullPointerException expected) {
+            System.out.println(expected.getClass().getSimpleName() + "/" + expected.getMessage());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         for (ExtendedOpenOption value : ExtendedOpenOption.values()) {
             OpenOption option = ExtendedOpenOption.valueOf(value.name());
@@ -30,6 +46,12 @@ public class ExtendedWatchProbe {
                 if (key != first) throw new AssertionError("duplicate watch");
             }
             WatchEvent.Modifier high = SensitivityWatchEventModifier.HIGH;
+            WatchEvent.Modifier custom = new Hint();
+            rejected(dir, service, custom);
+            rejected(dir, service, high, custom);
+            rejected(dir, service, null, custom);
+            rejected(dir, service, custom, null);
+            rejected(dir.resolve("absent"), service, custom);
             try {
                 dir.register(service, kinds, high, tree);
                 throw new AssertionError("FILE_TREE accepted on Linux");
@@ -49,6 +71,19 @@ public class ExtendedWatchProbe {
             if (ready == null || ready != first) throw new AssertionError("missing event");
             WatchEvent<?> event = ready.pollEvents().get(0);
             System.out.println(event.kind().name() + "/" + event.context());
+            service.close();
+            try {
+                dir.register(service, kinds, custom);
+                throw new AssertionError("closed watch accepted");
+            } catch (ClosedWatchServiceException expected) {
+                System.out.println("closed before modifier");
+            }
+            try {
+                dir.register(service, new WatchEvent.Kind<?>[0], custom);
+                throw new AssertionError("empty set accepted");
+            } catch (IllegalArgumentException expected) {
+                System.out.println("empty before closed");
+            }
         }
     }
 }

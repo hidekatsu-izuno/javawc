@@ -1,0 +1,434 @@
+//! Discover the default resource set for an annotation-configured REST application.
+use super::*;
+use crate::java::{
+    classfile::{ABSTRACT, ClassFile, ENUM, INTERFACE, PUBLIC, STATIC, SYNTHETIC},
+    compiler::emit::rest::{Binding, Converter, Endpoint, Entity, Input, servlet},
+};
+use std::collections::BTreeMap;
+
+pub(super) const APPLICATION: &str = "Ljakarta/ws/rs/ApplicationPath;";
+pub(super) const PROVIDER: &str = "Ljakarta/ws/rs/ext/Provider;";
+pub(super) const PATH: &str = "Ljakarta/ws/rs/Path;";
+
+#[derive(Default)]
+pub(super) struct Resources {
+    pub providers: Vec<String>,
+    pub applications: Vec<(usize, usize)>,
+    pub resources: Vec<(usize, usize)>,
+}
+
+fn value(annotations: &[RuntimeAnnotation], name: &str) -> Result<Option<String>> {
+    annotations
+        .iter()
+        .find(|a| a.descriptor == name)
+        .map(|a| {
+            Values(a)
+                .string("value")?
+                .context("missing annotation value")
+        })
+        .transpose()
+}
+
+fn produces(annotations: &[RuntimeAnnotation]) -> Result<Option<Vec<String>>> {
+    annotations
+        .iter()
+        .find(|a| a.descriptor == "Ljakarta/ws/rs/Produces;")
+        .map(|a| Values(a).strings("value"))
+        .transpose()
+}
+
+fn consumes(annotations: &[RuntimeAnnotation]) -> Result<Option<Vec<String>>> {
+    let Some(annotation) = annotations
+        .iter()
+        .find(|a| a.descriptor == "Ljakarta/ws/rs/Consumes;")
+    else {
+        return Ok(None);
+    };
+    let mut types = Vec::new();
+    for item in Values(annotation).strings("value")? {
+        let mime = item.split(';').next().unwrap().trim();
+        if mime == "*/*" {
+            return Ok(Some(Vec::new()));
+        }
+        let (kind, subtype) = mime
+            .split_once('/')
+            .context("invalid REST request media type")?;
+        ensure!(
+            !kind.is_empty()
+                && !kind.contains('*')
+                && !subtype.is_empty()
+                && !subtype.contains('/')
+                && (subtype == "*" || !subtype.contains('*')),
+            "unsupported REST request media type {item}"
+        );
+        ensure!(
+            mime.bytes().all(|b| b.is_ascii_graphic() && b != b','),
+            "invalid REST request media type {item}"
+        );
+        types.push(mime.to_ascii_lowercase());
+    }
+    types.sort_unstable();
+    types.dedup();
+    Ok(Some(types))
+}
+
+// The first line encodes the default writer, not a method-selection constraint.
+fn equivalent_offers(left: &str, right: &str) -> bool {
+    let key = |encoded: &str| {
+        let mut media = encoded
+            .lines()
+            .skip(1)
+            .map(|s| s.trim().to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        media.sort_unstable();
+        media.dedup();
+        media
+    };
+    key(left) == key(right)
+}
+
+fn validate(annotations: &[RuntimeAnnotation]) -> Result<()> {
+    for a in annotations {
+        ensure!(
+            !matches!(
+                a.descriptor.as_str(),
+                "Ljakarta/annotation/security/RolesAllowed;"
+                    | "Ljakarta/annotation/security/DenyAll;"
+                    | "Ljakarta/ws/rs/Encoded;"
+            ),
+            "unsupported REST constraint {}",
+            a.descriptor
+        );
+    }
+    Ok(())
+}
+
+fn pattern(parts: [&str; 3]) -> Result<(String, Option<String>)> {
+    let mut path = String::new();
+    for part in parts {
+        let part = part.trim_matches('/');
+        if !part.is_empty() {
+            path.push('/');
+            path.push_str(part);
+        }
+    }
+    let mut variable = None;
+    ensure!(
+        !path.contains(['*', '?', '#', '\\']) && !path.split('/').any(|s| matches!(s, "." | "..")),
+        "invalid REST path {path}"
+    );
+    if let Some((prefix, tail)) = path.rsplit_once('/')
+        && let Some(key) = tail.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+    {
+        ensure!(
+            !key.is_empty() && !key.contains([':', '{', '}']),
+            "unsupported REST template {path}"
+        );
+        variable = Some(key.to_owned());
+        path = format!("{prefix}/*");
+    }
+    ensure!(
+        !path.contains(['{', '}']) && valid_pattern(&path),
+        "unsupported REST path {path}"
+    );
+    Ok((path, variable))
+}
+
+fn converter<'a>(
+    owner: &str,
+    access: u16,
+    methods: impl Iterator<Item = (u16, &'a str, &'a str)>,
+) -> Option<Converter> {
+    if access & PUBLIC == 0 {
+        return None;
+    }
+    let factory = format!("(Ljava/lang/String;)L{owner};");
+    let mut constructor = false;
+    let mut value_of = false;
+    let mut from_string = false;
+    for (flags, name, descriptor) in methods {
+        if flags & PUBLIC == 0 {
+            continue;
+        }
+        if name == "<init>" && descriptor == "(Ljava/lang/String;)V" && access & ABSTRACT == 0 {
+            constructor = true;
+        } else if flags & STATIC != 0 && descriptor == factory {
+            value_of |= name == "valueOf";
+            from_string |= name == "fromString";
+        }
+    }
+    let method = if value_of && !(from_string && access & ENUM != 0) {
+        "valueOf"
+    } else if from_string {
+        "fromString"
+    } else if constructor {
+        "<init>"
+    } else {
+        return None;
+    };
+    Some(Converter::Application {
+        owner: owner.to_owned(),
+        method,
+        interface: access & INTERFACE != 0,
+    })
+}
+
+impl Resources {
+    pub(super) fn deploy<R: Read + Seek>(
+        self,
+        archive: &mut BinaryArchive<R>,
+        ns: JakartaNamespace<'_>,
+        deployment: &mut DeploymentAnnotations,
+        generated: &mut BTreeMap<String, Vec<u8>>,
+    ) -> Result<()> {
+        if self.applications.is_empty() || self.resources.is_empty() {
+            return Ok(());
+        }
+        // A provider can be a request filter. Never route around it silently.
+        ensure!(
+            self.providers.is_empty(),
+            "REST providers require runtime integration: {}",
+            self.providers.join(", ")
+        );
+        let release = archive.target_release();
+        let target = release.to_string().parse().map_err(anyhow::Error::msg)?;
+        let index = std::cell::OnceCell::new();
+        let mut converters = BTreeMap::<String, Converter>::new();
+        let load = |archive: &mut BinaryArchive<R>, (unit, entry)| {
+            ClassFile::read_linked(
+                &archive.read_entry(unit, entry)?,
+                target,
+                false,
+                ns.enabled,
+                ns.aliases.cloned(),
+                None,
+                None,
+            )
+        };
+        ensure!(
+            self.applications.len() == 1,
+            "multiple REST applications require explicit resource selection"
+        );
+        let app = load(archive, self.applications[0])?;
+        ensure!(
+            app.super_class.as_deref() == Some("jakarta/ws/rs/core/Application")
+                && app.access & (PUBLIC | ABSTRACT) == PUBLIC,
+            "invalid REST application {}",
+            app.name
+        );
+        ensure!(
+            !app.methods.iter().any(|m| matches!(
+                m.name.as_str(),
+                "getClasses" | "getSingletons" | "getProperties"
+            )),
+            "custom REST application configuration requires runtime resource selection"
+        );
+        let application = app.runtime_annotations(|_| true)?;
+        validate(&application)?;
+        let base = value(&application, APPLICATION)?.context("missing application path")?;
+        let mut routes = BTreeMap::<String, BTreeMap<&'static str, Vec<Endpoint>>>::new();
+        for location in self.resources {
+            let class = load(archive, location)?;
+            if class.access & (PUBLIC | ABSTRACT) != PUBLIC {
+                continue;
+            }
+            let annotations = class.runtime_annotations(|_| true)?;
+            let root = value(&annotations, PATH)?.context("missing REST resource path")?;
+            validate(&annotations)?;
+            for m in &class.methods {
+                if m.access & (PUBLIC | STATIC | SYNTHETIC) != PUBLIC {
+                    continue;
+                }
+                let attrs = class.runtime_member_annotations(&m.name, &m.descriptor, false)?;
+                let mut verbs = attrs.iter().filter_map(|a| match a.descriptor.as_str() {
+                    "Ljakarta/ws/rs/GET;" => Some("doGet"),
+                    "Ljakarta/ws/rs/POST;" => Some("doPost"),
+                    "Ljakarta/ws/rs/PUT;" => Some("doPut"),
+                    "Ljakarta/ws/rs/DELETE;" => Some("doDelete"),
+                    "Ljakarta/ws/rs/PATCH;" => Some("doPatch"),
+                    "Ljakarta/ws/rs/HEAD;" => Some("doHead"),
+                    "Ljakarta/ws/rs/OPTIONS;" => Some("doOptions"),
+                    _ => None,
+                });
+                let Some(verb) = verbs.next() else {
+                    continue;
+                };
+                ensure!(
+                    verbs.next().is_none(),
+                    "multiple HTTP methods on {}.{}",
+                    class.name,
+                    m.name
+                );
+                validate(&attrs)?;
+                ensure!(
+                    class.methods.iter().any(|c| c.name == "<init>"
+                        && c.descriptor == "()V"
+                        && c.access & PUBLIC != 0),
+                    "REST resource {} needs a public no-argument constructor",
+                    class.name
+                );
+                let suffix = value(&attrs, PATH)?.unwrap_or_default();
+                let (path, variable) = pattern([&base, &root, &suffix])?;
+                let (types, result) = crate::wasm::dynamic_class::method_signature(&m.descriptor)
+                    .context("invalid REST method descriptor")?;
+                const TEXT: &str = "Ljava/lang/String;";
+                let output = Entity::from_descriptor(result);
+                ensure!(
+                    output.is_some() || result == "V",
+                    "unsupported REST return type {}.{}{}",
+                    class.name,
+                    m.name,
+                    m.descriptor
+                );
+                let parameters = class
+                    .runtime_parameter_annotations(&m.name, &m.descriptor)?
+                    .unwrap_or_else(|| (0..types.len()).map(|_| Vec::new()).collect());
+                ensure!(
+                    types.len() == parameters.len(),
+                    "invalid REST parameter annotations on {path}"
+                );
+                let mut inputs = vec![];
+                let mut has_entity = false;
+                for (param, ty) in parameters.into_iter().zip(types) {
+                    validate(&param)?;
+                    if param.is_empty() {
+                        ensure!(!has_entity, "multiple REST entity parameters on {path}");
+                        let entity = Entity::from_descriptor(ty).with_context(|| {
+                            format!("unsupported REST entity type {ty} on {path}")
+                        })?;
+                        inputs.push(Binding {
+                            input: Input::Body(entity),
+                            default: None,
+                            converter: None,
+                        });
+                        has_entity = true;
+                        continue;
+                    }
+                    let conversion = if ty == TEXT {
+                        None
+                    } else if let Some(scalar) = Converter::scalar(ty) {
+                        Some(scalar)
+                    } else if let Some(found) = converters.get(ty) {
+                        Some(found.clone())
+                    } else {
+                        let owner = ty
+                            .strip_prefix('L')
+                            .and_then(|t| t.strip_suffix(';'))
+                            .with_context(|| {
+                                format!("unsupported REST parameter type {ty} on {path}")
+                            })?;
+                        let found = if let Some(platform) =
+                            crate::wasm::bytecode::declarations::platform_class_by_name(
+                                release, owner,
+                            ) {
+                            converter(
+                                owner,
+                                platform.access,
+                                platform.methods.iter().map(|(flags, m)| {
+                                    (*flags, m.name.as_str(), m.descriptor.as_str())
+                                }),
+                            )
+                        } else {
+                            let index = index
+                                .get_or_init(|| archive.class_index_with_namespace(ns.enabled));
+                            let location = index.candidates(owner).first().with_context(|| {
+                                format!("missing REST parameter class {owner} on {path}")
+                            })?;
+                            let input_class = load(archive, *location)?;
+                            converter(
+                                owner,
+                                input_class.access,
+                                input_class
+                                    .methods
+                                    .iter()
+                                    .map(|m| (m.access, m.name.as_str(), m.descriptor.as_str())),
+                            )
+                        }
+                        .with_context(|| {
+                            format!("unsupported REST parameter type {ty} on {path}")
+                        })?;
+                        converters.insert(ty.to_owned(), found.clone());
+                        Some(found)
+                    };
+                    let input = if let Some(key) = value(&param, "Ljakarta/ws/rs/PathParam;")? {
+                        ensure!(
+                            Some(&key) == variable.as_ref(),
+                            "unbound path parameter {key} on {path}"
+                        );
+                        Input::Path
+                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/QueryParam;")? {
+                        Input::Query(key)
+                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/CookieParam;")? {
+                        Input::Cookie(key)
+                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/FormParam;")? {
+                        Input::Form(key)
+                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/HeaderParam;")? {
+                        Input::Header(key)
+                    } else {
+                        bail!("unsupported REST parameter on {path}")
+                    };
+                    inputs.push(Binding {
+                        input,
+                        default: value(&param, "Ljakarta/ws/rs/DefaultValue;")?,
+                        converter: conversion,
+                    });
+                }
+                ensure!(
+                    !has_entity || !inputs.iter().any(|b| matches!(b.input, Input::Form(_))),
+                    "REST form and entity parameters cannot share the body on {path}"
+                );
+                let endpoint = Endpoint {
+                    class: class.name.clone(),
+                    name: m.name.clone(),
+                    descriptor: m.descriptor.clone(),
+                    inputs,
+                    consumes: consumes(&attrs)?
+                        .or(consumes(&annotations)?)
+                        .unwrap_or_default(),
+                    output,
+                    media: crate::wasm::archive_runtime::rest_media::encode(
+                        output.unwrap_or(Entity::Bytes).media(),
+                        &produces(&attrs)?
+                            .or(produces(&annotations)?)
+                            .unwrap_or_default(),
+                    )
+                    .with_context(|| format!("invalid @Produces on {}.{}", class.name, m.name))?,
+                };
+                let candidates = routes
+                    .entry(path.clone())
+                    .or_default()
+                    .entry(verb)
+                    .or_default();
+                ensure!(
+                    !candidates
+                        .iter()
+                        .any(|other| other.consumes == endpoint.consumes
+                            && equivalent_offers(&other.media, &endpoint.media)),
+                    "ambiguous REST mapping {verb} {path}"
+                );
+                candidates.push(endpoint);
+            }
+        }
+        for (id, (path, endpoints)) in routes.into_iter().enumerate() {
+            let name = format!("javawc/rest/Resource{id}");
+            generated.insert(
+                name.clone(),
+                servlet(&name, release, path.ends_with("/*"), &endpoints)?,
+            );
+            deployment.servlets.push(AnnotatedServlet {
+                registration: Registration {
+                    name: format!("rest:{path}"),
+                    class: name.replace('/', "."),
+                    params: vec![],
+                    load_on_startup: None,
+                    async_supported: None,
+                    multipart: None,
+                    run_as: None,
+                    role_links: vec![],
+                },
+                paths: vec![path],
+            });
+        }
+        Ok(())
+    }
+}

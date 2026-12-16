@@ -18,7 +18,7 @@ for java in "$@"; do
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
-    files=(clear.gif alpha.gif colors.gif full.gif black.gif)
+    files=(mode0.gif mode1.gif mode3.gif clear.gif alpha.gif colors.gif full.gif black.gif)
     (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${files[@]}") >"$work/expected"
     "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"

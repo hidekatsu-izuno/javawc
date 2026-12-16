@@ -302,7 +302,7 @@ fn deregister<R: Read + Seek>(
         W::Br(3),
         W::End,
     ]);
-    visible(0, scope, TEMP, FAILED, linker, code)?;
+    visible(0, caller_loader(scope, linker), TEMP, FAILED, linker, code)?;
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     throw(Builtin::SecurityException, linker, code);
     code.push(W::End);
@@ -383,9 +383,17 @@ fn deregister<R: Read + Seek>(
     ])
 }
 
+fn caller_loader<R: Read + Seek>(scope: u8, linker: &mut Linker<R>) -> W<'static> {
+    if scope == 0 {
+        W::RefNull(NULL_REF)
+    } else {
+        W::Call(linker.loader(scope))
+    }
+}
+
 fn visible<R: Read + Seek>(
     driver: u32,
-    scope: u8,
+    load: W<'static>,
     mirror: u32,
     failure: u32,
     linker: &mut Linker<R>,
@@ -399,11 +407,6 @@ fn visible<R: Read + Seek>(
         "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
         linker,
     )?;
-    let load = if scope == 0 {
-        W::RefNull(NULL_REF)
-    } else {
-        W::Call(linker.loader(scope))
-    };
     code.push(W::Block(BlockType::Result(ValType::I32)));
     exceptions::open_catch(code);
     code.extend([
@@ -648,7 +651,14 @@ fn enumerate<R: Read + Seek>(
     ]);
     item(array, OLD, INDEX, false, code);
     code.push(W::LocalSet(CURRENT));
-    visible(CURRENT, scope, MIRROR, FAILED, linker, code)?;
+    visible(
+        CURRENT,
+        caller_loader(scope, linker),
+        MIRROR,
+        FAILED,
+        linker,
+        code,
+    )?;
     code.extend([
         W::If(BlockType::Empty),
         W::LocalGet(LIST_SLOT),
@@ -705,6 +715,29 @@ fn select<R: Read + Seek>(
     let index = first + 7;
     let length = first + 8;
     let connect = matches!(operation, Operation::Connect(_));
+    // DriverManager.getConnection uses the context loader for bootstrap
+    // and platform callers (including JdbcRowSetImpl). Capture it before
+    // invoking drivers, which can change the context during discovery.
+    let context = first + 9;
+    let loader = if connect
+        && (scope == 0
+            || (scope == crate::wasm::bytecode::resource::PLATFORM
+                && linker.classes.target_release() >= 9))
+    {
+        code.extend([
+            W::Call(linker.current_thread()),
+            W::Call(virtual_call(
+                Builtin::Thread,
+                "getContextClassLoader",
+                "()Ljava/lang/ClassLoader;",
+                linker,
+            )?),
+            W::LocalSet(context),
+        ]);
+        W::LocalGet(context)
+    } else {
+        caller_loader(scope, linker)
+    };
     if let Operation::Connect(count) = operation {
         code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
         sql_failure(
@@ -766,7 +799,7 @@ fn select<R: Read + Seek>(
     ]);
     item(array, old, index, false, code);
     code.push(W::LocalSet(current));
-    visible(current, scope, mirror, failure, linker, code)?;
+    visible(current, loader, mirror, failure, linker, code)?;
     code.push(W::If(BlockType::Empty));
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
@@ -846,6 +879,7 @@ fn select<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
         ValType::I32,
+        PAYLOAD,
     ])
 }
 

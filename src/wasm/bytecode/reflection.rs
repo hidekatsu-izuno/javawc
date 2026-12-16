@@ -66,6 +66,7 @@ pub(super) enum Hint {
     // Constructors of runtime definitions use the dynamic lookup table.
     // These archive IDs alone cannot predict Class.getName().
     ArchiveConstructorOwners(u32),
+    LookupParameters(u32),
     ClassBound(u32),
 }
 
@@ -739,10 +740,12 @@ pub(super) enum Access {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    handle_declarations: Option<HandleDeclarations>,
     pub layout: Option<Layout>,
     pub invokes: BTreeSet<(u32, Call)>,
     pub unrestricted_invoke: bool,
     pub unrestricted_construct: bool,
+    pub no_arg_construct: bool,
     pub bean_readers: bool,
     pub model_operations: bool,
     pub literal_members: Option<(u32, u32)>,
@@ -761,6 +764,14 @@ pub(super) struct Registry {
     pub parameters: Option<parameters::Parameters>,
     pub parameter_annotations: Option<parameter_annotations::ParameterAnnotations>,
     pub member_flags: Option<member::Flags>,
+}
+
+// findSpecial can emit hundreds of adapters for one owner. Index just the
+// current group and retain the original declaration slots for by_owner.
+struct HandleDeclarations {
+    owner: u32,
+    kind: Kind,
+    entries: Vec<(usize, (u16, MethodRef))>,
 }
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -786,17 +797,20 @@ struct AdapterScan {
     reader_owners: Option<usize>,
     model_operations: bool,
     unrestricted_construct: bool,
+    no_arg_construct: bool,
     unrestricted: bool,
 }
 
 #[derive(PartialEq)]
 struct Query {
+    parameters: Option<String>,
     owners: Option<BTreeSet<u32>>,
     names: Option<BTreeSet<String>>,
 }
 
 #[derive(Eq, Ord, PartialEq, PartialOrd)]
 struct BoundedQuery {
+    parameters: Option<String>,
     literal: Option<u32>,
     kind: Kind,
     base: u32,
@@ -855,8 +869,10 @@ impl Query {
             .is_none_or(|owners| owners.contains(&owner))
     }
 
-    fn includes(&self, owner: u32, name: &str) -> bool {
-        self.includes_owner(owner) && self.names.as_ref().is_none_or(|names| names.contains(name))
+    fn includes(&self, owner: u32, member: &MethodRef) -> bool {
+        self.includes_owner(owner)
+            && self.parameters.as_deref().is_none_or(|params| member.descriptor.starts_with(params))
+            && self.names.as_ref().is_none_or(|names| names.contains(&member.name))
     }
 }
 
@@ -886,31 +902,40 @@ impl Registry {
         owner: u32,
         kind: Kind,
         target: &MethodRef,
-        adapter: usize,
         linker: &mut Linker<R>,
-        code: &mut Vec<W<'static>>,
-    ) -> Result<()> {
-        let Some((position, (access, declaration))) = linker
-            .reflected_declarations(owner, kind)
-            .into_iter()
-            .enumerate()
-            .find(|(_, (_, entry))| {
-                entry.name == target.name && entry.descriptor == target.descriptor
-            })
+    ) -> Result<Option<u32>> {
+        if self
+            .handle_declarations
+            .as_ref()
+            .is_none_or(|group| group.owner != owner || group.kind != kind)
+        {
+            let mut entries: Vec<_> = linker
+                .reflected_declarations(owner, kind)
+                .into_iter()
+                .enumerate()
+                .collect();
+            entries.sort_by(|(_, (_, a)), (_, (_, b))| {
+                (&a.name, &a.descriptor).cmp(&(&b.name, &b.descriptor))
+            });
+            self.handle_declarations = Some(HandleDeclarations {
+                owner,
+                kind,
+                entries,
+            });
+        }
+        let entries = &self.handle_declarations.as_ref().unwrap().entries;
+        let key = (&target.name, &target.descriptor);
+        let index =
+            entries.partition_point(|(_, (_, entry))| (&entry.name, &entry.descriptor) < key);
+        let Some((position, (access, declaration))) = entries
+            .get(index)
+            .filter(|(_, (_, entry))| (&entry.name, &entry.descriptor) == key)
         else {
-            return Ok(());
+            return Ok(None);
         };
-        let id = self.insert_member(owner, kind, position, access, declaration, linker)?;
-        let class = linker.builtin_instance(kind.builtin());
-        code.extend([
-            W::LocalGet(0),
-            W::I32Const(adapter as i32),
-            W::I32Eq,
-            W::If(BlockType::Empty),
-        ]);
-        method_object(kind, class, id, linker.linked_member_factory(kind), code);
-        code.extend([W::Return, W::End]);
-        Ok(())
+        let id =
+            self.insert_member(owner, kind, *position, *access, declaration.clone(), linker)?;
+        Ok(Some(id))
     }
 
     pub(super) fn injection_member<R: Read + Seek>(
@@ -1024,12 +1049,23 @@ impl Registry {
         owners: Option<BTreeSet<u32>>,
         names: Option<BTreeSet<String>>,
     ) {
+        self.query_parameters(kind, owners, names, None);
+    }
+
+    pub fn query_parameters(
+        &mut self,
+        kind: Kind,
+        owners: Option<BTreeSet<u32>>,
+        names: Option<BTreeSet<String>>,
+        parameters: Option<String>,
+    ) {
+        let query = Query { owners, names, parameters };
         let broad = Query {
+            parameters: None,
             owners: None,
             names: None,
         };
         let queries = self.queries.entry(kind).or_default();
-        let query = Query { owners, names };
         if queries.last() != Some(&broad) && !queries.contains(&query) {
             queries.push(query);
         }
@@ -1041,10 +1077,12 @@ impl Registry {
         base: u32,
         inherited: bool,
         names: Option<BTreeSet<String>>,
+        parameters: Option<String>,
         literal: Option<u32>,
     ) {
         self.bounded_queries
             .entry(BoundedQuery {
+                parameters,
                 literal,
                 kind,
                 base,
@@ -1060,7 +1098,9 @@ impl Registry {
         for (query, registered) in &mut queries {
             if self.queries.get(&query.kind).is_some_and(|queries| {
                 queries.iter().any(|other| {
-                    other.owners.is_none() && (other.names.is_none() || other.names == query.names)
+                    other.owners.is_none()
+                        && (other.parameters.is_none() || other.parameters == query.parameters)
+                        && (other.names.is_none() || other.names == query.names)
                 })
             }) {
                 continue;
@@ -1072,9 +1112,11 @@ impl Registry {
                 None => linker.annotation_bound_is_open(query.base),
             };
             // A runtime-defined subtype can also inherit declarations from
-            // linked interfaces outside the known hierarchy. Keep the name filter.
+            // linked interfaces outside the known hierarchy. Keep the name and parameter filters.
             if open || (query.inherited && linker.runtime_class_definition) {
-                self.query(query.kind, None, query.names.clone());
+                self.query_parameters(
+                    query.kind, None, query.names.clone(), query.parameters.clone(),
+                );
                 continue;
             }
             let mut pending = BTreeSet::new();
@@ -1091,7 +1133,9 @@ impl Registry {
             }
             pending.retain(|&owner| registered.insert(owner));
             if !pending.is_empty() {
-                self.query(query.kind, Some(pending), query.names.clone());
+                self.query_parameters(
+                    query.kind, Some(pending), query.names.clone(), query.parameters.clone(),
+                );
             }
         }
         self.bounded_queries = queries;
@@ -1305,10 +1349,10 @@ impl Registry {
                 {
                     if !pending
                         .iter()
-                        .any(|query| query.includes(owner, &reference.name))
+                        .any(|query| query.includes(owner, &reference))
                         || previous
                             .iter()
-                            .any(|query| query.includes(owner, &reference.name))
+                            .any(|query| query.includes(owner, &reference))
                     {
                         continue;
                     }
@@ -1380,6 +1424,7 @@ impl Registry {
                 && self.adapter_scan.model_operations == self.model_operations
                 && self.adapter_scan.unrestricted == unrestricted
                 && self.adapter_scan.unrestricted_construct == self.unrestricted_construct
+                && self.adapter_scan.no_arg_construct == self.no_arg_construct
             {
                 self.adapter_scan.members
             } else {
@@ -1397,6 +1442,7 @@ impl Registry {
                 {
                     if call == Call::Construct
                         && !self.unrestricted_construct
+                        && !(self.no_arg_construct && member.reference.descriptor == "()V")
                         && (member.access & PUBLIC == 0
                             || member.reference.descriptor != "(Ljava/lang/String;)V")
                     {
@@ -1456,6 +1502,7 @@ impl Registry {
                 reader_owners,
                 model_operations: self.model_operations,
                 unrestricted_construct: self.unrestricted_construct,
+                no_arg_construct: self.no_arg_construct,
                 unrestricted,
             };
             for &(caller, _) in &self.invokes {
@@ -1810,7 +1857,7 @@ pub(super) fn method_object(
     );
 }
 
-fn method_object_with_id(
+pub(super) fn method_object_with_id(
     kind: Kind,
     class: u32,
     id: W<'static>,

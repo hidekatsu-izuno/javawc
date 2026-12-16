@@ -108,7 +108,10 @@ impl EventPoints {
                 None => bean.class,
             };
             let array = l.classes.load("[Ljava/lang/Object;")?;
-            let sites = Sites::build(class, array, l, c)?;
+            let Some(sites) = Sites::build(class, Some(class), array, l, c)? else {
+                c.push(W::End);
+                continue;
+            };
             for site in group {
                 c.extend([
                     W::LocalGet(1),

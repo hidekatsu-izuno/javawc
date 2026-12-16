@@ -15,7 +15,8 @@ pub(in crate::wasm::bytecode) const FIND_CONSTRUCTOR: &str =
     "(Ljava/lang/Class;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;";
 pub(in crate::wasm::bytecode) const CONSTRUCTOR_LOOKUP: &str =
     "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;";
-pub(super) const CONSTRUCTOR: i32 = 4;
+pub(super) const SPECIAL_METHOD: i32 = 4;
+pub(super) const CONSTRUCTOR: i32 = 5;
 pub(super) const STATIC_METHOD: i32 = 2;
 pub(super) const VIRTUAL_METHOD: i32 = 3;
 
@@ -175,7 +176,11 @@ pub(super) fn finish_method<R: Read + Seek>(
     Ok(())
 }
 
-fn grant_access<R: Read + Seek>(member: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+pub(super) fn grant_access<R: Read + Seek>(
+    member: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let accessible = linker.classes.load_builtin(Builtin::AccessibleObject);
     code.extend([
         W::LocalGet(member),
@@ -297,9 +302,12 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     field(class, KIND, 0, code);
+    code.extend([W::I32Const(VIRTUAL_METHOD), W::I32GeS]);
+    field(class, KIND, 0, code);
     code.extend([
-        W::I32Const(VIRTUAL_METHOD),
-        W::I32Eq,
+        W::I32Const(SPECIAL_METHOD),
+        W::I32LeS,
+        W::I32And,
         W::If(BlockType::Empty),
         W::LocalGet(1),
         cast(array),
@@ -342,6 +350,28 @@ pub(super) fn dispatch<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    if linker.handle_features.defined_special || linker.handle_features.conflicting_special {
+        special::is_conflict(class, 0, code);
+        code.push(W::If(BlockType::Empty));
+        throw(Builtin::IncompatibleClassChangeError, linker, code);
+        code.push(W::End);
+    }
+    if linker.handle_features.defined_special {
+        field(class, KIND, 0, code);
+        code.extend([
+            W::I32Const(SPECIAL_METHOD),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        field(class, TARGET, 0, code);
+        code.extend([
+            W::LocalGet(3),
+            W::LocalGet(1),
+            W::Call(linker.invoke_defined_special()),
+            W::Return,
+            W::End,
+        ]);
+    }
     field(class, TARGET, 0, code);
     code.extend([
         W::LocalGet(3),

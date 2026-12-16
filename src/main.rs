@@ -17,15 +17,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
+       javawc-cli native [--java-version 8|11|17|21|25] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o <executable>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] <deployment.wasm>
 
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
 Use --keep-assertions to preserve Java assertions during archive conversion.
+For native, --keep-class matches Java binary names. Use * within a segment or ** across packages.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
 Module launch options are --add-modules, --add-reads, --add-exports, --add-opens, and --enable-native-access.
 Servlet components produced by --wasi-http-component require the JavaWC Servlet runtime.
@@ -45,10 +47,16 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         args.next();
         return runtime_cli::run(&action, args);
     }
-    args.next_if_eq("compile");
+    let native = args.next_if_eq("native").is_some();
+    if !native {
+        args.next_if_eq("compile");
+    }
+    let action = if native { "native" } else { "compile" };
+    let mut keep_classes = Vec::new();
     let mut version = JavaVersion::default();
     let mut preview = false;
     let mut keep_assertions = false;
+    let mut opentelemetry = None;
     let mut cdi_xml_alternatives = false;
     let mut remap_javax = true;
     let mut output = None;
@@ -78,6 +86,17 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                     .and_then(|value| value.to_str())
                     .ok_or("--java-version requires a release number")?
                     .parse()?;
+            }
+            (true, Some("--keep-class")) if native => keep_classes.push(
+                args.next()
+                    .and_then(|s| s.into_string().ok())
+                    .ok_or("--keep-class requires a Java class pattern")?,
+            ),
+            (
+                true,
+                Some("--entry" | "--split-jar" | "--split-report" | "--wasi-http-component" | "--lifetime-report"),
+            ) if native => {
+                return Err(format!("{} is not supported by native", arg.to_string_lossy()));
             }
             (true, Some("--split-jar")) => specs.push(
                 args.next()
@@ -132,6 +151,8 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 read_module_option(option, &mut module_options, &mut args)?;
             }
             (true, Some("--cdi-xml-alternatives")) => cdi_xml_alternatives = true,
+            (true, Some("--enable-opentelemetry")) => opentelemetry = Some(true),
+            (true, Some("--disable-opentelemetry")) => opentelemetry = Some(false),
             (true, Some("--keep-assertions")) => keep_assertions = true,
             (true, Some("--enable-preview")) => preview = true,
             (true, Some("--wasi-http-component")) => wasi_http_component = true,
@@ -141,7 +162,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                 return Err(format!("unknown option {option}"));
             }
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err("compile expects one JAR or WAR file".into()),
+            _ => return Err(format!("{action} expects one JAR or WAR file")),
         }
     }
 
@@ -154,16 +175,23 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let path = path.ok_or(USAGE)?;
     let war = archive_kind(&path).ok_or_else(|| {
         format!(
-            "{}: compile expects a JAR or WAR containing compiled classes",
+            "{}: {action} expects a JAR or WAR containing compiled classes",
             path.display()
         )
     })?;
-    let output = output.unwrap_or_else(|| path.with_extension("wasm"));
+    let output = output.unwrap_or_else(|| {
+        path.with_extension(if native {
+            std::env::consts::EXE_EXTENSION
+        } else {
+            "wasm"
+        })
+    });
     if path == output
         || fs::canonicalize(&output)
             .is_ok_and(|resolved| fs::canonicalize(&path).is_ok_and(|input| resolved == input))
     {
-        return Err("the Wasm output path must differ from the input archive".into());
+        let kind = if native { "executable" } else { "Wasm" };
+        return Err(format!("the {kind} output path must differ from the input archive"));
     }
     let context = |error: anyhow::Error| format!("{}: {error:#}", path.display());
     let input = fs::File::open(&path).map_err(|error| context(error.into()))?;
@@ -176,10 +204,14 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
+    if !war {
+        archive.require_jar_main().map_err(context)?;
+    }
     if let Some(dirs) = extension_dirs {
         archive.install_extensions(&dirs).map_err(context)?;
     }
     archive.keep_assertions = keep_assertions;
+    archive.opentelemetry = opentelemetry.unwrap_or(false);
     configure_modules(
         &mut archive,
         &path,
@@ -200,6 +232,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     archive.cdi_xml_alternatives = cdi_xml_alternatives;
     if wasi_http_component && !binary_servlet {
         return Err("--wasi-http-component requires a binary Servlet deployment".into());
+    }
+    if native {
+        javawc::wasm::select_native_classes(&mut archive, &keep_classes, version, remap_javax)
+            .map_err(context)?;
     }
     let plan = if specs.is_empty() {
         if report.is_some() {
@@ -293,6 +329,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     } else {
         compile().map_err(context)?
     };
+    if native {
+        runtime_cli::native::build(&wasm, binary_servlet, &output).map_err(context)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if wasi_http_component {
         wasm = binary_servlet_component(&wasm).map_err(|error| context(error.into()))?;
     }

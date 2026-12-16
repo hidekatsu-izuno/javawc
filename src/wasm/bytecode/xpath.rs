@@ -623,6 +623,10 @@ fn evaluate<R: Read + Seek>(
         nonnull(context, l, c);
         c.extend([
             W::I32Const(1),
+            // Default entity resolver, schema and error handler.
+            NIL,
+            NIL,
+            NIL,
             W::StructNew(l.builtin_instance(Builtin::Document(D::Builder))),
             W::LocalGet(context),
             W::Call(virtual_call(

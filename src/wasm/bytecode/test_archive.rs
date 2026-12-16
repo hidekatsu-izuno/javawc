@@ -15,7 +15,18 @@ pub(super) fn words(bytes: &mut Vec<u8>, words: &[u16]) {
 }
 
 pub(super) fn jar(name: &str, class: &[u8]) -> Cursor<Vec<u8>> {
-    class_archive([(name, class)])
+    let main = name.split('.').next().unwrap().replace('/', ".");
+    executable_jar(&main, [(name, class)])
+}
+
+pub(super) fn executable_jar<'a>(
+    main: &str,
+    entries: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+) -> Cursor<Vec<u8>> {
+    let manifest = format!("Manifest-Version: 1.0\r\nMain-Class: {main}\r\n\r\n");
+    let mut files: Vec<_> = entries.into_iter().collect();
+    files.push(("META-INF/MANIFEST.MF", manifest.as_bytes()));
+    class_archive(files)
 }
 
 pub(super) fn class_archive<'a>(
@@ -23,8 +34,17 @@ pub(super) fn class_archive<'a>(
 ) -> Cursor<Vec<u8>> {
     let mut jar = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, class) in classes {
-        jar.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
+        if name.ends_with('/') {
+            jar.add_directory(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            continue;
+        }
+        // Boot launchers open nested libraries directly in the outer ZIP.
+        let mut options = zip::write::SimpleFileOptions::default();
+        if name.starts_with("BOOT-INF/lib/") && name.ends_with(".jar") {
+            options = options.compression_method(zip::CompressionMethod::Stored);
+        }
+        jar.start_file(name, options).unwrap();
         jar.write_all(class).unwrap();
     }
     jar.finish().unwrap()

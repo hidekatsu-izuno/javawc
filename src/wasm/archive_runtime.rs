@@ -1,9 +1,8 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
 pub mod calendar;
-pub mod charset_decoder;
 pub mod charset_encoder;
-pub mod charsets;
+pub use encoding_rs::java::{charset_decoder, charsets, double_byte, single_byte};
 pub mod chrono;
 pub mod class_file;
 pub mod filesystem;
@@ -43,6 +42,7 @@ pub mod method_metadata;
 pub mod module_access;
 pub mod nio_socket;
 pub mod resources;
+pub mod rest_media;
 pub mod stream_tokenizer;
 pub mod symbol;
 pub mod native_library {
@@ -113,6 +113,8 @@ pub mod url_connection {
     pub const BAD_METHOD: i32 = 2;
     pub const BAD_HEADER: i32 = 3;
     pub const TLS_HANDSHAKE_TIMEOUT: i32 = -11;
+    pub const MISSING_HTTP_HOST: i32 = -17;
+    pub const MISSING_HTTPS_HOST: i32 = -18;
 }
 
 pub mod url_auth {
@@ -152,7 +154,7 @@ pub(crate) use servlet::matches_path as matches_servlet_path;
 pub use servlet::{
     FilterMapping, FilterTarget, MultipartConfig, ServletAccess, ServletBasicConfig,
     ServletDescriptorSecurity, ServletMappings, ServletRoleConstraint, ServletRoleReferences,
-    ServletSecurityPolicy, ServletTransportPolicy, SessionSettings, valid_url_pattern,
+    ServletSecurityPolicy, ServletTransportPolicy, SessionSettings, TomcatContext, valid_url_pattern,
 };
 
 pub mod zip_codec {
@@ -357,8 +359,12 @@ pub mod document {
     pub const PARSE_SKIP_COMMENTS: i32 = 4;
     pub const PARSE_LS: i32 = 8;
     pub const PARSE_LS_FILTERED: i32 = 16;
+    pub const PARSE_SCHEMA_LOCATIONS: i32 = 32;
+    pub const PARSE_VALIDATING: i32 = 64;
+    pub const PARSE_SKIP_ELEMENT_SPACE: i32 = 128;
     pub const WRITE_LS_NEWLINE: i32 = 4;
     pub const WRITE_LS: i32 = 8;
+    pub const WRITE_VALIDATOR: i32 = 16;
 
     pub const OBJECT: i32 = 1;
     pub const ARRAY: i32 = 2;
@@ -462,6 +468,7 @@ pub mod document {
     pub const CHILD_ELEMENT_COUNT: i32 = 12;
     pub const STRICT_ERROR_CHECKING: i32 = 13;
     pub const COPY_OWNER_SLOT: i32 = 14;
+    pub const ELEMENT_CONTENT_WHITESPACE: i32 = 15;
 
     pub const DOM_APPEND: i32 = 0;
     pub const DOM_INSERT: i32 = 1;
@@ -857,6 +864,13 @@ pub mod xml_signature {
 }
 
 pub mod crypto {
+    pub const DES_FACTORY: i32 = 8;
+    pub const DESEDE_FACTORY: i32 = 9;
+    pub const PBE_FACTORY: i32 = 16;
+    pub const DES_COPY: i32 = 0;
+    pub const DES_ADJUST: i32 = 1;
+    pub const DES_PARITY: i32 = 2;
+    pub const DES_WEAK: i32 = 3;
     pub mod path_validation {
         pub const OK: i32 = 0;
         pub const UNSPECIFIED: i32 = 1;
@@ -1256,6 +1270,17 @@ pub mod formatter {
 }
 
 pub mod message_format {
+    // Field ids follow SimpleDateFormat's FieldPosition numbering.
+    pub const DATE_FIELDS: &[&str] = &[
+        "ERA", "YEAR", "MONTH", "DAY_OF_MONTH", "HOUR_OF_DAY1", "HOUR_OF_DAY0",
+        "MINUTE", "SECOND", "MILLISECOND", "DAY_OF_WEEK", "DAY_OF_YEAR",
+        "DAY_OF_WEEK_IN_MONTH", "WEEK_OF_YEAR", "WEEK_OF_MONTH", "AM_PM",
+        "HOUR1", "HOUR0", "TIME_ZONE",
+    ];
+    pub const DATE_BASE: usize = 1 + super::decimal_format::FIELDS.len();
+    pub const CALENDAR_FIELDS: [i32; 18] = [
+        0, 1, 2, 5, -1, 11, 12, 13, 14, 7, 6, 8, 3, 4, 9, -1, 10, -1,
+    ];
     pub const END: i32 = -2;
     pub const LITERAL: i32 = -1;
     pub const PLAIN: i32 = 0;
@@ -1637,6 +1662,7 @@ pub enum Import {
     CallDefinedMethod,
     CallDefinedTypedMethod,
     CallDefinedInstance,
+    CallDefinedSpecial,
     RegisterArrayClass,
     ReadArrayClass,
     ArrayIdentityHash,
@@ -1755,6 +1781,7 @@ pub enum Import {
     CompareStringCase,
     BreakScan,
     BreakMove,
+    BreakWindow,
     BreakChecksum,
     BreakDescription,
     BreakEqual,
@@ -1793,9 +1820,21 @@ pub enum Import {
     DecimalFormatSetting,
     MessageCounts,
     MessageSlot,
+    MessageDateState,
     MessageDefault,
     MessagePatternSlots,
     DecimalPattern,
+    ChoiceCompile,
+    ChoiceRender,
+    ChoiceParse,
+    ChoicePattern,
+    FormatRuns,
+    FormatArgument,
+    FormatRange,
+    MessageRenderAttributed,
+    FormatMerge,
+    DecimalFields,
+    DateFields,
     MessageStep,
     MessagePattern,
     MessageList,
@@ -1855,6 +1894,11 @@ pub enum Import {
     Utf8DecoderPush,
     Utf8DecoderRead,
     TextDecoderNew,
+    CharsetKindFor,
+    TextEncodeFor,
+    StreamWriterFor,
+    CharsetEntry,
+    CharsetAliases,
     CharsetDecoderKind,
     CharsetDecoderDecode,
     CharsetDecoderStep,
@@ -2036,6 +2080,13 @@ pub enum Import {
     PropertyLookup,
     PropertyLoadChunk,
     PropertyStoreText,
+    PreferencesEpoch,
+    PreferencesRead,
+    PreferencesChange,
+    PreferencesXmlLoad,
+    PreferencesXmlStore,
+    RowSetXmlStore,
+    RowSetXmlLoad,
     PropertyXmlLoad,
     PropertyXmlStore,
     PropertyStoreComment,
@@ -2155,19 +2206,34 @@ pub enum Import {
     StreamBufferClear,
     StreamBufferBytes,
     StreamBufferText,
+    XmlFilterOmit,
     XmlOptionsNew,
     XmlOptionsSet,
     XmlOptionsGet,
     XmlWrite,
+    XmlSchemaMark,
+    XmlSchemaDiagnosticId,
+    XmlSchemaSystemId,
+    XmlSchemaText,
+    XmlSchemaStage,
+    XmlSchemaRequest,
     XmlSchemaCompile,
+    XmlSchemaSources,
     XmlSchemaValidate,
+    XmlSchemaApply,
+    XmlSchemaEvent,
+    XmlSchemaCheck,
+    XmlSchemaDiagnostic,
+    XmlSchemaLocation,
     XmlParseInput,
     XmlDtdIds,
     XmlParseResolved,
+    XmlParseResolver,
     SaxNamespaceNew,
     SaxNamespaceEdit,
     SaxNamespaceQuery,
     SaxParse,
+    SaxParseResolved,
     StaxOpen,
     StaxAdvance,
     StaxInt,
@@ -2178,6 +2244,7 @@ pub enum Import {
     StaxPrefixes,
     StaxClose,
     XmlCopy,
+    XmlSchemaCopy,
     XmlMetadataGet,
     XmlMetadataSet,
     XmlStandalone,
@@ -2209,6 +2276,7 @@ pub enum Import {
     DomHandle,
     DomCompare,
     DomMutate,
+    DomDerived,
     DomSet,
     DomAttribute,
     DomCopy,
@@ -2368,10 +2436,17 @@ pub enum Import {
     SecurityKeyKind,
     SecurityKeyComponent,
     SecurityKeyBytes,
+    DhConfigure,
+    DhGenerate,
+    DhLength,
     DhComponent,
     DhImport,
     PbkdfOpen,
     PbkdfDerive,
+    SecretKeyName,
+    PbePassword,
+    PbeRecover,
+    DesMaterial,
     AsymmetricOpen,
     AsymmetricParams,
     AsymmetricGenerate,
@@ -2519,6 +2594,7 @@ pub enum Import {
     UrlMimeInit,
     UrlText,
     UrlPort,
+    HttpUrlRedirectLimit,
     OpenHttpUrl,
     NewHttpUrlConnection,
     HttpUrlConnectionNumber,
@@ -2582,6 +2658,8 @@ pub enum Import {
     X500Hash,
     SocketAlpn,
     ServletText,
+    RestResponseMedia,
+    RestResourceIndex,
     ServletRequestHeaders,
     ServletRequestLocales,
     ServletContentLength,
@@ -2813,6 +2891,26 @@ pub enum Import {
 }
 
 impl Import {
+    // Java 8 and 11 share UTF-16 behavior, but disagree on the
+    // x-eucJP-Open mapping. Keep old imports usable by existing modules.
+    pub fn java8_decode_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::ImageReaderOpen => "image-reader-open-java8",
+            Self::TextDecode => "text-decode-java8",
+            Self::StreamBufferText => "stream-buffer-text-java8",
+            Self::InputReaderOpen => "input-reader-open-java8",
+            _ => return None,
+        })
+    }
+
+    pub fn named_decode_bindings(self) -> [(&'static str, u16); 3] {
+        [
+            (self.name(), 25),
+            (self.legacy_utf16_name().expect("UTF-16 decoder import"), 11),
+            (self.java8_decode_name().expect("Java 8 decoder import"), 8),
+        ]
+    }
+
     /// OpenJDK 8 and 11 treat the reversed UTF-16 mark as malformed.
     /// Select the decoder at link time without changing existing signatures.
     pub fn legacy_utf16_name(self) -> Option<&'static str> {
@@ -2994,6 +3092,7 @@ impl Import {
             Self::CallDefinedMethod => "call-defined-method",
             Self::CallDefinedTypedMethod => "call-defined-typed-method",
             Self::CallDefinedInstance => "call-defined-instance",
+            Self::CallDefinedSpecial => "call-defined-special",
             Self::RegisterArrayClass => "register-array-class",
             Self::ReadArrayClass => "read-array-class",
             Self::ArrayIdentityHash => "array-identity-hash",
@@ -3125,6 +3224,7 @@ impl Import {
             Self::CompareStringCase => "compare-string-case",
             Self::BreakScan => "break-scan",
             Self::BreakMove => "break-move",
+            Self::BreakWindow => "break-window",
             Self::BreakChecksum => "break-checksum",
             Self::BreakDescription => "break-description",
             Self::BreakEqual => "break-equal",
@@ -3163,9 +3263,21 @@ impl Import {
             Self::DecimalFormatSetting => "decimal-format-setting",
             Self::MessageCounts => "message-counts",
             Self::MessageSlot => "message-slot",
+            Self::MessageDateState => "message-date-state",
             Self::MessageDefault => "message-default",
             Self::MessagePatternSlots => "message-pattern-slots",
             Self::DecimalPattern => "decimal-pattern",
+            Self::ChoiceCompile => "choice-compile",
+            Self::ChoiceRender => "choice-render",
+            Self::ChoiceParse => "choice-parse",
+            Self::ChoicePattern => "choice-pattern",
+            Self::FormatRuns => "format-runs",
+            Self::FormatArgument => "format-argument",
+            Self::FormatRange => "format-range",
+            Self::MessageRenderAttributed => "message-render-attributed",
+            Self::FormatMerge => "format-merge",
+            Self::DecimalFields => "decimal-fields",
+            Self::DateFields => "date-fields",
             Self::MessageStep => "message-step",
             Self::MessagePattern => "message-pattern",
             Self::MessageList => "message-list",
@@ -3225,6 +3337,11 @@ impl Import {
             Self::Utf8DecoderPush => "utf8-decoder-push",
             Self::Utf8DecoderRead => "utf8-decoder-read",
             Self::TextDecoderNew => "text-decoder-new",
+            Self::CharsetKindFor => "charset-kind-for",
+            Self::TextEncodeFor => "text-encode-for",
+            Self::StreamWriterFor => "stream-writer-for",
+            Self::CharsetEntry => "charset-entry",
+            Self::CharsetAliases => "charset-aliases",
             Self::CharsetDecoderKind => "charset-decoder-kind",
             Self::CharsetDecoderDecode => "charset-decoder-decode",
             Self::CharsetDecoderStep => "charset-decoder-step",
@@ -3234,7 +3351,7 @@ impl Import {
             Self::InputReaderOpen => "input-reader-open",
             Self::InputReaderPrepare => "input-reader-prepare",
             Self::InputReaderFeed => "input-reader-feed",
-            Self::InputReaderRead => "input-reader-read",
+            Self::InputReaderRead => "input-reader-read-chars",
             Self::InputReaderBuffered => "input-reader-buffered",
             Self::FormUrlDecode => "form-url-decode",
             Self::FormUrlEncode => "form-url-encode",
@@ -3417,6 +3534,13 @@ impl Import {
             Self::PropertyBundleEntries => "property-bundle-entries",
             Self::PropertyLoadChunk => "property-load-chunk",
             Self::PropertyStoreText => "property-store-text",
+            Self::PreferencesEpoch => "preferences-epoch",
+            Self::PreferencesRead => "preferences-read",
+            Self::PreferencesChange => "preferences-change",
+            Self::PreferencesXmlLoad => "preferences-xml-load",
+            Self::PreferencesXmlStore => "preferences-xml-store",
+            Self::RowSetXmlStore => "rowset-xml-store",
+            Self::RowSetXmlLoad => "rowset-xml-load",
             Self::PropertyXmlLoad => "property-xml-load",
             Self::PropertyXmlStore => "property-xml-store",
             Self::PropertyStoreComment => "property-store-comment",
@@ -3543,19 +3667,34 @@ impl Import {
             Self::StreamBufferClear => "stream-buffer-clear",
             Self::StreamBufferBytes => "stream-buffer-bytes",
             Self::StreamBufferText => "stream-buffer-text",
+            Self::XmlFilterOmit => "xml-filter-omit",
             Self::XmlOptionsNew => "xml-options-new",
             Self::XmlOptionsSet => "xml-options-set",
             Self::XmlOptionsGet => "xml-options-get",
             Self::XmlWrite => "xml-write",
+            Self::XmlSchemaMark => "xml-schema-mark",
+            Self::XmlSchemaDiagnosticId => "xml-schema-diagnostic-id",
+            Self::XmlSchemaSystemId => "xml-schema-system-id",
+            Self::XmlSchemaText => "xml-schema-text",
+            Self::XmlSchemaStage => "xml-schema-stage",
+            Self::XmlSchemaRequest => "xml-schema-request",
             Self::XmlSchemaCompile => "xml-schema-compile",
+            Self::XmlSchemaSources => "xml-schema-sources",
             Self::XmlSchemaValidate => "xml-schema-validate",
+            Self::XmlSchemaApply => "xml-schema-apply",
+            Self::XmlSchemaEvent => "xml-schema-event",
+            Self::XmlSchemaCheck => "xml-schema-check",
+            Self::XmlSchemaDiagnostic => "xml-schema-diagnostic",
+            Self::XmlSchemaLocation => "xml-schema-location",
             Self::XmlParseInput => "xml-parse-input",
             Self::XmlDtdIds => "xml-dtd-ids",
             Self::XmlParseResolved => "xml-parse-resolved",
+            Self::XmlParseResolver => "xml-parse-resolver",
             Self::SaxNamespaceNew => "sax-namespace-new",
             Self::SaxNamespaceEdit => "sax-namespace-edit",
             Self::SaxNamespaceQuery => "sax-namespace-query",
             Self::SaxParse => "sax-parse",
+            Self::SaxParseResolved => "sax-parse-resolved",
             Self::StaxOpen => "stax-open",
             Self::StaxAdvance => "stax-advance",
             Self::StaxInt => "stax-int",
@@ -3566,6 +3705,7 @@ impl Import {
             Self::StaxPrefixes => "stax-prefixes",
             Self::StaxClose => "stax-close",
             Self::XmlCopy => "xml-copy",
+            Self::XmlSchemaCopy => "xml-schema-copy",
             Self::XmlMetadataGet => "xml-metadata-get",
             Self::XmlMetadataSet => "xml-metadata-set",
             Self::XmlStandalone => "xml-standalone",
@@ -3597,6 +3737,7 @@ impl Import {
             Self::DomHandle => "dom-handle",
             Self::DomCompare => "dom-compare",
             Self::DomMutate => "dom-mutate",
+            Self::DomDerived => "dom-derived",
             Self::DomSet => "dom-set",
             Self::DomAttribute => "dom-attribute",
             Self::DomCopy => "dom-copy",
@@ -3756,10 +3897,17 @@ impl Import {
             Self::SecurityKeyKind => "security-key-kind",
             Self::SecurityKeyComponent => "security-key-component",
             Self::SecurityKeyBytes => "security-key-bytes",
+            Self::DhConfigure => "dh-configure",
+            Self::DhGenerate => "dh-generate",
+            Self::DhLength => "dh-length",
             Self::DhComponent => "dh-component",
             Self::DhImport => "dh-import",
             Self::PbkdfOpen => "pbkdf-open",
             Self::PbkdfDerive => "pbkdf-derive",
+            Self::SecretKeyName => "secret-key-name",
+            Self::PbePassword => "pbe-password",
+            Self::PbeRecover => "pbe-recover",
+            Self::DesMaterial => "des-material",
             Self::AsymmetricOpen => "asymmetric-open",
             Self::AsymmetricParams => "asymmetric-params",
             Self::AsymmetricGenerate => "asymmetric-generate",
@@ -3907,6 +4055,7 @@ impl Import {
             Self::UrlMimeInit => "url-mime-init",
             Self::UrlText => "url-text",
             Self::UrlPort => "url-port",
+            Self::HttpUrlRedirectLimit => "http-url-redirect-limit",
             Self::OpenHttpUrl => "open-http-url",
             Self::NewHttpUrlConnection => "new-http-url-connection",
             Self::HttpUrlConnectionNumber => "http-url-connection-number",
@@ -3970,6 +4119,8 @@ impl Import {
             Self::X500Hash => "x500-hash",
             Self::SocketAlpn => "socket-alpn",
             Self::ServletText => "servlet-text",
+            Self::RestResponseMedia => "rest-response-media",
+            Self::RestResourceIndex => "rest-resource-index",
             Self::ServletRequestHeaders => "servlet-request-headers",
             Self::ServletRequestLocales => "servlet-request-locales",
             Self::ServletContentLength => "servlet-content-length",
@@ -4566,7 +4717,7 @@ impl Import {
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[I64, I32, I32, NULLABLE_ARRAY, Ref(RefType::EQREF)],
             ),
-            Self::CallDefinedInstance => (
+            Self::CallDefinedInstance | Self::CallDefinedSpecial => (
                 &[I32, Ref(RefType::EQREF), NULLABLE_ARRAY, ARRAY_REF],
                 &[I64, I32, I32, NULLABLE_ARRAY, Ref(RefType::EQREF)],
             ),
@@ -4807,6 +4958,10 @@ impl Import {
                 &[ARRAY_REF, STRUCT_REF, I32, I32, I32, I32, I32],
                 &[EXTERN_REF],
             ),
+            Self::BreakWindow => (
+                &[ARRAY_REF, STRUCT_REF, I32, I32, I32, I32, I32, I32, I32, I32],
+                &[I32, I32, I32, I32],
+            ),
             Self::BreakMove => (&[EXTERN_REF, I32, I32, I32], &[I32, I32]),
             Self::BreakChecksum => (&[EXTERN_REF], &[I64]),
             Self::BreakDescription => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
@@ -4880,9 +5035,21 @@ impl Import {
             ),
             Self::MessageCounts => (&[EXTERN_REF], &[I32, I32, I32, I32]),
             Self::MessageSlot => (&[EXTERN_REF, I32], &[I32]),
+            Self::MessageDateState => (&[EXTERN_REF, I32, ARRAY_REF], &[EXTERN_REF, ARRAY_REF, EXTERN_REF]),
             Self::MessageDefault => (&[EXTERN_REF, I32, ARRAY_REF, NULLABLE_STRUCT, I32], &[I32, EXTERN, NULLABLE_ARRAY]),
             Self::MessagePatternSlots => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_STRUCT, I32], &[ARRAY_REF]),
             Self::DecimalPattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ChoiceCompile => (&[ARRAY_REF, I32], &[EXTERN, NULLABLE_ARRAY]),
+            Self::ChoiceRender => (&[EXTERN_REF, ARRAY_REF, F64], &[NULLABLE_ARRAY]),
+            Self::ChoiceParse => (&[EXTERN_REF, ARRAY_REF, I32], &[F64, I32]),
+            Self::ChoicePattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::FormatRuns => (&[], &[EXTERN_REF]),
+            Self::FormatArgument => (&[EXTERN_REF, I32, I32, I32], &[]),
+            Self::FormatRange => (&[EXTERN_REF, I32, I32, I64], &[I32, I32, I64, I32]),
+            Self::MessageRenderAttributed => (&[EXTERN_REF, ARRAY_REF, I32, I32, I64, NULLABLE_STRUCT, I32, EXTERN_REF, I32], &[NULLABLE_ARRAY]),
+            Self::FormatMerge => (&[EXTERN_REF, EXTERN_REF, I32], &[]),
+            Self::DecimalFields => (&[EXTERN_REF, EXTERN_REF, ARRAY_REF, EXTERN, I64, I32, I32, EXTERN], &[NULLABLE_ARRAY, I32, I32]),
+            Self::DateFields => (&[EXTERN_REF, ARRAY_REF, I64, I32, EXTERN_REF, EXTERN], &[ARRAY_REF, I32, I32]),
             Self::MessageStep => (&[EXTERN_REF, ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::MessagePattern => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::MessageList => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
@@ -5064,7 +5231,16 @@ impl Import {
                 &[EXTERN_REF, ARRAY_REF, I32],
             ),
             Self::PropertyStoreText => (&[ARRAY_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
-            Self::PropertyXmlLoad => (
+            Self::PreferencesEpoch => (&[], &[I32]),
+            Self::PreferencesRead => (
+                &[STRUCT_REF, I32, I32, STRUCT_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF, I32],
+            ),
+            Self::PreferencesChange => (&[STRUCT_REF, I32, NULLABLE_STRUCT, NULLABLE_STRUCT], &[I32]),
+            Self::RowSetXmlStore => (&[ARRAY_REF, I32, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::RowSetXmlLoad => (&[EXTERN_REF, I32, ARRAY_REF, STRUCT_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::PreferencesXmlStore => (&[ARRAY_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::PreferencesXmlLoad | Self::PropertyXmlLoad => (
                 &[
                     STRUCT_REF,
                     Ref(RefType::FUNCREF),
@@ -5195,6 +5371,11 @@ impl Import {
             Self::Utf8DecoderPush => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
             Self::Utf8DecoderRead => (&[EXTERN_REF], &[I32]),
             Self::TextDecoderNew => (&[NULLABLE_ARRAY], &[EXTERN_REF]),
+            Self::CharsetKindFor => (&[ARRAY_REF, I32], &[I32]),
+            Self::TextEncodeFor => (&[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::StreamWriterFor => (&[NULLABLE_ARRAY, I32, I32], &[EXTERN]),
+            Self::CharsetEntry => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY, I32, I32, I32]),
+            Self::CharsetAliases => (&[ARRAY_REF, I32, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::CharsetDecoderKind => (&[ARRAY_REF], &[I32]),
             Self::CharsetEncoderStep => (
                 &[ARRAY_REF, I32, I32, I32, I32, I32, ARRAY_REF, I32, I32],
@@ -5214,7 +5395,7 @@ impl Import {
             Self::InputReaderPrepare => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::InputReaderFeed => (&[EXTERN_REF, ARRAY_REF, I32], &[]),
             Self::InputReaderRead => (
-                &[EXTERN_REF, ARRAY_REF, I32, I32, I32, I32, I32, I32],
+                &[EXTERN_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, I32],
                 &[I32, I32],
             ),
             Self::InputReaderBuffered => (&[EXTERN_REF], &[I32]),
@@ -5707,14 +5888,34 @@ impl Import {
             Self::StreamBufferClear => (&[EXTERN_REF], &[]),
             Self::StreamBufferBytes => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::StreamBufferText => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XmlFilterOmit => (&[EXTERN_REF, EXTERN_REF], &[]),
             Self::XmlOptionsNew => (&[], &[EXTERN_REF]),
             Self::XmlOptionsSet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32]),
             Self::XmlOptionsGet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::XmlSchemaMark => (&[EXTERN_REF, I32, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY], &[]),
+            Self::XmlSchemaDiagnosticId => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XmlSchemaSystemId => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::XmlSchemaText => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[I32]),
+            Self::XmlSchemaStage => (&[EXTERN, EXTERN, NULLABLE_ARRAY, I32], &[EXTERN, I32]),
+            Self::XmlSchemaRequest => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::XmlSchemaCompile => (&[EXTERN_REF], &[EXTERN]),
-            Self::XmlSchemaValidate => (&[EXTERN_REF, EXTERN_REF], &[I32]),
+            Self::XmlSchemaSources => (&[EXTERN, EXTERN, I32], &[EXTERN]),
+            Self::XmlSchemaEvent => (
+                &[EXTERN, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+                &[EXTERN],
+            ),
+            Self::XmlSchemaCheck => (&[EXTERN_REF, EXTERN_REF, I32], &[EXTERN, I32]),
+            Self::XmlSchemaLocation => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::XmlSchemaDiagnostic => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::XmlSchemaApply | Self::XmlSchemaValidate => (&[EXTERN_REF, EXTERN_REF], &[I32]),
             Self::XmlDtdIds => (
                 &[EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF],
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::XmlParseResolver => (
+                &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, EQ, STRUCT_REF,
+                  Ref(RefType::FUNCREF), Ref(RefType::FUNCREF), ARRAY_REF, ARRAY_REF],
+                &[I32, EXTERN, EQ],
             ),
             Self::XmlParseResolved => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, EXTERN_REF, NULLABLE_ARRAY],
@@ -5725,7 +5926,7 @@ impl Import {
                 &[I32, EXTERN],
             ),
             Self::XmlWrite => (&[EXTERN, EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
-            Self::XmlCopy => (&[EXTERN, EXTERN, EXTERN], &[I32, EXTERN]),
+            Self::XmlCopy | Self::XmlSchemaCopy => (&[EXTERN, EXTERN, EXTERN], &[I32, EXTERN]),
             Self::XmlMetadataGet => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::XmlMetadataSet => (&[EXTERN_REF, I32, NULLABLE_ARRAY], &[I32]),
             Self::XmlStandalone => (&[EXTERN_REF, I32], &[I32]),
@@ -5735,6 +5936,14 @@ impl Import {
             Self::SaxNamespaceQuery => (
                 &[EXTERN_REF, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
                 &[NULLABLE_ARRAY],
+            ),
+            Self::SaxParseResolved => (
+                &[
+                    STRUCT_REF, Ref(RefType::FUNCREF), Ref(RefType::FUNCREF),
+                    ARRAY_REF, ARRAY_REF, STRUCT_REF, ARRAY_REF, NULLABLE_ARRAY, I32,
+                    EQ, STRUCT_REF, Ref(RefType::FUNCREF), ARRAY_REF, NULLABLE_ARRAY,
+                ],
+                &[EQ],
             ),
             Self::SaxParse => (
                 &[
@@ -5830,6 +6039,7 @@ impl Import {
             Self::DomHandle => (&[EXTERN_REF, I32], &[EXTERN_REF]),
             Self::DomCompare => (&[EXTERN_REF, EXTERN_REF, I32], &[I32]),
             Self::DomMutate => (&[EXTERN_REF, I32, EXTERN_REF, EXTERN], &[I32]),
+            Self::DomDerived => (&[EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, I32], &[I32]),
             Self::DomSet => (
                 &[
                     EXTERN_REF,
@@ -6114,9 +6324,16 @@ impl Import {
             Self::SecurityKeyKind => (&[EXTERN_REF, I32], &[I32]),
             Self::SecurityKeyBytes => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::SecurityKeyComponent => (&[EXTERN_REF, I32, I32], &[EXTERN]),
+            Self::DhConfigure => (&[EXTERN, EXTERN, I32], &[EXTERN, I32]),
+            Self::DhGenerate => (&[EXTERN_REF, NULLABLE_ARRAY], &[EXTERN, EXTERN, I32]),
+            Self::DhLength => (&[EXTERN_REF, I32], &[I32]),
             Self::DhComponent => (&[EXTERN_REF, I32, I32], &[EXTERN_REF]),
             Self::DhImport => (&[I32, EXTERN_REF, EXTERN_REF, EXTERN_REF], &[EXTERN]),
             Self::PbkdfOpen => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[I32, I32]),
+            Self::SecretKeyName => (&[I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::PbePassword => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::DesMaterial => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY, I32]),
+            Self::PbeRecover => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::PbkdfDerive => (
                 &[I32, ARRAY_REF, ARRAY_REF, I32, I32, ARRAY_REF],
                 &[NULLABLE_ARRAY],
@@ -6471,6 +6688,7 @@ impl Import {
             Self::UrlMimeInit => (&[I32], &[]),
             Self::UrlText => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
             Self::UrlPort => (&[ARRAY_REF, I32, I32], &[I32]),
+            Self::HttpUrlRedirectLimit => (&[], &[I32]),
             Self::OpenHttpUrl => (&[ARRAY_REF, I32], &[I32, EXTERN]),
             Self::NewHttpUrlConnection => (&[ARRAY_REF, I32], &[EXTERN_REF]),
             Self::HttpUrlConnectionNumber => (&[EXTERN_REF, I32, I32], &[I64]),
@@ -6677,6 +6895,8 @@ impl Import {
             Self::JsonParserValue => (&[EXTERN_REF, I32], &[I32, I32, EXTERN]),
             Self::JsonParserContext => (&[EXTERN_REF], &[I32, I64]),
             Self::JsonParserKeyStrategy => (&[EXTERN_REF, I32], &[]),
+            Self::RestResourceIndex => (&[ARRAY_REF, ARRAY_REF, ARRAY_REF], &[I32]),
+            Self::RestResponseMedia => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ServletText => (&[I64, I32, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ServletRequestHeaders => (
                 &[I64, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
@@ -7312,11 +7532,24 @@ pub mod sax {
     pub const MALFORMED_BYTES: i32 = 15;
     pub const LOCATOR_ENCODING: i32 = 16;
     pub const XML_DECLARATION: i32 = 17;
+    pub const START_ENTITY: i32 = 18;
+    pub const END_ENTITY: i32 = 19;
+    pub const START_DTD: i32 = 20;
+    pub const END_DTD: i32 = 21;
+    pub const LEXICAL_EVENTS: i32 = 256;
     pub const LEGACY_BYTE_ERRORS: i32 = 64;
+    pub const LEGACY_DTD_ERRORS: i32 = 128;
+    // Attribute flag characters retain declared/specified in the low bits.
+    pub const ATTRIBUTE_TYPES: [&str;9] = ["CDATA","ID","IDREF","IDREFS","NMTOKEN","NMTOKENS","ENTITY","ENTITIES","NOTATION"];
 }
 
 /// XMLStreamReader event types, cursor operations and query selectors.
 pub mod stax {
+    // XmlSchemaEvent only. SAX reports mappings before their start tag.
+    pub const SAX_PREFIX_MAPPING: i32 = -13;
+    pub const SAX_ATTRIBUTE: i32 = -10;
+    pub const SAX_START: i32 = -START_ELEMENT;
+    pub const SAX_END: i32 = -END_ELEMENT;
     // StaxOpen input flags. Older modules pass 0 (bytes) or 1 (characters).
     pub const CHARACTER_INPUT: i32 = 1;
     pub const ACTIVE_PREFIXES_ONLY: i32 = 2;
@@ -7534,6 +7767,8 @@ pub const SERVLET_INVALID_HEADER_DATE: i64 = i64::MIN;
 /// Default Tomcat connector maxLocaleCount for a request.
 pub const SERVLET_MAX_LOCALES: i32 = 10;
 pub const SERVLET_PARAMETER: i32 = 6;
+pub const REST_COOKIE: i32 = 101;
+pub const REST_FORM: i32 = 102;
 pub const SERVLET_CONTEXT: i32 = 7;
 pub const SERVLET_DISPATCH_ATTRIBUTE: i32 = 8;
 pub const SERVLET_MAPPING_PATTERN: i32 = 9;

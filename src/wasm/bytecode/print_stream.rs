@@ -428,7 +428,9 @@ fn init<R: Read + Seek>(
     code.push(W::LocalSet(chosen));
     streams::charset_arg(CharsetArg::Object, chosen, linker, code)?;
     code.extend([
-        W::Call(linker.import(Import::StreamWriterOpen)),
+        W::I32Const(0),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::StreamWriterFor)),
         W::LocalTee(handle),
         W::RefIsNull,
         W::If(BlockType::Empty),

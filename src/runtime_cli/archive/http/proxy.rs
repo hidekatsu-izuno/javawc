@@ -131,7 +131,7 @@ fn matches_hosts(patterns: &str, host: &str) -> bool {
         })
 }
 
-pub(super) fn decode_number(text: &str, release: i32) -> Option<i32> {
+pub(in crate::runtime_cli::archive) fn decode_number(text: &str, release: i32) -> Option<i32> {
     let negative = text.starts_with('-');
     let text = text.strip_prefix(['-', '+']).unwrap_or(text);
     let (radix, digits) = if let Some(digits) = text

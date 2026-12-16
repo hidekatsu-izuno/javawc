@@ -24,6 +24,14 @@ public class UnsafeAllocateProbe {
         private static void throwIfInitialized() { throw new AssertionError("abstract initialized"); }
     }
 
+    static class Broken {
+        static int value = fail();
+        private static int fail() {
+            initializations++;
+            throw new IllegalStateException("initialization failed");
+        }
+    }
+
     private static void rejected(Unsafe unsafe, Class<?> target) {
         try {
             unsafe.allocateInstance(target);
@@ -52,5 +60,17 @@ public class UnsafeAllocateProbe {
         rejected(unsafe, void.class);
         rejected(unsafe, Object[].class);
         rejected(unsafe, Class.class);
+        try {
+            unsafe.allocateInstance(Broken.class);
+            throw new AssertionError("first allocation");
+        } catch (ExceptionInInitializerError first) {
+            System.out.println("first " + first.getCause());
+        }
+        try {
+            unsafe.allocateInstance(Broken.class);
+            throw new AssertionError("second allocation");
+        } catch (NoClassDefFoundError secondFailure) {
+            System.out.println("second " + secondFailure.getClass().getName() + " " + initializations);
+        }
     }
 }

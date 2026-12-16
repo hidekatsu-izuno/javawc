@@ -5,6 +5,7 @@ import java.lang.invoke.MethodHandles;
 
 public class DefinedPluginProbe {
     public static class Installed {
+        public Installed(String value) { System.out.println("installed " + value); }
         public Installed() { System.out.println("installed"); }
     }
 
@@ -23,6 +24,7 @@ public class DefinedPluginProbe {
                     Class<?> type = Class.forName(name);
                     Object instance = type.getDeclaredConstructor().newInstance();
                     System.out.println(instance.getClass().getName());
+                    type.getDeclaredConstructor(String.class).newInstance("pass " + pass);
                 } catch (ClassNotFoundException ex) {
                     System.out.println("missing " + ex.getMessage());
                 }
@@ -33,5 +35,6 @@ public class DefinedPluginProbe {
 
 class LatePlugin {
     static { System.out.println("late init"); }
+    public LatePlugin(String value) { System.out.println("late " + value); }
     public LatePlugin() { System.out.println("late constructor"); }
 }

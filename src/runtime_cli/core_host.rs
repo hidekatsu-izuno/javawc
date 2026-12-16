@@ -25,7 +25,7 @@ use super::{
     terminal_echo, timezone, unix_filesystem, zip_stream,
 };
 
-struct Host {
+pub(super) struct Host {
     archive: super::archive::Runtime,
     wasi: WasiP1Ctx,
     container_metrics: Option<container_metrics::Snapshot>,
@@ -122,57 +122,18 @@ impl<'a> Preloads<'a> {
     }
 }
 
-pub(super) fn run(
-    bytes: &[u8],
-    path: &Path,
-    invoke: Option<&OsStr>,
-    arguments: &[OsString],
-    directories: &[(PathBuf, String)],
-    environment: &[(String, String)],
-    processes: &super::archive::process::Capabilities,
-    mut inputs: Preloads<'_>,
-    cache: Option<&super::aot_cache::Cache>,
-) -> Result<()> {
-    let libraries =
-        super::split::Libraries::open_inspected(bytes, path, inputs.paths, &mut inputs.inspected)?;
-    let preloads = if libraries.is_empty() {
-        inputs.paths
-    } else {
-        &[]
-    };
-    let preloads = preloads
-        .iter()
-        .map(|(name, path, _)| {
-            let bytes = match inputs.inspected.remove(name.as_str()) {
-                Some(bytes) => bytes,
-                None => std::fs::read(path)
-                    .with_context(|| format!("reading Wasm module {}", path.display()))?,
-            };
-            Ok((name, bytes))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let scheduler = std::iter::once(bytes)
-        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
-        .any(javawc::wasm::uses_thread_scheduler);
-    let java_traces = std::iter::once(bytes)
-        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
-        .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
-    let engine = super::archive_engine(scheduler, java_traces)?;
-    let (module, compilation) = super::archive::compile_module(&engine, bytes, cache);
-    let module = module?;
-    let mut linker = Linker::new(&engine);
-    super::archive::link(
-        &mut linker,
-        |host: &mut Host| &mut host.archive,
-        Some(|host: &mut Host| &mut host.wasi),
-    )?;
-    p1::add_to_linker_sync(&mut linker, |host: &mut Host| &mut host.wasi)?;
-    descriptor_aliases::link(&mut linker)?;
-    if javawc::wasm::uses_core_process_exit(bytes)
-        || preloads
-            .iter()
-            .any(|(_, bytes)| javawc::wasm::uses_core_process_exit(bytes))
-    {
+pub(super) fn runtime(host: &mut Host) -> &mut super::archive::Runtime {
+    &mut host.archive
+}
+
+pub(super) fn wasi(host: &mut Host) -> &mut WasiP1Ctx {
+    &mut host.wasi
+}
+
+pub(super) fn link_system(linker: &mut Linker<Host>, process_exit: bool) -> Result<()> {
+    p1::add_to_linker_sync(linker, |host: &mut Host| &mut host.wasi)?;
+    descriptor_aliases::link(linker)?;
+    if process_exit {
         // Wasmtime's Preview 1 shim otherwise rejects exit statuses from 126 to 255.
         linker.allow_shadowing(true);
         linker.func_wrap(
@@ -194,39 +155,39 @@ pub(super) fn run(
             snapshot.query(kind)
         },
     )?;
-    heap::link_core(&mut linker)?;
-    finalization::link(&mut linker, |host| &mut host.archive.finalizers)?;
-    network::link_core(&mut linker, |host| &mut host.network)?;
-    network::link_core_proxies(&mut linker, |host| (&mut host.network, &mut host.wasi))?;
-    super::datagrams::link_core(&mut linker, |host| {
+    heap::link_core(linker)?;
+    finalization::link(linker, |host| &mut host.archive.finalizers)?;
+    network::link_core(linker, |host| &mut host.network)?;
+    network::link_core_proxies(linker, |host| (&mut host.network, &mut host.wasi))?;
+    super::datagrams::link_core(linker, |host| {
         (&mut host.datagrams, &mut host.native_memory)
     })?;
-    super::datagrams::selector::link_core(&mut linker, |host| {
+    super::datagrams::selector::link_core(linker, |host| {
         (&mut host.datagrams, &mut host.native_memory)
     })?;
-    super::datagrams::pipe::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::inherited::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::tcp::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::options::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::native_tcp::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::multicast::link_core(&mut linker, |host| &mut host.datagrams)?;
-    super::datagrams::unix_domain::link_core(&mut linker, |host| {
+    super::datagrams::pipe::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::inherited::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::tcp::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::options::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::native_tcp::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::multicast::link_core(linker, |host| &mut host.datagrams)?;
+    super::datagrams::unix_domain::link_core(linker, |host| {
         (
             &mut host.datagrams,
             &mut host.native_memory,
             &host.archive.mounts,
         )
     })?;
-    super::datagrams::selector::link_poll_core(&mut linker, |host| {
+    super::datagrams::selector::link_poll_core(linker, |host| {
         (&mut host.datagrams, &mut host.native_memory)
     })?;
-    timezone::link_core(&mut linker, |host| (&mut host.timezone, &mut host.wasi))?;
-    native_memory::link_core(&mut linker, |host| &mut host.native_memory)?;
-    super::file_channel::link_core(&mut linker, |host| &host.native_memory)?;
-    checksum::link_core(&mut linker, |host| &host.native_memory)?;
-    zip_stream::link_core(&mut linker, |host| (&host.zip_streams, &host.native_memory))?;
-    terminal_echo::link_core(&mut linker, |host| &mut host.terminal_echo)?;
-    signals::link_core(&mut linker, |host| &mut host.signals)?;
+    timezone::link_core(linker, |host| (&mut host.timezone, &mut host.wasi))?;
+    native_memory::link_core(linker, |host| &mut host.native_memory)?;
+    super::file_channel::link_core(linker, |host| &host.native_memory)?;
+    checksum::link_core(linker, |host| &host.native_memory)?;
+    zip_stream::link_core(linker, |host| (&host.zip_streams, &host.native_memory))?;
+    terminal_echo::link_core(linker, |host| &mut host.terminal_echo)?;
+    signals::link_core(linker, |host| &mut host.signals)?;
     linker.func_wrap(
         native_memory::MAPPED_MODULE,
         "track-file-open-start",
@@ -375,6 +336,18 @@ pub(super) fn run(
         },
     )?;
 
+    Ok(())
+}
+
+pub(super) fn host(
+    path: &Path,
+    arguments: &[OsString],
+    directories: &[(PathBuf, String)],
+    environment: &[(String, String)],
+    processes: &super::archive::process::Capabilities,
+    bytes: &[u8],
+    cache: Option<&super::aot_cache::Cache>,
+) -> Result<Host> {
     let argv: Vec<_> = std::iter::once(path.as_os_str())
         .chain(arguments.iter().map(OsString::as_os_str))
         .map(OsStr::to_string_lossy)
@@ -393,30 +366,91 @@ pub(super) fn run(
     archive.prepare_command(bytes)?;
     archive.share_command_streams(&datagrams);
     archive.processes = processes.clone();
-    let mut store = Store::new(
-        &engine,
-        Host {
-            archive,
-            wasi,
-            container_metrics: None,
-            network: network::Network::default(),
-            datagrams,
-            timezone: timezone::Output::default(),
-            native_memory: native_memory::Memory::default(),
-            file_locks: file_locks::Locks::default(),
-            direct_files: direct::Files::default(),
-            zip_streams: zip_stream::Streams::default(),
-            terminal_echo: terminal_echo::Echo::for_inherited_stdin(),
-            signals: signals::Signals::for_command(),
-            files_before_open: HashSet::new(),
-            opened_files: HashMap::new(),
-            descriptor_aliases: descriptor_aliases::Aliases::default(),
-        },
-    );
+    Ok(Host {
+        archive,
+        wasi,
+        container_metrics: None,
+        network: network::Network::default(),
+        datagrams,
+        timezone: timezone::Output::default(),
+        native_memory: native_memory::Memory::default(),
+        file_locks: file_locks::Locks::default(),
+        direct_files: direct::Files::default(),
+        zip_streams: zip_stream::Streams::default(),
+        terminal_echo: terminal_echo::Echo::for_inherited_stdin(),
+        signals: signals::Signals::for_command(),
+        files_before_open: HashSet::new(),
+        opened_files: HashMap::new(),
+        descriptor_aliases: descriptor_aliases::Aliases::default(),
+    })
+}
+
+pub(super) fn run(
+    bytes: &[u8],
+    path: &Path,
+    invoke: Option<&OsStr>,
+    arguments: &[OsString],
+    directories: &[(PathBuf, String)],
+    environment: &[(String, String)],
+    processes: &super::archive::process::Capabilities,
+    #[cfg(feature = "compiler")] inputs: Preloads<'_>,
+    cache: Option<&super::aot_cache::Cache>,
+) -> Result<()> {
+    #[cfg(not(feature = "compiler"))]
+    let preloads: Vec<(&str, Vec<u8>)> = Vec::new();
+    #[cfg(feature = "compiler")]
+    let (libraries, preloads) = {
+        let mut inputs = inputs;
+        let libraries =
+            super::split::Libraries::open_inspected(bytes, path, inputs.paths, &mut inputs.inspected)?;
+        let preloads = if libraries.is_empty() {
+            inputs.paths
+        } else {
+            &[]
+        };
+        let preloads = preloads
+            .iter()
+            .map(|(name, path, _)| {
+                let bytes = match inputs.inspected.remove(name.as_str()) {
+                    Some(bytes) => bytes,
+                    None => std::fs::read(path)
+                        .with_context(|| format!("reading Wasm module {}", path.display()))?,
+                };
+                Ok((name, bytes))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        (libraries, preloads)
+    };
+    let scheduler = std::iter::once(bytes)
+        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
+        .any(javawc::wasm::uses_thread_scheduler);
+    let java_traces = std::iter::once(bytes)
+        .chain(preloads.iter().map(|(_, bytes)| bytes.as_slice()))
+        .any(|bytes| super::archive::stack_trace::section(bytes).is_some());
+    let engine = super::archive_engine(scheduler, java_traces)?;
+    let (module, compilation) = super::archive::compile_module(&engine, bytes, cache);
+    let module = module?;
+    let mut linker = Linker::new(&engine);
+    #[cfg(feature = "compiler")]
+    {
+        super::archive::link(&mut linker, runtime, Some(wasi))?;
+        link_system(
+            &mut linker,
+            javawc::wasm::uses_core_process_exit(bytes)
+                || preloads.iter().any(|(_, bytes)| javawc::wasm::uses_core_process_exit(bytes)),
+        )?;
+    }
+    #[cfg(not(feature = "compiler"))]
+    let image = cache.context("missing native image")?;
+    #[cfg(not(feature = "compiler"))]
+    image.link_command(&mut linker)?;
+    let host = host(path, arguments, directories, environment, processes, bytes, cache)?;
+    let mut store = Store::new(&engine, host);
     store
         .data_mut()
         .archive
         .register_module_metadata(&module, bytes, compilation)?;
+    #[cfg(feature = "compiler")]
     let dependencies = preloads
         .into_iter()
         .map(|(name, bytes)| {
@@ -429,41 +463,47 @@ pub(super) fn run(
             Ok((name, module))
         })
         .collect::<Result<Vec<_>>>()?;
-    if std::iter::once(&module)
-        .chain(dependencies.iter().map(|(_, module)| module))
-        .any(|module| {
-            module
-                .imports()
-                .any(|import| import.module() == foreign_upcalls::MODULE)
-        })
-    {
-        let (registry, compilation) =
-            super::archive::compile_module(&engine, &foreign_upcalls::registry(), cache);
-        let registry = registry?;
-        store.data_mut().archive.record_compilation(compilation);
-        let instance = linker.instantiate(&mut store, &registry)?;
-        store.data_mut().archive.record_native_image(&registry);
-        linker.instance(&mut store, foreign_upcalls::MODULE, instance)?;
-    }
     let _java = store.data().archive.enter_java();
-    for (name, dependency) in dependencies {
+    #[cfg(feature = "compiler")]
+    {
+        if std::iter::once(&module)
+            .chain(dependencies.iter().map(|(_, module)| module))
+            .any(|module| {
+                module
+                    .imports()
+                    .any(|import| import.module() == foreign_upcalls::MODULE)
+            })
+        {
+            let (registry, compilation) =
+                super::archive::compile_module(&engine, &foreign_upcalls::registry(), cache);
+            let registry = registry?;
+            store.data_mut().archive.record_compilation(compilation);
+            let instance = linker.instantiate(&mut store, &registry)?;
+            store.data_mut().archive.record_native_image(&registry);
+            linker.instance(&mut store, foreign_upcalls::MODULE, instance)?;
+        }
+        for (name, dependency) in dependencies {
+            super::archive::bind_class_linkage(
+                &mut store,
+                |host| &mut host.archive,
+                Some(|host| &mut host.wasi),
+                &mut linker,
+                &dependency,
+            )?;
+            linker.module(&mut store, name, &dependency)?;
+        }
         super::archive::bind_class_linkage(
             &mut store,
             |host| &mut host.archive,
             Some(|host| &mut host.wasi),
             &mut linker,
-            &dependency,
+            &module,
         )?;
-        linker.module(&mut store, name, &dependency)?;
     }
-    super::archive::bind_class_linkage(
-        &mut store,
-        |host| &mut host.archive,
-        Some(|host| &mut host.wasi),
-        &mut linker,
-        &module,
-    )?;
+    #[cfg(not(feature = "compiler"))]
+    image.bind_helpers(&mut store, &mut linker, &module)?;
     let instance = linker.instantiate(&mut store, &module)?;
+    #[cfg(feature = "compiler")]
     libraries.bind(&mut store, &mut linker, instance, cache, |host| {
         &mut host.archive
     })?;

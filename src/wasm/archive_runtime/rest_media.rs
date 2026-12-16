@@ -1,0 +1,345 @@
+//! Response media types shared by the WAR compiler and the HTTP runtime.
+use std::cmp::Reverse;
+
+struct Range<'a> {
+    main: &'a str,
+    sub: &'a str,
+    quality: u16,
+    parameters: Vec<&'a str>,
+}
+
+fn parts(value: &str, separator: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut escape = false;
+    value
+        .split(move |ch| {
+            if escape {
+                escape = false;
+            } else if ch == '\\' && quoted {
+                escape = true;
+            } else if ch == '"' {
+                quoted = !quoted;
+            } else if !quoted && ch == separator {
+                return true;
+            }
+            false
+        })
+        .map(str::trim)
+}
+
+fn token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'+-.^_`|~".contains(&b))
+}
+
+fn quality(value: &str) -> Option<u16> {
+    let (whole, decimal) = value.split_once('.').unwrap_or((value, ""));
+    if decimal.len() > 3 || !decimal.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut score = match whole {
+        "0" => 0,
+        "1" => 1000,
+        _ => return None,
+    };
+    for (digit, scale) in decimal.bytes().zip([100, 10, 1]) {
+        score += u16::from(digit - b'0') * scale;
+    }
+    (score <= 1000).then_some(score)
+}
+
+impl<'a> Range<'a> {
+    fn parse(value: &'a str, server: bool) -> Option<Self> {
+        if value.chars().any(|c| c.is_control() && c != '\t') {
+            return None;
+        }
+        let mut fields = parts(value, ';');
+        let (main, sub) = fields.next()?.split_once('/')?;
+        if !(token(main) || main == "*" && sub == "*") || !(token(sub) || sub == "*") {
+            return None;
+        }
+        let mut range = Self {
+            main,
+            sub,
+            quality: 1000,
+            parameters: Vec::new(),
+        };
+        for field in fields {
+            let (name, value) = field.split_once('=')?;
+            let name = name.trim();
+            let value = value.trim();
+            if !token(name) || value.is_empty() {
+                return None;
+            }
+            if name.eq_ignore_ascii_case(if server { "qs" } else { "q" }) {
+                range.quality = quality(value)?;
+            } else if server {
+                range.parameters.push(field);
+            }
+        }
+        Some(range)
+    }
+
+    fn specificity(&self) -> u8 {
+        u8::from(self.main != "*") + u8::from(self.sub != "*")
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        let compatible = |a: &str, b: &str| a == "*" || b == "*" || a.eq_ignore_ascii_case(b);
+        compatible(self.main, other.main) && compatible(self.sub, other.sub)
+    }
+}
+
+/// The first line records the entity writer's fallback. No header or
+/// annotation value can introduce an extra candidate via a newline.
+pub(crate) fn encode(default: &str, offers: &[String]) -> Option<String> {
+    let mut encoded = default.to_owned();
+    for offer in offers {
+        Range::parse(offer, true)?;
+        encoded.push('\n');
+        encoded.push_str(offer);
+    }
+    if offers.is_empty() {
+        encoded.push_str("\n*/*");
+    }
+    Some(encoded)
+}
+
+/// Resolve Accept in the caller's request, after Servlet filters have run.
+/// Only validated type tokens and server-declared parameters reach the response.
+pub fn select(accept: &str, encoded: &str) -> Option<String> {
+    let choice = negotiate(&accepted(accept), encoded)?;
+    let mut media = format!("{}/{}", choice.main, choice.sub);
+    let mut charset = false;
+    for parameter in choice.parameters {
+        charset |= parameter
+            .split_once('=')?
+            .0
+            .trim()
+            .eq_ignore_ascii_case("charset");
+        media.push(';');
+        media.push_str(parameter);
+    }
+    if !charset && encoded.starts_with("text/plain;charset=UTF-8\n") {
+        media.push_str(";charset=UTF-8");
+    }
+    Some(media)
+}
+
+fn accepted(accept: &str) -> Vec<Range<'_>> {
+    let accept = if accept.trim().is_empty() {
+        "*/*"
+    } else {
+        accept
+    };
+    parts(accept, ',')
+        .filter_map(|v| Range::parse(v, false))
+        .collect()
+}
+
+type Rank = (u16, u16, u8, u8, Reverse<usize>);
+
+struct Choice<'a> {
+    rank: Rank,
+    main: &'a str,
+    sub: &'a str,
+    parameters: Vec<&'a str>,
+}
+
+// Compare borrowed tokens so losing methods do not allocate response strings.
+fn negotiate<'a>(ranges: &[Range<'a>], encoded: &'a str) -> Option<Choice<'a>> {
+    let mut lines = encoded.lines();
+    let fallback = lines.next()?;
+    let default = Range::parse(fallback, true)?;
+    let mut best: Option<Choice<'_>> = None;
+    for offer in lines {
+        let server = Range::parse(offer, true)?;
+        // RFC 9110 sections 12.4.2 and 12.5.1. A general wildcard cannot
+        // re-enable a more specific representation that the client excluded.
+        if server.quality == 0 {
+            continue;
+        }
+        // For a wildcard offer, two wildcard ranges can resolve only
+        // to the default writer type. Concrete client ranges win directly.
+        let target = if server.specificity() == 2 {
+            &server
+        } else {
+            &default
+        };
+        let specificity = ranges
+            .iter()
+            .filter(|r| target.matches(r))
+            .map(Range::specificity)
+            .max()
+            .unwrap_or(0);
+        for (i, client) in ranges.iter().enumerate() {
+            if client.quality == 0 || client.specificity() < specificity || !server.matches(client)
+            {
+                continue;
+            }
+            let rank = (
+                client.quality,
+                server.quality,
+                client.specificity(),
+                server.specificity(),
+                Reverse(i),
+            );
+            if best.as_ref().is_some_and(|choice| choice.rank >= rank) {
+                continue;
+            }
+            let main = if client.main != "*" {
+                client.main
+            } else if server.main != "*" {
+                server.main
+            } else {
+                default.main
+            };
+            let sub = if client.sub != "*" {
+                client.sub
+            } else if server.sub != "*" {
+                server.sub
+            } else if server.main == "*" && main.eq_ignore_ascii_case(default.main) {
+                default.sub
+            } else {
+                continue;
+            };
+            best = Some(Choice {
+                rank,
+                main,
+                sub,
+                parameters: server.parameters.clone(),
+            });
+        }
+    }
+    best
+}
+
+/// Each method has one line of request types followed by its encoded output
+/// types. The compiler only emits validated, nonempty media type lines.
+pub(crate) fn candidate(consumes: &[String], media: &str) -> String {
+    let request = if consumes.is_empty() {
+        "*/*".to_owned()
+    } else {
+        consumes.join(",")
+    };
+    format!("{request}\n{media}")
+}
+
+pub const UNSUPPORTED: i32 = -415;
+pub const UNACCEPTABLE: i32 = -406;
+
+/// Select a method before reading the request entity. Negative results
+/// distinguish an unsupported request from an unacceptable response.
+pub fn resource(content: &str, accept: &str, candidates: &str) -> i32 {
+    let Some(actual) = Range::parse(content.split(';').next().unwrap_or("").trim(), false) else {
+        return UNSUPPORTED;
+    };
+    let ranges = accepted(accept);
+    let mut failure = UNSUPPORTED;
+    let mut best = None;
+    for (index, method) in candidates.split("\n\n").enumerate() {
+        let Some((inputs, outputs)) = method.split_once('\n') else {
+            continue;
+        };
+        let Some(specificity) = inputs
+            .split(',')
+            .filter_map(|input| Range::parse(input, true))
+            .filter(|input| input.matches(&actual))
+            .map(|input| input.specificity())
+            .max()
+        else {
+            continue;
+        };
+        failure = UNACCEPTABLE;
+        if let Some(choice) = negotiate(&ranges, outputs) {
+            let score = (specificity, choice.rank);
+            if best.is_none_or(|(old, _)| score > old) {
+                best = Some((score, index as i32));
+            }
+        }
+    }
+    best.map_or(failure, |(_, index)| index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rest_media_resource_selection() {
+        let text = encode("text/plain;charset=UTF-8", &["text/plain".into()]).unwrap();
+        let json = encode("application/json", &["application/json".into()]).unwrap();
+        let options = [
+            candidate(&["text/*".into()], &text),
+            candidate(&["text/plain".into()], &text),
+            candidate(&["text/plain".into()], &json),
+        ]
+        .join("\n\n");
+        assert_eq!(resource("text/html", "*/*", &options), 0);
+        assert_eq!(
+            resource("TEXT/PLAIN; charset=UTF-8", "text/plain", &options),
+            1
+        );
+        assert_eq!(resource("text/plain", "application/json", &options), 2);
+        assert_eq!(
+            resource("text/html", "application/json", &options),
+            UNACCEPTABLE
+        );
+        assert_eq!(resource("image/jpeg", "image/png", &options), UNSUPPORTED);
+    }
+
+    #[test]
+    fn rest_media_parameters_and_quoted_delimiters() {
+        let encoded = encode(
+            "text/plain;charset=UTF-8",
+            &[
+                "text/plain; charset=ISO-8859-1;qs=0.5".into(),
+                "application/json;profile=\"a,b;c\"".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            select("*/*", &encoded).as_deref(),
+            Some("application/json;profile=\"a,b;c\";charset=UTF-8")
+        );
+        assert_eq!(
+            select(
+                "text/plain;note=\"x,y\";q=0.8,application/json;q=0.1",
+                &encoded
+            )
+            .as_deref(),
+            Some("text/plain;charset=ISO-8859-1")
+        );
+        assert_eq!(select("image/*", &encoded), None);
+    }
+
+    #[test]
+    fn exclusions_override_wildcards() {
+        for offers in [vec![], vec!["text/plain".into()]] {
+            let encoded = encode("text/plain;charset=UTF-8", &offers).unwrap();
+            assert_eq!(select("text/plain;q=0, */*", &encoded), None);
+            assert_eq!(select("text/*;q=0, */*", &encoded), None);
+            assert!(select("text/plain, text/*;q=0", &encoded).is_some());
+        }
+        let disabled = encode("text/plain", &["text/plain;qs=0".into()]).unwrap();
+        assert_eq!(select("*/*", &disabled), None);
+    }
+
+    #[test]
+    fn rest_media_wildcards_and_invalid_candidates() {
+        let encoded = encode("text/plain;charset=UTF-8", &["text/*".into()]).unwrap();
+        assert_eq!(select("", &encoded), None);
+        assert_eq!(
+            select("text/csv", &encoded).as_deref(),
+            Some("text/csv;charset=UTF-8")
+        );
+        assert_eq!(select("text/csv;q=1.001", &encoded), None);
+        assert_eq!(select("text/invalid header", &encoded), None);
+        assert_eq!(
+            encode("text/plain", &["text/plain\r\nInjected: bad".into()]),
+            None
+        );
+    }
+}

@@ -239,6 +239,7 @@ pub(super) enum Class {
     ReversedDeque,
     Spliterator,
     Spliterators,
+    AbstractSpliterator,
     SpliteratorIterator,
     LongSpliteratorIterator,
     DoubleSpliteratorIterator,
@@ -612,6 +613,7 @@ impl Class {
         Self::ReversedDeque,
         Self::Spliterator,
         Self::Spliterators,
+        Self::AbstractSpliterator,
         Self::SpliteratorIterator,
         Self::LongSpliteratorIterator,
         Self::DoubleSpliteratorIterator,
@@ -997,6 +999,7 @@ impl Class {
             Self::ReversedDeque => "java/util/ReverseOrderDequeView",
             Self::Spliterator => "java/util/Spliterator",
             Self::Spliterators => "java/util/Spliterators",
+            Self::AbstractSpliterator => "java/util/Spliterators$AbstractSpliterator",
             Self::SpliteratorIterator => "java/util/Spliterators$1Adapter",
             Self::IntSpliteratorIterator => "java/util/Spliterators$2Adapter",
             Self::DoubleSpliteratorIterator => "java/util/Spliterators$4Adapter",
@@ -1459,6 +1462,7 @@ impl Class {
             | Self::LongArraySpliterator => FINAL,
             Self::Spliterators | Self::Uuid => PUBLIC | FINAL,
             Self::EmptySpliterator => ABSTRACT,
+            Self::AbstractSpliterator => PUBLIC | ABSTRACT,
             Self::EmptyReferenceSpliterator
             | Self::EmptyIntSpliterator
             | Self::EmptyLongSpliterator
@@ -2025,6 +2029,7 @@ impl Class {
             | Self::WeakValueSpliterator
             | Self::WeakEntrySpliterator
             | Self::EmptyReferenceSpliterator
+            | Self::AbstractSpliterator
             | Self::IteratorSpliterator
             | Self::ArraySpliterator => &[Collections(Self::Spliterator)],
             Self::ArrayDequeAppendConsumer => &[Builtin::Sam(super::sam::CONSUMER)],
@@ -2388,6 +2393,7 @@ impl Class {
             Self::IntSpliteratorIterator => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::DoubleSpliteratorIterator => &[PAYLOAD, ValType::F64, ValType::I32],
             Self::LongSpliteratorIterator => &[PAYLOAD, ValType::I64, ValType::I32],
+            Self::AbstractSpliterator => &[ValType::I64, ValType::I32, ValType::I32],
             Self::IteratorSpliterator
             | Self::IntIteratorSpliterator
             | Self::LongIteratorSpliterator

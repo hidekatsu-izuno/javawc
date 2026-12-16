@@ -18,7 +18,7 @@ use super::{
     Body, Signature, concat,
     documents::{field, virtual_call},
     exceptions::{self, Builtin, PAYLOAD},
-    link::Linker,
+    link::{DispatchTarget, Linker},
     signature_resolution::LookupDepth,
     stack_trace, threads,
 };
@@ -54,7 +54,7 @@ pub(super) struct Entry {
     pub boot: bool,
     pub args: bool,
     pub discard_result: bool,
-    pub main: u32,
+    pub main: DispatchTarget,
     pub initialize: u32,
     pub receiver: Option<(u32, u32)>,
 }
@@ -256,7 +256,7 @@ pub(super) fn emit<R: Read + Seek>(
         let (initialize, main) = if entry.boot {
             (
                 linker.boot_phase(launch, boot::Phase::Initialize),
-                linker.boot_phase(launch, boot::Phase::Invoke),
+                DispatchTarget::Method(linker.boot_phase(launch, boot::Phase::Invoke)),
             )
         } else {
             (entry.initialize, entry.main)
@@ -278,7 +278,8 @@ pub(super) fn emit<R: Read + Seek>(
         };
         let entered = locals.len() as u32;
         locals.push(ValType::I32);
-        code.extend([W::I32Const(1), W::LocalSet(entered), W::Call(main)]);
+        code.extend([W::I32Const(1), W::LocalSet(entered)]);
+        main.emit(&mut code);
         if !entry.boot && entry.discard_result {
             code.push(W::Drop);
         }

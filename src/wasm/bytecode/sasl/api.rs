@@ -1,6 +1,261 @@
 use super::{Class, Class::*};
 pub(super) fn entries(kind: Class) -> &'static [(&'static str, &'static str)] {
     match kind {
+        AuthStatus => &[("toString", "()Ljava/lang/String;")],
+        AuthException => &[
+            ("<init>", "()V"),
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V"),
+            ("<init>", "(Ljava/lang/Throwable;)V"),
+        ],
+        ClientAuth => &[
+            (
+                "secureRequest",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;)Ljakarta/security/auth/message/AuthStatus;",
+            ),
+            (
+                "validateResponse",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;Ljavax/security/auth/Subject;)Ljakarta/security/auth/message/AuthStatus;",
+            ),
+            (
+                "cleanSubject",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;)V",
+            ),
+        ],
+        ServerAuth => &[
+            (
+                "validateRequest",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;Ljavax/security/auth/Subject;)Ljakarta/security/auth/message/AuthStatus;",
+            ),
+            (
+                "secureResponse",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;)Ljakarta/security/auth/message/AuthStatus;",
+            ),
+            (
+                "cleanSubject",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljavax/security/auth/Subject;)V",
+            ),
+        ],
+        ClientAuthModule | ServerAuthModule => &[
+            (
+                "initialize",
+                "(Ljakarta/security/auth/message/MessagePolicy;Ljakarta/security/auth/message/MessagePolicy;Ljavax/security/auth/callback/CallbackHandler;Ljava/util/Map;)V",
+            ),
+            ("getSupportedMessageTypes", "()[Ljava/lang/Class;"),
+        ],
+        AuthConfigFactory => &[
+            ("<init>", "()V"),
+            (
+                "getFactory",
+                "()Ljakarta/security/auth/message/config/AuthConfigFactory;",
+            ),
+            (
+                "setFactory",
+                "(Ljakarta/security/auth/message/config/AuthConfigFactory;)V",
+            ),
+            (
+                "getConfigProvider",
+                "(Ljava/lang/String;Ljava/lang/String;Ljakarta/security/auth/message/config/RegistrationListener;)Ljakarta/security/auth/message/config/AuthConfigProvider;",
+            ),
+            (
+                "registerConfigProvider",
+                "(Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            ),
+            (
+                "registerConfigProvider",
+                "(Ljakarta/security/auth/message/config/AuthConfigProvider;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+            ),
+            (
+                "registerServerAuthModule",
+                "(Ljakarta/security/auth/message/module/ServerAuthModule;Ljava/lang/Object;)Ljava/lang/String;",
+            ),
+            ("removeServerAuthModule", "(Ljava/lang/Object;)V"),
+            ("removeRegistration", "(Ljava/lang/String;)Z"),
+            (
+                "detachListener",
+                "(Ljakarta/security/auth/message/config/RegistrationListener;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;",
+            ),
+            (
+                "getRegistrationIDs",
+                "(Ljakarta/security/auth/message/config/AuthConfigProvider;)[Ljava/lang/String;",
+            ),
+            (
+                "getRegistrationContext",
+                "(Ljava/lang/String;)Ljakarta/security/auth/message/config/AuthConfigFactory$RegistrationContext;",
+            ),
+            ("refresh", "()V"),
+        ],
+        RegistrationContext => &[
+            ("getMessageLayer", "()Ljava/lang/String;"),
+            ("getAppContext", "()Ljava/lang/String;"),
+            ("getDescription", "()Ljava/lang/String;"),
+            ("isPersistent", "()Z"),
+        ],
+        AuthConfig => &[
+            ("getMessageLayer", "()Ljava/lang/String;"),
+            ("getAppContext", "()Ljava/lang/String;"),
+            (
+                "getAuthContextID",
+                "(Ljakarta/security/auth/message/MessageInfo;)Ljava/lang/String;",
+            ),
+            ("refresh", "()V"),
+            ("isProtected", "()Z"),
+        ],
+        AuthConfigProvider => &[
+            (
+                "getClientAuthConfig",
+                "(Ljava/lang/String;Ljava/lang/String;Ljavax/security/auth/callback/CallbackHandler;)Ljakarta/security/auth/message/config/ClientAuthConfig;",
+            ),
+            (
+                "getServerAuthConfig",
+                "(Ljava/lang/String;Ljava/lang/String;Ljavax/security/auth/callback/CallbackHandler;)Ljakarta/security/auth/message/config/ServerAuthConfig;",
+            ),
+            ("refresh", "()V"),
+        ],
+        ClientAuthConfig => &[(
+            "getAuthContext",
+            "(Ljava/lang/String;Ljavax/security/auth/Subject;Ljava/util/Map;)Ljakarta/security/auth/message/config/ClientAuthContext;",
+        )],
+        ServerAuthConfig => &[(
+            "getAuthContext",
+            "(Ljava/lang/String;Ljavax/security/auth/Subject;Ljava/util/Map;)Ljakarta/security/auth/message/config/ServerAuthContext;",
+        )],
+        ServerAuthContext | ClientAuthContext => &[],
+        MessagePolicy => &[
+            (
+                "<init>",
+                "([Ljakarta/security/auth/message/MessagePolicy$TargetPolicy;Z)V",
+            ),
+            (
+                "getTargetPolicies",
+                "()[Ljakarta/security/auth/message/MessagePolicy$TargetPolicy;",
+            ),
+            ("isMandatory", "()Z"),
+        ],
+        TargetPolicy => &[
+            (
+                "<init>",
+                "([Ljakarta/security/auth/message/MessagePolicy$Target;Ljakarta/security/auth/message/MessagePolicy$ProtectionPolicy;)V",
+            ),
+            (
+                "getTargets",
+                "()[Ljakarta/security/auth/message/MessagePolicy$Target;",
+            ),
+            (
+                "getProtectionPolicy",
+                "()Ljakarta/security/auth/message/MessagePolicy$ProtectionPolicy;",
+            ),
+        ],
+        ProtectionPolicy => &[("getID", "()Ljava/lang/String;")],
+        PolicyTarget => &[
+            (
+                "get",
+                "(Ljakarta/security/auth/message/MessageInfo;)Ljava/lang/Object;",
+            ),
+            (
+                "put",
+                "(Ljakarta/security/auth/message/MessageInfo;Ljava/lang/Object;)V",
+            ),
+            ("remove", "(Ljakarta/security/auth/message/MessageInfo;)V"),
+        ],
+        PrivateKeyRequest | SecretKeyRequest => &[],
+        PrivateAliasRequest | SecretAliasRequest => &[
+            ("<init>", "(Ljava/lang/String;)V"),
+            ("getAlias", "()Ljava/lang/String;"),
+        ],
+        DigestRequest => &[
+            ("<init>", "([BLjava/lang/String;)V"),
+            ("getDigest", "()[B"),
+            ("getAlgorithm", "()Ljava/lang/String;"),
+        ],
+        SubjectKeyIDRequest => &[("<init>", "([B)V"), ("getSubjectKeyID", "()[B")],
+        IssuerSerialNumRequest => &[
+            (
+                "<init>",
+                "(Ljavax/security/auth/x500/X500Principal;Ljava/math/BigInteger;)V",
+            ),
+            ("getIssuer", "()Ljavax/security/auth/x500/X500Principal;"),
+            ("getSerialNum", "()Ljava/math/BigInteger;"),
+        ],
+        PrivateKeyCallback => &[
+            (
+                "<init>",
+                "(Ljakarta/security/auth/message/callback/PrivateKeyCallback$Request;)V",
+            ),
+            (
+                "getRequest",
+                "()Ljakarta/security/auth/message/callback/PrivateKeyCallback$Request;",
+            ),
+            (
+                "setKey",
+                "(Ljava/security/PrivateKey;[Ljava/security/cert/Certificate;)V",
+            ),
+            ("getKey", "()Ljava/security/PrivateKey;"),
+            ("getChain", "()[Ljava/security/cert/Certificate;"),
+        ],
+        SecretKeyCallback => &[
+            (
+                "<init>",
+                "(Ljakarta/security/auth/message/callback/SecretKeyCallback$Request;)V",
+            ),
+            (
+                "getRequest",
+                "()Ljakarta/security/auth/message/callback/SecretKeyCallback$Request;",
+            ),
+            ("setKey", "(Ljavax/crypto/SecretKey;)V"),
+            ("getKey", "()Ljavax/crypto/SecretKey;"),
+        ],
+        CertStoreCallback => &[
+            ("<init>", "()V"),
+            ("setCertStore", "(Ljava/security/cert/CertStore;)V"),
+            ("getCertStore", "()Ljava/security/cert/CertStore;"),
+        ],
+        TrustStoreCallback => &[
+            ("<init>", "()V"),
+            ("setTrustStore", "(Ljava/security/KeyStore;)V"),
+            ("getTrustStore", "()Ljava/security/KeyStore;"),
+        ],
+        MessageInfo => &[
+            ("getRequestMessage", "()Ljava/lang/Object;"),
+            ("getResponseMessage", "()Ljava/lang/Object;"),
+            ("setRequestMessage", "(Ljava/lang/Object;)V"),
+            ("setResponseMessage", "(Ljava/lang/Object;)V"),
+            ("getMap", "()Ljava/util/Map;"),
+        ],
+        RegistrationListener => &[("notify", "(Ljava/lang/String;Ljava/lang/String;)V")],
+        CallerPrincipalCallback => &[
+            (
+                "<init>",
+                "(Ljavax/security/auth/Subject;Ljava/security/Principal;)V",
+            ),
+            (
+                "<init>",
+                "(Ljavax/security/auth/Subject;Ljava/lang/String;)V",
+            ),
+            ("getSubject", "()Ljavax/security/auth/Subject;"),
+            ("getPrincipal", "()Ljava/security/Principal;"),
+            ("getName", "()Ljava/lang/String;"),
+        ],
+        GroupPrincipalCallback => &[
+            (
+                "<init>",
+                "(Ljavax/security/auth/Subject;[Ljava/lang/String;)V",
+            ),
+            ("getSubject", "()Ljavax/security/auth/Subject;"),
+            ("getGroups", "()[Ljava/lang/String;"),
+        ],
+        PasswordValidationCallback => &[
+            (
+                "<init>",
+                "(Ljavax/security/auth/Subject;Ljava/lang/String;[C)V",
+            ),
+            ("getSubject", "()Ljavax/security/auth/Subject;"),
+            ("getUsername", "()Ljava/lang/String;"),
+            ("getPassword", "()[C"),
+            ("clearPassword", "()V"),
+            ("setResult", "(Z)V"),
+            ("getResult", "()Z"),
+        ],
         CallbackHandler => &[("handle", "([Ljavax/security/auth/callback/Callback;)V")],
         UnsupportedCallbackException => &[
             ("<init>", "(Ljavax/security/auth/callback/Callback;)V"),

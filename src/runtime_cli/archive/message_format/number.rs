@@ -15,6 +15,7 @@ use javawc::wasm::archive_runtime::{big_decimal::Rounding, decimal_format::Field
 // offsets, and only its first occurrence is reported by FieldPosition.
 pub(super) struct Position {
     selector: i32,
+    fields: Vec<(usize, usize, usize)>,
     span: Option<(usize, usize)>,
 }
 
@@ -22,14 +23,29 @@ impl Position {
     pub(super) fn new(selector: i32) -> Self {
         Self {
             selector,
+            fields: Vec::new(),
             span: None,
         }
     }
 
     fn record(&mut self, field: Field, begin: usize, end: usize) {
+        if self.selector == -2 && begin < end {
+            self.fields.push((field as usize + 1, begin, end));
+        }
         if self.selector == field as i32 && self.span.is_none() {
             self.span = Some((begin, end));
         }
+    }
+
+    pub(super) fn all() -> Self {
+        Self::new(-2)
+    }
+
+    pub(super) fn spans(self, text: &str) -> impl Iterator<Item = (usize, i32, i32)> {
+        self.fields.into_iter().map(move |(field, start, end)| {
+            let offset = |i| text[..i].encode_utf16().count() as i32;
+            (field, offset(start), offset(end))
+        })
     }
 
     pub(super) fn indices(&self, text: &str) -> (i32, i32) {

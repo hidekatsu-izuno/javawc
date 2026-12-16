@@ -3,6 +3,7 @@
 mod dictionary;
 pub(super) mod grapheme;
 pub(super) mod rules;
+mod window;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, break_iterator as abi};
 use wasmtime::{
@@ -27,6 +28,7 @@ struct Boundaries {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::BreakWindow.name(), window::navigate::<T>)?;
     linker.func_wrap(MODULE, Import::BreakScan.name(), scan::<T>)?;
     linker.func_wrap(
         MODULE,
@@ -105,6 +107,17 @@ fn scan<T>(
 
 impl Boundaries {
     fn new(text: &[u16], kind: i32, release: i32, offset: i32, thai: bool) -> Result<Self> {
+        Self::segment(text, kind, release, offset, thai, true)
+    }
+
+    fn segment(
+        text: &[u16],
+        kind: i32,
+        release: i32,
+        offset: i32,
+        thai: bool,
+        complete: bool,
+    ) -> Result<Self> {
         let version = release_index(release)?;
         let grapheme = kind == abi::CHARACTER && release >= 21;
         // All offsets are indices into a Java char array. Store them at Java
@@ -121,7 +134,10 @@ impl Boundaries {
             let mut dictionary = thai.then(Dictionary::load);
             let mut start = 0;
             while start < text.len() {
-                let (end, words) = rules.scan(text, start);
+                let (end, words, stopped) = rules.scan(text, start);
+                if !complete && !stopped {
+                    break;
+                }
                 if let Some(dictionary) = &mut dictionary
                     && words > 1
                     && end - start > 1

@@ -393,8 +393,10 @@ fn render<R: Read + Seek>(
     code.extend([W::LocalGet(1), W::Call(get_time)]);
     read(position, 3, 0, code);
     super::super::legacy_time_zone::handle(ZONE_REF, linker, code);
+    code.extend([]);
+    attributed::collector(linker, code);
     code.extend([
-        W::Call(linker.import(Import::DateRenderZone)),
+        W::Call(linker.import(Import::DateFields)),
         W::LocalSet(END),
         W::LocalSet(BEGIN),
         W::LocalSet(TEXT),

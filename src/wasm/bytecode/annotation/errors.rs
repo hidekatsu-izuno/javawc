@@ -6,7 +6,7 @@ use crate::wasm::bytecode::{
     boxing::Primitive,
     concat,
     documents::{field, virtual_call},
-    exceptions::THROWABLE_FIELDS,
+    exceptions::{THROWABLE_FIELDS, check_nonnull},
 };
 
 use super::*;
@@ -44,8 +44,8 @@ pub(super) fn emit<R: Read + Seek>(
             code.extend([W::Call(suffix), W::Call(linker.concatenate_strings(2))]);
             vec![PAYLOAD]
         }
-        Method::ExceptionConstructor(mismatch) => {
-            exception_message(mismatch, linker, &mut code)?;
+        Method::ExceptionConstructor => {
+            exception_message(owner, linker, &mut code)?;
             let init = constructor(
                 class,
                 Builtin::RuntimeException,
@@ -126,11 +126,11 @@ fn save_fields(class: u32, first: u32, code: &mut Vec<W<'static>>) {
 }
 
 fn exception_message<R: Read + Seek>(
-    mismatch: bool,
+    owner: Class,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    if mismatch {
+    if owner == Class::TypeMismatch {
         code.push(W::Call(concat::word(
             "Incorrectly typed data found for annotation element ",
             linker,
@@ -141,6 +141,14 @@ fn exception_message<R: Read + Seek>(
         code.push(W::Call(concat::word(")", linker)));
         code.push(W::Call(linker.concatenate_strings(5)));
     } else {
+        let separator = if owner == Class::Incomplete {
+            let npe = linker.exception(Builtin::NullPointerException);
+            check_nonnull(code, 1, npe);
+            check_nonnull(code, 2, npe);
+            " missing element "
+        } else {
+            "."
+        };
         code.extend([
             W::LocalGet(1),
             W::Call(virtual_call(
@@ -149,7 +157,7 @@ fn exception_message<R: Read + Seek>(
                 "()Ljava/lang/String;",
                 linker,
             )?),
-            W::Call(concat::word(".", linker)),
+            W::Call(concat::word(separator, linker)),
         ]);
         concat::object_string(2, linker, code)?;
         code.push(W::Call(linker.concatenate_strings(3)));

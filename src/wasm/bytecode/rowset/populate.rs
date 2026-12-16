@@ -15,6 +15,8 @@ pub(super) fn emit<R: Read + Seek>(
     let rows = meta + 4;
     let originals = meta + 5;
     let flags = meta + 6;
+    let snapshot = meta + 7;
+    let numeric = meta + 8;
     let array = l.classes.load(ROW)?;
     let rs = api(RESULT);
     let next = virtual_call(rs, "next", "()Z", l)?;
@@ -57,6 +59,55 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(virtual_call(api(META_API), "getColumnCount", "()I", l)?),
         W::LocalSet(width),
     ]);
+    // A driver's metadata can become invalid when the statement closes.
+    // Snapshot it before fetching rows and only publish a fully read result.
+    let metadata = Builtin::RowMeta(crate::wasm::bytecode::rowmeta::Class::Metadata);
+    create(metadata, snapshot, l, c)?;
+    c.extend([
+        W::LocalGet(width),
+        W::Call(virtual_call(metadata, "setColumnCount", "(I)V", l)?),
+    ]);
+    begin(col, width, c);
+    for &(name, ty) in xml::COLUMNS {
+        let prefix = if ty == "Z" || name == "Nullable" {
+            "is"
+        } else {
+            "get"
+        };
+        for local in [snapshot, meta] {
+            c.extend([
+                W::LocalGet(local),
+                W::LocalGet(col),
+                W::I32Const(1),
+                W::I32Add,
+            ]);
+        }
+        c.push(W::Call(virtual_call(
+            api(META_API),
+            &format!("{prefix}{name}"),
+            &format!("(I){ty}"),
+            l,
+        )?));
+        if matches!(name, "ColumnDisplaySize" | "Precision" | "Scale") {
+            c.extend([
+                W::LocalTee(numeric),
+                W::I32Const(0),
+                W::I32LtS,
+                W::If(BlockType::Result(I)),
+                W::I32Const(0),
+                W::Else,
+                W::LocalGet(numeric),
+                W::End,
+            ]);
+        }
+        c.push(W::Call(virtual_call(
+            metadata,
+            &format!("set{name}"),
+            &format!("(I{ty})V"),
+            l,
+        )?));
+    }
+    end(col, c);
     for list in [rows, originals, flags] {
         create(LIST, list, l, c)?;
         c.push(W::Drop);
@@ -117,7 +168,7 @@ pub(super) fn emit<R: Read + Seek>(
     }
     c.extend([W::Br(0), W::End, W::End]);
     for (idx, local) in [
-        (META, meta),
+        (META, snapshot),
         (ROWS, rows),
         (ORIGINALS, originals),
         (FLAGS, flags),
@@ -129,5 +180,7 @@ pub(super) fn emit<R: Read + Seek>(
     }
     threads::store(class, 0, BUFFER, NIL, c);
     cursor::notify(class, "notifyRowSetChanged", l, c)?;
-    Ok(vec![PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD])
+    Ok(vec![
+        PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, I,
+    ])
 }

@@ -34,7 +34,16 @@ impl Default for Metadata {
 }
 
 #[derive(Default)]
-struct Options(HashMap<String, String>);
+struct Options {
+    validator_output: bool,
+    properties: HashMap<String, String>,
+    // Each LS write has a fresh options object scoped to one source tree.
+    omitted: std::collections::HashSet<Id>,
+}
+
+pub(super) fn schema_input(tree: &Tree, root: Id) -> Option<String> {
+    serializer::schema_input(tree, root)
+}
 
 impl Options {
     fn standard(key: &str) -> Option<Option<&'static str>> {
@@ -54,12 +63,12 @@ impl Options {
         if Self::standard(&key).is_none() {
             return false;
         }
-        self.0.insert(key, value);
+        self.properties.insert(key, value);
         true
     }
 
     fn explicit(&self, key: &str) -> Option<&str> {
-        self.0.get(key).map(String::as_str)
+        self.properties.get(key).map(String::as_str)
     }
 
     fn get(&self, key: &str) -> Option<Option<&str>> {
@@ -81,6 +90,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::XmlOptionsNew.name(),
         |mut caller: Caller<'_, T>| {
             ExternRef::new(&mut caller, Arc::new(Mutex::new(Options::default())))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlFilterOmit.name(),
+        |caller: Caller<'_, T>, options: Handle, node: Handle| -> Result<()> {
+            let (_, id) = xml(&caller, &node)?.tag_and_id();
+            data::<Settings, _>(&caller, &options)?
+                .lock()
+                .expect("XML output properties")
+                .omitted
+                .insert(id);
+            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -130,6 +152,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let options = data::<Settings, _>(&caller, &options)?.clone();
             let mut options = options.lock().expect("XML output properties");
             let dom_source = mode & 2 != 0;
+            options.validator_output = mode & doc::WRITE_VALIDATOR != 0;
             let result = if let Some(source) = source {
                 xml(&caller, &source)?.with_tree(|at, tree| {
                     // Each LS call owns its options. An explicit destination
@@ -166,43 +189,50 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::XmlCopy.name(),
-        |mut caller: Caller<'_, T>,
-         source: Option<Handle>,
-         target: Option<Handle>,
-         next: Option<Handle>| {
-            let source = source
-                .as_ref()
-                .map(|handle| xml(&caller, handle).cloned())
-                .transpose()?;
-            let existing = target
-                .as_ref()
-                .map(|handle| xml(&caller, handle).cloned())
-                .transpose()?;
-            let next = next
-                .as_ref()
-                .map(|handle| xml(&caller, handle).cloned())
-                .transpose()?;
-            let target = existing
-                .clone()
-                .unwrap_or_else(|| Xml::document(Tree::new()));
-            if let Some(source) = source
-                && source
-                    .transform_copy(&target, next.as_ref(), existing.is_none())
-                    .is_err()
-            {
-                return Ok((tr::INVALID, None));
-            }
-            let result = if existing.is_none() {
-                Some(ExternRef::new(&mut caller, Node::Xml(target))?)
-            } else {
-                None
-            };
-            Ok((tr::OK, result))
-        },
-    )?;
+    for (import, validated) in [(Import::XmlCopy, false), (Import::XmlSchemaCopy, true)] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+             source: Option<Handle>,
+             target: Option<Handle>,
+             next: Option<Handle>| {
+                // The validator owns its temporary document. Publish it directly
+                // for a new result, preserving schema annotations and ID links.
+                if validated && target.is_none() {
+                    return Ok((tr::OK, source));
+                }
+                let source = source
+                    .as_ref()
+                    .map(|handle| xml(&caller, handle).cloned())
+                    .transpose()?;
+                let existing = target
+                    .as_ref()
+                    .map(|handle| xml(&caller, handle).cloned())
+                    .transpose()?;
+                let next = next
+                    .as_ref()
+                    .map(|handle| xml(&caller, handle).cloned())
+                    .transpose()?;
+                let target = existing
+                    .clone()
+                    .unwrap_or_else(|| Xml::document(Tree::new()));
+                if let Some(source) = source
+                    && source
+                        .transform_copy(&target, next.as_ref(), existing.is_none(), validated)
+                        .is_err()
+                {
+                    return Ok((tr::INVALID, None));
+                }
+                let result = if existing.is_none() {
+                    Some(ExternRef::new(&mut caller, Node::Xml(target))?)
+                } else {
+                    None
+                };
+                Ok((tr::OK, result))
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
         Import::XmlMetadataGet.name(),
@@ -262,6 +292,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ls_filter_preserves_children_and_does_not_change_the_source() {
+        let document = parse_characters("<r><a><b/>text</a><c/></r>", true).unwrap();
+        document.with_tree(|at, tree| {
+            let root = tree.root(at.id).unwrap();
+            let wrapper = tree.nodes[root].first.unwrap();
+            let mut options = Options::default();
+            options.set("omit-xml-declaration".into(), "yes".into());
+            options.omitted.insert(wrapper);
+            options.omitted.insert(tree.nodes[wrapper].first.unwrap());
+            let render = |options: &Options| {
+                serializer::serialize(tree, root, true, options).unwrap().0
+            };
+            assert_eq!(render(&options), "<r>text<c/></r>");
+            options.omitted.clear();
+            assert_eq!(render(&options), "<r><a><b/>text</a><c/></r>");
+        });
+    }
+
+    #[test]
     fn serializes_an_element_with_inherited_namespaces_in_the_requested_encoding() {
         let document = parse_characters(
             "<outer xmlns:p='urn:example'><p:child p:attr='a&#xD;b'><![CDATA[café]]>😀</p:child></outer>",
@@ -303,7 +352,7 @@ mod tests {
         let target = parse(b"<original/>", true).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                source.transform_copy(&target, None, false),
+                source.transform_copy(&target, None, false, false),
                 Err(doc::DOM_HIERARCHY_ERR)
             );
             target.with_tree(|at, tree| {

@@ -103,8 +103,9 @@ pub(super) fn open<T: 'static>(
             return Ok(Open::Stream(Arc::clone(output)));
         }
         let framing = state.framing().expect("streaming URL output");
-        let Some(address) = url_input::cookie_address(&state.address, state.release) else {
-            return Ok(Open::Status(abi::HTTP_IO_ERROR));
+        let address = match url_input::cookie_address(&state.address, state.release) {
+            Ok(address) => address,
+            Err(status) => return Ok(Open::Status(status)),
         };
         let mut headers = state.outgoing_headers();
         url_input::prepare_headers(&mut headers, &state.method, true);

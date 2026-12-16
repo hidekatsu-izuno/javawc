@@ -467,6 +467,56 @@ pub(in crate::wasm::bytecode) fn string_stream<R: Read + Seek>(
     [PAYLOAD, ValType::I32]
 }
 
+const CHAR_SEQUENCE: Builtin = Builtin::Language(super::super::language::Class::CharSequence);
+
+pub(in crate::wasm::bytecode) fn sequence_stream<R: Read + Seek>(
+    points: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    source(
+        if points {
+            Stage::SequenceCodePoints
+        } else {
+            Stage::SequenceChars
+        },
+        W::LocalGet(0),
+        W::I32Const(0),
+        W::I32Const(-1),
+        linker,
+        code,
+    );
+    wrap(linker, code);
+}
+
+// A mutable sequence can change before the terminal operation. Bind its
+// length on first traversal or size query and read units through charAt.
+pub(super) fn bind_sequence<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let length = super::super::documents::virtual_call(CHAR_SEQUENCE, "length", "()I", linker)?;
+    code.extend(field(stream, 0, FENCE));
+    code.extend([
+        W::I32Const(-1),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(stream),
+    ]);
+    code.extend(field(stream, 0, ARGUMENT));
+    code.extend([
+        W::Call(length),
+        W::StructSet {
+            struct_type_index: stream,
+            field_index: FENCE,
+        },
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn advance_sources<R: Read + Seek>(
     stream: u32,
     case: &impl Fn(Stage) -> [W<'static>; 4],
@@ -477,20 +527,36 @@ pub(super) fn advance_sources<R: Read + Seek>(
     const LOW: u32 = 6;
     let ints = linker.classes.load("[I")?;
     let chars = linker.classes.load("[C")?;
+    let char_at = super::super::documents::virtual_call(CHAR_SEQUENCE, "charAt", "(I)C", linker)?;
     for (stage, array) in [
         (Stage::IntArray, ints),
         (Stage::StringChars, chars),
         (Stage::StringCodePoints, chars),
+        (Stage::SequenceChars, chars),
+        (Stage::SequenceCodePoints, chars),
     ] {
         code.extend(case(stage));
+        let sequence = matches!(stage, Stage::SequenceChars | Stage::SequenceCodePoints);
+        if sequence {
+            bind_sequence(stream, linker, code)?;
+        }
+        let unit = |code: &mut Vec<W<'static>>| {
+            if sequence {
+                code.extend(field(stream, 0, ARGUMENT));
+                code.extend(field(stream, 0, POSITION));
+                code.push(W::Call(char_at));
+            } else {
+                read_unit(stream, array, stage != Stage::IntArray, code);
+            }
+        };
         code.extend(field(stream, 0, POSITION));
         code.extend(field(stream, 0, FENCE));
         code.push(W::I32GeU);
         pipeline::return_if_exhausted(code);
-        read_unit(stream, array, stage != Stage::IntArray, code);
+        unit(code);
         code.extend([W::I64ExtendI32S, W::LocalSet(VALUE)]);
         step(stream, code);
-        if stage == Stage::StringCodePoints {
+        if matches!(stage, Stage::StringCodePoints | Stage::SequenceCodePoints) {
             code.extend([
                 W::LocalGet(VALUE),
                 W::I64Const(0xd800),
@@ -501,7 +567,7 @@ pub(super) fn advance_sources<R: Read + Seek>(
             code.extend(field(stream, 0, POSITION));
             code.extend(field(stream, 0, FENCE));
             code.extend([W::I32LtU, W::I32And, W::If(BlockType::Empty)]);
-            read_unit(stream, chars, true, code);
+            unit(code);
             code.extend([
                 W::I32Const(0xdc00),
                 W::I32Sub,

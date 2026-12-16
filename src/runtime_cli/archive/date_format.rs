@@ -210,6 +210,38 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::DateFields.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         template: GuestArray,
+         value: i64,
+         field: i32,
+         zone: Handle,
+         attributes: Option<Handle>|
+         -> Result<_> {
+            let live = legacy_time_zone::state(&caller, &zone)?;
+            let (text, begin, end) = {
+                let live = live.lock().expect("date format time zone");
+                let program = program(&caller, &handle)?;
+                if let Some(handle) = attributes {
+                    let mut runs = message_format::attributes::runs(&caller, &handle)?;
+                    program.render_fields(value, field, Some(&live), |id, start, end| {
+                        runs.add(
+                            javawc::wasm::archive_runtime::message_format::DATE_BASE + id as usize,
+                            start,
+                            end,
+                            0,
+                        )
+                    })
+                } else {
+                    program.render_in(value, field, Some(&live))
+                }
+            };
+            Ok((char_array(&mut caller, &template, text)?, begin, end))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::DateRenderZone.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -290,6 +322,11 @@ pub(super) struct MessageDate {
 }
 
 impl MessageDate {
+    pub(super) fn snapshot(&self) -> (Program, legacy_time_zone::Rules) {
+        let zone = legacy_time_zone::Rules::from_date_zone(self.program.context.zone.clone());
+        (self.program.clone(), zone)
+    }
+
     pub fn new(
         runtime: &Runtime,
         release: i32,
@@ -345,6 +382,10 @@ impl MessageDate {
         })
     }
 
+    pub(super) fn attributed(&self, millis: i64, record: impl FnMut(i32, i32, i32)) -> Vec<u16> {
+        self.program.render_fields(millis, -1, None, record).0
+    }
+
     pub fn render(&self, millis: i64) -> Vec<u16> {
         self.program.render(millis, -1).0
     }
@@ -374,12 +415,14 @@ pub(super) struct DateZone {
     pub(super) fixed_name: Option<String>,
 }
 
+#[derive(Clone)]
 pub(super) struct Program {
     century: (i64, i32),
     parts: Vec<Part>,
     context: DateContext,
 }
 
+#[derive(Clone)]
 enum Part {
     Literal(Vec<u16>),
     Field(u8, usize),
@@ -439,6 +482,16 @@ impl Program {
         value: i64,
         field: i32,
         rules: Option<&legacy_time_zone::Rules>,
+    ) -> (Vec<u16>, i32, i32) {
+        self.render_fields(value, field, rules, |_, _, _| {})
+    }
+
+    fn render_fields(
+        &self,
+        value: i64,
+        field: i32,
+        rules: Option<&legacy_time_zone::Rules>,
+        mut record: impl FnMut(i32, i32, i32),
     ) -> (Vec<u16>, i32, i32) {
         let instant = Timestamp::from_millisecond(value).unwrap_or_else(|_| {
             if value < 0 {
@@ -569,6 +622,7 @@ impl Program {
                 Item::Text(text) => output.extend(text.encode_utf16()),
                 Item::Owned(text) => output.extend(text.encode_utf16()),
             }
+            record(id, begin as i32, output.len() as i32);
             if field == id && end == start && output.len() != begin {
                 start = begin as i32;
                 end = output.len() as i32;

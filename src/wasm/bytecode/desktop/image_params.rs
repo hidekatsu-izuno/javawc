@@ -11,9 +11,10 @@ const I: ValType = ValType::I32;
 pub(super) const BASE: &[ValType] = &[PAYLOAD, I, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
 // Destination image, bands, minimum pass and number of passes.
 pub(super) const READ: &[ValType] = &[PAYLOAD, PAYLOAD, I, I];
-// Codec (0 generic, 1 BMP, 2 JPEG, 3 TIFF, 4 PNG), locale, progressive mode, compression
+// Codec (0 generic, 1 BMP, 2 JPEG, 3 TIFF, 4 PNG, 5 GIF), locale, progressive mode, compression
 // mode, type, quality, then the codec-specific top-down or optimize flag.
 pub(super) const WRITE: &[ValType] = &[I, PAYLOAD, I, I, PAYLOAD, ValType::F32, I];
+pub(super) const GIF_CODEC: i32 = 5;
 const BMP: &[&str] = &[
     "BI_RGB",
     "BI_RLE8",
@@ -504,6 +505,9 @@ impl Method {
         match self {
             Mode(setter) => {
                 if setter {
+                    is_gif(c, b);
+                    b.extend([W::LocalGet(1), W::I32Eqz, W::I32And]);
+                    check(UNSUPPORTED, "MODE_DISABLED is not supported.", l, b);
                     validate_mode(l, b);
                     set(c, 12, W::LocalGet(1), b);
                     b.extend([
@@ -528,8 +532,12 @@ impl Method {
                 b.push(W::If(BlockType::Result(PAYLOAD)));
                 strings(&["Deflate"], l, b)?;
                 b.push(W::Else);
+                is_gif(c, b);
+                b.push(W::If(BlockType::Result(PAYLOAD)));
+                strings(gif_types(l.classes.target_release()), l, b)?;
+                b.push(W::Else);
                 strings(BMP, l, b)?;
-                b.extend([W::End, W::End]);
+                b.extend([W::End, W::End, W::End]);
                 return Ok(());
             }
             _ => {}
@@ -560,17 +568,27 @@ impl Method {
                     literal("Deflate", l),
                     W::Call(l.string_equals()),
                     W::Else,
-                    W::I32Const(0),
                 ]);
-                for name in BMP {
-                    b.extend([
-                        W::LocalGet(1),
-                        literal(name, l),
-                        W::Call(l.string_equals()),
-                        W::I32Or,
-                    ]);
+                is_gif(c, b);
+                b.push(W::If(BlockType::Result(I)));
+                for (index, names) in [gif_types(l.classes.target_release()), BMP]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if index != 0 {
+                        b.push(W::Else);
+                    }
+                    b.push(W::I32Const(0));
+                    for name in names {
+                        b.extend([
+                            W::LocalGet(1),
+                            literal(name, l),
+                            W::Call(l.string_equals()),
+                            W::I32Or,
+                        ]);
+                    }
                 }
-                b.extend([W::End, W::End, W::I32Eqz]);
+                b.extend([W::End, W::End, W::End, W::I32Eqz]);
                 check(BAD, "Unknown compression type!", l, b);
                 b.push(W::End);
                 set(c, 13, W::LocalGet(1), b);
@@ -620,7 +638,9 @@ impl Method {
                 }
             }
             Descriptions | Values => {
-                progressive(c, b);
+                is_jpeg(c, b);
+                is_png(c, b);
+                b.push(W::I32Or);
                 b.push(W::If(BlockType::Result(PAYLOAD)));
                 if matches!(self, Values) {
                     b.extend([
@@ -691,8 +711,21 @@ fn is_png(c: u32, b: &mut Vec<W<'static>>) {
     field(c, 9, 0, b);
     b.extend([W::I32Const(4), W::I32Eq]);
 }
+fn gif_types(release: u16) -> &'static [&'static str] {
+    if release == 8 {
+        &["LZW", "lzw"]
+    } else {
+        &["LZW"]
+    }
+}
+fn is_gif(c: u32, b: &mut Vec<W<'static>>) {
+    field(c, 9, 0, b);
+    b.extend([W::I32Const(GIF_CODEC), W::I32Eq]);
+}
 fn progressive(c: u32, b: &mut Vec<W<'static>>) {
+    is_gif(c, b);
     is_jpeg(c, b);
+    b.push(W::I32Or);
     is_png(c, b);
     b.push(W::I32Or);
 }

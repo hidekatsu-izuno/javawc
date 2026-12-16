@@ -805,6 +805,16 @@ fn execute(bytes: &[u8], targets: Vec<Vec<(Target, bool)>>) -> anyhow::Result<Ou
     Ok(out)
 }
 
+fn discovery_module(engine: &Engine, bytes: &[u8]) -> anyhow::Result<Module> {
+    #[cfg(feature = "compiler")]
+    return Ok(Module::from_binary(engine, bytes)?);
+    #[cfg(not(feature = "compiler"))]
+    {
+        let _ = (engine, bytes);
+        anyhow::bail!("CDI discovery requires a compiler");
+    }
+}
+
 pub(super) fn prepare(
     bytes: &[u8],
     targets: Vec<Vec<(Target, bool)>>,
@@ -820,7 +830,7 @@ pub(super) fn prepare(
         .memory_reservation(MEMORY_BYTES as u64)
         .memory_may_move(false);
     let engine = Engine::new(&config)?;
-    let module = Module::from_binary(&engine, bytes)?;
+    let module = discovery_module(&engine, bytes)?;
     let limits = StoreLimitsBuilder::new()
         .instances(1)
         .memories(1)

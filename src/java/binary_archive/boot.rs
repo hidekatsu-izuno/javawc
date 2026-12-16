@@ -10,6 +10,7 @@ pub(super) struct Launch {
     pub paths: Vec<String>,
     home: Option<PathBuf>,
     explicit_paths: bool,
+    embedded_prefixes: Vec<usize>,
     pub external: Vec<(usize, String)>,
     // Container attributes belong to the external ZIP, even when the
     // application launcher has a different manifest.
@@ -26,6 +27,7 @@ pub(super) fn load<R: Read + Seek>(
     env: &HashMap<String, String>,
     local_config: bool,
 ) -> Result<Launch> {
+    add_profile_defaults(&mut system, release);
     // Resolve the home before consulting its own manifest or properties.
     // Only caller-supplied settings can select an absolute home directory.
     let explicit_home = setting("loader.home", &system, env);
@@ -88,6 +90,7 @@ pub(super) fn load<R: Read + Seek>(
         break;
     }
     let config = Command {
+        release: Some(release),
         properties,
         args: attribute("Loader-Args").map(str::to_owned),
         system: attribute("Loader-System").map(str::to_owned),
@@ -128,6 +131,29 @@ pub(super) fn load<R: Read + Seek>(
             format!("{path}/")
         });
     }
+    // PropertiesLauncher searches a relative archive under loader.home
+    // first. Only a missing archive becomes a prefix in the executable JAR.
+    // Directory selections always include both locations.
+    let mut embedded_prefixes = Vec::new();
+    let canonical_home = local_config
+        .then(|| fs::canonicalize(home_dir).ok())
+        .flatten();
+    for (priority, path) in paths.iter().enumerate() {
+        if path.contains('!') || Path::new(path).is_absolute() {
+            continue;
+        }
+        if local_config
+            && archive_name(path)
+            && let Ok(file) = fs::canonicalize(home_dir.join(path))
+            && (explicit_paths
+                || canonical_home
+                    .as_ref()
+                    .is_some_and(|base| file.starts_with(base)))
+        {
+            continue;
+        }
+        embedded_prefixes.push(priority);
+    }
     // Keep runtime overrides out of the compiled code and AOT cache key.
     let command = serde_json::to_vec(&config)?;
     Ok(Launch {
@@ -136,6 +162,7 @@ pub(super) fn load<R: Read + Seek>(
         paths,
         home,
         explicit_paths,
+        embedded_prefixes,
         external: Vec::new(),
         containers: BTreeMap::new(),
     })
@@ -273,9 +300,22 @@ fn parse(bytes: &[u8], release: u16) -> Result<BTreeMap<String, String>> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Command {
+    // Older artifacts carry no target release in this section.
+    #[serde(default)]
+    release: Option<u16>,
     properties: BTreeMap<String, String>,
     args: Option<String>,
     system: Option<String>,
+}
+
+fn add_profile_defaults(system: &mut HashMap<String, String>, release: u16) {
+    use crate::java::properties::{PROFILE_KEYS, profile_value};
+
+    for &key in PROFILE_KEYS {
+        system.entry(key.to_owned()).or_insert_with(|| {
+            profile_value(key, i32::from(release)).expect("known Java profile property")
+        });
+    }
 }
 
 fn setting<'a>(
@@ -333,6 +373,9 @@ pub fn boot_arguments(
     env: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
     let command: Command = serde_json::from_slice(data).context("invalid Boot command metadata")?;
+    if let Some(release) = command.release {
+        add_profile_defaults(system, release);
+    }
     command.publish(system, env)?;
     let lookup = |key: &str| command.lookup(key, system, env);
     let mut args = Vec::new();
@@ -423,11 +466,26 @@ impl Launch {
         if self.paths.is_empty() || !(name.ends_with('/') || archive_name(name)) {
             return None;
         }
-        self.paths.iter().position(|prefix| {
-            name == prefix
-                || (!name.ends_with('/') && prefix.ends_with('/') && name.starts_with(prefix))
+        self.embedded_prefixes.iter().copied().find(|&priority| {
+            let prefix = &self.paths[priority];
+            name == prefix || (!name.ends_with('/') && name.starts_with(prefix))
         })
     }
+}
+
+// File.toURI keeps literal "." components, whereas both Path equality
+// and Url::from_file_path discard them. Keep the spelling only when needed.
+// File collapses repeated separators, including a trailing separator.
+fn dot_spelling(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    raw.split(std::path::is_separator)
+        .any(|part| part == ".")
+        .then(|| {
+            raw.split(std::path::is_separator)
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
 }
 
 // Indexed names use '/' between components. A separator sorts before
@@ -464,7 +522,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         let mut jar_roots = HashSet::new();
         // getURLs lists explicit paths, but class lookup expands manifests
         // immediately. A later explicit URL can already be in the lookup path.
-        let mut indexed = HashMap::<Url, String>::new();
+        let mut indexed = HashMap::<(Url, Option<String>), String>::new();
         let mut additions = Vec::new();
         let app_priority = self
             .launch
@@ -474,8 +532,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
             archives,
             containers: &mut self.launch.containers,
             manifests: HashMap::new(),
-            expanded_roots: HashSet::new(),
-            seen: HashSet::new(),
+            views: HashMap::new(),
+            next_member: 0,
         };
 
         for (priority, configured) in self.launch.paths.iter().enumerate() {
@@ -489,9 +547,13 @@ impl<R: Read + Seek> BinaryArchive<R> {
             if !self.launch.explicit_paths && path.is_absolute() {
                 continue;
             }
-            let candidate = home.join(path);
-            let path = fs::canonicalize(&candidate).unwrap_or(candidate);
-            if !self.launch.explicit_paths && !path.starts_with(&home) {
+            // Check the physical destination, but resolve manifest entries and
+            // identify loader URLs relative to the requested file name. The
+            // archive cache independently shares snapshots by canonical path.
+            let path = home.join(path);
+            let resolved = fs::canonicalize(&path);
+            if !self.launch.explicit_paths && !resolved.as_ref().is_ok_and(|p| p.starts_with(&home))
+            {
                 continue;
             }
             if let Some(prefix) = prefix {
@@ -506,7 +568,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 // Boot's jar:file:...!/ root is a distinct classpath URL
                 // from file:... even when they share the same ZIP snapshot.
                 if matches!(prefix, "" | "." | "./")
-                    && jar_roots.insert(path.clone())
+                    && jar_roots.insert((path.clone(), dot_spelling(&path)))
                     && let Some(name) = path.file_name()
                     && let Some((mut unit, dependency)) =
                         nested_paths
@@ -523,12 +585,12 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }
                 continue;
             }
-            if path.parent().is_none() {
+            if resolved.as_deref().unwrap_or(&path).parent().is_none() {
                 continue;
             }
             // A directory scan contributes its JAR URLs, but only an
             // explicit archive path also contributes the JAR's nested URLs.
-            let first_url = seen.insert(path.clone());
+            let first_url = seen.insert((path.clone(), dot_spelling(&path)));
             let mut entries = Vec::new();
             if first_url && path.is_dir() {
                 let (files, directory) = class_path::index_directory(path.clone());
@@ -544,7 +606,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 entries.push((path.clone(), Some((files, directory))));
                 entries.extend(
                     jars.into_iter()
-                        .filter(|jar| seen.insert(jar.clone()))
+                        .filter(|jar| seen.insert((jar.clone(), dot_spelling(jar))))
                         .map(|jar| (jar, None)),
                 );
             } else if first_url && archive_name(outer) {
@@ -557,10 +619,15 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     Url::from_file_path(&path)
                 }
                 .map_err(|()| anyhow::anyhow!("invalid external Boot path {}", path.display()))?;
-                let mut pending = vec![url.clone()];
+                let explicit = (url.clone(), dot_spelling(&path));
+                let mut pending = vec![url];
+                let mut spelling = explicit.1.clone();
                 while let Some(mut candidate) = pending.pop() {
                     let jar_fragment = class_path::take_jar_fragment(&mut candidate);
-                    if indexed.contains_key(&candidate) {
+                    // Manifest Class-Path URLs are resolved by URL.join, which
+                    // normalizes dot segments. Only the first URL is explicit.
+                    let key = (candidate.clone(), spelling.take());
+                    if indexed.contains_key(&key) {
                         continue;
                     }
                     let Some((file, directory)) = class_path::local_path(&candidate) else {
@@ -582,7 +649,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                         indexed.len(),
                         name.to_string_lossy()
                     );
-                    indexed.insert(candidate.clone(), origin.clone());
+                    indexed.insert(key, origin.clone());
                     if jar_fragment && target.release() < 17 {
                         continue;
                     }
@@ -598,7 +665,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     unit.path = origin;
                     additions.push((priority, unit, dependency));
                 }
-                if let Some(origin) = indexed.get(&url) {
+                if let Some(origin) = indexed.get(&explicit) {
                     self.launch.external.push((priority, origin.clone()));
                 }
             }
@@ -668,8 +735,16 @@ struct NestedPaths<'a> {
     archives: &'a mut class_path::Archives,
     containers: &'a mut BTreeMap<String, Arc<ContainerManifest>>,
     manifests: HashMap<PathBuf, Arc<ContainerManifest>>,
-    expanded_roots: HashSet<PathBuf>,
-    seen: HashSet<(PathBuf, String)>,
+    views: HashMap<(PathBuf, Option<String>), NestedView>,
+    next_member: usize,
+}
+
+// Distinct container URLs can share one ZIP and manifest. Each contributes
+// its own members in ZIP order, even when the paths differ only by "/./".
+#[derive(Default)]
+struct NestedView {
+    prefixes: HashSet<String>,
+    members: HashSet<String>,
 }
 
 impl NestedPaths<'_> {
@@ -682,12 +757,20 @@ impl NestedPaths<'_> {
         urls: &mut Vec<(usize, String)>,
         additions: &mut Vec<(usize, Unit, Dependency)>,
     ) -> Result<()> {
-        if self.expanded_roots.contains(path) {
-            // A full scan already contributed all JARs, but an explicit
-            // directory prefix can still expose its loose entries.
-            if matches!(prefix, "" | "." | "./") || archive_name(prefix) {
-                return Ok(());
-            }
+        let prefix = if matches!(prefix, "." | "./") {
+            ""
+        } else {
+            prefix
+        };
+        let view = self
+            .views
+            .entry((path.to_owned(), dot_spelling(path)))
+            .or_default();
+        // A full scan includes every archive but not loose directory roots.
+        if (archive_name(prefix) && view.prefixes.contains(""))
+            || !view.prefixes.insert(prefix.to_owned())
+        {
+            return Ok(());
         }
         let Some(snapshot) = self.archives.library(path)? else {
             return Ok(());
@@ -708,24 +791,17 @@ impl NestedPaths<'_> {
             self.manifests.insert(path.to_owned(), value.clone());
             value
         };
-        let prefix = if matches!(prefix, "." | "./") {
-            ""
-        } else {
-            prefix
-        };
-        if prefix.is_empty() {
-            self.expanded_roots.insert(path.to_owned());
-        }
         for i in 0..archive.len() {
             let member = archive.by_index_data(i)?;
             let name = member.name()?.into_owned();
             let directory = name.ends_with('/') && name == prefix;
             if !(directory || archive_name(&name) && name.starts_with(prefix))
-                || !self.seen.insert((path.to_owned(), name.clone()))
+                || !view.members.insert(name.clone())
             {
                 continue;
             }
-            let origin = format!("@external/nested/{}/{}", self.seen.len(), name);
+            self.next_member += 1;
+            let origin = format!("@external/nested/{}/{}", self.next_member, name);
             urls.push((priority, origin.clone()));
             let (mut unit, dependency) = if directory {
                 let (entries, version_resources) =

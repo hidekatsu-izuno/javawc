@@ -41,6 +41,7 @@ pub(super) fn link<T: 'static>(
         Import::DeleteFilesOnExit.name(),
         move |mut caller: Caller<'_, T>| {
             let state = runtime(caller.data_mut());
+            super::preferences::flush_pending(state);
             if let Some(paths) = state.delete_on_exit.0.take() {
                 for path in paths.into_iter().rev() {
                     if let Some(location) = Location::resolve(state, &path, 25) {

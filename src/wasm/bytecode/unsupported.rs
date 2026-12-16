@@ -1,5 +1,5 @@
 //! Compatibility classes exported by jdk.unsupported.
-mod allocate;
+pub(super) mod allocate;
 mod bulk;
 mod factory;
 mod fields;

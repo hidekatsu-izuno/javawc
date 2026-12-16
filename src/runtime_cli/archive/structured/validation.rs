@@ -1,21 +1,27 @@
 //! Local JAXP schema compilation and validation. Never resolve external schema hints.
+pub(super) mod locations;
+mod resolver;
 use super::*;
 use fastxml::schema::{Schema, Validator};
 
 fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> {
+    // DOMSource and decoded SAX input already have a namespace-aware tree.
+    if let Some(Node::Xml(xml)) = handle.data(caller)?.and_then(|v| v.downcast_ref::<Node>()) {
+        return Ok(xml.schema_source());
+    }
     let mut buffer = data::<Input, _>(caller, handle)?
         .lock()
         .expect("XML input buffer");
-    Ok(
-        match std::mem::replace(&mut *buffer, InputData::Bytes(Vec::new())) {
-            InputData::Bytes(bytes) => Some(bytes),
-            InputData::Chars(chars) => String::from_utf16(&chars).ok().map(String::into_bytes),
-        },
-    )
+    let input = std::mem::replace(&mut *buffer, InputData::Bytes(Vec::new()));
+    drop(buffer);
+    Ok(match input {
+        InputData::Bytes(bytes) => xml_input::document_bytes(bytes).map(|v| v.0),
+        InputData::Chars(chars) => String::from_utf16(&chars).ok().map(String::into_bytes),
+    })
 }
 
-fn compile(bytes: Vec<u8>) -> Option<Schema> {
-    let tree = fastxml::Parser::from(bytes.as_slice()).parse().ok()?;
+fn namespace(bytes: &[u8]) -> Option<String> {
+    let tree = fastxml::Parser::from_reader(bytes).parse().ok()?;
     let root = tree.get_root_element_ro().ok()?;
     if root.get_name() != "schema"
         || root.get_namespace_uri().as_deref() != Some("http://www.w3.org/2001/XMLSchema")
@@ -28,10 +34,166 @@ fn compile(bytes: Vec<u8>) -> Option<Schema> {
     }) {
         return None;
     }
+    Some(root.get_attribute("targetNamespace").unwrap_or_default())
+}
+
+fn compile(bytes: Vec<u8>) -> Option<Schema> {
+    namespace(&bytes)?;
     Schema::from_xsd(bytes).ok()
 }
 
+#[derive(Default)]
+struct Sources {
+    namespaces: std::collections::HashSet<String>,
+    builder: fastxml::schema::SchemaBuilder,
+}
+
+impl Sources {
+    fn add(&mut self, bytes: Vec<u8>) -> Option<()> {
+        let ns = namespace(&bytes)?;
+        // Xerces retains the first grammar per target namespace.
+        if self.namespaces.insert(ns) {
+            let uri = format!("urn:javawc:source:{}", self.namespaces.len());
+            self.builder = std::mem::take(&mut self.builder).add(uri, bytes);
+        }
+        Some(())
+    }
+}
+
+pub(super) struct Diagnostic {
+    pub message: Arc<str>,
+    pub position: (i32, i32),
+    pub ids: Option<locations::Ids>,
+}
+
+pub(super) fn position(line: Option<usize>, column: Option<usize>) -> (i32, i32) {
+    let number = |n: Option<usize>| n.and_then(|n| i32::try_from(n).ok()).unwrap_or(-1);
+    (number(line), number(column))
+}
+
+// Keep the report separate from the builder. Handlers can re-enter the
+// runtime, throw, or start another validation without sharing a cursor.
+pub(super) fn diagnostics(
+    bytes: &[u8],
+    schema: &Arc<Schema>,
+    source: &[locations::Span],
+) -> Option<Vec<Diagnostic>> {
+    use fastxml::error::ValidationErrorType;
+    let report = Validator::from(bytes).schema(schema.clone()).run().ok()?;
+    // fastxml treats a component-free schema as automatic detection.
+    // JAXP's explicit empty Source[] still requires a declared root.
+    if report.is_valid() && schema.elements_ns.is_empty() {
+        return Some(vec![Diagnostic {
+            message: Arc::from("Cannot find the declaration of the root element"),
+            ids: source.first().and_then(|span| span.ids(false)),
+            position: source.first().map_or((-1, -1), |span| span.start),
+        }]);
+    }
+    let mut errors = Vec::new();
+    if report.is_valid() {
+        return Some(errors);
+    }
+    let mut parsed = Vec::new();
+    if locations::track(bytes, &mut parsed, |_| Ok(())).is_err() {
+        parsed.clear();
+    }
+    for error in report.errors() {
+        let (position, ids) = locations::locate(error, &parsed, source);
+        errors.push(Diagnostic {
+            message: error.message.clone(),
+            ids: ids.clone(),
+            position,
+        });
+        // Xerces reports both the failed datatype/facet and the enclosing
+        // element whose simple content failed that constraint.
+        if (matches!(
+            error.error_type,
+            ValidationErrorType::InvalidTextContent | ValidationErrorType::FacetViolation
+        ) || (error.error_type == ValidationErrorType::InvalidContent
+            && error.message.starts_with("invalid content for element")))
+            && let Some(name) = &error.node_name
+        {
+            errors.push(Diagnostic {
+                ids,
+                message: Arc::from(format!("Invalid value for element '{name}'")),
+                position,
+            });
+        }
+    }
+    Some(errors)
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    resolver::link(linker)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaCheck.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         schema: Handle,
+         dom: i32|
+         -> Result<(Option<Handle>, i32)> {
+            let schema = data::<Arc<Schema>, _>(&caller, &schema)?;
+            let errors = if dom != 0 {
+                let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
+                    return Ok((None, -1));
+                };
+                xml.apply_schema(schema)
+            } else {
+                input(&caller, &handle)?.and_then(|bytes| diagnostics(&bytes, schema, &[]))
+            };
+            let Some(errors) = errors else {
+                return Ok((None, -1));
+            };
+            if errors.is_empty() {
+                return Ok((None, 0));
+            }
+            let count = i32::try_from(errors.len())?;
+            Ok((Some(ExternRef::new(&mut caller, errors)?), count))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaLocation.name(),
+        |caller: Caller<'_, T>, report: Handle, index: i32, column: i32| -> Result<i32> {
+            let position = data::<Vec<Diagnostic>, _>(&caller, &report)?
+                .get(usize::try_from(index)?)
+                .context("schema diagnostic index")?
+                .position;
+            Ok(if column == 0 { position.0 } else { position.1 })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaDiagnosticId.name(),
+        |mut caller: Caller<'_, T>,
+         report: Handle,
+         index: i32,
+         field: i32,
+         template: GuestArray| {
+            let ids = data::<Vec<Diagnostic>, _>(&caller, &report)?
+                .get(usize::try_from(index)?)
+                .context("schema diagnostic index")?
+                .ids
+                .clone();
+            ids.as_ref()
+                .and_then(|pair| pair[usize::from(field != 0)].as_ref())
+                .map(|s| char_array(&mut caller, &template, s.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaDiagnostic.name(),
+        |mut caller: Caller<'_, T>, report: Handle, index: i32, template: GuestArray| {
+            let message = data::<Vec<Diagnostic>, _>(&caller, &report)?
+                .get(usize::try_from(index)?)
+                .context("schema diagnostic index")?
+                .message
+                .clone();
+            char_array(&mut caller, &template, message.encode_utf16())
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::XmlSchemaCompile.name(),
@@ -40,6 +202,53 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .and_then(compile)
                 .map(|schema| ExternRef::new(&mut caller, Arc::new(schema)))
                 .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaSources.name(),
+        |mut caller: Caller<'_, T>, prior: Option<Handle>, handle: Option<Handle>, last: i32| {
+            let mut sources = if let Some(prior) = prior {
+                std::mem::take(
+                    &mut *data::<Mutex<Sources>, _>(&caller, &prior)?
+                        .lock()
+                        .expect("schema sources"),
+                )
+            } else {
+                Sources::default()
+            };
+            if let Some(handle) = handle
+                && input(&caller, &handle)?
+                    .and_then(|bytes| sources.add(bytes))
+                    .is_none()
+            {
+                return Ok(None);
+            }
+            if last == 0 {
+                return Ok(Some(ExternRef::new(&mut caller, Mutex::new(sources))?));
+            }
+            let schema = if sources.namespaces.is_empty() {
+                Schema::builtin()
+            } else if let Ok(schema) = sources.builder.resolve() {
+                schema
+            } else {
+                return Ok(None);
+            };
+            Ok(Some(ExternRef::new(&mut caller, Arc::new(schema))?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::XmlSchemaApply.name(),
+        |caller: Caller<'_, T>, handle: Handle, schema: Handle| -> Result<i32> {
+            let schema = data::<Arc<Schema>, _>(&caller, &schema)?;
+            let Node::Xml(xml) = data::<Node, _>(&caller, &handle)? else {
+                return Ok(0);
+            };
+            Ok(i32::from(
+                xml.apply_schema(schema)
+                    .is_some_and(|errors| errors.is_empty()),
+            ))
         },
     )?;
     linker.func_wrap(
@@ -57,7 +266,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .max_errors(1)
                     .run()
                 {
-                    Ok(report) => i32::from(report.is_valid()),
+                    Ok(report) => i32::from(report.is_valid() && !schema.elements_ns.is_empty()),
                     Err(_) => -1,
                 },
             )

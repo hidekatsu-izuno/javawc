@@ -498,18 +498,7 @@ fn configured_provider<R: Read + Seek>(
         "(Ljava/lang/String;)Ljava/lang/Class;",
         linker,
     )?;
-    let lookup = virtual_call(
-        Builtin::Class,
-        "getConstructor",
-        "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
-        linker,
-    )?;
-    let constructor = MethodRef {
-        class: Builtin::ReflectConstructor.name().into(),
-        name: "newInstance".into(),
-        descriptor: "([Ljava/lang/Object;)Ljava/lang/Object;".into(),
-    };
-    let instantiate = linker.virtual_call(class, &constructor, false)?.0;
+    let (lookup, instantiate) = linker.no_arg_constructor(class, true)?;
     linker.classes.load("[Ljava/lang/Class;")?;
     let refs = linker
         .classes

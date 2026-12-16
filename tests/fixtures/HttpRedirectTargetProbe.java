@@ -17,5 +17,18 @@ public class HttpRedirectTargetProbe {
             System.out.println(client.send(request, HttpResponse.BodyHandlers.ofString()).body());
             System.out.println(client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join().body());
         }
+        for (String key : new String[]{"see-other", "temporary"}) {
+            var publisher = HttpRequest.BodyPublishers.ofString("payload");
+            HttpRequest request = HttpRequest.newBuilder(URI.create(base + key))
+                    .method("GET", publisher).build();
+            for (HttpResponse<String> response : java.util.List.of(
+                    client.send(request, HttpResponse.BodyHandlers.ofString()),
+                    client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join())) {
+                System.out.println(key + " " + response.request().method() + " "
+                        + (response.request().bodyPublisher().orElse(null) == publisher) + " "
+                        + (response.previousResponse().get().request().bodyPublisher().get() == publisher)
+                        + " " + response.body());
+            }
+        }
     }
 }

@@ -10,6 +10,10 @@ use wasmtime::{Caller, Linker, Result};
 
 use super::{GuestArray, Location, Runtime, absolute, cwd, units};
 
+pub(super) fn set_mode(location: Location, mode: i32) -> bool {
+    platform::apply(location, abi::SET_MODE, false, mode).is_ok()
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,

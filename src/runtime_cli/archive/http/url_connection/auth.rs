@@ -45,7 +45,8 @@ pub(super) struct State {
     done: bool,
     pending: Option<Challenge>,
     credential: Option<Entry>,
-    attempts: u32,
+    pub(super) attempts: usize,
+    pub(super) exhausted: bool,
     pub(super) body: Option<RequestBody>,
 }
 
@@ -84,7 +85,7 @@ impl State {
 
 impl Target {
     fn from_address(address: &str) -> Option<Self> {
-        let uri = url_uri(address)?;
+        let uri = url_input::transport_uri(address)?;
         let scheme = uri.scheme_str()?;
         let port = uri
             .port_u16()
@@ -239,17 +240,19 @@ fn step(
 }
 
 fn retry(connection: &mut Connection, entry: Entry) -> bool {
-    const MAX_ATTEMPTS: u32 = 20;
-    if let Some(Ok(previous)) = connection.response.take() {
+    if let Some(Ok(previous)) = &connection.response {
         previous.body.close();
     }
     connection.connected = false;
     connection.auth.attempts += 1;
-    if connection.auth.attempts >= MAX_ATTEMPTS {
+    if connection.auth.attempts >= connection.redirect_limit {
         connection.auth.finish();
-        connection.response = Some(Err(abi::url_auth::TOO_MANY_ATTEMPTS));
+        // The final challenge is still visible through getResponseCode()
+        // and the header accessors. Only reading the body reports exhaustion.
+        connection.auth.exhausted = true;
         return false;
     }
+    connection.response = None;
     connection.auth.credential = Some(entry);
     true
 }

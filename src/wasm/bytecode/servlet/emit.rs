@@ -469,6 +469,32 @@ impl Method {
             }
             Op::Options => super::methods::options(class, linker, &mut code)?,
             Op::TraceDisabled => reject_trace(class, linker, &mut code)?,
+            Op::RestResourceIndex => {
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                for index in 0..3 {
+                    code.extend(standard::text(index, string, chars));
+                }
+                code.push(W::Call(linker.import(Import::RestResourceIndex)));
+            }
+            Op::RestResponseMedia => {
+                let chars = linker.classes.load("[C")?;
+                let string = linker.runtime_string();
+                code.extend(standard::text(0, string, chars));
+                code.extend(standard::text(1, string, chars));
+                code.extend([
+                    W::Call(linker.import(Import::RestResponseMedia)),
+                    W::LocalTee(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(NULL_REF),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::StructNew(string),
+                    W::End,
+                ]);
+                locals.push(PAYLOAD);
+            }
             Op::Text(kind, name) => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();

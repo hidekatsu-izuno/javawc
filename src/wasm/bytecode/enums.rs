@@ -170,6 +170,10 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),
         Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
         Builtin::Xpath(super::xpath::Class::ResultType)=>Some(super::xpath::NAMES),
+        Builtin::RowMeta(super::rowmeta::Class::RowIdLifetime) => Some(&[
+            "ROWID_UNSUPPORTED", "ROWID_VALID_OTHER", "ROWID_VALID_SESSION",
+            "ROWID_VALID_TRANSACTION", "ROWID_VALID_FOREVER",
+        ]),
         Builtin::RowMeta(super::rowmeta::Class::JdbcType)=>Some(super::rowmeta::JDBC_TYPES),
         Builtin::Catalog(c) if !c.constants().is_empty() => Some(c.constants()),
         Builtin::Serialization(super::resource::serialization::Class::FilterStatus)

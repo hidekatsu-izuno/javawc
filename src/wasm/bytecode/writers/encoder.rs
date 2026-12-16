@@ -50,13 +50,10 @@ fn open_encoder<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    let import = if strict {
-        Import::StreamWriterOpenStrict
-    } else {
-        Import::StreamWriterOpen
-    };
     code.extend([
-        W::Call(linker.import(import)),
+        W::I32Const(i32::from(strict)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::StreamWriterFor)),
         W::LocalTee(local),
         W::RefIsNull,
         W::If(BlockType::Empty),

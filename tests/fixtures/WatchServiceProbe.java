@@ -5,6 +5,19 @@ import java.util.concurrent.TimeUnit;
 import static java.nio.file.StandardWatchEventKinds.*;
 
 public class WatchServiceProbe {
+    static final class CustomKind implements WatchEvent.Kind<Path> {
+        public String name() { return "ENTRY_CREATE"; }
+        public Class<Path> type() { return Path.class; }
+    }
+    static void invalid(Path dir, WatchService service, WatchEvent.Kind<?>... kinds) throws Exception {
+        try {
+            dir.register(service, kinds);
+            throw new AssertionError("invalid kind accepted");
+        } catch (UnsupportedOperationException | IllegalArgumentException | NullPointerException e) {
+            System.out.println(e.getClass().getSimpleName() + "/" + e.getMessage());
+        }
+    }
+
     static void event(WatchService service, WatchKey expected, WatchEvent.Kind<Path> kind, String file)
             throws Exception {
         WatchKey key = service.poll(2, TimeUnit.SECONDS);
@@ -36,6 +49,9 @@ public class WatchServiceProbe {
         Path dir = Files.createDirectory(Paths.get("watched"));
         Path file = dir.resolve("sample-あ");
         System.out.println(ENTRY_CREATE + "/" + (ENTRY_CREATE.type() == Path.class) + "/" + (OVERFLOW.type() == Object.class));
+        invalid(dir, service, OVERFLOW);
+        invalid(dir, service, ENTRY_CREATE, null);
+        invalid(dir, service, new CustomKind());
         WatchKey key = dir.register(service, ENTRY_CREATE, ENTRY_DELETE);
         System.out.println(key.isValid() + "/" + (key.watchable() == dir) + "/" + (service.poll() == null));
         System.out.println(service.poll(3, TimeUnit.MILLISECONDS) == null);

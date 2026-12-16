@@ -3,28 +3,59 @@
 use super::*;
 use openssl::dh::Dh;
 
-pub(super) fn generate(size: u32) -> std::result::Result<PKey<Private>, ErrorStack> {
-    let p = match size {
-        768 => BigNum::get_rfc2409_prime_768(),
-        1024 => BigNum::get_rfc2409_prime_1024(),
-        1536 => BigNum::get_rfc3526_prime_1536(),
-        2048 => BigNum::get_rfc3526_prime_2048(),
-        3072 => BigNum::get_rfc3526_prime_3072(),
-        4096 => BigNum::get_rfc3526_prime_4096(),
-        6144 => BigNum::get_rfc3526_prime_6144(),
-        8192 => BigNum::get_rfc3526_prime_8192(),
-        _ => return Err(ErrorStack::get()),
-    }?;
-    PKey::from_dh(Dh::from_pqg(p, None, BigNum::from_u32(2)?)?.generate_key()?)
+use crate::runtime_cli::archive::http::units;
+
+const DIGESTS: &[&str] = &[
+    "PBKDF2WithHmacSHA1",
+    "PBKDF2WithHmacSHA224",
+    "PBKDF2WithHmacSHA256",
+    "PBKDF2WithHmacSHA384",
+    "PBKDF2WithHmacSHA512",
+    "PBKDF2WithHmacSHA512/224",
+    "PBKDF2WithHmacSHA512/256",
+];
+
+const PASSWORDS: &[&str] = &[
+    "PBEWithMD5AndDES",
+    "PBEWithMD5AndTripleDES",
+    "PBEWithSHA1AndDESede",
+    "PBEWithSHA1AndRC2_40",
+    "PBEWithSHA1AndRC2_128",
+    "PBEWithSHA1AndRC4_40",
+    "PBEWithSHA1AndRC4_128",
+    "PBEWithHmacSHA1AndAES_128",
+    "PBEWithHmacSHA224AndAES_128",
+    "PBEWithHmacSHA256AndAES_128",
+    "PBEWithHmacSHA384AndAES_128",
+    "PBEWithHmacSHA512AndAES_128",
+    "PBEWithHmacSHA512/224AndAES_128",
+    "PBEWithHmacSHA512/256AndAES_128",
+    "PBEWithHmacSHA1AndAES_256",
+    "PBEWithHmacSHA224AndAES_256",
+    "PBEWithHmacSHA256AndAES_256",
+    "PBEWithHmacSHA384AndAES_256",
+    "PBEWithHmacSHA512AndAES_256",
+    "PBEWithHmacSHA512/224AndAES_256",
+    "PBEWithHmacSHA512/256AndAES_256",
+];
+
+fn lookup(names: &[&str], name: &str, release: i32) -> Option<i32> {
+    names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(name) && (release >= 21 || !n.contains('/')))
+        .map(|i| i as i32)
 }
 
-const DIGESTS: [(&str, fn() -> MessageDigest); 5] = [
-    ("PBKDF2WithHmacSHA1", MessageDigest::sha1),
-    ("PBKDF2WithHmacSHA224", MessageDigest::sha224),
-    ("PBKDF2WithHmacSHA256", MessageDigest::sha256),
-    ("PBKDF2WithHmacSHA384", MessageDigest::sha384),
-    ("PBKDF2WithHmacSHA512", MessageDigest::sha512),
-];
+fn utf8_password<T>(
+    caller: &mut Caller<'_, T>,
+    password: &GuestArray,
+) -> Result<Zeroizing<String>> {
+    let chars = Zeroizing::new(units(caller, password)?);
+    // StandardCharsets.UTF_8 replaces unpaired surrogates with '?'.
+    let mut out = Zeroizing::new(String::with_capacity(chars.len() * 3));
+    out.extend(char::decode_utf16(chars.iter().copied()).map(|ch| ch.unwrap_or('?')));
+    Ok(out)
+}
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -86,11 +117,39 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::DesMaterial.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray, offset: i32, size: i32, op: i32| {
+            if !matches!(size, 8 | 24) || offset < 0 || offset > input.len(&caller)? as i32 - size {
+                return Ok((None, -1));
+            }
+            let mut bytes = read_bytes(&mut caller, &input, offset, size)?;
+            match op {
+                jca::DES_PARITY => {
+                    return Ok((None, bytes.iter().all(|b| b.count_ones() % 2 == 1) as i32));
+                }
+                jca::DES_WEAK if size == 8 => {
+                    // DESKeySpec compares the original bytes, including the parity bits.
+                    let value = u64::from_be_bytes(bytes[..].try_into()?);
+                    return Ok((None, WEAK_KEYS.contains(&value) as i32));
+                }
+                jca::DES_ADJUST => {
+                    for byte in bytes.iter_mut() {
+                        *byte ^= (byte.count_ones() as u8 & 1) ^ 1;
+                    }
+                }
+                jca::DES_COPY => {}
+                _ => return Ok((None, -1)),
+            }
+            Ok((Some(bytes_array(&mut caller, &input, &bytes)?), 0))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::PbkdfOpen.name(),
         |mut caller: Caller<'_, T>,
          name: GuestArray,
          provider: Option<GuestArray>,
-         _release: i32| {
+         release: i32| {
             if let Some(provider) = provider {
                 let name = string(&mut caller, &provider)?;
                 if !known_provider(&name) {
@@ -101,15 +160,88 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
             }
             let name = string(&mut caller, &name)?;
+            let upper = name.to_ascii_uppercase();
+            let name = match upper
+                .strip_prefix("OID.")
+                .filter(|n| n.starts_with("1."))
+                .unwrap_or(&upper)
+            {
+                "DES" => return Ok((sig::OK, jca::DES_FACTORY)),
+                "DESEDE" | "TRIPLEDES" => return Ok((sig::OK, jca::DESEDE_FACTORY)),
+                "PBE" => PASSWORDS[0],
+                "1.2.840.113549.1.5.12" => DIGESTS[0],
+                "1.2.840.113549.1.5.3" => PASSWORDS[0],
+                "1.2.840.113549.1.12.1.3" => PASSWORDS[2],
+                "1.2.840.113549.1.12.1.6" => PASSWORDS[3],
+                "1.2.840.113549.1.12.1.5" => PASSWORDS[4],
+                "1.2.840.113549.1.12.1.2" => PASSWORDS[5],
+                "1.2.840.113549.1.12.1.1" => PASSWORDS[6],
+                _ => &name,
+            };
             Ok(
-                match DIGESTS
-                    .iter()
-                    .position(|(n, _)| n.eq_ignore_ascii_case(&name))
+                match lookup(DIGESTS, name, release)
+                    .or_else(|| lookup(PASSWORDS, name, release).map(|i| jca::PBE_FACTORY + i))
                 {
-                    Some(i) => (sig::OK, i as i32),
+                    Some(i) => (sig::OK, i),
                     None => (sig::ALGORITHM, 0),
                 },
             )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SecretKeyName.name(),
+        |mut caller: Caller<'_, T>, kind: i32, template: GuestArray| {
+            let name = if kind >= jca::PBE_FACTORY {
+                PASSWORDS.get((kind - jca::PBE_FACTORY) as usize)
+            } else {
+                DIGESTS.get(kind as usize)
+            }
+            .context("unknown secret key algorithm")?;
+            char_array(&mut caller, &template, name.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PbePassword.name(),
+        |mut caller: Caller<'_, T>, chars: GuestArray, template: GuestArray, release: i32| {
+            if release < 25 {
+                let units = Zeroizing::new(units(&mut caller, &chars)?);
+                if units.as_slice() != [0] && !units.iter().all(|c| (32..=126).contains(c)) {
+                    return Ok(None);
+                }
+                let bytes = Zeroizing::new(units.iter().map(|&c| c as u8).collect::<Vec<_>>());
+                return Ok(Some(bytes_array(&mut caller, &template, &bytes)?));
+            }
+            let password = utf8_password(&mut caller, &chars)?;
+            Ok(Some(bytes_array(
+                &mut caller,
+                &template,
+                password.as_bytes(),
+            )?))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::PbeRecover.name(),
+        |mut caller: Caller<'_, T>,
+         algorithm: GuestArray,
+         format: GuestArray,
+         bytes: GuestArray,
+         template: GuestArray,
+         release: i32| {
+            if lookup(PASSWORDS, &string(&mut caller, &algorithm)?, release).is_none()
+                || !string(&mut caller, &format)?.eq_ignore_ascii_case("RAW")
+            {
+                return Ok(None);
+            }
+            let len = bytes.len(&caller)? as i32;
+            let data = read_bytes(&mut caller, &bytes, 0, len)?;
+            Ok(Some(char_array(
+                &mut caller,
+                &template,
+                data.iter().map(|b| u16::from(b & 127)),
+            )?))
         },
     )?;
     linker.func_wrap(
@@ -122,13 +254,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          iterations: i32,
          bits: i32,
          template: GuestArray| {
-            let Some((_, digest)) = DIGESTS.get(kind as usize) else {
+            let Some(digest) = DIGESTS
+                .get(kind as usize)
+                .and_then(|n| n.strip_prefix("PBKDF2WithHmac"))
+                .and_then(hash_name)
+                .and_then(MessageDigest::from_name)
+            else {
                 return Ok(None);
             };
             if iterations <= 0 || bits <= 0 {
                 return Ok(None);
             }
-            let password = Zeroizing::new(string(&mut caller, &password)?);
+            let password = utf8_password(&mut caller, &password)?;
             let len = salt.len(&caller)? as i32;
             let salt = read_bytes(&mut caller, &salt, 0, len)?;
             let mut derived = Zeroizing::new(vec![0u8; (bits / 8) as usize]);
@@ -136,7 +273,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 password.as_bytes(),
                 &salt,
                 iterations as usize,
-                digest(),
+                digest,
                 &mut derived,
             )
             .is_err()
@@ -148,3 +285,23 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     Ok(())
 }
+
+// Four weak keys and six semi-weak pairs from DESKeySpec.
+const WEAK_KEYS: [u64; 16] = [
+    0x0101010101010101,
+    0xfefefefefefefefe,
+    0x1f1f1f1f0e0e0e0e,
+    0xe0e0e0e0f1f1f1f1,
+    0x01fe01fe01fe01fe,
+    0x1fe01fe00ef10ef1,
+    0x01e001e001f101f1,
+    0x1ffe1ffe0efe0efe,
+    0x011f011f010e010e,
+    0xe0fee0fef1fef1fe,
+    0xfe01fe01fe01fe01,
+    0xe01fe01ff10ef10e,
+    0xe001e001f101f101,
+    0xfe1ffe1ffe0efe0e,
+    0x1f011f010e010e01,
+    0xfee0fee0fef1fef1,
+];

@@ -1,11 +1,12 @@
 //! Incremental validation of the internal DTD alongside fastxml's event parser.
 //!
 //! Fastxml validates DOCTYPE syntax internally and omits it from the public
-//! event stream. Observe only a bounded decoded prefix until the first element.
+//! event stream. Load the grammar from the same prolog passed to fastxml.
 
 mod grammar;
+mod types;
 
-use std::{borrow::Cow, cell::RefCell, io, io::Read};
+use std::{borrow::Cow, io};
 
 use fastxml::event::XmlEvent;
 use javawc::wasm::archive_runtime::sax as abi;
@@ -13,48 +14,13 @@ use javawc::wasm::archive_runtime::sax as abi;
 use grammar::{Content, Grammar};
 
 type SendEvent<'a> = dyn FnMut(i32, &[String], i32, i32) -> io::Result<()> + 'a;
-const MAX_PROLOG: usize = 256 * 1024;
-
-#[derive(Default)]
-pub(super) struct Prolog {
-    bytes: Vec<u8>,
-    done: bool,
-}
-
-pub(super) struct Observe<'a, R> {
-    pub(super) input: R,
-    pub(super) prolog: Option<&'a RefCell<Prolog>>,
-}
-
-impl<R: Read> Read for Observe<'_, R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let n = self.input.read(buffer)?;
-        if let Some(prolog) = self.prolog {
-            let mut prolog = prolog.borrow_mut();
-            if !prolog.done {
-                let remaining = MAX_PROLOG - prolog.bytes.len();
-                prolog.bytes.extend_from_slice(&buffer[..n.min(remaining)]);
-            }
-        }
-        Ok(n)
-    }
-}
-
-impl Prolog {
-    fn grammar(&mut self) -> io::Result<Option<Grammar>> {
-        self.done = true;
-        let bytes = std::mem::take(&mut self.bytes);
-        let prefix = std::str::from_utf8(&bytes)
-            .unwrap_or_else(|error| std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap());
-        Grammar::parse(prefix)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Validator {
     grammar: Option<Grammar>,
     initialized: bool,
     elements: Vec<Element>,
+    types: types::State,
+    flags: i32,
 }
 
 struct Element {
@@ -65,15 +31,30 @@ struct Element {
 
 pub(super) enum Event {
     Unchanged,
-    Attributes(Vec<(String, String)>, Vec<String>),
+    Attributes(Vec<(String, String)>, Vec<(String, &'static str)>),
     Whitespace,
 }
 
 impl Validator {
+    pub(super) fn new(flags: i32) -> Self {
+        Self {
+            flags,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn load(&mut self, prefix: &[u8], resolved: bool) -> io::Result<()> {
+        self.grammar = Grammar::parse(
+            std::str::from_utf8(prefix).map_err(io::Error::other)?,
+            resolved,
+        )?;
+        Ok(())
+    }
+
     pub(super) fn accept(
         &mut self,
         event: &XmlEvent,
-        prolog: &RefCell<Prolog>,
+        injected: usize,
         send: &mut SendEvent<'_>,
     ) -> io::Result<Event> {
         match event {
@@ -98,8 +79,14 @@ impl Validator {
                 let mut error =
                     |message: String| send(abi::VALIDITY_ERROR, &[message], line, column);
                 if !self.initialized {
-                    self.grammar = prolog.borrow_mut().grammar()?;
                     self.initialized = true;
+                    if let Some(grammar) = &self.grammar {
+                        types::declarations(
+                            grammar,
+                            self.flags & abi::LEGACY_DTD_ERRORS != 0,
+                            &mut error,
+                        )?;
+                    }
                     let root = self.grammar.as_ref().map(|grammar| grammar.root.as_str());
                     if root != Some(&name) {
                         let root = root.unwrap_or("null");
@@ -138,40 +125,40 @@ impl Validator {
                     .iter()
                     .map(|(name, value)| (Cow::Borrowed(name.as_str()), value.as_str()))
                     .collect();
-                present.extend(namespace_decls.iter().map(|namespace| {
-                    let key = if namespace.prefix().is_empty() {
-                        Cow::Borrowed("xmlns")
-                    } else {
-                        Cow::Owned(format!("xmlns:{}", namespace.prefix()))
-                    };
-                    (key, namespace.uri())
-                }));
-                let declared = grammar.attributes.get(&name).map_or(&[][..], Vec::as_slice);
-                for (key, default) in declared {
-                    let actual = present
+                present.extend(
+                    namespace_decls[..namespace_decls.len() - injected]
                         .iter()
-                        .find(|(name, _)| name == key.as_str())
-                        .map(|(_, value)| *value);
-                    match (actual, default) {
-                        (None, grammar::Attribute::Required) => error(format!(
-                            "Attribute \"{key}\" is required and must be specified for element type \"{name}\"."
-                        ))?,
-                        (
-                            None,
-                            grammar::Attribute::Default(value) | grammar::Attribute::Fixed(value),
-                        ) => {
-                            defaults.push((key.clone(), value.clone()));
-                        }
-                        (Some(actual), grammar::Attribute::Fixed(value)) if actual != value => {
+                        .map(|namespace| {
+                            let key = if namespace.prefix().is_empty() {
+                                Cow::Borrowed("xmlns")
+                            } else {
+                                Cow::Owned(format!("xmlns:{}", namespace.prefix()))
+                            };
+                            (key, namespace.uri())
+                        }),
+                );
+                let declared = grammar.attributes.get(&name).map_or(&[][..], Vec::as_slice);
+                for a in declared {
+                    let key = a.rule.name.as_ref();
+                    if !present.iter().any(|(n, _)| n == key) {
+                        if a.required {
                             error(format!(
-                                "Attribute \"{key}\" with value \"{actual}\" must have a value of \"{value}\"."
+                                "Attribute \"{key}\" is required and must be specified for element type \"{name}\"."
                             ))?;
+                        } else if let Some(value) = &a.rule.default {
+                            defaults.push((key.to_owned(), value.to_string()));
                         }
-                        _ => {}
                     }
                 }
-                for (key, _) in &present {
-                    if !declared.iter().any(|(name, _)| name == key.as_ref()) {
+                for (key, value) in present
+                    .iter()
+                    .map(|(k, v)| (k.as_ref(), *v))
+                    .chain(defaults.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+                {
+                    if let Some(a) = declared.iter().find(|a| a.rule.name.as_ref() == key) {
+                        self.types
+                            .check(a, value, grammar, self.flags, &mut error)?;
+                    } else {
                         error(format!(
                             "Attribute \"{key}\" must be declared for element type \"{name}\"."
                         ))?;
@@ -185,10 +172,14 @@ impl Validator {
                 if !declared.is_empty() {
                     return Ok(Event::Attributes(
                         defaults,
-                        declared.iter().map(|(name, _)| name.clone()).collect(),
+                        declared
+                            .iter()
+                            .map(|a| (a.rule.name.to_string(), a.rule.kind))
+                            .collect(),
                     ));
                 }
             }
+            XmlEvent::Eof => self.types.finish(self.flags, send)?,
             XmlEvent::EndElement { .. } => {
                 let Some(element) = self.elements.pop() else {
                     return Ok(Event::Unchanged);

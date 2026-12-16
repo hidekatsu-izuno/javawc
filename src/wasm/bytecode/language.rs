@@ -695,6 +695,8 @@ pub(super) const CHAR_SEQUENCE_METHODS: &[(&str, &str)] = &[
     ("subSequence", "(II)Ljava/lang/CharSequence;"),
     ("toString", "()Ljava/lang/String;"),
     ("isEmpty", "()Z"),
+    ("chars", "()Ljava/util/stream/IntStream;"),
+    ("codePoints", "()Ljava/util/stream/IntStream;"),
 ];
 
 #[derive(Clone, Copy)]
@@ -708,6 +710,7 @@ pub(super) enum Method {
         system: bool,
     },
     SequenceIsEmpty,
+    SequenceStream(bool),
     SequenceGetChars,
     CharCount,
     CodePointRange {
@@ -1669,6 +1672,18 @@ impl Method {
         ),
         (
             Builtin::Language(Class::CharSequence),
+            "chars",
+            "()Ljava/util/stream/IntStream;",
+            Self::SequenceStream(false),
+        ),
+        (
+            Builtin::Language(Class::CharSequence),
+            "codePoints",
+            "()Ljava/util/stream/IntStream;",
+            Self::SequenceStream(true),
+        ),
+        (
+            Builtin::Language(Class::CharSequence),
             "isEmpty",
             "()Z",
             Self::SequenceIsEmpty,
@@ -2457,6 +2472,7 @@ impl Method {
                 }
                 Self::Package(package::Method::Caller(_)) => STATIC,
                 Self::SequenceIsEmpty
+                | Self::SequenceStream(_)
                 | Self::SequenceGetChars
                 | Self::VersionComponent(_)
                 | Self::VersionToString
@@ -2682,6 +2698,9 @@ impl Method {
             }
             Self::SystemSecurityManager(set) => {
                 super::security_domain::manager::system_manager(set, linker, &mut code);
+            }
+            Self::SequenceStream(points) => {
+                super::streams::sequence_stream(points, linker, &mut code);
             }
             Self::SequenceIsEmpty => {
                 let length = super::documents::virtual_call(

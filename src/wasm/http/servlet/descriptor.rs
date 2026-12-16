@@ -2,6 +2,7 @@
 
 mod pages;
 mod security_constraints;
+mod tomcat;
 
 use crate::java::classfile::JakartaNamespace;
 use std::collections::{HashMap, HashSet};
@@ -615,6 +616,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     resources.extend(initializers::application_services(archive, remap)?);
     let libraries = Libraries::read(&resources, archive.target_release())?;
     let mut annotated_servlets = Vec::new();
+    let mut generated = std::collections::BTreeMap::new();
     let mut deployment_annotations = false;
     let mut initializers = Vec::new();
     let mut settings = Deployment::read(
@@ -630,7 +632,8 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
                 return Ok(DeploymentAnnotations::default());
             }
             deployment_annotations = true;
-            let annotations = super::binary_annotations::scan(archive, &libraries, namespace)?;
+            let annotations =
+                super::binary_annotations::scan(archive, &libraries, namespace, &mut generated)?;
             annotated_servlets.extend(
                 annotations
                     .servlets
@@ -660,8 +663,12 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
         },
     )
     .map_err(|error| invalid(format!("reading web resources: {error:#}")))?;
-    pages::translate(archive, &mut settings, &mut web)
+    let tomcat = tomcat::read(&web, &mut settings.context_params)?;
+    pages::translate(archive, &mut settings, &mut web, &mut generated)
         .map_err(|error| invalid(format!("translating JSP: {error:#}")))?;
+    archive
+        .add_servlet_classes(generated)
+        .map_err(|error| invalid(format!("adding generated servlets: {error:#}")))?;
     let descriptor_security = security_constraints::policies(
         &settings.security_constraints,
         &settings.security_roles,
@@ -741,6 +748,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     let async_servlets = async_slots(&settings.servlets)?;
     let async_filters = async_slots(&settings.filters)?;
     let (cookies, urls) = sessions.tracking_modes.unwrap_or((true, true));
+    let cookies = cookies && tomcat.cookies.unwrap_or(true);
     use archive_runtime::servlet_context_settings::{TRACK_COOKIE, TRACK_URL};
     let session_tracking_modes =
         (i32::from(cookies) * TRACK_COOKIE) | (i32::from(urls) * TRACK_URL);
@@ -793,6 +801,7 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
             session_cookie_attributes,
         },
         mappings: ServletMappings {
+            tomcat,
             routes,
             names,
             error_pages,

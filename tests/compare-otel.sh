@@ -14,7 +14,7 @@ for src in tests/fixtures/otel/*Probe.java; do
     javac --release 8 -Xlint:-options -cp "$cp" -d "$work/$probe" "$src"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     "$java" -cp "$work/app.jar:$cp" "$probe" >"$work/reference"
-    "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    "$cli" compile --enable-opentelemetry --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run "$work/app.wasm" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
     echo "PASS $probe (Java $release)"

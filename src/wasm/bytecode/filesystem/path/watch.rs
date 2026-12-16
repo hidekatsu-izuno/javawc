@@ -286,6 +286,19 @@ fn find_key<R: Read + Seek>(
     code.extend([W::LocalSet(cursor), W::Br(0), W::End, W::End]);
 }
 
+fn check_open<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend(field(linker.classes.load_builtin(ty(Linux)), local, 0));
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(0),
+        W::I32Const(op::CHECK_OPEN),
+        W::Call(linker.import(Import::WatchAction)),
+        W::If(BlockType::Empty),
+    ]);
+    throw(ty(Closed), linker, code);
+    code.push(W::End);
+}
+
 fn register<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -299,9 +312,7 @@ fn register<R: Read + Seek>(
     let kind = linker.classes.load_builtin(ty(KindImpl));
     let kinds = linker.classes.load("[Ljava/nio/file/WatchEvent$Kind;")?;
     let modifiers = linker.classes.load(MODIFIERS)?;
-    for i in 1..4 {
-        nonnull(i, linker, code);
-    }
+    nonnull(1, linker, code);
     code.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(service)),
@@ -309,8 +320,9 @@ fn register<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     throw(Builtin::NioPath(Class::ProviderMismatch), linker, code);
+    code.push(W::End);
+    nonnull(2, linker, code);
     code.extend([
-        W::End,
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(INDEX),
@@ -325,14 +337,37 @@ fn register<R: Read + Seek>(
         W::ArrayGet(kinds),
         W::LocalSet(ITEM),
     ]);
-    nonnull(ITEM, linker, code);
+    code.extend([W::LocalGet(ITEM), W::RefIsNull, W::If(BlockType::Empty)]);
+    output::throw_message(
+        Builtin::NullPointerException,
+        "An element in event set is 'null'",
+        linker,
+        code,
+    );
+    code.push(W::End);
     code.extend([
         W::LocalGet(ITEM),
         W::RefTestNonNull(HeapType::Concrete(kind)),
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    throw(Builtin::UnsupportedOperationException, linker, code);
+    // Standard kinds are matched by identity. An application kind can
+    // supply an arbitrary name, including that of a standard event.
+    code.extend([
+        W::LocalGet(ITEM),
+        W::Call(virtual_call(
+            ty(EventKind),
+            "name",
+            "()Ljava/lang/String;",
+            linker,
+        )?),
+        W::LocalSet(ITEM),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::UnsupportedOperationException),
+        W::LocalGet(ITEM),
+        code,
+    );
     code.extend([W::End, W::LocalGet(MASK)]);
     code.extend(field(kind, ITEM, 1));
     code.extend([
@@ -351,7 +386,23 @@ fn register<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    throw(Builtin::IllegalArgumentException, linker, code);
+    output::throw_message(
+        Builtin::IllegalArgumentException,
+        "No events to register",
+        linker,
+        code,
+    );
+    code.push(W::End);
+    // OpenJDK validates event kinds before submitting the request. The
+    // poller checks modifiers only if the service is still open.
+    nonnull(3, linker, code);
+    code.extend([
+        W::LocalGet(3),
+        cast(modifiers),
+        W::ArrayLen,
+        W::If(BlockType::Empty),
+    ]);
+    check_open(1, linker, code);
     // Linux uses inotify. Sensitivity hints are valid but do not change
     // delivery timing. Check every modifier, including entries after a hint.
     let sensitivity = linker
@@ -382,7 +433,12 @@ fn register<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    throw(Builtin::UnsupportedOperationException, linker, code);
+    output::throw_message(
+        Builtin::UnsupportedOperationException,
+        "Modifier not supported",
+        linker,
+        code,
+    );
     code.extend([
         W::End,
         W::LocalGet(INDEX),
@@ -451,16 +507,7 @@ fn poll<R: Read + Seek>(
     // AbstractWatchService checks closure before converting a timeout
     // or consuming the caller's interrupt flag.
     if timed || take {
-        code.extend(field(linker.classes.load_builtin(ty(Linux)), 0, 0));
-        code.extend([
-            W::RefAsNonNull,
-            W::I32Const(0),
-            W::I32Const(op::CHECK_OPEN),
-            W::Call(linker.import(Import::WatchAction)),
-            W::If(BlockType::Empty),
-        ]);
-        throw(ty(Closed), linker, code);
-        code.push(W::End);
+        check_open(0, linker, code);
     }
     let mut now = 0;
     if timed {

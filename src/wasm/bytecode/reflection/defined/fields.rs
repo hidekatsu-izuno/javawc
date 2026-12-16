@@ -353,21 +353,26 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
         W::I32And,
         W::I32Eqz,
     ];
+    let modern = linker.classes.target_release() >= 21;
     code.extend(instance_field.clone());
+    if modern {
+        // A normal access check dereferences the receiver. With checks
+        // suppressed, the modern accessor does that after initialization.
+        documents::field(field, ACCESSIBLE, 0, &mut code);
+        code.extend([W::I32Eqz, W::I32And]);
+    }
     code.push(W::If(BlockType::Empty));
     documents::nonnull(1, linker, &mut code);
     code.push(W::End);
     permission(field, flags, caller, linker, &mut code);
     code.push(W::I32Eqz);
     throw_if(denied, &mut code);
-    code.extend(instance_field);
-    code.push(W::If(BlockType::Empty));
-    documents::field(field, OWNER, 0, &mut code);
-    code.extend([W::LocalGet(1), W::Call(instance), W::I32Eqz]);
-    throw_if(illegal, &mut code);
-    code.push(W::Else);
-    // Java initializes the class when it obtains the static field accessor.
+
     if let Some(original) = original {
+        if !modern {
+            code.extend(instance_field.clone());
+            code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+        }
         code.extend([
             W::LocalGet(original),
             W::RefCastNonNull(HeapType::Concrete(field)),
@@ -377,7 +382,26 @@ pub(in crate::wasm::bytecode) fn access<R: Read + Seek>(
             W::Call(access),
             W::Drop,
         ]);
-    } else {
+        if !modern {
+            code.push(W::End);
+        }
+    }
+    code.extend(instance_field);
+    code.push(W::If(BlockType::Empty));
+    if modern {
+        if !builtin {
+            documents::field(field, OWNER, 0, &mut code);
+            code.push(W::LocalSet(reference));
+            super::initialize_owner(reference, linker, &mut code);
+        }
+        documents::nonnull(1, linker, &mut code);
+    }
+    documents::field(field, OWNER, 0, &mut code);
+    code.extend([W::LocalGet(1), W::Call(instance), W::I32Eqz]);
+    throw_if(illegal, &mut code);
+    if !builtin {
+        code.push(W::Else);
+        // Keep the field-specific image for static storage.
         documents::field(field, MEMBER_ID, 0, &mut code);
         code.push(W::Call(linker.import(Import::InitializeDefinedStaticField)));
     }

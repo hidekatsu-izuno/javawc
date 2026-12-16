@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     search: bool,
     public: bool,
+    special: bool,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let class = linker.builtin_instance(Builtin::Class);
@@ -37,10 +38,23 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     if public && linker.classes.target_release() == 8 {
         flags |= dynamic_class::JAVA8_PUBLIC_LOOKUP;
     }
+    if special {
+        code.extend([
+            W::I32Const(dynamic_class::SPECIAL_LOOKUP),
+            W::LocalGet(3),
+            W::ArrayNewFixed {
+                array_type_index: parameters,
+                array_size: 1,
+            },
+        ]);
+    } else {
+        code.extend([
+            W::I32Const(flags),
+            W::I32Const(0),
+            W::ArrayNewDefault(methods),
+        ]);
+    }
     code.extend([
-        W::I32Const(flags),
-        W::I32Const(0),
-        W::ArrayNewDefault(methods),
         W::RefFunc(declared),
         W::RefFunc(superclass),
         W::RefFunc(interfaces),
@@ -49,10 +63,29 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
         W::Call(linker.import(Import::QueryDefinedMethods)),
     ]);
     if search {
+        let found = if special { 4 } else { 3 };
+        code.push(W::LocalSet(found));
+        if special {
+            // Keep both the reflected declaration and the owner of the
+            // conflict stub. Neither may be changed on the cached mirror.
+            code.extend([
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(found),
+                W::LocalGet(0),
+                W::ArrayNewFixed {
+                    array_type_index: linker.classes.load("[Ljava/lang/Object;")?,
+                    array_size: 2,
+                },
+                W::Return,
+                W::End,
+            ]);
+        } else {
+            code.push(W::Drop);
+        }
         code.extend([
-            W::LocalSet(3),
-            W::Drop,
-            W::LocalGet(3),
+            W::LocalGet(found),
             W::RefIsNull,
             W::If(BlockType::Empty),
             W::LocalGet(0),
@@ -61,7 +94,7 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
             W::Call(linker.reflect_missing_executable()),
             W::Unreachable,
             W::End,
-            W::LocalGet(3),
+            W::LocalGet(found),
             W::RefCastNonNull(HeapType::Concrete(method)),
         ]);
     } else {
@@ -72,10 +105,19 @@ pub(in crate::wasm::bytecode) fn query<R: Read + Seek>(
     if search {
         params.extend([Value::Ref(string), Value::Ref(parameters)]);
     }
+    if special {
+        params.push(Value::Ref(class));
+    }
     Ok((
         Signature {
             params,
-            result: Some(Value::Ref(if search { method } else { methods })),
+            result: Some(Value::Ref(if special {
+                OBJECT
+            } else if search {
+                method
+            } else {
+                methods
+            })),
         },
         Body::new(std::iter::repeat_n(PAYLOAD, usize::from(search)), code),
     ))

@@ -46,6 +46,7 @@ pub(super) enum Class {
     EnumConstantProxy,
     EnumConstantMissing,
     TypeMismatch,
+    Incomplete,
     AnnotationType,
     FormatError,
     Jakarta(jakarta::Class),
@@ -77,6 +78,7 @@ impl Class {
         EnumConstantProxy,
         EnumConstantMissing,
         TypeMismatch,
+        Incomplete,
         AnnotationType,
         FormatError,
     ];
@@ -105,6 +107,7 @@ impl Class {
             EnumConstantProxy => "sun/reflect/annotation/EnumConstantNotPresentExceptionProxy",
             EnumConstantMissing => "java/lang/EnumConstantNotPresentException",
             TypeMismatch => "java/lang/annotation/AnnotationTypeMismatchException",
+            Incomplete => "java/lang/annotation/IncompleteAnnotationException",
             AnnotationType => "sun/reflect/annotation/AnnotationType",
             FormatError => "java/lang/annotation/AnnotationFormatError",
             Jakarta(class) => class.name(),
@@ -153,7 +156,7 @@ impl Class {
         match self {
             class if class.is_enum() => Builtin::Enum,
             EnumConstantProxy => Builtin::Annotation(ExceptionProxy),
-            EnumConstantMissing | TypeMismatch => Builtin::RuntimeException,
+            EnumConstantMissing | TypeMismatch | Incomplete => Builtin::RuntimeException,
             FormatError => Builtin::Error,
             _ => Builtin::Object,
         }
@@ -176,7 +179,7 @@ impl Class {
             | Jakarta(jakarta::Class::Provider) => PUBLIC | INTERFACE | ABSTRACT,
             class if class.is_enum() => PUBLIC | FINAL | ENUM,
             ExceptionProxy => PUBLIC | ABSTRACT,
-            EnumConstantProxy | EnumConstantMissing | TypeMismatch | AnnotationType
+            EnumConstantProxy | EnumConstantMissing | TypeMismatch | Incomplete | AnnotationType
             | FormatError => PUBLIC,
             _ => PUBLIC | INTERFACE | ABSTRACT | ANNOTATION,
         }
@@ -184,7 +187,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
-            EnumConstantProxy | EnumConstantMissing | TypeMismatch => &[PAYLOAD; 2],
+            EnumConstantProxy | EnumConstantMissing | TypeMismatch | Incomplete => &[PAYLOAD; 2],
             _ => &[],
         }
     }
@@ -199,7 +202,7 @@ pub(super) enum Method {
     ProxyException(bool),
     EnumProxyConstructor,
     EnumProxyText,
-    ExceptionConstructor(bool),
+    ExceptionConstructor,
     ExceptionField(u32),
     InvocationReturnType,
     Present,
@@ -239,10 +242,13 @@ impl Method {
         (ExceptionProxy | EnumConstantProxy, "generateException", "()Ljava/lang/RuntimeException;") => Self::ProxyException(class == ExceptionProxy),
         (EnumConstantProxy, "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => Self::EnumProxyConstructor,
         (EnumConstantProxy, "toString", "()Ljava/lang/String;") => Self::EnumProxyText,
-        (EnumConstantMissing, "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => Self::ExceptionConstructor(false),
+        (EnumConstantMissing, "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => Self::ExceptionConstructor,
         (EnumConstantMissing, "enumType", "()Ljava/lang/Class;") => Self::ExceptionField(0),
         (EnumConstantMissing, "constantName", "()Ljava/lang/String;") => Self::ExceptionField(1),
-        (TypeMismatch, "<init>", "(Ljava/lang/reflect/Method;Ljava/lang/String;)V") => Self::ExceptionConstructor(true),
+        (Incomplete, "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => Self::ExceptionConstructor,
+        (Incomplete, "annotationType", "()Ljava/lang/Class;") => Self::ExceptionField(0),
+        (Incomplete, "elementName", "()Ljava/lang/String;") => Self::ExceptionField(1),
+        (TypeMismatch, "<init>", "(Ljava/lang/reflect/Method;Ljava/lang/String;)V") => Self::ExceptionConstructor,
         (TypeMismatch, "element", "()Ljava/lang/reflect/Method;") => Self::ExceptionField(0),
         (TypeMismatch, "foundType", "()Ljava/lang/String;") => Self::ExceptionField(1),
         (AnnotationType, "invocationHandlerReturnType", "(Ljava/lang/Class;)Ljava/lang/Class;") => Self::InvocationReturnType,

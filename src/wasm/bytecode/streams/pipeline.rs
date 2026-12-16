@@ -120,6 +120,8 @@ pub(in crate::wasm::bytecode) enum Stage {
     IntArray,
     StringChars,
     StringCodePoints,
+    SequenceChars,
+    SequenceCodePoints,
     ObjectToInt,
     ObjectToDouble,
     DoubleArray,
@@ -1297,6 +1299,9 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
         W::End,
         W::End,
     ]);
+    any_stage(STAGE, &[Stage::SequenceChars], &mut code);
+    super::int::bind_sequence(stream, linker, &mut code)?;
+    code.push(W::End);
     any_stage(
         STAGE,
         &[
@@ -1306,6 +1311,7 @@ fn exact_size<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec
             Stage::IntArray,
             Stage::DoubleArray,
             Stage::StringChars,
+            Stage::SequenceChars,
         ],
         &mut code,
     );

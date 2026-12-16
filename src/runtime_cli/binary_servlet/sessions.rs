@@ -145,6 +145,52 @@ impl Sessions {
         })
     }
 
+    // Apply container overrides after ServletContext initializers have had
+    // their last opportunity to change the application's cookie settings.
+    pub(super) fn apply_context(&mut self, context: abi::TomcatContext) -> Result<()> {
+        if context == abi::TomcatContext::default() {
+            return Ok(());
+        }
+        if context.cookies == Some(false) {
+            self.tracking_modes &= !TRACK_COOKIE;
+        }
+        let cookie = &mut self.cookie;
+        if let Some(name) = context.session_cookie_name {
+            HeaderName::try_from(name.as_str()).context("invalid Context sessionCookieName")?;
+            self.urls = UrlTracking::new(&name)?;
+            cookie.name = name;
+        }
+        if let Some(domain) = context.session_cookie_domain {
+            cookie.update_attribute("Domain".into(), Some(domain));
+        }
+        if let Some(path) = context.session_cookie_path {
+            cookie.update_attribute("Path".into(), Some(path));
+        }
+        if context.session_cookie_path_uses_trailing_slash == Some(true) {
+            let mut path = cookie
+                .attributes
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case("Path") && !v.is_empty())
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| cookie.context_path.clone());
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+            cookie.update_attribute("Path".into(), Some(path));
+        }
+        if let Some(force) = context.use_http_only {
+            let requested = cookie
+                .attributes
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("HttpOnly") && v.eq_ignore_ascii_case("true"));
+            cookie.update_attribute("HttpOnly".into(), Some((force || requested).to_string()));
+        }
+        cookie
+            .header("validation", false)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(())
+    }
+
     pub(super) fn set_default_timeout(&mut self, minutes: i32) {
         self.timeout = minutes.wrapping_mul(60);
     }

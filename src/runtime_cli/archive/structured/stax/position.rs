@@ -6,19 +6,19 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct Position {
+pub(in super::super) struct Position {
     pub line: i32,
     pub column: i32,
     pub offset: i32,
 }
 
 impl Position {
-    pub(super) const START: Self = Self {
+    pub(in super::super) const START: Self = Self {
         line: 1,
         column: 1,
         offset: 0,
     };
-    pub(super) const UNKNOWN: Self = Self {
+    pub(in super::super) const UNKNOWN: Self = Self {
         line: -1,
         column: -1,
         offset: -1,
@@ -41,20 +41,20 @@ impl Position {
     }
 }
 
-pub(super) struct Tracker {
+pub(in super::super) struct Tracker {
     current: Cell<Position>,
     before_markup: Cell<Option<Position>>,
 }
 
 impl Tracker {
-    pub(super) fn new() -> Self {
+    pub(in super::super) fn new() -> Self {
         Self {
             current: Cell::new(Position::START),
             before_markup: Cell::new(None),
         }
     }
 
-    pub(super) fn position(&self, text: bool, characters: bool) -> Position {
+    pub(in super::super) fn position(&self, text: bool, characters: bool) -> Position {
         // The tokenizer consumes the opening '<' when it finishes a text token.
         let mut position = if text {
             self.before_markup
@@ -86,7 +86,7 @@ impl Tracker {
 /// Normalize CR and CRLF before fastxml sees them so position advances only
 /// when the tokenizer consumes bytes. The pending newline accounts for both
 /// original code units of a CRLF when reporting a character offset.
-pub(super) struct Positioned<'a, R> {
+pub(in super::super) struct Positioned<'a, R> {
     source: R,
     tracker: &'a Tracker,
     clean: usize,
@@ -94,7 +94,7 @@ pub(super) struct Positioned<'a, R> {
 }
 
 impl<'a, R: BufRead> Positioned<'a, R> {
-    pub(super) fn new(source: R, tracker: &'a Tracker) -> Self {
+    pub(in super::super) fn new(source: R, tracker: &'a Tracker) -> Self {
         Self {
             source,
             tracker,

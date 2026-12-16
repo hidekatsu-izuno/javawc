@@ -114,6 +114,46 @@ public final class BreakIteratorProbe {
         }
     }
 
+    private static void liveText() {
+        StringCharacterIterator source = new StringCharacterIterator("ab cd");
+        WrappedIterator wrapper = new WrappedIterator(source);
+        BreakIterator words = BreakIterator.getWordInstance(Locale.ROOT);
+        words.setText(wrapper);
+        source.setText("a bcd");
+        System.out.println("same length " + words.next() + "/" + words.next());
+        source.setText("x z abc");
+        System.out.println("longer " + words.last() + "/" + words.previous() + "/" + words.preceding(3));
+        source.setText("a");
+        System.out.println("shorter " + words.following(0) + "/" + words.next() + "/" + words.current());
+        source.setText("");
+        System.out.println("empty wrapper " + words.first() + "/" + words.next() + "/" + words.previous());
+        StringBuilder large = new StringBuilder("##");
+        for (int i = 0; i < 50; i++) large.append("A quick fox.  Go! 😀 ");
+        for (int i = 0; i < 180; i++) large.append('w');
+        large.append(" end##");
+        String text = large.toString();
+        for (BreakIterator it : new BreakIterator[] {
+                words, BreakIterator.getLineInstance(Locale.US),
+                BreakIterator.getSentenceInstance(Locale.US),
+                BreakIterator.getCharacterInstance(Locale.US)}) {
+            WrappedIterator live = new WrappedIterator(new StringCharacterIterator(text, 2, text.length() - 2, 2));
+            it.setText(live);
+            int forward = 1, backward = 1, offsets = 1;
+            for (int p = it.first(); p != BreakIterator.DONE; p = it.next()) {
+                forward = forward * 31 + p;
+            }
+            for (int p = it.last(); p != BreakIterator.DONE; p = it.previous()) {
+                backward = backward * 31 + p;
+            }
+            for (int p = 2; p <= text.length() - 2; p += 11) {
+                offsets = 31 * offsets + it.following(p);
+                offsets = 31 * offsets + it.preceding(p);
+                offsets = 31 * offsets + (it.isBoundary(p) ? 1 : 0);
+            }
+            System.out.println("live range " + forward + "/" + backward + "/" + offsets);
+        }
+    }
+
     private static void thaiRange(BreakIterator iterator, String phrase) {
         StringBuilder text = new StringBuilder("##");
         for (int i = 0; i < 64; i++) text.append(phrase);
@@ -129,6 +169,7 @@ public final class BreakIteratorProbe {
 
     public static void main(String[] args) {
         changingInput();
+        liveText();
         String multilingual = "Cafe\u0301 12.5\r\n"
             + "\ud83c\uddef\ud83c\uddf5 \ud83d\udc69\u200d\ud83d\udcbb "
             + "\u0915\u094d\u0937 \u1112\u1161\u11ab \u3042\u30a4\u6f22. Go!  Yes?";

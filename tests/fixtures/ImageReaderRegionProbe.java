@@ -79,18 +79,46 @@ public class ImageReaderRegionProbe {
     // OpenJDK PNGs with the same two pixels in 8-bit RGB and RGBA.
     static void pngTypes(String encoded) throws Exception {
         byte[] data = java.util.Base64.getDecoder().decode(encoded);
+        BufferedImage direct = ImageIO.read(new ByteArrayInputStream(data));
+        System.out.print("direct " + direct.getType() + " ");
+        show(direct);
         ImageReader reader = ImageIO.getImageReadersByFormatName("png").next();
         try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
             reader.setInput(in);
-            for (int type = 1; type <= 6; type++) {
+            for (int type = 0; type <= 6; type++) {
                 ImageReadParam p = reader.getDefaultReadParam();
-                p.setDestinationType(ImageTypeSpecifier.createFromBufferedImageType(type));
+                if (type != 0) p.setDestinationType(ImageTypeSpecifier.createFromBufferedImageType(type));
                 try {
                     BufferedImage result = reader.read(0, p);
                     System.out.print(result.getType() + " ");
                     show(result);
                 } catch (IIOException rejected) {
                     System.out.println("unsupported " + type);
+                }
+            }
+            for (int type : new int[]{1, 2, 4, 5, 6, 10}) {
+                BufferedImage target = new BufferedImage(2, 1, type);
+                target.setRGB(0, 0, 0x50807060);
+                ImageReadParam p = reader.getDefaultReadParam();
+                p.setDestination(target);
+                try {
+                    if (reader.read(0, p) != target) throw new AssertionError();
+                    System.out.print("existing " + type + " ");
+                    show(target);
+                } catch (IllegalArgumentException ex) {
+                    System.out.println("invalid " + type);
+                } catch (IIOException ex) {
+                    System.out.println("io error " + type);
+                }
+            }
+            if (data[28] == 1) {
+                ImageReadParam p = reader.getDefaultReadParam();
+                p.setSourceProgressivePasses(0, 1);
+                p.setDestinationType(ImageTypeSpecifier.createFromBufferedImageType(6));
+                try {
+                    show(reader.read(0, p));
+                } catch (IIOException ex) {
+                    System.out.println("unsupported partial");
                 }
             }
         } finally {
@@ -153,6 +181,22 @@ public class ImageReaderRegionProbe {
             }
         } finally { reader.dispose(); }
     }
+    static void indexedDestination(String encoded) throws Exception {
+        byte[] data = java.util.Base64.getDecoder().decode(encoded);
+        ImageReader reader = ImageIO.getImageReadersByFormatName("png").next();
+        try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
+            reader.setInput(in);
+            for (int type : new int[]{10, 11, 12, 13}) {
+                BufferedImage target = new BufferedImage(4, 1, type);
+                ImageReadParam p = reader.getDefaultReadParam();
+                p.setDestination(target);
+                if (reader.read(0, p) != target) throw new AssertionError();
+                for (int x = 0; x < 4; x++)
+                    System.out.print(target.getRaster().getSample(x, 0, 0) + " ");
+                System.out.println();
+            }
+        } finally { reader.dispose(); }
+    }
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
         System.out.println(ImageIO.getImageReadersBySuffix("JPG").next().getFormatName());
@@ -160,6 +204,14 @@ public class ImageReaderRegionProbe {
         System.out.println(ImageIO.getImageReadersByFormatName("not-an-image").hasNext());
         pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4XmMQMglLT3UGAAURAawAq4kYAAAAAElFTkSuQmCC");
         pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4XmMQMglrSE91/g8ACtkDK2DWovEAAAAASUVORK5CYII=");
+        // RGB with a matched or unused tRNS key, opaque RGBA, and keyed Adam7.
+        pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMAEgA0AFbV7Hr+AAAAD0lEQVR4nGMQMglLT3UGAAURAawjD1WmAAAAAElFTkSuQmCC");
+        pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMAAAABAAKBagyKAAAAD0lEQVR4nGMQMglLT3UGAAURAawjD1WmAAAAAElFTkSuQmCC");
+        pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGMQMgn7n57q/B8ADVQDqn4/GrEAAAAASUVORK5CYII=");
+        pngTypes("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAEMR9hLAAAABnRSTlMAEgA0AFbV7Hr+AAAAEElEQVR4nGMQMgljSE91BgAFrgGsy93WdAAAAABJRU5ErkJggg==");
+        // Custom two- and eight-bit palettes with transparent and translucent entries.
+        indexedDestination("iVBORw0KGgoAAAANSUhEUgAAAAQAAAABAgMAAACEUudeAAAADFBMVEUSRWOZiHf//wDN76uoFzaUAAAABHRSTlMAQP9/kJd6hQAAAApJREFUeJxjkAYAAB0AHI709SEAAAAASUVORK5CYII=");
+        indexedDestination("iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAMAAADO4v//AAAADFBMVEUSRWOZiHf//wDN76uoFzaUAAAABHRSTlMAQP9/kJd6hQAAAA1JREFUeJxjYGBkYgYAAA8AB4SOmW0AAAAASUVORK5CYII=");
         grayPng("iVBORw0KGgoAAAANSUhEUgAAAAcAAAACCAAAAACx9Jm8AAAAEklEQVR4XmNgYJRs+M/4nwEKABtZApqfCjx6AAAAAElFTkSuQmCC");
         grayPng("iVBORw0KGgoAAAANSUhEUgAAAAcAAAACEAAAAADhZEX/AAAAGklEQVR4XmNgYGBgZJBkaGD438D4/z8DKgAAS+0EGfBwUn8AAAAASUVORK5CYII=");
         grayPng("iVBORw0KGgoAAAANSUhEUgAAAAcAAAACAQAAAAC85PvNAAAADElEQVR4XmPIY2AAAAFOAG+xmqnfAAAAAElFTkSuQmCC");

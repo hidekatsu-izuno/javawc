@@ -87,7 +87,7 @@ pub(super) fn drive<T: 'static>(
                 }
                 Receive::Streaming(job, address, release) => await_io(caller, runtime, async {
                     let response = job.await?;
-                    let address = cookie_address(&address, release).ok_or(abi::HTTP_IO_ERROR)?;
+                    let address = cookie_address(&address, release)?;
                     source
                         .dispatch(
                             &address,

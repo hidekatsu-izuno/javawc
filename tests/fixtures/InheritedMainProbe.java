@@ -46,3 +46,21 @@ interface InvalidDefault {
     default String main(String[] args) { return "wrong return"; }
 }
 class InvalidImplementation implements InvalidDefault {}
+
+// Replace both interfaces after compilation to exercise binary evolution.
+interface UpdatedMain {}
+class ConflictingMain implements MainDefault, UpdatedMain {
+    ConflictingMain() {
+        System.out.println("constructed");
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> System.out.println(e));
+    }
+}
+interface UpdatedBase {}
+class ReabstractedMain implements UpdatedBase {
+    ReabstractedMain() {
+        System.out.println("constructed");
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> System.out.println(e));
+    }
+}
+class UncaughtConflict implements MainDefault, UpdatedMain {}
+class UncaughtReabstraction implements UpdatedBase {}

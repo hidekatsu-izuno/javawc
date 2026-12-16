@@ -60,6 +60,8 @@ pub(super) const ARRAY_FIELDS: &[ValType] = &[
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    AbstractInit,
+    AbstractField(u32),
     DefaultIterator,
     DefaultCollection(i32),
     DefaultSortedSet,
@@ -99,6 +101,10 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (AbstractSpliterator, "<init>", "(JI)V") => Self::AbstractInit,
+        (AbstractSpliterator, "estimateSize", "()J") => Self::AbstractField(0),
+        (AbstractSpliterator, "characteristics", "()I") => Self::AbstractField(1),
+        (AbstractSpliterator, "trySplit", SPLIT) => Self::IteratorSplit(class),
         (Iterable, "spliterator", SPLIT) => Self::DefaultIterator,
         (Collection, "spliterator", SPLIT) => Self::DefaultCollection(0),
         (Set, "spliterator", SPLIT) => Self::DefaultCollection(1),
@@ -203,6 +209,9 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if matches!(self, Self::AbstractInit) {
+            return crate::java::classfile::PROTECTED;
+        }
         if matches!(
             self,
             Self::ErasedAdvance(..)
@@ -251,6 +260,27 @@ impl Method {
         let locals = match self {
             Self::PrimitiveAdapter(owner, method) => {
                 return method.emit(owner, class, linker, code);
+            }
+            Self::AbstractInit => {
+                receiver(class, &mut code);
+                code.extend([W::LocalGet(1), set(class, 0)]);
+                receiver(class, &mut code);
+                code.extend([
+                    W::LocalGet(2),
+                    W::I32Const(0x4000),
+                    W::I32Const(0),
+                    W::LocalGet(2),
+                    W::I32Const(0x40),
+                    W::I32And,
+                    W::Select,
+                    W::I32Or,
+                    set(class, 1),
+                ]);
+                vec![]
+            }
+            Self::AbstractField(slot) => {
+                field(class, slot, 0, &mut code);
+                vec![]
             }
             Self::DefaultIterator => {
                 code.extend([
@@ -457,7 +487,7 @@ impl Method {
                 vec![PAYLOAD]
             }
             Self::IteratorSplit(kind) | Self::IteratorSplitBridge(kind) => {
-                iterator_split(class, IteratorSource::new(kind), linker, &mut code)?
+                iterator_split(class, kind, linker, &mut code)?
             }
             Self::ArrayEstimate => {
                 field(class, ESTIMATE, 0, &mut code);
@@ -646,7 +676,7 @@ impl IteratorSource {
 
 fn iterator_split<R: Read + Seek>(
     class: u32,
-    source: IteratorSource,
+    kind: Class,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -656,16 +686,43 @@ fn iterator_split<R: Read + Seek>(
     const ARRAY: u32 = 4;
     const COUNT: u32 = 5;
     const SIZE_HINT: u32 = 6;
-    let storage = storage_type(source.array, linker)?;
-    let array = if source.array == ArraySpliterator {
+    // AbstractSpliterator supplies elements through the subclass callback.
+    // The iterator adapter holds one element, including a possible null.
+    let (size, flags, batch, target, has_next, next) = if kind == AbstractSpliterator {
+        code.extend([
+            W::LocalGet(0),
+            W::RefNull(NULL_REF),
+            W::I32Const(0),
+            W::StructNew(instance(SpliteratorIterator, linker)),
+            W::LocalSet(ITER),
+        ]);
+        (
+            0,
+            1,
+            2,
+            ArraySpliterator,
+            method(Iterator, "hasNext", HAS_NEXT, linker)?,
+            method(Iterator, "next", NEXT, linker)?,
+        )
+    } else {
+        let source = IteratorSource::new(kind);
+        source.bind(class, ITER, linker, code)?;
+        (
+            SIZE,
+            FLAGS,
+            BATCH,
+            source.array,
+            method(Iterator, "hasNext", HAS_NEXT, linker)?,
+            source.next(linker)?,
+        )
+    };
+    let storage = storage_type(target, linker)?;
+    let array = if target == ArraySpliterator {
         linker.classes.load("[Ljava/lang/Object;")?
     } else {
         storage
     };
-    let has_next = method(Iterator, "hasNext", HAS_NEXT, linker)?;
-    let next = source.next(linker)?;
-    source.bind(class, ITER, linker, code)?;
-    field(class, SIZE, 0, code);
+    field(class, size, 0, code);
     code.extend([
         W::LocalTee(REMAINING),
         W::I64Const(1),
@@ -682,7 +739,7 @@ fn iterator_split<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    field(class, BATCH, 0, code);
+    field(class, batch, 0, code);
     code.extend([
         W::I32Const(BATCH_UNIT),
         W::I32Add,
@@ -727,7 +784,7 @@ fn iterator_split<R: Read + Seek>(
     receiver(class, code);
     code.extend([
         W::LocalGet(COUNT),
-        set(class, BATCH),
+        set(class, batch),
         W::I64Const(-1),
         W::LocalSet(SIZE_HINT),
         W::LocalGet(REMAINING),
@@ -741,7 +798,7 @@ fn iterator_split<R: Read + Seek>(
         W::LocalGet(COUNT),
         W::I64ExtendI32U,
         W::I64Sub,
-        set(class, SIZE),
+        set(class, size),
     ]);
     if linker.classes.target_release() >= 21 {
         code.extend([W::Else, W::I64Const(i64::MAX / 2), W::LocalSet(SIZE_HINT)]);
@@ -752,7 +809,7 @@ fn iterator_split<R: Read + Seek>(
         W::I32Const(0),
         W::LocalGet(COUNT),
     ]);
-    field(class, FLAGS, 0, code);
+    field(class, flags, 0, code);
     code.extend([
         W::LocalSet(LIMIT),
         W::LocalGet(SIZE_HINT),
@@ -768,7 +825,7 @@ fn iterator_split<R: Read + Seek>(
         W::I32And,
         W::End,
         W::LocalGet(SIZE_HINT),
-        W::StructNew(instance(source.array, linker)),
+        W::StructNew(instance(target, linker)),
     ]);
     Ok(vec![
         PAYLOAD,

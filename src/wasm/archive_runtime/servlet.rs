@@ -5,7 +5,21 @@ use serde_json::{Value, json};
 
 use super::{DISPATCH_REQUEST, DISPATCH_TYPES, web};
 
+/// Container overrides kept separate from the application's ServletContext settings.
+#[derive(Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TomcatContext {
+    pub use_relative_redirects: Option<bool>,
+    pub cookies: Option<bool>,
+    pub session_cookie_name: Option<String>,
+    pub session_cookie_path: Option<String>,
+    pub session_cookie_domain: Option<String>,
+    pub session_cookie_path_uses_trailing_slash: Option<bool>,
+    pub use_http_only: Option<bool>,
+}
+
 pub struct ServletMappings {
+    pub tomcat: TomcatContext,
     pub routes: Vec<(i32, String)>,
     pub names: Vec<String>,
     pub error_pages: Vec<(u16, String)>,
@@ -232,6 +246,7 @@ impl ServletMappings {
         if self.names.is_empty()
             && self.error_pages.is_empty()
             && self.filters.is_empty()
+            && self.tomcat == TomcatContext::default()
             && self.sessions == SessionSettings::default()
             && self.request_encoding.is_none()
             && self.response_encoding.is_none()
@@ -265,7 +280,7 @@ impl ServletMappings {
                 }
             })
             .collect();
-        Ok(serde_json::to_vec(&json!({
+        let mut metadata = json!({
             "routes": routes,
             "names": self.names,
             "errors": self.error_pages,
@@ -290,7 +305,11 @@ impl ServletMappings {
             "deny-uncovered-methods": self.deny_uncovered_methods,
             "role-references": self.role_references,
             "basic": self.basic,
-        }))?)
+        });
+        if self.tomcat != TomcatContext::default() {
+            metadata["tomcat-context"] = serde_json::to_value(&self.tomcat)?;
+        }
+        Ok(serde_json::to_vec(&metadata)?)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -338,6 +357,7 @@ impl ServletMappings {
     fn decode_json(bytes: &[u8]) -> Result<Self> {
         let value: Value = serde_json::from_slice(bytes)?;
         // Early binaries stored the Servlet routes as a bare array.
+        let mut tomcat = TomcatContext::default();
         let mut sessions = SessionSettings::default();
         let mut names = Vec::new();
         let mut error_pages = Vec::new();
@@ -354,6 +374,9 @@ impl ServletMappings {
         let mut role_references = ServletRoleReferences::default();
         let mut basic: Option<ServletBasicConfig> = None;
         let (routes, filters) = if let Value::Object(mut fields) = value {
+            if let Some(value) = fields.remove("tomcat-context") {
+                tomcat = serde_json::from_value(value)?;
+            }
             if let Some(settings) = fields.remove("sessions") {
                 let (timeout_seconds, cookies, cookie_name, cookie_attributes) =
                     serde_json::from_value(settings)?;
@@ -547,6 +570,7 @@ impl ServletMappings {
             (value, Vec::new())
         };
         Ok(Self {
+            tomcat,
             routes: serde_json::from_value(routes)?,
             names,
             error_pages,
@@ -643,6 +667,7 @@ pub(crate) fn matches_path(pattern: &str, path: &str) -> bool {
 mod tests {
     use super::{
         FilterMapping, FilterTarget::*, ServletMappings, ServletRoleReferences, SessionSettings,
+        TomcatContext,
     };
     use crate::wasm::archive_runtime::{DISPATCH_FORWARD, DISPATCH_INCLUDE, DISPATCH_REQUEST};
 
@@ -693,6 +718,11 @@ mod tests {
     #[test]
     fn retains_dispatchers_and_named_routes_in_binary_metadata() {
         let mappings = ServletMappings {
+            tomcat: TomcatContext {
+                use_relative_redirects: Some(false),
+                session_cookie_name: Some("SITEID".into()),
+                ..TomcatContext::default()
+            },
             routes: vec![(0, "/path".into())],
             names: vec!["example".into()],
             error_pages: vec![(0, "/default".into()), (404, "/path".into())],
@@ -724,6 +754,11 @@ mod tests {
         };
         let mappings = ServletMappings::decode(&mappings.encode().unwrap()).unwrap();
         assert_eq!(mappings.names, ["example"]);
+        assert_eq!(mappings.tomcat.use_relative_redirects, Some(false));
+        assert_eq!(
+            mappings.tomcat.session_cookie_name.as_deref(),
+            Some("SITEID")
+        );
         assert_eq!(mappings.request_encoding.as_deref(), Some("UTF-8"));
         assert_eq!(mappings.response_encoding.as_deref(), Some("ISO-8859-1"));
         assert_eq!(
@@ -750,6 +785,7 @@ mod tests {
     #[test]
     fn reads_filter_mappings_in_order_and_deduplicates_matching_declarations() {
         let mappings = ServletMappings {
+            tomcat: TomcatContext::default(),
             routes: vec![(0, "/".into())],
             names: vec!["example".into()],
             error_pages: Vec::new(),

@@ -73,7 +73,7 @@ impl Catalog {
         let mut stack = Vec::<(String, bool, bool)>::new();
         let mut invalid = false;
         let mut root = false;
-        Parser::from(bytes)
+        Parser::from_reader(super::structured::xml_reader(bytes)?)
             .for_each_event(|event| {
                 match event {
                     XmlEvent::StartElement {

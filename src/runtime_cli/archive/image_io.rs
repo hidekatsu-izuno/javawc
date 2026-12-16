@@ -64,9 +64,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok((template, 0, 0, 0));
             }
             if format == ImageFormat::Png
-                && let Some(gray) = gray_png::Gray::decode(&bytes)
+                && let Some(samples) = gray_png::Samples::decode(&bytes, false)
             {
-                return gray.into_guest(&mut caller, template);
+                return samples.into_guest(&mut caller, template);
             }
             let image = if tiff {
                 tiff::decode(&bytes, 0)
@@ -93,6 +93,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // packed 0x00RRGGBB and 0xAARRGGBB values, respectively.
             let kind = if format == ImageFormat::Wbmp {
                 12 // TYPE_BYTE_BINARY stores palette indices.
+            } else if format == ImageFormat::Png && matches!(bytes.get(24..26), Some([8, 2 | 6])) {
+                reader::png_default(bytes[25], !image.is_opaque(), release == 8)
             } else if image.is_opaque() {
                 5
             } else {
@@ -227,7 +229,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
             }
             if format == Some(ImageFormat::Gif) {
-                let Some(bytes) = gif_codec::encode(width, height, rgba) else {
+                let interlaced = if options.is_some() && progressive != 3 {
+                    progressive != 0
+                } else {
+                    !(2..=4).contains(&height)
+                };
+                let Some(bytes) = gif_codec::encode(width, height, rgba, interlaced) else {
                     return Ok((template, -1));
                 };
                 return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));

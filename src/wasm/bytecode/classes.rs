@@ -329,6 +329,10 @@ impl<R: Read + Seek> Classes<R> {
             .any(|identity| identity.archive.is_some())
     }
 
+    pub(super) fn native_classes(&self) -> Option<&[String]> {
+        self.archive.native_classes.as_deref()
+    }
+
     pub fn enable_archive_linkage(&mut self) -> Result<()> {
         self.archive_namespace = Some(self.archive.linkage_namespace()?);
         Ok(())
@@ -1317,7 +1321,7 @@ impl<R: Read + Seek> Classes<R> {
         let possible = self.declares_json_provider()
             || self.classpath_class_names().into_iter().any(|name| {
                 // Classpath definitions for builtins are replaced during loading.
-                Builtin::by_name(&name).is_none()
+                self.runtime_class(&name).is_none()
                     && self.requires_class_lookup(&name, Some("jakarta/json/spi/JsonProvider"))
             });
         self.json_provider_possible = Some(possible);
@@ -1416,9 +1420,14 @@ impl<R: Read + Seek> Classes<R> {
         candidates
     }
 
+    pub(super) fn runtime_class(&self, name: &str) -> Option<Builtin> {
+        Builtin::by_name(name).filter(|class| class.enabled(self.archive.opentelemetry))
+    }
+
     pub fn load_runtime_classes(&mut self) {
         for builtin in Builtin::all() {
-            if builtin.available(self.target.release())
+            if builtin.enabled(self.archive.opentelemetry)
+                && builtin.available(self.target.release())
                 && !builtin.name().starts_with("javawc/internal/")
             {
                 self.load_builtin(builtin);
@@ -1546,7 +1555,7 @@ impl<R: Read + Seek> Classes<R> {
                     if self.indices.contains_key(&name) {
                         continue;
                     }
-                    if let Some(builtin) = Builtin::by_name(&name) {
+                    if let Some(builtin) = self.runtime_class(&name) {
                         // A supported classfile can refer to APIs from a later
                         // release. Resolve that reference at its Java use site,
                         // including when it is a superclass or superinterface.
@@ -2266,7 +2275,11 @@ impl<R: Read + Seek> Classes<R> {
                 let mut digest = openssl::sha::Sha256::new();
                 digest.update(&namespace);
                 digest.update(&self.target.release().to_le_bytes());
-                digest.update(&[u8::from(self.remap_servlet), u8::from(self.preview)]);
+                digest.update(&[
+                    u8::from(self.remap_servlet),
+                    u8::from(self.preview),
+                    u8::from(self.archive.opentelemetry),
+                ]);
                 digest.update(&bytes);
                 self.archive_keys.insert(class.to_owned(), digest.finish());
             }

@@ -11,6 +11,11 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
+        Import::HttpUrlRedirectLimit.name(),
+        move |mut caller: Caller<'_, T>| runtime(caller.data_mut()).url_redirect_limit.unwrap_or(20),
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::OpenHttpUrl.name(),
         move |mut caller: Caller<'_, T>, source: GuestArray, release: i32| {
             let text = string(&mut caller, &source)?;
@@ -42,14 +47,41 @@ pub(super) struct Received {
     pub(super) headers: HeaderMap,
     pub(super) body: Arc<IncomingBody>,
     pub(super) method: Method,
-    pub(super) redirect_location: Option<String>,
     pub(super) response_head: Option<http_tls::ResponseHead>,
     pub(super) retry: i32,
     pub(super) peer: Option<std::net::IpAddr>,
-    pub(super) request_headers: HeaderMap,
+}
+
+// URLConnection exposes the new request even if it never receives a
+// response. Keep only the latest target, without retaining the upload.
+#[derive(Clone, Default)]
+pub(super) struct Redirects(Arc<std::sync::Mutex<Option<Redirect>>>);
+
+pub(super) struct Redirect {
+    pub(super) count: usize,
+    pub(super) address: String,
+    pub(super) method: Method,
+    pub(super) headers: HeaderMap,
+}
+
+impl Redirects {
+    pub(super) fn record(&self, count: usize, request: &RequestData) {
+        *self.0.lock().expect("URL redirects") = Some(Redirect {
+            count,
+            address: request.address.clone(),
+            method: request.method.clone(),
+            headers: request.headers.clone(),
+        });
+    }
+
+    pub(super) fn take(&self) -> Option<Redirect> {
+        self.0.lock().expect("URL redirects").take()
+    }
 }
 
 pub(super) struct Legacy {
+    pub(super) redirects: Redirects,
+    pub(super) remaining: usize,
     pub(super) strict_post: Arc<std::sync::atomic::AtomicBool>,
     pub(super) timeouts: legacy::Timeouts,
     pub(super) prepared: Option<legacy::Connection>,
@@ -57,12 +89,44 @@ pub(super) struct Legacy {
     pub(super) read_gate: Option<legacy::ReadGate>,
 }
 
+// A URL can have a protocol but no authority. The default ProxySelector
+// rejects it before opening a socket. An explicit authority with a port
+// and an empty host is a different case.
+pub(super) fn missing_authority(address: &str) -> bool {
+    address.split_once(':').is_some_and(|(_, rest)| {
+        rest.strip_prefix("//")
+            .is_none_or(|tail| tail.is_empty() || tail.starts_with(['/', '?', '#']))
+    })
+}
+
+fn missing_host_status(source: &str) -> i32 {
+    match source.split_once(':') {
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("http") => {
+            abi::url_connection::MISSING_HTTP_HOST
+        }
+        Some((scheme, _)) if scheme.eq_ignore_ascii_case("https") => {
+            abi::url_connection::MISSING_HTTPS_HOST
+        }
+        _ => abi::HTTP_IO_ERROR,
+    }
+}
+
+fn network_address(source: &str, release: i32) -> std::result::Result<String, i32> {
+    super::super::url::network_address(source, release).ok_or_else(|| {
+        if missing_authority(source) {
+            missing_host_status(source)
+        } else {
+            abi::HTTP_IO_ERROR
+        }
+    })
+}
+
 pub(super) fn connect(
     source: &str,
     release: i32,
     timeouts: legacy::Timeouts,
 ) -> std::result::Result<legacy::Connection, i32> {
-    let address = super::super::url::network_address(source, release).ok_or(abi::HTTP_IO_ERROR)?;
+    let address = network_address(source, release)?;
     let uri = url_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
     runtime::in_tokio(legacy::Connection::connect(&uri, timeouts))
         .map_err(|error| legacy_status(error, release))
@@ -80,13 +144,34 @@ fn legacy_status(error: Error, release: i32) -> i32 {
     }
 }
 
-pub(super) fn cookie_address(source: &str, release: i32) -> Option<String> {
-    let mut address = super::super::url::network_address(source, release)?;
+// Keep the Java URL for getURL() and relative redirects. User information
+// is part of that URL, but never part of the HTTP request authority.
+fn authority_parts(address: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, rest) = address.split_once("://")?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (user, _) = rest[..end].split_once('@')?;
+    Some((scheme, user, &rest[user.len() + 1..]))
+}
+
+pub(super) fn transport_uri(address: &str) -> Option<Uri> {
+    match authority_parts(address) {
+        Some((scheme, _, endpoint)) => url_uri(&format!("{scheme}://{endpoint}")),
+        None => url_uri(address),
+    }
+}
+
+pub(super) fn cookie_address(source: &str, release: i32) -> std::result::Result<String, i32> {
+    let mut address = network_address(source, release)?;
+    if let Some((_, user, _)) = authority_parts(source)
+        && let Some((scheme, rest)) = address.split_once("://")
+    {
+        address = format!("{scheme}://{user}@{rest}");
+    }
     if let Some((_, fragment)) = source.split_once('#') {
         address.push('#');
         address.push_str(fragment);
     }
-    Some(address)
+    Ok(address)
 }
 
 pub(super) fn prepare_headers(headers: &mut HeaderMap, method: &Method, has_body: bool) {
@@ -121,17 +206,20 @@ pub(super) async fn fetch_async(
     let address = if cookie_source.is_some() {
         cookie_address(source, release)
     } else {
-        super::super::url::network_address(source, release)
-    }
-    .ok_or(abi::HTTP_IO_ERROR)?;
+        network_address(source, release)
+    }?;
     let body = legacy.as_mut().and_then(|legacy| legacy.body.take());
     let streaming = legacy
         .as_ref()
         .is_some_and(|legacy| legacy.read_gate.is_some());
     prepare_headers(&mut headers, method, body.is_some());
-    let target = url_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
+    let target = transport_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
     let request = RequestData::from_transport(
-        address,
+        if cookie_source.is_some() {
+            address
+        } else {
+            source.to_owned()
+        },
         (target, TargetForm::default()),
         method.as_str(),
         headers,
@@ -153,7 +241,7 @@ pub(super) async fn fetch_async(
                 abi::HTTP_REDIRECT_NEVER
             },
             version: abi::HTTP_VERSION_1_1,
-            retry_limit: None,
+            retry_limit: Some(legacy.as_ref().map_or(20, |url| url.remaining)),
             replay: super::Replay::Disabled,
             retry_connect: None,
             retry_unprocessed: false,
@@ -174,12 +262,13 @@ pub(super) async fn fetch_async(
     .await
     .map_err(|error| match error {
         super::TransferError::Transport(error) => legacy_status(error, release),
+        super::TransferError::RetryLimit => abi::url_auth::TOO_MANY_ATTEMPTS,
         super::TransferError::CookieCallback { .. } => COOKIE_CALLBACK_FAILED,
+        // URLConnection only follows redirects within the same protocol.
+        super::TransferError::MissingAuthority => missing_host_status(source),
         super::TransferError::MalformedLocation(_)
-        | super::TransferError::MissingAuthority
         | super::TransferError::InvalidEndpoint(_)
         | super::TransferError::MissingLocation
-        | super::TransferError::RetryLimit
         | super::TransferError::BodyEof(_)
         | super::TransferError::RetryLimitAfterConnect
         | super::TransferError::Unprocessed { .. }
@@ -222,10 +311,8 @@ pub(super) async fn fetch_async(
         headers: hop.headers,
         body,
         method: hop.request.method,
-        redirect_location: (!hops.is_empty()).then_some(hop.request.address),
         response_head: hop.response_head,
         retry,
         peer: hop.peer,
-        request_headers: hop.request.headers,
     })
 }

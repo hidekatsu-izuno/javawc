@@ -256,14 +256,28 @@ fn reveal<R: Read + Seek>(
             "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/reflect/Member;",
             linker,
         )?),
-        W::LocalTee(4),
-        W::Call(virtual_call(member, "getDeclaringClass", CLASS, linker)?),
-        W::LocalTee(6),
-        W::LocalTee(7),
-        W::LocalSet(1),
+        W::LocalSet(4),
+    ]);
+    special::is_conflict(handle, 2, code);
+    code.push(W::If(BlockType::Result(PAYLOAD)));
+    field(handle, TARGET, 2, code);
+    let pair = linker.classes.load("[Ljava/lang/Object;")?;
+    code.extend([
+        cast(pair),
+        W::I32Const(1),
+        W::ArrayGet(pair),
+        W::I32Const(special::CONFLICT_FLAGS),
+        W::LocalSet(5),
+        W::Else,
         W::LocalGet(4),
         W::Call(virtual_call(member, "getModifiers", "()I", linker)?),
         W::LocalSet(5),
+        W::LocalGet(4),
+        W::Call(virtual_call(member, "getDeclaringClass", CLASS, linker)?),
+        W::End,
+        W::LocalTee(6),
+        W::LocalTee(7),
+        W::LocalSet(1),
         W::Block(BlockType::Empty),
     ]);
     exceptions::open_catch(code);
@@ -315,7 +329,11 @@ fn reveal<R: Read + Seek>(
         W::Br(1),
         W::End,
     ]);
-    for (tag, kind) in [(member::STATIC_METHOD, 6), (member::CONSTRUCTOR, 8)] {
+    for (tag, kind) in [
+        (member::STATIC_METHOD, 6),
+        (member::SPECIAL_METHOD, 7),
+        (member::CONSTRUCTOR, 8),
+    ] {
         code.extend([
             W::LocalGet(3),
             W::I32Const(tag),

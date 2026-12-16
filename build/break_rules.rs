@@ -1,4 +1,4 @@
-//! Convert OpenJDK BIdata to shared forward state machines and category indexes.
+//! Convert OpenJDK BIdata to shared forward and reverse state machines and category indexes.
 
 use super::{ByteIndex, RELEASES};
 use std::{
@@ -10,6 +10,7 @@ use std::{
 #[derive(PartialEq)]
 struct Machine {
     states: Vec<u8>,
+    reverse: Vec<u8>,
     accepting: Vec<u8>,
     lookahead: Vec<u8>,
     dictionary: Vec<u8>,
@@ -33,8 +34,12 @@ fn decode(bytes: &[u8], index: &mut ByteIndex) -> (Machine, Vec<u16>, i64) {
         .iter()
         .map(|&v| u8::try_from(u16::from_be_bytes(v)).expect("break state exceeds 8 bits"))
         .collect();
-    // Reverse navigation uses the boundary positions collected by the forward scan.
-    take(&mut rest, count(1) * 2);
+    let reverse = take(&mut rest, count(1) * 2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&v| u8::try_from(u16::from_be_bytes(v)).expect("reverse state exceeds 8 bits"))
+        .collect();
     let accepting = take(&mut rest, count(2)).to_vec();
     let lookahead = take(&mut rest, count(3)).to_vec();
     let offsets = take(&mut rest, 512 * 2).as_chunks::<2>().0;
@@ -43,6 +48,7 @@ fn decode(bytes: &[u8], index: &mut ByteIndex) -> (Machine, Vec<u16>, i64) {
     assert_eq!(rest.len(), count(6));
     let machine = Machine {
         states,
+        reverse,
         accepting,
         lookahead,
         dictionary: rest.to_vec(),
@@ -114,13 +120,14 @@ pub(super) fn generate() {
     writeln!(out, "static MACHINES: &[Machine] = &[").unwrap();
     for Machine {
         states,
+        reverse,
         accepting,
         lookahead,
         dictionary,
     } in machines
     {
         let categories = states.len() / accepting.len();
-        writeln!(out, "Machine {{ states: &{states:?}, accepting: &{accepting:?}, lookahead: &{lookahead:?}, dictionary_categories: &{dictionary:?}, categories: {categories} }},").unwrap();
+        writeln!(out, "Machine {{ states: &{states:?}, reverse: &{reverse:?}, accepting: &{accepting:?}, lookahead: &{lookahead:?}, dictionary_categories: &{dictionary:?}, categories: {categories} }},").unwrap();
     }
     writeln!(out, "];").unwrap();
     index.write(&mut out);

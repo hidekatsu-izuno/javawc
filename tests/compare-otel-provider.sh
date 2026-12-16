@@ -4,8 +4,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
-provider=${1:?expected provider (runtime or application)}
-shift
+provider=${1:-matrix}
+if (( $# )); then shift; fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src=tests/fixtures/otel-provider
@@ -15,16 +15,69 @@ javac --release 8 -Xlint:-options -d "$work/lib" "$src"/io/opentelemetry/context
 jar cf "$web/lib/provider.jar" -C "$work/lib" .
 javac --release 8 -Xlint:-options -cp "$work/lib" -d "$web/classes" "$src/ProviderProbe.java"
 jar cfe "$work/app.war" ProviderProbe -C "$work/war" .
-case "$provider" in
-    runtime) printf '%s\n' 0 direct true reflective 0 >"$work/expected" ;;
-    application) java -cp "$web/classes:$work/lib" ProviderProbe >"$work/expected" ;;
-    *) echo "unknown provider: $provider" >&2; exit 2 ;;
-esac
-"$cli" compile --java-version 25 "$@" "$work/app.war" -o "$work/app.wasm"
+printf '%s\n' true 0 direct true reflective 0 >"$work/runtime"
+java -cp "$web/classes:$work/lib" ProviderProbe >"$work/application"
 export JAVAWC_AOT_CACHE_DIR="$work/cache"
 mkdir -m 700 "$JAVAWC_AOT_CACHE_DIR"
-for attempt in 1 2; do
-    "$cli" run "$work/app.wasm" >"$work/actual"
-    diff -u "$work/expected" "$work/actual"
-    echo "PASS ProviderProbe ($provider, attempt $attempt)"
+
+compare() {
+    local expected=$1
+    shift
+    "$cli" run "$@" >"$work/actual"
+    diff -u "$work/$expected" "$work/actual"
+}
+
+case "$provider" in
+    runtime|application)
+        "$cli" compile --java-version 25 "$@" "$work/app.war" -o "$work/app.wasm"
+        for attempt in 1 2; do
+            compare "$provider" "$work/app.wasm"
+            echo "PASS ProviderProbe ($provider, attempt $attempt)"
+        done
+        exit 0 ;;
+    matrix) ;;
+    *) echo "unknown provider: $provider" >&2; exit 2 ;;
+esac
+
+cat >"$work/jwc.config.json" <<'JSON'
+{"compile":["--enable-opentelemetry"],"run":["--enable-opentelemetry"]}
+JSON
+config=(--config "$work/jwc.config.json")
+"$cli" compile --java-version 25 "$work/app.war" -o "$work/application.wasm"
+"$cli" compile --java-version 25 "${config[@]}" "$work/app.war" -o "$work/runtime.wasm"
+for mode in application runtime; do
+    compare "$mode" "$work/$mode.wasm"
 done
+if [[ $(uname) == Linux ]]; then
+    files=("$work/cache"/*.cwasm)
+    test "${#files[@]}" -eq 2
+    metadata=$(stat -c '%i %s %y' "${files[@]}")
+fi
+for mode in runtime application; do
+    compare "$mode" "$work/$mode.wasm"
+done
+if [[ $(uname) == Linux ]]; then
+    test "$metadata" = "$(stat -c '%i %s %y' "$work/cache"/*.cwasm)"
+fi
+compare runtime --java-version 25 "${config[@]}" "$work/app.war"
+compare application --java-version 25 "${config[@]}" --disable-opentelemetry "$work/app.war"
+compare runtime --java-version 25 --enable-opentelemetry "$work/app.war"
+"$cli" compile --java-version 25 "${config[@]}" --disable-opentelemetry "$work/app.war" -o "$work/override.wasm"
+compare application "$work/override.wasm"
+for mode in runtime application; do
+    flags=()
+    if [[ $mode == runtime ]]; then flags+=(--enable-opentelemetry); fi
+    "$cli" compile --java-version 25 "${flags[@]}" --split-jar provider.jar \
+        "$work/app.war" -o "$work/split-$mode.wasm"
+    test -s "$work/split-$mode.libs/provider.wasm"
+    compare "$mode" "$work/split-$mode.wasm"
+done
+jar cfe "$work/app.jar" ProviderProbe -C "$web/classes" . -C "$work/lib" .
+compare application --java-version 25 "$work/app.jar"
+compare runtime --java-version 25 --enable-opentelemetry "$work/app.jar"
+if "$cli" run --enable-opentelemetry "$work/application.wasm" 2>"$work/err"; then
+    echo 'unexpected provider change after conversion' >&2
+    exit 1
+fi
+grep -q 'requires a JAR or WAR' "$work/err"
+echo "PASS ProviderProbe (application and runtime, config overrides, local JMX, split JAR and AOT cache)"

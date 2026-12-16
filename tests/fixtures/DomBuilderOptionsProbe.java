@@ -36,6 +36,29 @@ public class DomBuilderOptionsProbe {
         System.out.println(error.getMessage() + ":" + (error.getCause() == cause)
                 + ":" + (error.getException() == cause));
         DocumentBuilder original = factory.newDocumentBuilder();
+        String language = "http://java.sun.com/xml/jaxp/properties/schemaLanguage";
+        factory.setAttribute(language, XMLConstants.W3C_XML_SCHEMA_NS_URI);
+        System.out.println("schema language " + factory.getAttribute(language));
+        factory.setAttribute(language, null);
+        factory.setValidating(true);
+        factory.setIgnoringElementContentWhitespace(true);
+        DocumentBuilder validating = factory.newDocumentBuilder();
+        factory.setValidating(false);
+        factory.setIgnoringElementContentWhitespace(false);
+        System.out.println("validation " + original.isValidating() + ":" + validating.isValidating()
+                + ":" + factory.isValidating() + ":" + factory.isIgnoringElementContentWhitespace());
+        String dtd = "<!DOCTYPE r [<!ELEMENT r (a,b)><!ELEMENT a (#PCDATA)><!ELEMENT b EMPTY>]>"
+                + "<r> <a>  </a> <b/> </r>";
+        for (DocumentBuilder b : new DocumentBuilder[] {original, validating}) {
+            Node r = b.parse(new InputSource(new StringReader(dtd))).getDocumentElement();
+            if (r.getFirstChild() instanceof org.w3c.dom.Text) {
+                org.w3c.dom.Text first = (org.w3c.dom.Text) r.getFirstChild();
+                System.out.println("ignorable " + first.isElementContentWhitespace()
+                        + ":" + first.getTextContent().length()
+                        + ":" + ((org.w3c.dom.Text) first.cloneNode(false)).isElementContentWhitespace());
+            }
+            System.out.println("spaces " + r.getChildNodes().getLength() + ":" + r.getTextContent().length());
+        }
         factory.setNamespaceAware(true);
         for (int mask : new int[] {1, 3, 2, 0}) {
             factory.setIgnoringComments((mask & 1) != 0);

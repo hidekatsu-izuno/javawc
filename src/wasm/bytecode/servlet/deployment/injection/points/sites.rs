@@ -187,13 +187,29 @@ impl Sites {
         Ok(())
     }
 
+    // Each caller has already opened a branch for one bean or class. If a
+    // declaration cannot be resolved, only that branch should throw. None
+    // means the branch now ends in a throw and needs no more member code.
     pub(super) fn build<R: Read + Seek>(
         class: u32,
+        bean: Option<u32>,
         array: u32,
         l: &mut Linker<R>,
         c: &mut Code,
-    ) -> Result<Self> {
-        Self::build_view(class, Some(class), array, l, c)
+    ) -> Result<Option<Self>> {
+        let start = c.len();
+        match Self::build_view(class, bean, array, l, c) {
+            Ok(sites) => Ok(Some(sites)),
+            Err(error) => {
+                c.truncate(start);
+                c.extend(
+                    crate::wasm::bytecode::reflection::generic::Plan::site_error(
+                        error, DECLARING, l,
+                    )?,
+                );
+                Ok(None)
+            }
+        }
     }
 
     fn build_view<R: Read + Seek>(
@@ -441,6 +457,7 @@ pub(super) fn cast(id: u32) -> W<'static> {
 #[derive(Default)]
 pub(in crate::wasm::bytecode) struct AnnotatedTypes {
     linked: BTreeSet<u32>,
+    row_sizes: Vec<usize>,
     code: Code,
 }
 
@@ -455,26 +472,73 @@ impl AnnotatedTypes {
                 continue;
             }
             let c = &mut self.code;
+            let start = c.len();
             c.extend([
                 W::LocalGet(0),
                 W::Call(l.class_mirror(class).1),
                 W::RefEq,
                 W::If(BlockType::Empty),
             ]);
-            Sites::build_view(class, None, array, l, c)?;
-            c.extend([W::LocalGet(DECLARING), W::Return, W::End]);
+            if Sites::build(class, None, array, l, c)?.is_some() {
+                c.extend([W::LocalGet(DECLARING), W::Return]);
+            }
+            c.push(W::End);
+            self.row_sizes.push(c.len() - start);
         }
         Ok(())
+    }
+
+    fn signature() -> Signature {
+        Signature {
+            params: vec![Value::Ref(OBJECT)],
+            result: Some(Value::Ref(OBJECT)),
+        }
+    }
+
+    // A large deployment can generate millions of instructions here. Keep
+    // each class graph intact so its locals and deferred exceptions never
+    // cross a page boundary. A null result means the class was not on this page.
+    pub(in crate::wasm::bytecode) fn finalize_pages(
+        &mut self,
+        mut register: impl FnMut(u32, Signature, Body) -> u32,
+    ) {
+        let ranges = crate::wasm::bytecode::reflection::executable_pages::ranges(
+            self.row_sizes.iter().copied(),
+        );
+        if ranges.is_empty() {
+            return;
+        }
+        let mut rows = std::mem::take(&mut self.code).into_iter();
+        for range in ranges {
+            let first = range.start as u32;
+            let count: usize = self.row_sizes[range].iter().sum();
+            let mut page: Code = rows.by_ref().take(count).collect();
+            page.extend([W::RefNull(NULL_REF), W::End]);
+            let function = register(
+                first,
+                Self::signature(),
+                Body::new([PAYLOAD; CTORS as usize], page),
+            );
+            self.code.extend([
+                W::LocalGet(0),
+                W::Call(function),
+                W::LocalTee(1),
+                W::RefIsNull,
+                W::I32Eqz,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                W::Return,
+                W::End,
+            ]);
+        }
+        debug_assert!(rows.next().is_none());
     }
 
     pub(in crate::wasm::bytecode) fn body(&mut self) -> (Signature, Body) {
         let mut code = std::mem::take(&mut self.code);
         code.extend([W::RefNull(NULL_REF), W::End]);
         (
-            Signature {
-                params: vec![Value::Ref(OBJECT)],
-                result: Some(Value::Ref(OBJECT)),
-            },
+            Self::signature(),
             Body::new([PAYLOAD; CTORS as usize], code),
         )
     }

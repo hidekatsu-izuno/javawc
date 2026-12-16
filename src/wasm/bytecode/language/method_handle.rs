@@ -59,6 +59,8 @@ const VOID: Type = Type::Primitive(Primitive::Void);
 /// Only factories linked into this deployment can create these adapters.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::wasm::bytecode) struct Features {
+    defined_special: bool,
+    conflicting_special: bool,
     binding: bool,
     permute: bool,
     guard: bool,

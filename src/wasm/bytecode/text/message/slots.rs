@@ -55,7 +55,7 @@ impl Method {
             key,
             locale,
             kind,
-            decimal,
+            compiled,
             raw,
         ] = std::array::from_fn(|i| first + i as u32);
         let objects = linker.classes.load("[Ljava/lang/Object;")?;
@@ -153,15 +153,43 @@ impl Method {
                 W::I32Const(i32::from(linker.classes.target_release())),
                 W::Call(linker.import(Import::MessageDefault)),
                 W::LocalSet(raw),
-                W::LocalSet(decimal),
+                W::LocalSet(compiled),
                 W::LocalSet(kind),
-                W::LocalGet(decimal),
+                W::LocalGet(compiled),
                 W::RefIsNull,
                 W::I32Eqz,
                 W::If(BlockType::Empty),
             ]);
+            code.extend([
+                W::LocalGet(kind),
+                W::I32Const(3),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::I32Const(0),
+                W::LocalGet(compiled),
+                W::StructNew(linker.builtin_instance(ChoiceFormat.builtin())),
+                W::LocalSet(value),
+                W::Else,
+            ]);
             let compact = linker.classes.target_release() >= 25;
             if compact {
+                for (tag, ty) in [(4, ListFormat), (5, ClassicFormat)] {
+                    code.extend([
+                        W::LocalGet(kind),
+                        W::I32Const(tag),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(compiled),
+                        W::LocalGet(locale),
+                        W::LocalGet(locale),
+                        W::RefNull(NULL_REF),
+                        W::StructNew(linker.builtin_instance(MessageFormat.builtin())),
+                        W::LocalGet(compiled),
+                        W::StructNew(linker.builtin_instance(ty.builtin())),
+                        W::LocalSet(value),
+                        W::Else,
+                    ]);
+                }
                 code.extend([
                     W::LocalGet(kind),
                     W::I32Const(2),
@@ -171,7 +199,7 @@ impl Method {
                 new_number(
                     CompactNumberFormat,
                     kind,
-                    decimal,
+                    compiled,
                     locale,
                     value,
                     linker,
@@ -179,31 +207,51 @@ impl Method {
                 );
                 code.push(W::Else);
             }
-            new_number(DecimalFormat, kind, decimal, locale, value, linker, code);
+            new_number(DecimalFormat, kind, compiled, locale, value, linker, code);
             if compact {
-                code.push(W::End);
+                code.extend([W::End, W::End, W::End]);
             }
+            code.push(W::End);
             let date = linker.builtin_instance(SimpleDateFormat.builtin());
-            let init = constructor(
+            use crate::wasm::bytecode::{calendar, instant::static_call, legacy_time_zone};
+            let factory = static_call(
                 class,
-                SimpleDateFormat.builtin(),
-                date,
-                "(Ljava/lang/String;Ljava/util/Locale;)V",
+                Builtin::Calendar(calendar::Class::Calendar),
+                "getInstance",
+                "(Ljava/util/TimeZone;Ljava/util/Locale;)Ljava/util/Calendar;",
                 linker,
             )?;
+            let zone = linker.builtin_instance(legacy_time_zone::Class::Info.builtin());
             code.extend([
                 W::Else,
                 W::LocalGet(raw),
                 W::RefIsNull,
                 W::I32Eqz,
                 W::If(BlockType::Empty),
-                W::StructNewDefault(date),
-                W::LocalTee(value),
+                W::LocalGet(handle),
+                W::RefAsNonNull,
+                W::LocalGet(step),
+                W::LocalGet(raw),
+                cast(chars),
+                W::Call(linker.import(Import::MessageDateState)),
+                W::LocalSet(compiled),
+                cast(chars),
+                W::StructNew(linker.runtime_string()),
+                W::LocalGet(compiled),
+                W::StructNew(zone),
+                W::LocalSet(value),
+                W::LocalSet(compiled),
+                W::LocalGet(value),
+                W::LocalGet(locale),
+                W::Call(factory),
+                W::LocalGet(compiled),
                 W::LocalGet(raw),
                 cast(chars),
                 W::StructNew(linker.runtime_string()),
-                W::LocalGet(locale),
-                W::Call(init),
+                W::I64Const(0),
+                W::I32Const(i32::MIN),
+                W::StructNew(date),
+                W::LocalSet(value),
                 W::End,
                 W::End,
                 W::LocalGet(table),
@@ -286,7 +334,7 @@ impl Method {
 fn new_number<R: Read + Seek>(
     ty: Class,
     kind: u32,
-    decimal: u32,
+    compiled: u32,
     locale: u32,
     value: u32,
     linker: &mut Linker<R>,
@@ -296,7 +344,7 @@ fn new_number<R: Read + Seek>(
         W::LocalGet(kind),
         W::I32Const(1),
         W::I32Eq,
-        W::LocalGet(decimal),
+        W::LocalGet(compiled),
     ]);
     decimal_symbols::initialize(Some(locale), linker, code);
     code.extend([
@@ -379,4 +427,57 @@ pub(in crate::wasm::bytecode::text) fn clone_table<R: Read + Seek>(
     put(class, COPY, TABLE, W::LocalGet(TARGET), code);
     code.extend([W::End, W::LocalGet(COPY)]);
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
+}
+
+// Delegate to a one-element program so that the adapters use the same Java
+// callbacks and temporal field extraction as a directly formatted pattern.
+pub(in crate::wasm::bytecode::text) fn adapter<R: Read + Seek>(
+    class: u32,
+    parse: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let array = linker.classes.reference_array().unwrap();
+    nonnull(1, linker, code);
+    read(class, 0, 0, code);
+    code.push(W::LocalGet(1));
+    if parse {
+        code.extend([
+            W::LocalGet(2),
+            W::Call(virtual_call(
+                MessageFormat.builtin(),
+                "parse",
+                PARSE_ARRAY,
+                linker,
+            )?),
+            W::LocalTee(3),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+            W::LocalGet(3),
+            cast(array),
+            W::I32Const(0),
+            W::ArrayGet(array),
+            W::End,
+        ]);
+        Ok(vec![PAYLOAD])
+    } else {
+        code.extend([
+            W::ArrayNewFixed {
+                array_type_index: objects,
+                array_size: 1,
+            },
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(virtual_call(
+                MessageFormat.builtin(),
+                "format",
+                NICE_FORMAT,
+                linker,
+            )?),
+        ]);
+        Ok(Vec::new())
+    }
 }

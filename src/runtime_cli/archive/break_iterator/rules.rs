@@ -8,6 +8,7 @@ const IGNORE: u8 = u8::MAX;
 
 struct Machine {
     states: &'static [u8],
+    reverse: &'static [u8],
     accepting: &'static [u8],
     lookahead: &'static [u8],
     dictionary_categories: &'static [u8],
@@ -50,7 +51,33 @@ impl Rules {
         self.scan(text, begin).0
     }
 
-    pub(super) fn scan(&self, text: &[u16], begin: usize) -> (usize, usize) {
+    // Find a safe forward restart before the requested offset, without
+    // assuming the left edge of a partial window is itself a boundary.
+    pub(super) fn restart(&self, text: &[u16], mut cursor: usize) -> Option<usize> {
+        let mut state = 1;
+        let mut right = 0;
+        while cursor > 0 {
+            let (code, width) = super::super::string_case::point_before(text, cursor);
+            let before = cursor - width;
+            if before == 0 || code == 0xffff {
+                return None;
+            }
+            let category = self.category(code);
+            if category != IGNORE {
+                state = usize::from(
+                    self.machine.reverse[state * self.machine.categories + usize::from(category)],
+                );
+                if state == 0 {
+                    return Some(if right == IGNORE { before } else { cursor });
+                }
+            }
+            right = category;
+            cursor = before;
+        }
+        None
+    }
+
+    pub(super) fn scan(&self, text: &[u16], begin: usize) -> (usize, usize, bool) {
         let mut cursor = begin;
         let mut boundary = begin + point_at(text, begin).1;
         let mut dictionary_chars = 0;
@@ -59,6 +86,7 @@ impl Rules {
         while cursor < text.len() && state != 0 {
             let (code, width) = point_at(text, cursor);
             if code == 0xffff {
+                state = 0;
                 break;
             }
             cursor += width;
@@ -83,7 +111,7 @@ impl Rules {
         } else {
             boundary
         };
-        (boundary, dictionary_chars)
+        (boundary, dictionary_chars, state == 0)
     }
 }
 
@@ -142,6 +170,16 @@ mod tests {
                         .copied()
                         .map(u16::from)
                         .eq(data[48..48 + count(0) * 2]
+                            .chunks_exact(2)
+                            .map(|s| u16::from_be_bytes([s[0], s[1]])))
+                );
+                assert!(
+                    machine
+                        .reverse
+                        .iter()
+                        .copied()
+                        .map(u16::from)
+                        .eq(data[48 + count(0) * 2..48 + 2 * (count(0) + count(1))]
                             .chunks_exact(2)
                             .map(|s| u16::from_be_bytes([s[0], s[1]])))
                 );

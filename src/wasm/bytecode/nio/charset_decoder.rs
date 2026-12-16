@@ -48,13 +48,32 @@ pub(in crate::wasm::bytecode) enum Class {
     Decoder,
     Action,
     Utf8,
+    Cesu8,
+    Iscii,
+    IsoJp,
+    IsoKr,
     Utf16,
     Utf16Be,
     Utf16Le,
+    Utf16LeBom,
     Utf32,
     Ascii,
     Latin1,
     SingleByte,
+    Jis,
+    EucSimple,
+    EucSimpleLegacy,
+    JisLegacy,
+    Host,
+    HostLegacy,
+    Gb18030,
+    Gb18030Legacy,
+    Ibm33722,
+    Ibm29626C,
+    EucOpen,
+    EucJp,
+    EucLinux,
+    DoubleByte,
 }
 
 use Class::*;
@@ -65,13 +84,32 @@ impl Class {
             Decoder => "java/nio/charset/CharsetDecoder",
             Action => "java/nio/charset/CodingErrorAction",
             Utf8 => "sun/nio/cs/UTF_8$Decoder",
+            Cesu8 => "sun/nio/cs/CESU_8$Decoder",
+            Iscii => "sun/nio/cs/ext/ISCII91$Decoder",
+            IsoJp => "sun/nio/cs/ext/ISO2022_JP$Decoder",
+            IsoKr => "sun/nio/cs/ext/ISO2022_KR$Decoder",
             Utf16 => "sun/nio/cs/UTF_16$Decoder",
             Utf16Be => "sun/nio/cs/UTF_16BE$Decoder",
             Utf32 => "sun/nio/cs/UTF_32Coder$Decoder",
             Utf16Le => "sun/nio/cs/UTF_16LE$Decoder",
+            Utf16LeBom => "sun/nio/cs/UTF_16LE_BOM$Decoder",
             Ascii => "sun/nio/cs/US_ASCII$Decoder",
             Latin1 => "sun/nio/cs/ISO_8859_1$Decoder",
             SingleByte => "sun/nio/cs/SingleByte$Decoder",
+            Jis => "sun/nio/cs/DoubleByte$Decoder_DBCSONLY",
+            Gb18030 => "sun/nio/cs/GB18030$Decoder",
+            EucSimple => "sun/nio/cs/DoubleByte$Decoder_EUC_SIM",
+            EucSimpleLegacy => "sun/nio/cs/ext/DoubleByte$Decoder_EUC_SIM",
+            Host => "sun/nio/cs/DoubleByte$Decoder_EBCDIC",
+            HostLegacy => "sun/nio/cs/ext/DoubleByte$Decoder_EBCDIC",
+            JisLegacy => "sun/nio/cs/ext/DoubleByte$Decoder_DBCSONLY",
+            Gb18030Legacy => "sun/nio/cs/ext/GB18030$Decoder",
+            Ibm33722 => "sun/nio/cs/ext/IBM33722$Decoder",
+            Ibm29626C => "sun/nio/cs/ext/IBM29626C$Decoder",
+            EucOpen => "sun/nio/cs/ext/EUC_JP_Open$Decoder",
+            EucJp => "sun/nio/cs/EUC_JP$Decoder",
+            EucLinux => "sun/nio/cs/EUC_JP_LINUX$Decoder",
+            DoubleByte => "sun/nio/cs/DoubleByte$Decoder",
         }
     }
 
@@ -237,7 +275,8 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
     field(charset, 0, 0, code);
     string_chars(string, code);
     code.extend([
-        W::Call(linker.import(Import::CharsetDecoderKind)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::CharsetKindFor)),
         W::LocalSet(1),
     ]);
     let report = linker.object_constant(Action.builtin(), "REPORT");
@@ -249,31 +288,112 @@ pub(in crate::wasm::bytecode) fn create<R: Read + Seek>(
     let replacement = word("\u{fffd}", linker);
     for (kind, class) in [
         (abi::UTF8, Utf8),
+        (abi::CESU8, Cesu8),
+        (abi::ISCII, Iscii),
+        (encoding_rs::java::iso2022::JP, IsoJp),
+        (encoding_rs::java::iso2022::JP2, IsoJp),
+        (encoding_rs::java::iso2022::WIN, IsoJp),
+        (encoding_rs::java::iso2022::WIN8, IsoJp),
+        (encoding_rs::java::iso2022::MS20, IsoJp),
+        (encoding_rs::java::iso2022::MS21, IsoJp),
+        (encoding_rs::java::iso2022::KR, IsoKr),
         (abi::UTF16, Utf16),
         (abi::UTF16_BE, Utf16Be),
         (abi::UTF32, Utf32),
         (abi::UTF32_BE, Utf32),
         (abi::UTF32_LE, Utf32),
+        (abi::UTF32_LE_BOM, Utf32),
+        (abi::UTF32_BE_BOM, Utf32),
         (abi::UTF16_LE, Utf16Le),
+        (abi::UTF16_LE_BOM, Utf16LeBom),
         (abi::ASCII, Ascii),
         (abi::LATIN1, Latin1),
+        (
+            encoding_rs::java::host::FIRST,
+            if linker.classes.target_release() == 8 {
+                JisLegacy
+            } else {
+                Jis
+            },
+        ),
+        (
+            encoding_rs::java::host::MIXED,
+            if linker.classes.target_release() == 8 {
+                HostLegacy
+            } else {
+                Host
+            },
+        ),
+        (abi::JIS0208, Jis),
+        (abi::IBM970_8, EucSimpleLegacy),
+        (abi::IBM970, EucSimple),
+        (abi::IBM1383_8, EucSimpleLegacy),
+        (abi::IBM1383, EucSimple),
+        (abi::JIS0208_8, JisLegacy),
+        (abi::JIS0212, Jis),
+        (abi::JIS0212_8, JisLegacy),
+        (
+            abi::GB18030,
+            if linker.classes.target_release() == 8 {
+                Gb18030Legacy
+            } else {
+                Gb18030
+            },
+        ),
+        (abi::IBM33722, Ibm33722),
+        (abi::IBM29626C, Ibm29626C),
+        (abi::hkscs::FIRST, DoubleByte),
+        (abi::EUC_OPEN, EucOpen),
+        (abi::EUC_JP, EucJp),
+        (abi::EUC_LINUX, EucLinux),
+        (abi::DOUBLE_BYTE, DoubleByte),
         (abi::WINDOWS_1252, SingleByte),
     ] {
         code.extend([
             W::LocalGet(1),
             W::I32Const(kind),
-            W::I32Eq,
+            if matches!(
+                kind,
+                encoding_rs::java::host::FIRST | encoding_rs::java::host::MIXED
+            ) {
+                W::I32GeS
+            } else if matches!(kind, abi::DOUBLE_BYTE | abi::EUC_OPEN | abi::hkscs::FIRST) {
+                W::I32GeS
+            } else {
+                W::I32Eq
+            },
+        ]);
+        if matches!(
+            kind,
+            encoding_rs::java::host::FIRST | encoding_rs::java::host::MIXED
+        ) {
+            let end = if kind == encoding_rs::java::host::FIRST {
+                encoding_rs::java::host::MIXED - 1
+            } else {
+                encoding_rs::java::host::LAST
+            };
+            code.extend([W::LocalGet(1), W::I32Const(end), W::I32LeS, W::I32And]);
+        }
+        if kind == abi::WINDOWS_1252 {
+            code.extend([
+                W::LocalGet(1),
+                W::I32Const(abi::SINGLE_BYTE),
+                W::I32GeS,
+                W::I32Or,
+            ]);
+        }
+        code.extend([
             W::If(BlockType::Empty),
             W::LocalGet(0),
             W::Call(replacement),
             W::LocalGet(2),
             W::LocalGet(2),
-            W::I32Const(kind),
+            W::LocalGet(1),
             W::F32Const(abi::average(kind).into()),
             W::I32Const(0),
             W::I32Const(coder::RESET),
             W::I32Const(0),
-            W::F32Const(1.0.into()),
+            W::F32Const(if kind == abi::GB18030 { 2.0 } else { 1.0 }.into()),
             W::StructNew(linker.builtin_instance(class.builtin())),
             W::Return,
             W::End,
@@ -309,7 +429,17 @@ fn decode<R: Read + Seek>(
     } else {
         nonnull(1, linker, code);
     }
-    custom_coder::begin(class, code);
+    // ISCII may still hold context after reset. Use the incremental
+    // decoder and flush even for a single decode(ByteBuffer) call.
+    field(class, KIND, 0, code);
+    code.extend([W::I32Const(custom_coder::CUSTOM), W::I32Eq]);
+    field(class, KIND, 0, code);
+    code.extend([
+        W::I32Const(abi::ISCII),
+        W::I32Eq,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
     let extra = super::charset_encoder::complete(class, true, linker, code)?;
     code.extend([W::Return, W::End]);
     layout.remaining(1, code);
@@ -404,7 +534,12 @@ pub(in crate::wasm::bytecode) fn reader_charset<R: Read + Seek>(
 
 fn reset(class: u32, code: &mut Vec<W<'static>>) {
     set_slot(class, PHASE, W::I32Const(coder::RESET), code);
+    // ISCII91 clears its context in implFlush, but inherits the empty
+    // implReset. This is observable between a base letter and a nukta.
+    field(class, KIND, 0, code);
+    code.extend([W::I32Const(abi::ISCII), W::I32Ne, W::If(BlockType::Empty)]);
     set_slot(class, ORDER, W::I32Const(0), code);
+    code.push(W::End);
     code.extend([W::LocalGet(0), cast(class)]);
     field(class, REVISION, 0, code);
     code.extend([
@@ -457,17 +592,22 @@ pub(in crate::wasm::bytecode) fn reader_settings<R: Read + Seek>(
         (REPLACEMENT, 0xfffd),
         (REVISION, 0),
     ] {
-        code.extend([
-            W::LocalGet(local),
-            W::RefIsNull,
-            W::If(BlockType::Result(ValType::I32)),
-            W::I32Const(default),
-            W::Else,
-        ]);
+        code.extend([W::LocalGet(local), W::RefIsNull]);
+        if slot == REPLACEMENT {
+            code.extend([
+                W::If(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::ARRAYREF,
+                ))),
+                W::RefNull(ARRAY_HEAP),
+            ]);
+        } else {
+            code.extend([W::If(BlockType::Result(ValType::I32)), W::I32Const(default)]);
+        }
+        code.push(W::Else);
         field(decoder, slot, local, code);
         if slot == REPLACEMENT {
             string_chars(linker.runtime_string(), code);
-            code.extend([cast(chars), W::I32Const(0), W::ArrayGetU(chars)]);
+            code.push(cast(chars));
         } else if slot != REVISION {
             code.extend([
                 cast(action),

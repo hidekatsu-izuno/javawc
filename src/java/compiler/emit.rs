@@ -8,6 +8,8 @@ mod bridges;
 mod classfile;
 mod enum_class;
 pub(crate) mod jsp;
+pub(crate) mod rest;
+mod servlet;
 mod module_class;
 mod nesting;
 mod platform_class;

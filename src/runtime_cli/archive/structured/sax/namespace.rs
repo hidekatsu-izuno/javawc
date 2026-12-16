@@ -22,6 +22,20 @@ struct ContextFrame {
     declared: Vec<String>,
 }
 
+pub(super) fn bucket_order(names: &mut [impl AsRef<str>]) {
+    let mut cap = 16;
+    while names.len() > cap * 3 / 4 {
+        cap *= 2;
+    }
+    names.sort_by_key(|name| {
+        let h = name
+            .as_ref()
+            .encode_utf16()
+            .fold(0u32, |h, ch| h.wrapping_mul(31).wrapping_add(ch as u32));
+        ((h ^ (h >> 16)) as usize) & (cap - 1)
+    });
+}
+
 impl State {
     fn new() -> Self {
         let mut state = Self {
@@ -105,16 +119,7 @@ impl State {
                     .iter()
                     .filter_map(|(p, _)| (!p.is_empty() && seen.insert(p)).then_some(p.clone()))
                     .collect::<Vec<_>>();
-                let mut cap = 16;
-                while names.len() > cap * 3 / 4 {
-                    cap *= 2;
-                }
-                names.sort_by_key(|name| {
-                    let h = name
-                        .encode_utf16()
-                        .fold(0u32, |h, ch| h.wrapping_mul(31).wrapping_add(ch as u32));
-                    ((h ^ (h >> 16)) as usize) & (cap - 1)
-                });
+                bucket_order(&mut names);
                 if operation == op::FILTERED {
                     names.retain(|p| self.uri(p) == Some(key));
                 }

@@ -273,9 +273,9 @@ pub(super) fn read<R: Read + Seek>(
         W::I32Eqz,
         W::BrIf(2),
     ]);
-    // Through JDK 17 StreamDecoder also resets before its final decode
+    // On the JDK 8 and 11 baselines StreamDecoder also resets before its final decode
     // when there are pending bytes or characters at EOF.
-    if linker.classes.target_release() <= 17 {
+    if linker.classes.target_release() <= 11 {
         code.extend([W::LocalGet(CONFIG), W::Call(reset), W::Drop]);
     }
     code.extend([

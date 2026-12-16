@@ -12,6 +12,7 @@ use std::{
 #[serde(default, deny_unknown_fields)]
 struct Config {
     compile: Vec<String>,
+    native: Vec<String>,
     inspect: Vec<String>,
     run: Vec<String>,
     serve: Vec<String>,
@@ -28,12 +29,15 @@ enum Kind {
 fn kind(action: &str, name: &str) -> Option<Kind> {
     use Kind::*;
     let runtime = matches!(action, "run" | "serve");
-    let launcher = matches!(action, "run" | "compile");
+    let compiling = matches!(action, "compile" | "native");
+    let launcher = action == "run" || compiling;
     Some(match name {
-        "--cdi-xml-alternatives" if action == "compile" => Flag,
+        "--keep-class" if action == "native" => Append,
+        "--cdi-xml-alternatives" if compiling => Flag,
         "--java-version" if action != "serve" => Single("java-version"),
-        s if action == "compile" && s.starts_with("-Djava.ext.dirs=") => Flag,
+        s if compiling && s.starts_with("-Djava.ext.dirs=") => Flag,
         "--module-path" if launcher => Single("module-path"),
+        "--enable-opentelemetry" | "--disable-opentelemetry" if launcher => Flag,
         "--enable-preview"
         | "--keep-assertions"
         | "--javax-to-jakarta"
@@ -49,8 +53,9 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
                 Append
             }
         }
-        "-o" | "--output" if action == "compile" => Single("output"),
-        "--entry" | "--servlet" if action == "compile" => Single("entrypoint"),
+        "-o" | "--output" if compiling => Single("output"),
+        "--servlet" if compiling => Single("entrypoint"),
+        "--entry" if action == "compile" => Single("entrypoint"),
         "--lifetime-report" if action == "compile" => Single("lifetime-report"),
         "--split-report" if action == "compile" => Single("split-report"),
         "--split-jar" if action == "compile" => Append,
@@ -92,6 +97,9 @@ impl Kind {
                 )
             }
             Self::Named(group) => (*group, value?.split_once('=')?.0),
+            Self::Flag if matches!(option, "--enable-opentelemetry" | "--disable-opentelemetry") => {
+                ("opentelemetry", "")
+            }
             Self::Flag if option.starts_with("-D") => ("property", option[2..].split('=').next()?),
             _ => return None,
         };
@@ -164,7 +172,7 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
         path = config_path(&first, &mut args)?;
     }
     let action = match args.peek().and_then(|s| s.to_str()) {
-        Some("compile" | "inspect" | "run" | "serve") => {
+        Some("compile" | "native" | "inspect" | "run" | "serve") => {
             args.next().unwrap().into_string().unwrap()
         }
         _ => "compile".to_owned(),
@@ -211,6 +219,7 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
             let mut selected = Vec::new();
             for (command, tokens) in [
                 ("compile", cfg.compile),
+                ("native", cfg.native),
                 ("inspect", cfg.inspect),
                 ("run", cfg.run),
                 ("serve", cfg.serve),

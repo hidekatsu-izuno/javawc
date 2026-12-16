@@ -45,7 +45,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 step.consumed as i32,
                 step.status,
                 step.error_len as i32,
-                i32::from(step.bom_written),
+                step.pending_base
+                    .map(i32::from)
+                    .unwrap_or_else(|| i32::from(step.bom_written) | i32::from(step.iso2022.0)),
             ))
         },
     )?;
@@ -57,16 +59,17 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 ensure!(valid(kind), "invalid charset encoder kind");
                 let length = bytes.len(&caller)? as usize;
                 let legal = bytes.with_i8_range(&mut caller, 0, length, |replacement| {
-                    charset::decode_complete(
-                        legacy,
-                        kind,
-                        replacement,
-                        &[],
-                        decoder::REPORT,
-                        decoder::REPORT,
-                        &mut Vec::new(),
-                    )
-                    .is_ok()
+                    (matches!(kind, 219 | 221) && replacement == [0xfe, 0xfe])
+                        || charset::decode_complete(
+                            legacy,
+                            kind,
+                            replacement,
+                            &[],
+                            decoder::REPORT,
+                            decoder::REPORT,
+                            &mut Vec::new(),
+                        )
+                        .is_ok()
                 })?;
                 Ok(i32::from(legal))
             },
@@ -89,5 +92,5 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
 }
 
 fn valid(kind: i32) -> bool {
-    (decoder::UTF8..=decoder::UTF32_LE).contains(&kind)
+    decoder::valid_kind(kind)
 }

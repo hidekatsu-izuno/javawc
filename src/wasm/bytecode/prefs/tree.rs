@@ -1,4 +1,4 @@
-//! Roots are shared within one application, not stored on the host filesystem.
+//! Per-application node cache backed by the guest preferences store.
 use super::*;
 
 fn finish_node<R: Read + Seek>(
@@ -20,7 +20,12 @@ fn finish_node<R: Read + Seek>(
             W::LocalGet(tmp),
         ]);
     }
-    code.push(W::StructNew(linker.builtin_instance(MEMORY)));
+    code.extend([
+        W::I32Const(0),
+        W::StructNewDefault(OBJECT),
+        W::I32Const(0),
+        W::StructNew(linker.builtin_instance(MEMORY)),
+    ]);
     Ok(())
 }
 
@@ -30,8 +35,10 @@ pub(super) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let custom = class == linker.classes.load_builtin(BASE);
     match method {
         Method::Root(user) => {
+            linker.import(crate::wasm::archive_runtime::Import::DeleteFilesOnExit);
             let root = linker.builtin_global(
                 if user {
                     "preferences.user"
@@ -50,7 +57,9 @@ pub(super) fn emit<R: Read + Seek>(
                 W::I32Const(user as i32),
             ]);
             finish_node(class, 0, linker, code)?;
-            code.extend([W::GlobalSet(root), W::End, W::GlobalGet(root)]);
+            code.extend([W::GlobalSet(root), W::GlobalGet(root)]);
+            storage::refresh(linker, code, 0)?;
+            code.extend([W::Drop, W::End, W::GlobalGet(root)]);
             return Ok(vec![PAYLOAD]);
         }
         Method::Package(user) => {
@@ -127,6 +136,19 @@ pub(super) fn emit<R: Read + Seek>(
         Method::Node(create) => return walk(create, class, linker, code),
         Method::Keys(which) => {
             check_live(class, linker, code);
+            if custom {
+                if which == CHILDREN {
+                    return spi::names(class, linker, code, false);
+                }
+                code.extend([W::LocalGet(0), W::Call(spi::call(linker, "keysSpi", KEYS)?)]);
+                return Ok(vec![]);
+            }
+            if which == CHILDREN {
+                code.push(W::LocalGet(0));
+                storage::refresh(linker, code, 2)?;
+            } else {
+                storage::poll(class, linker, code)?;
+            }
             let array = linker.classes.load("[Ljava/lang/String;")?;
             field(class, which, 0, code);
             code.extend([
@@ -178,6 +200,12 @@ pub(super) fn emit<R: Read + Seek>(
             code.extend([W::LocalTee(1), W::RefIsNull]);
             reject_if(Builtin::UnsupportedOperationException, linker, code);
             check_live(class, linker, code);
+            if custom {
+                spi::names(class, linker, code, true)?;
+            } else {
+                code.push(W::LocalGet(0));
+                storage::refresh(linker, code, 2)?;
+            }
             // Each recursive removal detaches itself from this map.
             field(class, CHILDREN, 0, code);
             code.extend([
@@ -202,6 +230,14 @@ pub(super) fn emit<R: Read + Seek>(
                 W::End,
                 W::End,
             ]);
+            if custom {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(spi::call(linker, "removeNodeSpi", "()V")?),
+                ]);
+            } else {
+                storage::change(class, linker, code, method);
+            }
             field(class, CHILDREN, 1, code);
             field(class, NAME, 0, code);
             code.extend([
@@ -216,9 +252,11 @@ pub(super) fn emit<R: Read + Seek>(
                 },
             ]);
             events::notify(true, 1, 0, None, linker, code)?;
-            return Ok(vec![PAYLOAD; 2]);
+            return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
         }
-        Method::Sync => check_live(class, linker, code),
+        Method::Sync | Method::Flush => {
+            return storage::sync(class, linker, code, matches!(method, Method::Flush));
+        }
         _ => unreachable!(),
     }
     Ok(vec![])
@@ -230,6 +268,7 @@ fn walk<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let custom = class == linker.classes.load_builtin(BASE);
     const AT: u32 = 2;
     const SEG: u32 = 3;
     const CHILD: u32 = 4;
@@ -263,14 +302,31 @@ fn walk<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    field(class, USER, 0, code);
+    if custom {
+        code.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+        field(class, PARENT, AT, code);
+        code.extend([
+            W::LocalTee(TEMP),
+            W::RefIsNull,
+            W::BrIf(1),
+            W::LocalGet(TEMP),
+            W::LocalSet(AT),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    } else {
+        field(class, USER, 0, code);
+        code.extend([
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(static_call(class, PREFS, "userRoot", ROOT, linker)?),
+            W::Else,
+            W::Call(static_call(class, PREFS, "systemRoot", ROOT, linker)?),
+            W::End,
+            W::LocalSet(AT),
+        ]);
+    }
     code.extend([
-        W::If(BlockType::Result(PAYLOAD)),
-        W::Call(static_call(class, PREFS, "userRoot", ROOT, linker)?),
-        W::Else,
-        W::Call(static_call(class, PREFS, "systemRoot", ROOT, linker)?),
-        W::End,
-        W::LocalSet(AT),
         W::I32Const(1),
         W::LocalTee(START),
         W::LocalGet(LEN),
@@ -306,6 +362,10 @@ fn walk<R: Read + Seek>(
         )?),
         W::LocalSet(SEG),
     ]);
+    if !create && !custom {
+        code.push(W::LocalGet(AT));
+        storage::refresh(linker, code, 2)?;
+    }
     field(class, CHILDREN, AT, code);
     code.extend([
         W::LocalGet(SEG),
@@ -323,23 +383,32 @@ fn walk<R: Read + Seek>(
             W::I32GtU,
         ]);
         reject_if(Builtin::IllegalArgumentException, linker, code);
-        code.push(W::LocalGet(SEG));
-        field(class, PATH, AT, code);
-        field(class, PARENT, AT, code);
-        code.extend([
-            W::RefIsNull,
-            W::If(BlockType::Result(PAYLOAD)),
-            W::Call(word("", linker)),
-            W::Else,
-            W::Call(word("/", linker)),
-            W::End,
-            W::LocalGet(SEG),
-            W::Call(linker.concatenate_strings(3)),
-            W::LocalGet(AT),
-        ]);
-        field(class, USER, AT, code);
-        finish_node(class, TEMP, linker, code)?;
-        code.push(W::LocalSet(CHILD));
+        if custom {
+            code.extend([
+                W::LocalGet(AT),
+                W::LocalGet(SEG),
+                W::Call(spi::call(linker, "childSpi", CHILD_SPI)?),
+                W::LocalSet(CHILD),
+            ]);
+        } else {
+            code.push(W::LocalGet(SEG));
+            field(class, PATH, AT, code);
+            field(class, PARENT, AT, code);
+            code.extend([
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::Call(word("", linker)),
+                W::Else,
+                W::Call(word("/", linker)),
+                W::End,
+                W::LocalGet(SEG),
+                W::Call(linker.concatenate_strings(3)),
+                W::LocalGet(AT),
+            ]);
+            field(class, USER, AT, code);
+            finish_node(class, TEMP, linker, code)?;
+            code.push(W::LocalSet(CHILD));
+        }
         field(class, CHILDREN, AT, code);
         code.extend([
             W::LocalGet(SEG),
@@ -347,7 +416,28 @@ fn walk<R: Read + Seek>(
             W::Call(virtual_call(MAP, "put", INSERT, linker)?),
             W::Drop,
         ]);
+        if custom {
+            field(class, NEW_NODE, CHILD, code);
+        } else {
+            code.push(W::LocalGet(CHILD));
+            storage::refresh(linker, code, 0)?;
+            code.push(W::I32Eqz);
+        }
+        code.push(W::If(BlockType::Empty));
         events::notify(true, AT, CHILD, Some(CHILD), linker, code)?;
+        code.push(W::End);
+    } else if custom {
+        code.extend([
+            W::LocalGet(AT),
+            W::LocalGet(SEG),
+            W::Call(spi::call(linker, "getChild", CHILD_SPI)?),
+            W::LocalTee(CHILD),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+        ]);
     } else {
         code.extend([W::I32Const(0), W::Return]);
     }

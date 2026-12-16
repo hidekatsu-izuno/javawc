@@ -58,6 +58,8 @@ pub(super) fn link<T: 'static>(
             let maps = &runtime(caller.data_mut()).traces.0;
             let mut frames = Vec::new();
             let mut initializing = None;
+            let mut wrapping = None;
+            let mut failure = None;
             for (depth, frame) in trace.frames().iter().enumerate() {
                 let Some((_, locations)) = maps
                     .iter()
@@ -67,6 +69,14 @@ pub(super) fn link<T: 'static>(
                 };
                 let index = frame.func_index();
                 let init = &locations.initialization;
+                if let Some(&slot) = init.failures.get(&index) {
+                    failure = Some((frame.module(), slot));
+                    continue;
+                }
+                if init.target_exception == Some(index) {
+                    wrapping = Some(frame.module());
+                    continue;
+                }
                 if init.initializers.contains(&index) {
                     initializing = Some(frame.module());
                     continue;
@@ -85,18 +95,42 @@ pub(super) fn link<T: 'static>(
                     let (dispatch, slot) = init.handles.get(&index)?;
                     (caller() == Some(*dispatch)).then_some(slot)
                 });
+                // Class.newInstance delegates to the same constructor dispatcher.
+                // Select its caller path once, at the dispatcher frame.
+                let class_new = accessor
+                    .and_then(|_| caller())
+                    .filter(|next| init.class_new.contains_key(next));
                 let chain = if let Some(slot) = accessor
-                    && initializing.is_some_and(|module| Module::same(module, frame.module()))
+                    && initializing.is_some_and(|module| {
+                        // A defined class runs its initializer in its own image.
+                        // Only an application reflection call can bridge that
+                        // boundary without an intervening Java frame.
+                        Module::same(module, frame.module()) || init.invocations.contains_key(&index)
+                    })
                 {
-                    let slot = caller()
+                    let slot = class_new
                         .and_then(|next| init.class_new.get(&next))
                         .unwrap_or(slot);
                     init.chains.get(*slot)
+                } else if accessor.is_some()
+                    && let Some(&(invoke, wrap)) = init.invocations.get(&class_new.unwrap_or(index))
+                {
+                    let wrapper =
+                        wrapping.is_some_and(|module| Module::same(module, frame.module()));
+                    let slot = failure
+                        .filter(|(module, _)| Module::same(module, frame.module()))
+                        .map(|(_, slot)| slot)
+                        .unwrap_or(if wrapper { wrap } else { invoke });
+                    init.chains.get(slot)
                 } else {
                     locations.platform.get(&index)
                 };
                 if accessor.is_some() || chain.is_some() {
                     initializing = None;
+                }
+                if accessor.is_some() || chain.is_some() || locations.frames.contains_key(&index) {
+                    wrapping = None;
+                    failure = None;
                 }
                 if let Some(chain) = chain {
                     for origin in chain.iter().take(1024 - frames.len()) {

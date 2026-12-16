@@ -1,7 +1,12 @@
 //! JDBC RowSet factories and disconnected rows in the guest GC heap.
 mod columns;
+mod connection;
 mod cursor;
+mod join;
+mod match_columns;
+mod original;
 mod populate;
+mod xml;
 use super::{
     Body,
     boxing::Primitive,
@@ -40,6 +45,10 @@ const ORIGINALS: u32 = START + 11;
 const FLAGS: u32 = START + 12;
 const MATCH: u32 = START + 13;
 const CONNECTION: u32 = START + 14;
+const MATCH_NAMES: u32 = START + 15;
+const SOURCES: u32 = START + 16;
+const TABLES: u32 = START + 17;
+const VIEW: u32 = START + 18;
 const ROW: &str = "[Ljava/lang/Object;";
 const FACTORY: &str = "javax/sql/rowset/RowSetFactory";
 const CACHE: &str = "javax/sql/rowset/CachedRowSet";
@@ -86,6 +95,7 @@ impl Class {
         match self {
             Provider => vec![],
             Factory => vec![api(FACTORY)],
+            Jdbc => vec![api(Jdbc.interface()), Builtin::Serializable],
             _ => vec![
                 api(self.interface()),
                 api("javax/sql/RowSetInternal"),
@@ -109,9 +119,13 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             Provider | Factory => &[],
+            Join | Jdbc => &[
+                PAYLOAD, PAYLOAD, I, PAYLOAD, I, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+            ],
             _ => &[
                 PAYLOAD, PAYLOAD, I, PAYLOAD, I, I, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-                PAYLOAD, PAYLOAD, PAYLOAD,
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
             ],
         }
     }
@@ -157,7 +171,7 @@ impl Method {
                     CACHE,
                     Web.interface(),
                 ] {
-                    if owner == Jdbc && interface == CACHE
+                    if owner == Jdbc && matches!(interface, CACHE | "javax/sql/RowSetInternal")
                         || matches!(owner, Jdbc | Cached) && interface == Web.interface()
                     {
                         continue;
@@ -246,17 +260,54 @@ impl Method {
                     )?
                     .0;
                 c.extend([W::LocalGet(0), W::Call(params)]);
-                for index in [ROWS, ORIGINALS, FLAGS] {
-                    c.extend([W::LocalGet(0), cast(class)]);
-                    create(LIST, 1, l, c)?;
-                    c.push(set(class, index))
+                if owner != Jdbc {
+                    threads::store(class, 0, rowbase::ISOLATION, W::I32Const(2), c);
+                    threads::store(class, 0, rowbase::READ_ONLY, W::I32Const(1), c);
+                }
+                if owner == Join {
+                    for index in [SOURCES, TABLES] {
+                        c.extend([W::LocalGet(0), cast(class)]);
+                        create(LIST, 1, l, c)?;
+                        c.push(set(class, index));
+                    }
+                }
+                if owner != Jdbc {
+                    for index in [ROWS, ORIGINALS, FLAGS] {
+                        c.extend([W::LocalGet(0), cast(class)]);
+                        create(LIST, 1, l, c)?;
+                        c.push(set(class, index))
+                    }
                 }
                 locals.push(PAYLOAD)
             }
+            (
+                _,
+                "getMatchColumnIndexes"
+                | "getMatchColumnNames"
+                | "setMatchColumn"
+                | "unsetMatchColumn",
+            ) => locals = match_columns::emit(self, class, l, c)?,
+            (
+                Join,
+                "addRowSet" | "getRowSets" | "getRowSetNames" | "getWhereClause" | "setJoinType"
+                | "toCachedRowSet",
+            ) => locals = join::emit(self, class, l, c)?,
+            (Jdbc, _) => locals = connection::live(self, class, l, c)?,
+            (_, "writeXml" | "readXml") => locals = xml::emit(self, class, l, c)?,
+            (Cached | Web | Filtered | Join, "execute" | "commit" | "rollback") => {
+                locals = connection::emit(self, class, l, c)?
+            }
+            (
+                Cached | Web | Filtered | Join,
+                "getOriginal" | "getOriginalRow" | "restoreOriginal",
+            ) => locals = original::emit(name, class, l, c)?,
             (_, "populate") => locals = populate::emit(class, desc, l, c)?,
             (_, "getMetaData") => field(class, META, 0, c),
             (_, "setMetaData") => {
                 nonnull(1, l, c);
+                // A proxy may return the row set across Wasm images. Its
+                // nested metadata does not pass through the return boundary.
+                l.publish_shared_object(1, c);
                 threads::store(class, 0, META, W::LocalGet(1), c)
             }
             (_, "getStatement" | "getWarnings" | "getRowSetWarnings" | "getCursorName") => {
@@ -317,7 +368,9 @@ impl Method {
             (_, "wasNull") => field(class, WAS_NULL, 0, c),
             (_, "findColumn") => locals = columns::lookup(class, l, c)?,
             (_, _)
-                if (name.starts_with("get") || name.starts_with("update"))
+                if (name == "columnUpdated"
+                    || name.starts_with("get")
+                    || name.starts_with("update"))
                     && (desc.starts_with("(I") || desc.starts_with("(Ljava/lang/String;")) =>
             {
                 locals = columns::access(self, class, l, c)?
@@ -399,4 +452,28 @@ fn current<R: Read + Seek>(
         W::Call(virtual_call(LIST, "get", "(I)Ljava/lang/Object;", l)?),
     ]);
     Ok(())
+}
+
+fn begin(index: u32, limit: u32, c: &mut Vec<W<'static>>) {
+    c.extend([
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::LocalGet(limit),
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+}
+fn end(index: u32, c: &mut Vec<W<'static>>) {
+    c.extend([
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
 }

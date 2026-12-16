@@ -1,6 +1,10 @@
 //! Wasmtime CLI and embedded runtime entry points.
 
+#[cfg(feature = "compiler")]
 mod aot_cache;
+#[cfg(not(feature = "compiler"))]
+use native::launch as aot_cache;
+pub(crate) mod native;
 mod archive;
 mod binary_servlet;
 mod checksum;
@@ -59,7 +63,7 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
-       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
+       javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
        javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 Use --config FILE to load command options from jwc.config.json.
 
@@ -69,6 +73,7 @@ Module launch options are --add-modules, --add-reads, --add-exports, --add-opens
 For embedded run, --allow-process NAME=ABSOLUTE_PATH maps a Java command to a host executable.
 Set JAVAWC_WASMTIME to select the external Wasmtime executable. Binary archive commands, Servlet, HTTP proxy, Unix filesystem, GC heap, native memory, network, and thread scheduler services use embedded Wasmtime. Core --invoke also uses embedded Wasmtime if the default executable is missing.";
 
+#[cfg(feature = "compiler")]
 pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let external = std::env::var_os("JAVAWC_WASMTIME");
     let executable = external
@@ -86,6 +91,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut module_options = ModuleOptions::default();
     let mut preview = false;
     let mut keep_assertions = false;
+    let mut opentelemetry = None;
     let mut remap_javax = true;
     let mut addr = None;
     let mut handler = None;
@@ -140,6 +146,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         .parse::<JavaVersion>()?,
                 );
             }
+            Some("--enable-opentelemetry") if action == "run" => opentelemetry = Some(true),
+            Some("--disable-opentelemetry") if action == "run" => opentelemetry = Some(false),
             Some("--keep-assertions") if action == "run" => keep_assertions = true,
             Some("--enable-preview") if action == "run" => {
                 preview = true;
@@ -308,10 +316,14 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 &environment.iter().cloned().collect(),
                 module_path.is_none().then_some(module.as_path()),
             )?;
+            if !war {
+                archive.require_jar_main()?;
+            }
             if let Some(dirs) = extensions {
                 archive.install_extensions(&dirs)?;
             }
             archive.keep_assertions = keep_assertions;
+            archive.opentelemetry = opentelemetry.unwrap_or(false);
             crate::configure_modules(
                 &mut archive,
                 &module,
@@ -340,6 +352,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             core_host::Preloads::new(&preloads),
             open_cache().as_ref(),
         ));
+    }
+    if opentelemetry.is_some() {
+        return Err("OpenTelemetry provider selection requires a JAR or WAR".into());
     }
     if java_version.is_some() || preview {
         return Err("Java version and preview options require a JAR or WAR".into());

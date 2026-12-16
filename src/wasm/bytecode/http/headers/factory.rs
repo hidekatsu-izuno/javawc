@@ -201,7 +201,7 @@ pub(super) fn emit<R: Read + Seek>(
     ])
 }
 
-pub(in crate::wasm::bytecode::http) fn new_collection<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn new_collection<R: Read + Seek>(
     caller: u32,
     class: Collection,
     linker: &mut Linker<R>,

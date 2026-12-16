@@ -97,7 +97,7 @@ pub(super) struct Deployment {
     _temporary: super::servlet_host::ServletDirectory,
 }
 
-struct Host {
+pub(super) struct Host {
     archive: archive::Runtime,
     exchange: Option<Exchange>,
     sessions: sessions::Sessions,
@@ -105,6 +105,7 @@ struct Host {
     resources: context_resources::Catalogue,
     default_encodings: DefaultEncodings,
     locale_encodings: response_locale::Charsets,
+    relative_redirects: bool,
     standard_accept_language: bool,
     starting: bool,
     realm: super::servlet_realm::Realm,
@@ -114,6 +115,29 @@ struct Host {
 struct DefaultEncodings {
     request: Option<Vec<u16>>,
     response: Option<Vec<u16>>,
+}
+
+pub(super) fn runtime(host: &mut Host) -> &mut archive::Runtime {
+    &mut host.archive
+}
+
+pub(super) fn exchange(host: &mut Host) -> Option<&mut archive::request_context::State> {
+    host.exchange.as_mut().map(|exchange| &mut exchange.request_beans)
+}
+
+pub(super) fn link_servlet(linker: &mut Linker<Host>) -> Result<()> {
+    link(linker)?;
+    security::link(linker)?;
+    dispatch::link(linker)?;
+    asynchronous::link(linker)?;
+    error::link(linker)?;
+    sessions::link(linker)?;
+    static_files::link(linker)?;
+    context_resources::link(linker)?;
+    response_output::link(linker)?;
+    response_trailers::link(linker)?;
+    upgrade::link(linker)?;
+    Ok(())
 }
 
 impl Deployment {
@@ -137,6 +161,7 @@ impl Deployment {
         };
         let locale_encodings =
             response_locale::Charsets::new(std::mem::take(&mut mappings.locale_encodings));
+        let tomcat = std::mem::take(&mut mappings.tomcat);
         let sessions = sessions::Sessions::new(&mappings.sessions, context_path)?;
         let web = section(bytes, abi::web::SECTION)
             .map(|metadata| abi::web::Resources::decode_index(metadata, bytes))
@@ -176,23 +201,13 @@ impl Deployment {
             default_dispatch,
         )?;
         let mut linker = Linker::new(&engine);
-        archive::link_with_exchange(
-            &mut linker,
-            |host: &mut Host| &mut host.archive,
-            None,
-            |host| host.exchange.as_mut().map(|exchange| &mut exchange.request_beans),
-        )?;
-        link(&mut linker)?;
-        security::link(&mut linker)?;
-        dispatch::link(&mut linker)?;
-        asynchronous::link(&mut linker)?;
-        error::link(&mut linker)?;
-        sessions::link(&mut linker)?;
-        static_files::link(&mut linker)?;
-        context_resources::link(&mut linker)?;
-        response_output::link(&mut linker)?;
-        response_trailers::link(&mut linker)?;
-        upgrade::link(&mut linker)?;
+        #[cfg(feature = "compiler")]
+        archive::link_with_exchange(&mut linker, runtime, None, exchange)?;
+        #[cfg(not(feature = "compiler"))]
+        let image = cache.context("missing native image")?;
+        #[cfg(not(feature = "compiler"))]
+        image.link_servlet(&mut linker)?;
+        link_servlet(&mut linker)?;
         let mut wasi = WasiCtx::builder();
         let temporary = super::servlet_host::ServletDirectory::mount(&mut wasi)?;
         for (host, guest) in directories {
@@ -212,6 +227,7 @@ impl Deployment {
                 resources,
                 default_encodings,
                 locale_encodings,
+                relative_redirects: tomcat.use_relative_redirects.unwrap_or(true),
                 standard_accept_language: request_locales::standard_parser(environment),
                 starting: false,
                 realm,
@@ -222,6 +238,9 @@ impl Deployment {
             .archive
             .register_module_metadata(&module, bytes, compilation)?;
         let _java = store.data().archive.enter_java();
+        #[cfg(not(feature = "compiler"))]
+        image.bind_helpers(&mut store, &mut linker, &module)?;
+        #[cfg(feature = "compiler")]
         archive::bind_class_linkage(
             &mut store,
             |host| &mut host.archive,
@@ -230,6 +249,9 @@ impl Deployment {
             &module,
         )?;
         let instance = linker.instantiate(&mut store, &module)?;
+        #[cfg(not(feature = "compiler"))]
+        let _ = libraries;
+        #[cfg(feature = "compiler")]
         libraries.bind(&mut store, &mut linker, instance, cache, |host| {
             &mut host.archive
         })?;
@@ -267,6 +289,7 @@ impl Deployment {
             }
             return Err(error.context("starting binary Servlet deployment").into());
         }
+        store.data_mut().sessions.apply_context(tomcat)?;
         store.data_mut().routing.mapper_ready = true;
         Ok(Self {
             store,
@@ -433,6 +456,7 @@ impl Deployment {
             delivery,
             default_encodings,
         );
+        exchange.relative_redirects = host.relative_redirects;
         exchange.multipart = multipart;
         exchange.upgrade = upgrade;
         exchange.async_allowed = async_allowed;
@@ -524,6 +548,7 @@ struct Exchange {
     dispatches: Vec<Dispatch>,
     method: Method,
     version: Version,
+    relative_redirects: bool,
     sockets: Option<SocketConnection>,
     tls: Option<Arc<servlet_tls::Attributes>>,
     close_connection: Option<CloseConnection>,
@@ -644,6 +669,7 @@ impl Exchange {
             dispatches: Vec::new(),
             method: request.method,
             version: request.version,
+            relative_redirects: true,
             sockets: request.extensions.get::<SocketConnection>().copied(),
             tls: request
                 .extensions
@@ -743,6 +769,12 @@ impl Exchange {
                     .map(|&byte| u16::from(byte))
                     .collect(),
             );
+        }
+        if kind == abi::REST_COOKIE {
+            let name = name?;
+            let (_, value) = cookies::request_pairs(&self.request_headers)
+                .find(|(key, _)| *key == name)?;
+            return Some(cookies::unquote(value).iter().copied().map(u16::from).collect());
         }
         if kind == abi::SERVLET_PARAMETER {
             let name = name?;
@@ -1065,6 +1097,32 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::RestResourceIndex.name(),
+        |mut caller: Caller<'_, Host>,
+         content: GuestArray,
+         accept: GuestArray,
+         offers: GuestArray|
+         -> wasmtime::Result<i32> {
+            Ok(abi::rest_media::resource(
+                &string(&mut caller, &content)?,
+                &string(&mut caller, &accept)?,
+                &string(&mut caller, &offers)?,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RestResponseMedia.name(),
+        |mut caller: Caller<'_, Host>, accept: GuestArray, offers: GuestArray| {
+            let header = string(&mut caller, &accept)?;
+            let candidates = string(&mut caller, &offers)?;
+            abi::rest_media::select(&header, &candidates)
+                .map(|media| char_array(&mut caller, &offers, media.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ServletText.name(),
         |mut caller: Caller<'_, Host>,
          token: i64,
@@ -1079,6 +1137,7 @@ fn link(linker: &mut Linker<Host>) -> wasmtime::Result<()> {
             ) && active(&mut caller, token)
                 .is_some_and(|exchange| exchange.authentication.take_challenge());
             let value = match kind {
+                abi::REST_FORM => parameters::rest_form(&mut caller, token, name.as_deref())?,
                 abi::SERVLET_CONTEXT if token == 0 => {
                     let context = &caller.data().routing.context_path;
                     name.as_deref()

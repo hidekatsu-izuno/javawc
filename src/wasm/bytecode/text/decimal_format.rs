@@ -677,7 +677,10 @@ fn append_result<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'stati
         W::I32Const(-1),
         W::End,
         W::End,
-        W::Call(linker.import(Import::DecimalFormatPosition)),
+    ]);
+    attributed::collector(linker, code);
+    code.extend([
+        W::Call(linker.import(Import::DecimalFields)),
         W::LocalSet(6),
         W::LocalSet(5),
         W::LocalTee(4),

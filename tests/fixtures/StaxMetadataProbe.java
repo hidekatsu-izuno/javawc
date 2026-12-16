@@ -32,6 +32,19 @@ public final class StaxMetadataProbe {
         QName root = reader.getName();
         QName key = reader.getAttributeName(0);
         Location rootStart = reader.getLocation();
+        Exception cause = new Exception("nested");
+        XMLStreamException located = new XMLStreamException("bad token", rootStart, cause);
+        System.out.println("located " + located.getMessage() + " " + (located.getLocation() == rootStart)
+                + " " + (located.getCause() == cause) + " " + (located.getNestedException() == cause));
+        XMLStreamException empty = new XMLStreamException(null, rootStart);
+        System.out.println("null message " + empty.getMessage() + " " + (empty.getLocation() == rootStart)
+                + " " + (empty.getNestedException() == null));
+        try {
+            new XMLStreamException("invalid", (Location) null);
+            throw new AssertionError("missing location was accepted");
+        } catch (NullPointerException expected) {
+            System.out.println("null location");
+        }
         NamespaceContext scope = reader.getNamespaceContext();
         System.out.println("root " + root + " " + key + " " + key.getPrefix().isEmpty() + " "
                 + root.getNamespaceURI() + " " + root.getLocalPart());

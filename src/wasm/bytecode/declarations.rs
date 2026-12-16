@@ -116,6 +116,22 @@ pub(crate) fn platform_method_signature(
     descriptor: &str,
     release: u16,
 ) -> Option<&'static str> {
+    match (owner, name) {
+        ("jakarta/security/auth/message/config/AuthConfigFactory", "registerConfigProvider") if descriptor.starts_with("(Ljava/lang/String;") =>
+            return Some("(Ljava/lang/String;Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
+        ("jakarta/security/auth/message/module/ClientAuthModule" | "jakarta/security/auth/message/module/ServerAuthModule", "initialize") =>
+            return Some("(Ljakarta/security/auth/message/MessagePolicy;Ljakarta/security/auth/message/MessagePolicy;Ljavax/security/auth/callback/CallbackHandler;Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;)V"),
+        ("jakarta/security/auth/message/module/ClientAuthModule" | "jakarta/security/auth/message/module/ServerAuthModule", "getSupportedMessageTypes") =>
+            return Some("()[Ljava/lang/Class<*>;"),
+        ("jakarta/security/auth/message/config/ClientAuthConfig", "getAuthContext") =>
+            return Some("(Ljava/lang/String;Ljavax/security/auth/Subject;Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;)Ljakarta/security/auth/message/config/ClientAuthContext;"),
+        ("jakarta/security/auth/message/config/ServerAuthConfig", "getAuthContext") =>
+            return Some("(Ljava/lang/String;Ljavax/security/auth/Subject;Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;)Ljakarta/security/auth/message/config/ServerAuthContext;"),
+        _ => {}
+    }
+    if (owner, name, descriptor) == ("jakarta/security/auth/message/MessageInfo", "getMap", "()Ljava/util/Map;") {
+        return Some("()Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;");
+    }
     if owner == "sun/reflect/ReflectionFactory" {
         return match descriptor {
             "(Ljava/lang/Class;)Ljava/lang/reflect/Constructor;" =>
@@ -1123,7 +1139,12 @@ pub(crate) fn platform_method_signature(
         ) => {
             return Some("()[Ljava/lang/Class<*>;");
         }
-        ("java/lang/annotation/Repeatable", "value", "()Ljava/lang/Class;") => {
+        ("java/lang/annotation/IncompleteAnnotationException", "<init>", "(Ljava/lang/Class;Ljava/lang/String;)V") => {
+            return Some("(Ljava/lang/Class<+Ljava/lang/annotation/Annotation;>;Ljava/lang/String;)V");
+        }
+        ("java/lang/annotation/Annotation", "annotationType", "()Ljava/lang/Class;")
+        | ("java/lang/annotation/IncompleteAnnotationException", "annotationType", "()Ljava/lang/Class;")
+        | ("java/lang/annotation/Repeatable", "value", "()Ljava/lang/Class;") => {
             return Some("()Ljava/lang/Class<+Ljava/lang/annotation/Annotation;>;");
         }
         _ => {}
@@ -1545,12 +1566,20 @@ pub(crate) fn platform_method_exceptions(
     {
         return exceptions;
     }
+    if owner == "java/util/prefs/Preferences" && name == "importPreferences" {
+        return &["java/io/IOException", "java/util/prefs/InvalidPreferencesFormatException"];
+    }
+    if matches!(owner, "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "javawc/internal/MemoryPreferences")
+        && matches!(name, "exportNode" | "exportSubtree") {
+        return &["java/io/IOException", "java/util/prefs/BackingStoreException"];
+    }
     if matches!(
         owner,
-        "java/util/prefs/Preferences" | "javawc/internal/MemoryPreferences"
+        "java/util/prefs/Preferences" | "java/util/prefs/AbstractPreferences" | "javawc/internal/MemoryPreferences"
     ) && matches!(
         name,
         "clear" | "keys" | "childrenNames" | "nodeExists" | "removeNode" | "flush" | "sync"
+            | "keysSpi" | "childrenNamesSpi" | "removeNodeSpi" | "flushSpi" | "syncSpi" | "getChild"
     ) {
         return &["java/util/prefs/BackingStoreException"];
     }
@@ -2217,6 +2246,13 @@ pub(crate) fn platform_class_names(
 pub(crate) fn platform_class_exists(release: u16, name: &str) -> bool {
     Builtin::by_name(name)
         .is_some_and(|ty| !application_class(ty) && platform_module(ty, release).is_some())
+}
+
+/// Resolve a platform parameter type without assuming its defining module.
+pub(in crate::wasm) fn platform_class_by_name(release: u16, name: &str) -> Option<PlatformClass> {
+    let builtin = Builtin::by_name(name)?;
+    let module = platform_module(builtin, release)?;
+    Some(declaration(builtin, module, release))
 }
 
 pub(crate) fn platform_class(release: u16, module: &str, name: &str) -> Option<PlatformClass> {
@@ -2934,8 +2970,13 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         ) => {
             vec![Builtin::Cloneable]
         }
+        Builtin::Text(super::text::Class::AttributeCursor) => {
+            vec![Builtin::Text(super::text::Class::AttributedIterator)]
+        }
         Builtin::Text(
-            super::text::Class::StringCharacterIterator | super::text::Class::SafeCharacterIterator,
+            super::text::Class::AttributedIterator
+            | super::text::Class::StringCharacterIterator
+            | super::text::Class::SafeCharacterIterator,
         ) => {
             vec![Builtin::Text(super::text::Class::CharacterIterator)]
         }
@@ -3032,9 +3073,12 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Http(class) => class.interfaces(release).to_vec(),
         Builtin::Servlet(class) => class.interfaces().to_vec(),
         Builtin::Crypto(class) => class.interfaces(release).to_vec(),
-        Builtin::Document(super::documents::Class::ElementImpl) if release == 8 => {
-            vec![Builtin::Document(super::documents::Class::Element)]
-        }
+        Builtin::Document(class @ super::documents::Class::ElementImpl) if release == 8 => class
+            .interfaces()
+            .iter()
+            .copied()
+            .filter(|interface| interface.since() <= release)
+            .collect(),
         Builtin::Document(class) => class.interfaces().to_vec(),
         Builtin::Writer(class) => class.interfaces().to_vec(),
         Builtin::Concurrent(concurrent::Class::ExecutorService) if release >= 19 => {
@@ -3084,6 +3128,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
         let instance_fields = match builtin {
             Builtin::Compiler(class) => class.instance_fields(),
             Builtin::Naming(class) => class.instance_fields(),
+            Builtin::Prefs(class) => class.instance_fields(),
             Builtin::Beans(class) => class.instance_fields(),
             Builtin::Renderable(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
@@ -3575,6 +3620,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .chain(throwable)
                 .collect(),
+            Builtin::Annotation(class) if throwable.is_empty() => super::annotation::Method::operation_signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.into())
+                .collect(),
             _ if !throwable.is_empty() => throwable,
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
@@ -3861,6 +3910,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::Collections(collections::Class::BundleControl) => {
             Some(&["FORMAT_DEFAULT", "FORMAT_CLASS", "FORMAT_PROPERTIES"])
         }
+        Builtin::Sasl(super::sasl::Class::AuthStatus) => Some(super::sasl::authentication::STATUSES),
         Builtin::Login(super::login::Class::Flag)=>Some(super::login::FLAGS),
         Builtin::Jgss(super::jgss::Class::Name) => Some(super::jgss::NAME_CONSTANTS),
         Builtin::Datatype(super::datatype::Class::Constants) => Some(super::xml_constants::DATATYPES),
@@ -3896,6 +3946,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::LoggingLevel => Some(super::logging::CONSTANTS),
         super::logging::jul::logger::LOGGER => Some(&["global"]),
         Builtin::Text(super::text::Class::MessageField) => Some(&["ARGUMENT"]),
+        Builtin::Text(super::text::Class::DateField) => {
+            Some(crate::wasm::archive_runtime::message_format::DATE_FIELDS)
+        }
         Builtin::Text(super::text::Class::NumberField) => {
             let fields = crate::wasm::archive_runtime::decimal_format::FIELDS;
             Some(if release < 12 { &fields[..11] } else { fields })

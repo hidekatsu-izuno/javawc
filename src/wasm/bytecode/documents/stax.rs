@@ -51,6 +51,7 @@ pub(super) enum Method {
     TextCharacters,
     CopyText,
     Require,
+    LocatedError(bool),
     NestedException,
     Name(bool),
     Location,
@@ -157,6 +158,8 @@ impl Method {
         (XmlNamespaceContext | XmlNamespaceContextImpl, "getPrefix", "(Ljava/lang/String;)Ljava/lang/String;") => Self::Text(abi::SCOPE_PREFIX, Arguments::Prefix),
         (XmlNamespaceContext | XmlNamespaceContextImpl, "getPrefixes", "(Ljava/lang/String;)Ljava/util/Iterator;") => Self::Prefixes,
         (XmlStreamReaderImpl, "readInput", READ_CALLBACK) => Self::Read,
+        (XmlStreamError, "<init>", "(Ljava/lang/String;Ljavax/xml/stream/Location;)V") => Self::LocatedError(false),
+        (XmlStreamError, "<init>", "(Ljava/lang/String;Ljavax/xml/stream/Location;Ljava/lang/Throwable;)V") => Self::LocatedError(true),
         (XmlStreamError, "getNestedException", "()Ljava/lang/Throwable;") => Self::NestedException,
         (XmlStreamError, "getLocation", "()Ljavax/xml/stream/Location;") => Self::Field(5),
     }
@@ -257,6 +260,65 @@ impl Method {
                     W::StructNew(exception),
                     W::Throw(exceptions::TAG),
                     W::End,
+                ]);
+            }
+            Self::LocatedError(cause) => {
+                nonnull_with(2, Builtin::NullPointerException, linker, code);
+                let number = crate::wasm::bytecode::instant::static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(I)Ljava/lang/String;",
+                    linker,
+                )?;
+                code.push(W::LocalGet(0));
+                for (prefix, accessor) in [
+                    ("ParseError at [row,col]:[", "getLineNumber"),
+                    (",", "getColumnNumber"),
+                ] {
+                    code.extend([
+                        W::Call(concat::word(prefix, linker)),
+                        W::LocalGet(2),
+                        W::Call(virtual_call(
+                            Builtin::Document(XmlLocation),
+                            accessor,
+                            "()I",
+                            linker,
+                        )?),
+                        W::Call(number),
+                    ]);
+                }
+                code.extend([
+                    W::Call(concat::word("]\nMessage: ", linker)),
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("null", linker)),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::End,
+                    W::Call(linker.concatenate_strings(6)),
+                ]);
+                let descriptor = if cause {
+                    code.push(W::LocalGet(3));
+                    "(Ljava/lang/String;Ljava/lang/Throwable;)V"
+                } else {
+                    "(Ljava/lang/String;)V"
+                };
+                code.extend([
+                    W::Call(exception_constructor(
+                        class,
+                        Builtin::Exception,
+                        descriptor,
+                        linker,
+                    )?),
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(2),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: 5,
+                    },
                 ]);
             }
             Self::NestedException => {

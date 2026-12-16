@@ -32,7 +32,7 @@ use super::{
 };
 
 pub(super) use collector::{CHARACTERISTICS, function_chain};
-pub(super) use int::string_stream;
+pub(super) use int::{sequence_stream, string_stream};
 pub(super) use pipeline::{Helper, collection_stream, iterator_stream};
 pub(super) use string_lines::string_lines;
 

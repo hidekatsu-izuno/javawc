@@ -52,17 +52,17 @@ impl Method {
         (StringCharacterIterator, "<init>", TEXT_ARG | TEXT_POSITION | TEXT_RANGE) =>
             Self::Initialize(descriptor == TEXT_RANGE, descriptor != TEXT_ARG),
         (StringCharacterIterator, "setText", TEXT_ARG) => Self::Reset,
-        (StringCharacterIterator | SafeCharacterIterator, "setIndex", SET_INDEX) => Self::SetIndex,
-        (StringCharacterIterator | SafeCharacterIterator, "first", CHAR) => Self::First,
-        (StringCharacterIterator | SafeCharacterIterator, "last", CHAR) => Self::Last,
-        (StringCharacterIterator | SafeCharacterIterator, "next" | "previous", CHAR) => Self::Step(name == "next"),
-        (StringCharacterIterator | SafeCharacterIterator, "current", CHAR) => Self::Current,
-        (StringCharacterIterator | SafeCharacterIterator, "getBeginIndex", INT) => Self::Index(BEGIN),
-        (StringCharacterIterator | SafeCharacterIterator, "getEndIndex", INT) => Self::Index(END),
-        (StringCharacterIterator | SafeCharacterIterator, "getIndex", INT) => Self::Index(POS),
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "setIndex", SET_INDEX) => Self::SetIndex,
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "first", CHAR) => Self::First,
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "last", CHAR) => Self::Last,
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "next" | "previous", CHAR) => Self::Step(name == "next"),
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "current", CHAR) => Self::Current,
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "getBeginIndex", INT) => Self::Index(BEGIN),
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "getEndIndex", INT) => Self::Index(END),
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "getIndex", INT) => Self::Index(POS),
         (StringCharacterIterator, "equals", EQUALS) => Self::Equals,
         (StringCharacterIterator, "hashCode", INT) => Self::Hash,
-        (StringCharacterIterator | SafeCharacterIterator, "clone", CLONE) => Self::Clone,
+        (StringCharacterIterator | SafeCharacterIterator | AttributeCursor, "clone", CLONE) => Self::Clone,
     }
 
     pub(super) fn access(self) -> u16 {

@@ -1,3 +1,5 @@
+mod conversion;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -10,6 +12,8 @@ use super::super::{
     arrays::ARRAY_HEAP,
     boxing::Primitive,
     classes::OBJECT,
+    concat::word,
+    documents::virtual_call,
     exceptions::{self, Builtin, TAG},
     link::{Linker, NULL_REF},
 };
@@ -20,6 +24,26 @@ pub(in crate::wasm::bytecode) struct Adapter {
     pub body: Body,
     pub target: Option<u32>,
     pub initializer: Option<u32>,
+}
+
+// Constructor.newInstance rejects these owners before class initialization
+// or conversion of the caller's arguments, even with access checks disabled.
+pub(super) fn reject_construction<R: Read + Seek>(
+    is_enum: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if is_enum {
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::Call(word("Cannot reflectively create enum objects", linker)),
+            code,
+        );
+    } else {
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::InstantiationException),
+        ));
+    }
 }
 
 impl Adapter {
@@ -40,12 +64,8 @@ impl Adapter {
         let allocation = member.serialization_target.unwrap_or(member.owner);
         let owner_flags = linker.classes.access(allocation);
         if constructing && owner_flags & (ENUM | ABSTRACT) != 0 {
-            let error = if owner_flags & ENUM != 0 {
-                Builtin::IllegalArgumentException
-            } else {
-                Builtin::InstantiationException
-            };
-            let mut code = Vec::from(exceptions::throw_new(linker.exception(error)));
+            let mut code = Vec::new();
+            reject_construction(owner_flags & ENUM != 0, linker, &mut code);
             code.push(W::End);
             return Ok(Self {
                 signature,
@@ -61,16 +81,17 @@ impl Adapter {
         // OpenJDK initializes the declaring class when it creates the accessor.
         let mut code = vec![W::Call(initializer)];
         let mut locals = Vec::new();
+        let modern = linker.classes.target_release() >= 21;
         if instance && !constructing {
             code.extend([
                 W::LocalGet(0),
-                W::Call(linker.reflect_helper(Helper::Receiver(member.owner))),
+                W::Call(linker.reflect_helper(Helper::MethodReceiver(member.owner))),
             ]);
         }
         code.extend([
             W::LocalGet(1),
             W::I32Const(member.params.len() as i32),
-            W::Call(linker.reflect_helper(Helper::Arity)),
+            W::Call(linker.reflect_helper(Helper::ExecutableArity(call))),
         ]);
         for (index, &param) in member.params.iter().enumerate() {
             code.extend([
@@ -117,7 +138,11 @@ impl Adapter {
         code.push(W::Br(2));
         exceptions::close_catch(&mut code);
         code.extend([
-            W::Call(linker.reflect_helper(Helper::TargetException)),
+            W::Call(linker.reflect_helper(if modern {
+                Helper::Wrap(call)
+            } else {
+                Helper::TargetException
+            })),
             W::Unreachable,
             W::End,
         ]);
@@ -145,23 +170,104 @@ impl Adapter {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
     Receiver(u32),
+    MethodReceiver(u32),
+    NullReceiver { accessible: bool },
+    InvalidReceiver,
     Arity,
+    ExecutableArity(Call),
+    Wrap(Call),
+    WrapCast(Call),
+    WrapNull(Call),
     Argument(Type),
     ConstructorArgument(Type),
     MethodArgument(Type),
     DefaultArgument(Type),
     HandleArgument(Type),
     TargetException,
+    UnboxCause(Primitive),
+    NumberCastCause,
+    CastCause { unboxing: bool },
+    ConversionFailure(Call, Option<Primitive>),
 }
 
 impl Helper {
-    pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> (Signature, Body) {
+    pub fn emit<R: Read + Seek>(self, linker: &mut Linker<R>) -> Result<(Signature, Body)> {
         let mut signature = Signature {
             params: vec![Value::Ref(OBJECT)],
             result: None,
         };
         let mut code = Vec::new();
+        let mut locals = Vec::new();
+        let release = linker.classes.target_release();
         match self {
+            Self::MethodReceiver(owner) => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Call(linker.reflect_helper(Self::NullReceiver { accessible: true })),
+                    W::Unreachable,
+                    W::End,
+                    W::LocalGet(0),
+                ]);
+                linker.type_test(owner, &mut code);
+                let name = linker.classes.binary_name(owner);
+                code.extend([
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(0),
+                    W::Call(word(&name, linker)),
+                    W::Call(linker.reflect_helper(Self::InvalidReceiver)),
+                    W::Unreachable,
+                    W::End,
+                ]);
+            }
+            Self::NullReceiver { accessible } => {
+                let null = linker.exception(Builtin::NullPointerException);
+                if release >= 21 {
+                    let detail = if accessible {
+                        r#"Cannot invoke "Object.getClass()" because "o" is null"#
+                    } else {
+                        r#"Cannot invoke "Object.getClass()" because "obj" is null"#
+                    };
+                    exceptions::throw_new_with_message(
+                        null,
+                        W::Call(word(detail, linker)),
+                        &mut code,
+                    );
+                } else {
+                    code.extend(exceptions::throw_new(null));
+                }
+            }
+            Self::InvalidReceiver => {
+                signature.params.push(Value::Ref(OBJECT));
+                let message = if release >= 25 {
+                    code.extend([
+                        W::Call(word("object of type ", linker)),
+                        W::LocalGet(0),
+                        W::Call(linker.object_class_function()),
+                        W::Call(virtual_call(
+                            Builtin::Class,
+                            "getName",
+                            "()Ljava/lang/String;",
+                            linker,
+                        )?),
+                        W::Call(word(" is not an instance of ", linker)),
+                        W::LocalGet(1),
+                    ]);
+                    linker.concatenate_strings(4)
+                } else {
+                    word("object is not an instance of declaring class", linker)
+                };
+                // Finish concatenation before new_throwable pushes the cause.
+                code.extend([W::Call(message), W::LocalSet(0)]);
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IllegalArgumentException),
+                    W::LocalGet(0),
+                    &mut code,
+                );
+            }
             Self::Receiver(owner) => {
                 let null = linker.exception(Builtin::NullPointerException);
                 let illegal = linker.exception(Builtin::IllegalArgumentException);
@@ -170,7 +276,7 @@ impl Helper {
                 linker.type_test(owner, &mut code);
                 require_true(illegal, &mut code);
             }
-            Self::Arity => {
+            Self::Arity | Self::ExecutableArity(_) => {
                 signature.params.push(Value::Int);
                 code.extend([
                     W::LocalGet(0),
@@ -182,13 +288,42 @@ impl Helper {
                     W::RefCastNonNull(ARRAY_HEAP),
                     W::ArrayLen,
                     W::End,
-                    W::LocalGet(1),
-                    W::I32Eq,
                 ]);
-                require_true(
-                    linker.exception(Builtin::IllegalArgumentException),
-                    &mut code,
-                );
+                let illegal = linker.exception(Builtin::IllegalArgumentException);
+                if self == Self::Arity {
+                    code.extend([W::LocalGet(1), W::I32Eq]);
+                    require_true(illegal, &mut code);
+                } else {
+                    locals.push(ValType::I32);
+                    code.extend([
+                        W::LocalTee(2),
+                        W::LocalGet(1),
+                        W::I32Ne,
+                        W::If(BlockType::Empty),
+                    ]);
+                    let message = if release >= 21 {
+                        let chars = linker.classes.load("[C")?;
+                        let decimal = [
+                            W::I64ExtendI32U,
+                            W::Call(linker.integral_chars()),
+                            W::RefCastNonNull(HeapType::Concrete(chars)),
+                            W::StructNew(linker.runtime_string()),
+                        ];
+                        code.extend([
+                            W::Call(word("wrong number of arguments: ", linker)),
+                            W::LocalGet(2),
+                        ]);
+                        code.extend(decimal.clone());
+                        code.extend([W::Call(word(" expected: ", linker)), W::LocalGet(1)]);
+                        code.extend(decimal);
+                        linker.concatenate_strings(4)
+                    } else {
+                        word("wrong number of arguments", linker)
+                    };
+                    code.extend([W::Call(message), W::LocalSet(0)]);
+                    exceptions::throw_new_with_message(illegal, W::LocalGet(0), &mut code);
+                    code.push(W::End);
+                }
             }
             Self::Argument(param)
             | Self::MethodArgument(param)
@@ -198,7 +333,38 @@ impl Helper {
                 signature.result = param.value();
                 convert_argument(param, self, linker, &mut code);
             }
-            Self::TargetException => {
+            Self::UnboxCause(_)
+            | Self::NumberCastCause
+            | Self::CastCause { .. }
+            | Self::ConversionFailure(..) => {
+                conversion::emit(self, &mut signature, linker, &mut code);
+            }
+            Self::Wrap(call) => {
+                // OpenJDK has separate catch sites for errors that may also
+                // occur during argument conversion.
+                for (class, helper) in [
+                    (Builtin::NullPointerException, Self::WrapNull(call)),
+                    (Builtin::ClassCastException, Self::WrapCast(call)),
+                    (Builtin::WrongMethodTypeException, Self::WrapCast(call)),
+                ] {
+                    let ty = linker.classes.load_builtin(class);
+                    code.extend([
+                        W::LocalGet(0),
+                        W::RefTestNonNull(HeapType::Concrete(ty)),
+                        W::If(BlockType::Empty),
+                        W::LocalGet(0),
+                        W::Call(linker.reflect_helper(helper)),
+                        W::Unreachable,
+                        W::End,
+                    ]);
+                }
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(linker.reflect_helper(Self::TargetException)),
+                    W::Unreachable,
+                ]);
+            }
+            Self::TargetException | Self::WrapNull(_) | Self::WrapCast(_) => {
                 code.extend(exceptions::new_throwable(
                     linker.exception(Builtin::InvocationTargetException),
                     W::LocalGet(0),
@@ -209,7 +375,7 @@ impl Helper {
             }
         }
         code.push(W::End);
-        (signature, Body::new([], code))
+        Ok((signature, Body::new(locals, code)))
     }
 }
 
@@ -294,16 +460,23 @@ fn invalid_argument<R: Read + Seek>(
         ));
         return;
     }
-    let executable = matches!(
-        mode,
-        Helper::ConstructorArgument(_) | Helper::MethodArgument(_)
-    );
-    let modern = linker.classes.target_release() >= 21;
+    let executable = match mode {
+        Helper::ConstructorArgument(param) => Some((Call::Construct, param)),
+        Helper::MethodArgument(param) => Some((Call::Invoke, param)),
+        _ => None,
+    };
+    if let Some((call, param)) = executable
+        && linker.classes.target_release() >= 21
+    {
+        conversion::fail(call, param, linker, code);
+        return;
+    }
+    let executable = executable.is_some();
     if !executable && !matches!(mode, Helper::DefaultArgument(_)) {
         code.extend(exceptions::throw_new(illegal));
         return;
     }
-    if unboxing && !modern && executable {
+    if unboxing && executable {
         code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
         code.extend(exceptions::throw_new(illegal));
         code.push(W::End);
@@ -317,19 +490,15 @@ fn invalid_argument<R: Read + Seek>(
         ));
         code.extend([W::Throw(TAG), W::End]);
     }
-    let message = if executable {
-        W::Call(super::super::concat::word("argument type mismatch", linker))
-    } else {
-        W::RefNull(NULL_REF)
-    };
-    if executable && (!modern || matches!(mode, Helper::MethodArgument(_))) {
+    if executable {
+        let message = W::Call(word("argument type mismatch", linker));
         exceptions::throw_new_with_message(illegal, message, code);
         return;
     }
     code.extend(exceptions::new_throwable(
         illegal,
         W::StructNewDefault(linker.exception(Builtin::ClassCastException)),
-        message,
+        W::RefNull(NULL_REF),
         true,
     ));
     code.push(W::Throw(TAG));

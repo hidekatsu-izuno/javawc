@@ -8,7 +8,7 @@ import javax.xml.transform.stax.StAXSource;
 
 public class XmlTransformStaxProbe {
     private static final String XML = "<root><p:item xmlns:p='urn:test' id='7'>text</p:item></root>";
-    private static class Sink implements XMLStreamWriter, XMLEventWriter {
+    static class Sink implements XMLStreamWriter, XMLEventWriter {
         final StringBuilder out = new StringBuilder();
         boolean closed;
         public void close() { closed = true; }

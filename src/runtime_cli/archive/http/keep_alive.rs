@@ -37,6 +37,7 @@ pub(in crate::runtime_cli::archive) struct Policy {
     reuse_forward_proxy: bool,
     maximum: usize,
     timeout: Duration,
+    h2_timeout: Option<Duration>,
 }
 
 type ProxyAddress = (String, u16);
@@ -231,9 +232,20 @@ impl Pool {
                     reuse_forward_proxy: release >= 17,
                     maximum,
                     timeout: Duration::from_secs(seconds),
+                    h2_timeout: (release >= 21).then(|| {
+                        let seconds = runtime.properties.get("jdk.httpclient.keepalive.timeout.h2")
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .and_then(|v| u64::try_from(v).ok())
+                            .unwrap_or(seconds);
+                        Duration::from_secs(seconds)
+                    }),
                 }
             })
         });
+    }
+
+    pub(super) fn h2_timeout(&self) -> Option<Duration> {
+        self.policy.get().and_then(|policy| policy.h2_timeout)
     }
 
     pub(super) fn configured(&self) -> bool {

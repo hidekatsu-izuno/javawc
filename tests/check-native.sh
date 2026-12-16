@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Compile and move each native image, then run it without its inputs or a cache.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cli=$PWD/target/debug/javawc-cli
+work=$(mktemp -d)
+pid=
+cleanup() {
+    if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+mkdir "$work/bin" "$work/classes"
+export JAVAWC_AOT_CACHE_DIR="$work/cache"
+
+reject() {
+    if "$cli" native "$@" >"$work/rejection" 2>&1; then
+        echo "unexpected success: $*" >&2
+        exit 1
+    fi
+}
+cd "$work"
+if [[ ${1:-all} != war ]]; then
+    cat >Hello.java <<'JAVA'
+public class Hello {
+    public static void main(String[] args) {
+        System.out.println("Hello " + args[0]);
+        if (args.length > 1) System.exit(37);
+    }
+}
+JAVA
+    javac --release 17 -d classes Hello.java
+    jar cfe hello.jar Hello -C classes Hello.class
+    reject --keep-class 'bad..name' hello.jar
+    grep -q 'invalid --keep-class' rejection
+    reject --keep-class 'missing.**' hello.jar
+    grep -q 'no matching class' rejection
+    reject --split-jar '*' hello.jar
+    reject hello.jar -o hello.jar
+    "$cli" native --java-version 17 hello.jar
+    mv hello bin/
+    mv hello.jar hidden.jar
+    (
+        cd bin
+        [[ $(./hello 'Java WC') == 'Hello Java WC' ]]
+        [[ $(./hello --test) == 'Hello --test' ]]
+        status=0
+        ./hello x y >../result || status=$?
+        [[ $status == 37 ]]
+    )
+    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    stat -c 'PASS %n %s bytes' bin/hello
+
+    cat >Reflect.java <<'JAVA'
+public class Reflect {
+    public static void main(String[] args) throws Exception {
+        for (String name : args) {
+            try {
+                Class<?> type = Class.forName(name);
+                Object value = type.getConstructor().newInstance();
+                System.out.println(type.getMethod("label").invoke(value));
+            } catch (ClassNotFoundException expected) {
+                System.out.println("absent");
+            }
+        }
+    }
+}
+JAVA
+    for spec in sample.plugins.First sample.plugins.more.Second sample.Exact sample.other.Skip; do
+        name=${spec##*.}
+        echo "package ${spec%.*}; public class $name { public String label() { return \"$name\"; } }" >"$name.java"
+    done
+    javac --release 17 -d classes Reflect.java First.java Second.java Exact.java Skip.java
+    jar cfe reflect.jar Reflect -C classes Reflect.class -C classes sample
+    echo '{"native":["--java-version","17","--keep-class","sample.plugins.**"]}' >config.json
+    "$cli" native --config config.json --keep-class sample.Exact reflect.jar -o inspect-classes
+    mv inspect-classes bin/
+    mv reflect.jar hidden-reflect.jar
+    (
+        cd bin
+        ./inspect-classes sample.plugins.First sample.plugins.more.Second sample.Exact sample.other.Skip
+    ) >actual
+    printf 'First\nSecond\nExact\nabsent\n' >expected
+    diff -u expected actual
+    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    stat -c 'PASS %n %s bytes' bin/inspect-classes
+fi
+
+if [[ ${1:-all} != jar ]]; then
+    repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
+    api="$repo/org/apache/tomcat/embed/tomcat-embed-core/11.0.27/tomcat-embed-core-11.0.27.jar"
+    mkdir -p app/WEB-INF/classes
+    cat >Endpoint.java <<'JAVA'
+import jakarta.servlet.annotation.WebServlet;
+import jakarta.servlet.http.*;
+@WebServlet("/hello")
+public class Endpoint extends HttpServlet {
+    protected void doGet(HttpServletRequest req, HttpServletResponse res) throws java.io.IOException {
+        res.getWriter().write("Hello");
+    }
+}
+JAVA
+    javac --release 17 -cp "$api" -d app/WEB-INF/classes Endpoint.java
+    echo 'from WAR' >app/test.txt
+    jar cf server.war -C app .
+    "$cli" native --java-version 17 server.war -o web
+    mv web bin/
+    mv server.war hidden-server.war
+    cd bin
+    ./web --addr 127.0.0.1:0 --context-path /test >../log 2>&1 &
+    pid=$!
+    for ((i=0; i<300; i++)); do
+        url=$(sed -n 's|.*Serving HTTP on \(http://127\.0\.0\.1:[0-9]*/\).*|\1|p' ../log)
+        if [[ -n $url ]]; then break; fi
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if [[ -z $url ]]; then cat ../log >&2; exit 1; fi
+    [[ $(curl --noproxy '*' -fsS --max-time 10 "${url}test/hello") == Hello ]]
+    [[ $(curl --noproxy '*' -fsS --max-time 10 "${url}test/test.txt") == 'from WAR' ]]
+    kill "$pid"
+    wait "$pid" || true
+    pid=
+    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    stat -c 'PASS %n %s bytes' web
+fi

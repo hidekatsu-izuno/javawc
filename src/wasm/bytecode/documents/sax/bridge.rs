@@ -71,55 +71,8 @@ pub(super) fn parse<R: Read + Seek>(
         )),
         code,
     );
-    code.extend([
-        W::End,
-        W::LocalGet(LABEL),
-        W::I32Const(i32::from(b':')),
-        W::Call(virtual_call(Builtin::String, "indexOf", "(I)I", linker)?),
-        W::I32Const(0),
-        W::I32GtS,
-        W::If(BlockType::Empty),
-    ]);
-    // Reuse URL and mounted-file access so system IDs have the same
-    // capabilities as streams opened by application code.
-    for owner in [
-        Builtin::Url,
-        Builtin::NioPath(crate::wasm::bytecode::filesystem::path::Class::FileInput),
-    ] {
-        let ty = linker.builtin_instance(owner);
-        let ctor = linker
-            .construct(
-                class,
-                &MethodRef {
-                    class: owner.name().into(),
-                    name: "<init>".into(),
-                    descriptor: "(Ljava/lang/String;)V".into(),
-                },
-                ty,
-                ty,
-            )?
-            .expect("SAX system ID constructor");
-        code.extend([
-            W::StructNewDefault(ty),
-            W::LocalTee(STREAM),
-            W::LocalGet(LABEL),
-            W::Call(ctor),
-        ]);
-        if owner == Builtin::Url {
-            code.extend([
-                W::LocalGet(STREAM),
-                W::Call(virtual_call(
-                    owner,
-                    "openStream",
-                    "()Ljava/io/InputStream;",
-                    linker,
-                )?),
-                W::LocalSet(STREAM),
-                W::Else,
-            ]);
-        }
-    }
     code.push(W::End);
+    super::super::transform::system::open_input(class, LABEL, STREAM, linker, code)?;
     code.extend([
         W::End,
         W::Else,
@@ -174,50 +127,88 @@ pub(super) fn parse<R: Read + Seek>(
     };
     let read = static_method("read", GUEST_READ)?;
     let event = static_method("event", GUEST_EVENT)?;
-    code.extend([
-        W::LocalGet(CONTEXT),
-        cast(context),
-        W::RefFunc(read),
-        W::RefFunc(event),
-        W::LocalGet(CHAR_MODE),
-        W::If(BlockType::Result(PAYLOAD)),
-        W::I32Const(CHUNK),
-        W::ArrayNewDefault(chars),
-        W::Else,
-        W::I32Const(CHUNK),
-        W::ArrayNewDefault(bytes),
-        W::End,
-        W::RefCastNonNull(ARRAY_HEAP),
-        W::ArrayNewFixed {
-            array_type_index: chars,
-            array_size: 0,
-        },
-        W::StructNewDefault(strings),
-        W::ArrayNewFixed {
-            array_type_index: objects,
-            array_size: 0,
-        },
-        W::LocalGet(LABEL),
-        W::RefIsNull,
-        W::If(BlockType::Result(ValType::Ref(RefType {
-            nullable: true,
-            heap_type: ARRAY_HEAP,
-        }))),
-        W::RefNull(ARRAY_HEAP),
-        W::Else,
-    ]);
-    code.extend(standard::text(LABEL, strings, chars));
-    code.push(W::End);
-    field(class, OPTIONS, 0, code);
-    if linker.classes.target_release() == 8 {
-        code.extend([W::I32Const(abi::LEGACY_BYTE_ERRORS), W::I32Or]);
+    let resolve = static_method("resolve", GUEST_RESOLVE)?;
+    // Preserve the original streaming import and avoid allocating an entity
+    // context when the reader has no application resolver.
+    field(class, RESOLVER, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    for resolved in [false, true] {
+        if resolved {
+            code.push(W::Else);
+        }
+        code.extend([
+            W::LocalGet(CONTEXT),
+            cast(context),
+            W::RefFunc(read),
+            W::RefFunc(event),
+            W::LocalGet(CHAR_MODE),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::I32Const(CHUNK),
+            W::ArrayNewDefault(chars),
+            W::Else,
+            W::I32Const(CHUNK),
+            W::ArrayNewDefault(bytes),
+            W::End,
+            W::RefCastNonNull(ARRAY_HEAP),
+            W::ArrayNewFixed {
+                array_type_index: chars,
+                array_size: 0,
+            },
+            W::StructNewDefault(strings),
+            W::ArrayNewFixed {
+                array_type_index: objects,
+                array_size: 0,
+            },
+            W::LocalGet(LABEL),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::Ref(RefType {
+                nullable: true,
+                heap_type: ARRAY_HEAP,
+            }))),
+            W::RefNull(ARRAY_HEAP),
+            W::Else,
+        ]);
+        code.extend(standard::text(LABEL, strings, chars));
+        code.push(W::End);
+        field(class, OPTIONS, 0, code);
+        if linker.classes.target_release() == 8 {
+            code.extend([
+                W::I32Const(abi::LEGACY_BYTE_ERRORS | abi::LEGACY_DTD_ERRORS),
+                W::I32Or,
+            ]);
+        }
+        field(class, LEXICAL, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32Const(abi::LEXICAL_EVENTS),
+            W::I32Mul,
+            W::I32Or,
+            W::LocalGet(CHAR_MODE),
+            W::I32Or,
+        ]);
+        if resolved {
+            field(class, RESOLVER, 0, code);
+            code.extend([
+                W::StructNewDefault(context),
+                W::RefFunc(resolve),
+                W::I32Const(0),
+                W::ArrayNewDefault(bytes),
+            ]);
+            field(context, LOCATOR_SLOT, CONTEXT, code);
+            code.extend([
+                cast(instance(SaxLocatorImpl, linker)),
+                get(instance(SaxLocatorImpl, linker), 1),
+                W::LocalSet(LABEL),
+            ]);
+            super::super::transform::chars(LABEL, true, linker, code)?;
+            code.push(W::Call(linker.import(Import::SaxParseResolved)));
+        } else {
+            code.push(W::Call(linker.import(Import::SaxParse)));
+        }
+        code.push(W::LocalSet(FAILURE));
     }
-    code.extend([
-        W::LocalGet(CHAR_MODE),
-        W::I32Or,
-        W::Call(linker.import(Import::SaxParse)),
-        W::LocalSet(FAILURE),
-    ]);
+    code.push(W::End);
     write(class, 0, PARSING, W::I32Const(0), code);
 
     // SAX owns its input. Keep the parse failure when closing the stream also fails.
@@ -540,6 +531,12 @@ pub(super) fn event<R: Read + Seek>(
         W::I32Sub,
         W::I32Const(abi::END_CDATA - abi::COMMENT),
         W::I32LeU,
+        W::LocalGet(KIND),
+        W::I32Const(abi::START_ENTITY),
+        W::I32Sub,
+        W::I32Const(abi::END_DTD - abi::START_ENTITY),
+        W::I32LeU,
+        W::I32Or,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
     field(context, READER_SLOT, 0, code);
@@ -580,6 +577,10 @@ pub(super) fn event<R: Read + Seek>(
         (abi::COMMENT, "comment", TEXT, 0),
         (abi::START_CDATA, "startCDATA", "()V", 0),
         (abi::END_CDATA, "endCDATA", "()V", 0),
+        (abi::START_ENTITY, "startEntity", "(Ljava/lang/String;)V", 1),
+        (abi::END_ENTITY, "endEntity", "(Ljava/lang/String;)V", 1),
+        (abi::START_DTD, "startDTD", ELEMENT, 3),
+        (abi::END_DTD, "endDTD", "()V", 0),
     ] {
         code.extend(case(kind));
         if kind == abi::START_DOCUMENT {
@@ -615,7 +616,8 @@ pub(super) fn event<R: Read + Seek>(
                 W::ArrayLen,
             ]);
         }
-        let owner = if matches!(kind, abi::COMMENT | abi::START_CDATA | abi::END_CDATA) {
+        let owner = if matches!(kind, abi::COMMENT..=abi::END_CDATA | abi::START_ENTITY..=abi::END_DTD)
+        {
             SaxLexicalHandler
         } else {
             SaxContentHandler

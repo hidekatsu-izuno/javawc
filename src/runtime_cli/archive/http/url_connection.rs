@@ -50,6 +50,8 @@ impl Fetch {
 }
 
 struct Connection {
+    redirect_limit: usize,
+    redirects: url_input::Redirects,
     strict_post: Arc<std::sync::atomic::AtomicBool>,
     address: String,
     release: i32,
@@ -165,6 +167,7 @@ impl Connection {
                 let method = self.method.clone();
                 let follow = self.follow;
                 let user_agent = self.user_agent.clone();
+                let remaining = self.redirect_limit;
                 let strict_post = self.strict_post.clone();
                 let mut headers = self.outgoing_headers();
                 self.auth.apply(&address, &mut headers);
@@ -183,6 +186,8 @@ impl Connection {
                             follow,
                             user_agent,
                             Some(Legacy {
+                                redirects: Default::default(),
+                                remaining,
                                 strict_post,
                                 timeouts,
                                 prepared,
@@ -249,17 +254,16 @@ impl Connection {
                     .get(header::CONTENT_LENGTH)
                     .is_none_or(|length| length != "0")
         });
-        if let Ok(response) = &received {
-            if self.method != response.method {
+        if let Some(next) = self.redirects.take() {
+            self.auth.attempts += next.count;
+            if self.method != next.method {
                 self.auth.body = None;
             }
-            self.method.clone_from(&response.method);
-            if let Some(address) = &response.redirect_location {
-                self.address.clone_from(address);
-                self.redirect_location = Some(address.clone());
-                self.request_headers.clone_from(&response.request_headers);
-                self.auth.strip_generated_header(&mut self.request_headers);
-            }
+            self.method = next.method;
+            self.address = next.address;
+            self.redirect_location = Some(self.address.clone());
+            self.request_headers = next.headers;
+            self.auth.strip_generated_header(&mut self.request_headers);
         }
         self.response = Some(received);
     }
@@ -292,6 +296,8 @@ impl Connection {
             follow: self.follow,
             user_agent: self.user_agent.clone(),
             legacy: Legacy {
+                redirects: self.redirects.clone(),
+                remaining: self.redirect_limit.saturating_sub(self.auth.attempts),
                 strict_post: self.strict_post.clone(),
                 timeouts: self.timeouts(),
                 prepared: self.prepared.take(),
@@ -314,6 +320,7 @@ impl Connection {
                 self.connected = false;
                 self.receiving = false;
                 self.auth = auth::State::default();
+                self.redirects = Default::default();
                 0
             }
             op::CONNECTED => i64::from(self.connected),
@@ -423,11 +430,13 @@ impl Connection {
                 let Ok(value) = HeaderValue::from_str(value.unwrap_or_default()) else {
                     return Ok((op::BAD_HEADER, None));
                 };
-                self.request_header_names
-                    .insert(name.clone(), key.to_owned());
-                if operation == op::SET_REQUEST_HEADER {
-                    self.request_headers.insert(name, value);
+                if operation == op::SET_REQUEST_HEADER
+                    && let header::Entry::Occupied(mut entry) = self.request_headers.entry(name.clone())
+                    && let Some(last) = entry.iter_mut().last()
+                {
+                    *last = value;
                 } else {
+                    self.request_header_names.insert(name.clone(), key.to_owned());
                     self.request_headers.append(name, value);
                 }
                 Ok((0, None))
@@ -438,7 +447,11 @@ impl Connection {
                 }
                 Ok((
                     0,
-                    key.and_then(|key| self.request_headers.get_all(key).iter().last())
+                    key.filter(|name| {
+                        !name.eq_ignore_ascii_case("Authorization")
+                            && !name.eq_ignore_ascii_case("Proxy-Authorization")
+                    })
+                        .and_then(|key| self.request_headers.get_all(key).iter().last())
                         .map(header_text),
                 ))
             }
@@ -512,11 +525,14 @@ pub(super) fn link<T: 'static>(
             let address = string(&mut caller, &source)?;
             let state = runtime(caller.data_mut());
             let user_agent = request_headers::url_user_agent(state, release);
+            let redirect_limit = redirect::url_limit(state, release) as usize;
             state.refresh_post_redirect();
             let strict_post = state.strict_post_redirect.clone();
             ExternRef::new(
                 &mut caller,
                 Mutex::new(Connection {
+                    redirect_limit,
+                    redirects: Default::default(),
                     strict_post,
                     address,
                     release,
@@ -643,7 +659,9 @@ pub(super) fn link<T: 'static>(
                 let mut connection = connection(&caller, &reference)?
                     .lock()
                     .expect("HTTP URL connection");
-                let response = if error_stream != 0 {
+                let response = if connection.auth.exhausted {
+                    Err(abi::url_auth::TOO_MANY_ATTEMPTS)
+                } else if error_stream != 0 {
                     connection
                         .response
                         .as_ref()

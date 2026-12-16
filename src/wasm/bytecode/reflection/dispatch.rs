@@ -278,6 +278,7 @@ pub(in crate::wasm::bytecode) fn dispatcher(
     permissions: &Permissions,
     route: u32,
     exceptions: [u32; 2],
+    null_receiver: Option<u32>,
     defined_invoke: Option<DefinedMemberCall>,
     cross_image: Option<CrossImageInvocation>,
     cross_image_field: Option<CrossImageField>,
@@ -356,7 +357,11 @@ pub(in crate::wasm::bytecode) fn dispatcher(
             W::I32And,
             W::If(BlockType::Empty),
         ]);
-        code.extend(exceptions::throw_new(null));
+        if let Some(fail) = null_receiver.filter(|_| call == Call::Invoke) {
+            code.extend([W::LocalGet(1), W::Call(fail), W::Unreachable]);
+        } else {
+            code.extend(exceptions::throw_new(null));
+        }
         code.push(W::End);
     }
     if !permissions.nests.is_empty() {
