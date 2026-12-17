@@ -1,6 +1,7 @@
 //! A property's accessor Methods and validated type.
 
-mod indexed;
+pub(super) mod indexed;
+mod create_editor;
 use super::*;
 pub(super) const INDEXED_NAMED: &str = "(Ljava/lang/String;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 const INDEXED_METHODS: &str = "(Ljava/lang/String;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V";
@@ -22,7 +23,7 @@ pub(super) const METHOD_CTOR: &str =
 pub(super) const READ: u32 = feature::FIELDS.len() as u32;
 pub(super) const WRITE: u32 = READ + 1;
 pub(super) const TYPE: u32 = READ + 2;
-const EDITOR: u32 = READ + 3;
+pub(super) const EDITOR: u32 = READ + 3;
 pub(super) const BOUND: u32 = READ + 4;
 pub(super) const CONSTRAINED: u32 = READ + 5;
 pub(super) const FIELDS: &[ValType] = &[
@@ -45,6 +46,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Conventional,
     Named,
     Methods,
+    CreateEditor,
     Field(u32, bool),
     SetAccessor(bool),
     Type,
@@ -72,6 +74,7 @@ impl Method {
         (PropertyDescriptor, "getReadMethod", GET_METHOD) => Self::Field(READ, false),
         (PropertyDescriptor, "getWriteMethod", GET_METHOD) => Self::Field(WRITE, false),
         (PropertyDescriptor, "getPropertyType", GET_CLASS) => Self::Field(TYPE, false),
+        (PropertyDescriptor, "createPropertyEditor", "(Ljava/lang/Object;)Ljava/beans/PropertyEditor;") => Self::CreateEditor,
         (PropertyDescriptor, "getPropertyEditorClass", GET_CLASS) => Self::Field(EDITOR, false),
         (PropertyDescriptor, "setPropertyEditorClass", "(Ljava/lang/Class;)V") => Self::Field(EDITOR, true),
         (PropertyDescriptor, "isBound", "()Z") => Self::Field(BOUND, false),
@@ -104,6 +107,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::CreateEditor => create_editor::emit(linker, code),
             Self::IndexedConventional => indexed::conventional(class, linker, code),
             Self::IndexedInit(named) => indexed::init(class, named, linker, code),
             Self::IndexedSetter(write) => indexed::setter(class, write, linker, code),

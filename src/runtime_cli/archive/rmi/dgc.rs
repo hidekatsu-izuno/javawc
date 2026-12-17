@@ -18,6 +18,8 @@ const DGC_ID: [u8; 22] = {
     id
 };
 
+pub(super) type Owner = Arc<oneshot::Sender<()>>;
+
 #[derive(Default)]
 pub(crate) struct Leases {
     vmid: Option<[u8; 22]>,
@@ -31,14 +33,19 @@ impl Leases {
         token: Vec<u8>,
         secure: bool,
         initial: Option<(TlsClient, Arc<Socket>)>,
-    ) -> Option<Arc<oneshot::Sender<()>>> {
+    ) -> Option<Owner> {
         let (_, _, id) = token_parts(&token)?;
         if id[8..].iter().all(|b| *b == 0) {
             // Well-known IDs have no allocated UID or distributed lifetime.
             return None;
         }
         let key = (token.clone(), secure);
-        if let Some(existing) = self.live.get(&key).and_then(Weak::upgrade) {
+        if let Some(existing) = self
+            .live
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .filter(|owner| !owner.is_closed())
+        {
             return Some(existing);
         }
         // Check for an existing TLS lease before the guest opens a socket.
@@ -163,6 +170,9 @@ impl Lease {
                 },
             }
         }
+        // Mark the handle stale before closing the transport. The next
+        // guest call can re-enter createSocket even if shutdown takes time.
+        released.close();
         // Keep the generation number on renewal and clean. An earlier
         // generation's delayed clean must not remove a new registration.
         if duration.is_some() || self.stream.is_none() {
@@ -221,10 +231,7 @@ fn arguments(id: &[u8; 22], sequence: i64, vmid: &[u8; 22], dirty: bool) -> Vec<
 
 // Each factory connection has an independent VMID. Two factories may map
 // identical advertised endpoints to different servers, or vice versa.
-pub(super) fn acquire_stream(
-    token: Vec<u8>,
-    socket: Arc<Socket>,
-) -> Option<Arc<oneshot::Sender<()>>> {
+pub(super) fn acquire_stream(token: Vec<u8>, socket: Arc<Socket>) -> Option<Owner> {
     let (_, _, id) = token_parts(&token)?;
     if id[8..].iter().all(|b| *b == 0) {
         return None;

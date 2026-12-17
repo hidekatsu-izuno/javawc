@@ -15,20 +15,26 @@ const HEADER: i64 = 12;
 pub(super) const ARRAY_HEADER: i64 = 16;
 pub(super) const ALIGN: i64 = 8;
 
+pub(super) fn aligned_header_size() -> i64 {
+    aligned(HEADER, ALIGN)
+}
+
 fn aligned(offset: i64, width: i64) -> i64 {
     (offset + width - 1) & -width
 }
 
-// Keep alignment gaps available for narrower fields and derived classes.
+// Keep alignment gaps available for narrower fields in a declaring class.
 // The instance's trailing padding is applied only after the full hierarchy.
 pub(super) struct Layout {
+    reuse_inherited_gaps: bool,
     end: i64,
     gaps: Vec<(i64, i64)>,
 }
 
 impl Layout {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(release: u16) -> Self {
         Self {
+            reuse_inherited_gaps: release >= 15,
             end: HEADER,
             gaps: Vec::new(),
         }
@@ -72,7 +78,7 @@ impl Layout {
             "java/util/HashSet" | "java/util/LinkedHashSet" => &[b"L"],
             _ => return None,
         };
-        let mut layout = Self::new();
+        let mut layout = Self::new(release);
         for level in levels {
             layout.fields(level.iter().copied());
         }
@@ -110,6 +116,13 @@ impl Layout {
     }
 
     pub(super) fn fields(&mut self, types: impl Iterator<Item = u8>) {
+        // Before the JDK 15 field layout change, subclasses started at
+        // the next heap reference slot and could not fill holes in a base.
+        // Rounding to the full object alignment here would waste a slot.
+        if !self.reuse_inherited_gaps {
+            self.gaps.clear();
+            self.end = aligned(self.end, 4);
+        }
         // Group references after primitives to keep the oop map compact.
         let mut counts = [0usize; 5];
         for kind in types {
@@ -133,7 +146,7 @@ mod tests {
 
     #[test]
     fn inherited_alignment_gap_is_shared_by_subclasses() {
-        let mut layout = Layout::new();
+        let mut layout = Layout::new(25);
         layout.fields(b"J".iter().copied());
         assert_eq!(layout.size(), 24);
         layout.fields(b"SZ".iter().copied());
@@ -144,9 +157,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_layout_seals_superclass_gaps_but_keeps_word_alignment() {
+        for release in [8, 11] {
+            let mut layout = Layout::new(release);
+            layout.fields(b"J".iter().copied());
+            layout.fields(b"J".iter().copied());
+            layout.fields(b"I".iter().copied());
+            assert_eq!(layout.size(), 40);
+            let mut layout = Layout::new(release);
+            layout.fields(b"B".iter().copied());
+            layout.fields(b"B".iter().copied());
+            assert_eq!(layout.size(), 24);
+            let mut layout = Layout::new(release);
+            layout.fields(b"II".iter().copied());
+            layout.fields(b"I".iter().copied());
+            assert_eq!(layout.size(), 24);
+        }
+    }
+
+    #[test]
     fn mixed_archive_and_runtime_hierarchy() {
         for (fields, expected) in [("I", 32), ("JDL", 48)] {
-            let mut layout = Layout::new();
+            let mut layout = Layout::new(25);
             for level in ["J", "J", fields] {
                 layout.fields(level.bytes());
             }

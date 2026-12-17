@@ -25,6 +25,7 @@ pub(in crate::runtime_cli::archive) struct Settings {
 #[derive(Clone, Copy)]
 pub(in crate::runtime_cli) struct ArchiveRequest {
     pub(super) empty_http1_length: bool,
+    pub(super) explicit_length: bool,
     pub(super) target_form: super::TargetForm,
 }
 
@@ -297,6 +298,16 @@ pub(super) fn prepare_http2(head: &mut hyper::http::request::Parts) -> Result<()
         head.headers.remove(header::HOST);
         return Ok(());
     };
+    // HTTP/1.1 framing and transport size hints can supply a zero before
+    // negotiation. HttpClient only synthesizes positive lengths for HTTP/2.
+    if !request.explicit_length
+        && head
+            .headers
+            .get(header::CONTENT_LENGTH)
+            .is_some_and(|value| value == "0")
+    {
+        head.headers.remove(header::CONTENT_LENGTH);
+    }
     // Keep the routing URI intact until the connection has selected HTTP/2.
     let form = request.target_form;
     let path = if form.empty_path && head.method.as_str().eq_ignore_ascii_case("OPTIONS") {

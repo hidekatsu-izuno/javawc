@@ -8,11 +8,11 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 use crate::{
     java::classfile::MethodRef,
     wasm::{
-        archive_runtime::{Import, SERVLET_INVALID_HEADER_DATE, SERVLET_MAX_LOCALES as LIMIT},
+        archive_runtime::{Import, SERVLET_INVALID_HEADER_DATE},
         bytecode::{
             Body,
             arrays::ARRAY_HEAP,
-            collections, concat,
+            collections,
             exceptions::{self, Builtin, PAYLOAD},
             link::Linker,
             standard,
@@ -121,7 +121,7 @@ impl Method {
             }
             Self::Locale(all) => {
                 locales(class, all, linker, &mut code)?;
-                vec![PAYLOAD]
+                vec![PAYLOAD; 2]
             }
         };
         code.push(W::End);
@@ -138,13 +138,7 @@ fn locales<R: Read + Seek>(
     const LOCALES: u32 = 7;
     const VALUES: u32 = 1;
     let overflow = linker.exception(Builtin::IllegalArgumentException);
-    let message = concat::word(
-        &format!(
-            "More than the maximum allowed number of locales, [{LIMIT}], were detected. Use the maxLocaleCount attribute of the connector to resolve this if the application should accept more locales."
-        ),
-        linker,
-    );
-
+    const ERROR: u32 = 2;
     let array = linker.classes.load("[Ljava/lang/Object;")?;
     let locale = linker.builtin_instance(Builtin::Collections(collections::Class::Locale));
     let string = linker.runtime_string();
@@ -167,38 +161,9 @@ fn locales<R: Read + Seek>(
         W::StructNewDefault(string),
         empty_array(chars),
         empty_array(array),
-        W::Call(linker.import(Import::ServletRequestLocales)),
+        W::Call(linker.import(Import::ServletRequestLocalePreferences)),
+        W::LocalSet(ERROR),
         W::LocalTee(VALUES),
-        cast(array),
-        W::ArrayLen,
-        W::I32Const(LIMIT),
-        W::I32GtU,
-        W::If(BlockType::Empty),
-        // Publish the sorted prefix before throwing. After a servlet catches
-        // the exception, both accessors observe the same cached objects.
-        W::LocalGet(0),
-        cast(class),
-        W::I32Const(LIMIT),
-        W::ArrayNewDefault(array),
-        set(class, LOCALES),
-    ]);
-    code.extend(get(class, LOCALES, 0));
-    code.extend([
-        cast(array),
-        W::I32Const(0),
-        W::LocalGet(VALUES),
-        cast(array),
-        W::I32Const(0),
-        W::I32Const(LIMIT),
-        W::ArrayCopy {
-            array_type_index_dst: array,
-            array_type_index_src: array,
-        },
-    ]);
-    exceptions::throw_new_with_message(overflow, W::Call(message), code);
-    code.extend([
-        W::End,
-        W::LocalGet(VALUES),
         cast(array),
         W::ArrayLen,
         W::I32Eqz,
@@ -213,10 +178,19 @@ fn locales<R: Read + Seek>(
         W::LocalGet(0),
         cast(class),
         W::LocalGet(VALUES),
+        // Cache the prefix (or the fallback for a zero limit) before throwing.
         set(class, LOCALES),
-        W::End,
-        W::LocalGet(VALUES),
+        W::LocalGet(ERROR),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
     ]);
+    exceptions::throw_new_with_detail(
+        overflow,
+        [W::LocalGet(ERROR), cast(chars), W::StructNew(string)],
+        code,
+    );
+    code.extend([W::End, W::End, W::LocalGet(VALUES)]);
     if all {
         collections::enumerate(1, linker, code);
     } else {

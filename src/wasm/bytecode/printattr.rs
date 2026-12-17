@@ -1,6 +1,7 @@
 //! Headless print attributes and live, category-indexed attribute sets.
 mod api;
 mod ranges;
+mod reasons;
 mod sets;
 mod size;
 mod syntax;
@@ -29,10 +30,13 @@ fn contract(n: &str) -> Builtin {
 }
 impl Class {
     pub(super) fn since(self) -> u16 {
-        if self == OutputBin { 23 } else { 8 }
+        match self { OutputBin => 23, DialogOwner => 11, _ => 8 }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
+            DialogOwner => &[PAYLOAD],
+            ReasonSet => &[PAYLOAD;2],
+            ReasonIterator => &[PAYLOAD;3],
             HashAttributeSet | TextSyntax => &[PAYLOAD, PAYLOAD],
             SetOfIntegerSyntax | DateTimeSyntax | URISyntax => &[PAYLOAD],
             MediaPrintableArea => &[INT; 4],
@@ -147,7 +151,9 @@ impl Method {
             });
             vec![]
         } else {
-            if matches!(
+            if matches!(self.owner, DialogOwner | JobStateReasons | PrinterStateReasons | ReasonSet | ReasonIterator) {
+                reasons::emit(self, class, l, c)?
+            } else if matches!(
                 self.owner,
                 MediaPrintableArea
                     | MediaSize

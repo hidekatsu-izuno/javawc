@@ -496,6 +496,8 @@ mod tests {
         body.trace = Some(TraceFrame {
             class: "sample.Body".into(),
             method: "sample".into(),
+            sites: Vec::new(),
+            descriptor: "()V".into(),
             file: None,
             hidden_at_capture: false,
             entry: 17,

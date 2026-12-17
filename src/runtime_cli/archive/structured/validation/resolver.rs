@@ -12,12 +12,23 @@ struct Request {
     base: Option<String>,
 }
 
-// Each dynamic validator owns a grammar pool until reset. Never
-// hold the lock while a resolver runs, or cache a failed compilation.
+// The Schema owns definitions keyed by the expanded instance hint, not by
+// the LSInput URI (which is the base for imports). A Validator also retains
+// its latest lookup across reset. Never hold a lock over a guest callback.
+type HintKey = (String, Option<String>);
+#[derive(Clone)]
+enum Definition {
+    Closed(Arc<Grammar>),
+    // Child bindings vary by document. Retain just the root source, never
+    // the assembled grammar containing another document's children.
+    Open(Arc<Vec<u8>>, Option<String>),
+}
+
 #[derive(Default)]
 pub(super) struct Pool {
     initial: Option<Arc<Grammar>>,
-    grammars: Mutex<HashMap<String, Arc<Grammar>>>,
+    definitions: Arc<Mutex<HashMap<HintKey, Definition>>>,
+    last: Mutex<Option<HintKey>>,
 }
 
 impl Pool {
@@ -30,7 +41,14 @@ impl Pool {
         {
             return Some(schema.clone());
         }
-        self.grammars.lock().expect("schema pool").get(ns).cloned()
+        let last = self.last.lock().expect("last schema").clone()?;
+        if last.0 != ns {
+            return None;
+        }
+        match self.definitions.lock().expect("schema pool").get(&last)? {
+            Definition::Closed(schema) => Some(schema.clone()),
+            Definition::Open(..) => None,
+        }
     }
 
     pub(super) fn existing(&self, xml: &dom::Xml) -> Option<Arc<Grammar>> {
@@ -39,10 +57,23 @@ impl Pool {
     }
 }
 
+struct Instance {
+    xml: dom::Xml,
+    base: Option<String>,
+    expand: bool,
+    wildcard: bool,
+    optional_child: Option<usize>,
+    ignored: HashSet<usize>,
+}
+
 #[derive(Default)]
 struct Compilation {
     pool: Option<Arc<Pool>>,
     cached: Option<Arc<Grammar>>,
+    root_key: Option<HintKey>,
+    open_root: Option<Definition>,
+    instance: Option<Instance>,
+    compiled: Option<Schema>,
     sources: Sources,
     seen: HashSet<(String, String)>,
     requests: Vec<Request>,
@@ -78,6 +109,103 @@ fn key(namespace: &str, uri: &str) -> (String, String) {
     (namespace.to_owned(), uri)
 }
 
+// Java 8 still asks for grammars under a skip wildcard. Later versions
+// skip those callbacks as well as the validation itself.
+fn has_open_content(root: &fastxml::XmlRoNode, java8: bool) -> bool {
+    let mut nodes = vec![root.clone()];
+    while let Some(node) = nodes.pop() {
+        if node.get_namespace_uri().as_deref() != Some(XSD) {
+            continue;
+        }
+        let name = node.get_name();
+        match name.as_str() {
+            "annotation" => continue,
+            "any" if java8 || node.get_attribute("processContents").as_deref() != Some("skip") => {
+                return true;
+            }
+            "element" if node.get_attribute("ref").is_none() => {
+                if let Some(ty) = node.get_attribute("type") {
+                    if ty.rsplit(':').next() == Some("anyType") {
+                        return true;
+                    }
+                } else if !node.get_child_nodes().iter().any(|n| {
+                    n.is_element() && matches!(n.get_name().as_str(), "simpleType" | "complexType")
+                }) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        nodes.extend(
+            node.get_child_nodes()
+                .into_iter()
+                .filter(|n| n.is_element()),
+        );
+    }
+    false
+}
+
+// XSD's default type accepts mixed content with lax element and attribute
+// wildcards. Use one named definition for untyped local and global elements, including
+// the validator's flattened child lookup.
+fn install_any_type(schema: &mut Schema) {
+    use fastxml::schema::types::{
+        ComplexType, ContentModelType, FlattenedChildren, NsName, ProcessContents, TypeDef,
+        WildcardConstraint, WildcardNamespace,
+    };
+    use fastxml::schema::types::{ContentModel, ElementDef};
+    fn locals(ty: &mut TypeDef) -> &mut [ElementDef] {
+        let TypeDef::Complex(complex) = ty else {
+            return &mut [];
+        };
+        match &mut complex.content {
+            ContentModel::Sequence(v)
+            | ContentModel::Choice(v)
+            | ContentModel::All(v)
+            | ContentModel::ComplexExtension { elements: v, .. } => v,
+            _ => &mut [],
+        }
+    }
+    let key = NsName::new(XSD, "anyType");
+    let mut used = false;
+    // Visit anonymous types iteratively. Named references are already covered
+    // by the types table, including recursive declarations.
+    let mut pending: Vec<_> = schema
+        .elements_ns
+        .values_mut()
+        .chain(schema.types_ns.values_mut().flat_map(locals))
+        .collect();
+    while let Some(element) = pending.pop() {
+        if element.inline_type.is_none() && element.type_ref.is_none() && element.ref_ns.is_none() {
+            element.type_ns = Some(key.clone());
+        }
+        used |= element.type_ns.as_ref() == Some(&key);
+        if let Some(ty) = &mut element.inline_type {
+            pending.extend(locals(ty));
+        }
+    }
+    if !used {
+        return;
+    }
+    let wildcard = WildcardConstraint {
+        namespace: WildcardNamespace::Any,
+        process_contents: ProcessContents::Lax,
+        min_occurs: 0,
+        max_occurs: None,
+        target_namespace: None,
+    };
+    let mut ty = ComplexType::new("anyType");
+    ty.mixed = true;
+    ty.wildcard = Some(wildcard.clone());
+    ty.attr_wildcard = Some(wildcard.clone());
+    let mut children = FlattenedChildren::with_content_model(ContentModelType::Sequence);
+    children.wildcard = Some(wildcard);
+    schema.types_ns.insert(key.clone(), TypeDef::Complex(ty));
+    schema
+        .ns_type_children_cache
+        .insert(key, Arc::new(children));
+}
+
 impl Compilation {
     fn add(&mut self, mut bytes: Vec<u8>, mut id: Option<String>, nested: bool) -> Option<()> {
         let tree = fastxml::Parser::from_reader(bytes.as_slice())
@@ -86,6 +214,14 @@ impl Compilation {
         let root = tree.get_root_element_ro().ok()?;
         if root.get_name() != "schema" || root.get_namespace_uri().as_deref() != Some(XSD) {
             return None;
+        }
+        if let Some(instance) = &mut self.instance {
+            instance.optional_child = None;
+            self.compiled = None;
+            instance.wildcard |= has_open_content(&root, !instance.expand);
+            if instance.wildcard && self.sources.namespaces.is_empty() && self.open_root.is_none() {
+                self.open_root = Some(Definition::Open(Arc::new(bytes.clone()), id.clone()));
+            }
         }
         let mut namespace = root.get_attribute("targetNamespace");
         let mut include = false;
@@ -160,6 +296,36 @@ impl Compilation {
         Some(())
     }
 
+    fn child_request(&mut self) -> Option<Request> {
+        let instance = self.instance.as_mut().filter(|i| i.wildcard)?;
+        // Resolve all imports before inspecting the compiled particle.
+        // Retain the builder only until the last child namespace is known.
+        if self.compiled.is_none() {
+            let mut schema = self.sources.builder.clone().resolve().ok()?;
+            install_any_type(&mut schema);
+            self.compiled = Some(schema);
+        }
+        let schema = self.compiled.as_ref()?;
+        let (id, (namespace, location), optional) = instance.xml.child_hint(
+            schema,
+            &self.sources.namespaces,
+            &instance.ignored,
+            !instance.expand,
+        )?;
+        instance.optional_child = optional.then_some(id);
+        let location = if instance.expand {
+            location.map(|s| system_id(instance.base.as_deref(), &s))
+        } else {
+            location
+        };
+        Some(Request {
+            include: false,
+            namespace,
+            location,
+            base: instance.base.clone(),
+        })
+    }
+
     fn pending(&mut self) -> bool {
         while let Some(req) = self.requests.last() {
             let ns = req.namespace.as_deref().unwrap_or_default();
@@ -175,6 +341,10 @@ impl Compilation {
                 return true;
             }
             self.requests.pop();
+        }
+        if let Some(req) = self.child_request() {
+            self.requests.push(req);
+            return true;
         }
         false
     }
@@ -203,18 +373,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             // Operations 3–5 are the dynamic counterparts of loading
             // an explicit schema source and creating a compilation.
             if op == 6 {
-                // A validator gets a private cache, retaining only the original
-                // explicit schema when newValidator() or reset() is called.
                 let value = state.context("missing schema")?;
                 let seed = value.data(&caller)?.context("missing schema object")?;
-                let initial = if let Some(pool) = seed.downcast_ref::<Arc<Pool>>() {
-                    pool.initial.clone()
+                let pool = if let Some(pool) = seed.downcast_ref::<Arc<Pool>>() {
+                    Pool {
+                        initial: pool.initial.clone(),
+                        definitions: pool.definitions.clone(),
+                        last: Mutex::new(pool.last.lock().expect("last schema").clone()),
+                    }
                 } else {
-                    Some(data::<Arc<Grammar>, _>(&caller, &value)?.clone())
-                };
-                let pool = Pool {
-                    initial,
-                    ..Pool::default()
+                    Pool {
+                        initial: Some(data::<Arc<Grammar>, _>(&caller, &value)?.clone()),
+                        ..Pool::default()
+                    }
                 };
                 return Ok((Some(ExternRef::new(&mut caller, Arc::new(pool))?), 0));
             }
@@ -246,6 +417,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 } else {
                     location
                 };
+                let instance = Instance {
+                    xml: xml.clone(),
+                    base: base.clone(),
+                    expand: op == 5,
+                    wildcard: false,
+                    optional_child: None,
+                    ignored: HashSet::new(),
+                };
                 let req = Request {
                     include: false,
                     namespace,
@@ -254,8 +433,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 let cached = pool.get(req.namespace.as_deref().unwrap_or_default());
                 let pending = cached.is_none();
+                if pending {
+                    *pool.last.lock().expect("last schema") = None;
+                }
+                let root_key = Some((
+                    req.namespace.clone().unwrap_or_default(),
+                    req.location
+                        .as_deref()
+                        .map(|uri| resolve(req.base.as_deref(), uri)),
+                ));
                 let mut batch = Compilation {
                     pool: Some(pool),
+                    root_key,
+                    instance: Some(instance),
                     cached,
                     ..Compilation::default()
                 };
@@ -286,7 +476,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 }
                 let schema = if batch.sources.namespaces.is_empty() {
                     Grammar::builtin()
-                } else if let Ok(schema) = batch.sources.builder.resolve() {
+                } else if let Some(schema) = batch
+                    .compiled
+                    .or_else(|| batch.sources.builder.resolve().ok())
+                {
                     let Some(grammar) = batch.sources.facets.finish(schema) else {
                         return Ok((None, 0));
                     };
@@ -295,23 +488,79 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     return Ok((None, 0));
                 };
                 let schema = Arc::new(schema);
-                if let Some(pool) = batch.pool {
-                    let mut pool = pool.grammars.lock().expect("schema pool");
-                    for ns in batch.sources.namespaces {
-                        pool.entry(ns).or_insert_with(|| schema.clone());
+                if let (Some(pool), Some(key)) = (batch.pool, batch.root_key)
+                    && !batch.sources.namespaces.is_empty()
+                {
+                    if let Some(root) = batch.open_root {
+                        pool.definitions
+                            .lock()
+                            .expect("schema pool")
+                            .entry(key)
+                            .or_insert(root);
+                    } else if !batch.instance.is_some_and(|i| i.wildcard) {
+                        pool.definitions
+                            .lock()
+                            .expect("schema pool")
+                            .entry(key.clone())
+                            .or_insert_with(|| Definition::Closed(schema.clone()));
+                        *pool.last.lock().expect("last schema") = Some(key);
                     }
                 }
                 return Ok((Some(ExternRef::new(&mut caller, schema)?), 0));
             }
-            let id = id.map(|a| string(&mut caller, &a)).transpose()?;
-            let Some(source) = source else {
-                return Ok((None, 0));
-            };
-            if input(&caller, &source)?
-                .and_then(|bytes| batch.add(bytes, id, op == 1))
-                .is_none()
-            {
-                return Ok((None, 0));
+            if op == 7 {
+                // A null LSInput is recoverable for lax content. Ignore only
+                // this element, since a later sibling may supply a location.
+                if let Some(instance) = batch.instance.as_mut()
+                    && let Some(id) = instance.optional_child.take()
+                {
+                    instance.ignored.insert(id);
+                    batch.requests.pop();
+                } else {
+                    return Ok((Some(ExternRef::new(&mut caller, Mutex::new(batch))?), 0));
+                }
+            } else {
+                let id = id.map(|a| string(&mut caller, &a)).transpose()?;
+                let Some(source) = source else {
+                    return Ok((None, 0));
+                };
+                // The resolver still observes the initial request of a fresh
+                // validator. Once it supplies an input, reuse a prior definition.
+                let previous = if batch.sources.namespaces.is_empty() {
+                    batch
+                        .pool
+                        .as_ref()
+                        .zip(batch.root_key.as_ref())
+                        .and_then(|(pool, key)| {
+                            pool.definitions
+                                .lock()
+                                .expect("schema pool")
+                                .get(key)
+                                .cloned()
+                        })
+                } else {
+                    None
+                };
+                let added = match previous {
+                    Some(Definition::Closed(schema)) => {
+                        batch.cached = Some(schema);
+                        batch.requests.clear();
+                        if let Some(pool) = &batch.pool {
+                            *pool.last.lock().expect("last schema") = batch.root_key.clone();
+                        }
+                        Some(())
+                    }
+                    Some(Definition::Open(bytes, base)) => {
+                        batch.open_root = Some(Definition::Open(bytes.clone(), base.clone()));
+                        batch.add((*bytes).clone(), base, true)
+                    }
+                    None => {
+                        input(&caller, &source)?.and_then(|bytes| batch.add(bytes, id, op == 1))
+                    }
+                };
+                if added.is_none() {
+                    return Ok((None, 0));
+                }
             }
             let pending = batch.pending();
             Ok((

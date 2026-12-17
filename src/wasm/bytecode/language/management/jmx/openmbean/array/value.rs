@@ -94,6 +94,9 @@ pub(super) fn emit<R: Read + Seek>(
     composite::reject(c);
     // Keep the cursor stack proportional to rank, independent of row count.
     let objects = l.classes.load("[Ljava/lang/Object;")?;
+    // The cursor can hold any covariant implementation array. Only the
+    // private stack below is allocated as an exact Object[].
+    let reference = l.classes.reference_array().expect("Object array storage");
     let ints = l.classes.load("[I")?;
     c.extend([
         W::LocalGet(RANK),
@@ -113,7 +116,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::Loop(BlockType::Empty),
         W::LocalGet(I),
         W::LocalGet(CURRENT),
-        cast(objects),
+        cast(reference),
         W::ArrayLen,
         W::I32GeU,
         W::If(BlockType::Empty),
@@ -140,9 +143,9 @@ pub(super) fn emit<R: Read + Seek>(
         W::Br(1),
         W::End,
         W::LocalGet(CURRENT),
-        cast(objects),
+        cast(reference),
         W::LocalGet(I),
-        W::ArrayGet(objects),
+        W::ArrayGet(reference),
         W::LocalSet(ITEM),
         W::LocalGet(I),
         W::I32Const(1),

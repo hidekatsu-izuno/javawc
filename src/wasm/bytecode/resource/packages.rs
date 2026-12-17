@@ -245,10 +245,20 @@ fn define<R: Read + Seek>(
         code.push(W::End);
     }
     code.push(W::LocalGet(0));
-    code.extend(package::runtime_fields(
-        W::LocalGet(NAME),
-        (2..=8).map(W::LocalGet),
-    ));
+    // NamedPackage interns the package name from Java 9 onwards, including
+    // packages explicitly defined by a custom loader.
+    let name = if linker.classes.target_release() >= 9 {
+        code.push(W::LocalGet(NAME));
+        W::Call(virtual_call(
+            Builtin::String,
+            "intern",
+            "()Ljava/lang/String;",
+            linker,
+        )?)
+    } else {
+        W::LocalGet(NAME)
+    };
+    code.extend(package::runtime_fields(name, (2..=8).map(W::LocalGet)));
     code.extend([
         W::StructNew(linker.builtin_instance(PACKAGE)),
         W::LocalTee(PACKAGE_OBJECT),
@@ -272,6 +282,28 @@ fn define<R: Read + Seek>(
     }
     code.push(W::LocalGet(PACKAGE_OBJECT));
     Ok(vec![PAYLOAD])
+}
+
+// An appended JAR uses the system loader's package table. Its loader need
+// not extend URLClassLoader, so share the manifest parser directly.
+pub(in crate::wasm::bytecode) fn agent_manifest<R: Read + Seek>(
+    linker: &mut Linker<R>,
+) -> Result<(Signature, Body)> {
+    let mut code = Vec::new();
+    let locals = define_manifest(linker, &mut code)?;
+    code.push(W::End);
+    Ok((
+        Signature {
+            params: vec![
+                Value::Ref(linker.classes.load_builtin(Builtin::ClassLoader)),
+                Value::Ref(linker.runtime_string()),
+                Value::Ref(linker.classes.load_builtin(MANIFEST)),
+                Value::Ref(linker.classes.load_builtin(Builtin::Url)),
+            ],
+            result: Some(Value::Ref(linker.builtin_instance(PACKAGE))),
+        },
+        Body::new(locals, code),
+    ))
 }
 
 fn define_manifest<R: Read + Seek>(
@@ -448,11 +480,25 @@ pub(super) fn prepare_url_package<R: Read + Seek>(
         )?),
         W::Drop,
         W::Else,
-        W::LocalGet(0),
-        W::LocalGet(name),
-        W::LocalGet(manifest),
-        W::LocalGet(location),
-        W::Call(define_manifest),
+    ]);
+    let args = [W::LocalGet(0), W::LocalGet(name), W::LocalGet(manifest), W::LocalGet(location)];
+    let agent = linker.classes.has_launcher_agent() && linker.classes.system_loader().is_none();
+    if agent {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.loader(super::SYSTEM)),
+            W::RefEq,
+            W::If(BlockType::Result(PAYLOAD)),
+        ]);
+        code.extend(args.clone());
+        code.extend([W::Call(linker.agent_manifest_package()), W::Else]);
+    }
+    code.extend(args);
+    code.push(W::Call(define_manifest));
+    if agent {
+        code.push(W::End);
+    }
+    code.extend([
         W::Drop,
         W::End,
         W::Br(2),
@@ -520,6 +566,23 @@ pub(super) fn prepare_url_package<R: Read + Seek>(
     ]);
     manifest_sealed(name, manifest, scratch, linker, code)?;
     code.push(W::If(BlockType::Empty));
+    if agent {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.loader(super::SYSTEM)),
+            W::RefEq,
+            W::If(BlockType::Empty),
+        ]);
+        seal_error(
+            "sealing violation: can't seal package ",
+            name,
+            ": already defined",
+            scratch,
+            linker,
+            code,
+        );
+        code.push(W::End);
+    }
     seal_error(
         "sealing violation: can't seal package ",
         name,

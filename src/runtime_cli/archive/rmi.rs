@@ -2,7 +2,9 @@
 //! The host decodes registry references and transport headers. Guest Java
 //! object streams handle application arguments, results and exceptions.
 mod dgc;
+mod server;
 pub(super) use dgc::Leases;
+pub(super) use server::Registries;
 
 use super::{
     command_line::strings,
@@ -34,6 +36,99 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut super::Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiListenWritable.name(),
+        move |mut caller: Caller<'_, T>, port: i32| {
+            runtime(caller.data_mut())
+                .rmi_registries
+                .create(port, true)
+                .unwrap_or(0)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiChange.name(),
+        move |mut caller: Caller<'_, T>, port: i32, chars: GuestArray| -> Result<_> {
+            let Some((key, endpoint)) = runtime(caller.data_mut()).rmi_registries.take_change(port)
+            else {
+                return Ok((None, None, 0, 0));
+            };
+            let key = Some(char_array(&mut caller, &chars, key)?);
+            match endpoint {
+                Some((host, port, tls)) => Ok((
+                    key,
+                    Some(char_array(&mut caller, &chars, host)?),
+                    port,
+                    i32::from(tls),
+                )),
+                None => Ok((key, None, 0, 0)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiMutate.name(),
+        move |mut caller: Caller<'_, T>,
+              port: i32,
+              key: GuestArray,
+              target: Option<GuestArray>,
+              target_port: i32,
+              tls: i32,
+              op: i32|
+              -> Result<i32> {
+            let name = units(&mut caller, &key)?;
+            let host = target.as_ref().map(|h| units(&mut caller, h)).transpose()?;
+            Ok(runtime(caller.data_mut()).rmi_registries.update(
+                port,
+                name,
+                host,
+                target_port,
+                tls != 0,
+                op,
+            ))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiListen.name(),
+        move |mut caller: Caller<'_, T>, port: i32| {
+            runtime(caller.data_mut())
+                .rmi_registries
+                .create(port, false)
+                .unwrap_or(0)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiStop.name(),
+        move |mut caller: Caller<'_, T>, port: i32| {
+            runtime(caller.data_mut()).rmi_registries.stop(port);
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::RmiPublish.name(),
+        move |mut caller: Caller<'_, T>,
+              port: i32,
+              key: GuestArray,
+              target: Option<GuestArray>,
+              target_port: i32,
+              tls: i32|
+              -> Result<()> {
+            let name = units(&mut caller, &key)?;
+            let host = target.as_ref().map(|h| units(&mut caller, h)).transpose()?;
+            runtime(caller.data_mut()).rmi_registries.update(
+                port,
+                name,
+                host,
+                target_port,
+                tls != 0,
+                if target_port < 0 { 4 } else { 3 },
+            );
+            Ok(())
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::RmiDgcRegister.name(),
@@ -81,12 +176,25 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::RmiDgcActive.name(),
+        |caller: Caller<'_, T>, handle: Option<Rooted<ExternRef>>| -> Result<i32> {
+            let Some(handle) = handle else { return Ok(0) };
+            let owner = handle
+                .data(&caller)?
+                .and_then(|data| data.downcast_ref::<dgc::Owner>());
+            Ok(i32::from(owner.is_some_and(|sender| !sender.is_closed())))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::RmiDgcStream.name(),
         |mut caller: Caller<'_, T>,
          token: GuestArray,
          handle: Option<Rooted<ExternRef>>|
          -> Result<_> {
-            let Some(handle) = handle else { return Ok(None) };
+            let Some(handle) = handle else {
+                return Ok(None);
+            };
             let Some(socket) = super::crypto::socket::retain_socket(&caller, &handle)? else {
                 return Ok(None);
             };
@@ -376,6 +484,7 @@ fn write_stub(
     host: Vec<u16>,
     port: i32,
     tls: bool,
+    result: bool,
 ) -> std::result::Result<(), i32> {
     if !(1..=65535).contains(&port) {
         return Err(MARSHAL);
@@ -402,7 +511,8 @@ fn write_stub(
         request.extend(TLS_FACTORY);
         data.clear();
     }
-    data.extend([0; 23]); // registry ObjID and false (argument, not a return)
+    data.extend([0; 22]); // well-known registry ObjID
+    data.push(u8::from(result));
     write_blocks(request, &data);
     request.push(0x78);
     Ok(())
@@ -452,7 +562,11 @@ fn static_stub(bytes: &[u8]) -> Option<(Vec<u16>, Option<Vec<u16>>)> {
 // Only accept the fieldless JDK TLS factory with a null codebase.
 const TLS_FACTORY: &[u8] = b"\x73\x72\x00\x27javax.rmi.ssl.SslRMIClientSocketFactory\x8c\xaa\xb4\xbb\x81\x85\x25\x0f\x02\x00\x00\x70\x78\x70";
 
-fn reference(mut bytes: &[u8]) -> Option<(Vec<u16>, i32, [u8; 22], bool)> {
+fn reference(bytes: &[u8]) -> Option<(Vec<u16>, i32, [u8; 22], bool)> {
+    reference_with_flag(bytes, 1)
+}
+
+fn reference_with_flag(mut bytes: &[u8], flag: u8) -> Option<(Vec<u16>, i32, [u8; 22], bool)> {
     let mut factory_at = None;
     let mut data = Vec::new();
     loop {
@@ -491,7 +605,7 @@ fn reference(mut bytes: &[u8]) -> Option<(Vec<u16>, i32, [u8; 22], bool)> {
         || host.contains(&0)
         || !(1..=65535).contains(&port)
         || data.len() != 23
-        || data[22] != 1
+        || data[22] != flag
     {
         return None;
     }
@@ -538,6 +652,7 @@ async fn named_call(
                 .unwrap_or_else(|| "localhost".encode_utf16().collect()),
             target_port,
             tls,
+            false,
         )?,
         2 | 4 if !tls => (),
         _ => return Err(MARSHAL),

@@ -1,0 +1,78 @@
+region 50400000 8,11,17,21,25 Etc/GMT-14 Pacific/Kiritimati
+region 46800000 8,11,17,21,25 Etc/GMT-13 Pacific/Apia Pacific/Enderbury Pacific/Fakaofo Pacific/Kanton Pacific/Tongatapu
+region 45900000 8,11,17,21,25 NZ-CHAT Pacific/Chatham
+region 43200000 8,11,17,21,25 Antarctica/McMurdo Antarctica/South_Pole Asia/Anadyr Asia/Kamchatka Etc/GMT-12 Kwajalein NZ Pacific/Auckland Pacific/Fiji Pacific/Funafuti Pacific/Kwajalein Pacific/Majuro Pacific/Nauru Pacific/Tarawa Pacific/Wake Pacific/Wallis
+region 39600000 21 Antarctica/Casey
+region 39600000 8,11,17,21,25 Asia/Magadan Asia/Sakhalin Asia/Srednekolymsk Etc/GMT-11 Pacific/Bougainville Pacific/Efate Pacific/Guadalcanal Pacific/Kosrae Pacific/Norfolk Pacific/Noumea Pacific/Pohnpei Pacific/Ponape
+region 37800000 8,11,17,21,25 Australia/LHI Australia/Lord_Howe
+region 36000000 8,11,17,21,25 Antarctica/DumontDUrville Antarctica/Macquarie Asia/Ust-Nera Asia/Vladivostok Australia/ACT Australia/Brisbane Australia/Canberra Australia/Currie Australia/Hobart Australia/Lindeman Australia/Melbourne Australia/NSW Australia/Queensland Australia/Sydney Australia/Tasmania Australia/Victoria Etc/GMT-10 Pacific/Chuuk Pacific/Guam Pacific/Port_Moresby Pacific/Saipan Pacific/Truk Pacific/Yap
+region 34200000 8,11,17,21,25 Australia/Adelaide Australia/Broken_Hill Australia/Darwin Australia/North Australia/South Australia/Yancowinna
+region 32400000 8,11,17,21,25 Asia/Chita Asia/Dili Asia/Jayapura Asia/Khandyga Asia/Pyongyang Asia/Seoul Asia/Tokyo Asia/Yakutsk Etc/GMT-9 Japan Pacific/Palau ROK
+region 31500000 8,11,17,21,25 Australia/Eucla
+region 28800000 8,11,17,25 Antarctica/Casey
+region 28800000 8,11,17,21,25 Asia/Brunei Asia/Choibalsan Asia/Chongqing Asia/Chungking Asia/Harbin Asia/Hong_Kong Asia/Irkutsk Asia/Kuala_Lumpur Asia/Kuching Asia/Macao Asia/Macau Asia/Makassar Asia/Manila Asia/Shanghai Asia/Singapore Asia/Taipei Asia/Ujung_Pandang Asia/Ulaanbaatar Asia/Ulan_Bator Australia/Perth Australia/West Etc/GMT-8 Hongkong PRC Singapore
+region 25200000 8,11,17,21,25 Antarctica/Davis Asia/Bangkok Asia/Barnaul Asia/Ho_Chi_Minh Asia/Hovd Asia/Jakarta Asia/Krasnoyarsk Asia/Novokuznetsk Asia/Novosibirsk Asia/Phnom_Penh Asia/Pontianak Asia/Saigon Asia/Tomsk Asia/Vientiane Etc/GMT-7 Indian/Christmas
+region 23400000 8,11,17,21,25 Asia/Rangoon Asia/Yangon Indian/Cocos
+region 21600000 21 Antarctica/Vostok Asia/Almaty Asia/Qostanay
+region 21600000 8,11,17,21,25 Asia/Bishkek Asia/Dacca Asia/Dhaka Asia/Kashgar Asia/Omsk Asia/Thimbu Asia/Thimphu Asia/Urumqi Etc/GMT-6 Indian/Chagos
+region 20700000 8,11,17,21,25 Asia/Kathmandu Asia/Katmandu
+region 19800000 8,11,17,21,25 Asia/Calcutta Asia/Colombo Asia/Kolkata
+region 18000000 8,11,17,25 Antarctica/Vostok Asia/Almaty Asia/Qostanay
+region 18000000 8,11,17,21,25 Antarctica/Mawson Asia/Aqtau Asia/Aqtobe Asia/Ashgabat Asia/Ashkhabad Asia/Atyrau Asia/Dushanbe Asia/Karachi Asia/Oral Asia/Qyzylorda Asia/Samarkand Asia/Tashkent Asia/Yekaterinburg Etc/GMT-5 Indian/Kerguelen Indian/Maldives
+region 16200000 8,11,17,21,25 Asia/Kabul
+region 14400000 8,11,17,21,25 Asia/Baku Asia/Dubai Asia/Muscat Asia/Tbilisi Asia/Yerevan Etc/GMT-4 Europe/Astrakhan Europe/Samara Europe/Saratov Europe/Ulyanovsk Indian/Mahe Indian/Mauritius Indian/Reunion
+region 12600000 8,11,17,21,25 Asia/Tehran Iran
+region 10800000 8,11,17,21,25 Africa/Addis_Ababa Africa/Asmara Africa/Asmera Africa/Dar_es_Salaam Africa/Djibouti Africa/Kampala Africa/Mogadishu Africa/Nairobi Antarctica/Syowa Asia/Aden Asia/Amman Asia/Baghdad Asia/Bahrain Asia/Damascus Asia/Istanbul Asia/Kuwait Asia/Qatar Asia/Riyadh Etc/GMT-3 Europe/Istanbul Europe/Kirov Europe/Minsk Europe/Moscow Europe/Simferopol Europe/Volgograd Indian/Antananarivo Indian/Comoro Indian/Mayotte Turkey W-SU
+region 7200000 8,11,17,21,25 Africa/Blantyre Africa/Bujumbura Africa/Cairo Africa/Gaborone Africa/Harare Africa/Johannesburg Africa/Juba Africa/Khartoum Africa/Kigali Africa/Lubumbashi Africa/Lusaka Africa/Maputo Africa/Maseru Africa/Mbabane Africa/Tripoli Asia/Beirut Asia/Famagusta Asia/Gaza Asia/Hebron Asia/Jerusalem Asia/Nicosia Asia/Tel_Aviv EET Egypt Etc/GMT-2 Europe/Athens Europe/Bucharest Europe/Chisinau Europe/Helsinki Europe/Kaliningrad Europe/Kiev Europe/Kyiv Europe/Mariehamn Europe/Nicosia Europe/Riga Europe/Sofia Europe/Tallinn Europe/Tiraspol Europe/Uzhgorod Europe/Vilnius Europe/Zaporozhye Israel Libya
+region 7200000 8 Africa/Windhoek
+region 3600000 11,17,21,25 Africa/Windhoek
+region 3600000 8,11,17,21,25 Africa/Algiers Africa/Bangui Africa/Brazzaville Africa/Ceuta Africa/Douala Africa/Kinshasa Africa/Lagos Africa/Libreville Africa/Luanda Africa/Malabo Africa/Ndjamena Africa/Niamey Africa/Porto-Novo Africa/Tunis Arctic/Longyearbyen Atlantic/Jan_Mayen CET Etc/GMT-1 Europe/Amsterdam Europe/Andorra Europe/Belgrade Europe/Berlin Europe/Bratislava Europe/Brussels Europe/Budapest Europe/Busingen Europe/Copenhagen Europe/Gibraltar Europe/Ljubljana Europe/Luxembourg Europe/Madrid Europe/Malta Europe/Monaco Europe/Oslo Europe/Paris Europe/Podgorica Europe/Prague Europe/Rome Europe/San_Marino Europe/Sarajevo Europe/Skopje Europe/Stockholm Europe/Tirane Europe/Vaduz Europe/Vatican Europe/Vienna Europe/Warsaw Europe/Zagreb Europe/Zurich MET Poland
+region 0 8,11,17,21,25 Africa/Abidjan Africa/Accra Africa/Bamako Africa/Banjul Africa/Bissau Africa/Casablanca Africa/Conakry Africa/Dakar Africa/El_Aaiun Africa/Freetown Africa/Lome Africa/Monrovia Africa/Nouakchott Africa/Ouagadougou Africa/Sao_Tome Africa/Timbuktu America/Danmarkshavn Antarctica/Troll Atlantic/Canary Atlantic/Faeroe Atlantic/Faroe Atlantic/Madeira Atlantic/Reykjavik Atlantic/St_Helena Eire Etc/GMT Etc/GMT+0 Etc/GMT-0 Etc/GMT0 Etc/Greenwich Etc/UCT Etc/UTC Etc/Universal Etc/Zulu Europe/Belfast Europe/Dublin Europe/Guernsey Europe/Isle_of_Man Europe/Jersey Europe/Lisbon Europe/London GB GB-Eire GMT GMT0 Greenwich Iceland Portugal UCT UTC Universal WET Zulu
+region -3600000 21 America/Scoresbysund
+region -3600000 8,11,17,21,25 Atlantic/Azores Atlantic/Cape_Verde Etc/GMT+1
+region -7200000 8,11,17,25 America/Scoresbysund
+region -7200000 8,11,17,21,25 America/Godthab America/Noronha America/Nuuk Atlantic/South_Georgia Brazil/DeNoronha Etc/GMT+2
+region -10800000 8,11,17,25 America/Asuncion America/Coyhaique
+region -10800000 8,11,17,21,25 America/Araguaina America/Argentina/Buenos_Aires America/Argentina/Catamarca America/Argentina/ComodRivadavia America/Argentina/Cordoba America/Argentina/Jujuy America/Argentina/La_Rioja America/Argentina/Mendoza America/Argentina/Rio_Gallegos America/Argentina/Salta America/Argentina/San_Juan America/Argentina/San_Luis America/Argentina/Tucuman America/Argentina/Ushuaia America/Bahia America/Belem America/Buenos_Aires America/Catamarca America/Cayenne America/Cordoba America/Fortaleza America/Jujuy America/Maceio America/Mendoza America/Miquelon America/Montevideo America/Paramaribo America/Punta_Arenas America/Recife America/Rosario America/Santarem America/Sao_Paulo Antarctica/Palmer Antarctica/Rothera Atlantic/Stanley Brazil/East Etc/GMT+3
+region -12600000 8,11,17,21,25 America/St_Johns Canada/Newfoundland
+region -14400000 21 America/Asuncion
+region -14400000 8,11,17,21,25 America/Anguilla America/Antigua America/Aruba America/Barbados America/Blanc-Sablon America/Boa_Vista America/Campo_Grande America/Caracas America/Cuiaba America/Curacao America/Dominica America/Glace_Bay America/Goose_Bay America/Grenada America/Guadeloupe America/Guyana America/Halifax America/Kralendijk America/La_Paz America/Lower_Princes America/Manaus America/Marigot America/Martinique America/Moncton America/Montserrat America/Port_of_Spain America/Porto_Velho America/Puerto_Rico America/Santiago America/Santo_Domingo America/St_Barthelemy America/St_Kitts America/St_Lucia America/St_Thomas America/St_Vincent America/Thule America/Tortola America/Virgin Atlantic/Bermuda Brazil/West Canada/Atlantic Chile/Continental Etc/GMT+4 SystemV/AST4 SystemV/AST4ADT
+region -18000000 8,11,17,21,25 America/Atikokan America/Bogota America/Cancun America/Cayman America/Coral_Harbour America/Detroit America/Eirunepe America/Fort_Wayne America/Grand_Turk America/Guayaquil America/Havana America/Indiana/Indianapolis America/Indiana/Marengo America/Indiana/Petersburg America/Indiana/Vevay America/Indiana/Vincennes America/Indiana/Winamac America/Indianapolis America/Iqaluit America/Jamaica America/Kentucky/Louisville America/Kentucky/Monticello America/Lima America/Louisville America/Montreal America/Nassau America/New_York America/Nipigon America/Panama America/Pangnirtung America/Port-au-Prince America/Porto_Acre America/Rio_Branco America/Thunder_Bay America/Toronto Brazil/Acre Canada/Eastern Cuba EST5EDT Etc/GMT+5 Jamaica SystemV/EST5 SystemV/EST5EDT US/East-Indiana US/Eastern US/Michigan
+region -18000000 8,11,17 America/Rainy_River America/Winnipeg Canada/Central
+region -21600000 21,25 America/Rainy_River America/Winnipeg Canada/Central
+region -21600000 8,11,17,21,25 America/Bahia_Banderas America/Belize America/Chicago America/Chihuahua America/Costa_Rica America/El_Salvador America/Guatemala America/Indiana/Knox America/Indiana/Tell_City America/Knox_IN America/Managua America/Matamoros America/Menominee America/Merida America/Mexico_City America/Monterrey America/North_Dakota/Beulah America/North_Dakota/Center America/North_Dakota/New_Salem America/Ojinaga America/Rankin_Inlet America/Regina America/Resolute America/Swift_Current America/Tegucigalpa CST6CDT Canada/Saskatchewan Chile/EasterIsland Etc/GMT+6 Mexico/General Pacific/Easter Pacific/Galapagos SystemV/CST6 SystemV/CST6CDT US/Central US/Indiana-Starke
+region -21600000 8,11,17 America/Edmonton America/Inuvik America/Yellowknife Canada/Mountain
+region -25200000 21,25 America/Edmonton America/Inuvik America/Yellowknife Canada/Mountain
+region -25200000 8,11,17,21,25 America/Boise America/Cambridge_Bay America/Ciudad_Juarez America/Creston America/Dawson America/Dawson_Creek America/Denver America/Fort_Nelson America/Hermosillo America/Mazatlan America/Phoenix America/Shiprock America/Whitehorse Canada/Yukon Etc/GMT+7 MST7MDT Mexico/BajaSur Navajo SystemV/MST7 SystemV/MST7MDT US/Arizona US/Mountain
+region -25200000 8,11,17 America/Vancouver Canada/Pacific
+region -28800000 21,25 America/Vancouver Canada/Pacific
+region -28800000 8,11,17,21,25 America/Ensenada America/Los_Angeles America/Santa_Isabel America/Tijuana Etc/GMT+8 Mexico/BajaNorte PST8PDT Pacific/Pitcairn SystemV/PST8 SystemV/PST8PDT US/Pacific
+region -32400000 8,11,17,21,25 America/Anchorage America/Juneau America/Metlakatla America/Nome America/Sitka America/Yakutat Etc/GMT+9 Pacific/Gambier SystemV/YST9 SystemV/YST9YDT US/Alaska
+region -34200000 8,11,17,21,25 Pacific/Marquesas
+region -36000000 8,11,17,21,25 America/Adak America/Atka Etc/GMT+10 Pacific/Honolulu Pacific/Johnston Pacific/Rarotonga Pacific/Tahiti SystemV/HST10 US/Aleutian US/Hawaii
+region -39600000 8,11,17,21,25 Etc/GMT+11 Pacific/Midway Pacific/Niue Pacific/Pago_Pago Pacific/Samoa US/Samoa
+region -43200000 8,11,17,21,25 Etc/GMT+12
+alias 46800000 8,11,17,21,25 MIT
+alias 43200000 8,11,17,21,25 NST
+alias 39600000 8,11,17,21,25 SST
+alias 36000000 8,11,17,21,25 AET
+alias 34200000 8,11,17,21,25 ACT
+alias 32400000 8,11,17,21,25 JST
+alias 28800000 8,11,17,21,25 CTT
+alias 25200000 8,11,17,21,25 VST
+alias 21600000 8,11,17,21,25 BST
+alias 19800000 8,11,17,21,25 IST
+alias 18000000 8,11,17,21,25 PLT
+alias 14400000 8,11,17,21,25 NET
+alias 10800000 8,11,17,21,25 EAT
+alias 7200000 8,11,17,21,25 ART CAT
+alias 3600000 8,11,17,21,25 ECT
+alias -10800000 8,11,17,21,25 AGT BET
+alias -12600000 8,11,17,21,25 CNT
+alias -14400000 8,11,17,21,25 PRT
+alias -18000000 8,11,17,21,25 EST IET
+alias -21600000 8,11,17,21,25 CST
+alias -25200000 8,11,17,21,25 MST PNT
+alias -28800000 8,11,17,21,25 PST
+alias -32400000 8,11,17,21,25 AST
+alias -36000000 8,11,17,21,25 HST

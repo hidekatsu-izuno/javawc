@@ -1,6 +1,6 @@
 //! Resolve URI paths while retaining the raw components of derived URIs.
 
-use std::{borrow::Cow, fmt::Write as _};
+use std::{borrow::Cow, fmt::Write as _, sync::Arc};
 
 use javawc::wasm::archive_runtime::uri as part;
 use wasmtime::{Caller, Linker, Result, Val, error::Context};
@@ -137,6 +137,72 @@ fn transform<'a>(base: Uri<'a>, child: Option<Uri<'a>>, release: i32) -> Resolut
         query: child.query,
         fragment: child.fragment,
     })
+}
+
+// Redirect filtering and the next resolution use the raw authority. A
+// derived URI can display a different spelling, e.g. ":080" becomes ":80".
+pub(in crate::runtime_cli::archive) struct RedirectView {
+    pub text: String,
+    pub fields: Fields<String>,
+}
+
+pub(in crate::runtime_cli::archive) fn resolve_http(
+    base: &str,
+    location: &str,
+    release: i32,
+) -> Option<(String, Option<Arc<RedirectView>>)> {
+    let base_uri = parse(base).ok()?;
+    let child = parse(location).ok()?;
+    let resolved = transform(base_uri, Some(child), release);
+    let uri = match resolved {
+        Resolution::Base => return Some((base.to_owned(), None)),
+        Resolution::Child => return Some((location.to_owned(), None)),
+        Resolution::Derived(uri) => uri,
+    };
+    let mut address = format!("{}://{}", uri.scheme?, uri.authority?);
+    // Java 11 may resolve a relative path against an empty base path
+    // without an initial slash. The transport always requires that slash.
+    let relative = !uri.path.is_empty() && !uri.path.starts_with('/');
+    if relative {
+        address.push('/');
+    }
+    address.push_str(&uri.path);
+    if let Some(query) = uri.query {
+        address.push('?');
+        address.push_str(query);
+    }
+    if let Some(fragment) = uri.fragment {
+        address.push('#');
+        address.push_str(fragment);
+    }
+    // Avoid materializing all nine components for ordinary redirects.
+    let needs_view = relative
+        || uri
+            .authority?
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.is_empty() || (port.starts_with('0') && port.len() > 1));
+    let view = needs_view.then(|| {
+        let (text, fields) = uri.render(release);
+        Arc::new(RedirectView { text, fields })
+    });
+    Some((address, view))
+}
+
+pub(in crate::runtime_cli::archive) fn guest_fields<T>(
+    caller: &mut Caller<'_, T>,
+    chars: &GuestArray,
+    witness: &GuestArray,
+    fields: &Fields<String>,
+) -> Result<GuestArray> {
+    let mut metadata = Vec::with_capacity(COUNT);
+    for field in fields {
+        let value = field
+            .as_ref()
+            .map(|field| char_array(caller, chars, field.encode_utf16()))
+            .transpose()?;
+        metadata.push(Val::AnyRef(value.map(Into::into)));
+    }
+    array(caller, witness, &metadata)
 }
 
 fn relativize<'a>(base: Uri<'a>, child: Uri<'a>) -> Resolution<'a> {
@@ -325,16 +391,17 @@ pub(in crate::runtime_cli::archive) fn request_address<T>(
     ) else {
         return Ok(text);
     };
-    if path.is_empty() || path[0] == u16::from(b'/') {
-        return Ok(text);
-    }
-    // Older URI implementations can concatenate a relative path directly to
-    // the displayed authority. Preserve the actual origin for HTTP routing.
+    // Preserve the authority used by URI.resolve for subsequent redirects.
+    // The displayed port may lack leading zeros. Older JDKs can also join
+    // a relative path directly to the authority in the displayed URI.
+    let relative = !path.is_empty() && path[0] != u16::from(b'/');
     let mut address = Vec::new();
     address.extend(scheme);
     address.extend("://".encode_utf16());
     address.extend(authority);
-    address.push(u16::from(b'/'));
+    if relative {
+        address.push(u16::from(b'/'));
+    }
     address.extend(path);
     for (component, delimiter) in [(part::QUERY, b'?'), (part::FRAGMENT, b'#')] {
         if let Some(value) = &fields[component as usize] {
@@ -385,14 +452,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     Resolution::Derived(uri) => {
                         let (text, fields) = uri.render(release);
                         let text = char_array(&mut caller, &base, text.encode_utf16())?;
-                        let mut metadata = Vec::with_capacity(COUNT);
-                        for field in fields {
-                            let chars = field
-                                .map(|field| char_array(&mut caller, &base, field.encode_utf16()))
-                                .transpose()?;
-                            metadata.push(Val::AnyRef(chars.map(Into::into)));
-                        }
-                        let metadata = array(&mut caller, &witness, &metadata)?;
+                        let metadata = guest_fields(&mut caller, &base, &witness, &fields)?;
                         Ok((part::DERIVED, Some(text), Some(metadata)))
                     }
                 }

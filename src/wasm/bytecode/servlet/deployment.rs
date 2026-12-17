@@ -141,8 +141,7 @@ pub(in crate::wasm::bytecode) fn registrations<R: Read + Seek>(
     }
     let opentelemetry = archive.opentelemetry;
     binary_registrations(archive, resources, entry, namespace, |name| {
-        let Some(class) = Builtin::by_name(name)
-            .filter(|class| class.enabled(opentelemetry) && class.available(release)) else {
+        let Some(class) = Builtin::provided(name, release, opentelemetry) else {
             return Vec::new();
         };
         class

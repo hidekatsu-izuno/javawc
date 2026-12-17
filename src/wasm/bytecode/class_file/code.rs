@@ -372,7 +372,7 @@ fn construct<R: Read + Seek>(
             set(&[X])
         }
         LoadConstantInstruction => {
-            constant(class, l, c)?;
+            constant(class, A, false, l, c)?;
             c.push(W::LocalSet(X));
             set(&[X])
         }
@@ -466,8 +466,21 @@ fn construct<R: Read + Seek>(
     }
     instruction::new_decoded(kind.name(), OPCODE, args, l, c)
 }
-fn constant<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
-    read(class, host::D, l, c);
+pub(super) fn constant<R: Read + Seek>(
+    class: u32,
+    kind: u32,
+    attribute: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // ConstantValue attributes and ldc use the same decoded operand shape.
+    let read = |class, p, l: &mut Linker<R>, c: &mut Vec<W<'static>>| {
+        if attribute {
+            pool::number(class, p, l, c)
+        } else {
+            self::read(class, p, l, c)
+        }
+    };
     c.push(W::Block(BlockType::Result(PAYLOAD)));
     for (tag, p) in [
         (1, Primitive::Int),
@@ -476,11 +489,12 @@ fn constant<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static
         (4, Primitive::Double),
     ] {
         c.extend([
-            W::LocalGet(A),
+            W::LocalGet(kind),
             W::I32Const(tag),
             W::I32Eq,
             W::If(BlockType::Empty),
         ]);
+        read(class, host::D, l, c);
         read(class, host::B, l, c);
         if matches!(p, Primitive::Long | Primitive::Double) {
             c.push(W::I64ExtendI32U);
@@ -500,25 +514,40 @@ fn constant<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static
                 &p.factory_descriptor(),
                 l,
             )?),
+            W::I32Const(tag),
+            W::StructNew(l.builtin_instance(LiteralValue(tag as u8).builtin())),
             W::Br(1),
             W::End,
         ]);
     }
     c.extend([
-        W::LocalGet(A),
+        W::LocalGet(kind),
         W::I32Const(5),
         W::I32Eq,
         W::If(BlockType::Empty),
     ]);
-    text(class, 0, l, c)?;
+    read(class, host::D, l, c);
+    if attribute {
+        pool::text(class, l, c)?;
+    } else {
+        text(class, 0, l, c)?;
+    }
     c.extend([
         W::RefAsNonNull,
         W::StructNew(l.runtime_string()),
+        W::I32Const(5),
+        W::StructNew(l.builtin_instance(LiteralValue(5).builtin())),
         W::Br(1),
         W::End,
     ]);
+    if attribute {
+        c.extend([W::Unreachable, W::End]);
+        return Ok(());
+    }
+    read(class, host::D, l, c);
     c.extend([
-        W::LocalGet(A),
+        W::Block(BlockType::Result(PAYLOAD)),
+        W::LocalGet(kind),
         W::I32Const(6),
         W::I32Eq,
         W::If(BlockType::Empty),
@@ -536,8 +565,9 @@ fn constant<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static
         W::End,
         NIL,
         W::End,
-        W::LocalGet(A),
+        W::LocalGet(kind),
         W::StructNew(l.builtin_instance(ParsedConstant.builtin())),
+        W::End,
     ]);
     Ok(())
 }

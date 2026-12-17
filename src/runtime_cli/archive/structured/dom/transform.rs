@@ -1,6 +1,7 @@
 //! Native JAXP identity transforms over the fastxml DOM.
 
 mod serializer;
+mod stylesheet;
 
 use javawc::wasm::archive_runtime::transform as tr;
 use std::collections::HashMap;
@@ -36,6 +37,7 @@ impl Default for Metadata {
 #[derive(Default)]
 struct Options {
     validator_output: bool,
+    text_defaults: bool,
     properties: HashMap<String, String>,
     // Each LS write has a fresh options object scoped to one source tree.
     omitted: std::collections::HashSet<Id>,
@@ -72,7 +74,12 @@ impl Options {
     }
 
     fn get(&self, key: &str) -> Option<Option<&str>> {
-        Some(self.explicit(key).or(Self::standard(key)?))
+        let default = if self.text_defaults && key == "media-type" {
+            Some("text/plain")
+        } else {
+            Self::standard(key)?
+        };
+        Some(self.explicit(key).or(default))
     }
 }
 
@@ -85,6 +92,7 @@ fn expanded_name(name: &str) -> bool {
 type Settings = Arc<Mutex<Options>>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    stylesheet::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::XmlOptionsNew.name(),

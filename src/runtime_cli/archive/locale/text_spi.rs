@@ -86,6 +86,81 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     linker.func_wrap(abi::MODULE, Import::TextSpiMerge.name(), merge::<T>)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::JstlFormattingLocale.name(),
+        move |mut caller: Caller<'_, T>,
+              locale: Object,
+              string: Object,
+              chars: Array,
+              inventory: Option<Array>,
+              release: i32|
+              -> Result<Option<Object>> {
+            let requested = read_locale(&mut caller, &locale)?;
+            let mut best = None;
+            if let Some(array) = inventory {
+                // An application SPI may add locales to a single service.
+                for index in 0..array.len(&caller)? {
+                    let candidate = array
+                        .get(&mut caller, index)?
+                        .unwrap_anyref()
+                        .context("null formatting locale")?
+                        .unwrap_struct(&caller)?;
+                    if consider(&requested, read_locale(&mut caller, &candidate)?, &mut best) {
+                        return Ok(Some(locale));
+                    }
+                }
+            } else {
+                let mut cldr = false;
+                let mut other = false;
+                for p in providers(runtime(caller.data_mut())) {
+                    cldr |= p.eq_ignore_ascii_case("CLDR");
+                    other |= p.eq_ignore_ascii_case("SPI")
+                        || (release < 23
+                            && (p.eq_ignore_ascii_case("COMPAT") || p.eq_ignore_ascii_case("JRE")));
+                }
+                let compat = release > 8 && !cldr && other;
+                let index = language_index(release, compat)?;
+                let language = String::from_utf16_lossy(&requested.language);
+                let sep = if compat { '\t' } else { '|' };
+                let mut fallback = None;
+                for &row in index.get(language.as_str()).into_iter().flatten() {
+                    let mut fields = row.split(sep);
+                    let parts = [
+                        language.as_str(),
+                        fields.next().unwrap(),
+                        fields.next().unwrap(),
+                        fields.next().unwrap(),
+                    ];
+                    let [_, script, country, variant] = parts;
+                    let same_country = country.encode_utf16().eq(requested.country.iter().copied());
+                    if same_country
+                        && script.encode_utf16().eq(requested.script.iter().copied())
+                        && variant.encode_utf16().eq(requested.variant.iter().copied())
+                        && requested.extensions == requested.compatibility_extensions()
+                    {
+                        return Ok(Some(locale));
+                    }
+                    if (!requested.variant.is_empty() && variant.is_empty() && same_country)
+                        || (country.is_empty() && fallback.is_none())
+                    {
+                        fallback = Some(parts);
+                    }
+                }
+                best = fallback.map(Locale::from_components);
+            }
+            let Some(item) = best else { return Ok(None) };
+            let extended = has_extension_slot(&mut caller, &locale)?;
+            let locale = allocator(&mut caller, &locale)?;
+            let string = allocator(&mut caller, &string)?;
+            let fields = field_values(&mut caller, &string, &chars, item, extended)?;
+            Ok(Some(PayloadAllocator::allocate(
+                &mut caller,
+                &locale,
+                &fields,
+            )?))
+        },
+    )?;
     Ok(())
 }
 
@@ -214,4 +289,40 @@ fn merge<T>(
     let ty = base.ty(&caller)?;
     let pre = ArrayRefPre::new(&mut caller, ty);
     ArrayRef::new_fixed(&mut caller, &pre, &values)
+}
+
+// Keep references into the JDK inventory. No duplicated strings or Java
+// Locale arrays are needed for the common case without a service provider.
+type LanguageIndex = std::collections::HashMap<&'static str, Vec<&'static str>>;
+fn language_index(release: i32, compat: bool) -> Result<&'static LanguageIndex> {
+    static INDEX: [OnceLock<LanguageIndex>; 10] = [const { OnceLock::new() }; 10];
+    let key = super::super::string_case::release_index(release)? * 2 + usize::from(compat);
+    let (rows, separator) = if compat {
+        (break_locales_data(release)?, '\t')
+    } else {
+        (available_locales_data(release)?, '|')
+    };
+    Ok(INDEX[key].get_or_init(|| {
+        let mut index = LanguageIndex::new();
+        for row in rows.lines() {
+            let (language, rest) = row.split_once(separator).expect("locale language");
+            index.entry(language).or_default().push(rest);
+        }
+        index
+    }))
+}
+
+fn consider(requested: &Locale, candidate: Locale, best: &mut Option<Locale>) -> bool {
+    if candidate == *requested {
+        return true;
+    }
+    if candidate.language == requested.language
+        && ((!requested.variant.is_empty()
+            && candidate.variant.is_empty()
+            && candidate.country == requested.country)
+            || (candidate.country.is_empty() && best.is_none()))
+    {
+        *best = Some(candidate);
+    }
+    false
 }

@@ -1,6 +1,8 @@
 //! Mutable UTF-16 storage for archive-compiled StringBuilder.
 
+mod extra;
 mod mutations;
+mod reads;
 mod sequence;
 
 use std::io::{Read, Seek};
@@ -102,6 +104,16 @@ pub(super) enum Method {
     DeleteRange,
     DeleteCharAt,
     InsertString,
+    InsertValue(&'static str),
+    InsertSequence(bool),
+    Reverse,
+    Repeat(bool),
+    Compare(bool),
+    Resize(bool),
+    CodePointAt { before: bool },
+    CodePointCount,
+    OffsetByCodePoints,
+    GetChars,
     Replace,
     InsertChar,
     Length,
@@ -144,6 +156,7 @@ impl Method {
     }
 
     const BUFFER_APPEND: &[(&str, Self)] = &[
+        ("(Ljava/lang/StringBuffer;)Ljava/lang/StringBuffer;", Self::AppendSequence(false)),
         (
             "(Ljava/lang/String;)Ljava/lang/StringBuffer;",
             Self::Append(Argument::String),
@@ -215,6 +228,21 @@ impl Method {
             Self::InsertString,
         ),
         ("insert", "(IC)Ljava/lang/StringBuffer;", Self::InsertChar),
+        ("insert", "(ID)Ljava/lang/StringBuffer;", Self::InsertValue("D")),
+        ("insert", "(IF)Ljava/lang/StringBuffer;", Self::InsertValue("F")),
+        ("insert", "(II)Ljava/lang/StringBuffer;", Self::InsertValue("I")),
+        ("insert", "(IJ)Ljava/lang/StringBuffer;", Self::InsertValue("J")),
+        ("insert", "(IZ)Ljava/lang/StringBuffer;", Self::InsertValue("Z")),
+        ("insert", "(ILjava/lang/Object;)Ljava/lang/StringBuffer;", Self::InsertValue("Ljava/lang/Object;")),
+        ("insert", "(I[C)Ljava/lang/StringBuffer;", Self::InsertValue("[C")),
+        ("insert", "(I[CII)Ljava/lang/StringBuffer;", Self::InsertValue("[CII")),
+        ("insert", "(ILjava/lang/CharSequence;)Ljava/lang/StringBuffer;", Self::InsertSequence(false)),
+        ("insert", "(ILjava/lang/CharSequence;II)Ljava/lang/StringBuffer;", Self::InsertSequence(true)),
+        ("compareTo", "(Ljava/lang/StringBuffer;)I", Self::Compare(false)),
+        ("compareTo", "(Ljava/lang/Object;)I", Self::Compare(true)),
+        ("reverse", "()Ljava/lang/StringBuffer;", Self::Reverse),
+        ("repeat", "(II)Ljava/lang/StringBuffer;", Self::Repeat(true)),
+        ("repeat", "(Ljava/lang/CharSequence;I)Ljava/lang/StringBuffer;", Self::Repeat(false)),
     ];
 
     pub(super) fn buffer_signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -319,7 +347,30 @@ impl Method {
             Self::InsertString,
         ),
         ("insert", "(IC)Ljava/lang/StringBuilder;", Self::InsertChar),
+        ("insert", "(ID)Ljava/lang/StringBuilder;", Self::InsertValue("D")),
+        ("insert", "(IF)Ljava/lang/StringBuilder;", Self::InsertValue("F")),
+        ("insert", "(II)Ljava/lang/StringBuilder;", Self::InsertValue("I")),
+        ("insert", "(IJ)Ljava/lang/StringBuilder;", Self::InsertValue("J")),
+        ("insert", "(IZ)Ljava/lang/StringBuilder;", Self::InsertValue("Z")),
+        ("insert", "(ILjava/lang/Object;)Ljava/lang/StringBuilder;", Self::InsertValue("Ljava/lang/Object;")),
+        ("insert", "(I[C)Ljava/lang/StringBuilder;", Self::InsertValue("[C")),
+        ("insert", "(I[CII)Ljava/lang/StringBuilder;", Self::InsertValue("[CII")),
+        ("insert", "(ILjava/lang/CharSequence;)Ljava/lang/StringBuilder;", Self::InsertSequence(false)),
+        ("insert", "(ILjava/lang/CharSequence;II)Ljava/lang/StringBuilder;", Self::InsertSequence(true)),
+        ("compareTo", "(Ljava/lang/StringBuilder;)I", Self::Compare(false)),
+        ("compareTo", "(Ljava/lang/Object;)I", Self::Compare(true)),
+        ("reverse", "()Ljava/lang/StringBuilder;", Self::Reverse),
+        ("repeat", "(II)Ljava/lang/StringBuilder;", Self::Repeat(true)),
+        ("repeat", "(Ljava/lang/CharSequence;I)Ljava/lang/StringBuilder;", Self::Repeat(false)),
         ("capacity", "()I", Self::Capacity),
+        ("append", "(Ljava/lang/StringBuffer;)Ljava/lang/StringBuilder;", Self::AppendSequence(false)),
+        ("ensureCapacity", "(I)V", Self::Resize(false)),
+        ("trimToSize", "()V", Self::Resize(true)),
+        ("codePointAt", "(I)I", Self::CodePointAt { before: false }),
+        ("codePointBefore", "(I)I", Self::CodePointAt { before: true }),
+        ("codePointCount", "(II)I", Self::CodePointCount),
+        ("offsetByCodePoints", "(II)I", Self::OffsetByCodePoints),
+        ("getChars", "(II[CI)V", Self::GetChars),
         ("toString", "()Ljava/lang/String;", Self::ToString),
         (
             "append",
@@ -418,6 +469,9 @@ impl Method {
         let layout = Layout { class, chars };
         let mut locals = Vec::new();
         match self {
+            Self::InsertValue(_) | Self::Reverse | Self::Compare(_) | Self::Resize(_) | Self::Repeat(_) => {
+                locals = extra::emit(self, layout, linker, &mut code)?;
+            }
             Self::Empty | Self::WithCapacity => {
                 layout.receiver(&mut code);
                 if matches!(self, Self::WithCapacity) {
@@ -541,8 +595,15 @@ impl Method {
                 code.extend((0..count).map(W::LocalGet));
                 code.push(W::Call(append));
             }
-            Self::AppendSequence(range) => {
-                locals = sequence::append(layout, string, range, linker, &mut code)?;
+            Self::AppendSequence(range) | Self::InsertSequence(range) => {
+                let insert = matches!(self, Self::InsertSequence(_));
+                locals = sequence::write(layout, string, range, insert, linker, &mut code)?;
+            }
+            Self::CodePointAt { before } => {
+                locals = reads::point(layout, string, before, linker, &mut code)?;
+            }
+            Self::OffsetByCodePoints | Self::CodePointCount | Self::GetChars => {
+                locals = reads::range(self, layout, string, linker, &mut code)?;
             }
             Self::Length => {
                 layout.receiver(&mut code);
@@ -621,20 +682,26 @@ impl Method {
                     W::I32Or,
                     W::If(BlockType::Empty),
                 ]);
-                code.extend(exceptions::throw_new(
-                    linker.exception(Builtin::StringIndexOutOfBoundsException),
-                ));
+                reads::slice_error([string, chars], stop, length, count, linker, &mut code);
                 code.extend([
                     W::End,
                     W::LocalGet(stop),
                     W::LocalGet(1),
                     W::I32Sub,
-                    W::LocalTee(count),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::Call(linker.string_literal(&[]).1),
-                    W::Return,
-                    W::End,
+                    W::LocalSet(count),
+                ]);
+                // OpenJDK 8 and 11 construct a distinct String even for an empty slice.
+                if linker.classes.target_release() >= 17 {
+                    code.extend([
+                        W::LocalGet(count),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::Call(linker.string_literal(&[]).1),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([
                     W::LocalGet(count),
                     W::ArrayNewDefault(chars),
                     W::LocalTee(result),

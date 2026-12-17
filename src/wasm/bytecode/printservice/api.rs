@@ -6,6 +6,8 @@ pub(in crate::wasm::bytecode) enum Class {
     PrintException,
     PrintServiceLookup,
     DocPrintJob,
+    CancelablePrintJob,
+    ServiceUI,
     MultiDocPrintService,
     MultiDoc,
     MultiDocPrintJob,
@@ -32,6 +34,8 @@ impl Class {
         PrintException,
         PrintServiceLookup,
         DocPrintJob,
+        CancelablePrintJob,
+        ServiceUI,
         MultiDocPrintService,
         MultiDoc,
         MultiDocPrintJob,
@@ -58,6 +62,8 @@ impl Class {
             PrintException => "javax/print/PrintException",
             PrintServiceLookup => "javax/print/PrintServiceLookup",
             DocPrintJob => "javax/print/DocPrintJob",
+            CancelablePrintJob => "javax/print/CancelablePrintJob",
+            ServiceUI => "javax/print/ServiceUI",
             MultiDocPrintService => "javax/print/MultiDocPrintService",
             MultiDoc => "javax/print/MultiDoc",
             MultiDocPrintJob => "javax/print/MultiDocPrintJob",
@@ -84,7 +90,8 @@ impl Class {
             PrintService => 1537,
             PrintException => 1,
             PrintServiceLookup => 1025,
-            DocPrintJob => 1537,
+            DocPrintJob | CancelablePrintJob => 1537,
+            ServiceUI => 1,
             MultiDocPrintService => 1537,
             MultiDoc => 1537,
             MultiDocPrintJob => 1537,
@@ -204,6 +211,8 @@ impl Class {
                 ),
             ],
             PrintServiceLookup => &[
+                ("registerService", "(Ljavax/print/PrintService;)Z", 9, &[]),
+                ("registerServiceProvider", "(Ljavax/print/PrintServiceLookup;)Z", 9, &[]),
                 ("<init>", "()V", 4, &[]),
                 (
                     "getDefaultPrintService",
@@ -247,6 +256,11 @@ impl Class {
                     25,
                     &[],
                 ),
+            ],
+            CancelablePrintJob => &[("cancel", "()V", 1025, &["javax/print/PrintException"])],
+            ServiceUI => &[
+                ("<init>", "()V", 1, &[]),
+                ("printDialog", "(Ljava/awt/GraphicsConfiguration;II[Ljavax/print/PrintService;Ljavax/print/PrintService;Ljavax/print/DocFlavor;Ljavax/print/attribute/PrintRequestAttributeSet;)Ljavax/print/PrintService;", 9, &["java/awt/HeadlessException"]),
             ],
             DocPrintJob => &[
                 (

@@ -22,6 +22,7 @@ pub(in crate::wasm::bytecode) enum DefaultMethod {
     Add,
     Subtract,
     MinusUnit,
+    Resolve,
     Display,
     Supported,
 }
@@ -41,6 +42,7 @@ impl DefaultMethod {
             (Class::Temporal, "plus") if descriptor != PLUS => Self::Add,
             (Class::Temporal, "minus") if descriptor == PLUS => Self::MinusUnit,
             (Class::Temporal, "minus") => Self::Subtract,
+            (Class::Field, "resolve") => Self::Resolve,
             (Class::Field, "getDisplayName") => Self::Display,
             (Class::Unit, "isSupportedBy") => Self::Supported,
             _ => return None,
@@ -54,6 +56,7 @@ impl DefaultMethod {
     ) -> Result<Body> {
         let mut locals = vec![];
         match self {
+            Self::Resolve => code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF)),
             Self::Query => default_query(linker, &mut code)?,
             Self::Get => {
                 locals.push(PAYLOAD);

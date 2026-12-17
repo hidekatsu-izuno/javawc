@@ -1,0 +1,30 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"
+          xmlns:core="jakarta.tags.core" xmlns:fn="jakarta.tags.functions">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <core:set var="q" value="${param.q}"/>
+  <jsp:text>start=[</jsp:text>
+  <core:choose>
+    <core:when test="${empty q}"><core:out value="${q}" default="missing"/></core:when>
+    <core:otherwise>
+      <core:out value="&lt;${fn:toUpperCase(q)}&amp;&gt;" escapeXml="${empty param.raw}"/>
+    </core:otherwise>
+  </core:choose>
+  <jsp:text>]</jsp:text>
+  <core:if test="${fn:length(q) &gt; 0}">
+    <core:set var="body"><jsp:text>  </jsp:text>prefix:<core:out value="${param.q}"/><jsp:text>  </jsp:text></core:set>
+    <jsp:text>|body=${body}</jsp:text>
+  </core:if>
+  <jsp:text>|items=</jsp:text>
+  <core:forEach items="${paramValues.q}" var="item" varStatus="loop">
+    <jsp:text>${loop.index}:</jsp:text><core:out value="${item}"/><core:if test="${not loop.last}">,</core:if>
+  </core:forEach>
+  <core:url var="link" value="find">
+    <core:param name="x" value="a&amp;${q}"/>
+    <core:if test="${not empty param.extra}"><core:param name="n" value="${param.extra}"/></core:if>
+  </core:url>
+  <jsp:text>|link=${link}</jsp:text>
+  <core:catch var="failure"><core:out value="${1%0}"/></core:catch>
+  <jsp:text>|caught=${not empty failure}</jsp:text>
+  <core:remove var="q"/>
+  <jsp:text>|removed=${empty pageScope.q}</jsp:text>
+</jsp:root>

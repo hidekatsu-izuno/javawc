@@ -41,7 +41,7 @@ pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32];
 pub(in crate::wasm::bytecode) enum Method {
     FromCode,
     FromLocale,
-    All,
+    All(bool),
     Read(u32),
     NumericText,
     Text(bool, bool),
@@ -52,7 +52,8 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Currency, "getInstance", CODE_LOOKUP) => Self::FromCode,
         (Currency, "getInstance", LOCALE_LOOKUP) => Self::FromLocale,
-        (Currency, "getAvailableCurrencies", "()Ljava/util/Set;") => Self::All,
+        (Currency, "getAvailableCurrencies", "()Ljava/util/Set;") => Self::All(false),
+        (Currency, "availableCurrencies", "()Ljava/util/stream/Stream;") => Self::All(true),
         (Currency, "getCurrencyCode" | "toString", STRING) => Self::Read(CODE),
         (Currency, "getNumericCode", "()I") => Self::Read(NUMERIC),
         (Currency, "getDefaultFractionDigits", "()I") => Self::Read(FRACTION),
@@ -63,7 +64,7 @@ impl Method {
 
     pub(super) fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::FromCode | Self::FromLocale | Self::All) {
+            | if matches!(self, Self::FromCode | Self::FromLocale | Self::All(_)) {
                 STATIC
             } else {
                 0
@@ -71,7 +72,9 @@ impl Method {
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::NumericText) {
+        if matches!(self, Self::All(true)) {
+            25
+        } else if matches!(self, Self::NumericText) {
             9
         } else {
             8
@@ -87,7 +90,18 @@ impl Method {
         let locals = match self {
             Self::FromCode => from_code(class, linker, &mut code)?,
             Self::FromLocale => from_locale(class, linker, &mut code)?,
-            Self::All => available(class, linker, &mut code)?,
+            Self::All(stream) => {
+                let locals = available(class, linker, &mut code)?;
+                if stream {
+                    code.push(W::Call(virtual_call(
+                        Builtin::Collections(Class::Set),
+                        "stream",
+                        "()Ljava/util/stream/Stream;",
+                        linker,
+                    )?));
+                }
+                locals
+            }
             Self::Read(slot) => {
                 field(class, slot, 0, &mut code);
                 vec![]

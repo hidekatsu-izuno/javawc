@@ -79,6 +79,9 @@ pub(super) enum Class {
     GraphicsEnvironment,
     HeadlessEnvironment,
     Component,
+    Window,
+    Container,
+    GraphicsConfiguration,
     GraphicsDevice,
     Graphics,
     Graphics2D,
@@ -178,6 +181,9 @@ impl Class {
         Self::GraphicsEnvironment,
         Self::HeadlessEnvironment,
         Self::Component,
+        Self::Window,
+        Self::Container,
+        Self::GraphicsConfiguration,
         Self::GraphicsDevice,
         Self::Graphics,
         Self::Graphics2D,
@@ -279,6 +285,9 @@ impl Class {
             Self::GraphicsEnvironment => "java/awt/GraphicsEnvironment",
             Self::HeadlessEnvironment => "sun/java2d/HeadlessGraphicsEnvironment",
             Self::Component => "java/awt/Component",
+            Self::GraphicsConfiguration => "java/awt/GraphicsConfiguration",
+            Self::Container => "java/awt/Container",
+            Self::Window => "java/awt/Window",
             Self::GraphicsDevice => "java/awt/GraphicsDevice",
             Self::Graphics => "java/awt/Graphics",
             Self::Graphics2D => "java/awt/Graphics2D",
@@ -379,6 +388,8 @@ impl Class {
             Self::HeadlessEnvironment => ENVIRONMENT,
             Self::Graphics2D => Builtin::Desktop(Self::Graphics),
             Self::SunGraphics2D => Builtin::Desktop(Self::Graphics2D),
+            Self::Window => Builtin::Desktop(Self::Container),
+            Self::Container => Builtin::Desktop(Self::Component),
             Self::HeadlessException => Builtin::UnsupportedOperationException,
             Self::AwtError => Builtin::Error,
             Self::Point | Self::Point2DFloat | Self::Point2DDouble => {
@@ -502,6 +513,7 @@ impl Class {
                 | Self::HintKey
                 | Self::GlyphVector
                 | Self::GraphicsEnvironment
+                | Self::GraphicsConfiguration
                 | Self::Component
                 | Self::GraphicsDevice
                 | Self::Graphics

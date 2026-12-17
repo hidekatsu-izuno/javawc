@@ -1,0 +1,519 @@
+//! ELContext conversion. Keep the resolution flag scoped to this call so a
+//! converter can itself invoke another resolver, even on exceptional exits.
+use super::*;
+use crate::wasm::bytecode::{boxing::Primitive, concat::word};
+
+const STRING: Builtin = Builtin::String;
+const RESOLVER: Builtin = Builtin::Servlet(ElResolver);
+const ERROR: Builtin = Builtin::Servlet(ElException);
+
+fn target<R: Read + Seek>(ty: Builtin, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let id = l.classes.load_builtin(ty);
+    c.extend([W::LocalGet(1), W::Call(l.class_mirror(id).1), W::RefEq]);
+}
+
+pub(super) fn emit<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let resolved = virtual_call(CONTEXT, "isPropertyResolved", "()Z", l)?;
+    let set = virtual_call(CONTEXT, "setPropertyResolved", "(Z)V", l)?;
+    // 3 saved flag, 4 resolver/throwable, 5 result, 6 handled.
+    c.extend([
+        W::LocalGet(0),
+        W::Call(resolved),
+        W::LocalSet(3),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(0),
+        W::I32Const(0),
+        W::Call(set),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            CONTEXT,
+            "getELResolver",
+            "()Ljakarta/el/ELResolver;",
+            l,
+        )?),
+        W::LocalTee(4),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(4),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(virtual_call(
+            RESOLVER,
+            "convertToType",
+            "(Ljakarta/el/ELContext;Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;",
+            l,
+        )?),
+        W::LocalSet(5),
+        W::LocalGet(0),
+        W::Call(resolved),
+        W::LocalSet(6),
+        W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalSet(4),
+        W::LocalGet(0),
+        W::LocalGet(3),
+        W::Call(set),
+        W::LocalGet(4),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(3),
+        W::Call(set),
+        W::LocalGet(6),
+        W::If(BlockType::Empty),
+        W::LocalGet(5),
+        W::Return,
+        W::End,
+    ]);
+    c.extend([W::LocalGet(1), W::LocalGet(2), W::Call(convert(class, l)?)]);
+
+    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32])
+}
+
+fn convert<R: Read + Seek>(class: u32, l: &mut Linker<R>) -> Result<u32> {
+    static_call(
+        class,
+        Builtin::Servlet(ElIndex),
+        "coerce",
+        "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;",
+        l,
+    )
+}
+
+// Conversion after resolver delegation. Recursing through this helper
+// never re-enters an application ELResolver for each array element.
+pub(super) fn fallback<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    c.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "isInstance",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+    ]);
+    target(STRING, l, c);
+    c.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(word("", l)),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Enum))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Enum,
+            "name",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "toString",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    c.extend([
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::Class, "isPrimitive", "()Z", l)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    // Parsing and Enum.valueOf all throw IllegalArgumentException or a
+    // subclass. Emit a single handler shared by all conversion targets.
+    exceptions::open_catch(c);
+    for p in Primitive::VALUES {
+        target(Builtin::Wrapper(p), l, c);
+        c.extend([
+            W::LocalGet(1),
+            W::Call(l.primitive_mirror(p).1),
+            W::RefEq,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
+        primitive(p, class, l, c)?;
+        c.push(W::End);
+    }
+    large_number(class, l, c)?;
+    c.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::Class, "isEnum", "()Z", l)?),
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(STRING))),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(STRING, "isEmpty", "()Z", l)?),
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::Call(static_call(
+            class,
+            Builtin::Enum,
+            "valueOf",
+            "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    array(class, l, c)?;
+    c.extend(exceptions::throw_new(l.exception(ERROR)));
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalTee(3),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::IllegalArgumentException),
+        )),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(3),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    c.extend(exceptions::new_throwable(
+        l.exception(ERROR),
+        W::LocalGet(3),
+        W::RefNull(NULL_REF),
+        true,
+    ));
+    c.push(W::Throw(exceptions::TAG));
+    // 2 length, 3 component type or failure, 4 destination, 5 index
+    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, ValType::I32])
+}
+
+fn array<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    let array = Builtin::ReflectArray;
+    let is_array = virtual_call(Builtin::Class, "isArray", "()Z", l)?;
+    c.extend([
+        W::LocalGet(1),
+        W::Call(is_array),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "getClass",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::Call(is_array),
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getComponentType",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::LocalTee(3),
+        W::LocalGet(0),
+        W::Call(static_call(
+            class,
+            array,
+            "getLength",
+            "(Ljava/lang/Object;)I",
+            l,
+        )?),
+        W::LocalTee(2),
+        W::Call(static_call(
+            class,
+            array,
+            "newInstance",
+            "(Ljava/lang/Class;I)Ljava/lang/Object;",
+            l,
+        )?),
+        W::LocalSet(4),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(5),
+        W::LocalGet(2),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(4),
+        W::LocalGet(5),
+        W::LocalGet(0),
+        W::LocalGet(5),
+        W::Call(static_call(
+            class,
+            array,
+            "get",
+            "(Ljava/lang/Object;I)Ljava/lang/Object;",
+            l,
+        )?),
+        W::LocalGet(3),
+        W::Call(convert(class, l)?),
+        W::Call(static_call(
+            class,
+            array,
+            "set",
+            "(Ljava/lang/Object;ILjava/lang/Object;)V",
+            l,
+        )?),
+        W::LocalGet(5),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(5),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(4),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn primitive<R: Read + Seek>(
+    p: Primitive,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use Primitive::*;
+    let boxed = Builtin::Wrapper(p);
+    let factory = static_call(class, boxed, "valueOf", &p.factory_descriptor(), l)?;
+    let is_string = HeapType::Concrete(l.classes.load_builtin(STRING));
+    // An empty string and a null primitive source both mean the default value.
+    c.extend([
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(0),
+        W::RefTestNonNull(is_string),
+        W::If(BlockType::Result(ValType::I32)),
+        W::LocalGet(0),
+        W::Call(virtual_call(STRING, "isEmpty", "()Z", l)?),
+        W::Else,
+        W::I32Const(0),
+        W::End,
+        W::End,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+    ]);
+    Int.convert(p, c);
+    c.extend([
+        W::Call(factory),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(boxed))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(is_string),
+        W::If(BlockType::Empty),
+    ]);
+    if p == Char {
+        c.extend([
+            W::LocalGet(0),
+            W::I32Const(0),
+            W::Call(virtual_call(STRING, "charAt", "(I)C", l)?),
+            W::Call(factory),
+            W::Return,
+        ]);
+    } else {
+        let descriptor = format!("(Ljava/lang/String;)L{};", p.wrapper());
+        c.extend([
+            W::LocalGet(0),
+            W::Call(static_call(class, boxed, "valueOf", &descriptor, l)?),
+            W::Return,
+        ]);
+    }
+    c.push(W::End);
+    if p != Boolean {
+        let from = if p == Char { Int } else { p };
+        c.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Number))),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Number,
+                &format!("{}Value", from.name()),
+                &format!("(){}", from.descriptor()),
+                l,
+            )?),
+        ]);
+        from.convert(p, c);
+        c.extend([W::Call(factory), W::Return, W::End]);
+        if p.number() {
+            let character = Builtin::Wrapper(Char);
+            c.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(character))),
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::Call(virtual_call(character, "charValue", "()C", l)?),
+                W::I32Extend16S,
+            ]);
+            Int.convert(p, c);
+            c.extend([W::Call(factory), W::Return, W::End]);
+        }
+    }
+    c.extend(exceptions::throw_new(l.exception(ERROR)));
+    Ok(())
+}
+
+// Keep BigInteger and BigDecimal conversions exact. For other Number
+// sources EL constructs BigDecimal from doubleValue, not its display text.
+fn large_number<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::crypto::Class::{BigDecimal, BigInteger};
+    let decimal = Builtin::Crypto(BigDecimal);
+    let integer = Builtin::Crypto(BigInteger);
+    for ty in [integer, decimal] {
+        let (id, parse) = collections::constructor(class, ty, "(Ljava/lang/String;)V", l)?;
+        target(ty, l, c);
+        c.extend([
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(STRING))),
+            W::If(BlockType::Empty),
+            W::StructNewDefault(id),
+            W::LocalTee(4),
+            W::LocalGet(0),
+            W::Call(virtual_call(STRING, "isEmpty", "()Z", l)?),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word("0", l)),
+            W::Else,
+            W::LocalGet(0),
+            W::End,
+            W::Call(parse),
+            W::LocalGet(4),
+            W::Return,
+            W::End,
+        ]);
+        let character = Builtin::Wrapper(Primitive::Char);
+        c.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(character))),
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Call(virtual_call(character, "charValue", "()C", l)?),
+            W::I32Extend16S,
+            W::Call(static_call(
+                class,
+                Builtin::Wrapper(Primitive::Short),
+                "valueOf",
+                "(S)Ljava/lang/Short;",
+                l,
+            )?),
+            W::LocalSet(0),
+            W::End,
+        ]);
+        if ty == integer {
+            c.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(decimal))),
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    decimal,
+                    "toBigInteger",
+                    "()Ljava/math/BigInteger;",
+                    l,
+                )?),
+                W::Return,
+                W::End,
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Number))),
+                W::If(BlockType::Empty),
+                W::LocalGet(0),
+                W::Call(virtual_call(Builtin::Number, "longValue", "()J", l)?),
+                W::Call(static_call(
+                    class,
+                    integer,
+                    "valueOf",
+                    "(J)Ljava/math/BigInteger;",
+                    l,
+                )?),
+                W::Return,
+                W::End,
+            ]);
+        } else {
+            let (_, exact) =
+                collections::constructor(class, decimal, "(Ljava/math/BigInteger;)V", l)?;
+            let (_, double) = collections::constructor(class, decimal, "(D)V", l)?;
+            c.extend([
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Number))),
+                W::If(BlockType::Empty),
+                W::StructNewDefault(id),
+                W::LocalSet(4),
+                W::LocalGet(0),
+                W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(integer))),
+                W::If(BlockType::Empty),
+                W::LocalGet(4),
+                W::LocalGet(0),
+                W::Call(exact),
+                W::Else,
+                W::LocalGet(4),
+                W::LocalGet(0),
+                W::Call(virtual_call(Builtin::Number, "doubleValue", "()D", l)?),
+                W::Call(double),
+                W::End,
+                W::LocalGet(4),
+                W::Return,
+                W::End,
+            ]);
+        }
+        c.extend(exceptions::throw_new(l.exception(ERROR)));
+        c.push(W::End);
+    }
+    Ok(())
+}

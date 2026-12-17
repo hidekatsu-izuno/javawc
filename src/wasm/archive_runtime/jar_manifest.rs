@@ -3,6 +3,28 @@
 use super::charset_decoder::decode_utf8_with_replacement as utf8;
 use crate::java::manifest::physical_lines;
 
+/// The last JarFileLookup argument normally carries the JDK release.
+/// A nested Spring Boot JarFile uses its own rules on every JDK.
+pub const BOOT_NESTED_LOOKUP: i32 = 0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VersionedDirectories {
+    All,
+    WithFiles,
+    None,
+}
+
+impl VersionedDirectories {
+    pub fn for_loader(release: u32, boot_nested: bool) -> Self {
+        match release {
+            _ if boot_nested => Self::WithFiles,
+            0..=11 => Self::All,
+            12..=24 => Self::WithFiles,
+            _ => Self::None,
+        }
+    }
+}
+
 /// Central-directory positions used by JarFile and the deployment index.
 #[derive(Default)]
 pub struct ManifestIndex {

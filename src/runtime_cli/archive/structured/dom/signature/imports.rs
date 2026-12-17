@@ -379,6 +379,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 id: string_argument(&mut caller, id)?,
                 supplied_digest: expected.clone(),
                 values: Mutex::new(Digests {
+                    input: None,
                     expected,
                     calculated: None,
                 }),
@@ -404,6 +405,7 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 return Ok((ds::INVALID, None));
             }
             let info = Info {
+                canonical_bytes: Mutex::new(None),
                 canonical: string(&mut caller, &canonical)?,
                 method: string(&mut caller, &method)?,
                 references,
@@ -463,6 +465,8 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
          prefix: Option<GuestArray>,
          key: Option<GuestArray>,
          registered: Option<Handle>| {
+            let cache = operation < 0;
+            let operation = operation & i32::MAX;
             let node = xml(&caller, &node)?.clone();
             let ids = match registered {
                 Some(registered) => data::<IdRegistry, _>(&caller, &registered)?
@@ -478,10 +482,12 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
             let valid = if operation == ds::VERIFY_REFERENCE {
                 let reference = data::<Arc<Reference>, _>(&caller, &item)?;
                 node.with_tree(|at, tree| {
-                    let computed = reference_digest(reference, tree, at, at.id, &ids)?;
+                    let (computed, input) =
+                        reference_digest(reference, tree, at, at.id, &ids, cache)?;
                     let mut values = reference.values.lock().ok()?;
                     let valid = compare(values.expected.as_deref()?, &computed);
                     values.calculated = Some(computed);
+                    values.input = input;
                     Some(valid)
                 })
             } else {
@@ -492,9 +498,10 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
                 if operation == ds::SIGN {
                     let prefix = string_argument(&mut caller, prefix)?.unwrap_or_default();
                     let next = before.as_ref().map(|next| xml(&caller, next)).transpose()?;
-                    item.sign(&node, next, &prefix, &key, &ids).map(|()| true)
+                    item.sign(&node, next, &prefix, &key, &ids, cache)
+                        .map(|()| true)
                 } else {
-                    item.verify(&node, &key, &ids, operation == ds::VERIFY)
+                    item.verify(&node, &key, &ids, operation == ds::VERIFY, cache)
                 }
             };
             Ok(match valid {
@@ -549,7 +556,13 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
         abi::MODULE,
         Import::XmlDsigValue.name(),
         |mut caller: Caller<'_, T>, item: Handle, field: i32, template: GuestArray| {
-            let bytes = if field == ds::SIGNATURE_VALUE {
+            let bytes = if field == ds::CANONICAL_BYTES {
+                data::<Arc<Info>, _>(&caller, &item)?
+                    .canonical_bytes
+                    .lock()
+                    .expect("XML signed info")
+                    .clone()
+            } else if field == ds::SIGNATURE_VALUE {
                 let signature = data::<Arc<Signature>, _>(&caller, &item)?;
                 signature
                     .location
@@ -560,7 +573,9 @@ pub(in crate::runtime_cli::archive::structured::dom) fn link<T: 'static>(
             } else {
                 let reference = data::<Arc<Reference>, _>(&caller, &item)?;
                 let digest = reference.values.lock().expect("XML digest");
-                if field == ds::EXPECTED_DIGEST {
+                if field == ds::DIGEST_BYTES {
+                    digest.input.clone()
+                } else if field == ds::EXPECTED_DIGEST {
                     digest.expected.clone()
                 } else {
                     digest.calculated.clone()

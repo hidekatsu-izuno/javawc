@@ -1,5 +1,7 @@
 //! LDAP names are local values. Their RDNs are held root-first, while text is
 //! displayed leaf-first and the original spelling survives until mutation.
+mod controls;
+use javawc::wasm::archive_runtime::ldap_control;
 use super::http::{GuestArray, char_array, units};
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use wasmtime::{
@@ -338,14 +340,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 &empty
             };
-            let (mut n, output) = match obj.apply(rhs, op, index, text, input) {
+            let control = (ldap_control::PAGE..=ldap_control::SORT_RESPONSE).contains(&op);
+            let result = if control {
+                controls::apply(op, index, &text, input)
+            } else {
+                obj.apply(rhs, op, index, text, input)
+            };
+            let (mut n, output) = match result {
                 Ok(x) => x,
                 Err(e) => return Ok((None, e, data)),
             };
             let output = match output {
                 Value::Text(s) => char_array(&mut caller, &data, s.encode_utf16())?,
                 Value::Binary(bytes) => {
-                    n = 1;
+                    if !control { n = 1; }
                     let ty = template.ty(&caller)?;
                     let pre = ArrayRefPre::new(&mut caller, ty);
                     ArrayRef::new_from_i8_slice(&mut caller, &pre, &bytes)?

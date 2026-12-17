@@ -1,0 +1,11 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <fmt:formatNumber value="12345.0"/>
+  <c:catch var="missing"><fmt:parseNumber value="1234" var="n"/></c:catch>
+  <jsp:text>|${not empty missing}</jsp:text>
+  <fmt:setLocale value="en-US"/>
+  <fmt:parseNumber parseLocale="de_DE" pattern="#,##0.00" var="parsed"> 1.234,50 </fmt:parseNumber>
+  <jsp:text>|</jsp:text><fmt:formatNumber value="${parsed}" pattern="0.000"/>
+  <jsp:text>|</jsp:text><fmt:parseNumber value="135.75"/>
+  <fmt:formatNumber var="n" value="${null}"/><jsp:text>|${empty n}</jsp:text>
+</jsp:root>

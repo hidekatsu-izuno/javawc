@@ -86,6 +86,16 @@ public class XmlTransformAdaptersProbe {
         StringWriter text = new StringWriter();
         t.transform(new SAXSource(new InputSource(new StringReader(XML))), new StreamResult(text));
         System.out.println(text.toString());
+        XMLFilter rewrite = new org.xml.sax.helpers.XMLFilterImpl(
+                org.xml.sax.helpers.XMLReaderFactory.createXMLReader()) {
+            public void characters(char[] chars, int start, int length) throws SAXException {
+                char[] changed = new String(chars, start, length).replace('x', 's').toCharArray();
+                super.characters(changed, 0, changed.length);
+            }
+        };
+        DOMResult filtered = new DOMResult();
+        t.transform(new SAXSource(rewrite, new InputSource(new StringReader(XML))), filtered);
+        System.out.println(filtered.getNode().getFirstChild().getTextContent());
         Events handler = new Events();
         SAXResult result = new SAXResult(handler);
         result.setSystemId("urn:result");

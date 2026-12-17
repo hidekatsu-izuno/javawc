@@ -22,6 +22,7 @@ pub(in crate::wasm::bytecode) enum Class {
     DirectMethodHandleDesc,
     MethodHandleDesc,
     DynamicCallSiteDesc,
+    HandleSymbol,
     TypeArg,
     Bounded,
     Unbounded,
@@ -59,6 +60,7 @@ impl Class {
         Self::DirectMethodHandleDesc,
         Self::MethodHandleDesc,
         Self::DynamicCallSiteDesc,
+        Self::HandleSymbol,
         Self::TypeArg,
         Self::Bounded,
         Self::Unbounded,
@@ -99,6 +101,7 @@ impl Class {
             Self::ThrowableSig => "java/lang/classfile/Signature$ThrowableSig",
             Self::DirectMethodHandleDesc => "java/lang/constant/DirectMethodHandleDesc",
             Self::MethodHandleDesc => "java/lang/constant/MethodHandleDesc",
+            Self::HandleSymbol => "jdk/internal/constant/DirectMethodHandleDescImpl",
             Self::DynamicCallSiteDesc => "java/lang/constant/DynamicCallSiteDesc",
             Self::TypeArg => "java/lang/classfile/Signature$TypeArg",
             Self::Bounded => "java/lang/classfile/Signature$TypeArg$Bounded",
@@ -140,6 +143,7 @@ impl Class {
             | Self::TypeArg
             | Self::Bounded
             | Self::Unbounded => 1545,
+            Self::HandleSymbol => 16,
             Self::DynamicCallSiteDesc => 17,
             Self::BoundArg
             | Self::StarArg
@@ -181,6 +185,7 @@ impl Class {
                 contract("java/lang/classfile/Signature$ThrowableSig"),
             ],
             Self::ArrayTypeSig => vec![contract("java/lang/classfile/Signature$RefTypeSig")],
+            Self::HandleSymbol => vec![Builtin::MemberEntry(Self::DirectMethodHandleDesc)],
             Self::DirectMethodHandleDesc => vec![contract("java/lang/constant/MethodHandleDesc")],
             Self::MethodHandleDesc => vec![contract("java/lang/constant/ConstantDesc")],
             Self::Bounded | Self::Unbounded => {
@@ -386,13 +391,32 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
         Class::RefTypeSig => &[],
         Class::ThrowableSig => &[],
         Class::DirectMethodHandleDesc => &[
+            ("kind", "()Ljava/lang/constant/DirectMethodHandleDesc$Kind;", 1025),
             ("isOwnerInterface", "()Z", 1025),
             ("lookupDescriptor", "()Ljava/lang/String;", 1025),
             ("methodName", "()Ljava/lang/String;", 1025),
             ("owner", "()Ljava/lang/constant/ClassDesc;", 1025),
             ("refKind", "()I", 1025),
         ],
+        Class::HandleSymbol => &[
+            ("kind","()Ljava/lang/constant/DirectMethodHandleDesc$Kind;",1),
+            ("methodName",TEXT,1),
+            ("owner","()Ljava/lang/constant/ClassDesc;",1),
+            ("refKind","()I",1),
+            ("isOwnerInterface","()Z",1),
+            ("lookupDescriptor",TEXT,1),
+            ("invocationType","()Ljava/lang/constant/MethodTypeDesc;",1),
+            ("resolveConstantDesc","(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandle;",1),
+            ("resolveConstantDesc","(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",4161),
+            ("equals","(Ljava/lang/Object;)Z",1),
+            ("hashCode","()I",1),
+            ("toString",TEXT,1),
+        ],
         Class::MethodHandleDesc => &[
+            ("of","(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/constant/DirectMethodHandleDesc;",9),
+            ("ofField",handles::FIELD,9),
+            ("ofMethod",handles::METHOD_FACTORY,9),
+            ("ofConstructor","(Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/DirectMethodHandleDesc;",137),
             ("equals", "(Ljava/lang/Object;)Z", 1025),
             (
                 "invocationType",

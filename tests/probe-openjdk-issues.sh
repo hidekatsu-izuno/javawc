@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 8 -Xlint:-options -d "$work" tests/fixtures/{OpenJdkXsltIssues,XmlLiteralStylesheetProbe,OpenJdkImageIssues,ImageBmpBandsProbe,ImageBmpRasterProbe,ImageJpegBandsProbe}.java
+javac --release 11 -d "$work" tests/fixtures/OpenJdkTiffIssues.java
+if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+for java in "$@"; do
+    version=$("$java" -XshowSettings:properties -version 2>&1 |
+        awk '/java.specification.version =/ {sub(/^1\./,"",$3);print $3}')
+    "$java" -version
+    "$java" -cp "$work" OpenJdkXsltIssues
+    "$java" -cp "$work" XmlLiteralStylesheetProbe
+    "$java" -Djava.awt.headless=true -cp "$work" OpenJdkImageIssues
+    "$java" -Djava.awt.headless=true -cp "$work" ImageBmpBandsProbe diagnostic |
+        grep -E '^write [145] false \[0, 1, 2\] |^read 2 (\[3\]/\[0\]|\[0\]/\[3\]|\[0\]/null) '
+    "$java" -Djava.awt.headless=true -cp "$work" ImageBmpRasterProbe rle-diagnostic
+    "$java" -Djava.awt.headless=true -cp "$work" ImageJpegBandsProbe two-band-diagnostic
+    if (( version >= 11 )); then
+        "$java" -Djava.awt.headless=true -cp "$work" OpenJdkTiffIssues
+    fi
+done

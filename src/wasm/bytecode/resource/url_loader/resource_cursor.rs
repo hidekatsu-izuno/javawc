@@ -396,6 +396,51 @@ fn peek<R: Read + Seek>(
     field(class, NAME, 0, code);
     code.push(W::LocalSet(NAME_LOCAL));
     nonnull(NAME_LOCAL, linker, code);
+    // Mounted JARs live outside the deployment index. Class loading uses
+    // the same entry lookup and then delegates to ClassLoader.defineClass.
+    code.extend([
+        W::LocalGet(BASE_ADDRESS),
+        W::Call(concat::word("file:", linker)),
+        W::Call(starts_with),
+        W::LocalGet(BASE_ADDRESS),
+        W::Call(concat::word("/", linker)),
+        W::Call(ends_with),
+        W::I32Eqz,
+        W::I32And,
+    ]);
+    field(url, super::super::url::HANDLER, CANDIDATE, code);
+    code.extend([W::RefIsNull, W::I32And, W::If(BlockType::Empty)]);
+    store(class, ROOT, W::RefNull(NULL_REF), code);
+    // Use JarURLConnection so the same mount checks, entry decoding and
+    // missing-file behavior apply during discovery and when opening a stream.
+    let url_instance = linker.builtin_instance(Builtin::Url);
+    let init = constructor(class, Builtin::Url, "(Ljava/lang/String;)V", url_instance, linker)?;
+    exceptions::open_catch(code);
+    code.extend([W::StructNewDefault(url_instance), W::LocalTee(CANDIDATE)]);
+    code.extend(standard::text(BASE_ADDRESS, string, chars));
+    code.extend(standard::text(NAME_LOCAL, string, chars));
+    code.extend([
+        W::Call(linker.import(Import::MountedJarResource)),
+        cast(chars),
+        W::StructNew(string),
+        W::Call(init),
+        W::LocalGet(CANDIDATE),
+        W::Call(virtual_call(Builtin::Url, "openConnection", "()Ljava/net/URLConnection;", linker)?),
+        W::Call(virtual_call(Builtin::JarUrlConnection, "getJarEntry", "()Ljava/util/jar/JarEntry;", linker)?),
+        W::RefIsNull,
+        W::BrIf(3),
+    ]);
+    store(class, PENDING, W::LocalGet(CANDIDATE), code);
+    code.extend([W::LocalGet(CANDIDATE), W::Return]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(CANDIDATE),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::BrIf(1),
+        W::LocalGet(CANDIDATE),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
     code.extend([
         W::LocalGet(0),
         cast(class),
@@ -459,7 +504,7 @@ fn peek<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::I32Const(i32::from(APPLICATION)),
         W::I32Const(0),
-        W::Call(linker.resources(Lookup::All)),
+        W::Call(linker.indexed_resources(Lookup::All)),
         W::StructSet {
             struct_type_index: class,
             field_index: CANDIDATES,

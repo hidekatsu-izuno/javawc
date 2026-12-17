@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=ISO-8859-1" session="false" %><%@ taglib prefix="c" uri="http://java.sun.com/jsp/jstl/core" %><c:url value="/latin"><c:param name="text" value="${param.q}"/></c:url>

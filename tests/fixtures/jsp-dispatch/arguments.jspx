@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:text>before</jsp:text>
+  <jsp:include page="/WEB-INF/arguments.jsp">
+    <jsp:param name="x" value="first"/>
+    <jsp:param name="x" value="${param.q}"/>
+    <jsp:param name="symbols" value="X&amp;Y"/>
+  </jsp:include>
+  <jsp:text>after</jsp:text>
+</jsp:root>

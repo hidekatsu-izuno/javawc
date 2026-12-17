@@ -1,66 +1,18 @@
 //! Attach XML Schema information to an already decoded, resolver-expanded DOM.
+mod hints;
 mod types;
 mod values;
 use super::super::validation::{Diagnostic, Grammar, locations::Span};
 use super::*;
 use fastxml::schema::{
     Schema,
-    types::{ContentModel, ElementDef, NsName, TypeDef},
+    types::{ContentModel, DerivationMethod, ElementDef, NsName, TypeDef, WildcardConstraint},
 };
 pub(super) use types::Info;
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 
 impl Xml {
-    // The validation reader has already built the tree. Read namespace
-    // hints here without serializing and reparsing the instance document.
-    pub(in super::super) fn schema_hint(&self) -> Option<(Option<String>, Option<String>)> {
-        self.with_tree(|at, tree| {
-            let root = if tree.nodes[at.id].code() == doc::ELEMENT {
-                at.id
-            } else {
-                tree.root(at.id)?
-            };
-            let element = &tree.nodes[root];
-            let ns = element
-                .name()?
-                .namespace
-                .as_ref()
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            let key = if ns.is_some() {
-                "schemaLocation"
-            } else {
-                "noNamespaceSchemaLocation"
-            };
-            let location = element
-                .attributes()
-                .iter()
-                .copied()
-                .find(|&id| {
-                    matches_name(
-                        &tree.attribute(id).name,
-                        key,
-                        Some("http://www.w3.org/2001/XMLSchema-instance"),
-                    )
-                })
-                .and_then(|id| {
-                    let list = String::from_utf16(&tree.attribute_value(id)).ok()?;
-                    let Some(ns) = &ns else {
-                        return Some(list.trim().to_owned());
-                    };
-                    let mut words = list.split_ascii_whitespace();
-                    while let (Some(name), Some(value)) = (words.next(), words.next()) {
-                        if name == ns {
-                            return Some(value.to_owned());
-                        }
-                    }
-                    None
-                });
-            Some((ns, location))
-        })
-    }
-
     pub(in super::super) fn schema_source(&self) -> Option<Vec<u8>> {
         self.with_tree(|at, tree| {
             let root = if tree.nodes[at.id].code() == doc::ELEMENT {
@@ -107,6 +59,41 @@ fn children(ty: &TypeDef) -> &[ElementDef] {
         | ContentModel::ComplexExtension { elements: v, .. } => v,
         _ => &[],
     }
+}
+
+// Extensions inherit the base content model. A restriction replaces it.
+// Prefer an explicit declaration over a wildcard anywhere in the chain.
+fn child_rule<'a>(
+    schema: &'a Schema,
+    mut parent: Option<&'a TypeDef>,
+    name: &Name,
+) -> (Option<&'a ElementDef>, Option<&'a WildcardConstraint>) {
+    let mut wildcard = None;
+    for _ in 0..=schema.types_ns.len() {
+        let Some(ty @ TypeDef::Complex(complex)) = parent else {
+            break;
+        };
+        if let Some(child) = children(ty)
+            .iter()
+            .find(|child| matches_name(name, &child.name, child.namespace.as_deref()))
+        {
+            return (Some(child), None);
+        }
+        if wildcard.is_none() {
+            wildcard = complex
+                .wildcard
+                .as_ref()
+                .filter(|w| w.matches(name.namespace.as_deref()));
+        }
+        if complex.derivation != Some(DerivationMethod::Extension) {
+            break;
+        }
+        parent = complex
+            .base_ns
+            .as_ref()
+            .and_then(|n| schema.type_ns(&n.namespace_uri, &n.local_name));
+    }
+    (None, wildcard)
 }
 
 impl Tree {
@@ -176,10 +163,8 @@ impl Tree {
             let position = source.map(|span| span.start).unwrap_or((-1, -1));
             let local = name.local().unwrap_or(&name.qualified);
             let uri = name.namespace.as_deref().unwrap_or("");
-            let Some(rule) = parent
-                .into_iter()
-                .flat_map(children)
-                .find(|child| matches_name(name, &child.name, child.namespace.as_deref()))
+            let Some(rule) = child_rule(schema, parent, name)
+                .0
                 .or_else(|| schema.element_ns(uri, local))
             else {
                 // Untyped subtrees still occupy source positions.

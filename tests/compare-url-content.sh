@@ -16,6 +16,15 @@ if [[ ${1:-} == --mime ]]; then
     printf '\211PNG\r\n\032\n' >"$work/classes/data/image.bin"
     printf '<html>probe</html>' >"$work/classes/data/page.bin"
     printf 'abcdef' >"$work/classes/data/unknown.xyzabc"
+elif [[ ${1:-} == --audio ]]; then
+    shift
+    probe=AudioContentProbe
+    python3 - "$work/classes/data/silence.wav" <<'WAV'
+import sys, wave
+with wave.open(sys.argv[1], "wb") as out:
+    out.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+    out.writeframes(bytes(1600))
+WAV
 elif [[ ${1:-} == --image ]]; then
     shift
     probe=ImageContentProbe

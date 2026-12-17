@@ -58,18 +58,19 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
 pub(in crate::wasm::bytecode) fn builtin_names<R: Read + Seek>(
     classes: &mut Classes<R>,
 ) -> BTreeMap<u32, Vec<&'static str>> {
-    let release = classes.target_release();
     let mut names = BTreeMap::<u32, Vec<_>>::new();
     // A shared Class mirror can enter an auxiliary image that did not reference
     // its Java type when that image was compiled.
-    for member in Builtin::all().filter(|member| member.since() <= release) {
+    for member in Builtin::all() {
         let Some((outer, simple)) = member.name().rsplit_once('$') else {
             continue;
         };
-        if !simple.starts_with(|c: char| !c.is_ascii_digit()) {
+        if !simple.starts_with(|c: char| !c.is_ascii_digit())
+            || classes.runtime_class(member.name()).is_none()
+        {
             continue;
         }
-        let Some(owner) = Builtin::by_name(outer).filter(|owner| owner.since() <= release) else {
+        let Some(owner) = classes.runtime_class(outer) else {
             continue;
         };
         let owner = classes.load_builtin(owner);

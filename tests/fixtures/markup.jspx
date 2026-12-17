@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:c="jakarta.tags.core" version="2.3">
+  <jsp:directive.page session="false"/>
+  <jsp:output omit-xml-declaration="no" doctype-root-element="section" doctype-public="example" doctype-system="example.dtd"/>
+  <section id="one" title="&quot;&amp;&lt;&gt;&apos;" q="&amp;${param.q}&quot;">
+    <p>A &amp; &lt; &gt; &quot; &apos; ${param.q}<br/><b></b><a> </a><i><!-- comment --></i></p>
+    <c:if test="${not empty param.q}"><strong><c:out value="${param.q}"/></strong></c:if>
+    <h:div id="t" xmlns:h="urn:other" h:key="foo" q="${param.q}" />
+    <div xmlns="urn:x"><span/></div>
+  </section>
+</jsp:root>

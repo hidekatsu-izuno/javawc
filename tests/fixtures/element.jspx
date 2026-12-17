@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:c="jakarta.tags.core" version="2.3">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:element name="node-${param.q}" title="&lt;&apos;&amp;" a="${param.q}" b="ok">
+    <jsp:attribute name="data">   xx ${param.q}   </jsp:attribute>
+    <jsp:attribute name="dir" omit="${empty param.q}">  ABC   </jsp:attribute>
+    <jsp:body><b><c:out value="${param.q}"/></b><jsp:element name="br"/><jsp:element name="fixed" q="first" a="second" b="last"/></jsp:body>
+  </jsp:element>
+  <jsp:element name="a"><jsp:attribute name="v">attr</jsp:attribute></jsp:element>
+  <jsp:element name="i"><jsp:body/></jsp:element>
+</jsp:root>

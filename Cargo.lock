@@ -1291,6 +1291,7 @@ dependencies = [
  "jiff",
  "jpeg-encoder",
  "libc",
+ "libm",
  "lz4",
  "memchr",
  "openssl",

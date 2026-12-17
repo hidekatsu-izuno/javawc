@@ -30,6 +30,7 @@ pub const ISO_OFFSET_DATE: i32 = 15;
 pub const BASIC_ISO_DATE: i32 = 16;
 pub const ISO_ORDINAL_DATE: i32 = 17;
 pub const ISO_WEEK_DATE: i32 = 18;
+pub const ISO_INSTANT: i32 = 19;
 
 fn date_only(mode: i32) -> bool {
     matches!(
@@ -152,14 +153,23 @@ impl DateTime {
         }
         if matches!(style, BASIC_ISO_DATE | ISO_ORDINAL_DATE | ISO_WEEK_DATE) {
             let (day, _) = self.local();
-            let (year, month, dom) = civil_date(day);
+            let cal = available & pattern::CALENDAR;
+            let (year, month, dom) =
+                pattern::calendar_date::components(cal, day).map_err(|message| (message, false))?;
             let mut text = match style {
                 BASIC_ISO_DATE => {
                     check_four_digit_year(year).map_err(|message| (message, false))?;
                     format!("{year:04}{month:02}{dom:02}")
                 }
                 ISO_ORDINAL_DATE => {
-                    format!("{}-{:03}", iso_year(year), day - epoch_day(year, 1, 1) + 1)
+                    let ordinal = match cal {
+                        pattern::HIJRAH => {
+                            super::chrono::hijrah::ordinal(day).map_err(|e| (e.message, false))?
+                        }
+                        pattern::JAPANESE => super::chrono::japanese::ordinal(day),
+                        _ => day - epoch_day(civil_date(day).0, 1, 1) + 1,
+                    };
+                    format!("{}-{ordinal:03}", iso_year(year))
                 }
                 _ => {
                     // ISO weeks belong to the year containing their Thursday.
@@ -193,16 +203,26 @@ impl DateTime {
             _ => style,
         };
         let region = region.filter(|id| !id.starts_with(['+', '-']) && *id != "Z");
-        self.format(mode, region).map_err(|msg| (msg, false))
+        self.format_calendar(mode, region, available & pattern::CALENDAR)
+            .map_err(|msg| (msg, false))
     }
 
     pub fn format(self, mode: i32, region: Option<&str>) -> Result<String, String> {
+        self.format_calendar(mode, region, 0)
+    }
+
+    fn format_calendar(
+        self,
+        mode: i32,
+        region: Option<&str>,
+        calendar: i32,
+    ) -> Result<String, String> {
         use std::fmt::Write;
         if mode == OFFSET_ID {
             return Ok(offset_id(self.offset));
         }
         let (epoch, time) = self.local();
-        let (year, month, day) = civil_date(epoch);
+        let (year, month, day) = pattern::calendar_date::components(calendar, epoch)?;
         let (hour, minute, second) = (time / 3_600, time / 60 % 60, time % 60);
         if mode == RFC_1123 {
             check_four_digit_year(year)?;
@@ -482,6 +502,17 @@ pub struct ZoneError {
 }
 
 pub fn region_rules(id: &str) -> Option<TimeZone> {
+    // OpenJDK retains the System V names dropped from modern IANA data.
+    // These use the pre-1987 US rules, not the modern regional calendars.
+    if let Some(spec) = id.strip_prefix("SystemV/") {
+        return match spec {
+            "AST4" | "CST6" | "EST5" | "HST10" | "MST7" | "PST8" | "YST9" =>
+                TimeZone::posix(spec).ok(),
+            "AST4ADT" | "CST6CDT" | "EST5EDT" | "MST7MDT" | "PST8PDT" | "YST9YDT" =>
+                TimeZone::posix(&format!("{spec},M4.5.0,M10.5.0")).ok(),
+            _ => None,
+        };
+    }
     if let Ok(rules) = TimeZone::get(id)
         && rules.iana_name() == Some(id)
     {
@@ -678,6 +709,7 @@ pub fn parse(
         } else {
             Resolver::Strict
         },
+        0,
     )
 }
 
@@ -686,13 +718,15 @@ pub fn parse_with_resolver(
     mode: i32,
     release: i32,
     resolver: Resolver,
+    calendar: i32,
 ) -> Result<(DateTime, Option<String>), ParseError> {
-    let parsed = iso_parts(text, mode, release, resolver)?;
+    let parsed = iso_parts(text, mode, release, resolver, calendar)?;
     let IsoParts {
         local_seconds,
         nanos,
         offset,
         zone,
+        ..
     } = parsed;
     if matches!(mode, ISO_TIME | LOCAL_DATE_TIME_PARSE) {
         return Ok((
@@ -749,13 +783,15 @@ pub fn parse_temporal(
     release: i32,
     override_zone: Option<&str>,
     resolver: Resolver,
+    calendar: i32,
 ) -> Result<pattern::Resolved, ParseError> {
-    let parts = iso_parts(text, mode, release, resolver)?;
+    let parts = iso_parts(text, mode, release, resolver, calendar)?;
     Ok(pattern::Resolved::from_iso(
         parts,
         mode,
         release,
         override_zone,
+        calendar,
     ))
 }
 
@@ -771,7 +807,18 @@ pub const TEXT_ERA: i32 = 0;
 pub const TEXT_MONTH: i32 = 1;
 pub const TEXT_DAY: i32 = 2;
 pub const TEXT_ISO: i32 = 3;
+pub const TEXT_CHRONO_FIELD: i32 = 12;
+pub const TEXT_HIJRAH_CALENDAR: i32 = 11;
+pub const TEXT_JAPANESE: i32 = 4;
+pub const TEXT_MINGUO: i32 = 5;
+pub const TEXT_THAI: i32 = 6;
+pub const TEXT_HIJRAH: i32 = 7;
+pub const TEXT_MINGUO_CALENDAR: i32 = 8;
+pub const TEXT_THAI_CALENDAR: i32 = 9;
+pub const TEXT_JAPANESE_CALENDAR: i32 = 10;
 pub const FORMAT_STYLES: &[&str] = &["FULL", "LONG", "MEDIUM", "SHORT"];
+pub const SIGN_STYLES: &[&str] = &["NORMAL", "ALWAYS", "NEVER", "NOT_NEGATIVE", "EXCEEDS_PAD"];
+pub const SIGNED_VALUE: i32 = 5;
 pub const RESOLVERS: &[&str] = &["STRICT", "SMART", "LENIENT"];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Resolver {
@@ -845,6 +892,7 @@ impl Resolver {
 }
 
 struct IsoParts {
+    raw: Option<Box<[(super::chrono::Field, i64)]>>,
     local_seconds: i64,
     nanos: i32,
     offset: Option<i32>,
@@ -856,8 +904,9 @@ fn iso_parts(
     mode: i32,
     release: i32,
     resolver: Resolver,
+    calendar: i32,
 ) -> Result<IsoParts, ParseError> {
-    iso_prefix(text, mode, release, resolver, None)
+    iso_prefix(text, mode, release, resolver, calendar, None)
 }
 
 /// Parse a message argument, leaving the delimiter for MessageFormat.
@@ -874,9 +923,9 @@ pub fn parse_temporal_prefix(
     // DateTimeFormatter.toFormat advances ParsePosition on syntactic
     // success even if resolving the fields subsequently fails.
     let mut length = 0;
-    match iso_prefix(text, mode, release, resolver, Some(&mut length)) {
+    match iso_prefix(text, mode, release, resolver, 0, Some(&mut length)) {
         Ok(parts) => Ok((
-            Some(pattern::Resolved::from_iso(parts, mode, release, None)),
+            Some(pattern::Resolved::from_iso(parts, mode, release, None, 0)),
             length,
         )),
         Err(_) if length > 0 => Ok((None, length)),
@@ -889,9 +938,11 @@ fn iso_prefix(
     mode: i32,
     release: i32,
     resolver: Resolver,
+    calendar: i32,
     position: Option<&mut usize>,
 ) -> Result<IsoParts, ParseError> {
     let mut invalid_date = None;
+    let mut ordinal_date = None;
     let mut p = Parser { text, position: 0 };
     let rfc = mode == RFC_1123;
     let (year, month, day, weekday) = if rfc {
@@ -923,7 +974,9 @@ fn iso_prefix(
         let epoch = if mode == ISO_ORDINAL_DATE {
             let ordinal = p.number(3, 3)?;
             let epoch = epoch_day(year, 1, 1) + ordinal - 1;
-            if civil_date(epoch).0 != year {
+            if calendar != 0 {
+                ordinal_date = Some((year, ordinal));
+            } else if civil_date(epoch).0 != year {
                 invalid_date = Some("Invalid day of year");
             }
             epoch
@@ -954,11 +1007,13 @@ fn iso_prefix(
         }
         (year, month, day, None)
     };
+    let time_start = p.position;
     let (hour, minute, second, nanos) = if date_only(mode) {
         (0, 0, 0, 0)
     } else {
         p.time(rfc)?
     };
+    let time_end = p.position;
     if rfc {
         p.expect(b' ')?;
     }
@@ -1011,7 +1066,53 @@ fn iso_prefix(
     if let Some(message) = invalid_date {
         return Err(ParseError::invalid(message));
     }
-    let epoch = resolver.date(year, month, day)?;
+    if calendar == pattern::APPLICATION {
+        use super::chrono::Field::*;
+        let mut raw = Vec::new();
+        if !time_only(mode) {
+            if let Some((y, n)) = ordinal_date {
+                raw.extend([(Year, y), (DayOfYear, n)]);
+            } else {
+                raw.extend([(Year, year), (MonthOfYear, month), (DayOfMonth, day)]);
+            }
+            if let Some(d) = weekday {
+                raw.push((DayOfWeek, i64::from(d)));
+            }
+        }
+        if !date_only(mode) {
+            raw.extend([(HourOfDay, hour), (MinuteOfHour, minute)]);
+            let clock = &text[time_start..time_end];
+            if clock.iter().filter(|&&v| v == u16::from(b':')).count() > 1 {
+                raw.push((SecondOfMinute, second));
+            }
+            if clock.contains(&u16::from(b'.')) {
+                raw.push((NanoOfSecond, i64::from(nanos)));
+            }
+        }
+        if let Some(o) = offset {
+            raw.push((OffsetSeconds, i64::from(o)));
+        }
+        return Ok(IsoParts {
+            raw: Some(raw.into_boxed_slice()),
+            zone,
+            offset: None,
+            nanos: 0,
+            local_seconds: 0,
+        });
+    }
+    let epoch = if calendar == 0 || time_only(mode) || mode == ISO_WEEK_DATE {
+        resolver.date(year, month, day)?
+    } else {
+        pattern::calendar_date::numeric(
+            calendar,
+            release,
+            resolver,
+            year,
+            month,
+            day,
+            ordinal_date,
+        )?
+    };
     let (year, month, day) = civil_date(epoch);
     let seconds = resolver.seconds(hour, minute, second, nanos)?;
     if let Some(weekday) = weekday {
@@ -1030,6 +1131,7 @@ fn iso_prefix(
         ));
     }
     Ok(IsoParts {
+        raw: None,
         local_seconds,
         nanos,
         offset,

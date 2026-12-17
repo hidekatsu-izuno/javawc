@@ -16,13 +16,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::LocaleWeek.name(),
         |mut caller: Caller<'_, T>, locale: Object, release: i32| {
             let locale = read_locale(&mut caller, &locale)?;
-            Ok(first_week(locale, release))
+            Ok(first_week(&locale, release))
         },
     )?;
     Ok(())
 }
 
-fn first_week(locale: Locale, release: i32) -> (i32, i32) {
+pub(super) fn first_week(locale: &Locale, release: i32) -> (i32, i32) {
     let country = String::from_utf16_lossy(&locale.country);
     if release == RELEASE_8 {
         let language = String::from_utf16_lossy(&locale.language);
@@ -34,7 +34,7 @@ fn first_week(locale: Locale, release: i32) -> (i32, i32) {
         );
     }
 
-    let region = region_override(&locale, release).unwrap_or(country);
+    let region = region_override(locale, release).unwrap_or(country);
     let (first, minimum) = region_week(&region, release);
     let first = unicode_value(locale.extensions.as_deref(), "fw")
         .and_then(|value| {

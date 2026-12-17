@@ -27,7 +27,6 @@ const PHASE: u32 = 5;
 const IDLE: i32 = 0;
 const DRAINING: i32 = 1;
 const ENDED: i32 = 2;
-const BUFFER_SIZE: i32 = 16 * 1024;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
@@ -218,6 +217,9 @@ fn request<R: Read + Seek>(
     const COPY: u32 = 6;
     const TOTAL: u32 = 7;
     const MORE: u32 = 8;
+    const BUFFER_SIZE: u32 = 9;
+    code.extend(super::emit::buffer_size(linker));
+    code.push(W::LocalSet(BUFFER_SIZE));
     let calls = IteratorCalls::link(linker)?;
     let on_error = subscriber_call(linker, "onError", "(Ljava/lang/Throwable;)V")?;
     let on_complete = subscriber_call(linker, "onComplete", "()V")?;
@@ -320,7 +322,7 @@ fn request<R: Read + Seek>(
     // continues from that snapshot even if the publisher's source is mutated.
     code.extend([
         W::LocalGet(REMAINING),
-        W::I32Const(BUFFER_SIZE),
+        W::LocalGet(BUFFER_SIZE),
         W::I32GtU,
         W::If(BlockType::Empty),
         W::LocalGet(REMAINING),
@@ -347,14 +349,14 @@ fn request<R: Read + Seek>(
     code.extend([
         W::I32Sub,
         W::LocalSet(REMAINING),
-        W::I32Const(BUFFER_SIZE),
+        W::LocalGet(BUFFER_SIZE),
         W::LocalGet(REMAINING),
         W::LocalGet(REMAINING),
-        W::I32Const(BUFFER_SIZE),
+        W::LocalGet(BUFFER_SIZE),
         W::I32GtU,
         W::Select,
         W::LocalSet(COUNT),
-        W::I32Const(BUFFER_SIZE),
+        W::LocalGet(BUFFER_SIZE),
         W::ArrayNewDefault(calls.bytes),
         W::LocalTee(COPY),
         cast(),
@@ -409,6 +411,7 @@ fn request<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
         ValType::I64,
+        ValType::I32,
         ValType::I32,
     ])
 }

@@ -9,7 +9,7 @@ use wasmtime_wasi_http::Error;
 
 use super::{
     GuestArray, array_field, char_array,
-    local_address::{self, LocalAddress},
+    local_address::{self, SocketOptions},
     reference_field, string,
 };
 use crate::runtime_cli::{
@@ -234,7 +234,7 @@ impl Endpoint {
 
     pub(in crate::runtime_cli) async fn connect(
         &self,
-        local: Option<LocalAddress>,
+        local: Option<SocketOptions>,
     ) -> std::result::Result<TcpStream, Error> {
         local_address::connect(tls::host_name(&self.host), self.port, local).await
     }

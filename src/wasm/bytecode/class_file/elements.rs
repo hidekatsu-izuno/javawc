@@ -123,7 +123,7 @@ pub(super) fn attributes<R: Read + Seek>(
                         W::RefNull(NULL_REF),
                     ]);
                 }
-                if matches!(attr, Kind::InnerClasses | Kind::Unknown) {
+                if super::attributes::cached_kind(attr) {
                     code.push(W::RefNull(NULL_REF));
                 }
                 code.push(W::StructNew(linker.builtin_instance(Bound(attr).builtin())));

@@ -82,7 +82,10 @@ pub(super) enum Builtin {
     ImageMeta(super::imagemeta::Class),
     ImageStream(super::imagestream::Class),
     Accessibility(super::accessibility::Class),
+    WebSocket(super::websocket::Class),
+    WebSocketServer(super::websocket_server::Class),
     CdiEvent(super::cdievent::Class),
+    Transaction(super::transaction::Class),
     CdiLiteral(super::cdiliteral::Class),
     CdiSpi(super::cdi::spi::Class),
     Cdi(super::cdi::Class),
@@ -136,6 +139,9 @@ pub(super) enum Builtin {
     ValueRange,
     WeekFields,
     ComputedWeekField,
+    JulianFields,
+    JulianField,
+    IsoField,
     IsoFields,
     IsoDateUnit,
     TemporalAdjusters,
@@ -303,6 +309,7 @@ pub(super) enum Builtin {
     NonexistentConversationException,
     IllegalCallerException,
     LayerInstantiationException,
+    ModuleFindException,
     InaccessibleObjectException,
     InvalidModuleDescriptorException,
     MalformedParametersException,
@@ -381,7 +388,10 @@ impl Builtin {
             Self::ImageMeta(class) => class.name(),
             Self::ImageStream(class) => class.name(),
             Self::Accessibility(class) => class.name(),
+            Self::WebSocket(class) => class.name(),
+            Self::WebSocketServer(class) => class.name(),
             Self::CdiEvent(class) => class.name(),
+            Self::Transaction(class) => class.name(),
             Self::CdiLiteral(class) => class.name(),
             Self::CdiSpi(class) => class.name(),
             Self::Cdi(class) => class.name(),
@@ -436,6 +446,9 @@ impl Builtin {
             Self::ValueRange => "java/time/temporal/ValueRange",
             Self::WeekFields => "java/time/temporal/WeekFields",
             Self::ComputedWeekField => "java/time/temporal/WeekFields$ComputedDayOfField",
+            Self::JulianFields => "java/time/temporal/JulianFields",
+            Self::JulianField => "java/time/temporal/JulianFields$Field",
+            Self::IsoField => "java/time/temporal/IsoFields$Field",
             Self::IsoFields => "java/time/temporal/IsoFields",
             Self::IsoDateUnit => "java/time/temporal/IsoFields$Unit",
             Self::TemporalAdjusters => "java/time/temporal/TemporalAdjusters",
@@ -611,6 +624,7 @@ impl Builtin {
             }
             Self::IllegalCallerException => "java/lang/IllegalCallerException",
             Self::LayerInstantiationException => "java/lang/LayerInstantiationException",
+            Self::ModuleFindException => "java/lang/module/FindException",
             Self::InaccessibleObjectException => "java/lang/reflect/InaccessibleObjectException",
             Self::InvalidModuleDescriptorException => {
                 "java/lang/module/InvalidModuleDescriptorException"
@@ -670,6 +684,9 @@ impl Builtin {
         Self::ValueRange,
         Self::WeekFields,
         Self::ComputedWeekField,
+        Self::JulianFields,
+        Self::JulianField,
+        Self::IsoField,
         Self::IsoFields,
         Self::IsoDateUnit,
         Self::TemporalAdjusters,
@@ -827,6 +844,7 @@ impl Builtin {
         Self::NonexistentConversationException,
         Self::IllegalCallerException,
         Self::LayerInstantiationException,
+        Self::ModuleFindException,
         Self::InaccessibleObjectException,
         Self::InvalidModuleDescriptorException,
         Self::MalformedParametersException,
@@ -986,7 +1004,10 @@ impl Builtin {
             .chain(super::imagemeta::Class::ALL.iter().copied().map(Self::ImageMeta))
             .chain(super::imagestream::Class::ALL.iter().copied().map(Self::ImageStream))
             .chain(super::accessibility::Class::ALL.iter().copied().map(Self::Accessibility))
+            .chain(super::websocket::Class::ALL.iter().copied().map(Self::WebSocket))
+            .chain(super::websocket_server::Class::ALL.iter().copied().map(Self::WebSocketServer))
             .chain(super::cdievent::Class::ALL.iter().copied().map(Self::CdiEvent))
+            .chain(super::transaction::Class::ALL.iter().copied().map(Self::Transaction))
             .chain(super::cdiliteral::Class::ALL.iter().copied().map(Self::CdiLiteral))
             .chain(super::cdi::spi::Class::ALL.iter().copied().map(Self::CdiSpi))
             .chain(super::cdi::Class::ALL.iter().copied().map(Self::Cdi))
@@ -1029,6 +1050,11 @@ impl Builtin {
                 super::language::management::Class::Telemetry(_)
             ))
         )
+    }
+
+    /// A catalogue entry only shadows the archive when this runtime supplies it.
+    pub fn provided(name: &str, release: u16, opentelemetry: bool) -> Option<Self> {
+        Self::by_name(name).filter(|class| class.enabled(opentelemetry) && class.available(release))
     }
 
     pub fn by_name(name: &str) -> Option<Self> {
@@ -1075,10 +1101,16 @@ impl Builtin {
     pub fn since(self) -> u16 {
         use super::crypto::Class as CryptoClass;
         match self {
-            Self::Crypto(CryptoClass::XecKey | CryptoClass::XecPrivateKey | CryptoClass::XecPublicKey
+            Self::Process(super::process::Class::Handle | super::process::Class::Info | super::process::Class::Native | super::process::Class::Snapshot) => return 9,
+            Self::Crypto(CryptoClass::KemSpi | CryptoClass::EncapsulatorSpi | CryptoClass::DecapsulatorSpi
+                | CryptoClass::Encapsulated | CryptoClass::DecapsulateException) => return 21,
+            Self::Crypto(CryptoClass::KdfSpi | CryptoClass::KdfParameters | CryptoClass::HkdfSpec | CryptoClass::HkdfBuilder | CryptoClass::HkdfExpand
+                | CryptoClass::HkdfExtract | CryptoClass::HkdfBoth) => return 25,
+            Self::Crypto(CryptoClass::ChaCha20Spec | CryptoClass::XecKey | CryptoClass::XecPrivateKey | CryptoClass::XecPublicKey
                 | CryptoClass::XecPrivateImpl | CryptoClass::XecPublicImpl) => return 11,
             Self::Crypto(CryptoClass::EdEcKey | CryptoClass::EdEcPrivateKey | CryptoClass::EdEcPublicKey
                 | CryptoClass::EdEcPrivateImpl | CryptoClass::EdEcPublicImpl | CryptoClass::EdEcPoint) => return 15,
+            Self::Streams(class) if class.is_gatherer() => return 24,
             Self::Jgss(class) => return class.since(),
             Self::Catalog(class) => return class.since(),
             Self::Datatype(class) => return class.since(),
@@ -1102,7 +1134,10 @@ impl Builtin {
             Self::ImageMeta(class) => return class.since(),
             Self::ImageStream(class) => return class.since(),
             Self::Accessibility(class) => return class.since(),
+            Self::WebSocket(_) => return 8,
+            Self::WebSocketServer(_) => return 8,
             Self::CdiEvent(class) => return class.since(),
+            Self::Transaction(class) => return class.since(),
             Self::CdiLiteral(class) => return class.since(),
             Self::CdiSpi(class) => return class.since(),
             Self::Cdi(class) => return class.since(),
@@ -1127,6 +1162,7 @@ impl Builtin {
                 | http::Class::ResolverConfig | http::Class::BuiltinResolver | http::Class::ResolverConfigImpl) => return 18,
             _ => {}
         }
+        if matches!(self, Self::Text(super::text::Class::ToolProvider)) { return 9; }
         if matches!(self, Self::Text(super::text::Class::ListFormat | super::text::Class::ListStyle | super::text::Class::ListType)) {
             return 22;
         }
@@ -1195,7 +1231,7 @@ impl Builtin {
         if matches!(self, Self::NullInputStream | Self::NullOutputStream) {
             return 11;
         }
-        if matches!(self, Self::Annotation(annotation::Class::BeanProperty | annotation::Class::JavaBean)) {
+        if matches!(self, Self::Annotation(annotation::Class::ConstructorParameters | annotation::Class::ProcessingGenerated | annotation::Class::BeanProperty | annotation::Class::JavaBean)) {
             return 9;
         }
         if self == Self::Annotation(annotation::Class::Serial) {
@@ -1232,7 +1268,7 @@ impl Builtin {
             use super::class_file::Class::*;
             return match class {
                 ClassDesc | MethodTypeDesc | ClassSymbol | MethodSymbol | ConstantDesc
-                | ConstantDescs | DynamicConstantDesc | AnonymousDescriptor | DirectDescriptor
+                | ConstantDescs | DynamicConstantDesc | EnumDesc | AnonymousDescriptor | DirectDescriptor | HandleKind
                 | Constable | TypeDescriptor | OfField | OfMethod => 12,
                 _ => 24,
             };
@@ -1277,6 +1313,8 @@ impl Builtin {
             self,
             Self::Language(
                 language::Class::Module
+                    | language::Class::LayerController
+                    | language::Class::EmptyModuleFinder
                     | language::Class::ModuleLayer
                     | language::Class::Configuration
                     | language::Class::ResolvedModule
@@ -1285,6 +1323,10 @@ impl Builtin {
                     | language::Class::ModuleFinder
                     | language::Class::SystemModuleFinder
                     | language::Class::ModuleReader
+                    | language::Class::Walker
+                    | language::Class::WalkerOption
+                    | language::Class::StackFrame
+                    | language::Class::FrameImpl
                     | language::Class::ArchiveModuleReader
                     | language::Class::ModuleDescriptor
                     | language::Class::ModuleDirective(_)
@@ -1300,6 +1342,7 @@ impl Builtin {
             ) | Self::UnmodifiableModuleException
                 | Self::IllegalCallerException
                 | Self::LayerInstantiationException
+                | Self::ModuleFindException
                 | Self::InaccessibleObjectException
                 | Self::InvalidModuleDescriptorException
         ) {
@@ -1356,7 +1399,8 @@ impl Builtin {
             Self::Language(language::Class::ModuleReferenceImpl) => {
                 Some(Self::Language(language::Class::ModuleReference))
             }
-            Self::Language(language::Class::ModuleModifier(_)) => Some(Self::Enum),
+            Self::Language(language::Class::UnicodeBlock) => Some(Self::Language(language::Class::CharacterSubset)),
+            Self::Language(language::Class::ModuleModifier(_) | language::Class::UnicodeScript | language::Class::WalkerOption) => Some(Self::Enum),
             language::lookup::CLASS_OPTION | language::var_handle::MODE => Some(Self::Enum),
             Self::Language(
                 language::Class::ArrayVarHandle
@@ -1374,9 +1418,10 @@ impl Builtin {
             Self::Annotation(class) => Some(class.parent()),
             Self::Generic(class) => Some(class.parent()),
             Self::Compiler(class) => Some(class.parent()),
-            Self::ClassFileApi(super::class_file::Class::AnonymousDescriptor) => {
+            Self::ClassFileApi(super::class_file::Class::AnonymousDescriptor | super::class_file::Class::EnumDesc) => {
                 Some(Self::ClassFileApi(super::class_file::Class::DynamicConstantDesc))
             }
+            Self::ClassFileApi(super::class_file::Class::HandleKind) => Some(Self::Enum),
             Self::ClassFileApi(_) => Some(Self::Object),
             Self::Collections(class) => Some(class.parent()),
             Self::Streams(class) => Some(class.parent()),
@@ -1430,7 +1475,10 @@ impl Builtin {
             Self::ImageMeta(class) => Some(class.parent()),
             Self::ImageStream(class) => Some(class.parent()),
             Self::Accessibility(class) => Some(class.parent()),
+            Self::WebSocket(class) => Some(class.parent()),
+            Self::WebSocketServer(class) => Some(class.parent()),
             Self::CdiEvent(class) => Some(class.parent()),
+            Self::Transaction(class) => Some(class.parent()),
             Self::CdiLiteral(class) => Some(class.parent()),
             Self::CdiSpi(class) => Some(class.parent()),
             Self::Cdi(class) => Some(class.parent()),
@@ -1544,11 +1592,12 @@ impl Builtin {
             | Self::ValueRange
             | Self::WeekFields
             | Self::ComputedWeekField
+            | Self::JulianFields
             | Self::IsoFields
             | Self::TemporalAdjusters
             | Self::TemporalAdjusterValue
             | Self::Temporal(_) => Some(Self::Object),
-            Self::ChronoField | Self::ChronoUnit | Self::IsoDateUnit => Some(Self::Enum),
+            Self::ChronoField | Self::ChronoUnit | Self::IsoDateUnit | Self::JulianField | Self::IsoField => Some(Self::Enum),
             Self::Exception | Self::Error => Some(Self::Throwable),
             Self::IOError => Some(Self::Error),
             Self::DecodedInput => Some(Self::Document(super::documents::Class::CharacterReader)),
@@ -1639,6 +1688,7 @@ impl Builtin {
             | Self::ContextException
             | Self::IllegalCallerException
             | Self::LayerInstantiationException
+            | Self::ModuleFindException
             | Self::InaccessibleObjectException
             | Self::InvalidModuleDescriptorException
             | Self::MalformedParametersException
@@ -1683,6 +1733,10 @@ impl Builtin {
                 | Self::Temporal(super::temporal::Class::ChronoPeriod)
                 | Self::LocalDate(
                     super::local_date::Class::Date
+                        | super::local_date::Class::MinguoDate
+                        | super::local_date::Class::HijrahDate
+                        | super::local_date::Class::JapaneseDate
+                        | super::local_date::Class::ThaiBuddhistDate
                         | super::local_date::Class::Chrono
                         | super::local_date::Class::Year
                         | super::local_date::Class::YearMonth
@@ -1710,6 +1764,14 @@ impl Builtin {
         if self == Self::WeekFields {
             return super::chrono::week_fields::Method::operation(self, name, descriptor)
                 .map(BuiltinMethod::WeekFields);
+        }
+        if self == Self::IsoField {
+            return super::chrono::iso_field::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::IsoField);
+        }
+        if self == Self::JulianField {
+            return super::chrono::julian::Method::operation(self, name, descriptor)
+                .map(BuiltinMethod::JulianField);
         }
         if self == Self::ComputedWeekField {
             return super::chrono::week_field::Method::operation(self, name, descriptor)
@@ -2018,8 +2080,17 @@ impl Builtin {
         if let Self::Accessibility(class) = self {
             return super::accessibility::Method::find(class, name, descriptor).map(BuiltinMethod::Accessibility);
         }
+        if let Self::WebSocket(class) = self {
+            return super::websocket::Method::find(class, name, descriptor).map(BuiltinMethod::WebSocket);
+        }
+        if let Self::WebSocketServer(class) = self {
+            return super::websocket_server::Method::find(class, name, descriptor).map(BuiltinMethod::WebSocketServer);
+        }
         if let Self::CdiEvent(class) = self {
             return super::cdievent::Method::find(class, name, descriptor).map(BuiltinMethod::CdiEvent);
+        }
+        if let Self::Transaction(class) = self {
+            return super::transaction::Method::find(class, name, descriptor).map(BuiltinMethod::Transaction);
         }
         if let Self::CdiLiteral(class) = self {
             return super::cdiliteral::Method::find(class, name, descriptor).map(BuiltinMethod::CdiLiteral);
@@ -2114,6 +2185,11 @@ impl Builtin {
                     .map(BuiltinMethod::Concurrent);
             }
             Self::Servlet(class) => {
+                if class == servlet::Class::DefaultServlet
+                    && let Some(method) = super::form_url::Method::jstl(name, descriptor)
+                {
+                    return Some(BuiltinMethod::FormUrl(method));
+                }
                 return servlet::Method::find(class, name, descriptor).map(BuiltinMethod::Servlet);
             }
             Self::Nio(class) => {
@@ -2197,7 +2273,12 @@ impl Builtin {
             Self::Enum => {
                 return match (name, descriptor) {
                     ("<init>", "(Ljava/lang/String;I)V") => Some(BuiltinMethod::EnumConstructor),
+                    ("clone", "()Ljava/lang/Object;") => Some(BuiltinMethod::EnumClone),
+                    ("equals", "(Ljava/lang/Object;)Z") => Some(BuiltinMethod::EnumEquals),
+                    ("hashCode", "()I") => Some(BuiltinMethod::EnumHash),
+                    ("finalize", "()V") => Some(BuiltinMethod::EnumFinalize),
                     ("name", "()Ljava/lang/String;") => Some(BuiltinMethod::EnumName),
+                    ("describeConstable", "()Ljava/util/Optional;") => Some(BuiltinMethod::Language(language::Method::EnumDescriptor)),
                     ("toString", "()Ljava/lang/String;") => Some(BuiltinMethod::EnumToString),
                     ("ordinal", "()I") => Some(BuiltinMethod::EnumOrdinal),
                     ("getDeclaringClass", "()Ljava/lang/Class;") => Some(BuiltinMethod::EnumClass),
@@ -2301,6 +2382,7 @@ impl Builtin {
                     ("exit", "(I)V") => Some(BuiltinMethod::Exit),
                     ("currentTimeMillis", "()J") => Some(BuiltinMethod::Clock(false)),
                     ("nanoTime", "()J") => Some(BuiltinMethod::Clock(true)),
+                    ("arraycopy", "(Ljava/lang/Object;ILjava/lang/Object;II)V") => Some(BuiltinMethod::SystemArrayCopy),
                     ("identityHashCode", "(Ljava/lang/Object;)I") => {
                         Some(BuiltinMethod::IdentityHash)
                     }
@@ -2411,7 +2493,8 @@ impl Builtin {
     }
 
     pub fn is_interface(self) -> bool {
-        self.is_marker()
+        matches!(self, Self::Process(super::process::Class::Handle | super::process::Class::Info))
+            || self.is_marker()
             || matches!(self,Self::Serialization(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(
                 self,
@@ -2427,6 +2510,7 @@ impl Builtin {
                     | Self::Sam(_)
                     | Self::Language(
                         language::Class::CharSequence
+                            | language::Class::StackFrame
                             | language::Class::Template
                             | language::Class::TemplateProcessor
                             | language::Class::TemplateLinkage
@@ -2462,7 +2546,10 @@ impl Builtin {
             || matches!(self, Self::ImageMeta(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::ImageStream(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Accessibility(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::WebSocket(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::WebSocketServer(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::CdiEvent(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Transaction(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::CdiLiteral(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::CdiSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Cdi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2530,7 +2617,7 @@ impl Builtin {
             || matches!(self, Self::Writer(super::writers::Class::Appendable))
             || matches!(
                 self,
-                Self::Text(super::text::Class::CharacterIterator | super::text::Class::AttributedIterator | super::text::Class::MatchResult)
+                Self::Text(super::text::Class::ToolProvider | super::text::Class::CharacterIterator | super::text::Class::AttributedIterator | super::text::Class::MatchResult)
             )
             || matches!(self, Self::NioPath(class)
                 if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2672,6 +2759,11 @@ pub(super) enum BuiltinMethod {
     Boxing(boxing::Method),
     Language(language::Method),
     EnumConstructor,
+    EnumClone,
+    EnumEquals,
+    EnumHash,
+    EnumFinalize,
+    SystemArrayCopy,
     EnumName,
     EnumToString,
     EnumOrdinal,
@@ -2703,6 +2795,8 @@ pub(super) enum BuiltinMethod {
     TemporalDefault(super::temporal::DefaultMethod),
     WeekFields(super::chrono::week_fields::Method),
     ComputedWeekField(super::chrono::week_field::Method),
+    JulianField(super::chrono::julian::Method),
+    IsoField(super::chrono::iso_field::Method),
     IsoDateUnit(super::chrono::week_unit::Method),
     ZonedDateTime(
         super::zoned_date_time::Class,
@@ -2748,7 +2842,10 @@ pub(super) enum BuiltinMethod {
     ImageMeta(super::imagemeta::Method),
     ImageStream(super::imagestream::Method),
     Accessibility(super::accessibility::Method),
+    WebSocket(super::websocket::Method),
+    WebSocketServer(super::websocket_server::Method),
     CdiEvent(super::cdievent::Method),
+    Transaction(super::transaction::Method),
     CdiLiteral(super::cdiliteral::Method),
     CdiSpi(super::cdi::spi::Method),
     Cdi(super::cdi::Method),
@@ -2810,11 +2907,16 @@ impl BuiltinMethod {
         }
         self.since() <= release
             && !matches!(self, Self::Concurrent(method) if !method.available(release))
+            && !matches!(self, Self::Unsupported(method) if !method.available(release))
             && !matches!(self, Self::Language(language::Method::Scoped(method)) if method.preview_only() && release >= 25)
     }
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::Throwable(method) => method.since(),
+            Self::Process(super::process::Method::Handle(_) | super::process::Method::Pipeline) => 9,
+            Self::Process(super::process::Method::DurationWait) => 24,
+            Self::Process(super::process::Method::Text(..)) => 17,
             Self::Unsupported(method) => method.since(),
             Self::Jgss(method) => method.since(),
             Self::Catalog(method) => method.since(),
@@ -2839,7 +2941,10 @@ impl BuiltinMethod {
             Self::ImageMeta(method) => method.since(),
             Self::ImageStream(method) => method.since(),
             Self::Accessibility(method) => method.since(),
+            Self::WebSocket(_) => 8,
+            Self::WebSocketServer(_) => 8,
             Self::CdiEvent(method) => method.since(),
+            Self::Transaction(method) => method.since(),
             Self::CdiLiteral(method) => method.since(),
             Self::CdiSpi(method) => method.since(),
             Self::Cdi(method) => method.since(),
@@ -2873,8 +2978,11 @@ impl BuiltinMethod {
             )) => 20,
             Self::OutputStream(servlet::output::Method::NullFactory) => 11,
             Self::InvokeProxyDefault => 16,
+            Self::LegacyTimeZone(super::legacy_time_zone::Method::Available { stream: true, .. }) => 25,
             Self::ZonedDateTime(_, method) => method.since(),
             Self::Instant(method) => method.since(),
+            Self::StringBuilder(builder::Method::Repeat(_)) | Self::StringBuffer(builder::Method::Repeat(_)) => 21,
+            Self::StringBuilder(builder::Method::Compare(_)) | Self::StringBuffer(builder::Method::Compare(_)) => 11,
             Self::Boxing(method) => method.since(),
             Self::LocalDate(kind, method) => method.since(*kind),
             Self::LocalTime(method) => method.since(),
@@ -2999,6 +3107,12 @@ impl BuiltinMethod {
         if let Self::WeekFields(method) = self {
             return method.access();
         }
+        if let Self::IsoField(method) = self {
+            return method.access();
+        }
+        if let Self::JulianField(method) = self {
+            return method.access();
+        }
         if let Self::ComputedWeekField(method) = self {
             return method.access();
         }
@@ -3025,8 +3139,8 @@ impl BuiltinMethod {
         }
         if matches!(
             self,
-            Self::StringBuilder(builder::Method::AppendBridge(_))
-                | Self::StringBuffer(builder::Method::AppendBridge(_))
+            Self::StringBuilder(builder::Method::AppendBridge(_) | builder::Method::Compare(true))
+                | Self::StringBuffer(builder::Method::AppendBridge(_) | builder::Method::Compare(true))
         ) {
             return PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC;
         }
@@ -3059,9 +3173,15 @@ impl BuiltinMethod {
         ) {
             return PROTECTED;
         }
+        if matches!(self, Self::EnumClone | Self::EnumFinalize) {
+            return PROTECTED | FINAL;
+        }
+        if matches!(self, Self::IdentityHash | Self::SystemArrayCopy) {
+            return PUBLIC | STATIC | crate::java::classfile::NATIVE;
+        }
         if matches!(
             self,
-            Self::EnumName | Self::EnumOrdinal | Self::EnumClass | Self::EnumCompare(false)
+            Self::EnumEquals | Self::EnumHash | Self::EnumName | Self::EnumOrdinal | Self::EnumClass | Self::EnumCompare(false)
         ) {
             return PUBLIC | FINAL;
         }
@@ -3295,7 +3415,16 @@ impl BuiltinMethod {
         if let Self::Accessibility(method) = self {
             return method.access();
         }
+        if let Self::WebSocket(method) = self {
+            return method.access();
+        }
+        if let Self::WebSocketServer(method) = self {
+            return method.access();
+        }
         if let Self::CdiEvent(method) = self {
+            return method.access();
+        }
+        if let Self::Transaction(method) = self {
             return method.access();
         }
         if let Self::CdiLiteral(method) = self {
@@ -3384,7 +3513,6 @@ impl BuiltinMethod {
                     | Self::Clock(_)
                     | Self::RequireNonNull
                     | Self::EnumValueOf
-                    | Self::IdentityHash
             ) {
                 STATIC
             } else {

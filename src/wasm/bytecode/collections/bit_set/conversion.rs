@@ -9,6 +9,7 @@ pub(in crate::wasm::bytecode) enum Input {
     Longs,
     Bytes,
     Buffer,
+    LongBuffer,
 }
 
 pub(super) fn clone_set<R: Read + Seek>(
@@ -192,14 +193,21 @@ pub(super) fn from<R: Read + Seek>(
     let null_message = match input {
         Input::Longs => "Cannot read the array length because \"longs\" is null",
         Input::Bytes => "Cannot read the array length because \"array\" is null",
+        Input::LongBuffer => "Cannot invoke \"java.nio.LongBuffer.slice()\" because \"lb\" is null",
         Input::Buffer => "Cannot invoke \"java.nio.ByteBuffer.slice()\" because \"bb\" is null",
     };
     nonnull_argument(0, null_message, linker, code);
-    let get_byte = if matches!(input, Input::Buffer) {
-        let buffer = Builtin::Nio(nio::Class::ByteBuffer);
-        let slice = virtual_call(buffer, "slice", "()Ljava/nio/ByteBuffer;", linker)?;
+    let words = matches!(input, Input::Longs | Input::LongBuffer);
+    let get = if matches!(input, Input::Buffer | Input::LongBuffer) {
+        let (buffer, descriptor, read) = if words {
+            (nio::Class::LongBuffer, "()Ljava/nio/LongBuffer;", "(I)J")
+        } else {
+            (nio::Class::ByteBuffer, "()Ljava/nio/ByteBuffer;", "(I)B")
+        };
+        let buffer = Builtin::Nio(buffer);
+        let slice = virtual_call(buffer, "slice", descriptor, linker)?;
         let remaining = virtual_call(Builtin::Nio(nio::Class::Buffer), "remaining", "()I", linker)?;
-        let get = virtual_call(buffer, "get", "(I)B", linker)?;
+        let get = virtual_call(buffer, "get", read, linker)?;
         code.extend([
             W::LocalGet(0),
             W::Call(slice),
@@ -221,7 +229,7 @@ pub(super) fn from<R: Read + Seek>(
     };
     let load = |index: &[W<'static>], code: &mut Vec<W<'static>>| {
         code.push(W::LocalGet(0));
-        if !matches!(input, Input::Buffer) {
+        if get.is_none() {
             code.push(cast(if matches!(input, Input::Longs) {
                 layout.words
             } else {
@@ -232,7 +240,7 @@ pub(super) fn from<R: Read + Seek>(
         code.push(match input {
             Input::Longs => W::ArrayGet(layout.words),
             Input::Bytes => W::ArrayGetU(bytes),
-            Input::Buffer => W::Call(get_byte.expect("ByteBuffer.get")),
+            Input::Buffer | Input::LongBuffer => W::Call(get.expect("buffer getter")),
         });
     };
 
@@ -245,7 +253,7 @@ pub(super) fn from<R: Read + Seek>(
         W::BrIf(1),
     ]);
     load(&[W::LocalGet(LENGTH), W::I32Const(1), W::I32Sub], code);
-    if matches!(input, Input::Longs) {
+    if words {
         code.push(W::I64Eqz);
     } else {
         code.push(W::I32Eqz);
@@ -253,7 +261,7 @@ pub(super) fn from<R: Read + Seek>(
     code.extend([W::I32Eqz, W::BrIf(1)]);
     step(LENGTH, -1, code);
     code.extend([W::Br(0), W::End, W::End, W::LocalGet(LENGTH)]);
-    if !matches!(input, Input::Longs) {
+    if !words {
         code.extend([W::I32Const(7), W::I32Add, W::I32Const(3), W::I32ShrU]);
     }
     code.extend([
@@ -272,6 +280,22 @@ pub(super) fn from<R: Read + Seek>(
             W::LocalGet(LENGTH),
             layout.array_copy(),
         ]);
+    } else if words {
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(CURSOR),
+            W::LocalGet(COUNT),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(STORAGE),
+            cast(layout.words),
+            W::LocalGet(CURSOR),
+        ]);
+        load(&[W::LocalGet(CURSOR)], code);
+        code.push(W::ArraySet(layout.words));
+        step(CURSOR, 1, code);
+        code.extend([W::Br(0), W::End, W::End]);
     } else {
         code.extend([
             W::Block(BlockType::Empty),

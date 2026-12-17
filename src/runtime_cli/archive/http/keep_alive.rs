@@ -20,7 +20,7 @@ use wasmtime_wasi::runtime::{self, AbortOnDropJoinHandle};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody};
 
 use super::{
-    local_address::{self, LocalAddress},
+    local_address::{self, SocketOptions},
     proxy,
 };
 use crate::runtime_cli::{
@@ -276,7 +276,7 @@ impl Pool {
     pub(super) async fn acquire(
         &self,
         origin: &Authority,
-        local: Option<LocalAddress>,
+        local: Option<SocketOptions>,
         options: RequestOptions,
         settings: &expect::Settings,
     ) -> Result<Connection, Error> {

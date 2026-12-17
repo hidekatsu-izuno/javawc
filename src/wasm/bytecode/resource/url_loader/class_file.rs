@@ -134,6 +134,20 @@ pub(super) fn find<R: Read + Seek>(
         field(cursor, resource_cursor::WEB_SOURCE, CURSOR, code);
         code.extend([W::LocalSet(CODE_SOURCE), W::End]);
     }
+    // An agent path owns the URLs, but the application loader owns the
+    // package, sealing checks, protection domain and class definition.
+    if linker.classes.has_launcher_agent() && linker.classes.system_loader().is_none() {
+        code.extend([
+            W::LocalGet(0),
+            W::GlobalGet(super::super::agent_path::path(true, linker)),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::Call(linker.loader(SYSTEM)),
+            W::LocalSet(0),
+            W::End,
+        ]);
+    }
+
     let dot = virtual_call(Builtin::String, "lastIndexOf", "(I)I", linker)?;
     let substring = virtual_call(
         Builtin::String,

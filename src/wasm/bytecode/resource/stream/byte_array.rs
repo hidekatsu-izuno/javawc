@@ -6,10 +6,10 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 use super::{Body, Builtin, Linker, StreamMethod, buffer_capacity, check_buffer, exceptions};
 use crate::wasm::bytecode::documents::field;
 
-const ARRAY: u32 = 0;
-const POSITION: u32 = 1;
-const END: u32 = 2;
-const MARK: u32 = 3;
+pub(in crate::wasm::bytecode) const ARRAY: u32 = 0;
+pub(in crate::wasm::bytecode) const POSITION: u32 = 1;
+pub(in crate::wasm::bytecode) const END: u32 = 2;
+pub(in crate::wasm::bytecode) const MARK: u32 = 3;
 
 pub(super) fn emit<R: Read + Seek>(
     method: StreamMethod,

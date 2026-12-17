@@ -2,7 +2,20 @@
 //! binary transparency and incremental octree reduction before GIF LZW.
 use super::*;
 use gif::{Encoder, Frame};
-use javawc::wasm::archive_runtime::image_storage::GRAY_INDEXED;
+use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2, GRAY4};
+
+const fn gray_table<const N: usize>() -> [u8; N] {
+    let mut table = [0; N];
+    let mut i = 0;
+    while i < N {
+        table[i] = ((i / 3) * 255 / (N / 3 - 1)) as u8;
+        i += 1;
+    }
+    table
+}
+
+const FOUR_GRAYS: [u8; 12] = gray_table();
+const SIXTEEN_GRAYS: [u8; 48] = gray_table();
 
 pub(super) const PASSES: [(usize, usize); 4] = [(0, 8), (4, 8), (2, 4), (1, 2)];
 
@@ -136,6 +149,10 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
         6
     } else if table == [0, 0, 0, 255, 255, 255] {
         12
+    } else if table == FOUR_GRAYS {
+        GRAY2
+    } else if table == SIXTEEN_GRAYS {
+        GRAY4
     } else if table == gray_png::DEFAULT_PALETTE.as_slice() {
         13
     } else if table == gray_png::GRAYS.as_slice() {
@@ -144,7 +161,7 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
         5
     };
     for (index, &[r, g, b]) in table.as_chunks::<3>().0.iter().enumerate() {
-        if matches!(kind, 12 | 13 | GRAY_INDEXED) {
+        if matches!(kind, 12 | 13 | GRAY2 | GRAY4 | GRAY_INDEXED) {
             colors[index] = index as i32;
             continue;
         }
@@ -394,6 +411,8 @@ pub(super) fn encode_samples(
     let table: &[u8] = match kind {
         10 | GRAY_INDEXED => gray_png::GRAYS.as_slice(),
         12 => &[0, 0, 0, 255, 255, 255],
+        GRAY2 => &FOUR_GRAYS,
+        GRAY4 => &SIXTEEN_GRAYS,
         13 => gray_png::DEFAULT_PALETTE.as_slice(),
         _ => return None,
     };

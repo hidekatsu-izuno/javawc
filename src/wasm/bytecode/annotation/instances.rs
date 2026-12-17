@@ -460,7 +460,8 @@ pub(in crate::wasm::bytecode) fn platform_default(
 ) -> Option<AnnotationValue> {
     match (builtin, name) {
         (Builtin::Annotation(Class::Jakarta(class)), name) => class.default_value(name),
-        (Builtin::Annotation(Class::Deprecated), "since") => {
+        (Builtin::Annotation(Class::ProcessingGenerated), "date" | "comments")
+        | (Builtin::Annotation(Class::Deprecated), "since") => {
             Some(AnnotationValue::String(Vec::new()))
         }
         (Builtin::Annotation(Class::Deprecated), "forRemoval") => {
@@ -478,7 +479,7 @@ pub(in crate::wasm::bytecode) fn platform_default(
         | (Builtin::Annotation(Class::JavaBean), "defaultProperty" | "defaultEventSet") => {
             Some(AnnotationValue::String(Vec::new()))
         }
-        (Builtin::Annotation(Class::BeanTransient), "value") => {
+        (Builtin::Annotation(Class::BeanTransient | Class::MXBean), "value") => {
             Some(AnnotationValue::Boolean(true))
         }
         _ => None,

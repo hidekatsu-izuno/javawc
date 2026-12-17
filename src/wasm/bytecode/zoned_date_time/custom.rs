@@ -306,7 +306,7 @@ pub(super) fn emit<R: Read + Seek>(
 
 // Input stack is the chronology and instant. Resolve the offset before
 // asking the chronology to rebuild the local date in the target zone.
-pub(super) fn from_instant<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn from_instant<R: Read + Seek>(
     zone: u32,
     resolved: u32,
     linker: &mut Linker<R>,

@@ -103,14 +103,14 @@ impl Method {
                 drain(subscription, 2, None, 3, linker, &mut code)?;
                 exceptions::close_catch(&mut code);
                 close_and_rethrow(subscription, 2, 4, linker, &mut code);
-                vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]
+                vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32]
             }
             Self::Request => {
                 exceptions::open_catch(&mut code);
                 drain(class, 0, Some(1), 2, linker, &mut code)?;
                 exceptions::close_catch(&mut code);
                 close_and_rethrow(class, 0, 3, linker, &mut code);
-                vec![ValType::I32, PAYLOAD, PAYLOAD]
+                vec![ValType::I32, PAYLOAD, ValType::I32]
             }
             Self::Cancel => {
                 file_handle(class, 0, &mut code);
@@ -184,14 +184,14 @@ fn drain<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let data = event + 1;
-    let template = data + 1;
+    let count = data + 1;
     let bytes = linker.classes.load("[B")?;
     let wrap = linker.call(
         class,
         &MethodRef {
             class: "java/nio/ByteBuffer".into(),
             name: "wrap".into(),
-            descriptor: "([B)Ljava/nio/ByteBuffer;".into(),
+            descriptor: "([BII)Ljava/nio/ByteBuffer;".into(),
         },
         false,
     )?;
@@ -207,19 +207,16 @@ fn drain<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::Return,
         W::End,
-        W::ArrayNewFixed {
-            array_type_index: bytes,
-            array_size: 0,
-        },
-        W::LocalSet(template),
         W::Loop(BlockType::Empty),
     ]);
     file_handle(class, subscription, code);
+    code.extend(super::emit::buffer_size(linker));
     code.extend([
-        W::LocalGet(template),
+        W::ArrayNewDefault(bytes),
+        W::LocalTee(data),
         W::RefCastNonNull(HeapType::Concrete(bytes)),
-        W::Call(linker.import(Import::ReadHttpFile)),
-        W::LocalSet(data),
+        W::Call(linker.import(Import::ReadHttpFileInto)),
+        W::LocalSet(count),
         W::LocalTee(event),
         W::I32Eqz,
         W::If(BlockType::Empty),
@@ -233,6 +230,8 @@ fn drain<R: Read + Seek>(
     field(class, SUBSCRIBER, subscription, code);
     code.extend([
         W::LocalGet(data),
+        W::I32Const(0),
+        W::LocalGet(count),
         W::Call(wrap),
         W::Call(next),
         W::Br(1),

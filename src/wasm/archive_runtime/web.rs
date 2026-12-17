@@ -1,5 +1,7 @@
 //! Binary metadata for the embedded web document root.
 
+mod mime_types;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::str;
@@ -21,7 +23,11 @@ pub fn resource_address(archive: Option<&str>, member: &str) -> String {
     let mut address = String::from("jar:");
     address.push_str(&deployment_address(archive));
     address.push_str("!/");
-    encode_member(&mut address, member);
+    if archive.is_some_and(|path| path.ends_with('/')) {
+        encode_member(&mut address, member);
+    } else {
+        encode_jar_entry(&mut address, member);
+    }
     address
 }
 
@@ -63,6 +69,38 @@ pub fn context_path(path: &str) -> String {
     let mut encoded = String::with_capacity(path.len());
     encode_path(&mut encoded, path);
     encoded
+}
+
+// ParseUtil.encodePath escapes each Java char independently, including
+// the two surrogate code units of a supplementary character.
+pub fn encode_jar_entry(output: &mut String, member: &str) {
+    for unit in member.encode_utf16() {
+        match unit {
+            0x21..=0x7e if !br#"=;?#<>%"{}|\^[]`"#.contains(&(unit as u8)) => {
+                output.push(char::from(unit as u8));
+            }
+            0..=0x7f => write!(output, "%{unit:02x}").unwrap(),
+            0x80..=0x7ff => {
+                write!(
+                    output,
+                    "%{:02x}%{:02x}",
+                    0xc0 | (unit >> 6),
+                    0x80 | (unit & 63)
+                )
+                .unwrap();
+            }
+            _ => {
+                write!(
+                    output,
+                    "%{:02x}%{:02x}%{:02x}",
+                    0xe0 | (unit >> 12),
+                    0x80 | ((unit >> 6) & 63),
+                    0x80 | (unit & 63)
+                )
+                .unwrap();
+            }
+        }
+    }
 }
 
 // JAR handlers receive a literal '$' in nested class names.
@@ -437,11 +475,24 @@ impl Resources {
     }
 
     pub fn mime_type(&self, path: &str) -> &str {
-        let suffix = extension(path).to_ascii_lowercase();
-        self.mime_types
-            .iter()
-            .find(|(extension, _)| extension == &suffix)
-            .map_or_else(|| default_type(&suffix), |(_, mime)| mime.as_str())
+        let suffix = extension(path);
+        if suffix.is_empty() {
+            return "";
+        }
+        let lowercase;
+        let suffix = if suffix.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            lowercase = suffix.to_ascii_lowercase();
+            lowercase.as_str()
+        } else {
+            suffix
+        };
+        if let Some((_, mime)) = self.mime_types.iter().find(|(key, _)| key == suffix) {
+            return mime;
+        }
+        let defaults = mime_types::DEFAULTS;
+        defaults
+            .binary_search_by_key(&suffix, |&(key, _)| key)
+            .map_or("", |i| defaults[i].1)
     }
 }
 
@@ -451,27 +502,6 @@ pub fn extension(path: &str) -> &str {
         .unwrap()
         .rsplit_once('.')
         .map_or("", |(_, suffix)| suffix)
-}
-
-fn default_type(extension: &str) -> &'static str {
-    match extension {
-        "htm" | "html" => "text/html",
-        "txt" => "text/plain",
-        "css" => "text/css",
-        "csv" => "text/csv",
-        "js" | "mjs" => "text/javascript",
-        "json" => "application/json",
-        "xml" => "application/xml",
-        "png" => "image/png",
-        "gif" => "image/gif",
-        "jpg" | "jpeg" => "image/jpeg",
-        "svg" => "image/svg+xml",
-        "webp" => "image/webp",
-        "wasm" => "application/wasm",
-        "pdf" => "application/pdf",
-        "bin" => "application/octet-stream",
-        _ => "",
-    }
 }
 
 fn write_length(output: &mut Vec<u8>, length: usize) -> Result<()> {

@@ -33,7 +33,13 @@ pub(in crate::runtime_cli) type PushResponse =
 pub(in crate::runtime_cli) type PushHandler = Arc<dyn Fn(Request<()>, PushResponse) + Send + Sync>;
 
 pub(in crate::runtime_cli) fn wants_push(request: &Request<WasiBody>) -> bool {
-    request.extensions().get::<PushHandler>().is_some()
+    request
+        .extensions()
+        .get::<crate::runtime_cli::http_tls::h2_settings::ReceiveSettings>()
+        .map_or_else(
+            || request.extensions().get::<PushHandler>().is_some(),
+            |settings| settings.enable_push,
+        )
 }
 
 pub(super) struct PushContext {

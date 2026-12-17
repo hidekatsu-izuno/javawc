@@ -49,11 +49,38 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::StringJavaLiteral.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray| {
+            let text = units(&mut caller, &input)?;
+            char_array(&mut caller, &input, java_literal(&text))
+        },
+    )?;
+    // Keep the nullable result for archives compiled before diagnostics.
+    linker.func_wrap(
+        MODULE,
         Import::StringEscapes.name(),
         |mut caller: Caller<'_, T>, input: GuestArray| {
             escapes(&units(&mut caller, &input)?)
+                .ok()
                 .map(|out| char_array(&mut caller, &input, out))
                 .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::StringTranslateEscapes.name(),
+        |mut caller: Caller<'_, T>, input: GuestArray| -> Result<(i32, GuestArray)> {
+            let (invalid, output) = match escapes(&units(&mut caller, &input)?) {
+                Ok(text) => (0, text),
+                Err(unit) => {
+                    // Java formats %c as a single UTF-16 unit, even for a surrogate.
+                    let mut message: Vec<_> = "Invalid escape sequence: \\".encode_utf16().collect();
+                    message.push(unit);
+                    message.extend(format!(" \\\\u{unit:04X}").encode_utf16());
+                    (1, message)
+                }
+            };
+            Ok((invalid, char_array(&mut caller, &input, output)?))
         },
     )?;
     linker.func_wrap(
@@ -263,7 +290,39 @@ fn indent(input: &[u16], n: i32, strip: bool, max_units: usize) -> Option<Vec<u1
     Some(out)
 }
 
-fn escapes(input: &[u16]) -> Option<Vec<u16>> {
+// StringEditor emits a Java source literal per UTF-16 code unit, including
+// separate escapes for both halves of supplementary characters.
+fn java_literal(text: &[u16]) -> Vec<u16> {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut out = Vec::with_capacity(text.len() + 2);
+    out.push(34);
+    for &ch in text {
+        let escaped = match ch {
+            8 => b'b',
+            9 => b't',
+            10 => b'n',
+            12 => b'f',
+            13 => b'r',
+            34 | 92 => ch as u8,
+            32..=126 => {
+                out.push(ch);
+                continue;
+            }
+            _ => {
+                out.extend([92, 117]);
+                for shift in [12, 8, 4, 0] {
+                    out.push(u16::from(HEX[((ch >> shift) & 15) as usize]));
+                }
+                continue;
+            }
+        };
+        out.extend([92, u16::from(escaped)]);
+    }
+    out.push(34);
+    out
+}
+
+fn escapes(input: &[u16]) -> std::result::Result<Vec<u16>, u16> {
     let mut it = input.iter().copied().peekable();
     let mut out = Vec::with_capacity(input.len());
     while let Some(c) = it.next() {
@@ -271,7 +330,8 @@ fn escapes(input: &[u16]) -> Option<Vec<u16>> {
             out.push(c);
             continue;
         }
-        let escaped = u8::try_from(it.next()?).ok()?;
+        let unit = it.next().unwrap_or(0);
+        let escaped = u8::try_from(unit).map_err(|_| unit)?;
         out.push(match escaped {
             b'b' => 8,
             b't' => 9,
@@ -295,8 +355,8 @@ fn escapes(input: &[u16]) -> Option<Vec<u16>> {
                 }
                 value
             }
-            _ => return None,
+            _ => return Err(unit),
         });
     }
-    Some(out)
+    Ok(out)
 }

@@ -16,6 +16,9 @@ public class ModuleClassLookupProbe {
         Class<?> fromModule = Class.forName(compiler, "javax.tools.SimpleJavaFileObject");
         System.out.println(fromModule.getName());
         System.out.println(fromModule.getModule() == compiler);
+        Class<?> array = Class.forName("[Ljavax.tools.DiagnosticCollector;", false, compiler.getClassLoader());
+        System.out.println(array.getComponentType().getName());
+        System.out.println(array.getComponentType().getModule() == compiler);
         System.out.println(Class.forName(base, "javax.tools.SimpleJavaFileObject") == null);
         System.out.println(Class.forName(compiler, "no.SuchClass") == null);
         System.out.println(Class.forName(app, "[Ljava.lang.String;") == null);

@@ -785,12 +785,12 @@ fn write<R: Read + Seek>(
         field(image, 2, 0, b);
         b.extend([W::I32Const(1), W::I32Sub, W::I32Const(7), W::I32LtU]);
     };
-    color(code);
     field(image, 2, 0, code);
     code.extend([
+        W::I32Const(1),
+        W::I32Sub,
         W::I32Const(10),
-        W::I32Eq,
-        W::I32Or,
+        W::I32LtU,
         W::If(BlockType::Result(ValType::I32)),
     ]);
     named(&["jpeg", "jpg", "JPEG", "JPG"], linker, code);
@@ -833,6 +833,21 @@ fn write<R: Read + Seek>(
             W::End,
         ]);
     }
+    // BMP can pack opaque RGB, gray and indexed samples directly.
+    named(&["bmp", "BMP"], linker, code);
+    code.push(W::If(BlockType::Empty));
+    field(image, 2, 0, code);
+    code.extend([
+        W::I32Const(crate::wasm::archive_runtime::image_storage::GRAY_ALPHA8),
+        W::I32Sub,
+        W::I32Const(2),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+        W::I32Const(4),
+        W::LocalSet(status),
+        W::End,
+        W::End,
+    ]);
     // Indexed and byte-gray GIFs already contain one sample per pixel.
     field(image, 2, 0, code);
     code.extend([W::I32Const(GRAY_INDEXED), W::I32Eq]);
@@ -840,8 +855,8 @@ fn write<R: Read + Seek>(
     code.extend([
         W::I32Const(12),
         W::I32Sub,
-        W::I32Const(2),
-        W::I32LtU,
+        W::I32Const(GRAY4 - 12),
+        W::I32LeU,
         W::I32Or,
     ]);
     field(image, 2, 0, code);
@@ -901,7 +916,7 @@ fn write<R: Read + Seek>(
         W::End,
         W::End,
     ]);
-    // JPEG and GIF have no tiles. TIFF does not use BMP orientation or progressive
+    // JPEG, BMP and GIF have no tiles. TIFF does not use BMP orientation or progressive
     // passes. Reuse the corresponding pair of slots for stride and base.
     for (index, slot) in [(1, 4), (2, 5)] {
         code.extend([

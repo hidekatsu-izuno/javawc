@@ -17,6 +17,20 @@ public class HttpContentTypeProbe {
     public static void main(String[] args) throws Exception {
         HttpClient client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
                 .proxy(HttpClient.Builder.NO_PROXY).build();
+        URI uri = URI.create("http://127.0.0.1:" + args[0] + "/charset");
+        for (String[] sample : new String[][]{
+                {"utf8", ""}, {"utf8", "UTF-8"}, {"utf8", "unknown"},
+                {"utf16", "UTF-16BE"}, {"bom", "UTF-8"}, {"cesu", "CESU-8"}}) {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(uri).header("X-Sample", sample[0]);
+            if (!sample[1].isEmpty()) builder.header("X-Parameters", "charset=" + sample[1]);
+            HttpRequest request = builder.build();
+            String text = client.send(request, HttpResponse.BodyHandlers.ofString()).body();
+            String async = client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join().body();
+            try (var lines = client.send(request, HttpResponse.BodyHandlers.ofLines()).body()) {
+                System.out.println(sample[0] + "/" + sample[1] + " " + units(text)
+                        + " " + units(async) + " " + units(lines.findFirst().get()));
+            }
+        }
         String[] parameters = {
             "charset=ISO-8859-1", "CHARSET=\"ISO-8859-1\"", "charset = ISO-8859-1",
             "charset= ISO-8859-1", "charset =ISO-8859-1", "charset=ISO-8859-1; format=flowed",
@@ -32,7 +46,7 @@ public class HttpContentTypeProbe {
             "charset=default", "charset=ISO_8859-1:1987"
         };
         for (String value : parameters) {
-            HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + args[0] + "/charset"))
+            HttpRequest request = HttpRequest.newBuilder(uri)
                     .header("X-Parameters", value).build();
             String text = client.send(request, HttpResponse.BodyHandlers.ofString()).body();
             String async = client.sendAsync(request, HttpResponse.BodyHandlers.ofString()).join().body();

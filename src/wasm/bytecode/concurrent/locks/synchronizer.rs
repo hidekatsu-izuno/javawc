@@ -3,7 +3,7 @@
 use super::*;
 use crate::wasm::bytecode::boxing::Primitive;
 
-const AQS: Builtin = Builtin::Concurrent(QueuedSynchronizer);
+const LONG: Builtin = Builtin::Concurrent(LongSynchronizer);
 const THREAD: &str = "()Ljava/lang/Thread;";
 const SET_THREAD: &str = "(Ljava/lang/Thread;)V";
 const TEST_STATE: &str = "(I)Z";
@@ -14,6 +14,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode::concurrent) enum Method {
     Init,
+    LongInit,
     Owner(bool),
     State(bool),
     CompareState,
@@ -45,22 +46,33 @@ impl Method {
         (QueuedSynchronizer, "acquireInterruptibly" | "acquireSharedInterruptibly", "(I)V") => Self::Acquire(name == "acquireSharedInterruptibly", Acquire::Interruptibly),
         (QueuedSynchronizer, "tryAcquireNanos" | "tryAcquireSharedNanos", "(IJ)Z") => Self::Acquire(name == "tryAcquireSharedNanos", Acquire::Timed),
         (QueuedSynchronizer, "release" | "releaseShared", TEST_STATE) => Self::Release(name == "releaseShared"),
-        (QueuedSynchronizer, "hasQueuedThreads" | "hasContended", "()Z") => Self::HasQueued(name == "hasContended"),
-        (QueuedSynchronizer, "getFirstQueuedThread", THREAD) => Self::FirstQueued,
-        (QueuedSynchronizer, "isQueued", "(Ljava/lang/Thread;)Z") => Self::IsQueued,
-        (QueuedSynchronizer, "hasQueuedPredecessors", "()Z") => Self::Predecessor,
-        (QueuedSynchronizer, "getQueueLength", "()I") => Self::QueueLength,
-        (QueuedSynchronizer, "getQueuedThreads", COLLECTION) => Self::Queued(None),
-        (QueuedSynchronizer, "getExclusiveQueuedThreads", COLLECTION) => Self::Queued(Some(false)),
-        (QueuedSynchronizer, "getSharedQueuedThreads", COLLECTION) => Self::Queued(Some(true)),
-        (QueuedSynchronizer, "toString", "()Ljava/lang/String;") => Self::Text,
+        (LongSynchronizer, "<init>", "()V") => Self::LongInit,
+        (LongSynchronizer, "getState", "()J") => Self::State(false),
+        (LongSynchronizer, "setState", "(J)V") => Self::State(true),
+        (LongSynchronizer, "compareAndSetState", "(JJ)Z") => Self::CompareState,
+        (LongSynchronizer, "tryAcquire" | "tryRelease" | "tryReleaseShared", "(J)Z") => Self::Unsupported,
+        (LongSynchronizer, "tryAcquireShared", "(J)J") => Self::Unsupported,
+        (LongSynchronizer, "isHeldExclusively", "()Z") => Self::Unsupported,
+        (LongSynchronizer, "acquire" | "acquireShared", "(J)V") => Self::Acquire(name == "acquireShared", Acquire::Lock),
+        (LongSynchronizer, "acquireInterruptibly" | "acquireSharedInterruptibly", "(J)V") => Self::Acquire(name == "acquireSharedInterruptibly", Acquire::Interruptibly),
+        (LongSynchronizer, "tryAcquireNanos" | "tryAcquireSharedNanos", "(JJ)Z") => Self::Acquire(name == "tryAcquireSharedNanos", Acquire::Timed),
+        (LongSynchronizer, "release" | "releaseShared", "(J)Z") => Self::Release(name == "releaseShared"),
+        (QueuedSynchronizer | LongSynchronizer, "hasQueuedThreads" | "hasContended", "()Z") => Self::HasQueued(name == "hasContended"),
+        (QueuedSynchronizer | LongSynchronizer, "getFirstQueuedThread", THREAD) => Self::FirstQueued,
+        (QueuedSynchronizer | LongSynchronizer, "isQueued", "(Ljava/lang/Thread;)Z") => Self::IsQueued,
+        (QueuedSynchronizer | LongSynchronizer, "hasQueuedPredecessors", "()Z") => Self::Predecessor,
+        (QueuedSynchronizer | LongSynchronizer, "getQueueLength", "()I") => Self::QueueLength,
+        (QueuedSynchronizer | LongSynchronizer, "getQueuedThreads", COLLECTION) => Self::Queued(None),
+        (QueuedSynchronizer | LongSynchronizer, "getExclusiveQueuedThreads", COLLECTION) => Self::Queued(Some(false)),
+        (QueuedSynchronizer | LongSynchronizer, "getSharedQueuedThreads", COLLECTION) => Self::Queued(Some(true)),
+        (QueuedSynchronizer | LongSynchronizer, "toString", "()Ljava/lang/String;") => Self::Text,
     }
 
     pub(super) fn flags(self) -> u16 {
         match self {
             Self::Init | Self::Unsupported => PROTECTED,
             Self::Owner(_) | Self::State(_) | Self::CompareState => PROTECTED | FINAL,
-            Self::Text => PUBLIC,
+            Self::LongInit | Self::Text => PUBLIC,
             _ => PUBLIC | FINAL,
         }
     }
@@ -71,9 +83,10 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        let layout = Layout::for_type(linker.classes.load_builtin(AQS), linker);
+        let long = linker.classes.builtin(class) == Some(LONG);
+        let layout = Layout::for_type(class, linker);
         Ok(match self {
-            Self::Init => Vec::new(),
+            Self::Init | Self::LongInit => Vec::new(),
             Self::Owner(false) => {
                 code.extend(get(class, OWNER, 0));
                 Vec::new()
@@ -94,7 +107,7 @@ impl Method {
                 code.extend(get(class, DEPTH, 0));
                 code.extend([
                     W::LocalGet(1),
-                    W::I32Eq,
+                    if long { W::I64Eq } else { W::I32Eq },
                     W::If(BlockType::Result(ValType::I32)),
                 ]);
                 store(class, DEPTH, 0, W::LocalGet(2), code);
@@ -112,7 +125,12 @@ impl Method {
                 } else {
                     "tryRelease"
                 };
-                let callback = sync_call(layout.lock, name, TEST_STATE, linker)?;
+                let callback = sync_call(
+                    layout.lock,
+                    name,
+                    if long { "(J)Z" } else { TEST_STATE },
+                    linker,
+                )?;
                 code.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
@@ -206,10 +224,21 @@ fn acquire_sync<R: Read + Seek>(
         now: current + 5,
     };
     let failure = current + 3;
+    let long = linker.classes.builtin(layout.lock) == Some(LONG);
     let callback = if shared {
-        sync_call(layout.lock, "tryAcquireShared", "(I)I", linker)?
+        sync_call(
+            layout.lock,
+            "tryAcquireShared",
+            if long { "(J)J" } else { "(I)I" },
+            linker,
+        )?
     } else {
-        sync_call(layout.lock, "tryAcquire", TEST_STATE, linker)?
+        sync_call(
+            layout.lock,
+            "tryAcquire",
+            if long { "(J)Z" } else { TEST_STATE },
+            linker,
+        )?
     };
     let mut locals = vec![PAYLOAD; 4];
     if timed {
@@ -233,7 +262,7 @@ fn acquire_sync<R: Read + Seek>(
                     W::Block(BlockType::Result(ValType::I32)),
                 ]);
                 exceptions::open_catch(code);
-                invoke_acquire(callback, shared, code);
+                invoke_acquire(callback, shared, long, code);
                 code.push(W::Br(2));
                 exceptions::close_catch(code);
                 code.push(W::LocalSet(failure));
@@ -247,7 +276,7 @@ fn acquire_sync<R: Read + Seek>(
                     W::End,
                 ]);
             } else {
-                invoke_acquire(callback, shared, code);
+                invoke_acquire(callback, shared, long, code);
             }
             Ok(())
         },
@@ -265,7 +294,7 @@ fn sync_call<R: Read + Seek>(
         .virtual_call(
             class,
             &MethodRef {
-                class: AQS.name().into(),
+                class: linker.classes.name(class).into(),
                 name: name.into(),
                 descriptor: descriptor.into(),
             },
@@ -274,9 +303,11 @@ fn sync_call<R: Read + Seek>(
         .0)
 }
 
-fn invoke_acquire(callback: u32, shared: bool, code: &mut Vec<W<'static>>) {
+fn invoke_acquire(callback: u32, shared: bool, long: bool, code: &mut Vec<W<'static>>) {
     code.extend([W::LocalGet(0), W::LocalGet(1), W::Call(callback)]);
-    if shared {
+    if shared && long {
+        code.extend([W::I64Const(0), W::I64GeS]);
+    } else if shared {
         code.extend([W::I32Const(0), W::I32GeS]);
     }
 }
@@ -295,12 +326,24 @@ fn text_with_state<R: Read + Seek>(
         },
         false,
     )?;
+    let long = linker.classes.builtin(layout.lock) == Some(LONG);
     let number = linker.call(
         layout.lock,
         &MethodRef {
-            class: Builtin::Wrapper(Primitive::Int).name().into(),
+            class: Builtin::Wrapper(if long {
+                Primitive::Long
+            } else {
+                Primitive::Int
+            })
+            .name()
+            .into(),
             name: "toString".into(),
-            descriptor: "(I)Ljava/lang/String;".into(),
+            descriptor: if long {
+                "(J)Ljava/lang/String;"
+            } else {
+                "(I)Ljava/lang/String;"
+            }
+            .into(),
         },
         false,
     )?;

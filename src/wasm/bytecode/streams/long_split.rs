@@ -69,7 +69,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ConcatFlags(Kind),
     Comparator(Class),
     ConcatComparator(Kind),
-    Delegate(&'static str, &'static str),
+    Delegate(Class, &'static str, &'static str),
     Capture(Class),
     Box,
     CloseInput,
@@ -131,13 +131,19 @@ impl Method {
         (LongConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Long),
         (IntConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Int),
         (DoubleConcatSplit, "getComparator", COMPARATOR) => Self::ConcatComparator(Kind::Double),
-        (DeferredLongSplit, "tryAdvance", ADVANCE) => Self::Delegate("tryAdvance", ADVANCE),
-        (DeferredLongSplit, "forEachRemaining", EACH) => Self::Delegate("forEachRemaining", EACH),
-        (DeferredLongSplit, "trySplit", LONG_SPLIT) => Self::Delegate("trySplit", LONG_SPLIT),
-        (DeferredLongSplit, "getExactSizeIfKnown", "()J") => Self::Delegate("getExactSizeIfKnown", "()J"),
-        (DeferredLongSplit, "estimateSize", "()J") => Self::Delegate("estimateSize", "()J"),
-        (DeferredLongSplit, "characteristics", "()I") => Self::Delegate("characteristics", "()I"),
-        (DeferredLongSplit, "getComparator", COMPARATOR) => Self::Delegate("getComparator", COMPARATOR),
+        (DeferredIntSplit, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z") => Self::Delegate(class, "tryAdvance", "(Ljava/util/function/IntConsumer;)Z"),
+        (DeferredIntSplit, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V") => Self::Delegate(class, "forEachRemaining", "(Ljava/util/function/IntConsumer;)V"),
+        (DeferredIntSplit, "trySplit", INT_SPLIT) => Self::Delegate(class, "trySplit", INT_SPLIT),
+        (DeferredDoubleSplit, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z") => Self::Delegate(class, "tryAdvance", "(Ljava/util/function/DoubleConsumer;)Z"),
+        (DeferredDoubleSplit, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V") => Self::Delegate(class, "forEachRemaining", "(Ljava/util/function/DoubleConsumer;)V"),
+        (DeferredDoubleSplit, "trySplit", DOUBLE_SPLIT) => Self::Delegate(class, "trySplit", DOUBLE_SPLIT),
+        (DeferredLongSplit, "tryAdvance", ADVANCE) => Self::Delegate(class, "tryAdvance", ADVANCE),
+        (DeferredLongSplit, "forEachRemaining", EACH) => Self::Delegate(class, "forEachRemaining", EACH),
+        (DeferredLongSplit, "trySplit", LONG_SPLIT) => Self::Delegate(class, "trySplit", LONG_SPLIT),
+        (DeferredIntSplit | DeferredDoubleSplit | DeferredLongSplit, "getExactSizeIfKnown", "()J") => Self::Delegate(class, "getExactSizeIfKnown", "()J"),
+        (DeferredIntSplit | DeferredDoubleSplit | DeferredLongSplit, "estimateSize", "()J") => Self::Delegate(class, "estimateSize", "()J"),
+        (DeferredIntSplit | DeferredDoubleSplit | DeferredLongSplit, "characteristics", "()I") => Self::Delegate(class, "characteristics", "()I"),
+        (DeferredIntSplit | DeferredDoubleSplit | DeferredLongSplit, "getComparator", COMPARATOR) => Self::Delegate(class, "getComparator", COMPARATOR),
         (LongSplitCapture, "accept", "(J)V") => Self::Capture(class),
         (DoubleSplitCapture, "accept", "(D)V") => Self::Capture(class),
         (StreamSupport, "doubleStream", DOUBLE_SUPPORT) => Self::Support(Stage::DoubleSpliterator,false),
@@ -258,20 +264,18 @@ impl Method {
             Self::ConcatComparator(kind) => {
                 concat::comparator(kind, linker, &mut code)?;
             }
-            Self::Delegate(name, descriptor) => {
-                code.extend([
-                    W::LocalGet(0),
-                    W::Call(linker.stream_helper(Helper::ResolveLongSplit)),
-                ]);
+            Self::Delegate(kind, name, descriptor) => {
+                let (resolve, owner) = match kind {
+                    DeferredIntSplit => (Helper::ResolveIntSplit, collections::Class::IntSpliterator.name()),
+                    DeferredDoubleSplit => (Helper::ResolveDoubleSplit, collections::Class::DoubleSpliterator.name()),
+                    DeferredLongSplit => (Helper::ResolveLongSplit, LongSpliterator.name()),
+                    _ => unreachable!(),
+                };
+                code.extend([W::LocalGet(0), W::Call(linker.stream_helper(resolve))]);
                 if !descriptor.starts_with("()") {
                     code.push(W::LocalGet(1));
                 }
-                code.push(W::Call(call(
-                    LongSpliterator.name(),
-                    name,
-                    descriptor,
-                    linker,
-                )?));
+                code.push(W::Call(call(owner, name, descriptor, linker)?));
             }
             Self::Capture(owner) => {
                 code.extend(write(instance(owner, linker), 0, 0, W::LocalGet(1)))

@@ -1,6 +1,9 @@
 //! JMX contracts and the archive's in-process dynamic MBean server.
 
 mod attribute_info;
+mod attribute_list;
+mod client;
+pub(in crate::wasm::bytecode) mod delegate;
 mod descriptor;
 mod errors;
 pub(in crate::wasm::bytecode) mod metadata;
@@ -9,10 +12,12 @@ pub(in crate::wasm::bytecode) mod monitor;
 pub(in crate::wasm::bytecode) mod notifications;
 pub(in crate::wasm::bytecode) mod openmbean;
 mod operation_info;
+mod query;
 mod registry;
 pub(in crate::wasm::bytecode) mod relation;
 mod remote;
 mod service_url;
+mod standard;
 mod timer;
 mod values;
 pub(in crate::wasm::bytecode) mod wire;
@@ -40,14 +45,31 @@ pub(in crate::wasm::bytecode) enum Class {
     Relation(relation::Class),
     Model(model::Class),
     Wire(wire::Class),
+    JmxApi,
+    ClientHandler,
+    QueryApi,
+    QueryEval,
+    ValueExp,
+    StringExp,
+    AttributeExp,
+    ScalarExp,
+    TruthExp,
+    ArithmeticExp,
+    PredicateExp,
     LoaderRepo,
     PrivateLoader,
     DefaultRepo,
     LegacyRepo,
     RepoImpl,
     ServerFactory,
+    ServerBuilder,
+    ServerInput,
+    ServerDelegate,
+    DelegateMBean,
     PlatformAdapter,
     StandardAdapter,
+    StandardBean,
+    EmitterBean,
     ServerConnection,
     Server,
     ServerImpl,
@@ -151,6 +173,23 @@ pub(in crate::wasm::bytecode) const SIMPLE_TYPE: Builtin =
 
 pub(in crate::wasm::bytecode::language) fn extensions() -> impl Iterator<Item = Class> {
     [
+        ServerBuilder,
+        ServerInput,
+        ServerDelegate,
+        DelegateMBean,
+        JmxApi,
+        ClientHandler,
+        QueryApi,
+        QueryEval,
+        ValueExp,
+        StringExp,
+        AttributeExp,
+        ScalarExp,
+        TruthExp,
+        ArithmeticExp,
+        PredicateExp,
+        StandardBean,
+        EmitterBean,
         FilterSupport,
         ServerFilter,
         ReferenceFilter,
@@ -169,6 +208,10 @@ impl Class {
     fn extra(self) -> impl Iterator<Item = (&'static str, &'static str)> {
         let mut signatures = Vec::new();
         match self {
+            QueryApi | QueryEval | ValueExp | StringExp | AttributeExp | ScalarExp | TruthExp | ArithmeticExp | PredicateExp => signatures.extend(query::Method::operation_signatures(self)),
+            ServerBuilder | ServerDelegate | DelegateMBean => signatures.extend(delegate::Method::operation_signatures(self)),
+            JmxApi | ClientHandler => signatures.extend(client::Method::operation_signatures(self)),
+            StandardBean | EmitterBean => signatures.extend(standard::Method::operation_signatures(self)),
             Open(k) => signatures.extend(openmbean::Method::signatures(k)),
             Monitor(k) => signatures.extend(monitor::Method::signatures(k)),
             Relation(k) => signatures.extend(relation::Method::signatures(k)),
@@ -180,6 +223,21 @@ impl Class {
     }
     pub(super) fn name(self) -> &'static str {
         match self {
+            QueryApi => "javax/management/Query",
+            QueryEval => "javax/management/QueryEval",
+            ValueExp => "javax/management/ValueExp",
+            StringExp => "javax/management/StringValueExp",
+            AttributeExp => "javax/management/AttributeValueExp",
+            ScalarExp => "javax/management/NumericValueExp",
+            TruthExp => "javax/management/BooleanValueExp",
+            ArithmeticExp => "javax/management/BinaryOpValueExp",
+            PredicateExp => "javawc/internal/QueryPredicate",
+            ServerBuilder => "javax/management/MBeanServerBuilder",
+            ServerInput => "javawc/internal/MBeanObjectInputStream",
+            ServerDelegate => "javax/management/MBeanServerDelegate",
+            DelegateMBean => "javax/management/MBeanServerDelegateMBean",
+            JmxApi => "javax/management/JMX",
+            ClientHandler => "javax/management/MBeanServerInvocationHandler",
             Open(k) => k.name(),
             Monitor(k) => k.name(),
             Relation(k) => k.name(),
@@ -192,6 +250,8 @@ impl Class {
             LegacyRepo => "javax/management/DefaultLoaderRepository",
             RepoImpl => "javawc/internal/JmxLoaderRepository",
             ServerFactory => "javax/management/MBeanServerFactory",
+            StandardBean => "javax/management/StandardMBean",
+            EmitterBean => "javax/management/StandardEmitterMBean",
             StandardAdapter => "javawc/internal/StandardMBeanAdapter",
             PlatformAdapter => "javawc/internal/PlatformMBean",
             ServerConnection => "javax/management/MBeanServerConnection",
@@ -300,8 +360,10 @@ impl Class {
             | TimerMBean
             | LoaderRepo
             | PrivateLoader
+            | DelegateMBean
             | ServerConnection
             | Server
+            | ValueExp
             | Query
             | Descriptor
             | DescriptorRead
@@ -311,7 +373,9 @@ impl Class {
             | NotificationFilter
             | NotificationBroadcaster
             | NotificationEmitter => PUBLIC | ABSTRACT | INTERFACE,
-            ProviderLoader | TimerAlarm | TimerEntry | RepoImpl | PlatformAdapter
+            QueryEval => PUBLIC | ABSTRACT,
+            PredicateExp | ScalarExp | TruthExp | ArithmeticExp => FINAL,
+            ServerInput | ProviderLoader | TimerAlarm | TimerEntry | RepoImpl | PlatformAdapter
             | StandardAdapter | ServerImpl | ServerListener | Record | NotificationEntry
             | NotificationMatch | NotificationJob | ReferenceFilter => FINAL,
             _ => PUBLIC,
@@ -320,6 +384,7 @@ impl Class {
 
     pub(super) fn parent(self) -> Builtin {
         match self {
+            EmitterBean => builtin(StandardBean),
             Open(k) => k.parent(),
             Monitor(k) => k.parent(),
             Relation(k) => k.parent(),
@@ -349,7 +414,9 @@ impl Class {
             | TimerNotification
             | ConnectionNotification => builtin(Notification),
             ProviderException | ServerErrorException => Builtin::IOException,
+            ServerInput => Builtin::ObjectInputStream,
             ProviderLoader => Builtin::ClassLoader,
+            PredicateExp | ScalarExp | TruthExp | ArithmeticExp => builtin(QueryEval),
             TimerAlarm => Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimerTask),
             Notification => Builtin::Beans(crate::wasm::bytecode::beans::Class::EventObject),
             AttributeInfo | ConstructorInfo | OperationInfo | ParameterInfo | NotificationInfo => {
@@ -361,6 +428,10 @@ impl Class {
 
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            ServerDelegate => const { &[builtin(DelegateMBean), builtin(NotificationEmitter)] },
+            ClientHandler => &[Builtin::Sam(crate::wasm::bytecode::sam::INVOCATION_HANDLER)],
+            StandardBean => const { &[builtin(Dynamic), builtin(Registration)] },
+            EmitterBean => const { &[builtin(NotificationEmitter)] },
             Open(k) => k.interfaces(),
             Monitor(k) => k.interfaces(),
             Relation(k) => k.interfaces(),
@@ -404,7 +475,9 @@ impl Class {
             ConstructorInfo | OperationInfo | ParameterInfo | NotificationInfo => {
                 &[Builtin::Cloneable]
             }
-            Attribute | Instance => &[Builtin::Serializable],
+            Attribute | Instance | ValueExp | QueryEval => &[Builtin::Serializable],
+            PredicateExp => const { &[builtin(Query)] },
+            AttributeExp | StringExp | ScalarExp | TruthExp | ArithmeticExp => const { &[builtin(ValueExp)] },
             Descriptor => &[Builtin::Serializable, Builtin::Cloneable],
             ImmutableDescriptor => const { &[builtin(Descriptor)] },
             Feature => const { &[Builtin::Serializable, builtin(DescriptorRead)] },
@@ -431,15 +504,24 @@ impl Class {
             Wire(k) => k.fields(),
 
             Record => &[PAYLOAD; 4],
+            ClientHandler => &[PAYLOAD, PAYLOAD, ValType::I32],
             ServerListener => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
-            ServerImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
+            ServerDelegate => &[PAYLOAD, PAYLOAD, ValType::I64],
+            ServerImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64, PAYLOAD],
             ChangeNotification => &[PAYLOAD; 4],
             ChangeFilter | ServerNotification | FilterSupport => &[PAYLOAD],
             ReferenceFilter => &[PAYLOAD; 2],
             ServerFilter => &[PAYLOAD, ValType::I32],
-            RepoImpl => &[PAYLOAD],
+            ServerInput | RepoImpl => &[PAYLOAD],
+            StandardBean => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            EmitterBean => &[PAYLOAD; 2],
             PlatformAdapter | StandardAdapter => &[PAYLOAD],
             Attribute | Instance => &[PAYLOAD; 2],
+            AttributeList => &[ValType::I32; 2],
+            BadBinaryOperation | BadAttributeValue | BadStringOperation | InvalidApplication => &[PAYLOAD],
+            StringExp | ScalarExp | TruthExp => &[PAYLOAD],
+            AttributeExp => &[PAYLOAD, PAYLOAD, ValType::I32],
+            PredicateExp | ArithmeticExp => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             ImmutableDescriptor => &[PAYLOAD, PAYLOAD, ValType::I32],
             Feature => &[PAYLOAD; 3],
             Info => &[PAYLOAD; 7],
@@ -478,6 +560,10 @@ impl Class {
         self,
     ) -> &'static [(u32, u16, &'static str, &'static str)] {
         match self {
+            Feature => &[
+                (0, PROTECTED, "name", "Ljava/lang/String;"),
+                (1, PROTECTED, "description", "Ljava/lang/String;"),
+            ],
             Notification => &[(
                 notifications::SERIAL_SOURCE,
                 PROTECTED,
@@ -528,6 +614,10 @@ pub(in crate::wasm::bytecode) enum Method {
     Wire(wire::Method),
     Abstract,
     Value(values::Method),
+    Standard(standard::Method),
+    Client(client::Method),
+    Delegate(delegate::Method),
+    Expression(query::Method),
     DescriptorOp(descriptor::Method),
     AbstractVarargs,
     Notification(notifications::Method),
@@ -552,6 +642,14 @@ impl Method {
             return None;
         };
         match class {
+            QueryApi | QueryEval | ValueExp | StringExp | AttributeExp | ScalarExp | TruthExp | ArithmeticExp | PredicateExp => return query::Method::operation(class,name,descriptor).map(Self::Expression),
+            ServerBuilder | ServerDelegate | DelegateMBean => return delegate::Method::operation(class, name, descriptor).map(Self::Delegate),
+            JmxApi | ClientHandler => return client::Method::operation(class, name, descriptor).map(Self::Client),
+            StandardBean | EmitterBean => {
+                if let Some(op) = standard::Method::operation(class, name, descriptor) {
+                    return Some(Self::Standard(op));
+                }
+            }
             Open(k) => return openmbean::Method::find(k, name, descriptor).map(Self::Open),
             Monitor(k) => return monitor::Method::find(k, name, descriptor).map(Self::Monitor),
             Relation(k) => return relation::Method::find(k, name, descriptor).map(Self::Relation),
@@ -607,7 +705,7 @@ impl Method {
             .or_else(|| errors::Method::operation(class, name, descriptor).map(Self::Error))
             .or_else(|| {
                 registry::Method::operation(class, name, descriptor).map(|operation| {
-                    if class.flags() & INTERFACE == 0 {
+                    if class.flags() & INTERFACE == 0 || matches!(operation, registry::Method::Deserialize(_)) {
                         Self::Server(operation)
                     } else {
                         Self::Abstract
@@ -676,10 +774,13 @@ impl Method {
 
     pub(super) fn flags(self, release: u16) -> u16 {
         match self {
+            Self::Standard(m) => return m.flags(),
+            Self::Expression(m) => return m.flags(),
             Self::Open(m) => return m.flags(),
             Self::Monitor(m) => return m.flags(),
             Self::Relation(m) => return m.flags(),
             Self::Model(m) => return m.flags(),
+            Self::Server(registry::Method::ResolveInputClass) => return PROTECTED,
             Self::Wire(m) => return m.flags(),
             _ => {}
         }
@@ -699,6 +800,8 @@ impl Method {
             | match self {
                 Self::Abstract => ABSTRACT,
                 Self::AbstractVarargs => ABSTRACT | crate::java::classfile::VARARGS,
+                Self::Delegate(m) => m.access(),
+                Self::Client(m) => m.access(),
                 Self::DescriptorOp(m) => m.access(),
                 Self::Platform | Self::Remote(remote::Method::Factory(..)) => STATIC,
                 Self::Factory(m) => m.access(),
@@ -715,6 +818,10 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Expression(m) => m.emit(class, linker, code),
+            Self::Delegate(m) => m.emit(class, linker, code),
+            Self::Client(m) => m.emit(class, linker, code),
+            Self::Standard(m) => m.emit(class, linker, code),
             Self::Open(m) => m.emit(class, linker, code),
             Self::Monitor(m) => m.emit(class, linker, code),
             Self::Relation(m) => m.emit(class, linker, code),
@@ -780,6 +887,37 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
             )
     ) {
         return Some(&["java/lang/IllegalArgumentException"]);
+    }
+    if name == "invoke" && matches!(owner,
+        "javax/management/openmbean/CompositeDataInvocationHandler"
+        | "javax/management/MBeanServerInvocationHandler"
+    ) {
+        return Some(&["java/lang/Throwable"]);
+    }
+    if matches!(owner, "javax/management/StandardMBean" | "javax/management/StandardEmitterMBean") {
+        return standard::checked(name, descriptor);
+    }
+    if owner == "javax/management/MBeanServer" && name == "deserialize" {
+        return Some(match descriptor {
+            "(Ljavax/management/ObjectName;[B)Ljava/io/ObjectInputStream;" => &[
+                "javax/management/InstanceNotFoundException", "javax/management/OperationsException",
+            ],
+            "(Ljava/lang/String;[B)Ljava/io/ObjectInputStream;" => &[
+                "javax/management/OperationsException", "javax/management/ReflectionException",
+            ],
+            "(Ljava/lang/String;Ljavax/management/ObjectName;[B)Ljava/io/ObjectInputStream;" => &[
+                "javax/management/InstanceNotFoundException", "javax/management/OperationsException",
+                "javax/management/ReflectionException",
+            ],
+            _ => return None,
+        });
+    }
+    if owner == "javax/management/MBeanServerDelegate" {
+        return match name {
+            "addNotificationListener" => Some(&["java/lang/IllegalArgumentException"]),
+            "removeNotificationListener" => Some(&["javax/management/ListenerNotFoundException"]),
+            _ => None,
+        };
     }
     if owner.starts_with("javax/management/relation/") {
         return relation::types::checked(owner, name, descriptor);

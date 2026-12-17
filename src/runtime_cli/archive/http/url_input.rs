@@ -12,7 +12,9 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::HttpUrlRedirectLimit.name(),
-        move |mut caller: Caller<'_, T>| runtime(caller.data_mut()).url_redirect_limit.unwrap_or(20),
+        move |mut caller: Caller<'_, T>| {
+            runtime(caller.data_mut()).url_redirect_limit.unwrap_or(20)
+        },
     )?;
     linker.func_wrap(
         abi::MODULE,
@@ -250,7 +252,7 @@ pub(super) async fn fetch_async(
             header_limit: 0,
             receive_settings: None,
             tls: ClientTls::default(),
-            local_address: None,
+            socket_options: None,
             user_agent: Some(user_agent),
             tls_callbacks: None,
             cookies: cookie_source,
@@ -292,6 +294,7 @@ pub(super) async fn fetch_async(
                         status,
                         &hop.headers,
                         hop.header_text,
+                        hop.release,
                         abi::HTTP_REDIRECT_URL,
                         false,
                         1,

@@ -57,6 +57,20 @@ impl Allow {
         classes: &Classes<R>,
     ) -> (Signature, Body) {
         let declared = |class| {
+            // The JSP base implements GET and POST in the runtime. It has
+            // no application classfile to scan for HTTP method overrides.
+            if classes.builtin(class) == Some(Builtin::Servlet(Class::JspBase)) {
+                return VERBS
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (bit, (method, _))| {
+                        if matches!(*method, "doGet" | "doPost") {
+                            mask | (1 << bit)
+                        } else {
+                            mask
+                        }
+                    });
+            }
             classes.file(class).map_or(0, |file| {
                 file.methods.iter().fold(0, |mask, method| {
                     match VERBS.iter().position(|(name, _)| *name == method.name) {

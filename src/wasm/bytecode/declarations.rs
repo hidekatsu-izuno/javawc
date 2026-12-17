@@ -81,6 +81,14 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
             "java/util/Locale$IsoCountryCode" => {
                 Some("Ljava/lang/Enum<Ljava/util/Locale$IsoCountryCode;>;")
             }
+            "java/lang/Enum" if release >= 12 => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/Object;Ljava/lang/constant/Constable;Ljava/lang/Comparable<TE;>;Ljava/io/Serializable;"),
+            "java/lang/Enum" => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/Object;Ljava/lang/Comparable<TE;>;Ljava/io/Serializable;"),
+            "java/lang/constant/DynamicConstantDesc" => Some("<T:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/constant/ConstantDesc;"),
+            "java/lang/Enum$EnumDesc" => Some("<E:Ljava/lang/Enum<TE;>;>Ljava/lang/constant/DynamicConstantDesc<TE;>;"),
+            "java/lang/Runtime$Version" => Some("Ljava/lang/Object;Ljava/lang/Comparable<Ljava/lang/Runtime$Version;>;"),
+            "java/lang/ProcessHandle" => Some("Ljava/lang/Object;Ljava/lang/Comparable<Ljava/lang/ProcessHandle;>;"),
+            "java/lang/ProcessBuilder$Redirect$Type" => Some("Ljava/lang/Enum<Ljava/lang/ProcessBuilder$Redirect$Type;>;"),
+            "java/lang/Character$UnicodeScript" => Some("Ljava/lang/Enum<Ljava/lang/Character$UnicodeScript;>;"),
             "java/lang/Thread$State" => Some("Ljava/lang/Enum<Ljava/lang/Thread$State;>;"),
             "java/math/RoundingMode" => Some("Ljava/lang/Enum<Ljava/math/RoundingMode;>;"),
             "java/nio/file/AccessMode" => Some("Ljava/lang/Enum<Ljava/nio/file/AccessMode;>;"),
@@ -231,6 +239,9 @@ pub(crate) fn platform_method_signature(
         };
     }
     match (owner, name, descriptor) {
+        ("java/lang/Character", "describeConstable", "()Ljava/util/Optional;") if release >= 15 => {
+            return Some("()Ljava/util/Optional<Ljava/lang/constant/DynamicConstantDesc<Ljava/lang/Character;>;>;");
+        }
         (
             "java/time/LocalDate",
             "datesUntil",
@@ -904,6 +915,9 @@ pub(crate) fn platform_method_signature(
         ("java/util/OptionalInt", "orElseThrow", "(Ljava/util/function/Supplier;)I") => {
             return Some("<X:Ljava/lang/Throwable;>(Ljava/util/function/Supplier<+TX;>;)I^TX;");
         }
+        ("java/lang/Enum", "describeConstable", "()Ljava/util/Optional;") => return Some("()Ljava/util/Optional<Ljava/lang/Enum$EnumDesc<TE;>;>;"),
+        ("java/lang/Enum$EnumDesc", "of", _) => return Some("<E:Ljava/lang/Enum<TE;>;>(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc<TE;>;"),
+        ("java/lang/Enum$EnumDesc", "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;") => return Some("(Ljava/lang/invoke/MethodHandles$Lookup;)TE;"),
         ("java/lang/Enum", "compareTo", "(Ljava/lang/Enum;)I") => return Some("(TE;)I"),
         ("java/io/BufferedReader", "lines", "()Ljava/util/stream/Stream;") => {
             return Some("()Ljava/util/stream/Stream<Ljava/lang/String;>;");
@@ -979,6 +993,36 @@ pub(crate) fn platform_method_signature(
         }
         ("java/lang/Thread", "getAllStackTraces", "()Ljava/util/Map;") => {
             return Some("()Ljava/util/Map<Ljava/lang/Thread;[Ljava/lang/StackTraceElement;>;");
+        }
+        ("java/lang/Process", "onExit", "()Ljava/util/concurrent/CompletableFuture;") => {
+            return Some("()Ljava/util/concurrent/CompletableFuture<Ljava/lang/Process;>;");
+        }
+        ("java/lang/ProcessHandle", "onExit", "()Ljava/util/concurrent/CompletableFuture;") => {
+            return Some("()Ljava/util/concurrent/CompletableFuture<Ljava/lang/ProcessHandle;>;");
+        }
+        ("java/lang/ProcessHandle", "of", "(J)Ljava/util/Optional;") => {
+            return Some("(J)Ljava/util/Optional<Ljava/lang/ProcessHandle;>;");
+        }
+        ("java/lang/ProcessHandle", "parent", "()Ljava/util/Optional;") => {
+            return Some("()Ljava/util/Optional<Ljava/lang/ProcessHandle;>;");
+        }
+        ("java/lang/ProcessHandle" | "java/lang/Process", "children" | "descendants" | "allProcesses", "()Ljava/util/stream/Stream;") => {
+            return Some("()Ljava/util/stream/Stream<Ljava/lang/ProcessHandle;>;");
+        }
+        ("java/lang/ProcessHandle$Info", name, "()Ljava/util/Optional;") => {
+            return match name {
+                "command" | "commandLine" | "user" => Some("()Ljava/util/Optional<Ljava/lang/String;>;"),
+                "arguments" => Some("()Ljava/util/Optional<[Ljava/lang/String;>;"),
+                "startInstant" => Some("()Ljava/util/Optional<Ljava/time/Instant;>;"),
+                "totalCpuDuration" => Some("()Ljava/util/Optional<Ljava/time/Duration;>;"),
+                _ => None,
+            };
+        }
+        ("java/lang/Runtime$Version", "version", _) => return Some("()Ljava/util/List<Ljava/lang/Integer;>;"),
+        ("java/lang/Runtime$Version", "pre" | "optional", _) => return Some("()Ljava/util/Optional<Ljava/lang/String;>;"),
+        ("java/lang/Runtime$Version", "build", _) => return Some("()Ljava/util/Optional<Ljava/lang/Integer;>;"),
+        ("java/lang/ProcessBuilder", "startPipeline", "(Ljava/util/List;)Ljava/util/List;") => {
+            return Some("(Ljava/util/List<Ljava/lang/ProcessBuilder;>;)Ljava/util/List<Ljava/lang/Process;>;");
         }
         ("java/lang/ProcessBuilder", "<init>", "(Ljava/util/List;)V") => {
             return Some("(Ljava/util/List<Ljava/lang/String;>;)V");
@@ -1171,6 +1215,25 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if owner == "javax/xml/crypto/dsig/TransformService" {
+        return match name {
+            "getInstance" if descriptor.starts_with("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;") =>
+                &["java/security/NoSuchAlgorithmException", "java/security/NoSuchProviderException"],
+            "getInstance" => &["java/security/NoSuchAlgorithmException"],
+            "init" => &["java/security/InvalidAlgorithmParameterException"],
+            "marshalParams" => &["javax/xml/crypto/MarshalException"],
+            _ => &[],
+        };
+    }
+    if owner == "javax/xml/crypto/dsig/Transform" && name == "transform" {
+        return &["javax/xml/crypto/dsig/TransformException"];
+    }
+    if owner == "javax/net/ssl/HttpsURLConnection" && matches!(name, "getServerCertificates" | "getPeerPrincipal") {
+        return &["javax/net/ssl/SSLPeerUnverifiedException"];
+    }
+    if owner == "javax/annotation/processing/Filer" && name != "<init>" {
+        return &["java/io/IOException"];
+    }
     if owner == "org/xml/sax/ContentHandler" && name == "declaration" && release >= 14 {
         return &["org/xml/sax/SAXException"];
     }
@@ -1235,7 +1298,7 @@ pub(crate) fn platform_method_exceptions(
         };
     }
     match (owner,name){
-        ("java/lang/Thread", "clone") => return &["java/lang/CloneNotSupportedException"],
+        ("java/lang/Object" | "java/lang/Thread" | "java/lang/Enum", "clone") => return &["java/lang/CloneNotSupportedException"],
         ("javax/security/auth/Refreshable","refresh")=>return &["javax/security/auth/RefreshFailedException"],
         ("javax/security/auth/Subject","doAs"|"doAsPrivileged") if descriptor.contains("PrivilegedExceptionAction")=>return &["java/security/PrivilegedActionException"],
         ("javax/security/auth/Subject","callAs")=>return &["java/util/concurrent/CompletionException"],
@@ -1635,6 +1698,14 @@ pub(crate) fn platform_method_exceptions(
     ) {
         return &["java/util/prefs/BackingStoreException"];
     }
+    if let Some(exceptions) = super::transaction::checked_exceptions(owner, name) {
+        return exceptions;
+    }
+    if let Some(exceptions) = super::websocket::checked_exceptions(owner, name, descriptor)
+        .or_else(|| super::websocket_server::checked_exceptions(owner, name, descriptor))
+    {
+        return exceptions;
+    }
     if let Some(exceptions) = super::beans::checked_exceptions(owner, name, descriptor) {
         return exceptions;
     }
@@ -1723,7 +1794,8 @@ pub(crate) fn platform_method_exceptions(
             | "getHardwareAddress",
             _,
         ) => &["java/net/SocketException"],
-        ("java/lang/ProcessBuilder", "start", "()Ljava/lang/Process;") => &["java/io/IOException"],
+        ("java/lang/ProcessBuilder", "startPipeline", "(Ljava/util/List;)Ljava/util/List;")
+        | ("java/lang/ProcessBuilder", "start", "()Ljava/lang/Process;") => &["java/io/IOException"],
         (
             "java/lang/Runtime",
             "exec",
@@ -1734,7 +1806,11 @@ pub(crate) fn platform_method_exceptions(
             | "([Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;"
             | "(Ljava/lang/String;[Ljava/lang/String;Ljava/io/File;)Ljava/lang/Process;",
         ) => IO,
-        ("java/lang/Process", "waitFor", "()I") => &["java/lang/InterruptedException"],
+        (
+            "java/lang/Process",
+            "waitFor",
+            "()I" | "(JLjava/util/concurrent/TimeUnit;)Z" | "(Ljava/time/Duration;)Z",
+        ) => &["java/lang/InterruptedException"],
         (
             "javax/net/ssl/KeyManagerFactory",
             "getInstance",
@@ -2200,7 +2276,13 @@ pub(crate) fn platform_method_exceptions(
             "ofFile",
             "(Ljava/nio/file/Path;)Ljava/net/http/HttpRequest$BodyPublisher;",
         ) => &["java/io/FileNotFoundException"],
-        ("java/lang/Object", "wait", _)
+        ("java/util/concurrent/locks/StampedLock", "readLockInterruptibly" | "writeLockInterruptibly", "()J")
+        | ("java/util/concurrent/locks/StampedLock", "tryReadLock" | "tryWriteLock", "(JLjava/util/concurrent/TimeUnit;)J")
+        | ("java/util/concurrent/TransferQueue", "transfer", _)
+        | ("java/util/concurrent/TransferQueue", "tryTransfer", "(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Z")
+        | ("java/util/concurrent/CompletionService" | "java/util/concurrent/ExecutorCompletionService", "take", _)
+        | ("java/util/concurrent/CompletionService" | "java/util/concurrent/ExecutorCompletionService", "poll", "(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Future;")
+        | ("java/lang/Object", "wait", _)
         | ("java/lang/Thread", "sleep" | "join", _)
         | (
             "java/util/concurrent/locks/Lock"
@@ -2217,7 +2299,7 @@ pub(crate) fn platform_method_exceptions(
             _,
         )
         | (
-            "java/util/concurrent/locks/AbstractQueuedSynchronizer",
+            "java/util/concurrent/locks/AbstractQueuedSynchronizer" | "java/util/concurrent/locks/AbstractQueuedLongSynchronizer",
             "acquireInterruptibly"
             | "acquireSharedInterruptibly"
             | "tryAcquireNanos"
@@ -2295,6 +2377,10 @@ pub(crate) fn platform_class_names(
         .map(Builtin::name)
 }
 
+pub(in crate::wasm) fn runtime_class_exists(release: u16, otel: bool, name: &str) -> bool {
+    Builtin::provided(name, release, otel).is_some()
+}
+
 pub(crate) fn platform_class_exists(release: u16, name: &str) -> bool {
     Builtin::by_name(name)
         .is_some_and(|ty| !application_class(ty) && platform_module(ty, release).is_some())
@@ -2347,18 +2433,6 @@ fn declaration(builtin: Builtin, module: &'static str, release: u16) -> Platform
         .flatten();
     let mut methods = members(builtin, MemberKind::Constructor, release);
     methods.extend(members(builtin, MemberKind::Method, release));
-    // From Java 12 Enum itself supplies this final implementation of
-    // Constable. Application enums cannot be required to override it.
-    if builtin == Builtin::Enum && release >= 12 {
-        methods.push((
-            PUBLIC | FINAL,
-            MethodRef {
-                class: name.into(),
-                name: "describeConstable".into(),
-                descriptor: "()Ljava/util/Optional;".into(),
-            },
-        ));
-    }
     methods
         .sort_unstable_by(|a, b| (&a.1.name, &a.1.descriptor).cmp(&(&b.1.name, &b.1.descriptor)));
     methods.dedup_by(|a, b| a.1 == b.1);
@@ -2496,12 +2570,12 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if matches!(builtin, Builtin::ChronoField | Builtin::ChronoUnit) {
         return PUBLIC | FINAL | ENUM;
     }
-    if builtin == Builtin::IsoDateUnit {
+    if matches!(builtin, Builtin::IsoDateUnit | Builtin::JulianField | Builtin::IsoField) {
         return FINAL | ENUM;
     }
     if matches!(
         builtin,
-        Builtin::ValueRange | Builtin::WeekFields | Builtin::IsoFields
+        Builtin::ValueRange | Builtin::WeekFields | Builtin::IsoFields | Builtin::JulianFields
     ) {
         return PUBLIC | FINAL;
     }
@@ -2587,7 +2661,10 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::ImageMeta(class) = builtin { return class.access(); }
     if let Builtin::ImageStream(class) = builtin { return class.access(); }
     if let Builtin::Accessibility(class) = builtin { return class.access(); }
+    if let Builtin::WebSocket(class) = builtin { return class.access(); }
+    if let Builtin::WebSocketServer(class) = builtin { return class.access(); }
     if let Builtin::CdiEvent(class) = builtin { return class.access(); }
+    if let Builtin::Transaction(class) = builtin { return class.access(); }
     if let Builtin::CdiLiteral(class) = builtin { return class.access(); }
     if let Builtin::CdiSpi(class) = builtin { return class.access(); }
     if let Builtin::Cdi(class) = builtin { return class.access(); }
@@ -2651,13 +2728,16 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::AbstractStringBuilder => return ABSTRACT,
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
+        Builtin::Language(super::language::Class::LayerController | super::language::Class::UnicodeBlock) => return PUBLIC | STATIC | FINAL,
+        Builtin::Language(super::language::Class::EmptyModuleFinder) => return FINAL,
         Builtin::Language(super::language::Class::CharacterSubset) => return PUBLIC | STATIC,
         Builtin::SystemLogging(class) => return class.access(),
         Builtin::NullInputStream | Builtin::NullOutputStream => return 0,
         Builtin::DecodedInput => return FINAL,
         Builtin::ThreadState => return PUBLIC | FINAL | ENUM,
         Builtin::Language(
-            super::language::Class::ScopedValue
+            super::language::Class::Walker
+            | super::language::Class::ScopedValue
             | super::language::Class::ScopedCarrier
             | super::language::Class::HexFormat,
         ) => return PUBLIC | FINAL,
@@ -2675,7 +2755,8 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::Language(super::language::Class::EnvironmentMap) => return FINAL,
         super::language::instrumentation::IMPLEMENTATION => return FINAL,
         Builtin::Language(
-            super::language::Class::ArchiveModuleReader
+            super::language::Class::FrameImpl
+            | super::language::Class::ArchiveModuleReader
             | super::language::Class::SystemModuleFinder,
         ) => return FINAL,
         Builtin::Language(super::language::Class::MethodHandlesLookup) => {
@@ -2702,6 +2783,8 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         }
         Builtin::Language(
             super::language::Class::ModuleModifier(_)
+            | super::language::Class::WalkerOption
+            | super::language::Class::UnicodeScript
             | super::language::Class::VarHandleAccessMode
             | super::language::Class::LookupClassOption,
         ) => {
@@ -2801,14 +2884,21 @@ pub(super) fn reflected_class_modifiers(builtin: Builtin, release: u16) -> u16 {
 pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
     use super::language::Class::CharSequence;
     let mut result = match builtin {
+        Builtin::Process(super::process::Class::ExitWaiter) => vec![Builtin::Sam(super::sam::RUNNABLE)],
+        Builtin::Process(super::process::Class::Native) => vec![Builtin::Process(super::process::Class::Handle)],
+        Builtin::Process(super::process::Class::Snapshot) => vec![Builtin::Process(super::process::Class::Info)],
+        Builtin::Process(super::process::Class::Handle) => vec![Builtin::Sam(super::sam::COMPARABLE)],
         Builtin::DefaultFileNameMap => vec![Builtin::FileNameMap],
         Builtin::UrlClassLoader => vec![Builtin::Closeable],
         Builtin::UrlLoaderResources => vec![Builtin::Collections(collections::Class::Enumeration)],
         Builtin::Language(super::language::Class::ModuleReader) => {
             vec![Builtin::Closeable]
         }
-        Builtin::Language(super::language::Class::SystemModuleFinder) => {
+        Builtin::Language(super::language::Class::EmptyModuleFinder | super::language::Class::SystemModuleFinder) => {
             vec![Builtin::Language(super::language::Class::ModuleFinder)]
+        }
+        Builtin::Language(super::language::Class::FrameImpl) => {
+            vec![Builtin::Language(super::language::Class::StackFrame)]
         }
         Builtin::Language(super::language::Class::ArchiveModuleReader) => {
             vec![Builtin::Language(super::language::Class::ModuleReader)]
@@ -2819,7 +2909,8 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Language(
             super::language::Class::ModuleDescriptor
             | super::language::Class::ModuleDirective(_)
-            | super::language::Class::ModuleVersion,
+            | super::language::Class::ModuleVersion
+            | super::language::Class::RuntimeVersion,
         ) => {
             vec![Builtin::Sam(super::sam::COMPARABLE)]
         }
@@ -2892,7 +2983,10 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::ImageMeta(class) => class.interfaces(),
         Builtin::ImageStream(class) => class.interfaces(),
         Builtin::Accessibility(class) => class.interfaces(),
+        Builtin::WebSocket(class) => class.interfaces(),
+        Builtin::WebSocketServer(class) => class.interfaces(),
         Builtin::CdiEvent(class) => class.interfaces(),
+        Builtin::Transaction(class) => class.interfaces(),
         Builtin::CdiLiteral(class) => class.interfaces(),
         Builtin::CdiSpi(class) => class.interfaces(),
         Builtin::Cdi(class) => class.interfaces(),
@@ -2977,7 +3071,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
             Builtin::Sam(super::sam::COMPARABLE),
         ],
         Builtin::LocalDate(class) => class.interfaces(),
-        Builtin::ChronoField | Builtin::ComputedWeekField => {
+        Builtin::ChronoField | Builtin::ComputedWeekField | Builtin::JulianField | Builtin::IsoField => {
             vec![Builtin::Temporal(super::temporal::Class::Field)]
         }
         Builtin::ChronoUnit | Builtin::IsoDateUnit => {
@@ -3056,14 +3150,20 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         | Builtin::LoggingLevel
         | Builtin::Logging(super::logging::jul::Class::LogRecord)
         | Builtin::StackTraceElement
-        | Builtin::StringBuilder
-        | Builtin::StringBuffer
         | Builtin::Url
         | Builtin::Number => {
             vec![Builtin::Serializable]
         }
-        Builtin::Enum
-        | Builtin::Wrapper(super::boxing::Primitive::Boolean | super::boxing::Primitive::Char) => {
+        Builtin::StringBuilder | Builtin::StringBuffer => {
+            let mut interfaces = vec![Builtin::Serializable];
+            if release >= 11 {
+                interfaces.push(Builtin::Sam(super::sam::COMPARABLE));
+            }
+            interfaces.push(Builtin::Language(CharSequence));
+            interfaces
+        }
+        Builtin::Enum => vec![Builtin::Sam(super::sam::COMPARABLE), Builtin::Serializable],
+        Builtin::Wrapper(super::boxing::Primitive::Boolean | super::boxing::Primitive::Char) => {
             vec![Builtin::Serializable, Builtin::Sam(super::sam::COMPARABLE)]
         }
         Builtin::Wrapper(primitive) if primitive.number() => {
@@ -3168,8 +3268,8 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
                 result.insert(0, Builtin::ClassFileApi(Constable));
                 result.insert(1, Builtin::ClassFileApi(OfMethod));
             }
-            Builtin::Enum
-            | Builtin::Wrapper(Boolean | Char | Short | Byte)
+            Builtin::Enum => result.insert(0, Builtin::ClassFileApi(Constable)),
+            Builtin::Wrapper(Boolean | Char | Short | Byte)
             | Builtin::Language(MethodHandle | VarHandle) => {
                 result.push(Builtin::ClassFileApi(Constable));
             }
@@ -3182,10 +3282,16 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
 pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(u16, MethodRef)> {
     if kind == MemberKind::Field {
         let instance_fields = match builtin {
+            super::class_file::handles::KIND => &[
+                (2, PUBLIC | FINAL, "refKind", "I"),
+                (3, PUBLIC | FINAL, "isInterface", "Z"),
+            ][..],
             Builtin::Compiler(class) => class.instance_fields(),
             Builtin::Naming(class) => class.instance_fields(),
             Builtin::Prefs(class) => class.instance_fields(),
             Builtin::Crypto(class) => class.socket_impl_fields(),
+            Builtin::Transaction(super::transaction::Class::SystemException | super::transaction::Class::XAException) =>
+                &[(super::transaction::ERROR_CODE, PUBLIC, "errorCode", "I")][..],
             Builtin::Beans(class) => class.instance_fields(),
             Builtin::Renderable(class) => class.instance_fields(),
             Builtin::Sql(class) => class.instance_fields(),
@@ -3359,6 +3465,12 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 (0, "e", "Ljava/util/Enumeration;"),
                 (0, "in", "Ljava/io/InputStream;"),
             ],
+            Builtin::ByteArrayInputStream => &[
+                (PROTECTED, "buf", "[B"),
+                (PROTECTED, "pos", "I"),
+                (PROTECTED, "mark", "I"),
+                (PROTECTED, "count", "I"),
+            ],
             Builtin::PushbackInputStream => &[(PROTECTED, "buf", "[B"), (PROTECTED, "pos", "I")],
             Builtin::Concurrent(concurrent::Class::AtomicInteger) => {
                 &[(PRIVATE | VOLATILE, "value", "I")]
@@ -3444,6 +3556,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             .map(str::to_owned)
             .collect();
         let descriptors: Vec<String> = match builtin {
+            Builtin::ZonedDateTime(
+                super::zoned_date_time::Class::Clock | super::zoned_date_time::Class::AbstractChronology,
+            ) => vec!["()V".into()],
             Builtin::Naming(class) => super::naming::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
@@ -3571,7 +3686,19 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
+            Builtin::WebSocket(class) => super::websocket::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::WebSocketServer(class) => super::websocket_server::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
             Builtin::CdiEvent(class) => super::cdievent::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
+            Builtin::Transaction(class) => super::transaction::Method::signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
@@ -3680,6 +3807,11 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Annotation(class) if throwable.is_empty() => super::annotation::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.into())
+                .collect(),
+            Builtin::Crypto(class @ super::crypto::Class::XmlUriError) => super::crypto::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .chain(throwable)
                 .collect(),
             _ if !throwable.is_empty() => throwable,
             Builtin::Language(super::language::Class::Management(
@@ -3885,6 +4017,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             }
             Builtin::Wrapper(primitive) if primitive.value().is_some() => {
                 let mut constructors = vec![format!("({})V", primitive.descriptor())];
+                if primitive == Primitive::Float {
+                    constructors.push("(D)V".into());
+                }
                 if primitive.number() || primitive == Primitive::Boolean {
                     constructors.push("(Ljava/lang/String;)V".into());
                 }
@@ -3939,6 +4074,8 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Process(super::process::Class::Redirect) => Some(if release >= 9 { &["PIPE", "INHERIT", "DISCARD"] } else { &["PIPE", "INHERIT"] }),
+        Builtin::Language(super::language::Class::UnicodeBlock) => Some(crate::java::identifier::block::names(release)),
         resource::serialization::CONSTANTS => Some(resource::serialization::permission_names(release)),
         super::language::management::jmx::OPEN_TYPE => {
             Some(&["ALLOWED_CLASSNAMES_LIST", "ALLOWED_CLASSNAMES"])
@@ -3946,6 +4083,8 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         super::language::management::jmx::SIMPLE_TYPE => {
             Some(super::language::management::jmx::openmbean::constants())
         }
+        super::language::management::NAME => Some(&["WILDCARD"]),
+        super::language::management::jmx::delegate::DELEGATE => Some(&["DELEGATE_NAME"]),
         super::language::management::jmx::IMMUTABLE_DESCRIPTOR => Some(&["EMPTY_DESCRIPTOR"]),
         Builtin::Unsupported(super::unsupported::Class::Unsafe) => Some(&["theUnsafe"]),
         Builtin::Unsupported(super::unsupported::Class::Handler) => Some(&["SIG_DFL","SIG_IGN"]),
@@ -3991,7 +4130,8 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
         Builtin::LocalTime => Some(super::local_time::CONSTANTS),
         Builtin::LocalDateTime => Some(super::local_date_time::CONSTANTS),
         Builtin::WeekFields => Some(super::chrono::week_fields::CONSTANTS),
-        Builtin::IsoFields => Some(super::chrono::week_unit::CONSTANTS),
+        Builtin::JulianFields => Some(super::chrono::julian::CONSTANTS),
+        Builtin::IsoFields => Some(super::chrono::iso_field::MEMBERS),
         Builtin::ZonedDateTime(class) => class.constants(),
         Builtin::Instant => Some(super::instant::CONSTANTS),
         Builtin::Period | Builtin::Http(super::http::Class::Duration) => Some(&["ZERO"]),
@@ -4040,7 +4180,7 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
             };
             Some(&super::crypto::MGF_CONSTANTS[..count])
         }
-        Builtin::Crypto(super::crypto::Class::PssParameterSpec) => Some(&["DEFAULT"]),
+        Builtin::Crypto(super::crypto::Class::PssParameterSpec | super::crypto::Class::OaepSpec | super::crypto::Class::PSpecified) => Some(&["DEFAULT"]),
         Builtin::Crypto(super::crypto::Class::EcPoint) => Some(&["POINT_INFINITY"]),
         Builtin::Crypto(super::crypto::Class::BigDecimal) => Some(if release >= 19 {
             &["ZERO", "ONE", "TWO", "TEN"][..]
@@ -4070,6 +4210,9 @@ pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'stati
 }
 
 fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
+    if builtin == super::language::management::jmx::delegate::DELEGATE {
+        return super::language::management::jmx::delegate::OBJECT_NAME;
+    }
     if builtin == Builtin::Text(super::text::Class::TextAttribute) {
         return super::text::text_attribute::ty(name);
     }
@@ -4094,6 +4237,9 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
         }
         super::desktop::font::HINTS => Builtin::Object,
         super::class_file::constants::OWNER => super::class_file::constants::field_type(name),
+        Builtin::IsoFields if super::chrono::iso_field::CONSTANTS.contains(&name) =>
+            Builtin::Temporal(super::temporal::Class::Field),
+        Builtin::JulianFields => Builtin::Temporal(super::temporal::Class::Field),
         Builtin::WeekFields | Builtin::IsoFields
             if super::chrono::week_unit::CONSTANTS.contains(&name) =>
         {

@@ -12,6 +12,8 @@ pub(in crate::wasm::bytecode) enum Kind {
     LocalTime,
     Precision,
     Chronology,
+    LeapSecond,
+    ExcessDays,
 }
 
 pub(super) fn factory<R: Read + Seek>(
@@ -176,6 +178,14 @@ pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
                 ]);
             }
             Kind::Chronology => {
+                receiver(Parsed.builtin(), linker, code);
+                let parsed = linker.classes.load_builtin(Parsed.builtin());
+                field(parsed, CALENDAR, 0, code);
+                code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+                iso(linker, code);
+                code.push(W::Else);
+                field(parsed, CALENDAR, 0, code);
+                code.extend([W::End, W::Return, W::End]);
                 for owner in [
                     date,
                     local_date::Class::Year.builtin(),
@@ -184,7 +194,6 @@ pub(in crate::wasm::bytecode) fn default_query<R: Read + Seek>(
                     Builtin::LocalDateTime,
                     Zoned.builtin(),
                     OffsetDateTime.builtin(),
-                    Parsed.builtin(),
                 ] {
                     receiver(owner, linker, code);
                     iso(linker, code);
@@ -271,6 +280,46 @@ pub(super) fn from<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     require_nonnull(1, "temporal", linker, code);
+    let parsed = linker.classes.load_builtin(Parsed.builtin());
+    for kind in [Kind::LeapSecond, Kind::ExcessDays] {
+        let leap = matches!(kind, Kind::LeapSecond);
+        field(class, 0, 0, code);
+        code.extend([
+            W::I32Const(kind as i32),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(parsed)),
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+        field(parsed, 0, 1, code);
+        code.extend([
+            W::RefAsNonNull,
+            W::I32Const(i32::from(leap)),
+            W::Call(linker.import(Import::ZonedParsedInfo)),
+            W::Else,
+            W::I32Const(0),
+            W::End,
+        ]);
+        let result = if leap {
+            instant::static_call(
+                class,
+                Builtin::Wrapper(crate::wasm::bytecode::boxing::Primitive::Boolean),
+                "valueOf",
+                "(Z)Ljava/lang/Boolean;",
+                linker,
+            )?
+        } else {
+            instant::static_call(
+                class,
+                Builtin::Period,
+                "ofDays",
+                "(I)Ljava/time/Period;",
+                linker,
+            )?
+        };
+        code.extend([W::Call(result), W::Return, W::End]);
+    }
     let query = virtual_call(ACCESSOR, "query", QUERY, linker)?;
     for kind in [Kind::Zone, Kind::Offset, Kind::LocalDate, Kind::LocalTime] {
         field(class, 0, 0, code);

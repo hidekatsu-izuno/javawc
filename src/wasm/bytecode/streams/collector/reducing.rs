@@ -23,18 +23,7 @@ impl Factory {
         let mapped = matches!(self, Self::Mapped);
         let operator = match self {
             Self::Extreme(max) => {
-                // Share BinaryOperator's comparator null check and left-biased tie handling.
-                let target = linker.call(
-                    0,
-                    &MethodRef {
-                        class: OP.into(),
-                        name: if max { "maxBy" } else { "minBy" }.into(),
-                        descriptor: "(Ljava/util/Comparator;)Ljava/util/function/BinaryOperator;"
-                            .into(),
-                    },
-                    true,
-                )?;
-                code.extend([W::LocalGet(0), W::Call(target), W::LocalSet(0)]);
+                extreme_operator(max, 0, linker, code)?;
                 0
             }
             Self::Optional => 0,

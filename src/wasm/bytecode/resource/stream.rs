@@ -14,7 +14,7 @@ use super::super::{
 };
 use super::Table;
 
-mod byte_array;
+pub(in crate::wasm::bytecode) mod byte_array;
 
 const START: u32 = 0;
 const POSITION: u32 = 1;

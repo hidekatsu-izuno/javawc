@@ -14,6 +14,7 @@ struct Source {
     height: i32,
     format: ImageFormat,
     tiff: bool,
+    embedded: bool,
     legacy_png: bool,
 }
 // An RGB color key adds ABGR to the destination choices from Java 11,
@@ -53,14 +54,36 @@ impl Source {
         }
     }
 
-    fn open(data: Vec<u8>, name: &str, legacy_png: bool) -> Option<Self> {
+    fn open(mut data: Vec<u8>, name: &str, legacy_png: bool) -> Option<Self> {
         let format = ImageFormat::from_magic(&data);
         let tiff = name == "tiff";
+        let mut embedded = false;
+        let (name, format) = if name == "bmp"
+            && format == ImageFormat::Bmp
+            && let Some((inner, range)) = bmp::embedded(&data)
+        {
+            // Retain only the inner compressed bytes in the original allocation.
+            data.truncate(range.end);
+            data.drain(..range.start);
+            embedded = true;
+            (
+                if inner == ImageFormat::Png {
+                    "png"
+                } else {
+                    "jpeg"
+                },
+                inner,
+            )
+        } else {
+            (name, format)
+        };
         let (width, height) = match (name, format) {
             ("tiff", _) => tiff::dimensions(&data, 0)?,
             ("gif", ImageFormat::Gif) => gif_codec::dimensions(&data[..])?,
+            ("bmp", ImageFormat::Bmp) => bmp::Raster::open(&data)
+                .map(|r| (r.width, r.height))
+                .or_else(|| get_image_dimensions(&data).ok())?,
             ("png", ImageFormat::Png)
-            | ("bmp", ImageFormat::Bmp)
             | ("wbmp", ImageFormat::Wbmp)
             | ("jpeg", ImageFormat::Jpeg) => get_image_dimensions(&data).ok()?,
             _ => return None,
@@ -72,6 +95,7 @@ impl Source {
             height,
             format,
             tiff,
+            embedded,
             legacy_png,
         })
     }
@@ -114,6 +138,9 @@ impl Source {
     fn offsets(&self) -> Option<&[usize]> {
         self.frames
             .get_or_init(|| {
+                if self.embedded {
+                    return Some(vec![0]);
+                }
                 if self.tiff {
                     return tiff::pages(&self.data);
                 }
@@ -305,7 +332,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 if opts.len(&c)? as usize >= BAND_OPTIONS {
                     opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
                 }
-                if marker[0] == -1 {
+                if marker[0] == -1 || (src.embedded && opts.len(&c)? as usize == BAND_OPTIONS) {
                     jpeg_prefix = BAND_OPTIONS as u32;
                     let mut extra = [0; BAND_OPTIONS - 16];
                     opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
@@ -421,7 +448,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 let interlaced = src.data.get(28) == Some(&1);
                 let mut passes = [0, 7];
                 let len = opts.len(&c)? as usize;
-                if interlaced && (len == 16 || len == BAND_OPTIONS) {
+                if !src.embedded && interlaced && (len == 16 || len == BAND_OPTIONS) {
                     opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
                 }
                 if len == BAND_OPTIONS || passes[0] != 0 || passes[1] < 7 {
@@ -464,12 +491,52 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             } else {
                 None
             };
+            let mut bmp = if src.format == ImageFormat::Bmp
+                && raster_mapping.is_none()
+                && (!existing || opts.len(&c)? as usize == BAND_OPTIONS)
+            {
+                bmp::Raster::open(&src.data).filter(|r| {
+                    (r.width, r.height) == (width, height) && (!existing || options[12] == r.kind)
+                })
+            } else {
+                None
+            };
+            let mut merge_packed = false;
+            if let Some(raster) = &bmp
+                && opts.len(&c)? as usize == BAND_OPTIONS
+            {
+                let mut extra = [0; BAND_OPTIONS - 16];
+                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                if !existing {
+                    if let Err(status) = raster.check_bands(&extra) {
+                        return Ok((template, 0, 0, 0, 0, status));
+                    }
+                } else {
+                    destination = bands::destination(&options, &extra, template.len(&c)?);
+                    if destination.is_none() {
+                        return Ok(failed());
+                    }
+                    // BMPImageReader ORs individual bits and nibbles into the
+                    // destination for transformed reads. Full rows replace bytes.
+                    let full = x.dst == 0
+                        && y.dst == 0
+                        && w == options[10] as usize
+                        && h == options[11] as usize
+                        && ((w == width as usize && h == height as usize)
+                            || (extra[0] >= 0 && extra[5] >= 0));
+                    merge_packed = !full && raster.packed();
+                }
+            }
             let mut mask = [255; 8];
             let gif;
             let image;
             let kind;
-            let rgba;
-            if let Some(ref source) = samples {
+            let rgba: &[u8];
+            if let Some(ref raster) = bmp {
+                kind = raster.kind;
+                gif = None;
+                rgba = &[];
+            } else if let Some(ref source) = samples {
                 if (source.width, source.height) != (width, height)
                     || (!existing && options[12] != 0 && options[12] != source.layout.kind)
                 {
@@ -564,11 +631,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 kind
             };
             let mut chunk = [0i32; 4096];
-            for row in 0..y.count {
+            let reverse = bmp.as_ref().is_some_and(bmp::Raster::reverse);
+            for index in 0..y.count {
+                let row = if reverse { y.count - 1 - index } else { index };
                 if mask[row % 8] == 0 {
                     continue;
                 }
                 let sy = y.start + row * y.step;
+                if let Some(raster) = &mut bmp {
+                    match raster.prepare(sy) {
+                        None => return Ok(failed()),
+                        Some(false) => continue,
+                        Some(true) => {}
+                    }
+                }
                 let gif_row = gif.as_ref().map(|frame| (frame, frame.row(sy)));
                 let dst = if let Some((base, stride)) = destination {
                     base + (row + y.dst) * stride + x.dst
@@ -579,7 +655,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 for first in (0..x.count).step_by(chunk.len()) {
                     let len = chunk.len().min(x.count - first);
-                    if destination.is_some() {
+                    if destination.is_some() && (bmp.is_none() || merge_packed) {
                         result.copy_i32_range_to_slice(
                             &mut c,
                             (dst + first) as u32,
@@ -588,6 +664,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     }
                     for (i, px) in chunk[..len].iter_mut().enumerate() {
                         let sx = x.start + (first + i) * x.step;
+                        if let Some(raster) = &bmp {
+                            *px = raster.sample(sx, sy) | if merge_packed { *px } else { 0 };
+                            continue;
+                        }
                         if let Some(mapping) = &raster_mapping {
                             *px = mapping.transfer(
                                 rgba,

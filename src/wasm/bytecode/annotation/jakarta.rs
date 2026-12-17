@@ -39,6 +39,8 @@ pub(in crate::wasm::bytecode) enum Class {
     OnError,
     OnMessage,
     PathParam,
+    ClientEndpoint,
+    ServerEndpoint,
     Transactional,
     TransactionScoped,
     XmlRootElement,
@@ -137,6 +139,8 @@ enum DefaultValue {
     False,
     True,
     ObjectClass,
+    ClientConfigurator,
+    ServerConfigurator,
     Localhost,
     Enum(&'static str, &'static str),
     EnumArray(&'static str, &'static str),
@@ -188,6 +192,8 @@ impl Class {
         OnError,
         OnMessage,
         PathParam,
+        ClientEndpoint,
+        ServerEndpoint,
         Transactional,
         TransactionScoped,
         XmlRootElement,
@@ -307,6 +313,8 @@ impl Class {
             OnError => "jakarta/websocket/OnError",
             OnMessage => "jakarta/websocket/OnMessage",
             PathParam => "jakarta/websocket/server/PathParam",
+            ClientEndpoint => "jakarta/websocket/ClientEndpoint",
+            ServerEndpoint => "jakarta/websocket/server/ServerEndpoint",
             Transactional => "jakarta/transaction/Transactional",
             TransactionScoped => "jakarta/transaction/TransactionScoped",
             XmlRootElement => "jakarta/xml/bind/annotation/XmlRootElement",
@@ -481,6 +489,19 @@ impl Class {
             OnOpen | OnClose | OnError | TxType | TransactionScoped | XmlValue | XmlTransient
             | XmlID | XmlIDREF | XmlRegistry | XmlList => &[],
             OnMessage => &[("maxMessageSize", "()J", Long(-1))],
+            ClientEndpoint => &[
+                ("subprotocols", STRINGS, EmptyArray),
+                ("decoders", "()[Ljava/lang/Class;", EmptyArray),
+                ("encoders", "()[Ljava/lang/Class;", EmptyArray),
+                ("configurator", "()Ljava/lang/Class;", ClientConfigurator),
+            ],
+            ServerEndpoint => &[
+                ("value", STRING, Required),
+                ("subprotocols", STRINGS, EmptyArray),
+                ("decoders", "()[Ljava/lang/Class;", EmptyArray),
+                ("encoders", "()[Ljava/lang/Class;", EmptyArray),
+                ("configurator", "()Ljava/lang/Class;", ServerConfigurator),
+            ],
             PathParam | XmlMimeType => &[("value", STRING, Required)],
             Transactional => &[
                 (
@@ -742,6 +763,12 @@ impl Class {
             Integer(value) => AnnotationValue::Integer(value),
             Long(value) => AnnotationValue::Long(value),
             True => AnnotationValue::Boolean(true),
+            ClientConfigurator => AnnotationValue::Class(
+                "Ljakarta/websocket/ClientEndpointConfig$Configurator;".into(),
+            ),
+            ServerConfigurator => AnnotationValue::Class(
+                "Ljakarta/websocket/server/ServerEndpointConfig$Configurator;".into(),
+            ),
             ObjectClass => AnnotationValue::Class("Ljava/lang/Object;".into()),
             Localhost => AnnotationValue::String("localhost".encode_utf16().collect()),
             False => AnnotationValue::Boolean(false),

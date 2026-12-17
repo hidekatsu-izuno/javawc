@@ -6,15 +6,25 @@ use wasm_encoder::{AbstractHeapType, RefType};
 
 pub(super) const PROGRAM: u32 = 1;
 const LOCALE: u32 = 2;
-const RESOLVER: u32 = 5;
-const CHRONOLOGY: u32 = 4;
+pub(super) const DECIMAL: u32 = 7;
+pub(super) const RESOLVER: u32 = 5;
+pub(super) const CHRONOLOGY: u32 = 4;
 const ZONE_OVERRIDE: u32 = 3;
 const EXTERN_HEAP: HeapType = HeapType::Abstract {
     shared: false,
     ty: AbstractHeapType::Extern,
 };
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
-pub(super) const FIELDS: &[ValType] = &[ValType::I32, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[
+    ValType::I32,
+    EXTERN,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+];
 
 pub(super) fn constant<R: Read + Seek>(
     value: i32,
@@ -22,15 +32,25 @@ pub(super) fn constant<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    code.extend([
-        W::I32Const(value),
-        W::RefNull(EXTERN_HEAP),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-    ]);
+    code.push(W::I32Const(value));
+    if value == abi::ISO_INSTANT {
+        code.extend([
+            W::I32Const(!value),
+            W::Call(linker.format_locale()),
+            W::RefCastNonNull(HeapType::Abstract {
+                shared: false,
+                ty: AbstractHeapType::Struct,
+            }),
+            W::I32Const(i32::from(linker.classes.target_release())),
+            W::Call(linker.import(Import::ZonedPatternPreset)),
+        ]);
+    } else {
+        code.push(W::RefNull(EXTERN_HEAP));
+    }
+    code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
     if matches!(
         value,
-        abi::ISO_TIME | abi::ISO_OFFSET_TIME | abi::ISO_OPTIONAL_TIME
+        abi::ISO_TIME | abi::ISO_OFFSET_TIME | abi::ISO_OPTIONAL_TIME | abi::ISO_INSTANT
     ) {
         code.push(W::RefNull(NULL_REF));
     } else {
@@ -45,6 +65,8 @@ pub(super) fn constant<R: Read + Seek>(
         linker,
         code,
     );
+    code.push(W::RefNull(NULL_REF));
+    decimal::standard(linker, code);
     code.push(W::StructNew(class));
 }
 
@@ -82,7 +104,10 @@ pub(super) fn resolver<R: Read + Seek>(
         for slot in 0..RESOLVER {
             field(class, slot, 0, code);
         }
-        code.extend([W::LocalGet(1), W::StructNew(class)]);
+        code.push(W::LocalGet(1));
+        field(class, fields::FORMAT_FIELDS, 0, code);
+        field(class, DECIMAL, 0, code);
+        code.push(W::StructNew(class));
     }
 }
 
@@ -151,6 +176,8 @@ fn finish_pattern<R: Read + Seek>(locale: u32, linker: &mut Linker<R>, code: &mu
         W::RefNull(NULL_REF),
     ]);
     push_resolver("SMART", linker, code);
+    code.push(W::RefNull(NULL_REF));
+    decimal::standard(linker, code);
     code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
 }
 
@@ -251,6 +278,8 @@ pub(super) fn override_value<R: Read + Seek>(
         field(class, CHRONOLOGY, 0, code);
     }
     field(class, RESOLVER, 0, code);
+    field(class, fields::FORMAT_FIELDS, 0, code);
+    field(class, DECIMAL, 0, code);
     code.push(W::StructNew(class));
     Ok(())
 }
@@ -306,12 +335,145 @@ pub(super) fn with_locale<R: Read + Seek>(
     field(class, ZONE_OVERRIDE, 0, code);
     field(class, CHRONOLOGY, 0, code);
     field(class, RESOLVER, 0, code);
+    field(class, fields::FORMAT_FIELDS, 0, code);
+    field(class, DECIMAL, 0, code);
     code.push(W::StructNew(class));
+    Ok(())
+}
+
+pub(super) fn calendar_mask<R: Read + Seek>(
+    class: u32,
+    format: u32,
+    application: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::Block(BlockType::Result(ValType::I32)));
+    for (kind, mask) in [
+        (local_date::Class::HijrahChronology, pattern::HIJRAH),
+        (local_date::Class::JapaneseChronology, pattern::JAPANESE),
+        (local_date::Class::MinguoChronology, pattern::MINGUO),
+        (local_date::Class::ThaiBuddhistChronology, pattern::THAI),
+    ] {
+        let ty = linker.classes.load_builtin(kind.builtin());
+        field(class, CHRONOLOGY, format, code);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend([W::I32Const(mask), W::Br(1)]);
+        code.push(W::End);
+    }
+    if application {
+        field(class, CHRONOLOGY, format, code);
+        code.extend([W::RefIsNull, W::I32Eqz]);
+        field(class, CHRONOLOGY, format, code);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(
+                linker.classes.load_builtin(IsoChronology.builtin()),
+            )),
+            W::I32Eqz,
+            W::I32And,
+            W::I32Const(pattern::APPLICATION),
+            W::I32Mul,
+        ]);
+    } else {
+        code.push(W::I32Const(0));
+    }
+    code.push(W::End);
+}
+
+// A provider can select a built-in name table without adopting its date
+// arithmetic. Never call getCalendarType on numeric-only patterns.
+pub(super) fn provider_labels<R: Read + Seek>(
+    class: u32,
+    mask: u32,
+    scratch: u32,
+    parsing: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if parsing {
+        field(class, CHRONOLOGY, 0, code);
+    } else {
+        code.extend([
+            W::LocalGet(PROVIDER_SOURCE),
+            W::Call(instant::static_call(
+                class,
+                Chronology.builtin(),
+                "from",
+                "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;",
+                linker,
+            )?),
+        ]);
+    }
+    code.extend([
+        W::Call(virtual_call(
+            Chronology.builtin(),
+            "getCalendarType",
+            GET_ID,
+            linker,
+        )?),
+        W::LocalTee(scratch),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    let npe = linker.exception(Builtin::NullPointerException);
+    let release = linker.classes.target_release();
+    if release <= 11 {
+        code.extend(exceptions::throw_new(npe));
+    } else {
+        let request = if release == 17 {
+            "<parameter1>"
+        } else {
+            "requestID"
+        };
+        let msg = format!(r#"Cannot invoke "String.equals(Object)" because "{request}" is null"#);
+        exceptions::throw_new_with_message(npe, W::Call(concat::word(&msg, linker)), code);
+    }
+    code.extend([W::End, W::Block(BlockType::Empty)]);
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    let starts = virtual_call(
+        Builtin::String,
+        "startsWith",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    for (ty, labels) in [
+        ("gregory", 0),
+        ("gregorian", 0),
+        ("iso8601", 0),
+        ("roc", pattern::MINGUO),
+        ("buddhist", pattern::THAI),
+        ("japanese", pattern::JAPANESE),
+        ("islamic", pattern::HIJRAH),
+    ] {
+        code.extend([
+            W::LocalGet(scratch),
+            W::Call(concat::word(ty, linker)),
+            W::Call(if ty == "islamic" { starts } else { equals }),
+            W::If(BlockType::Empty),
+            W::LocalGet(mask),
+            W::I32Const(labels << pattern::TEXT_SHIFT),
+            W::I32Or,
+            W::LocalSet(mask),
+            W::Br(1),
+            W::End,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(mask),
+        W::I32Const(pattern::UNKNOWN_TEXT),
+        W::I32Or,
+        W::LocalSet(mask),
+        W::End,
+    ]);
     Ok(())
 }
 
 pub(super) fn parse_input<R: Read + Seek>(
     format: u32,
+    calendar_slot: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -325,6 +487,13 @@ pub(super) fn parse_input<R: Read + Seek>(
         "()I",
         linker,
     )?));
+    // Use the same high bits as the formatting availability mask.
+    if let Some(slot) = calendar_slot {
+        code.push(W::LocalGet(slot));
+    } else {
+        calendar_mask(class, format, false, linker, code);
+    }
+    code.push(W::I32Or);
     zone_text(
         |code| field(class, ZONE_OVERRIDE, format, code),
         linker,
@@ -332,7 +501,7 @@ pub(super) fn parse_input<R: Read + Seek>(
     )
 }
 
-fn zone_text<R: Read + Seek>(
+pub(super) fn zone_text<R: Read + Seek>(
     receiver: impl Fn(&mut Vec<W<'static>>),
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -359,14 +528,16 @@ fn zone_text<R: Read + Seek>(
     Ok(())
 }
 
-const TEXT: u32 = 3;
-const STATUS: u32 = 4;
+pub(super) const TEXT: u32 = 3;
+pub(super) const STATUS: u32 = 4;
 const AVAILABLE: u32 = 5;
 const SECONDS_LOCAL: u32 = 6;
 const NANOS_LOCAL: u32 = 7;
 const OFFSET_LOCAL: u32 = 8;
 const ZONE_LOCAL: u32 = 9;
 const TIME_LOCAL: u32 = 10;
+const PARSED_SOURCE: u32 = 11;
+pub(super) const PROVIDER_SOURCE: u32 = 12;
 
 /// Share the field extraction used by DateTimeFormatter without constructing
 /// guest formatter objects for every element of a MessageFormat pattern.
@@ -470,6 +641,20 @@ pub(in crate::wasm::bytecode) fn message_temporal<R: Read + Seek>(
     ))
 }
 
+fn render_arguments<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(SECONDS_LOCAL),
+        W::LocalGet(NANOS_LOCAL),
+        W::LocalGet(OFFSET_LOCAL),
+    ]);
+    zone_text(|code| code.push(W::LocalGet(ZONE_LOCAL)), linker, code)?;
+    code.extend([W::LocalGet(AVAILABLE), W::LocalGet(PARSED_SOURCE)]);
+    Ok(())
+}
+
 pub(super) fn render<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -483,51 +668,114 @@ pub(super) fn render<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
         ValType::I64,
+        EXTERN,
+        PAYLOAD,
     ]);
     field(class, PROGRAM, 0, code);
     code.push(W::RefIsNull);
     field(class, ZONE_OVERRIDE, 0, code);
     code.extend([W::LocalTee(ZONE_LOCAL), W::RefIsNull, W::I32And, W::I32Eqz]);
+    // Fixed ISO formatters can have a non-ISO override on an ordinary LocalDate.
+    field(class, CHRONOLOGY, 0, code);
+    let iso_class = linker.classes.load_builtin(IsoChronology.builtin());
+    code.extend([
+        W::RefTestNullable(HeapType::Concrete(iso_class)),
+        W::I32Eqz,
+        W::I32Or,
+    ]);
     // Optional offsets depend on the fields exposed by the source temporal.
     field(class, STYLE, 0, code);
     code.extend([W::I32Const(abi::ISO_OPTIONAL_DATE), W::I32GeS, W::I32Or]);
-    // Local time values also need field-aware rendering for fixed ISO
-    // formatters. The zoned fast path below cannot supply their fields.
-    for value in [
-        Builtin::LocalTime,
-        Builtin::LocalDateTime,
-        OffsetDateTime.builtin(),
-        OffsetTime.builtin(),
-        local_date::Class::Year.builtin(),
-        local_date::Class::YearMonth.builtin(),
-        local_date::Class::MonthDay.builtin(),
-    ] {
-        let value = linker.classes.load_builtin(value);
+    // Unknown ChronoLocalDate implementations have no built-in payload layout.
+    // The fixed ISO fast path only knows LocalDate and ZonedDateTime.
+    for owner in [local_date::Class::Date.builtin(), Zoned.builtin()] {
         code.extend([
             W::LocalGet(1),
-            W::RefTestNonNull(HeapType::Concrete(value)),
-            W::I32Or,
+            W::RefTestNonNull(HeapType::Concrete(linker.classes.load_builtin(owner))),
         ]);
     }
-    code.push(W::If(BlockType::Empty));
+    code.extend([W::I32Or, W::I32Eqz, W::I32Or, W::If(BlockType::Empty)]);
     adjust_temporal(class, linker, code)?;
+    let parsed = linker.classes.load_builtin(Parsed.builtin());
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(parsed)),
+        W::If(BlockType::Empty),
+    ]);
+    field(parsed, 0, 1, code);
+    code.extend([
+        W::LocalTee(PARSED_SOURCE),
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::ZonedTemporalParts)),
+        W::LocalSet(AVAILABLE),
+        W::LocalSet(OFFSET_LOCAL),
+        W::LocalSet(NANOS_LOCAL),
+        W::LocalSet(SECONDS_LOCAL),
+        W::LocalGet(ZONE_LOCAL),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    field(parsed, 1, 1, code);
+    code.extend([W::LocalSet(ZONE_LOCAL), W::End]);
+    field(parsed, parsed::PROVIDER_DATE, 1, code);
+    code.extend([
+        W::LocalTee(PROVIDER_SOURCE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    enable(pattern::APPLICATION, code);
+    code.extend([W::End, W::Else]);
     source(linker, code);
+    provider_temporal(linker, code)?;
+    code.push(W::End);
+    // A formatter override replaces the source calendar, including explicit ISO.
+    field(class, CHRONOLOGY, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(AVAILABLE),
+        W::I32Const(!(pattern::CALENDAR | pattern::APPLICATION)),
+        W::I32And,
+        W::LocalSet(AVAILABLE),
+    ]);
+    code.push(W::LocalGet(AVAILABLE));
+    calendar_mask(class, 0, true, linker, code);
+    code.extend([W::I32Or, W::LocalSet(AVAILABLE)]);
+    provider_override(class, linker, code)?;
+    code.push(W::End);
+    field(class, fields::FORMAT_FIELDS, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::LocalGet(AVAILABLE),
+        W::I32Const(pattern::APPLICATION),
+        W::I32And,
+        W::I32Eqz,
+    ]);
+    // ISO week dates are computed from the epoch day rather than Y/M/D.
+    field(class, STYLE, 0, code);
+    code.extend([
+        W::I32Const(abi::ISO_WEEK_DATE),
+        W::I32Eq,
+        W::I32Or,
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
     empty_chars(linker, code)?;
     field(class, STYLE, 0, code);
     field(class, PROGRAM, 0, code);
+    render_arguments(linker, code)?;
     code.extend([
-        W::LocalGet(SECONDS_LOCAL),
-        W::LocalGet(NANOS_LOCAL),
-        W::LocalGet(OFFSET_LOCAL),
-    ]);
-    zone_text(|code| code.push(W::LocalGet(ZONE_LOCAL)), linker, code)?;
-    code.extend([
-        W::LocalGet(AVAILABLE),
-        W::Call(linker.import(Import::ZonedPatternFormat)),
+        W::Call(linker.import(Import::ZonedPatternFormatFrom)),
         W::LocalSet(STATUS),
         W::StructNew(linker.runtime_string()),
         W::LocalSet(TEXT),
+        W::Else,
     ]);
+    render_arguments(linker, code)?;
+    fields::render(class, linker, locals, code)?;
+    code.push(W::End);
     for (status, class) in [
         (1, Builtin::DateTimeException),
         (2, UnsupportedField.builtin()),
@@ -547,6 +795,192 @@ pub(super) fn render<R: Read + Seek>(
         code.extend([W::Throw(TAG), W::End]);
     }
     code.extend([W::LocalGet(TEXT), W::Return, W::End]);
+    Ok(())
+}
+
+// Values supplied by applications expose the date through interfaces.
+// Do not inspect the layout of the provider's objects. The temporary TEXT
+// local is free until the formatter starts writing the output.
+fn provider_temporal<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let date = local_date::Class::Chrono.builtin();
+    let stamp = Builtin::ChronoLocalDateTime;
+    let zoned = Chrono.builtin();
+    let offset = linker.classes.load_builtin(ZoneOffset.builtin());
+    let time = linker.classes.load_builtin(Builtin::LocalTime);
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(AVAILABLE),
+        W::I32Const(pattern::DATE | pattern::TIME),
+        W::I32And,
+        W::BrIf(0),
+    ]);
+    let test = |kind, linker: &mut Linker<R>, code: &mut Vec<W<'static>>| {
+        code.push(W::LocalGet(1));
+        let ty = linker.classes.load_builtin(kind);
+        linker.type_test(ty, code);
+    };
+    test(date, linker, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalSet(PROVIDER_SOURCE),
+        W::Else,
+    ]);
+    test(zoned, linker, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(ZONE_LOCAL),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(ZONE_LOCAL),
+        W::Call(virtual_call(
+            zoned,
+            "withZoneSameInstant",
+            "(Ljava/time/ZoneId;)Ljava/time/chrono/ChronoZonedDateTime;",
+            linker,
+        )?),
+        W::LocalSet(1),
+        W::End,
+        W::LocalGet(1),
+        W::Call(virtual_call(zoned, "getZone", GET_ZONE, linker)?),
+        W::LocalSet(ZONE_LOCAL),
+        W::LocalGet(1),
+        W::Call(virtual_call(zoned, "getOffset", GET_OFFSET, linker)?),
+        cast(offset),
+        W::StructGet {
+            struct_type_index: offset,
+            field_index: TOTAL_SECONDS,
+        },
+        W::LocalSet(OFFSET_LOCAL),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            zoned,
+            "toLocalDateTime",
+            "()Ljava/time/chrono/ChronoLocalDateTime;",
+            linker,
+        )?),
+        W::LocalSet(TEXT),
+    ]);
+    enable(pattern::ZONE | pattern::OFFSET, code);
+    code.push(W::Else);
+    test(stamp, linker, code);
+    code.extend([
+        W::I32Eqz,
+        W::BrIf(2),
+        W::LocalGet(1),
+        W::LocalSet(TEXT),
+        W::End,
+        W::LocalGet(TEXT),
+        W::Call(virtual_call(
+            stamp,
+            "toLocalDate",
+            "()Ljava/time/chrono/ChronoLocalDate;",
+            linker,
+        )?),
+        W::LocalSet(PROVIDER_SOURCE),
+        W::LocalGet(TEXT),
+        W::Call(virtual_call(
+            stamp,
+            "toLocalTime",
+            "()Ljava/time/LocalTime;",
+            linker,
+        )?),
+    ]);
+    read_time(time, code);
+    code.extend([
+        W::End,
+        W::LocalGet(PROVIDER_SOURCE),
+        W::Call(virtual_call(date, "toEpochDay", "()J", linker)?),
+        W::I64Const(abi::DAY_SECONDS),
+        W::I64Mul,
+        W::LocalGet(SECONDS_LOCAL),
+        W::I64Add,
+        W::LocalGet(OFFSET_LOCAL),
+        W::I64ExtendI32S,
+        W::I64Sub,
+        W::LocalSet(SECONDS_LOCAL),
+    ]);
+    // A ChronoLocalDateTime can wrap a built-in date. Keep its calendar
+    // for era and month names and skip callbacks for those dates.
+    for (kind, mask) in CALENDAR_DATES
+        .into_iter()
+        .chain([(local_date::Class::Date, pattern::DATE)])
+    {
+        let ty = linker.classes.load_builtin(kind.builtin());
+        code.extend([
+            W::LocalGet(PROVIDER_SOURCE),
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Empty),
+        ]);
+        enable(mask, code);
+        code.extend([W::Br(1), W::End]);
+    }
+    enable(pattern::DATE | pattern::APPLICATION, code);
+    code.push(W::End);
+    Ok(())
+}
+
+// A chronology override converts complete dates only when the calendars
+// differ. Time, offset and zone still belong to the original accessor.
+fn provider_override<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(AVAILABLE),
+        W::I32Const(pattern::APPLICATION),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(AVAILABLE),
+        W::I32Const(pattern::DATE),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    field(class, CHRONOLOGY, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(instant::static_call(
+            class,
+            Chronology.builtin(),
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Object,
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            linker,
+        )?),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Else,
+    ]);
+    field(class, CHRONOLOGY, 0, code);
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Chronology.builtin(),
+            "date",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/ChronoLocalDate;",
+            linker,
+        )?),
+        W::End,
+        W::LocalSet(PROVIDER_SOURCE),
+        W::Else,
+        W::LocalGet(AVAILABLE),
+        W::I32Const(!pattern::APPLICATION),
+        W::I32And,
+        W::LocalSet(AVAILABLE),
+        W::End,
+        W::End,
+    ]);
     Ok(())
 }
 
@@ -621,7 +1055,41 @@ fn adjust_temporal<R: Read + Seek>(
     Ok(())
 }
 
+const CALENDAR_DATES: [(local_date::Class, i32); 4] = [
+    (
+        local_date::Class::HijrahDate,
+        pattern::DATE | pattern::HIJRAH,
+    ),
+    (
+        local_date::Class::JapaneseDate,
+        pattern::DATE | pattern::JAPANESE,
+    ),
+    (
+        local_date::Class::MinguoDate,
+        pattern::DATE | pattern::MINGUO,
+    ),
+    (
+        local_date::Class::ThaiBuddhistDate,
+        pattern::DATE | pattern::THAI,
+    ),
+];
+
 fn source<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let instant = linker.classes.load_builtin(Builtin::Instant);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(instant)),
+        W::If(BlockType::Empty),
+    ]);
+    field(instant, SECONDS, 1, code);
+    code.push(W::LocalSet(SECONDS_LOCAL));
+    field(instant, NANOS, 1, code);
+    code.extend([
+        W::LocalSet(NANOS_LOCAL),
+        W::I32Const(pattern::INSTANT),
+        W::LocalSet(AVAILABLE),
+        W::End,
+    ]);
     let zoned = linker.classes.load_builtin(Zoned.builtin());
     let offset_date = linker.classes.load_builtin(OffsetDateTime.builtin());
     let offset_time = linker.classes.load_builtin(OffsetTime.builtin());
@@ -675,11 +1143,11 @@ fn source<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     ]);
     read_time(time, code);
     code.extend([W::End, W::End, W::End, W::End]);
-    for (kind, mask) in [
+    for (kind, mask) in CALENDAR_DATES.into_iter().chain([
         (local_date::Class::Year, pattern::YEAR_ONLY),
         (local_date::Class::YearMonth, pattern::YEAR_MONTH),
         (local_date::Class::MonthDay, pattern::MONTH_DAY),
-    ] {
+    ]) {
         let class = linker.classes.load_builtin(kind.builtin());
         code.extend([
             W::LocalGet(1),
@@ -920,6 +1388,8 @@ impl Localized {
         ]);
         iso(linker, code);
         push_resolver("SMART", linker, code);
+        code.push(W::RefNull(NULL_REF));
+        decimal::standard(linker, code);
         code.push(W::StructNew(linker.builtin_instance(Formatter.builtin())));
         Ok(vec![PAYLOAD])
     }

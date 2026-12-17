@@ -107,6 +107,7 @@ pub(super) struct Host {
     locale_encodings: response_locale::Charsets,
     relative_redirects: bool,
     standard_accept_language: bool,
+    max_locales: i32,
     starting: bool,
     realm: super::servlet_realm::Realm,
 }
@@ -146,6 +147,7 @@ impl Deployment {
         libraries: super::split::Libraries,
         metadata: &[u8],
         context_path: &str,
+        max_locales: Option<i32>,
         environment: &[(String, String)],
         directories: &[(PathBuf, String)],
         realm: super::servlet_realm::Realm,
@@ -186,6 +188,11 @@ impl Deployment {
                 .imports()
                 .any(|import| import.module() == abi::MODULE && import.name() == feature.name())
         };
+        if max_locales.is_some_and(|n| n != abi::SERVLET_MAX_LOCALES)
+            && imports(Import::ServletRequestLocales)
+        {
+            anyhow::bail!("recompile the WAR to use --max-locales with this deployment");
+        }
         let default_dispatch = if imports(Import::ServletStaticRedispatch) {
             DefaultServlet::Redispatch
         } else if imports(Import::ServletStaticResponse) {
@@ -229,6 +236,7 @@ impl Deployment {
                 locale_encodings,
                 relative_redirects: tomcat.use_relative_redirects.unwrap_or(true),
                 standard_accept_language: request_locales::standard_parser(environment),
+                max_locales: max_locales.unwrap_or(abi::SERVLET_MAX_LOCALES),
                 starting: false,
                 realm,
             },

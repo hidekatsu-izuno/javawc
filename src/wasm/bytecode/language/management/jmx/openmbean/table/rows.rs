@@ -16,7 +16,8 @@ pub(super) fn emit<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let bulk = matches!(op, Op::Bulk(false));
-    let array = l.classes.load(ROWS)?;
+    l.classes.load(ROWS)?;
+    let array = l.classes.reference_array().expect("CompositeData array storage");
     match op {
         Op::Bulk(true) => return from_map(l, c),
         Op::Bulk(false) => {

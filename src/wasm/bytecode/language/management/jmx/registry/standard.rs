@@ -142,15 +142,41 @@ pub(super) fn possible<R: Read + Seek>(l: &mut Linker<R>) -> bool {
     })
 }
 
-fn contracts<R: Read + Seek>(l: &mut Linker<R>) -> Result<Vec<(u32, Contract)>> {
+fn contracts<R: Read + Seek>(l: &mut Linker<R>, explicit: bool) -> Result<Vec<(u32, Contract)>> {
     let mut result = Vec::new();
     let mut names = l.classes.classpath_class_names();
     names.sort();
-    for interface in names.iter().filter(|name| name.ends_with("MBean")) {
-        let base = interface.strip_suffix("MBean").unwrap();
-        if names.binary_search_by(|n| n.as_str().cmp(base)).is_err() {
-            continue;
+    // Wrappers may expose an interface with any name. Include class constants
+    // from wrapper call sites without pulling all interfaces of a WAR into Wasm.
+    let mut selected = BTreeSet::new();
+    if explicit {
+        for name in &names {
+            let Some(file) = l.classes.bean_file(name) else {
+                continue;
+            };
+            if file.may_instantiate_any(&[StandardBean.name(), EmitterBean.name()]) {
+                selected.extend(file.referenced_classes());
+            }
         }
+    }
+    for interface in &names {
+        let base = if explicit {
+            if !(interface.ends_with("MBean")
+                || interface.ends_with("MXBean")
+                || selected.contains(interface))
+            {
+                continue;
+            }
+            interface.as_str()
+        } else {
+            let Some(base) = interface.strip_suffix("MBean") else {
+                continue;
+            };
+            if names.binary_search_by(|n| n.as_str().cmp(base)).is_err() {
+                continue;
+            }
+            base
+        };
         let Some(file) = l.classes.bean_file(interface) else {
             continue;
         };
@@ -160,7 +186,7 @@ fn contracts<R: Read + Seek>(l: &mut Linker<R>) -> Result<Vec<(u32, Contract)>> 
         let (Ok(owner), Ok(api)) = (l.classes.load(base), l.classes.load(interface)) else {
             continue;
         };
-        if !l.classes.is_assignable(owner, api) || l.classes.is_interface(owner) {
+        if !explicit && (!l.classes.is_assignable(owner, api) || l.classes.is_interface(owner)) {
             continue;
         }
         let mut contract = Contract {
@@ -260,6 +286,7 @@ fn type_name<R: Read + Seek>(ty: Type, l: &Linker<R>) -> String {
 fn info<R: Read + Seek>(
     contract: &Contract,
     receiver: u32,
+    wrapper: Option<u32>,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -360,7 +387,20 @@ fn info<R: Read + Seek>(
         W::Call(word("false", l)),
         W::End,
         W::Call(word(&l.classes.binary_name(contract.api), l)),
-        W::Call(word("false", l)),
+    ]);
+    if let Some(id) = wrapper {
+        field(id, 3, 0, c);
+        c.extend([
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word("true", l)),
+            W::Else,
+            W::Call(word("false", l)),
+            W::End,
+        ]);
+    } else {
+        c.push(W::Call(word("false", l)));
+    }
+    c.extend([
         W::ArrayNewFixed {
             array_type_index: l.classes.load("[Ljava/lang/Object;")?,
             array_size: 3,
@@ -368,8 +408,12 @@ fn info<R: Read + Seek>(
         W::I32Const(0),
         W::StructNew(l.builtin_instance(builtin(ImmutableDescriptor))),
         W::StructNew(l.builtin_instance(builtin(Info))),
-        W::Return,
     ]);
+    c.push(if wrapper.is_some() {
+        W::Br(1)
+    } else {
+        W::Return
+    });
     Ok(())
 }
 
@@ -411,8 +455,12 @@ pub(super) fn emit<R: Read + Seek>(
         }
         c.push(W::LocalSet(KEY));
     }
-    let contracts = contracts(l)?;
+    let explicit = l.classes.builtin(class) == Some(builtin(StandardBean));
+    let contracts = contracts(l, explicit)?;
     if matches!(action, Action::Info) {
+        if explicit {
+            super::super::standard::cached(class, WRAPPER, l, c)?;
+        }
         c.extend([
             W::LocalGet(BEAN),
             W::Call(virtual_call(
@@ -429,15 +477,33 @@ pub(super) fn emit<R: Read + Seek>(
         l.type_test(broadcaster, c);
         c.extend([W::I32Eqz, W::LocalSet(IMMUTABLE)]);
         constructors::emit(&contracts, l, c)?;
+        if explicit {
+            c.extend([
+                W::I32Const(1),
+                W::LocalSet(IMMUTABLE),
+                W::Block(BlockType::Result(PAYLOAD)),
+            ]);
+        }
     }
     for (owner, contract) in contracts {
-        c.push(W::LocalGet(BEAN));
-        l.type_test(owner, c);
+        if explicit {
+            field(class, 1, 0, c);
+            c.extend([W::Call(l.class_mirror(contract.api).1), W::RefEq]);
+        } else {
+            c.push(W::LocalGet(BEAN));
+            l.type_test(owner, c);
+        }
         c.push(W::If(BlockType::Empty));
         if contract.invalid {
             c.extend(exceptions::throw_new(l.exception(builtin(NotCompliant))));
         } else if matches!(action, Action::Info) {
-            info(&contract, BEAN, l, c)?;
+            info(
+                &contract,
+                if explicit { 0 } else { BEAN },
+                explicit.then_some(class),
+                l,
+                c,
+            )?;
         } else {
             if matches!(action, Action::Invoke) {
                 for method in &contract.operations {
@@ -468,6 +534,19 @@ pub(super) fn emit<R: Read + Seek>(
         c.push(W::End);
     }
     c.extend(exceptions::throw_new(l.exception(builtin(NotCompliant))));
+    if explicit && matches!(action, Action::Info) {
+        c.push(W::End);
+        super::super::standard::customize(class, WRAPPER, ENTERED + 1, l, c)?;
+        locals.extend([
+            PAYLOAD,
+            ValType::I32,
+            PAYLOAD,
+            ValType::I32,
+            PAYLOAD,
+            PAYLOAD,
+            PAYLOAD,
+        ]);
+    }
     Ok(locals)
 }
 
@@ -611,5 +690,85 @@ fn dispatch<R: Read + Seek>(
         c.push(W::End);
     }
     c.extend([W::LocalGet(CAUSE), W::Throw(TAG), W::End]);
+    Ok(())
+}
+
+// Select and validate the interface before publishing a new implementation.
+pub(in crate::wasm::bytecode::language::management::jmx) fn select<R: Read + Seek>(
+    bean: u32,
+    api: u32,
+    mx: Option<u32>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let error = if mx.is_some() {
+        Builtin::IllegalArgumentException
+    } else {
+        builtin(NotCompliant)
+    };
+    let explicit = contracts(l, true)?;
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(api),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    if let Some(mx) = mx {
+        c.extend([W::LocalGet(mx), W::If(BlockType::Empty)]);
+        for (_, contract) in explicit.iter().filter(|(_, x)| !x.invalid) {
+            let ty = contract.api;
+            c.push(W::LocalGet(bean));
+            l.type_test(ty, c);
+            c.extend([
+                W::If(BlockType::Empty),
+                W::Call(l.class_mirror(ty).1),
+                W::Call(crate::wasm::bytecode::instant::static_call(
+                    ty,
+                    builtin(JmxApi),
+                    "isMXBeanInterface",
+                    "(Ljava/lang/Class;)Z",
+                    l,
+                )?),
+                W::If(BlockType::Empty),
+                W::Call(l.class_mirror(ty).1),
+                W::LocalSet(api),
+                W::Br(4),
+                W::End,
+                W::End,
+            ]);
+        }
+        c.extend(exceptions::throw_new(l.exception(error)));
+        c.push(W::End);
+    }
+    for (owner, contract) in contracts(l, false)? {
+        c.push(W::LocalGet(bean));
+        l.type_test(owner, c);
+        c.push(W::If(BlockType::Empty));
+        if contract.invalid {
+            c.extend(exceptions::throw_new(l.exception(error)));
+        } else {
+            c.extend([
+                W::Call(l.class_mirror(contract.api).1),
+                W::LocalSet(api),
+                W::Br(2),
+            ]);
+        }
+        c.push(W::End);
+    }
+    c.push(W::Else);
+    for (_, contract) in explicit.into_iter().filter(|(_, x)| !x.invalid) {
+        c.extend([
+            W::LocalGet(api),
+            W::Call(l.class_mirror(contract.api).1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::LocalGet(bean),
+        ]);
+        l.type_test(contract.api, c);
+        c.extend([W::BrIf(2), W::End]);
+    }
+    c.push(W::End);
+    c.extend(exceptions::throw_new(l.exception(error)));
+    c.push(W::End);
     Ok(())
 }

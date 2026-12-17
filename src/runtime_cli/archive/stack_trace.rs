@@ -1,4 +1,4 @@
-use crate::runtime_cli::archive::object::PayloadAllocator;
+use crate::runtime_cli::archive::object::{Payload, PayloadAllocator};
 
 use anyhow::Context;
 use javawc::wasm::archive_runtime::{self as abi, Import, stack_trace as metadata};
@@ -82,6 +82,20 @@ pub(super) fn link<T: 'static>(
               string: Rooted<StructRef>,
               chars: GuestArray|
               -> Result<GuestArray> {
+            // StackWalker supplies a frame prototype in the array. Throwable
+            // passes an empty array and keeps its original element layout.
+            let walker = if array.len(&caller)? == 0 {
+                None
+            } else {
+                let prototype = array
+                    .get(&mut caller, 0)?
+                    .unwrap_anyref()
+                    .ok_or_else(|| wasmtime::Error::msg("missing StackFrame template"))?
+                    .unwrap_struct(&caller)?;
+                let flags = prototype.payload_field(&mut caller, 3)?.unwrap_i32();
+                let ty = prototype.ty(&caller)?;
+                Some((PayloadAllocator::new(&mut caller, ty), flags))
+            };
             let trace = WasmBacktrace::force_capture(&caller);
             let maps = &runtime(caller.data_mut()).traces.0;
             let mut frames = Vec::new();
@@ -165,7 +179,18 @@ pub(super) fn link<T: 'static>(
                     failure = None;
                 }
                 if let Some(chain) = chain {
-                    for origin in chain.iter().take(1024 - frames.len()) {
+                    for origin in chain {
+                        if walker.as_ref().is_some_and(|(_, flags)| {
+                            flags & 12 == 0
+                                && (origin.class.starts_with("java.lang.reflect.")
+                                    || origin.class.starts_with("jdk.internal.reflect.")
+                                    || origin.class.starts_with("sun.reflect."))
+                        }) {
+                            continue;
+                        }
+                        if walker.is_none() && frames.len() >= 1024 {
+                            break;
+                        }
                         let (class, module) = map
                             .proxies
                             .get(&origin.class)
@@ -179,6 +204,8 @@ pub(super) fn link<T: 'static>(
                             module.clone(),
                             origin.version.clone(),
                             origin.line,
+                            None,
+                            -1,
                         ));
                     }
                 } else if let Some(origin) = locations.frames.get(&index) {
@@ -189,7 +216,7 @@ pub(super) fn link<T: 'static>(
                         continue;
                     }
                     initializing = None;
-                    if frames.is_empty() && origin.hidden_at_capture {
+                    if walker.is_none() && frames.is_empty() && origin.hidden_at_capture {
                         continue;
                     }
                     let line = offset
@@ -198,6 +225,15 @@ pub(super) fn link<T: 'static>(
                             next.checked_sub(1).map(|index| origin.lines[index].1)
                         })
                         .unwrap_or(-1);
+                    let (line, bci) = if line < -2 {
+                        origin
+                            .sites
+                            .get((-3 - line) as usize)
+                            .copied()
+                            .unwrap_or((-1, -1))
+                    } else {
+                        (line, -1)
+                    };
                     frames.push((
                         origin.class.clone(),
                         origin.method.clone(),
@@ -206,9 +242,11 @@ pub(super) fn link<T: 'static>(
                         None,
                         None,
                         line,
+                        walker.as_ref().map(|_| origin.descriptor.clone()),
+                        bci,
                     ));
                 }
-                if frames.len() == 1024 {
+                if walker.is_none() && frames.len() == 1024 {
                     break;
                 }
             }
@@ -220,7 +258,7 @@ pub(super) fn link<T: 'static>(
             let array_ty = array.ty(&caller)?;
             let array_allocator = ArrayRefPre::new(&mut caller, array_ty);
             let mut result = Vec::with_capacity(frames.len());
-            for (class, method, file, loader, module, version, line) in frames {
+            for (class, method, file, loader, module, version, line, descriptor, bci) in frames {
                 let name = text(Some(&class), &string_allocator, &chars, &mut caller)?;
                 let method = text(Some(&method), &string_allocator, &chars, &mut caller)?;
                 let file = text(file.as_deref(), &string_allocator, &chars, &mut caller)?;
@@ -241,7 +279,23 @@ pub(super) fn link<T: 'static>(
                         Val::I32(0),
                     ],
                 )?;
-                result.push(Val::AnyRef(Some(element.to_anyref())));
+                let value = Val::AnyRef(Some(element.to_anyref()));
+                if let Some((allocator, flags)) = &walker {
+                    let descriptor = text(
+                        descriptor.as_deref(),
+                        &string_allocator,
+                        &chars,
+                        &mut caller,
+                    )?;
+                    let frame = PayloadAllocator::allocate(
+                        &mut caller,
+                        allocator,
+                        &[value, descriptor, Val::I32(bci), Val::I32(*flags)],
+                    )?;
+                    result.push(Val::AnyRef(Some(frame.to_anyref())));
+                } else {
+                    result.push(value);
+                }
             }
             ArrayRef::new_fixed(&mut caller, &array_allocator, &result)
         },

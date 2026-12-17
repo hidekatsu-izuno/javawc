@@ -7,6 +7,9 @@ use annotations::{A, Op};
 mod code;
 pub(in crate::wasm) mod decoded;
 mod elements;
+mod pool;
+mod attributes;
+pub(super) mod handles;
 pub(super) mod symbols;
 use crate::wasm::archive_runtime::symbol as sym;
 use abi::AttributeKind as Kind;
@@ -108,8 +111,10 @@ pub(super) enum Class {
     ConstantDesc,
     ConstantDescs,
     DynamicConstantDesc,
+    EnumDesc,
     AnonymousDescriptor,
     DirectDescriptor,
+    HandleKind,
     TypeDescriptor,
     OfField,
     OfMethod,
@@ -126,6 +131,9 @@ pub(super) enum Class {
     PoolEntry,
     LoadableConstantEntry,
     ParsedConstant,
+    ConstantValueEntry,
+    LiteralEntry(u8),
+    LiteralValue(u8),
     AnnotationConstantValueEntry,
 }
 
@@ -181,11 +189,14 @@ impl Class {
         PoolEntry,
         LoadableConstantEntry,
         ParsedConstant,
+        ConstantValueEntry,
         AnnotationConstantValueEntry,
         ConstantDescs,
         DynamicConstantDesc,
+        EnumDesc,
         AnonymousDescriptor,
         DirectDescriptor,
+        HandleKind,
         TypeDescriptor,
         OfField,
         OfMethod,
@@ -195,6 +206,7 @@ impl Class {
         Self::ALL
             .iter()
             .copied()
+            .chain((1..=5).flat_map(|tag| [LiteralEntry(tag), LiteralValue(tag)]))
             .chain(A::ALL.iter().flat_map(|&a| [ValueType(a), ParsedValue(a)]))
             .chain(
                 Kind::ALL
@@ -250,7 +262,9 @@ impl Class {
             ConstantDesc => "java/lang/constant/ConstantDesc",
             ConstantDescs => "java/lang/constant/ConstantDescs",
             DynamicConstantDesc => "java/lang/constant/DynamicConstantDesc",
+            EnumDesc => "java/lang/Enum$EnumDesc",
             AnonymousDescriptor => "java/lang/constant/DynamicConstantDesc$AnonymousDynamicConstantDesc",
+            HandleKind => "java/lang/constant/DirectMethodHandleDesc$Kind",
             DirectDescriptor => "java/lang/constant/DirectMethodHandleDescImpl",
             TypeDescriptor => "java/lang/invoke/TypeDescriptor",
             OfField => "java/lang/invoke/TypeDescriptor$OfField",
@@ -266,6 +280,9 @@ impl Class {
             FieldElement => "java/lang/classfile/FieldElement",
             MethodElement => "java/lang/classfile/MethodElement",
             PoolEntry => "java/lang/classfile/constantpool/PoolEntry",
+            ConstantValueEntry => "java/lang/classfile/constantpool/ConstantValueEntry",
+            LiteralEntry(k) => pool::NAMES[(k - 1) as usize].0,
+            LiteralValue(k) => pool::NAMES[(k - 1) as usize].1,
             ParsedConstant => "javawc/internal/ParsedConstant",
             LoadableConstantEntry => "java/lang/classfile/constantpool/LoadableConstantEntry",
             AnnotationConstantValueEntry => {
@@ -277,10 +294,11 @@ impl Class {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
+                HandleKind => FINAL | crate::java::classfile::ENUM,
                 DynamicConstantDesc => ABSTRACT,
-                AnonymousDescriptor | DirectDescriptor => FINAL,
+                EnumDesc | AnonymousDescriptor | DirectDescriptor => FINAL,
                 ConstantDescs | Attributes | StandardMapper | ClassSymbol | MethodSymbol
-                | ParsedConstant | Context | ParsedClass | ParsedField | ParsedMethod
+                | ParsedConstant | LiteralValue(_) | Context | ParsedClass | ParsedField | ParsedMethod
                 | ParsedFlags | ParsedClassEntry | ParsedUtf8 | ParsedVersion
                 | ParsedSuperclass | ParsedInterfaces | ParsedInner | Bound(_)
                 | ParsedAnnotation | ParsedElement | ParsedValue(_) => FINAL,
@@ -343,7 +361,10 @@ impl Class {
             AttributedElement | ClassElement | FieldElement | MethodElement => {
                 vec![ClassFileElement.builtin()]
             }
-            ParsedConstant | ClassEntry => vec![LoadableConstantEntry.builtin()],
+            LiteralValue(k) => vec![LiteralEntry(k).builtin()],
+            LiteralEntry(5) => vec![ConstantValueEntry.builtin()],
+            LiteralEntry(_) => vec![AnnotationConstantValueEntry.builtin(), ConstantValueEntry.builtin()],
+            ParsedConstant | ConstantValueEntry | ClassEntry => vec![LoadableConstantEntry.builtin()],
             Utf8Entry => vec![
                 Builtin::Language(language::Class::CharSequence),
                 AnnotationConstantValueEntry.builtin(),
@@ -358,7 +379,7 @@ impl Class {
             ParsedAnnotation | ParsedElement | ParsedValue(_) => &[STATE_TYPE, ValType::I32],
             StandardMapper => &[PAYLOAD, ValType::I32],
             ParsedInner => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
-            Bound(Kind::InnerClasses | Kind::Unknown) => {
+            Bound(k) if attributes::cached_kind(k) => {
                 &[PAYLOAD, STATE_TYPE, ValType::I32, ValType::I32, PAYLOAD]
             }
             ParsedVersion => &[ValType::I32; 2],
@@ -380,9 +401,10 @@ impl Class {
             ParsedField | ParsedMethod => {
                 &[STATE_TYPE, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
             }
-            ParsedConstant => &[ValType::I32, PAYLOAD, ValType::I32],
+            ParsedConstant | LiteralValue(_) => &[ValType::I32, PAYLOAD, ValType::I32],
             ParsedFlags => &[ValType::I32, PAYLOAD, PAYLOAD],
             DynamicConstantDesc => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            HandleKind => &[ValType::I32; 2],
             DirectDescriptor => &[PAYLOAD; 5],
             MethodSymbol => &[PAYLOAD; 4],
             ClassSymbol | ParsedClassEntry | ParsedUtf8 => &[PAYLOAD],
@@ -404,6 +426,9 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Of,
+    AttributeOp(attributes::Op),
+    Pool(pool::Op),
+    Handles(handles::Op),
     DescriptorValue(&'static str),
     Latest(bool),
     Abstract,
@@ -433,7 +458,6 @@ pub(super) enum Method {
     Mapper,
     Find(bool),
     Traverse(&'static str, &'static str),
-    AttributeText(i32),
     CodeNumber(i32),
     Code(&'static str),
     ClassName(bool),
@@ -451,11 +475,32 @@ pub(super) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, desc => Self;
-        (ParsedConstant,"constantValue","()Ljava/lang/constant/ConstantDesc;")=>Self::Field(1),
-        (ParsedConstant,"index","()I")=>Self::Field(0),
-        (ParsedConstant,"width","()I")=>Self::Code("width"),
-        (ParsedConstant,"tag","()I")=>Self::Code("tag"),
-        (ParsedConstant,"typeKind","()Ljava/lang/classfile/TypeKind;")=>Self::Code("typeKind"),
+        (ParsedConstant | LiteralValue(_),"constantValue","()Ljava/lang/constant/ConstantDesc;")=>Self::Field(1),
+        (ParsedConstant | LiteralValue(_),"index","()I")=>Self::Field(0),
+        (ParsedConstant | LiteralValue(_),"width","()I")=>Self::Code("width"),
+        (ParsedConstant | LiteralValue(_),"tag","()I")=>Self::Code("tag"),
+        (ParsedConstant | LiteralValue(_),"typeKind","()Ljava/lang/classfile/TypeKind;")=>Self::Code("typeKind"),
+        (AttributeType(Kind::ConstantValue),"constant","()Ljava/lang/classfile/constantpool/ConstantValueEntry;")=>Self::Abstract,
+        (AttributeType(Kind::ConstantValue),"of","(Ljava/lang/classfile/constantpool/ConstantValueEntry;)Ljava/lang/classfile/attribute/ConstantValueAttribute;")=>Self::Pool(pool::Op::Factory(false)),
+        (AttributeType(Kind::ConstantValue),"of","(Ljava/lang/constant/ConstantDesc;)Ljava/lang/classfile/attribute/ConstantValueAttribute;")=>Self::Pool(pool::Op::Factory(true)),
+        (Bound(Kind::ConstantValue),"constant","()Ljava/lang/classfile/constantpool/ConstantValueEntry;")=>Self::Pool(pool::Op::Attribute),
+        (AnnotationConstantValueEntry | ConstantValueEntry,"constantValue","()Ljava/lang/constant/ConstantDesc;")=>Self::Abstract,
+        (ParsedUtf8,"constantValue","()Ljava/lang/constant/ConstantDesc;")=>Self::Field(0),
+        (LiteralEntry(1),"intValue","()I")=>Self::Abstract,
+        (LiteralEntry(2),"longValue","()J")=>Self::Abstract,
+        (LiteralEntry(3),"floatValue","()F")=>Self::Abstract,
+        (LiteralEntry(4),"doubleValue","()D")=>Self::Abstract,
+        (LiteralEntry(5),"stringValue",TEXT)=>Self::Abstract,
+        (LiteralEntry(5),"utf8",UTF8)=>Self::Abstract,
+        (LiteralEntry(5),"equalsString","(Ljava/lang/String;)Z")=>Self::Abstract,
+        (LiteralEntry(1..=4),"typeKind","()Ljava/lang/classfile/TypeKind;")=>Self::Pool(pool::Op::Type),
+        (LiteralValue(1),"intValue","()I")=>Self::Pool(pool::Op::Unbox),
+        (LiteralValue(2),"longValue","()J")=>Self::Pool(pool::Op::Unbox),
+        (LiteralValue(3),"floatValue","()F")=>Self::Pool(pool::Op::Unbox),
+        (LiteralValue(4),"doubleValue","()D")=>Self::Pool(pool::Op::Unbox),
+        (LiteralValue(5),"stringValue",TEXT)=>Self::Field(1),
+        (LiteralValue(5),"utf8",UTF8)=>Self::Pool(pool::Op::Utf8),
+        (LiteralValue(5),"equalsString","(Ljava/lang/String;)Z")=>Self::Pool(pool::Op::Equals),
         (PoolEntry, "index" | "tag" | "width", "()I") => Self::Abstract,
         (PoolEntry, "constantPool", "()Ljava/lang/classfile/constantpool/ConstantPool;") => Self::Abstract,
         (LoadableConstantEntry, "constantValue", "()Ljava/lang/constant/ConstantDesc;") => Self::Abstract,
@@ -538,6 +583,12 @@ impl Method {
         (ClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::Abstract,
         (ParsedClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::EntrySymbol,
         (Constable, "describeConstable", "()Ljava/util/Optional;") => Self::Abstract,
+        (EnumDesc, "of", "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;") => Self::DescriptorValue("enumOf"),
+        (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;") => Self::DescriptorValue("enumResolve"),
+        (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::DescriptorValue("enumBridge"),
+        (EnumDesc, "toString", TEXT) => Self::DescriptorValue("description"),
+        (DynamicConstantDesc, "equals", "(Ljava/lang/Object;)Z") => Self::DescriptorValue("descriptorEquals"),
+        (DynamicConstantDesc, "hashCode", "()I") => Self::DescriptorValue("descriptorHash"),
         (DynamicConstantDesc, "constantName", TEXT) => Self::DescriptorValue("constantName"),
         (DynamicConstantDesc, "constantType", "()Ljava/lang/constant/ClassDesc;") => Self::DescriptorValue("constantType"),
         (DynamicConstantDesc, "bootstrapMethod", "()Ljava/lang/constant/DirectMethodHandleDesc;") => Self::DescriptorValue("bootstrapMethod"),
@@ -546,6 +597,11 @@ impl Method {
         (DynamicConstantDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::DescriptorValue("resolve"),
         (DynamicConstantDesc, "toString", TEXT) => Self::DescriptorValue("description"),
         (DirectDescriptor, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandle;" | "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::DescriptorValue("resolveHandle"),
+        (DirectDescriptor, "kind", "()Ljava/lang/constant/DirectMethodHandleDesc$Kind;")=>Self::Handles(handles::Op::Kind),
+        (HandleKind,"values","()[Ljava/lang/constant/DirectMethodHandleDesc$Kind;")=>Self::Handles(handles::Op::Values),
+        (HandleKind,"valueOf","(Ljava/lang/String;)Ljava/lang/constant/DirectMethodHandleDesc$Kind;")=>Self::Handles(handles::Op::Named),
+        (HandleKind,"valueOf","(I)Ljava/lang/constant/DirectMethodHandleDesc$Kind;")=>Self::Handles(handles::Op::Lookup(false)),
+        (HandleKind,"valueOf","(IZ)Ljava/lang/constant/DirectMethodHandleDesc$Kind;")=>Self::Handles(handles::Op::Lookup(true)),
         (DirectDescriptor, "methodName", TEXT) => Self::DescriptorValue("methodName"),
         (DirectDescriptor, "owner", "()Ljava/lang/constant/ClassDesc;") => Self::DescriptorValue("owner"),
         (DirectDescriptor, "refKind", "()I") => Self::DescriptorValue("refKind"),
@@ -696,10 +752,43 @@ impl Method {
         (ParsedClass|ParsedField|ParsedMethod,"attributes",LIST)=>Self::Attributes,
         (Attribute,"attributeName",UTF8)=>Self::Abstract,
         (Bound(_),"attributeName",UTF8)=>Self::Field(0),
+        (AttributeType(Kind::Deprecated),"of","()Ljava/lang/classfile/attribute/DeprecatedAttribute;")=>Self::AttributeOp(attributes::Op::Marker),
+        (AttributeType(Kind::Synthetic),"of","()Ljava/lang/classfile/attribute/SyntheticAttribute;")=>Self::AttributeOp(attributes::Op::Marker),
+        (AttributeType(Kind::SourceFile),"of","(Ljava/lang/String;)Ljava/lang/classfile/attribute/SourceFileAttribute;")=>Self::AttributeOp(attributes::Op::Text),
+        (AttributeType(Kind::SourceFile),"of","(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/attribute/SourceFileAttribute;")=>Self::AttributeOp(attributes::Op::Entry),
+        (AttributeType(Kind::Signature),"of","(Ljava/lang/classfile/constantpool/Utf8Entry;)Ljava/lang/classfile/attribute/SignatureAttribute;")=>Self::AttributeOp(attributes::Op::Entry),
+        (AttributeType(Kind::NestHost),"nestHost",ENTRY)=>Self::Abstract,
+        (Bound(Kind::NestHost),"nestHost",ENTRY)=>Self::AttributeOp(attributes::Op::Read(abi::NEST_HOST)),
+        (AttributeType(Kind::NestHost),"of","(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/attribute/NestHostAttribute;")=>Self::AttributeOp(attributes::Op::Class),
+        (AttributeType(Kind::NestHost),"of","(Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/attribute/NestHostAttribute;")=>Self::AttributeOp(attributes::Op::Entry),
+        (AttributeType(Kind::ModuleMainClass),"mainClass",ENTRY)=>Self::Abstract,
+        (Bound(Kind::ModuleMainClass),"mainClass",ENTRY)=>Self::AttributeOp(attributes::Op::Read(abi::MODULE_MAIN)),
+        (AttributeType(Kind::ModuleMainClass),"of","(Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/attribute/ModuleMainClassAttribute;")=>Self::AttributeOp(attributes::Op::Class),
+        (AttributeType(Kind::ModuleMainClass),"of","(Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/attribute/ModuleMainClassAttribute;")=>Self::AttributeOp(attributes::Op::Entry),
+        (AttributeType(Kind::NestMembers),"nestMembers",LIST)=>Self::Abstract,
+        (Bound(Kind::NestMembers),"nestMembers",LIST)=>Self::AttributeOp(attributes::Op::Read(abi::NEST_MEMBERS)),
+        (AttributeType(Kind::NestMembers),"of","(Ljava/util/List;)Ljava/lang/classfile/attribute/NestMembersAttribute;")=>Self::AttributeOp(attributes::Op::List(false,false)),
+        (AttributeType(Kind::NestMembers),"of","([Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/attribute/NestMembersAttribute;")=>Self::AttributeOp(attributes::Op::List(false,true)),
+        (AttributeType(Kind::NestMembers),"ofSymbols","(Ljava/util/List;)Ljava/lang/classfile/attribute/NestMembersAttribute;")=>Self::AttributeOp(attributes::Op::List(true,false)),
+        (AttributeType(Kind::NestMembers),"ofSymbols","([Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/attribute/NestMembersAttribute;")=>Self::AttributeOp(attributes::Op::List(true,true)),
+        (AttributeType(Kind::PermittedSubclasses),"permittedSubclasses",LIST)=>Self::Abstract,
+        (Bound(Kind::PermittedSubclasses),"permittedSubclasses",LIST)=>Self::AttributeOp(attributes::Op::Read(abi::PERMITTED)),
+        (AttributeType(Kind::PermittedSubclasses),"of","(Ljava/util/List;)Ljava/lang/classfile/attribute/PermittedSubclassesAttribute;")=>Self::AttributeOp(attributes::Op::List(false,false)),
+        (AttributeType(Kind::PermittedSubclasses),"of","([Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/attribute/PermittedSubclassesAttribute;")=>Self::AttributeOp(attributes::Op::List(false,true)),
+        (AttributeType(Kind::PermittedSubclasses),"ofSymbols","(Ljava/util/List;)Ljava/lang/classfile/attribute/PermittedSubclassesAttribute;")=>Self::AttributeOp(attributes::Op::List(true,false)),
+        (AttributeType(Kind::PermittedSubclasses),"ofSymbols","([Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/attribute/PermittedSubclassesAttribute;")=>Self::AttributeOp(attributes::Op::List(true,true)),
+        (AttributeType(Kind::Exceptions),"exceptions",LIST)=>Self::Abstract,
+        (Bound(Kind::Exceptions),"exceptions",LIST)=>Self::AttributeOp(attributes::Op::Read(abi::THROWS)),
+        (AttributeType(Kind::Exceptions),"of","(Ljava/util/List;)Ljava/lang/classfile/attribute/ExceptionsAttribute;")=>Self::AttributeOp(attributes::Op::List(false,false)),
+        (AttributeType(Kind::Exceptions),"of","([Ljava/lang/classfile/constantpool/ClassEntry;)Ljava/lang/classfile/attribute/ExceptionsAttribute;")=>Self::AttributeOp(attributes::Op::List(false,true)),
+        (AttributeType(Kind::Exceptions),"ofSymbols","(Ljava/util/List;)Ljava/lang/classfile/attribute/ExceptionsAttribute;")=>Self::AttributeOp(attributes::Op::List(true,false)),
+        (AttributeType(Kind::Exceptions),"ofSymbols","([Ljava/lang/constant/ClassDesc;)Ljava/lang/classfile/attribute/ExceptionsAttribute;")=>Self::AttributeOp(attributes::Op::List(true,true)),
         (AttributeType(Kind::SourceFile),"sourceFile",UTF8)=>Self::Abstract,
+        (AttributeType(Kind::Signature),"of","(Ljava/lang/classfile/Signature;)Ljava/lang/classfile/attribute/SignatureAttribute;")=>Self::AttributeOp(attributes::Op::Signature),
+        (AttributeType(Kind::Signature),"asTypeSignature","()Ljava/lang/classfile/Signature;")=>Self::AttributeOp(attributes::Op::TypeSignature),
         (AttributeType(Kind::Signature),"signature",UTF8)=>Self::Abstract,
-        (Bound(Kind::SourceFile),"sourceFile",UTF8)=>Self::AttributeText(abi::SOURCE_FILE),
-        (Bound(Kind::Signature),"signature",UTF8)=>Self::AttributeText(abi::SIGNATURE),
+        (Bound(Kind::SourceFile),"sourceFile",UTF8)=>Self::AttributeOp(attributes::Op::Read(abi::SOURCE_FILE)),
+        (Bound(Kind::Signature),"signature",UTF8)=>Self::AttributeOp(attributes::Op::Read(abi::SIGNATURE)),
         (AttributeType(Kind::Code),"maxStack"|"maxLocals"|"codeLength","()I")=>Self::Abstract,
         (Bound(Kind::Code),"maxStack","()I")=>Self::CodeNumber(abi::MAX_STACK),
         (Bound(Kind::Code),"maxLocals","()I")=>Self::CodeNumber(abi::MAX_LOCALS),
@@ -758,6 +847,12 @@ impl Method {
         use crate::java::classfile::VARARGS;
         PUBLIC
             | match self {
+                Self::AttributeOp(op) => op.access(),
+                Self::Handles(op) => op.access(),
+                Self::Pool(pool::Op::Factory(_)) => STATIC,
+                Self::DescriptorValue("enumOf") => STATIC,
+                Self::DescriptorValue("enumBridge") => crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC,
+                Self::DescriptorValue("descriptorEquals" | "descriptorHash") => FINAL,
                 Self::Compose(sym::FACTORY) => STATIC | VARARGS,
                 Self::Compose(sym::FACTORY_LIST | sym::FACTORY_EMPTY | sym::QUALIFIED) => STATIC,
                 Self::Compose(sym::INSERT | sym::NESTED_PATH) => VARARGS,
@@ -787,6 +882,9 @@ impl Method {
         };
         let locals = match self {
             Self::Bridge(_) => unreachable!(),
+            Self::AttributeOp(op) => op.emit(class, receiver, linker, &mut code)?,
+            Self::Handles(op) => op.emit(receiver, linker, &mut code)?,
+            Self::Pool(op) => pool::emit(op, class, receiver, linker, &mut code)?,
             Self::DescriptorValue(name) => constants::value(name, receiver, linker, &mut code)?,
             Self::Read(op) => annotations::emit(op, class, receiver, linker, &mut code)?,
             Self::Compose(_)
@@ -883,19 +981,13 @@ impl Method {
             Self::Find(all) => elements::find(all, receiver, linker, &mut code)?,
             Self::Attributes => elements::attributes(class, receiver, linker, &mut code)?,
             Self::Code(op) => code::emit(op, receiver, linker, &mut code)?,
-            Self::CodeNumber(property) | Self::AttributeText(property) => {
+            Self::CodeNumber(property) => {
                 field(receiver, 1, 0, &mut code);
                 code.push(W::RefAsNonNull);
                 field(receiver, 2, 0, &mut code);
                 code.push(W::I32Const(property));
                 field(receiver, 3, 0, &mut code);
-                if matches!(self, Self::AttributeText(_)) {
-                    chars(linker, &mut code)?;
-                    code.push(W::Call(linker.import(Import::ClassFileText)));
-                    utf8_entry(linker, &mut code);
-                } else {
-                    code.push(W::Call(linker.import(Import::ClassFileNumber)));
-                }
+                code.push(W::Call(linker.import(Import::ClassFileNumber)));
                 Vec::new()
             }
             Self::Parse => parse(linker, &mut code)?,

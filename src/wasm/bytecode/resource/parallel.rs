@@ -118,11 +118,12 @@ pub(in crate::wasm::bytecode) fn register<R: Read + Seek>(
 
 pub(in crate::wasm::bytecode) fn monitor<R: Read + Seek>(
     class: u32,
+    name: u32,
     linker: &mut Linker<R>,
 ) -> Result<Vec<W<'static>>> {
     Ok(vec![
         W::LocalGet(0),
-        W::LocalGet(1),
+        W::LocalGet(name),
         W::Call(loader_method(
             linker,
             class,

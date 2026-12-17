@@ -468,6 +468,12 @@ compare_probe() {
     if [[ $name == VarHandleModeInitializationProbe ]]; then
         java tests/fixtures/GenerateVarHandleModes.java "$dir/$name.java"
         javac --release "$release" -d "$dir/classes" "$dir/$name.java"
+    elif [[ $name == ConcatTypeProbe || $name == ConcatRecipeProbe ]]; then
+        java "tests/fixtures/Write${name%Probe}s.java" "$dir/classes"
+        javac --release "$release" -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
+    elif [[ $name == BootstrapHandleProbe ]]; then
+        java tests/fixtures/WriteBootstrapHandles.java "$dir/classes" "$site_kind"
+        javac --release "$release" -Xlint:-options -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
     elif [[ $name == SparseSwitchProbe ]]; then
         awk '
             /GENERATED_SPARSE_CASES/ {
@@ -478,6 +484,8 @@ compare_probe() {
             { print }
         ' "tests/fixtures/$name.java" >"$dir/$name.java"
         javac --release "$release" -d "$dir/classes" "$dir/$name.java"
+    elif [[ $name == PartialDateFormatProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{FormatterCustomFieldProbe,PartialDateFormatProbe}.java
     elif [[ $name == ChronoPeriodProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoPeriodProbe}.java
     elif [[ $name == ChronoZoneMathProbe ]]; then
@@ -486,6 +494,14 @@ compare_probe() {
         javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoZoneProbe}.java
     elif [[ $name == ChronoOrderProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronoUntilProbe,ChronoZonedDefaultsProbe,ChronoOrderProbe}.java
+    elif [[ $name == ProviderReresolveProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronologyDefaultsProbe,FormatterCustomFieldProbe,ProviderParseProbe,ProviderWeekProbe,ProviderWeekResolveProbe,ProviderReresolveProbe}.java
+    elif [[ $name == ProviderWeekResolveProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronologyDefaultsProbe,ProviderParseProbe,ProviderWeekProbe,ProviderWeekResolveProbe}.java
+    elif [[ $name == ProviderFormatProbe || $name == ProviderTextProbe || $name == ProviderCallbackProbe || $name == ProviderWeekProbe ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronologyDefaultsProbe,ProviderParseProbe}.java "tests/fixtures/$name.java"
+    elif [[ $name == ProviderParseProbe || $name == OpenJdkNullCalendarType ]]; then
+        javac --release "$release" -d "$dir/classes" tests/fixtures/ChronologyDefaultsProbe.java "tests/fixtures/$name.java"
     elif [[ $name == ChronologyEpochProbe ]]; then
         javac --release "$release" -d "$dir/classes" tests/fixtures/{ChronologyDispatchProbe,ChronologyEpochProbe}.java
     elif [[ $name == VirtualInitializationWaitProbe ]]; then
@@ -564,6 +580,14 @@ compare_probe() {
         javac --release "$release" -cp "$dir/classes" -d "$dir/classes" "tests/fixtures/$name.java"
     else
         javac --release "$release" -d "$dir/classes" "tests/fixtures/$name.java"
+    fi
+    if [[ $name == BeanFactoryProbe ]]; then
+        printf 'oops' >"$dir/classes/BeanFactoryProbe\$Fallback.ser"
+        printf 'oops' >"$dir/classes/BeanFactoryProbe\$Broken.ser"
+        mkdir -p "$dir/classes/beans"
+        printf 'oops' >"$dir/classes/beans/Corrupt.ser"
+        printf '\254\355\000\005' >"$dir/classes/beans/Truncated.ser"
+        printf '\254\355\000\005\164\000\003jar' >"$dir/classes/beans/Value.ser"
     fi
     if [[ $name == MethodTypeFactoryProbe ]]; then
         java -cp "$dir/classes" WriteMethodTypeFactoryValues "$dir/classes"
@@ -699,6 +723,10 @@ PROPERTIES
         printf 'A' >"$dir/classes/plus+/literal%20.txt"
         printf 'B' >"$dir/classes/plus+/literal .txt"
     fi
+    if [[ $name == ChronologyProviderProbe ]]; then
+        mkdir -p "$dir/classes/META-INF/services"
+        echo 'ChronologyProviderProbe$Provider' >"$dir/classes/META-INF/services/java.time.chrono.Chronology"
+    fi
     jar cfe "$dir/app.jar" "$name" -C "$dir/classes" .
     if [[ $name == DirectoryResourceProbe ]]; then
         if [[ ${multi_release:-false} == true ]]; then
@@ -730,20 +758,21 @@ PYZIP
         runner=(python3 tests/fixtures/http_route_pool.py)
     elif [[ $name == HttpKeepAliveProbe ]]; then
         runner=(python3 tests/fixtures/http_keep_alive.py)
-    elif [[ $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlHeaderMapProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe || $name == HttpRedirectTargetProbe || $name == UrlRedirectTargetProbe || $name == UrlRedirectAddressProbe || $name == UrlRedirectLimitProbe ]]; then
+    elif [[ $name == HttpRedirectFramingProbe || $name == WebSocketTargetProbe || $name == HttpByteUploadProbe || $name == HttpHeaderSizeProbe || $name == HttpTargetProbe || $name == HttpResponseHistoryProbe || $name == HttpContentTypeProbe || $name == UrlStrictPostRedirectProbe || $name == UrlUserAgentProbe || $name == HttpUserAgentProbe || $name == UrlHeaderMapProbe || $name == UrlConditionalRequestProbe || $name == CrossImageHttpProbe || $name == HttpBothProbe || $name == HttpPushPromiseProbe || $name == HttpMethodWireProbe || $name == HttpRedirectFailureProbe || $name == HttpRedirectTargetProbe || $name == UrlRedirectTargetProbe || $name == UrlRedirectAddressProbe || $name == UrlRedirectLimitProbe ]]; then
         runner=(python3 tests/fixtures/cross_image_http.py)
     elif [[ $name == Http2HeaderSizeProbe || $name == Http2TargetProbe || $name == Http2PushProbe || $name == Http2LatePushProbe || $name == Http2PublisherPushProbe ]]; then
         runner=(python3 tests/fixtures/http2_push.py)
     fi
     if [[ ${probe_tls:-false} == true ]]; then
-        local identity
+        local identity loopback_names=IP:127.0.0.1
+        if [[ $name == Http2TargetProbe ]]; then loopback_names+=,DNS:localhost; fi
         local -a identities=(loopback)
         if [[ $name == Http2PushProbe || $name == WebSocketFramesProbe ]]; then
             identities+=(unrelated)
         fi
         for identity in "${identities[@]}"; do
             openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=${identity/loopback/127.0.0.1}" \
-                -addext subjectAltName=IP:127.0.0.1 -keyout "$dir/$identity.key" -out "$dir/$identity.pem" \
+                -addext "subjectAltName=$loopback_names" -keyout "$dir/$identity.key" -out "$dir/$identity.pem" \
                 2>"$dir/openssl.log" || { cat "$dir/openssl.log" >&2; return 1; }
             keytool -importcert -noprompt -alias "$identity" -file "$dir/$identity.pem" \
                 -keystore "$dir/$identity.jks" -storetype JKS -storepass changeit
@@ -762,6 +791,9 @@ PYZIP
     if [[ $name == StartupFilterProbe ]]; then
         vm_options+=('-Djdk.serialFilter=maxarray=2;*')
     fi
+    if [[ $name == HeadlessAppletProbe ]]; then
+        vm_options+=(-Djava.awt.headless=true)
+    fi
     local -a reference_args=()
     if [[ $name == JmxModelLogProbe ]]; then
         mkdir -p "$dir/logs" "$dir/mounted"
@@ -771,7 +803,10 @@ PYZIP
         mkdir -p "$dir/mounted"
         reference_args=("file:$dir/reference.xml")
     fi
-    "${runner[@]}" "$reference_java" "${vm_options[@]}" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" "${reference_args[@]}" >"$dir/reference"
+    local file_encoding=UTF-8
+    # HTTP text defaults must remain UTF-8 under a different JVM default.
+    if [[ $name == HttpContentTypeProbe || $name == HttpByteUploadProbe ]]; then file_encoding=ISO-8859-1; fi
+    "${runner[@]}" "$reference_java" "${vm_options[@]}" "-Dfile.encoding=$file_encoding" -jar "$dir/app.jar" "${reference_args[@]}" >"$dir/reference"
     "$cli" compile --java-version "$version" "${compiler_options[@]}" "$dir/app.jar" -o "$dir/app.wasm"
     case "$name" in
         ArchiveConstructorProbe|ArchiveClassArrayProbe)
@@ -942,7 +977,9 @@ PYJMX
         "$cli" run --dir "$dir/mounted::/data" "$dir/app.wasm" -- file:/data/document.xml >"$dir/actual"
         test -s "$dir/mounted/document.xml"
         test -s "$dir/mounted/document.xml.second"
-    elif [[ $name == StartupFilterProbe ]]; then
+    elif [[ $name == HttpContentTypeProbe || $name == HttpByteUploadProbe ]]; then
+        "${runner[@]}" "$cli" run "-Dfile.encoding=$file_encoding" "$dir/app.wasm" -- >"$dir/actual"
+    elif [[ $name == StartupFilterProbe || $name == HeadlessAppletProbe ]]; then
         "$cli" run "${vm_options[@]}" "$dir/app.wasm" -- >"$dir/actual"
     elif [[ $name == CrossImageCallbackProbe || $name == CrossImageDefaultProbe || $name == CrossImageDescriptorsProbe ]]; then
         "$cli" run "$dir/app.wasm" -- check-compilation >"$dir/actual"
@@ -970,7 +1007,7 @@ PYJMX
         echo "PASS $name (Java $version, TLS)"
     elif [[ $name == NullDetailProbe || $name == NullFlowProbe ]]; then
         echo "PASS $name (Java $version, $debug)"
-    elif [[ $name == BootstrapFailureProbe ]]; then
+    elif [[ $name == BootstrapFailureProbe || $name == BootstrapHandleProbe ]]; then
         echo "PASS $name (Java $version, $site_kind)"
     elif [[ $name == DirectoryResourceProbe ]]; then
         echo "PASS $name (Java $version, multi-release=${multi_release:-false})"
@@ -978,6 +1015,11 @@ PYJMX
         echo "PASS $name (Java $version)"
     fi
 }
+
+if [[ ${1:-} == --headless-applet ]]; then
+    release=8 compare_probe HeadlessAppletProbe
+    exit 0
+fi
 
 if [[ ${1:-} == --bean-factory ]]; then
     release=11 compare_probe BeanFactoryProbe
@@ -990,11 +1032,44 @@ if [[ ${1:-} == --bean-net-file ]]; then
 fi
 
 if [[ ${1:-} == --beans-encoder ]]; then
-    release=11 compare_probe BeansEncoderProbe
+    release=8 compare_probe BeansEncoderProbe
+    release=8 compare_probe BeanPersistenceGraphProbe
+    release=8 compare_probe BeanDelegateMetadataProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --package-profile ]]; then
+    release=8 compare_probe PackageProfileProbe
+    if (( version >= 11 )); then release=11 compare_probe NamedLoaderValidationProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --builder-slice ]]; then
+    release=8 compare_probe BuilderSliceProbe
+    release=8 compare_probe StringBuilderSearchProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --builder-read ]]; then
+    release=8 compare_probe BuilderReadProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --builder-sequence-mutation ]]; then
+    release=8 compare_probe BuilderSequenceMutationProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --unsigned-slice ]]; then
+    release=11 compare_probe UnsignedSliceProbe
     exit 0
 fi
 
 if [[ ${1:-} == --beans-statement ]]; then
+    if [[ $version == 8 ]]; then
+        release=8 compare_probe BeansStatementProbe
+        exit 0
+    fi
     release=11 compare_probe BeansStatementProbe
     exit 0
 fi
@@ -1137,6 +1212,16 @@ if [[ ${1:-} == --identity-text ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --concat-recipes ]]; then
+    release=11 compare_probe ConcatRecipeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --concat-types ]]; then
+    release=11 compare_probe ConcatTypeProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --concat-constants ]]; then
     release=11 compare_probe ConcatConstantProbe
     exit 0
@@ -1144,6 +1229,14 @@ fi
 
 if [[ ${1:-} == --cast-failure ]]; then
     release=8 compare_probe CastFailureProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bootstrap-handles ]]; then
+    site_kind=invoke release=8 compare_probe BootstrapHandleProbe
+    if (( version >= 11 )); then
+        site_kind=constant release=11 compare_probe BootstrapHandleProbe
+    fi
     exit 0
 fi
 
@@ -1661,6 +1754,19 @@ if [[ ${1:-} == --loader-hooks ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --module-lookup ]]; then
+    release=11 compare_probe ModuleClassLookupProbe
+    release=11 compare_probe ModuleLoaderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --loader-names ]]; then
+    release=8 compare_probe LoaderNamesProbe
+    release=8 compare_probe ClassForNameProbe
+    release=8 compare_probe ClassLoaderLockProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --loader-delegation ]]; then
     release=8 compare_probe LoaderDelegationProbe
     release=8 compare_probe LoaderTraceProbe
@@ -1882,6 +1988,7 @@ if [[ ${1:-} == --message-format ]]; then
     compare_probe MessageSlotsProbe
     compare_probe MessageChoiceProbe
     compare_probe MessageAttributeProbe
+    compare_probe MessageCustomAttributeProbe
     compare_probe MessageDateProbe
     if (( version >= 25 )); then
         compare_probe MessageCompactProbe
@@ -1917,6 +2024,104 @@ fi
 if [[ ${1:-} == --instrumentation ]]; then
     release=8
     compare_probe InstrumentationProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --optional-streams ]]; then
+    release=11 compare_probe PrimitiveOptionalStreamProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --buffer-alignment ]]; then
+    release=8 compare_probe BitSetLongBufferProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe BufferAlignmentProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --foreign-linker ]]; then
+    release=25 compare_probe ForeignLinkerProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --processing ]]; then
+    release=21 compare_probe ProcessingProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zone-rule ]]; then
+    release=8 compare_probe ZoneRuleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --instant-formatter ]]; then
+    release=8 compare_probe InstantFormatterProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --decimal-style ]]; then
+    release=8 compare_probe DecimalStyleProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --sign-style ]]; then
+    release=8 compare_probe SignStyleProbe
+    release=8 compare_probe FormatToProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --iso-fields ]]; then
+    release=8 compare_probe IsoFieldsProbe
+    release=8 compare_probe IsoFieldFormatterProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --temporal-fields ]]; then
+    release=8 compare_probe JulianFieldProbe
+    release=8 compare_probe TemporalOperatorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-enums ]]; then
+    release=8 compare_probe CalendarEnumProbe
+    release=8 compare_probe OffsetBoundsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --available-streams ]]; then
+    release=8 compare_probe TimeZoneIdsProbe
+    if (( version >= 21 )); then release=21 compare_probe LocaleStreamProbe; fi
+    if (( version >= 25 )); then release=25 compare_probe AvailableStreamsProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --primitive-sources ]]; then
+    release=8 compare_probe IntSourcesProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe PrimitiveOptionalStreamProbe
+    fi
+    exit 0
+fi
+
+if [[ ${1:-} == --stream-extremes ]]; then
+    release=8 compare_probe StreamExtremesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --gatherer-concurrent ]]; then
+    release=25 compare_probe GathererConcurrentProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --gatherer ]]; then
+    release=25 compare_probe GathererProbe
+    release=25 compare_probe GathererCompositionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --string-offset ]]; then
+    release=8 compare_probe StringOffsetProbe
     exit 0
 fi
 
@@ -2338,6 +2543,11 @@ if [[ ${1:-} == --http-target ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --http-redirect-framing ]]; then
+    release=11 compare_probe HttpRedirectFramingProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --http-response-history ]]; then
     release=11 compare_probe HttpResponseHistoryProbe
     exit 0
@@ -2742,12 +2952,48 @@ if [[ ${1:-} == --map-clone ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --bean-inherited ]]; then
+    release=8 compare_probe BeanInheritedProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-indexed-discovery ]]; then
+    release=8 compare_probe BeanIndexedDiscoveryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-indexed-merge ]]; then
+    release=8 compare_probe BeanIndexedMergeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-accessors ]]; then
+    release=8 compare_probe BeanAccessorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-additional ]]; then
+    release=8 compare_probe BeanAdditionalProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --bean-methods ]]; then
+    release=8 compare_probe BeanMethodsProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --bean-descriptor ]]; then
     release=8
     compare_probe BeanDescriptorProbe
     compare_probe SimpleBeanInfoProbe
     compare_probe ConstructorPropertiesProbe
     compare_probe BeanInfoProbe
+    compare_probe BeanMethodsProbe
+    compare_probe BeanAdditionalProbe
+    compare_probe BeanAccessorProbe
+    compare_probe BeanIndexedMergeProbe
+    compare_probe BeanIndexedDiscoveryProbe
+    compare_probe BeanInheritedProbe
     compare_probe BeanEventsProbe
     exit 0
 fi
@@ -2759,6 +3005,13 @@ fi
 
 if [[ ${1:-} == --module-finder ]]; then
     compare_probe ModuleFinderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --date-zone-names ]]; then
+    release=8
+    compare_probe DateFormatParseProbe
+    compare_probe HttpCookieParseProbe
     exit 0
 fi
 
@@ -2873,9 +3126,124 @@ if [[ ${1:-} == --optional-date-parts ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --day-periods ]]; then
+    release=8
+    compare_probe DayPeriodProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --formatter-custom-fields ]]; then
+    release=8
+    compare_probe FormatterCustomFieldProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --formatter-text-map ]]; then
     release=8
     compare_probe FormatterTextMapProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --hijrah-days ]]; then
+    release=8
+    compare_probe HijrahDaysProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --hijrah-calendar ]]; then
+    release=8
+    compare_probe HijrahCalendarProbe
+    compare_probe HijrahFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --japanese-days ]]; then
+    release=8
+    compare_probe JapaneseDaysProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --japanese-calendar ]]; then
+    release=8
+    compare_probe JapaneseCalendarProbe
+    compare_probe JapaneseFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --partial-date-format ]]; then
+    release=8
+    compare_probe PartialDateFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-week ]]; then
+    release=8
+    compare_probe CalendarWeekProbe
+    compare_probe PartialWeekProbe
+    compare_probe ComputedWeekFieldsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --provider-week ]]; then
+    release=8
+    compare_probe ProviderWeekProbe
+    compare_probe ProviderWeekResolveProbe
+    compare_probe ProviderReresolveProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --provider-parse ]]; then
+    release=8
+    compare_probe ProviderParseProbe
+    compare_probe ProviderFormatProbe
+    compare_probe ProviderTextProbe
+    compare_probe ProviderCallbackProbe
+    compare_probe OpenJdkNullCalendarType
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-parse ]]; then
+    release=8
+    compare_probe CalendarParseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-factories ]]; then
+    release=8 compare_probe CalendarFactoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chronology-resolve ]]; then
+    release=8
+    compare_probe ChronologyResolveProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --chronology-lookup ]]; then
+    release=8
+    compare_probe ChronologyLookupProbe
+    compare_probe ChronologyProviderProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --shifted-calendars ]]; then
+    release=8
+    compare_probe ShiftedCalendarProbe
+    compare_probe ShiftedFormatProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-eras || ${1:-} == --provider-eras ]]; then
+    release=8
+    probe=CalendarEraProbe
+    if [[ $1 == --provider-eras ]]; then probe=ProviderTextProbe; fi
+    compare_probe "$probe"
+    dir="$work/$probe"
+    mapfile -t tags < <(cut -f1 "src/runtime_data/date-format-$version.tsv")
+    "$reference_java" -Dfile.encoding=UTF-8 -jar "$dir/app.jar" "${tags[@]}" >"$dir/names-reference"
+    "$cli" run "$dir/app.wasm" -- "${tags[@]}" >"$dir/names-actual"
+    diff -u "$dir/names-reference" "$dir/names-actual"
+    echo "PASS $probe (${#tags[@]} locales, Java $version)"
     exit 0
 fi
 
@@ -2883,6 +3251,7 @@ if [[ ${1:-} == --era-patterns ]]; then
     release=8
     compare_probe EraPatternProbe
     compare_probe EraBuilderProbe
+    compare_probe CalendarEraDateProbe
     exit 0
 fi
 
@@ -2907,6 +3276,7 @@ if [[ ${1:-} == --iso-chronology ]]; then
     release=8
     compare_probe IsoChronologyProbe
     compare_probe ChronologyDispatchProbe
+    compare_probe ChronologyDefaultsProbe
     if (( version >= 9 )); then
         release=9
         compare_probe ChronologyEpochProbe
@@ -3093,6 +3463,11 @@ if [[ ${1:-} == --deep-array ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --object-input-stream ]]; then
+    release=8 compare_probe ObjectInputStreamProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --object-filter ]]; then
     compare_probe ObjectInputFilterProbe
     compare_probe CollectionFilterProbe
@@ -3165,6 +3540,11 @@ if [[ ${1:-} == --jul ]]; then
     compare_probe JulFormatterProbe
     compare_probe JulResetProbe
     compare_probe JulConfigurationProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --jmx-open ]]; then
+    release=17 compare_probe JmxOpenProbe
     exit 0
 fi
 

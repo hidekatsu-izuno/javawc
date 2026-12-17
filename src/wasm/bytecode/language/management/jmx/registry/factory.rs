@@ -10,7 +10,8 @@ use crate::wasm::bytecode::{
 const MEMORY: Builtin = Builtin::Language(Language::Management(Management::MemoryContract));
 const SERVER: Builtin = builtin(ServerImpl);
 const ID: u32 = 2;
-pub(super) const DELEGATE: &str = "JMImplementation:type=MBeanServerDelegate";
+pub(in crate::wasm::bytecode::language::management::jmx) const DELEGATE: &str =
+    "JMImplementation:type=MBeanServerDelegate";
 const DELEGATE_CLASS: &str = "javax.management.MBeanServerDelegate";
 const MEMORY_CLASS: &str = "sun.management.MemoryImpl";
 const GET: &str = "(Ljava/lang/String;)Ljava/lang/Object;";
@@ -36,12 +37,12 @@ impl Method {
         (ServerFactory, "newMBeanServer" | "createMBeanServer", EMPTY | WITH_DOMAIN) => Self::Create(name == "createMBeanServer", descriptor == WITH_DOMAIN),
         (ServerFactory, "releaseMBeanServer", "(Ljavax/management/MBeanServer;)V") => Self::Release,
         (ServerFactory, "findMBeanServer", "(Ljava/lang/String;)Ljava/util/ArrayList;") => Self::Find,
-        (PlatformAdapter | StandardAdapter, "getAttribute", GET) => Self::Get,
-        (PlatformAdapter | StandardAdapter, "setAttribute", SET_ONE) => Self::Set,
-        (PlatformAdapter | StandardAdapter, "getMBeanInfo", GET_INFO) => Self::Info,
-        (PlatformAdapter | StandardAdapter, "getAttributes", "([Ljava/lang/String;)Ljavax/management/AttributeList;") => Self::List(false),
-        (PlatformAdapter | StandardAdapter, "setAttributes", "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;") => Self::List(true),
-        (PlatformAdapter | StandardAdapter, "invoke", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Invoke,
+        (PlatformAdapter | StandardAdapter | StandardBean, "getAttribute", GET) => Self::Get,
+        (PlatformAdapter | StandardAdapter | StandardBean, "setAttribute", SET_ONE) => Self::Set,
+        (PlatformAdapter | StandardAdapter | StandardBean, "getMBeanInfo", GET_INFO) => Self::Info,
+        (PlatformAdapter | StandardAdapter | StandardBean, "getAttributes", "([Ljava/lang/String;)Ljavax/management/AttributeList;") => Self::List(false),
+        (PlatformAdapter | StandardAdapter | StandardBean, "setAttributes", "(Ljavax/management/AttributeList;)Ljavax/management/AttributeList;") => Self::List(true),
+        (PlatformAdapter | StandardAdapter | StandardBean, "invoke", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Invoke,
     }
     pub(in crate::wasm::bytecode::language::management::jmx) fn access(self) -> u16 {
         if matches!(self, Self::Find | Self::Release | Self::Create(..)) {
@@ -56,14 +57,14 @@ impl Method {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        if l.classes.builtin(class) == Some(builtin(StandardAdapter))
+        if matches!(l.classes.builtin(class), Some(b) if b == builtin(StandardAdapter) || b == builtin(StandardBean))
             && !matches!(self, Self::List(_))
         {
             return standard::emit(self, class, l, c);
         }
         match self {
             Self::Create(keep, domain) => {
-                create(class, domain.then_some(0), keep, false, l, c)?;
+                create(class, domain.then_some(0), keep, false, None, l, c)?;
                 return Ok(vec![PAYLOAD; 5]);
             }
             Self::Find => {
@@ -165,6 +166,26 @@ impl Method {
                 equals(1, "ObjectName", l, c)?;
                 name_value(class, "java.lang:type=Memory", l, c)?;
                 c.extend([W::Return, W::End, W::Else]);
+                // Builder-created servers expose the supplied delegate, including overrides.
+                field(class, 0, 0, c);
+                let delegate = l.classes.load_builtin(builtin(ServerDelegate));
+                l.type_test(delegate, c);
+                c.push(W::If(BlockType::Empty));
+                for name in std::iter::once("MBeanServerId").chain(DELEGATE_TEXT.map(|x| x.0)) {
+                    equals(1, name, l, c)?;
+                    field(class, 0, 0, c);
+                    c.extend([
+                        W::Call(virtual_call(
+                            builtin(ServerDelegate),
+                            &format!("get{name}"),
+                            STR,
+                            l,
+                        )?),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                c.push(W::End);
                 equals(1, "MBeanServerId", l, c)?;
                 field(class, 0, 0, c);
                 c.extend([W::Return, W::End]);
@@ -258,7 +279,7 @@ impl Method {
         Ok(vec![])
     }
 }
-const DELEGATE_TEXT: [(&str, &str); 6] = [
+pub(in crate::wasm::bytecode::language::management::jmx) const DELEGATE_TEXT: [(&str, &str); 6] = [
     ("SpecificationName", "Java Management Extensions"),
     ("SpecificationVersion", "1.4"),
     ("SpecificationVendor", "Oracle Corporation"),
@@ -349,7 +370,7 @@ fn servers<R: Read + Seek>(
     Ok(slot)
 }
 
-pub(super) fn name_value<R: Read + Seek>(
+pub(in crate::wasm::bytecode::language::management::jmx) fn name_value<R: Read + Seek>(
     class: u32,
     name: &str,
     l: &mut Linker<R>,
@@ -367,11 +388,8 @@ pub(super) fn name_value<R: Read + Seek>(
     ]);
     Ok(())
 }
-pub(super) fn create<R: Read + Seek>(
+pub(in crate::wasm::bytecode::language::management::jmx) fn new_id<R: Read + Seek>(
     class: u32,
-    domain: Option<u32>,
-    keep: bool,
-    platform: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -391,8 +409,32 @@ pub(super) fn create<R: Read + Seek>(
             l,
         )?),
         W::Call(l.concatenate_strings(2)),
-        W::LocalSet(2),
     ]);
+    Ok(())
+}
+pub(in crate::wasm::bytecode::language::management::jmx) fn create<R: Read + Seek>(
+    class: u32,
+    domain: Option<u32>,
+    keep: bool,
+    platform: bool,
+    supplied: Option<(u32, u32)>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if let Some((delegate, _)) = supplied {
+        c.extend([
+            W::LocalGet(delegate),
+            W::Call(virtual_call(
+                builtin(ServerDelegate),
+                "getMBeanServerId",
+                STR,
+                l,
+            )?),
+        ]);
+    } else {
+        new_id(class, l, c)?;
+    }
+    c.push(W::LocalSet(2));
     allocate(class, MAP, "()V", &[], 1, l, c)?;
     if let Some(local) = domain {
         c.extend([
@@ -412,10 +454,25 @@ pub(super) fn create<R: Read + Seek>(
         // The repository sees future registrations via the same map.
         W::LocalGet(1),
         W::StructNew(l.builtin_instance(builtin(RepoImpl))),
-        W::RefNull(NULL_REF),
+        supplied.map_or(W::RefNull(NULL_REF), |(delegate, _)| W::LocalGet(delegate)),
         W::I64Const(if platform { 2 } else { 1 }),
+        supplied.map_or(W::RefNull(NULL_REF), |(_, outer)| W::LocalGet(outer)),
         W::StructNew(l.builtin_instance(SERVER)),
         W::LocalSet(3),
+    ]);
+    let server = l.classes.load_builtin(SERVER);
+    field(server, OUTER, 3, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(3),
+        cast(server),
+        W::LocalGet(3),
+        W::StructSet {
+            struct_type_index: server,
+            field_index: OUTER,
+        },
+        W::End,
     ]);
     for (name, ty) in [
         (DELEGATE, DELEGATE_CLASS),
@@ -430,12 +487,13 @@ pub(super) fn create<R: Read + Seek>(
             W::LocalGet(1),
             W::LocalGet(4),
             if name == DELEGATE {
-                W::LocalGet(2)
+                W::LocalGet(supplied.map_or(2, |(delegate, _)| delegate))
             } else {
                 W::RefNull(NULL_REF)
             },
             W::StructNew(l.builtin_instance(builtin(PlatformAdapter))),
-            W::LocalTee(0),
+            W::LocalSet(0),
+            W::LocalGet(supplied.map_or(0, |(delegate, _)| delegate)),
             W::LocalGet(4),
             W::Call(word(ty, l)),
             W::StructNew(l.builtin_instance(builtin(Instance))),
@@ -445,6 +503,9 @@ pub(super) fn create<R: Read + Seek>(
             W::Call(virtual_call(MAP, "put", PUT, l)?),
             W::Drop,
         ]);
+    }
+    if let Some((delegate, _)) = supplied {
+        listeners::delegate_event(class, delegate, true, 4, 0, l, c)?;
     }
     if keep {
         let slot = servers(class, 1, l, c)?;

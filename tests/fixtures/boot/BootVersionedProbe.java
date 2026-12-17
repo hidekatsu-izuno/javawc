@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Enumeration;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.zip.CRC32;
 
 public class BootVersionedProbe {
     private static void inspect(ClassLoader loader, String prefix, String name) throws Exception {
@@ -33,7 +34,8 @@ public class BootVersionedProbe {
                 var manifest = jar.getManifest();
                 System.out.println("manifest " + (manifest == null ? "-" :
                         manifest.getMainAttributes().getValue("Multi-Release")));
-                for (String key : new String[]{"choice.txt", "only.txt", "Choice.class"}) {
+                for (String key : new String[]{"choice.txt", "only.txt", "Choice.class",
+                        "extra/", "extra", "shared/", "emptyOnly/"}) {
                     JarEntry direct = jar.getJarEntry(key);
                     System.out.println("lookup " + key + " " + (direct == null ? "-" : direct.getRealName()));
                 }
@@ -41,7 +43,9 @@ public class BootVersionedProbe {
                     var members = stream.iterator();
                     while (members.hasNext()) {
                         JarEntry member = members.next();
-                        if (member.getName().endsWith(".txt")) {
+                        String logical = member.getName();
+                        if (logical.endsWith(".txt") || logical.equals("extra/")
+                                || logical.equals("shared/") || logical.equals("emptyOnly/")) {
                             System.out.println("view " + member.getName() + " " + member.getRealName());
                         }
                     }
@@ -60,9 +64,24 @@ public class BootVersionedProbe {
     public static void main(String[] args) throws Exception {
         ClassLoader loader = BootVersionedProbe.class.getClassLoader();
         System.out.println(Choice.value());
+        for (int i : new int[]{0, 95, 191}) {
+            URL bulk = loader.getResource("bulk/" + i + ".bin");
+            if (bulk == null) continue;
+            JarURLConnection connection = (JarURLConnection) bulk.openConnection();
+            try (InputStream in = bulk.openStream();
+                 InputStream member = connection.getJarFile().getInputStream(connection.getJarEntry())) {
+                byte[] data = in.readAllBytes();
+                CRC32 crc = new CRC32();
+                crc.update(data);
+                System.out.println("bulk " + i + " " + data.length + " " + crc.getValue());
+                crc.reset();
+                crc.update(member.readAllBytes());
+                System.out.println("member " + crc.getValue());
+            }
+        }
         for (String name : new String[]{"choice.txt", "only.txt", "Choice.class",
                 "META-INF/versions/17/choice.txt", "META-INF/versions/25/Choice.class",
-                "META-INF/versions/25/only.txt"}) {
+                "META-INF/versions/25/only.txt", "extra/", "shared/", "emptyOnly/"}) {
             inspect(loader, args[0], name);
         }
     }

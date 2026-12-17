@@ -325,7 +325,7 @@ impl Method {
                 charset,
             } => init(class, destination, charset, linker, &mut code)?,
             Self::Charset => {
-                charset::get_charset(class, linker, &mut code);
+                charset::get_charset(class, linker, &mut code)?;
                 Vec::new()
             }
             Self::Text(Value::Text(concat::Argument::Object), line) => {

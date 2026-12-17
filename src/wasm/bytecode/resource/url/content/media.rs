@@ -106,3 +106,79 @@ pub(super) fn image<R: Read + Seek>(
     c.extend([W::Return, W::End]);
     Ok(())
 }
+
+// Leave the fallback branch open so both paths share the typed content filter.
+pub(super) fn audio<R: Read + Seek>(
+    mime: u32,
+    scratch: u32,
+    stream: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::soundclip::Class;
+    let legacy = l.classes.target_release() == 8;
+    let eq = if legacy {
+        virtual_call(
+            Builtin::String,
+            "equalsIgnoreCase",
+            "(Ljava/lang/String;)Z",
+            l,
+        )?
+    } else {
+        virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?
+    };
+    let clip = if legacy {
+        Class::LegacyClip
+    } else {
+        Class::JavaSoundClip
+    };
+    c.push(W::I32Const(0));
+    for kind in [
+        "audio/basic",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/aiff",
+        "audio/x-aiff",
+    ] {
+        c.extend([
+            W::Call(concat::word(kind, l)),
+            W::LocalGet(mime),
+            W::Call(eq),
+            W::I32Or,
+        ]);
+    }
+    c.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Block(BlockType::Empty),
+    ]);
+    // Like the JDK handler, tolerate initialization failures after the
+    // connection's first open. With no playback device, only probe the
+    // initial buffered bytes and leave the caller's stream open.
+    exceptions::open_catch(c);
+    c.extend([W::LocalGet(0), W::Call(stream), W::LocalSet(scratch)]);
+    nonnull(scratch, l, c);
+    c.extend([
+        W::LocalGet(scratch),
+        W::I32Const(1024),
+        W::ArrayNewDefault(l.classes.load("[B")?),
+        W::I32Const(0),
+        W::I32Const(1024),
+        W::Call(virtual_call(Builtin::InputStream, "read", "([BII)I", l)?),
+        W::Drop,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalTee(scratch),
+        W::RefTestNonNull(HeapType::Concrete(l.exception(Builtin::Exception))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(scratch),
+        W::Throw(TAG),
+        W::End,
+        W::End,
+        W::StructNewDefault(l.builtin_instance(Builtin::SoundClip(clip))),
+        W::Else,
+    ]);
+    Ok(())
+}

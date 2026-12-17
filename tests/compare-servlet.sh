@@ -189,6 +189,23 @@ JAVA
     jar cfm "$lib/first.jar" "$work/first.mf" -C "$work/First" .
     jar cf "$lib/second lib.jar" -C "$work/Second" .
     jar cf "$lib/other.jar" -C "$work/Other" .
+elif [[ ${1:-} == --mime-types ]]; then
+    javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletMimeProbe.java
+    # Obtain only the extension names from the reference container.
+    unzip -p "$tomcat" org/apache/catalina/startup/MimeTypeMappings.properties |
+        awk -F= '/^[a-z0-9_-]+=/ {print $1}' >"$work/app/WEB-INF/extensions.txt"
+    cat >"$work/app/WEB-INF/web.xml" <<'XML'
+<web-app xmlns="https://jakarta.ee/xml/ns/jakartaee" version="6.1">
+  <mime-mapping><extension>csv</extension><mime-type>application/x-table</mime-type></mime-mapping>
+  <mime-mapping><extension>wcdemo</extension><mime-type>application/x-demo</mime-type></mime-mapping>
+</web-app>
+XML
+    for file in font.WOFF2 data.CSV site.wcdemo image.avif movie.mp4 download.javawcUnknown; do
+        echo content >"$work/app/$file"
+    done
+    mkdir -p "$work/app/WEB-INF/lib" "$work/lib/META-INF/resources"
+    echo library >"$work/lib/META-INF/resources/library.ico"
+    jar cf "$work/app/WEB-INF/lib/assets.jar" -C "$work/lib" .
 elif [[ ${1:-} == --libraries ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletLibraryProbe.java
     mkdir -p "$work/app/WEB-INF/lib/sub" "$work/app/WEB-INF/lib-provided"
@@ -228,7 +245,7 @@ elif [[ ${1:-} == --libraries ]]; then
         echo "web-$name" >"$work/$name/META-INF/resources/$name.txt"
         jar cf "$work/app/WEB-INF/${paths[i]}" -C "$work/$name" .
     done
-elif [[ ${1:-} == --locales || ${1:-} == --standard-locales ]]; then
+elif [[ ${1:-} == --locales || ${1:-} == --standard-locales || ${1:-} == --locale-limits ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletRequestLocaleProbe.java
 elif [[ ${1:-} == --parameters ]]; then
     javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletParameterProbe.java
@@ -356,6 +373,7 @@ JSP
     cat >"$work/app/report.jspx" <<'JSP'
 <jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"><jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/><jsp:text>XML &amp; ${param.name}</jsp:text></jsp:root>
 JSP
+    cp -R tests/fixtures/jsp-dispatch/. "$work/app/"
     cat >"$work/app/include.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %>prefix(<jsp:include page="/WEB-INF/view.jsp" flush="false"/>)suffix
 JSP
@@ -367,11 +385,20 @@ JSP
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ include file="/WEB-INF/parts/banner.jspf" %>library=${param.name}
 JSP
     if [[ $1 == --jsp-tags ]]; then
+        cat >"$work/app/flushParams.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>before=<c:catch var="failure"><jsp:include page="/WEB-INF/arguments.jsp" flush="true"><jsp:param name="x" value="${1%0}"/></jsp:include></c:catch>caught=${not empty failure}:${pageContext.response.committed}
+JSP
+        cat >"$work/app/WEB-INF/decode.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>raw=${pageContext.request.queryString}<c:catch var="failure">:${param.x}</c:catch>failed=${not empty failure}
+JSP
         # Jasper resolves the TLDs from the same WAR the Rust compiler reads.
         api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
         tags=${JAVAWC_TAGS_IMPL:-$repo/org/glassfish/web/jakarta.servlet.jsp.jstl/3.0.1/jakarta.servlet.jsp.jstl-3.0.1.jar}
         cp "$api" "$tags" "$work/app/WEB-INF/lib/"
-        cp tests/fixtures/functions.jsp tests/fixtures/conditions.jsp "$work/app/"
+        cp tests/fixtures/functions.jsp tests/fixtures/conditions.jsp tests/fixtures/scopes.jsp tests/fixtures/capture.jsp tests/fixtures/iteration.jsp tests/fixtures/urls.jsp tests/fixtures/urlLatin.jsp tests/fixtures/urlSession.jsp tests/fixtures/catching.jsp tests/fixtures/logical.jsp tests/fixtures/comparisons.jsp tests/fixtures/arithmetic.jsp tests/fixtures/collections.jsp tests/fixtures/assignment.jsp tests/fixtures/lambdas.jsp tests/fixtures/closures.jsp tests/fixtures/dynamicScope.jsp tests/fixtures/composite.jsp tests/fixtures/tags.jspx tests/fixtures/legacyTags.jspx tests/fixtures/markup.jspx tests/fixtures/document.jspx tests/fixtures/element.jsp tests/fixtures/element.jspx tests/fixtures/namedDispatch.jsp tests/fixtures/namedDispatch.jspx tests/fixtures/requestEncoding.jsp tests/fixtures/requestEncoding.jspx tests/fixtures/setTimeZone.jsp tests/fixtures/setTimeZone.jspx tests/fixtures/parseDate.jsp tests/fixtures/parseDate.jspx tests/fixtures/numbers.jsp tests/fixtures/numbers.jspx tests/fixtures/cookies.jsp "$work/app/"
+        mkdir -p "$work/app/WEB-INF/classes"
+        cp tests/fixtures/JspMessages*.properties "$work/app/WEB-INF/classes/"
+        cp tests/fixtures/formatLocale.jsp tests/fixtures/xmlTransform.jspx tests/fixtures/xmlTransform.jsp tests/fixtures/xmlTags.jsp tests/fixtures/xmlTags.jspx tests/fixtures/imports.jsp tests/fixtures/importTarget.jsp tests/fixtures/importSample.txt tests/fixtures/importRemote.jsp tests/fixtures/messages.jsp tests/fixtures/messages.jspx tests/fixtures/bundleLocale.jsp "$work/app/"
         cat >"$work/app/current.jsp" <<'JSP'
 <%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><%@ taglib prefix="f" uri="jakarta.tags.functions" %><c:out value="${param.x}" default="absent"/>|${f:escapeXml(param.x)}
 JSP
@@ -404,8 +431,8 @@ JSP
   <servlet-mapping><servlet-name>named</servlet-name><url-pattern>/named</url-pattern></servlet-mapping>
 XML
     if [[ $1 == --jsp-tags ]]; then
-        javac --release 17 -encoding UTF-8 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java
-        cp tests/fixtures/objects.jsp "$work/app/WEB-INF/"
+        javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java
+        cp tests/fixtures/pageApi.jsp tests/fixtures/sqlSource.jsp tests/fixtures/xmlFilter.jsp tests/fixtures/sqlTransaction.jsp tests/fixtures/sqlQuery.jsp tests/fixtures/sqlUpdate.jsp tests/fixtures/objects.jsp tests/fixtures/loopStatus.jsp tests/fixtures/formatDate.jsp tests/fixtures/formatDate.jspx "$work/app/WEB-INF/"
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'
   <servlet><servlet-name>objects</servlet-name><servlet-class>ServletPageObjects</servlet-class></servlet>
   <servlet-mapping><servlet-name>objects</servlet-name><url-pattern>/objects</url-pattern></servlet-mapping>
@@ -502,12 +529,22 @@ compare_war() {
     shift
     local flags=(--java-version 25)
     if [[ ${1:-} == --legacy-roles ]]; then flags+=(--no-javax-to-jakarta); fi
+    local started=$SECONDS
     "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
+    if [[ ${1:-} == --jsp-tags ]]; then
+        printf 'JSP core Wasm %s bytes, compilation %ss\n' "$(wc -c <"$work/app.wasm")" "$((SECONDS - started))"
+    fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then
         LC_ALL=C grep -aq $'javawc-archive-servletJWR\x01' "$work/app.wasm"
     fi
     "$cli" compile "${flags[@]}" --wasi-http-component "$war" -o "$work/app.component.wasm"
-    python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" "$@"
+    if [[ ${1:-} == --locale-limits ]]; then
+        for count in 2 0 -1; do
+            python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" --max-locales "$count"
+        done
+    else
+        python3 tests/fixtures/compare_servlet.py "$work" "$work/server:$tomcat:$annotations" "$cli" "$@"
+    fi
 }
 
 if [[ ${1:-} == --legacy-@(context-path|context-utf8) ]]; then

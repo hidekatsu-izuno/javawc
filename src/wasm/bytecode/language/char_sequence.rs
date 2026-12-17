@@ -93,3 +93,80 @@ fn check<R: Read + Seek>(
         false,
     )
 }
+
+pub(super) fn compare<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<wasm_encoder::ValType>> {
+    use crate::wasm::bytecode::sam::COMPARABLE;
+    let sequence = Builtin::Language(Class::CharSequence);
+    let length = virtual_call(sequence, "length", "()I", l)?;
+    let at = virtual_call(sequence, "charAt", "(I)C", l)?;
+    let class = virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", l)?;
+    let comparable = Builtin::Sam(COMPARABLE);
+    nonnull(0, l, c);
+    nonnull(1, l, c);
+    c.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(class),
+        W::LocalGet(1),
+        W::Call(class),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+    ]);
+    let ty = l.classes.load_builtin(comparable);
+    l.type_test(ty, c);
+    c.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            comparable,
+            COMPARABLE.method,
+            COMPARABLE.descriptor,
+            l,
+        )?),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    for i in 0..2 {
+        c.extend([W::LocalGet(i), W::Call(length), W::LocalSet(i + 2)]);
+    }
+    c.extend([W::Block(BlockType::Empty), W::Loop(BlockType::Empty)]);
+    for i in 0..2 {
+        c.extend([W::LocalGet(4), W::LocalGet(2 + i), W::I32GeS, W::BrIf(1)]);
+    }
+    for i in 0..2 {
+        c.extend([W::LocalGet(i), W::LocalGet(4), W::Call(at)]);
+    }
+    c.extend([
+        W::I32Sub,
+        W::LocalTee(5),
+        W::If(BlockType::Empty),
+        W::LocalGet(5),
+        W::Return,
+        W::End,
+        W::LocalGet(4),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(4),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(0),
+        W::Call(length),
+        W::LocalGet(1),
+        W::Call(length),
+        W::I32Sub,
+    ]);
+    Ok(vec![wasm_encoder::ValType::I32; 4])
+}

@@ -176,6 +176,13 @@ public class JmxOpenProbe {
         CompositeType narrow = new CompositeType("row", "row", new String[]{"id"},
                 new String[]{"id"}, new OpenType<?>[]{SimpleType.INTEGER});
         TabularType subset = new TabularType("table", "table", narrow, new String[]{"id"});
+        // All three arguments use a more specific component type than the API signature.
+        CompositeDataSupport record = new CompositeDataSupport(narrow, new String[]{"id"},
+                new Integer[]{7});
+        TabularDataSupport typed = new TabularDataSupport(subset);
+        typed.putAll(new CompositeDataSupport[]{record});
+        System.out.println((typed.get(new Integer[]{7}) == record) + "/" +
+                (typed.remove(new Integer[]{7}) == record) + "/" + typed.isEmpty());
         TabularType wide = new TabularType("table", "table", rowType, new String[]{"id"});
         TabularDataSupport extra = new TabularDataSupport(wide);
         System.out.println(subset.isValue(extra) + "/" + wide.isValue(new TabularDataSupport(subset))

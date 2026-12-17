@@ -1,4 +1,4 @@
-//! Extend reader options for band selection and existing TIFF destinations.
+//! Extend reader options for band selection and existing TIFF and BMP destinations.
 //! The final two slots describe a translated destination raster.
 use super::*;
 use crate::wasm::archive_runtime::image_storage::BAND_OPTIONS;
@@ -26,12 +26,16 @@ pub(super) fn arguments<R: Read + Seek>(
         W::RefIsNull,
         W::BrIf(0),
     ]);
+    // Packed BMP reads need the destination stride and base even without band selection.
     // TIFF copies the file's bands even with no explicit mapping. Preserve
     // extra channels (notably alpha) in a caller-supplied destination.
     field(class, 12, 0, b);
+    b.extend([literal("tiff", l), W::Call(l.string_equals())]);
+    field(class, 12, 0, b);
     b.extend([
-        literal("tiff", l),
+        literal("bmp", l),
         W::Call(l.string_equals()),
+        W::I32Or,
         W::If(BlockType::Result(ValType::I32)),
         W::LocalGet(3),
         W::RefIsNull,
@@ -39,8 +43,6 @@ pub(super) fn arguments<R: Read + Seek>(
     ]);
     field(class, 12, 0, b);
     b.extend([literal("png", l), W::Call(l.string_equals())]);
-    field(class, 12, 0, b);
-    b.extend([literal("bmp", l), W::Call(l.string_equals()), W::I32Or]);
     field(class, 12, 0, b);
     b.extend([
         literal("jpeg", l),

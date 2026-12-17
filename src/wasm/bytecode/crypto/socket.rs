@@ -408,6 +408,13 @@ impl Op {
                     field(class, packet_field(owner), 0, code);
                     code.push(W::End);
                     field(class, packet_field(owner) + 1, 0, code);
+                    code.extend([NULL.clone(), W::I32Const(0)]);
+                    super::security_fields(class, super::SERVER_SECURITY, code);
+                    if owner == SslServerSocketImpl {
+                        field(class, super::jsse::SERVER_CREATION, 0, code);
+                    } else {
+                        code.push(W::I32Const(1));
+                    }
                     code.push(W::StructNew(instance(SslSocketImpl, linker)));
                 } else {
                     construct(2, false, None, linker, code);
@@ -629,6 +636,7 @@ impl Op {
                     let packet = packet_field(owner);
                     field(class, packet, 0, code);
                     field(class, packet + 1, 0, code);
+                    super::security_fields(class, security_offset(owner), code);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -759,6 +767,10 @@ fn server_names_field(class: Class) -> u32 {
     }
 }
 
+fn security_offset(class: Class) -> u32 {
+    if is_ssl_server(class) { super::SERVER_SECURITY } else { super::SOCKET_SECURITY }
+}
+
 fn packet_field(class: Class) -> u32 {
     if is_ssl_server(class) {
         op::LISTENER_TRUST_FIELD + 1
@@ -855,6 +867,7 @@ fn retry_handshake<R: Read + Seek>(
     if throw {
         super::matcher::throw_failure(task, error, linker, code);
     }
+    super::jsse::notify(socket, receiver, names, task, error, linker, code)?;
     code.push(W::LocalGet(status));
     Ok(())
 }
@@ -951,6 +964,11 @@ fn construct<R: Read + Seek>(
             super::DEFAULT_TLS_PACKET_SIZE
         };
         code.extend([W::I32Const(packet), W::I32Const(0)]);
+    }
+    if class == SslSocketImpl { code.extend([NULL.clone(), W::I32Const(0)]); }
+    if matches!(class, SslSocketImpl | SslServerSocketImpl) {
+        code.extend(std::iter::repeat_n(NULL.clone(), 3));
+        code.push(W::I32Const(1));
     }
     code.push(W::StructNew(instance(class, linker)));
 }
@@ -1208,6 +1226,7 @@ fn configure<R: Read + Seek>(
         super::sni::copy_requested_names(class, server_names_field(owner), params, code);
         super::sni::copy_matchers(class, matchers_field(owner), params, code);
         super::copy_packet_parameters(class, packet_field(owner), params, code);
+        super::copy_security_parameters(class, security_offset(owner), params, code);
     }
     Ok(locals)
 }

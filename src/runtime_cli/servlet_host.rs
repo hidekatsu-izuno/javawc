@@ -55,6 +55,7 @@ pub(super) fn serve(
     libraries: super::split::Libraries,
     addr: &str,
     context_path: &str,
+    max_locales: Option<i32>,
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Realm,
@@ -71,7 +72,7 @@ pub(super) fn serve(
                 .context("binding HTTP listener")?;
             let deployment = if let Some(routes) = binary_servlet::routes(bytes) {
                 let instance = tokio::task::block_in_place(|| {
-                    binary_servlet::Deployment::instantiate(bytes, libraries, routes, context_path, environment, directories, realm, https_redirect, cache)
+                    binary_servlet::Deployment::instantiate(bytes, libraries, routes, context_path, max_locales, environment, directories, realm, https_redirect, cache)
                 })?;
                 Serving::Binary(Arc::new(Mutex::new(instance)))
             } else {
@@ -80,7 +81,7 @@ pub(super) fn serve(
                 #[cfg(feature = "compiler")]
                 if let Some(core) = javawc::wasm::binary_servlet_component_core(bytes) {
                     let instance = binary_component::Deployment::instantiate(
-                        bytes, core, context_path, directories, environment, realm, https_redirect, cache,
+                        bytes, core, context_path, max_locales, directories, environment, realm, https_redirect, cache,
                     ).await?;
                     Serving::BinaryComponent(Arc::new(Mutex::new(instance)))
                 } else {

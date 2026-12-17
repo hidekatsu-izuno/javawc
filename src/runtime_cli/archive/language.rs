@@ -1,10 +1,12 @@
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
+mod character_names;
 mod distribution;
 mod fdlibm;
 mod native_library;
+mod runtime_version;
 
-use std::{collections::BTreeSet, sync::LazyLock};
+use std::collections::BTreeSet;
 
 use javawc::{
     java::{
@@ -49,10 +51,47 @@ pub(super) fn link<T: 'static>(
         Import::HeapMaxMemory.name(),
         |caller: Caller<'_, T>| heap::max_memory(caller),
     )?;
+    linker.func_wrap(abi::MODULE, Import::MathScaleDouble.name(), libm::scalbn)?;
+    linker.func_wrap(abi::MODULE, Import::MathScaleFloat.name(), libm::scalbnf)?;
+    linker.func_wrap(abi::MODULE, Import::MathRemainder.name(), libm::remainder)?;
+    linker.func_wrap(abi::MODULE, Import::StrictSin.name(), libm::sin)?;
+    linker.func_wrap(abi::MODULE, Import::StrictCos.name(), libm::cos)?;
+    linker.func_wrap(abi::MODULE, Import::StrictAtan2.name(), libm::atan2)?;
+    linker.func_wrap(abi::MODULE, Import::StrictHypot.name(), fdlibm::hypot)?;
+    linker.func_wrap(abi::MODULE, Import::StrictPow.name(), |x: f64, y: f64| {
+        if (x.abs() == 1.0 && y.is_infinite()) || y.is_nan() {
+            f64::NAN
+        } else {
+            libm::pow(x, y)
+        }
+    })?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StrictUnary.name(),
+        |x: f64, index: i32| {
+            let op = Unary::from_index(index)
+                .ok_or_else(|| wasmtime::Error::msg("invalid strict floating-point operation"))?;
+            Ok(match op {
+                Unary::Acos => libm::acos(x),
+                Unary::Asin => libm::asin(x),
+                Unary::Atan => libm::atan(x),
+                Unary::Tan => libm::tan(x),
+                Unary::Cosh => fdlibm::cosh(x),
+                Unary::Sinh => fdlibm::sinh(x),
+                Unary::Tanh => fdlibm::tanh(x),
+                Unary::Exp => libm::exp(x),
+                Unary::Expm1 => libm::expm1(x),
+                Unary::Log => fdlibm::log(x),
+                Unary::Log10 => fdlibm::log10(x),
+                Unary::Log1p => fdlibm::log1p(x),
+                Unary::Cbrt => fdlibm::cbrt(x),
+            })
+        },
+    )?;
     linker.func_wrap(abi::MODULE, Import::MathSin.name(), f64::sin)?;
     linker.func_wrap(abi::MODULE, Import::MathCos.name(), f64::cos)?;
     linker.func_wrap(abi::MODULE, Import::MathAtan2.name(), f64::atan2)?;
-    linker.func_wrap(abi::MODULE, Import::MathHypot.name(), f64::hypot)?;
+    linker.func_wrap(abi::MODULE, Import::MathHypot.name(), fdlibm::hypot)?;
     linker.func_wrap(
         abi::MODULE,
         Import::MathUnary.name(),
@@ -64,15 +103,15 @@ pub(super) fn link<T: 'static>(
                 Unary::Asin => value.asin(),
                 Unary::Atan => value.atan(),
                 Unary::Tan => value.tan(),
-                Unary::Cosh => value.cosh(),
-                Unary::Sinh => value.sinh(),
-                Unary::Tanh => value.tanh(),
+                Unary::Cosh => fdlibm::cosh(value),
+                Unary::Sinh => fdlibm::sinh(value),
+                Unary::Tanh => fdlibm::tanh(value),
                 Unary::Exp => value.exp(),
                 Unary::Expm1 => value.exp_m1(),
                 Unary::Log => value.ln(),
                 Unary::Log10 => value.log10(),
-                Unary::Log1p => value.ln_1p(),
-                Unary::Cbrt => value.cbrt(),
+                Unary::Log1p => fdlibm::log1p(value),
+                Unary::Cbrt => fdlibm::cbrt(value),
             })
         },
     )?;
@@ -135,6 +174,39 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::CharacterName.name(),
+        |mut caller: Caller<'_, T>, point: i32, release: i32, chars: Rooted<ArrayRef>| {
+            character_names::name(point, release)
+                .map(|name| char_array(&mut caller, &chars, name.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CharacterCodePoint.name(),
+        |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, release: i32| -> Result<i32> {
+            let name = units(&mut caller, &text)?;
+            Ok(character_names::code_point(&name, release).unwrap_or(-1))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UnicodeBlockName.name(),
+        |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, release: i32| -> Result<i32> {
+            let name = units(&mut caller, &text)?;
+            Ok(javawc::java::identifier::block::for_name(&name, release as u16))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::UnicodeScriptName.name(),
+        |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, release: i32| -> Result<i32> {
+            let name = units(&mut caller, &text)?;
+            Ok(javawc::java::identifier::script::for_name(&name, release as u16))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::CharacterProperty.name(),
         character_property,
     )?;
@@ -157,7 +229,9 @@ pub(super) fn link<T: 'static>(
         Import::SystemProperty.name(),
         move |mut caller: Caller<'_, T>, key: Rooted<ArrayRef>, release: i32| {
             let name = units(&mut caller, &key)?;
-            let value = property(runtime(caller.data_mut()), &name, release);
+            let state = runtime(caller.data_mut());
+            state.initialize_encodings(release);
+            let value = property(state, &name, release);
             value
                 .map(|value| char_array(&mut caller, &key, value))
                 .transpose()
@@ -184,6 +258,7 @@ pub(super) fn link<T: 'static>(
             let name = units(&mut caller, &key)?;
             let replacement = value.map(|value| units(&mut caller, &value)).transpose()?;
             let runtime = runtime(caller.data_mut());
+            runtime.initialize_encodings(release);
             let previous = property(runtime, &name, release);
             replace_property(runtime, name, replacement, release);
             previous
@@ -218,6 +293,7 @@ pub(super) fn link<T: 'static>(
                             .map(|key| (key.to_owned(), value.clone()))
                     })
                     .collect();
+                canonical.encodings_initialized = false;
                 canonical.property_overrides.clear();
                 canonical.refresh_post_redirect();
             }
@@ -233,6 +309,7 @@ pub(super) fn link<T: 'static>(
               string: Rooted<StructRef>,
               release: i32| {
             let state = runtime(caller.data_mut());
+            state.initialize_encodings(release);
             let keys = STANDARD_PROPERTIES
                 .iter()
                 .copied()
@@ -304,18 +381,27 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::CompareRuntimeVersions.name(),
+        |mut caller: Caller<'_, T>, a: Rooted<ArrayRef>, b: Rooted<ArrayRef>, mode:i32| -> Result<i32> {
+            let left=String::from_utf16_lossy(&units(&mut caller,&a)?);
+            let right=String::from_utf16_lossy(&units(&mut caller,&b)?);
+            Ok(runtime_version::query(&left,&right,mode))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::ParseRuntimeVersion.name(),
         |mut caller: Caller<'_, T>, text: Rooted<ArrayRef>, template: Rooted<ArrayRef>| {
             let text = units(&mut caller, &text)?;
             let Ok(text) = String::from_utf16(&text) else {
                 return Ok(None);
             };
-            let Some(parts) = version_numbers(&text) else {
+            let Some(parts) = runtime_version::numbers(&text) else {
                 return Ok(None);
             };
             let ty = template.ty(&caller)?;
             let allocator = ArrayRefPre::new(&mut caller, ty);
-            ArrayRef::new_fixed(&mut caller, &allocator, &parts.map(Val::I32)).map(Some)
+            ArrayRef::new_fixed(&mut caller, &allocator, &parts.into_iter().map(Val::I32).collect::<Vec<_>>()).map(Some)
         },
     )?;
     linker.func_wrap(
@@ -386,6 +472,14 @@ fn property(runtime: &Runtime, key: &[u16], release: i32) -> Option<Vec<u16>> {
 const STRICT_POST_REDIRECT: &str = "http.strictPostRedirect";
 
 impl Runtime {
+    // The property imports carry the target release, unlike Runtime::new.
+    fn initialize_encodings(&mut self, release: i32) {
+        if !self.encodings_initialized {
+            javawc::java::properties::normalize_encodings(&mut self.properties, release);
+            self.encodings_initialized = true;
+        }
+    }
+
     // A CookieHandler may change the property while the transport is waiting
     // for a response callback. Publish it independently of the Wasm store.
     pub(super) fn refresh_post_redirect(&self) {
@@ -438,33 +532,6 @@ fn system_property(name: &str, release: i32) -> Option<String> {
         abi::filesystem::temporary::PROPERTY => abi::filesystem::temporary::DEFAULT.into(),
         _ => return javawc::java::properties::profile_value(name, release),
     })
-}
-
-fn version_numbers(text: &str) -> Option<[i32; 4]> {
-    static VERSION: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(concat!(
-            r"\A(?P<numbers>[1-9][0-9]*(?:(?:\.0)*\.[1-9][0-9]*)*)",
-            r"(?:(?:-[a-zA-Z0-9]+)?\+(?P<build>0|[1-9][0-9]*)(?:-[-a-zA-Z0-9.]+)?",
-            r"|-[a-zA-Z0-9]+(?:-[-a-zA-Z0-9.]+)?|\+-[-a-zA-Z0-9.]+)?\z",
-        ))
-        .expect("Java runtime version grammar")
-    });
-    let matched = VERSION.captures(text)?;
-    let mut version = [0; 4];
-    for (index, value) in matched.name("numbers")?.as_str().split('.').enumerate() {
-        let Ok(number) = value.parse() else {
-            return Some([0; 4]);
-        };
-        if let Some(component) = version.get_mut(index) {
-            *component = number;
-        }
-    }
-    if let Some(build) = matched.name("build")
-        && build.as_str().parse::<i32>().is_err()
-    {
-        return Some([0; 4]);
-    }
-    Some(version)
 }
 
 fn split<'a>(input: &'a [u16], pattern: &[u16], limit: i32) -> Option<Vec<&'a [u16]>> {

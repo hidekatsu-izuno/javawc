@@ -8,6 +8,14 @@ use super::*;
 
 pub(in crate::wasm) fn verify_class(
     class: &ClassFile,
+    check_reference: impl FnMut(&str, &str) -> Result<bool>,
+) -> Result<()> {
+    verify_with_loads(class, None, check_reference)
+}
+
+pub(in crate::wasm::bytecode) fn verify_with_loads(
+    class: &ClassFile,
+    loads: Option<&mut Vec<String>>,
     mut check_reference: impl FnMut(&str, &str) -> Result<bool>,
 ) -> Result<()> {
     // Older classfiles can use return-address values and infer their frames.
@@ -16,6 +24,7 @@ pub(in crate::wasm) fn verify_class(
         return Ok(());
     }
     let mut types = Types {
+        loads,
         check_reference: &mut check_reference,
         references: Vec::new(),
         ids: HashMap::new(),
@@ -407,7 +416,18 @@ fn verify_instruction<'a>(
             } else if !matches!(kind, CallKind::Static) {
                 let receiver = match kind {
                     CallKind::Special => &class.name,
-                    CallKind::Interface(_) => "java/lang/Object",
+                    CallKind::Interface(_) => {
+                        // Comparing a different receiver type with an interface
+                        // loads the target during verification. The instruction
+                        // itself checks implementation at run time.
+                        if types.loads.is_some()
+                            && let Some(Ref(actual)) = frame.stack.last()
+                            && *actual != types.reference(&method.class)?
+                        {
+                            types.loads.as_mut().unwrap().push(method.class.clone());
+                        }
+                        "java/lang/Object"
+                    }
                     _ => &method.class,
                 };
                 let receiver = types.reference(receiver)?;
@@ -498,6 +518,7 @@ struct Reference {
 }
 
 struct Types<'a> {
+    loads: Option<&'a mut Vec<String>>,
     check_reference: &'a mut dyn FnMut(&str, &str) -> Result<bool>,
     references: Vec<Reference>,
     ids: HashMap<String, u32>,
@@ -595,6 +616,9 @@ impl Types<'_> {
                         }
                         let actual_name = Self::name(&self.references, from);
                         let expected_name = Self::name(&self.references, to);
+                        if let Some(loads) = &mut self.loads {
+                            loads.push(expected_name.to_owned());
+                        }
                         let fits = (self.check_reference)(actual_name, expected_name)?;
                         ensure!(fits, "{actual_name} is not assignable to {expected_name}");
                         self.comparisons.insert((from, to), fits);

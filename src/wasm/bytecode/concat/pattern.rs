@@ -25,54 +25,140 @@ fn scan(pattern: u32, index: u32, unit: u32, chars: u32, code: &mut Vec<W<'stati
     ]);
 }
 
+fn mismatch<R: Read + Seek>(
+    count: u32,
+    expected: usize,
+    arguments: bool,
+    chars: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let (kind, suffix) = if arguments {
+        (
+            "arguments",
+            format!(" arguments, but signature provides {expected}"),
+        )
+    } else {
+        (
+            "constants",
+            format!(" constants, but only {expected} are passed"),
+        )
+    };
+    let prefix = format!("Mismatched number of concat {kind}: recipe wants ");
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::StringConcatException),
+        [
+            W::Call(word(&prefix, linker)),
+            W::LocalGet(count),
+            W::I64ExtendI32U,
+            W::Call(linker.integral_chars()),
+            W::RefCastNonNull(HeapType::Concrete(chars)),
+            W::StructNew(linker.runtime_string()),
+            W::Call(word(&suffix, linker)),
+            W::Call(linker.concatenate_strings(3)),
+        ],
+        code,
+    );
+}
+
+// For 17+ the caller stages boxed constants in an Object[] on the stack.
+// Store each rendered string as its marker is consumed. Never call toString
+// on a later constant after an earlier marker has failed.
 pub(in super::super) fn validate<R: Read + Seek>(
     recipe: u32,
     first: u32,
     params: usize,
     constants: usize,
+    render_arrays: Option<(u32, u32)>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<[ValType; 5]> {
+) -> Result<Vec<ValType>> {
     let chars = linker.classes.load("[C")?;
     let (pattern, index, unit, args, values) = (first, first + 1, first + 2, first + 3, first + 4);
-    code.push(W::LocalGet(recipe));
-    code.extend(standard::backing(linker.runtime_string(), chars));
-    code.push(W::LocalSet(pattern));
-    scan(pattern, index, unit, chars, code);
-    for (marker, count) in [(1, args), (2, values)] {
-        code.extend([
-            W::LocalGet(count),
-            W::LocalGet(unit),
-            W::I32Const(marker),
-            W::I32Eq,
-            W::I32Add,
-            W::LocalSet(count),
-        ]);
-    }
-    code.extend([
-        W::Br(0),
-        W::End,
-        W::End,
-        W::LocalGet(args),
-        W::I32Const(params as i32),
-        W::I32Ne,
-        W::LocalGet(values),
-        W::I32Const(constants as i32),
-        W::I32Ne,
-        W::I32Or,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(exceptions::throw_new(
-        linker.exception(Builtin::StringConcatException),
-    ));
-    code.push(W::End);
-    Ok([
+    let mut locals = vec![
         PAYLOAD,
         ValType::I32,
         ValType::I32,
         ValType::I32,
         ValType::I32,
-    ])
+    ];
+    let (input, output) = (first + 5, first + 6);
+    if let Some((_, strings)) = render_arrays {
+        locals.extend([PAYLOAD, PAYLOAD]);
+        code.extend([
+            W::LocalSet(input),
+            W::I32Const(constants as i32 + 1),
+            W::ArrayNewDefault(strings),
+            W::LocalTee(output),
+            W::RefCastNonNull(HeapType::Concrete(strings)),
+            W::I32Const(0),
+            W::LocalGet(recipe),
+            W::ArraySet(strings),
+        ]);
+    }
+    code.push(W::LocalGet(recipe));
+    code.extend(standard::backing(linker.runtime_string(), chars));
+    code.push(W::LocalSet(pattern));
+    scan(pattern, index, unit, chars, code);
+    let release = linker.classes.target_release();
+    for (marker, count, limit, since) in [(1, args, params, 21), (2, values, constants, 17)] {
+        code.extend([
+            W::LocalGet(unit),
+            W::I32Const(marker),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        // Earlier JDKs count the entire recipe, including excess markers.
+        if release >= since {
+            code.extend([
+                W::LocalGet(count),
+                W::I32Const(limit as i32),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+            ]);
+            mismatch(count, limit, marker == 1, chars, linker, code);
+            code.push(W::End);
+        }
+        if marker == 2
+            && let Some((objects, strings)) = render_arrays
+        {
+            code.extend([
+                W::LocalGet(output),
+                W::RefCastNonNull(HeapType::Concrete(strings)),
+                W::LocalGet(count),
+                W::I32Const(1),
+                W::I32Add,
+                W::LocalGet(input),
+                W::RefCastNonNull(HeapType::Concrete(objects)),
+                W::LocalGet(count),
+                W::ArrayGet(objects),
+                W::Call(linker.object_to_string()?),
+                W::ArraySet(strings),
+            ]);
+        }
+        code.extend([
+            W::LocalGet(count),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(count),
+            W::End,
+        ]);
+    }
+    code.extend([W::Br(0), W::End, W::End]);
+    for (count, expected) in [(args, params), (values, constants)] {
+        code.extend([
+            W::LocalGet(count),
+            W::I32Const(expected as i32),
+            W::I32Ne,
+            W::If(BlockType::Empty),
+        ]);
+        mismatch(count, expected, count == args, chars, linker, code);
+        code.push(W::End);
+    }
+    if render_arrays.is_some() {
+        code.push(W::LocalGet(output));
+    }
+    Ok(locals)
 }
 
 pub(super) fn compile<R: Read + Seek>(

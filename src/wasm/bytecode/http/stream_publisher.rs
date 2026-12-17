@@ -25,7 +25,6 @@ const ON_SUBSCRIBE: &str = "(Ljava/util/concurrent/Flow$Subscription;)V";
 const REQUEST: &str = "(J)V";
 const VOID: &str = "()V";
 const READ: &str = "()Ljava/nio/ByteBuffer;";
-const CAPACITY: i32 = 16 * 1024;
 
 const SUBSCRIBER: u32 = 0;
 const SOURCE: u32 = 1;
@@ -376,8 +375,8 @@ fn read<R: Read + Seek>(
         ]);
     }
 
+    code.extend(super::emit::buffer_size(linker));
     code.extend([
-        W::I32Const(CAPACITY),
         W::ArrayNewDefault(array),
         W::LocalSet(BYTES),
         W::Block(BlockType::Empty),
@@ -387,7 +386,9 @@ fn read<R: Read + Seek>(
     code.extend([
         W::LocalGet(BYTES),
         W::I32Const(0),
-        W::I32Const(CAPACITY),
+        W::LocalGet(BYTES),
+        cast(array),
+        W::ArrayLen,
         W::Call(read),
         W::LocalSet(LENGTH),
         W::Br(2),

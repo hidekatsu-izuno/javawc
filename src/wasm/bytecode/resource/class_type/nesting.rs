@@ -27,8 +27,9 @@ pub(in crate::wasm::bytecode) fn linked_enclosure<R: Read + Seek>(
                 .strip_prefix(&owner)
                 .is_some_and(|suffix| suffix.starts_with('$'))
                 && let Some(owner) = linker.classes.loaded(&owner).or_else(|| {
-                    Builtin::by_name(&owner)
-                        .filter(|builtin| builtin.available(linker.classes.target_release()))
+                    linker
+                        .classes
+                        .runtime_class(&owner)
                         .map(|builtin| linker.classes.load_builtin(builtin))
                 })
             {
@@ -87,8 +88,7 @@ fn linked_nesting<R: Read + Seek>(class: u32, classes: &Classes<R>) -> (i32, Opt
     if let Some((outer, simple)) = classes.name(class).rsplit_once('$')
         && classes.builtin(class).is_some()
         && !simple.bytes().all(|ch| ch.is_ascii_digit())
-        && Builtin::by_name(outer)
-            .is_some_and(|builtin| builtin.available(classes.target_release()))
+        && classes.runtime_class(outer).is_some()
     {
         return (MEMBER_CLASS_KIND, Some(outer.to_owned()));
     }

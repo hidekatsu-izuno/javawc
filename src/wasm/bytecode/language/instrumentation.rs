@@ -34,7 +34,7 @@ pub(in crate::wasm::bytecode) enum Method {
     RedefineModule,
     Loaded(bool),
     ObjectSize,
-    AppendSearch,
+    AppendSearch(bool),
     Unsupported(&'static str),
 }
 
@@ -86,12 +86,12 @@ impl Method {
         (
             "appendToBootstrapClassLoaderSearch",
             "(Ljava/util/jar/JarFile;)V",
-            Self::AppendSearch,
+            Self::AppendSearch(false),
         ),
         (
             "appendToSystemClassLoaderSearch",
             "(Ljava/util/jar/JarFile;)V",
-            Self::AppendSearch,
+            Self::AppendSearch(true),
         ),
         ("isNativeMethodPrefixSupported", "()Z", Self::Capability),
         (
@@ -183,14 +183,69 @@ impl Method {
                 );
                 code.extend([W::LocalGet(1), W::Call(linker.shallow_size())]);
             }
-            Self::AppendSearch => {
+            Self::AppendSearch(system) => {
                 nonnull(1, linker, code);
-                unsupported("appendToClassLoaderSearch", linker, code);
+                if !system || linker.classes.system_loader().is_none() {
+                    return crate::wasm::bytecode::resource::agent_path::append(class, system, linker, code);
+                }
+                if !append_to_system_loader(class, linker, code)? {
+                    unsupported("appendToClassLoaderSearch", linker, code);
+                }
             }
             Self::Unsupported(operation) => unsupported(operation, linker, code),
         }
         Ok(Vec::new())
     }
+}
+
+// The VM looks up the hook on the installed loader even if the application
+// does not expose it publicly. Restrict that access to this exact signature.
+fn append_to_system_loader<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<bool> {
+    use crate::java::classfile::{MethodRef, STATIC};
+    use crate::wasm::bytecode::{resource::system, zip_reader};
+    const NAME: &str = "appendToClassPathForInstrumentation";
+    const DESC: &str = "(Ljava/lang/String;)V";
+    let Some(name) = linker.classes.system_loader().map(|n| n.replace('.', "/")) else {
+        return Ok(false);
+    };
+    let mut current = Some(linker.classes.load(&name)?);
+    while let Some(owner) = current {
+        let Some(file) = linker.classes.file(owner) else {
+            break;
+        };
+        current = linker.classes.parent(owner);
+        if !file
+            .methods
+            .iter()
+            .any(|m| m.name == NAME && m.descriptor == DESC && m.access & STATIC == 0)
+        {
+            continue;
+        }
+        let target = MethodRef {
+            class: linker.classes.name(owner).to_owned(),
+            name: NAME.into(),
+            descriptor: DESC.into(),
+        };
+        let (hook, _) = linker.special_call(owner, &target, false)?;
+        let zip = Builtin::ZipReader(zip_reader::Class::File);
+        code.extend([
+            W::Call(system::getter(class, linker)?),
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                zip,
+                "getName",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::Call(hook),
+        ]);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn fail<R: Read + Seek>(

@@ -202,29 +202,15 @@ impl Encoding {
 
     pub(in crate::runtime_cli) fn decode(self, input: &[u8]) -> Cow<'_, str> {
         match self {
-            Self::Utf32(_) => {
-                let mut units = Vec::new();
-                super::super::decoder::decode_replacing(self, input, false, &mut units)
-                    .expect("UTF-32 replacement");
+            Self::Utf8 | Self::Utf16 | Self::Utf16Be | Self::Utf16Le | Self::Utf32(_) => {
+                if matches!(self, Self::Utf8)
+                    && let Ok(text) = std::str::from_utf8(input)
+                {
+                    return Cow::Borrowed(text);
+                }
+                // Java consumes malformed surrogate sequences as a single replacement.
+                let units = decode_chars(self, input, false).expect("Unicode replacement decoder");
                 Cow::Owned(String::from_utf16_lossy(&units))
-            }
-            Self::Utf8 => String::from_utf8_lossy(input),
-            Self::Utf16 | Self::Utf16Be | Self::Utf16Le => {
-                let (input, le) = match self {
-                    Self::Utf16 if input.starts_with(&[0xff, 0xfe]) => (&input[2..], true),
-                    Self::Utf16 if input.starts_with(&[0xfe, 0xff]) => (&input[2..], false),
-                    _ => (input, matches!(self, Self::Utf16Le)),
-                };
-                let units = input.chunks(2).map(|bytes| match bytes {
-                    &[first, last] if le => u16::from_le_bytes([first, last]),
-                    &[first, last] => u16::from_be_bytes([first, last]),
-                    _ => 0xfffd,
-                });
-                Cow::Owned(
-                    char::decode_utf16(units)
-                        .map(|ch| ch.unwrap_or(char::REPLACEMENT_CHARACTER))
-                        .collect(),
-                )
             }
             Self::Ascii => Cow::Owned(
                 input
@@ -302,9 +288,13 @@ impl Encoding {
     }
 }
 
-fn encoding<T>(caller: &mut Caller<'_, T>, label: Option<GuestArray>) -> Result<Option<Encoding>> {
+fn encoding<T>(
+    caller: &mut Caller<'_, T>,
+    label: Option<GuestArray>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
+) -> Result<Option<Encoding>> {
     let Some(label) = label else {
-        return Ok(Some(Encoding::Utf8));
+        return Ok(Some(runtime(caller.data_mut()).default_charset()));
     };
     // StandardCharsets supplies short canonical names. Read those packed
     // units once without allocating either a Vec or a Rust String.
@@ -330,7 +320,7 @@ fn encoding<T>(caller: &mut Caller<'_, T>, label: Option<GuestArray>) -> Result<
     Ok(Encoding::open(&string(caller, &label)?))
 }
 
-struct StreamEncoder {
+pub(in crate::runtime_cli::archive) struct StreamEncoder {
     encoding: Encoding,
     high: Option<u16>,
     started: bool,
@@ -343,6 +333,44 @@ struct StreamEncoder {
 }
 
 impl StreamEncoder {
+    pub(in crate::runtime_cli::archive) fn new(
+        encoding: Encoding,
+        release: i32,
+        strict: bool,
+    ) -> Self {
+        Self {
+            encoding: encoding.for_release(release),
+            high: None,
+            started: false,
+            host: super::super::decoder::host_codec(encoding),
+            shifted: false,
+            iso2022: super::super::decoder::iso2022_kind(encoding.for_release(release))
+                .map(|k| (k, Default::default())),
+            pending_base: None,
+            strict,
+            bytes: Vec::new(),
+        }
+    }
+
+    pub(in crate::runtime_cli::archive) fn console_name(&self) -> &'static str {
+        self.encoding.name()
+    }
+
+    pub(in crate::runtime_cli::archive) fn print(
+        &mut self,
+        units: &[u16],
+        output: &mut dyn std::io::Write,
+    ) -> std::io::Result<()> {
+        let mut packets = Vec::new();
+        self.write(units, &mut packets)
+            .and_then(|()| self.finish(false, &mut packets))
+            .map_err(|_| std::io::Error::other("console encoding failed"))?;
+        for packet in packets {
+            output.write_all(&packet)?;
+        }
+        output.flush()
+    }
+
     const CAPACITY: usize = 8192;
 
     // ASCII occupies exactly one UTF-8 byte. Keep the normal encoder's
@@ -646,43 +674,54 @@ fn encode_batch<T>(
     Ok((ArrayRef::new_fixed(caller, &constructor, &chunks)?, result))
 }
 
+// The input remains rooted in WasmGC while the host encoder borrows it.
+// Allocate the guest byte[] only after the no-GC borrow has ended.
+pub(in crate::runtime_cli::archive) fn encode_array(
+    caller: &mut impl AsContextMut,
+    chars: &GuestArray,
+    template: &GuestArray,
+    encode: impl FnOnce(&[u16]) -> Vec<u8>,
+) -> Result<GuestArray> {
+    let length = chars.len(caller.as_context())? as usize;
+    let bytes = chars.with_i16_range(&mut *caller, 0, length, encode)?;
+    bytes_array(caller, template, &bytes)
+}
+
 fn encode_for<T>(
     mut caller: Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
     chars: GuestArray,
     charset: Option<GuestArray>,
     template: GuestArray,
     release: i32,
 ) -> Result<Option<GuestArray>> {
-    let Some(encoding) = encoding(&mut caller, charset)? else {
+    let Some(encoding) = encoding(&mut caller, charset, runtime)? else {
         return Ok(None);
     };
-    let bytes = encoding
-        .for_release(release)
-        .encode_string(&units(&mut caller, &chars)?);
-    Ok(Some(bytes_array(&mut caller, &template, &bytes)?))
+    let encoding = encoding.for_release(release);
+    encode_array(&mut caller, &chars, &template, |units| {
+        encoding.encode_string(units)
+    })
+    .map(Some)
 }
 
 fn open_writer<T>(
     mut caller: Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut super::super::Runtime,
     label: Option<GuestArray>,
     strict: i32,
     release: i32,
 ) -> Result<Option<Handle>> {
-    let Some(encoding) = encoding(&mut caller, label)? else {
+    // Files.newBufferedWriter(path, options) requires UTF-8 regardless of
+    // file.encoding. It uses REPORT, unlike OutputStreamWriter's REPLACE.
+    let encoding = if strict != 0 && label.is_none() {
+        Encoding::Utf8
+    } else if let Some(encoding) = encoding(&mut caller, label, runtime)? {
+        encoding
+    } else {
         return Ok(None);
     };
-    let encoder = Mutex::new(StreamEncoder {
-        encoding: encoding.for_release(release),
-        high: None,
-        started: false,
-        host: super::super::decoder::host_codec(encoding),
-        shifted: false,
-        iso2022: super::super::decoder::iso2022_kind(encoding.for_release(release))
-            .map(|k| (k, Default::default())),
-        pending_base: None,
-        strict: strict != 0,
-        bytes: Vec::new(),
-    });
+    let encoder = Mutex::new(StreamEncoder::new(encoding, release, strict != 0));
     ExternRef::new(&mut caller, encoder).map(Some)
 }
 
@@ -693,7 +732,9 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::StreamWriterFor.name(),
-        open_writer::<T>,
+        move |caller: Caller<'_, T>, label, strict, release| {
+            open_writer(caller, runtime, label, strict, release)
+        },
     )?;
     for (import, strict) in [
         (Import::StreamWriterOpen, 0),
@@ -702,7 +743,7 @@ pub(super) fn link<T: 'static>(
         linker.func_wrap(
             abi::MODULE,
             import.name(),
-            move |caller: Caller<'_, T>, label| open_writer(caller, label, strict, 25),
+            move |caller: Caller<'_, T>, label| open_writer(caller, runtime, label, strict, 25),
         )?;
     }
     linker.func_wrap(
@@ -834,8 +875,8 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::TextCharsetName.name(),
-        |mut caller: Caller<'_, T>, name: GuestArray, template: GuestArray| {
-            encoding(&mut caller, Some(name))?
+        move |mut caller: Caller<'_, T>, name: GuestArray, template: GuestArray| {
+            encoding(&mut caller, Some(name), runtime)?
                 .map(|encoding| char_array(&mut caller, &template, encoding.name().encode_utf16()))
                 .transpose()
         },
@@ -848,16 +889,23 @@ pub(super) fn link<T: 'static>(
                 abi::charset_decoder::valid_kind(kind),
                 "invalid text encoding ID"
             );
-            let bytes = super::super::decoder::encode_known(kind, &units(&mut caller, &chars)?);
-            bytes_array(&mut caller, &template, &bytes)
+            encode_array(&mut caller, &chars, &template, |units| {
+                super::super::decoder::encode_known(kind, units)
+            })
         },
     )?;
-    linker.func_wrap(abi::MODULE, Import::TextEncodeFor.name(), encode_for::<T>)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TextEncodeFor.name(),
+        move |caller: Caller<'_, T>, chars, charset, template, release| {
+            encode_for(caller, runtime, chars, charset, template, release)
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::TextEncode.name(),
-        |caller: Caller<'_, T>, chars, charset, template| {
-            encode_for(caller, chars, charset, template, 25)
+        move |caller: Caller<'_, T>, chars, charset, template| {
+            encode_for(caller, runtime, chars, charset, template, 25)
         },
     )?;
     for (name, legacy) in Import::TextDecodeKnown.utf16_bindings() {
@@ -899,7 +947,7 @@ pub(super) fn link<T: 'static>(
                   length: i32,
                   charset: Option<GuestArray>,
                   template: GuestArray| {
-                let Some(encoding) = encoding(&mut caller, charset)? else {
+                let Some(encoding) = encoding(&mut caller, charset, runtime)? else {
                     return Ok(None);
                 };
                 let encoding = encoding.for_release(i32::from(release));
@@ -979,7 +1027,7 @@ pub(super) fn link<T: 'static>(
                   handle: Handle,
                   charset: Option<GuestArray>,
                   template: GuestArray| {
-                let Some(encoding) = encoding(&mut caller, charset)? else {
+                let Some(encoding) = encoding(&mut caller, charset, runtime)? else {
                     return Ok(None);
                 };
                 let encoding = encoding.for_release(i32::from(release));
@@ -1058,7 +1106,11 @@ fn decode_array<T>(
     super::super::http::char_array_from_slice(caller, &template, &chars)
 }
 
-fn decode_chars(encoding: Encoding, bytes: &[u8], legacy: bool) -> Result<Vec<u16>> {
+pub(in crate::runtime_cli::archive) fn decode_chars(
+    encoding: Encoding,
+    bytes: &[u8],
+    legacy: bool,
+) -> Result<Vec<u16>> {
     let capacity = match encoding {
         Encoding::Utf16 | Encoding::Utf16Be | Encoding::Utf16Le => bytes.len().div_ceil(2),
         _ => bytes.len(),

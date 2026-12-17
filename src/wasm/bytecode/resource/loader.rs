@@ -484,7 +484,7 @@ pub(super) fn package_name<R: Read + Seek>(
     Ok(())
 }
 
-fn open_url<R: Read + Seek>(
+pub(super) fn open_url<R: Read + Seek>(
     url: u32,
     ignored: Builtin,
     linker: &mut Linker<R>,

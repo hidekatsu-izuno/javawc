@@ -188,6 +188,49 @@ impl Method {
                 invoke(class, owner, "init", "()V", 1, linker, &mut code)?;
             }
             Op::GetConfig | Op::ConfigName => code.extend(get(class, 0, 0)),
+            Op::EscapeXml => locals.extend(super::escape_xml::emit(linker, &mut code)?),
+            Op::FormatLocale(numeric) => locals.extend(super::format_locale::emit(class,numeric,linker,&mut code)?),
+            Op::SqlControl(method) => locals.extend(method.emit(linker,&mut code)?),
+            Op::DataSource(method) => locals.extend(method.emit(class,linker,&mut code)?),
+            Op::ReadRows => locals.extend(super::sql_result::read(class,linker,&mut code)?),
+            Op::ResultSupport(limit) => locals.extend(super::sql_result::support(class,limit,linker,&mut code)?),
+            Op::ElResolverMethod(resolver) => locals.extend(resolver.emit(class, declaration, linker, &mut code)?),
+            Op::El(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::ElMetadata { reference, hash } => super::el::metadata(class, reference, hash, linker, &mut code)?,
+            Op::StoreFields { start, count } => {
+                for i in 0..count {
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::LocalGet(i + 1),
+                        set(class, start + i),
+                    ]);
+                }
+            }
+            Op::LocalizationInit { explicit_locale } => {
+                code.extend([
+                    W::LocalGet(0),
+                    cast(class),
+                    W::LocalGet(1),
+                    set(class, 0),
+                    W::LocalGet(0),
+                    cast(class),
+                ]);
+                if explicit_locale {
+                    code.push(W::LocalGet(2));
+                } else {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(virtual_call(
+                            Builtin::Collections(collections::Class::ResourceBundle),
+                            "getLocale",
+                            "()Ljava/util/Locale;",
+                            linker,
+                        )?),
+                    ]);
+                }
+                code.push(set(class, 1));
+            }
             Op::Field(index) => code.extend(get(class, index, 0)),
             Op::Number(value) => code.push(W::I32Const(value)),
             Op::ContextLoader => code.push(W::Call(linker.loader(linker.application_loader()))),
@@ -455,6 +498,24 @@ impl Method {
                 locals.extend(conditional::LOCALS);
             }
             Op::LastModified => code.push(W::I64Const(-1)),
+            // GenericServlet.init(config) stores the config before calling init().
+            // Keep both hooks virtual so a page can supply its own lifecycle.
+            Op::PageHook(name) => invoke(class, Class::JspBase, name, "()V", 1, linker, &mut code)?,
+            Op::PageError(action) => locals.extend(action.emit(class, linker, &mut code)?),
+            Op::ShortErrorData => {
+                for (field, arg) in [(0, 1), (1, 2), (3, 3), (4, 4)] {
+                    code.extend([W::LocalGet(0), cast(class), W::LocalGet(arg), set(class, field)]);
+                }
+            }
+            Op::PageService => invoke(
+                class,
+                Class::JspBase,
+                "_jspService",
+                HTTP_SERVICE,
+                3,
+                linker,
+                &mut code,
+            )?,
             Op::Head => invoke(
                 class,
                 Class::Http,

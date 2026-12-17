@@ -251,6 +251,13 @@ pub(super) fn change<R: Read + Seek>(
         code.extend([
             W::LocalGet(source),
             W::RefEq,
+            // An explicitly supplied delegate may still have direct listeners.
+            W::LocalGet(source),
+            W::RefTestNonNull(wasm_encoder::HeapType::Concrete(
+                linker.classes.load_builtin(builtin(ServerDelegate)),
+            )),
+            W::I32Eqz,
+            W::I32And,
             W::If(BlockType::Empty),
             W::LocalGet(map),
             W::Call(virtual_call(IDENTITIES, "isEmpty", "()Z", linker)?),
@@ -304,6 +311,44 @@ pub(super) fn registration<R: Read + Seek>(
     ]);
     field(class, DELEGATE_SUPPORT, 0, c);
     c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, DELEGATE_SUPPORT, 0, c);
+    c.push(W::RefTestNonNull(wasm_encoder::HeapType::Concrete(
+        l.classes.load_builtin(builtin(ServerDelegate)),
+    )));
+    c.push(W::If(BlockType::Empty));
+    field(class, DELEGATE_SUPPORT, 0, c);
+    emit_event(class, add, name, temp, true, l, c)?;
+    c.push(W::Else);
+    field(class, DELEGATE_SUPPORT, 0, c);
+    emit_event(class, add, name, temp, false, l, c)?;
+    c.extend([W::End, W::End]);
+    Ok(())
+}
+
+pub(super) fn delegate_event<R: Read + Seek>(
+    class: u32,
+    delegate: u32,
+    add: bool,
+    name: u32,
+    temp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.push(W::LocalGet(delegate));
+    emit_event(class, add, name, temp, true, l, c)
+}
+
+// The event receiver is already on the operand stack. A delegate assigns
+// sequence numbers itself so direct and server-generated events interleave.
+fn emit_event<R: Read + Seek>(
+    class: u32,
+    add: bool,
+    name: u32,
+    temp: u32,
+    delegate: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     let (ty, init) = collections::constructor(
         class,
         builtin(ServerNotification),
@@ -323,18 +368,25 @@ pub(super) fn registration<R: Read + Seek>(
         )),
     ]);
     factory::name_value(class, factory::DELEGATE, l, c)?;
-    field(class, DELEGATE_SEQUENCE, 0, c);
-    c.extend([W::LocalGet(name), W::Call(init)]);
-    field(class, DELEGATE_SUPPORT, 0, c);
+    if delegate {
+        c.push(W::I64Const(0));
+    } else {
+        field(class, DELEGATE_SEQUENCE, 0, c);
+    }
     c.extend([
+        W::LocalGet(name),
+        W::Call(init),
         W::LocalGet(temp),
         W::Call(virtual_call(
-            builtin(NotificationSupport),
+            builtin(if delegate {
+                ServerDelegate
+            } else {
+                NotificationSupport
+            }),
             "sendNotification",
             "(Ljavax/management/Notification;)V",
             l,
         )?),
-        W::End,
     ]);
     Ok(())
 }

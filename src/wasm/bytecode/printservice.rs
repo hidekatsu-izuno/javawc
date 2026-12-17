@@ -1,6 +1,7 @@
 //! Headless print service backed by one host-configured IPP destination.
 mod api;
 mod job;
+mod registry;
 use super::{
     Body, beans,
     concat::word,
@@ -43,7 +44,7 @@ impl Class {
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
             Service | MultiDocPrintService | StreamPrintService => vec![B(PrintService)],
-            Job | MultiDocPrintJob => vec![B(DocPrintJob)],
+            Job | MultiDocPrintJob | CancelablePrintJob => vec![B(DocPrintJob)],
             PrintJobAdapter => vec![B(PrintJobListener)],
             PrintJobListener | PrintJobAttributeListener | PrintServiceAttributeListener => {
                 vec![Builtin::by_name("java/util/EventListener").unwrap()]
@@ -103,47 +104,17 @@ impl Method {
         let c = &mut code;
         match (k, n) {
             _ if flags & ABSTRACT != 0 => c.push(W::Unreachable),
-            (PrintServiceLookup, "lookupDefaultPrintService") => default_service(l, c)?,
-            (PrintServiceLookup, "lookupPrintServices") => {
-                locals.push(R);
-                let array = l.classes.load("[Ljavax/print/PrintService;")?;
-                default_service(l, c)?;
-                c.extend([
-                    W::LocalTee(2),
-                    W::RefIsNull,
-                    W::If(E),
-                    W::I32Const(0),
-                    W::ArrayNewDefault(array),
-                    W::Return,
-                    W::End,
-                    W::LocalGet(0),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::If(E),
-                    W::LocalGet(2),
-                    W::LocalGet(0),
-                    W::Call(call(
-                        B(PrintService),
-                        "isDocFlavorSupported",
-                        "(Ljavax/print/DocFlavor;)Z",
-                        l,
-                    )?),
-                    W::I32Eqz,
-                    W::If(E),
-                    W::I32Const(0),
-                    W::ArrayNewDefault(array),
-                    W::Return,
-                    W::End,
-                    W::End,
-                    W::LocalGet(2),
-                    W::ArrayNewFixed {
-                        array_type_index: array,
-                        array_size: 1,
-                    },
-                ]);
+            (ServiceUI, "<init>") => {}
+            (ServiceUI, "printDialog") => {
+                throw(Builtin::Desktop(super::desktop::Class::HeadlessException), l, c);
             }
-            (PrintServiceLookup, "lookupMultiDocPrintServices")
-            | (StreamPrintServiceFactory, "lookupStreamPrintServiceFactories") => {
+            (PrintServiceLookup, "registerService" | "registerServiceProvider") => {
+                locals = registry::register(n == "registerServiceProvider", l, c)?;
+            }
+            (PrintServiceLookup, "lookupDefaultPrintService" | "lookupPrintServices" | "lookupMultiDocPrintServices") => {
+                locals = registry::lookup(n, l, c)?;
+            }
+            (StreamPrintServiceFactory, "lookupStreamPrintServiceFactories") => {
                 let array = l.classes.load(d.split_once(')').unwrap().1)?;
                 c.extend([W::I32Const(0), W::ArrayNewDefault(array)]);
             }

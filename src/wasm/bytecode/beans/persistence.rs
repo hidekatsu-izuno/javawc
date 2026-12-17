@@ -157,10 +157,65 @@ impl Method {
                     W::LocalTee(2),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
+                    W::Block(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::RefIsNull,
+                    W::BrIf(0),
+                ]);
+                // BeanInfo metadata is only consulted on a cache miss, after
+                // explicit per-encoder registrations.
+                exceptions::open_catch(c);
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(call(
+                        class,
+                        Builtin::Beans(Introspector),
+                        "getBeanInfo",
+                        info::DISCOVER,
+                        l,
+                    )?),
+                    W::Call(virtual_call(
+                        Builtin::Beans(BeanInfo),
+                        "getBeanDescriptor",
+                        "()Ljava/beans/BeanDescriptor;",
+                        l,
+                    )?),
+                    W::Call(word("persistenceDelegate", l)),
+                    W::Call(virtual_call(
+                        Builtin::Beans(FeatureDescriptor),
+                        "getValue",
+                        "(Ljava/lang/String;)Ljava/lang/Object;",
+                        l,
+                    )?),
+                    W::LocalSet(2),
+                    W::Br(2),
+                ]);
+                exceptions::close_catch(c);
+                c.extend([
+                    W::LocalTee(3),
+                    W::RefTestNonNull(HeapType::Concrete(
+                        l.exception(Builtin::Beans(IntrospectionException)),
+                    )),
+                    W::BrIf(0),
+                    W::LocalGet(3),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                    W::LocalGet(2),
+                    W::RefIsNull,
+                    W::If(BlockType::Empty),
                     W::StructNewDefault(ty),
                     W::LocalTee(2),
                     W::Call(init),
+                    W::Else,
+                    W::LocalGet(2),
+                    W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(DELEGATE))),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
                 ]);
+                c.extend(exceptions::throw_new(
+                    l.exception(Builtin::ClassCastException),
+                ));
+                c.extend([W::End, W::End]);
                 c.extend(get(class, DELEGATES, 0));
                 c.extend([
                     W::LocalGet(1),
@@ -170,7 +225,7 @@ impl Method {
                     W::End,
                     W::LocalGet(2),
                 ]);
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD, PAYLOAD]);
             }
             Self::Lookup(remove) => {
                 if !remove {
@@ -386,7 +441,7 @@ impl Method {
                 ]);
             }
             Self::Instantiate => return instantiate(class, l, c),
-            Self::Initialize(default) => return initialize(default, l, c),
+            Self::Initialize(default) => return initialize(class, default, l, c),
         }
         Ok(vec![])
     }
@@ -613,6 +668,7 @@ fn instantiate<R: Read + Seek>(
     const RESULT: u32 = 8;
     const I: u32 = 9;
     const J: u32 = 10;
+    const NAME: u32 = 11;
     let strings = l.classes.load("[Ljava/lang/String;")?;
     let objects = l.classes.load("[Ljava/lang/Object;")?;
     c.extend([
@@ -644,14 +700,47 @@ fn instantiate<R: Read + Seek>(
         W::BrIf(1),
         W::I32Const(0),
         W::LocalSet(J),
+        // Each constructor argument is independent. Report failures and
+        // leave the corresponding array slot null before trying the next.
         W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(NAMES),
+        cast(strings),
+        W::LocalGet(I),
+        W::ArrayGet(strings),
+        W::LocalTee(NAME),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        l.exception(Builtin::IllegalArgumentException),
+        W::Call(word("Property name is null", l)),
+        c,
+    );
+    let state = l.exception(Builtin::IllegalStateException);
+    let concat = l.concatenate_strings(2);
+    let property_error = |prefix, c: &mut Vec<W<'static>>| {
+        exceptions::throw_new_with_detail(
+            state,
+            [W::Call(prefix), W::LocalGet(NAME), W::Call(concat)],
+            c,
+        );
+    };
+    c.extend([
+        W::End,
         W::Loop(BlockType::Empty),
         W::LocalGet(J),
         W::LocalGet(DESCRIPTORS),
         cast(descriptors),
         W::ArrayLen,
         W::I32GeU,
-        W::BrIf(1),
+        W::If(BlockType::Empty),
+    ]);
+    property_error(word("Could not find property by the name ", l), c);
+    c.extend([
+        W::End,
         W::LocalGet(DESCRIPTORS),
         cast(descriptors),
         W::LocalGet(J),
@@ -668,10 +757,7 @@ fn instantiate<R: Read + Seek>(
             GET_STRING,
             l,
         )?),
-        W::LocalGet(NAMES),
-        cast(strings),
-        W::LocalGet(I),
-        W::ArrayGet(strings),
+        W::LocalGet(NAME),
         W::Call(virtual_call(Builtin::String, "equals", EQUALS, l)?),
         W::I32Eqz,
         W::BrIf(0),
@@ -679,7 +765,11 @@ fn instantiate<R: Read + Seek>(
         W::Call(virtual_call(PD, "getReadMethod", GET_METHOD, l)?),
         W::LocalTee(RESULT),
         W::RefIsNull,
-        W::BrIf(1),
+        W::If(BlockType::Empty),
+    ]);
+    property_error(word("Could not find getter for the property ", l), c);
+    c.extend([
+        W::End,
         W::LocalGet(ARGS),
         cast(objects),
         W::LocalGet(I),
@@ -689,6 +779,12 @@ fn instantiate<R: Read + Seek>(
         W::Call(virtual_call(Builtin::Method, "invoke", INVOKE, l)?),
         W::ArraySet(objects),
         W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    nonnull(2, l, c);
+    report(2, RESULT, l, c)?;
+    c.extend([
         W::End,
         W::LocalGet(I),
         W::I32Const(1),
@@ -719,10 +815,12 @@ fn instantiate<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
         ValType::I32,
+        PAYLOAD,
     ])
 }
 
 fn initialize<R: Read + Seek>(
+    class: u32,
     default: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
@@ -735,6 +833,7 @@ fn initialize<R: Read + Seek>(
     const VALUE: u32 = 10;
     const STATEMENT: u32 = 11;
     const INDEX: u32 = 12;
+    const CURRENT: u32 = 13;
     c.extend([
         W::LocalGet(1),
         W::Call(virtual_call(Builtin::Class, "getSuperclass", GET_CLASS, l)?),
@@ -767,6 +866,8 @@ fn initialize<R: Read + Seek>(
     ]);
     let props = properties(1, PROPERTIES, l, c)?;
     let (ty, init) = ctor(STMT, INIT, l)?;
+    let (expr, bind) = ctor(EXPR, BOUND, l)?;
+    let objects = l.classes.load("[Ljava/lang/Object;")?;
     c.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -785,6 +886,18 @@ fn initialize<R: Read + Seek>(
         W::I32Const(1),
         W::I32Add,
         W::LocalSet(INDEX),
+        W::LocalGet(PROPERTY),
+        W::Call(word("transient", l)),
+        W::Call(virtual_call(
+            Builtin::Beans(FeatureDescriptor),
+            "getValue",
+            "(Ljava/lang/String;)Ljava/lang/Object;",
+            l,
+        )?),
+        W::I32Const(1),
+        W::Call(l.wrapper_factory(Primitive::Boolean)),
+        W::RefEq,
+        W::BrIf(0),
         W::LocalGet(PROPERTY),
         W::Call(virtual_call(PD, "getReadMethod", GET_METHOD, l)?),
         W::LocalTee(READ),
@@ -808,8 +921,46 @@ fn initialize<R: Read + Seek>(
         W::LocalGet(3),
         W::RefNull(NULL_REF),
         W::Call(read),
+        W::LocalSet(CURRENT),
+        // Bind an existing child in the destination graph before considering
+        // a setter. Its delegate can initialize the child in place.
+        W::StructNewDefault(expr),
+        W::LocalTee(STATEMENT),
         W::LocalGet(VALUE),
-        W::RefEq,
+        W::LocalGet(2),
+        W::LocalGet(READ),
+        W::Call(virtual_call(Builtin::Method, "getName", GET_STRING, l)?),
+        W::I32Const(0),
+        W::ArrayNewDefault(objects),
+        W::Call(bind),
+        W::LocalGet(4),
+        W::LocalGet(STATEMENT),
+        W::Call(virtual_call(ENCODER, "writeExpression", WRITE_EXPRESSION, l)?),
+        // A getter returning null on the destination supplied no binding.
+        W::LocalGet(VALUE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::LocalGet(4),
+        W::LocalGet(VALUE),
+        W::Call(virtual_call(ENCODER, "get", MAP_GET, l)?),
+        W::RefIsNull,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(4),
+        W::LocalGet(VALUE),
+        W::Call(protected_call(ENCODER, "writeObject", SET_OBJECT, l)?),
+        W::End,
+        W::LocalGet(CURRENT),
+        W::LocalGet(4),
+        W::LocalGet(VALUE),
+        W::Call(virtual_call(ENCODER, "get", MAP_GET, l)?),
+        W::Call(call(
+            class,
+            Builtin::Objects,
+            "equals",
+            "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+            l,
+        )?),
         W::BrIf(2),
         W::StructNewDefault(ty),
         W::LocalTee(STATEMENT),
@@ -839,5 +990,6 @@ fn initialize<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
+        PAYLOAD,
     ])
 }

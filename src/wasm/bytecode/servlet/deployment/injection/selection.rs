@@ -39,16 +39,7 @@ pub(super) fn stereotype_info<R: Read + Seek>(
         else {
             continue;
         };
-        let mut meta = match Builtin::by_name(name) {
-            Some(Builtin::Annotation(kind)) => {
-                crate::wasm::bytecode::annotation::presence::platform_annotations(
-                    kind,
-                    linker.classes.target_release(),
-                )
-                .unwrap_or_default()
-            }
-            _ => linker.classes.classpath_annotations(name)?,
-        };
+        let mut meta = linker.classes.classpath_annotations(name)?;
         // The initial archive scan sees only declared stereotypes. Newly
         // registered ones affect classes already scanned or added explicitly.
         if meta.iter().any(|a| {

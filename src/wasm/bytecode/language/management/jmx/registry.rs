@@ -3,7 +3,7 @@
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result};
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::MethodRef,
@@ -19,10 +19,12 @@ use crate::{
 
 use super::super::{FACTORY, NAME};
 use super::{Class, Class::*, builtin, notifications, values};
+mod creation;
+mod deserialize;
 pub(super) mod factory;
 mod listeners;
 pub(super) mod loading;
-mod standard;
+pub(super) mod standard;
 use listeners::{ADD, ADD_NAMED, REMOVE, REMOVE_NAMED};
 
 const MAP: Builtin = Builtin::Collections(collections::Class::LinkedHashMap);
@@ -33,6 +35,7 @@ const ITERATOR: Builtin = Builtin::Collections(collections::Class::Iterator);
 
 const DELEGATE_SUPPORT: u32 = 4;
 const DELEGATE_SEQUENCE: u32 = 5;
+const OUTER: u32 = 6;
 const TABLE: u32 = 0;
 const DOMAIN: u32 = 1;
 const RECEIVER: u32 = 0;
@@ -54,6 +57,8 @@ const POST_REGISTER: &str = "(Ljava/lang/Boolean;)V";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Register,
+    Deserialize(deserialize::Lookup),
+    ResolveInputClass,
     Listener { add: bool, named: bool, exact: bool },
     Notify,
     Remove,
@@ -62,6 +67,8 @@ pub(in crate::wasm::bytecode) enum Method {
     InstanceOf,
     Count,
     Domain,
+    Domains,
+    Construct(bool, bool, bool),
     Query(bool),
     Delegate(&'static str, &'static str, u32),
 }
@@ -74,6 +81,19 @@ impl Method {
         (Server | ServerConnection | ServerImpl, "removeNotificationListener", REMOVE | REMOVE_NAMED | ADD | ADD_NAMED) =>
             Self::Listener { add:false, named:matches!(descriptor,REMOVE_NAMED|ADD_NAMED), exact:matches!(descriptor,ADD|ADD_NAMED) },
         (ServerListener, "handleNotification", "(Ljavax/management/Notification;Ljava/lang/Object;)V") => Self::Notify,
+        (Server | ServerConnection | ServerImpl, "getDomains", "()[Ljava/lang/String;") => Self::Domains,
+        (Server | ServerImpl, "instantiate", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Construct(false, false, false),
+        (Server | ServerImpl, "instantiate", "(Ljava/lang/String;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Construct(false, false, true),
+        (Server | ServerImpl, "instantiate", "(Ljava/lang/String;Ljavax/management/ObjectName;)Ljava/lang/Object;") => Self::Construct(false, true, false),
+        (Server | ServerImpl, "instantiate", "(Ljava/lang/String;Ljavax/management/ObjectName;[Ljava/lang/Object;[Ljava/lang/String;)Ljava/lang/Object;") => Self::Construct(false, true, true),
+        (Server | ServerConnection | ServerImpl, "createMBean", "(Ljava/lang/String;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Construct(true, false, false),
+        (Server | ServerConnection | ServerImpl, "createMBean", "(Ljava/lang/String;Ljavax/management/ObjectName;[Ljava/lang/Object;[Ljava/lang/String;)Ljavax/management/ObjectInstance;") => Self::Construct(true, false, true),
+        (Server | ServerConnection | ServerImpl, "createMBean", "(Ljava/lang/String;Ljavax/management/ObjectName;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Construct(true, true, false),
+        (Server | ServerConnection | ServerImpl, "createMBean", "(Ljava/lang/String;Ljavax/management/ObjectName;Ljavax/management/ObjectName;[Ljava/lang/Object;[Ljava/lang/String;)Ljavax/management/ObjectInstance;") => Self::Construct(true, true, true),
+        (Server | ServerImpl, "deserialize", "(Ljavax/management/ObjectName;[B)Ljava/io/ObjectInputStream;") => Self::Deserialize(deserialize::Lookup::Bean),
+        (Server | ServerImpl, "deserialize", "(Ljava/lang/String;[B)Ljava/io/ObjectInputStream;") => Self::Deserialize(deserialize::Lookup::Repository),
+        (Server | ServerImpl, "deserialize", "(Ljava/lang/String;Ljavax/management/ObjectName;[B)Ljava/io/ObjectInputStream;") => Self::Deserialize(deserialize::Lookup::Named),
+        (ServerInput, "resolveClass", "(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;") => Self::ResolveInputClass,
         (Server | ServerImpl, "registerMBean", "(Ljava/lang/Object;Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Register,
         (Server | ServerConnection | ServerImpl, "unregisterMBean", "(Ljavax/management/ObjectName;)V") => Self::Remove,
         (Server | ServerConnection | ServerImpl, "getObjectInstance", "(Ljavax/management/ObjectName;)Ljavax/management/ObjectInstance;") => Self::Instance,
@@ -108,6 +128,8 @@ impl Method {
                 return listeners::change(class, add, named, exact, linker, code);
             }
             Self::Notify => listeners::notify(class, linker, code)?,
+            Self::Deserialize(lookup) => return deserialize::open(class, lookup, linker, code),
+            Self::ResolveInputClass => return deserialize::resolve(class, linker, code),
             Self::Register => return register(class, linker, code),
             Self::Remove => return remove(class, linker, code),
             Self::Query(instances) => return query(class, instances, linker, code),
@@ -122,6 +144,10 @@ impl Method {
                     "(I)Ljava/lang/Integer;",
                     linker,
                 )?));
+            }
+            Self::Domains => return creation::domains(class, linker, code),
+            Self::Construct(create, loader, params) => {
+                return creation::construct(class, create, loader, params, linker, code);
             }
             Self::Domain => field(class, DOMAIN, 0, code),
             Self::InstanceOf => return instance_of(class, linker, code),
@@ -175,7 +201,7 @@ pub(super) fn platform<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let cache = linker.object_constant(FACTORY, "platformMBeanServer").index;
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
-    factory::create(class, None, true, true, linker, code)?;
+    factory::create(class, None, true, true, None, linker, code)?;
     code.extend([W::GlobalSet(cache), W::End, W::GlobalGet(cache)]);
     Ok(vec![PAYLOAD; 5])
 }
@@ -301,6 +327,8 @@ fn register<R: Read + Seek>(
         [
             W::LocalGet(1),
             W::LocalGet(0),
+            crate::wasm::bytecode::documents::cast(class),
+            W::StructGet { struct_type_index: class, field_index: OUTER },
             W::LocalGet(2),
             W::Call(register),
             W::LocalSet(2),
@@ -547,10 +575,29 @@ fn query<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     normalize(class, 1, linker, code)?;
+    const PREVIOUS: u32 = 9;
+    const FAILURE: u32 = 10;
+    let current_server = super::query::current(class, linker)?;
     let set_server = virtual_call(builtin(Query), "setMBeanServer", BIND_QUERY, linker)?;
     let apply = virtual_call(builtin(Query), "apply", MATCH_NAME, linker)?;
     code.extend([
         W::End,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(current_server),
+        W::LocalSet(PREVIOUS),
+        W::LocalGet(2),
+        W::LocalGet(0),
+        W::Call(set_server),
+        W::End,
+        W::Block(BlockType::Empty),
+    ]);
+    // A custom predicate sees one server binding for the entire query.
+    // Restore it even when an Error escapes from the predicate.
+    exceptions::open_catch(code);
+    code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(CURSOR),
@@ -574,15 +621,9 @@ fn query<R: Read + Seek>(
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(2),
-        W::LocalGet(0),
-        W::Call(set_server),
     ]);
-    predicate(apply, NAME_LOCAL, code);
+    predicate(apply, NAME_LOCAL, linker, code);
     code.extend([
-        W::LocalGet(2),
-        W::RefNull(NULL_REF),
-        W::Call(set_server),
         W::I32Eqz,
         W::BrIf(1),
         W::End,
@@ -615,12 +656,33 @@ fn query<R: Read + Seek>(
         W::Br(0),
         W::End,
         W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalSet(FAILURE),
+        W::End,
+        W::LocalGet(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(PREVIOUS),
+        W::Call(set_server),
+        W::End,
+        W::LocalGet(FAILURE),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(FAILURE),
+        W::Throw(TAG),
+        W::End,
         W::LocalGet(RESULT),
     ]);
-    Ok(vec![PAYLOAD; 6])
+    Ok(vec![PAYLOAD; 9])
 }
 
-fn predicate(apply: u32, name: u32, code: &mut Vec<W<'static>>) {
+fn predicate<R: Read + Seek>(apply: u32, name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([
         W::Block(BlockType::Result(ValType::I32)),
         W::Block(BlockType::Result(PAYLOAD)),
@@ -635,7 +697,13 @@ fn predicate(apply: u32, name: u32, code: &mut Vec<W<'static>>) {
         W::End,
         W::Unreachable,
         W::End,
-        W::Drop,
+        W::LocalTee(name),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::Exception))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(name),
+        W::Throw(TAG),
+        W::End,
         W::I32Const(0),
         W::End,
     ]);

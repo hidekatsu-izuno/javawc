@@ -1,5 +1,6 @@
 //! Keep encoded bytes and straight-alpha RGBA on the host only for the duration
 //! of one codec call. Java retains the resulting packed pixels in WasmGC.
+mod bmp;
 mod gif_codec;
 mod gray_png;
 mod jpeg;
@@ -14,7 +15,7 @@ use crate::runtime_cli::http_io::bytes_array;
 use javawc::wasm::archive_runtime::{Import, MODULE};
 use skia_rs::core::{AlphaType, ColorType};
 use skia_rs_codec::{
-    BmpEncoder, Image, ImageEncoder, ImageFormat, ImageInfo, PngEncoder, WbmpEncoder, decode_image,
+    Image, ImageEncoder, ImageFormat, ImageInfo, PngEncoder, WbmpEncoder, decode_image,
     get_image_dimensions,
 };
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, ExternRef, Linker, Result, Rooted, Val};
@@ -50,11 +51,24 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          release: i32,
          template: GuestArray|
          -> Result<(GuestArray, i32, i32, i32)> {
-            let bytes = super::structured::take_bytes(&caller, &input)?;
-            let format = ImageFormat::from_magic(&bytes);
-            let tiff = release >= 9 && tiff::magic(&bytes);
+            let buffer = super::structured::take_bytes(&caller, &input)?;
+            let bytes = buffer.as_slice();
+            let format = ImageFormat::from_magic(bytes);
+            let tiff = release >= 9 && tiff::magic(bytes);
+            if format == ImageFormat::Bmp
+                && let Some(raster) = bmp::Raster::open(bytes)
+            {
+                return raster.into_guest(&mut caller, template);
+            }
+            let (format, bytes) = if format == ImageFormat::Bmp
+                && let Some((inner, range)) = bmp::embedded(bytes)
+            {
+                (inner, &bytes[range])
+            } else {
+                (format, bytes)
+            };
             if format == ImageFormat::Gif {
-                return gif_codec::decode(&mut caller, &bytes, template);
+                return gif_codec::decode(&mut caller, bytes, template);
             }
             if !tiff
                 && !matches!(
@@ -65,12 +79,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 return Ok((template, 0, 0, 0));
             }
             if format == ImageFormat::Png
-                && let Some(samples) = gray_png::Samples::decode(&bytes, false, release != 8)
+                && let Some(samples) = gray_png::Samples::decode(bytes, false, release != 8)
             {
                 return samples.into_guest(&mut caller, template);
             }
             let image = if tiff {
-                match tiff::decode(&bytes, 0) {
+                match tiff::decode(bytes, 0) {
                     Some(tiff::Decoded::Samples(samples)) => {
                         return samples.into_guest(&mut caller, template);
                     }
@@ -78,10 +92,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     None => None,
                 }
             } else {
-                get_image_dimensions(&bytes)
+                get_image_dimensions(bytes)
                     .ok()
                     .filter(|&(w, h)| valid_size(w, h))
-                    .and_then(|_| decode_image(&bytes).ok())
+                    .and_then(|_| decode_image(bytes).ok())
             };
             let Some(image) = image else {
                 return Ok((template, 0, 0, -1));
@@ -98,7 +112,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
             // BufferedImage stores TYPE_3BYTE_BGR and TYPE_4BYTE_ABGR as
             // packed 0x00RRGGBB and 0xAARRGGBB values, respectively.
-            let kind = if format == ImageFormat::Jpeg && jpeg::components(&bytes) == Some(1) {
+            let kind = if format == ImageFormat::Jpeg && jpeg::components(bytes) == Some(1) {
                 10
             } else if tiff && image.alpha_type() == AlphaType::Premul {
                 7
@@ -210,7 +224,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             use jpeg_encoder::ColorType as Input;
             let gif_raw = format == Some(ImageFormat::Gif)
                 && tile_width > 0
-                && matches!(kind, 10 | 12 | 13 | GRAY_INDEXED);
+                && matches!(kind, 10 | 12 | 13 | GRAY2 | GRAY4 | GRAY_INDEXED);
             let single_kind = if gif_raw
                 || (tiff
                     && orientation > 0
@@ -223,8 +237,12 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let tiff_raw = tiff && single_kind != 0
                 || (tiff && matches!(kind, 1..=7) && bands.is_some() && orientation > 0);
             let associated = tiff_raw && matches!(kind, 3 | 7);
-            let raw =
-                gif_raw || tiff_raw || (jpeg_name && matches!(kind, 1..=7 | 10) && tile_width > 0);
+            let bmp_raw = format == Some(ImageFormat::Bmp) && tile_width > 0;
+            let raw = bmp_raw
+                || gif_raw
+                || tiff_raw
+                || (jpeg_name && matches!(kind, 1..=10) && tile_width > 0);
+            let packed_jpeg = jpeg_name && raw && matches!(kind, 8 | 9);
             let gray = raw && kind == 10;
             let (stride, base) = if tiff_raw {
                 (orientation, progressive)
@@ -297,13 +315,27 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 // CCITT requires a one-bit sample. Do not quantize RGB silently.
                 return Ok((template, -1));
             }
-            let top_down = format == Some(ImageFormat::Bmp) && orientation != 0;
             let Some((x, width)) = samples(x, w, width, ox, dx) else {
                 return Ok((template, -1));
             };
             let Some((y, height)) = samples(y, h, height, oy, dy) else {
                 return Ok((template, -1));
             };
+            if format == Some(ImageFormat::Bmp) {
+                let output = bmp::Output {
+                    // Older Wasm modules pass an array converted by getRGB.
+                    kind: if bmp_raw { kind } else { 5 },
+                    width,
+                    height,
+                    top_down: orientation != 0,
+                    base: base + y * stride + x,
+                    stride,
+                    dx,
+                    dy,
+                };
+                let bytes = output.encode(&mut caller, pixels)?;
+                return Ok((bytes_array(&mut caller, &template, &bytes)?, 1));
+            }
             let components = match color {
                 _ if single_kind == 11 => 2,
                 _ if single_kind != 0 => 1,
@@ -329,6 +361,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                             } else {
                                 rgba.push(*pixel as u8);
                             }
+                            continue;
+                        }
+                        if packed_jpeg {
+                            jpeg::push_packed(
+                                &mut rgba,
+                                *pixel,
+                                kind,
+                                order,
+                                matches!(color, Input::Luma),
+                            );
                             continue;
                         }
                         let [a, r, g, b] = pixel.to_be_bytes();
@@ -379,12 +421,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     for i in (start as i32..height).step_by(step) {
                         copy((y + i * dy) * stride + x, width)?;
                     }
-                }
-            } else if top_down {
-                // Reverse rows during transfer for a top-down BMP.
-
-                for i in (0..height).rev() {
-                    copy((y + i * dy) * stride + x, width)?;
                 }
             } else if width == stride && dy == 1 {
                 copy(y * stride, width * height)?;
@@ -523,13 +559,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             };
             let encoded = match format {
                 ImageFormat::Png => PngEncoder::new().encode_bytes(&image),
-                ImageFormat::Bmp => BmpEncoder::new().encode_bytes(&image).map(|mut bytes| {
-                    opaque_bmp(&mut bytes, width as usize, height as usize);
-                    if top_down {
-                        bytes[22..26].copy_from_slice(&(-height).to_le_bytes());
-                    }
-                    bytes
-                }),
                 ImageFormat::Wbmp => WbmpEncoder::new().encode_bytes(&image),
                 _ => return Ok((template, 0)),
             };
@@ -540,38 +569,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
-}
-
-// The Skia BMP encoder writes bottom-up BGRA with an explicit alpha mask.
-// ImageIO's opaque writer uses 24-bit BGR rows. Compact the codec's output in
-// place so JDK readers don't report a spurious alpha channel or need V4 support.
-fn opaque_bmp(bytes: &mut Vec<u8>, width: usize, height: usize) {
-    const HEADER: usize = 54;
-    const V4: usize = 122;
-    if bytes.len() != V4 + width * height * 4
-        || bytes[10..14] != (V4 as u32).to_le_bytes()
-        || bytes[28..30] != 32u16.to_le_bytes()
-    {
-        return;
-    }
-    let stride = (width * 3).next_multiple_of(4);
-    for row in 0..height {
-        let src = V4 + row * width * 4;
-        let dst = HEADER + row * stride;
-        for x in 0..width {
-            let start = src + x * 4;
-            bytes.copy_within(start..start + 3, dst + x * 3);
-        }
-        bytes[dst + width * 3..dst + stride].fill(0);
-    }
-    let pixels = height * stride;
-    bytes.truncate(HEADER + pixels);
-    bytes[2..6].copy_from_slice(&((HEADER + pixels) as u32).to_le_bytes());
-    bytes[10..14].copy_from_slice(&(HEADER as u32).to_le_bytes());
-    bytes[14..18].copy_from_slice(&40u32.to_le_bytes());
-    bytes[28..30].copy_from_slice(&24u16.to_le_bytes());
-    bytes[30..34].fill(0);
-    bytes[34..38].copy_from_slice(&(pixels as u32).to_le_bytes());
 }
 
 // TIFF and JPEG may append the source band list after the common options.

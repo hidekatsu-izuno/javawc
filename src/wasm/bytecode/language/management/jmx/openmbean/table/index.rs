@@ -41,7 +41,8 @@ pub(super) fn lookup<R: Read + Seek>(
             W::End,
         ]);
     } else {
-        validate(class, objects, l, c)?;
+        let storage = l.classes.reference_array().expect("Object array storage");
+        validate(class, storage, l, c)?;
     }
     field(class, CONTENTS, 0, c);
     c.extend([

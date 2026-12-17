@@ -1,0 +1,1 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"><jsp:directive.page contentType="text/plain;charset=UTF-8" session="false" errorPage="/ordinaryTarget.jsp"/><jsp:text>discard ${10 % param.i}</jsp:text></jsp:root>

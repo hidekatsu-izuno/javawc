@@ -1,0 +1,372 @@
+//! Jakarta WebSocket 2.2 contracts. The javax namespace uses the same classes.
+use super::{B, Builtin, Method};
+use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, PROTECTED, PUBLIC, STATIC};
+use Class::*;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::wasm::bytecode) enum Class {
+    ClientEndpointConfig,
+    ClientEndpointConfigBuilder,
+    DefaultConfigurator,
+    ClientEndpointConfigConfigurator,
+    CloseReason,
+    CloseReasonCloseCode,
+    CloseReasonCloseCodes,
+    CustomCode,
+    ContainerProvider,
+    DecodeException,
+    Decoder,
+    DecoderBinary,
+    DecoderBinaryStream,
+    DecoderText,
+    DecoderTextStream,
+    DefaultClientEndpointConfig,
+    DeploymentException,
+    EncodeException,
+    Encoder,
+    EncoderBinary,
+    EncoderBinaryStream,
+    EncoderText,
+    EncoderTextStream,
+    Endpoint,
+    EndpointConfig,
+    Extension,
+    ExtensionParameter,
+    HandshakeResponse,
+    MessageHandler,
+    MessageHandlerPartial,
+    MessageHandlerWhole,
+    PongMessage,
+    RemoteEndpoint,
+    RemoteEndpointAsync,
+    RemoteEndpointBasic,
+    SendHandler,
+    SendResult,
+    Session,
+    SessionException,
+    WebSocketContainer,
+}
+impl Class {
+    pub const ALL: &[Self] = &[
+        ClientEndpointConfig,
+        ClientEndpointConfigBuilder,
+        DefaultConfigurator,
+        ClientEndpointConfigConfigurator,
+        CloseReason,
+        CloseReasonCloseCode,
+        CloseReasonCloseCodes,
+        CustomCode,
+        ContainerProvider,
+        DecodeException,
+        Decoder,
+        DecoderBinary,
+        DecoderBinaryStream,
+        DecoderText,
+        DecoderTextStream,
+        DefaultClientEndpointConfig,
+        DeploymentException,
+        EncodeException,
+        Encoder,
+        EncoderBinary,
+        EncoderBinaryStream,
+        EncoderText,
+        EncoderTextStream,
+        Endpoint,
+        EndpointConfig,
+        Extension,
+        ExtensionParameter,
+        HandshakeResponse,
+        MessageHandler,
+        MessageHandlerPartial,
+        MessageHandlerWhole,
+        PongMessage,
+        RemoteEndpoint,
+        RemoteEndpointAsync,
+        RemoteEndpointBasic,
+        SendHandler,
+        SendResult,
+        Session,
+        SessionException,
+        WebSocketContainer,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            ClientEndpointConfig => "jakarta/websocket/ClientEndpointConfig",
+            ClientEndpointConfigBuilder => "jakarta/websocket/ClientEndpointConfig$Builder",
+            DefaultConfigurator => "jakarta/websocket/ClientEndpointConfig$Builder$1",
+            ClientEndpointConfigConfigurator => {
+                "jakarta/websocket/ClientEndpointConfig$Configurator"
+            }
+            CloseReason => "jakarta/websocket/CloseReason",
+            CloseReasonCloseCode => "jakarta/websocket/CloseReason$CloseCode",
+            CloseReasonCloseCodes => "jakarta/websocket/CloseReason$CloseCodes",
+            CustomCode => "jakarta/websocket/CloseReason$CloseCodes$1",
+            ContainerProvider => "jakarta/websocket/ContainerProvider",
+            DecodeException => "jakarta/websocket/DecodeException",
+            Decoder => "jakarta/websocket/Decoder",
+            DecoderBinary => "jakarta/websocket/Decoder$Binary",
+            DecoderBinaryStream => "jakarta/websocket/Decoder$BinaryStream",
+            DecoderText => "jakarta/websocket/Decoder$Text",
+            DecoderTextStream => "jakarta/websocket/Decoder$TextStream",
+            DefaultClientEndpointConfig => "jakarta/websocket/DefaultClientEndpointConfig",
+            DeploymentException => "jakarta/websocket/DeploymentException",
+            EncodeException => "jakarta/websocket/EncodeException",
+            Encoder => "jakarta/websocket/Encoder",
+            EncoderBinary => "jakarta/websocket/Encoder$Binary",
+            EncoderBinaryStream => "jakarta/websocket/Encoder$BinaryStream",
+            EncoderText => "jakarta/websocket/Encoder$Text",
+            EncoderTextStream => "jakarta/websocket/Encoder$TextStream",
+            Endpoint => "jakarta/websocket/Endpoint",
+            EndpointConfig => "jakarta/websocket/EndpointConfig",
+            Extension => "jakarta/websocket/Extension",
+            ExtensionParameter => "jakarta/websocket/Extension$Parameter",
+            HandshakeResponse => "jakarta/websocket/HandshakeResponse",
+            MessageHandler => "jakarta/websocket/MessageHandler",
+            MessageHandlerPartial => "jakarta/websocket/MessageHandler$Partial",
+            MessageHandlerWhole => "jakarta/websocket/MessageHandler$Whole",
+            PongMessage => "jakarta/websocket/PongMessage",
+            RemoteEndpoint => "jakarta/websocket/RemoteEndpoint",
+            RemoteEndpointAsync => "jakarta/websocket/RemoteEndpoint$Async",
+            RemoteEndpointBasic => "jakarta/websocket/RemoteEndpoint$Basic",
+            SendHandler => "jakarta/websocket/SendHandler",
+            SendResult => "jakarta/websocket/SendResult",
+            Session => "jakarta/websocket/Session",
+            SessionException => "jakarta/websocket/SessionException",
+            WebSocketContainer => "jakarta/websocket/WebSocketContainer",
+        }
+    }
+    pub fn access(self) -> u16 {
+        match self {
+            ClientEndpointConfig
+            | CloseReasonCloseCode
+            | Decoder
+            | DecoderBinary
+            | DecoderBinaryStream
+            | DecoderText
+            | DecoderTextStream
+            | Encoder
+            | EncoderBinary
+            | EncoderBinaryStream
+            | EncoderText
+            | EncoderTextStream
+            | EndpointConfig
+            | Extension
+            | ExtensionParameter
+            | HandshakeResponse
+            | MessageHandler
+            | MessageHandlerPartial
+            | MessageHandlerWhole
+            | PongMessage
+            | RemoteEndpoint
+            | RemoteEndpointAsync
+            | RemoteEndpointBasic
+            | SendHandler
+            | Session
+            | WebSocketContainer => PUBLIC | INTERFACE | ABSTRACT,
+            ClientEndpointConfigBuilder | SendResult => PUBLIC | FINAL,
+            DefaultConfigurator | CustomCode => 0,
+            ClientEndpointConfigConfigurator
+            | CloseReason
+            | DecodeException
+            | DeploymentException
+            | EncodeException
+            | SessionException => PUBLIC,
+            CloseReasonCloseCodes => PUBLIC | ENUM | FINAL,
+            ContainerProvider | Endpoint => PUBLIC | ABSTRACT,
+            DefaultClientEndpointConfig => FINAL,
+        }
+    }
+    pub fn parent(self) -> Builtin {
+        match self {
+            DefaultConfigurator => B(ClientEndpointConfigConfigurator),
+            CloseReasonCloseCodes => Builtin::Enum,
+            DecodeException | DeploymentException | EncodeException | SessionException => {
+                Builtin::Exception
+            }
+            _ => Builtin::Object,
+        }
+    }
+    pub fn interfaces(self) -> Vec<Builtin> {
+        match self {
+            ClientEndpointConfig => vec![B(EndpointConfig)],
+            CloseReasonCloseCodes | CustomCode => vec![B(CloseReasonCloseCode)],
+            DecoderBinary | DecoderBinaryStream | DecoderText | DecoderTextStream => {
+                vec![B(Decoder)]
+            }
+            DefaultClientEndpointConfig => vec![B(ClientEndpointConfig)],
+            EncoderBinary | EncoderBinaryStream | EncoderText | EncoderTextStream => {
+                vec![B(Encoder)]
+            }
+            MessageHandlerPartial | MessageHandlerWhole => vec![B(MessageHandler)],
+            RemoteEndpointAsync | RemoteEndpointBasic => vec![B(RemoteEndpoint)],
+            Session => vec![Builtin::Closeable],
+            _ => vec![],
+        }
+    }
+}
+pub(in crate::wasm::bytecode) const CODES: &[&str] = &[
+    "NORMAL_CLOSURE",
+    "GOING_AWAY",
+    "PROTOCOL_ERROR",
+    "CANNOT_ACCEPT",
+    "RESERVED",
+    "NO_STATUS_CODE",
+    "CLOSED_ABNORMALLY",
+    "NOT_CONSISTENT",
+    "VIOLATED_POLICY",
+    "TOO_BIG",
+    "NO_EXTENSION",
+    "UNEXPECTED_CONDITION",
+    "SERVICE_RESTART",
+    "TRY_AGAIN_LATER",
+    "TLS_HANDSHAKE_FAILURE",
+];
+#[rustfmt::skip]
+pub(super) const METHODS: &[Method] = &[
+    Method(ClientEndpointConfig, "getPreferredSubprotocols", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(ClientEndpointConfig, "getExtensions", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(ClientEndpointConfig, "getSSLContext", "()Ljavax/net/ssl/SSLContext;", PUBLIC | ABSTRACT, &[]),
+    Method(ClientEndpointConfig, "getConfigurator", "()Ljakarta/websocket/ClientEndpointConfig$Configurator;", PUBLIC | ABSTRACT, &[]),
+    Method(ClientEndpointConfigBuilder, "create", "()Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC | STATIC, &[]),
+    Method(ClientEndpointConfigBuilder, "build", "()Ljakarta/websocket/ClientEndpointConfig;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "configurator", "(Ljakarta/websocket/ClientEndpointConfig$Configurator;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "preferredSubprotocols", "(Ljava/util/List;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "extensions", "(Ljava/util/List;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "encoders", "(Ljava/util/List;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "decoders", "(Ljava/util/List;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigBuilder, "sslContext", "(Ljavax/net/ssl/SSLContext;)Ljakarta/websocket/ClientEndpointConfig$Builder;", PUBLIC, &[]),
+    Method(ClientEndpointConfigConfigurator, "<init>", "()V", PUBLIC, &[]),
+    Method(ClientEndpointConfigConfigurator, "beforeRequest", "(Ljava/util/Map;)V", PUBLIC, &[]),
+    Method(ClientEndpointConfigConfigurator, "afterResponse", "(Ljakarta/websocket/HandshakeResponse;)V", PUBLIC, &[]),
+    Method(CloseReason, "<init>", "(Ljakarta/websocket/CloseReason$CloseCode;Ljava/lang/String;)V", PUBLIC, &[]),
+    Method(CloseReason, "getCloseCode", "()Ljakarta/websocket/CloseReason$CloseCode;", PUBLIC, &[]),
+    Method(CloseReason, "getReasonPhrase", "()Ljava/lang/String;", PUBLIC, &[]),
+    Method(CloseReason, "toString", "()Ljava/lang/String;", PUBLIC, &[]),
+    Method(CloseReasonCloseCode, "getCode", "()I", PUBLIC | ABSTRACT, &[]),
+    Method(CloseReasonCloseCodes, "values", "()[Ljakarta/websocket/CloseReason$CloseCodes;", PUBLIC | STATIC, &[]),
+    Method(CloseReasonCloseCodes, "valueOf", "(Ljava/lang/String;)Ljakarta/websocket/CloseReason$CloseCodes;", PUBLIC | STATIC, &[]),
+    Method(CloseReasonCloseCodes, "getCloseCode", "(I)Ljakarta/websocket/CloseReason$CloseCode;", PUBLIC | STATIC, &[]),
+    Method(CloseReasonCloseCodes, "getCode", "()I", PUBLIC, &[]),
+    Method(CustomCode, "getCode", "()I", PUBLIC, &[]),
+    Method(ContainerProvider, "<init>", "()V", PUBLIC, &[]),
+    Method(ContainerProvider, "getWebSocketContainer", "()Ljakarta/websocket/WebSocketContainer;", PUBLIC | STATIC, &[]),
+    Method(ContainerProvider, "getContainer", "()Ljakarta/websocket/WebSocketContainer;", PROTECTED | ABSTRACT, &[]),
+    Method(DecodeException, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/String;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(DecodeException, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(DecodeException, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/String;)V", PUBLIC, &[]),
+    Method(DecodeException, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V", PUBLIC, &[]),
+    Method(DecodeException, "getBytes", "()Ljava/nio/ByteBuffer;", PUBLIC, &[]),
+    Method(DecodeException, "getText", "()Ljava/lang/String;", PUBLIC, &[]),
+    Method(Decoder, "init", "(Ljakarta/websocket/EndpointConfig;)V", PUBLIC, &[]),
+    Method(Decoder, "destroy", "()V", PUBLIC, &[]),
+    Method(DecoderBinary, "decode", "(Ljava/nio/ByteBuffer;)Ljava/lang/Object;", PUBLIC | ABSTRACT, &["jakarta/websocket/DecodeException"]),
+    Method(DecoderBinary, "willDecode", "(Ljava/nio/ByteBuffer;)Z", PUBLIC | ABSTRACT, &[]),
+    Method(DecoderBinaryStream, "decode", "(Ljava/io/InputStream;)Ljava/lang/Object;", PUBLIC | ABSTRACT, &["jakarta/websocket/DecodeException", "java/io/IOException"]),
+    Method(DecoderText, "decode", "(Ljava/lang/String;)Ljava/lang/Object;", PUBLIC | ABSTRACT, &["jakarta/websocket/DecodeException"]),
+    Method(DecoderText, "willDecode", "(Ljava/lang/String;)Z", PUBLIC | ABSTRACT, &[]),
+    Method(DecoderTextStream, "decode", "(Ljava/io/Reader;)Ljava/lang/Object;", PUBLIC | ABSTRACT, &["jakarta/websocket/DecodeException", "java/io/IOException"]),
+    Method(DefaultClientEndpointConfig, "getPreferredSubprotocols", "()Ljava/util/List;", PUBLIC, &[]),
+    Method(DefaultClientEndpointConfig, "getExtensions", "()Ljava/util/List;", PUBLIC, &[]),
+    Method(DefaultClientEndpointConfig, "getEncoders", "()Ljava/util/List;", PUBLIC, &[]),
+    Method(DefaultClientEndpointConfig, "getDecoders", "()Ljava/util/List;", PUBLIC, &[]),
+    Method(DefaultClientEndpointConfig, "getSSLContext", "()Ljavax/net/ssl/SSLContext;", PUBLIC, &[]),
+    Method(DefaultClientEndpointConfig, "getUserProperties", "()Ljava/util/Map;", PUBLIC | FINAL, &[]),
+    Method(DefaultClientEndpointConfig, "getConfigurator", "()Ljakarta/websocket/ClientEndpointConfig$Configurator;", PUBLIC, &[]),
+    Method(DeploymentException, "<init>", "(Ljava/lang/String;)V", PUBLIC, &[]),
+    Method(DeploymentException, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(EncodeException, "<init>", "(Ljava/lang/Object;Ljava/lang/String;)V", PUBLIC, &[]),
+    Method(EncodeException, "<init>", "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(EncodeException, "getObject", "()Ljava/lang/Object;", PUBLIC, &[]),
+    Method(Encoder, "init", "(Ljakarta/websocket/EndpointConfig;)V", PUBLIC, &[]),
+    Method(Encoder, "destroy", "()V", PUBLIC, &[]),
+    Method(EncoderBinary, "encode", "(Ljava/lang/Object;)Ljava/nio/ByteBuffer;", PUBLIC | ABSTRACT, &["jakarta/websocket/EncodeException"]),
+    Method(EncoderBinaryStream, "encode", "(Ljava/lang/Object;Ljava/io/OutputStream;)V", PUBLIC | ABSTRACT, &["jakarta/websocket/EncodeException", "java/io/IOException"]),
+    Method(EncoderText, "encode", "(Ljava/lang/Object;)Ljava/lang/String;", PUBLIC | ABSTRACT, &["jakarta/websocket/EncodeException"]),
+    Method(EncoderTextStream, "encode", "(Ljava/lang/Object;Ljava/io/Writer;)V", PUBLIC | ABSTRACT, &["jakarta/websocket/EncodeException", "java/io/IOException"]),
+    Method(Endpoint, "<init>", "()V", PUBLIC, &[]),
+    Method(Endpoint, "onOpen", "(Ljakarta/websocket/Session;Ljakarta/websocket/EndpointConfig;)V", PUBLIC | ABSTRACT, &[]),
+    Method(Endpoint, "onClose", "(Ljakarta/websocket/Session;Ljakarta/websocket/CloseReason;)V", PUBLIC, &[]),
+    Method(Endpoint, "onError", "(Ljakarta/websocket/Session;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(EndpointConfig, "getEncoders", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(EndpointConfig, "getDecoders", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(EndpointConfig, "getUserProperties", "()Ljava/util/Map;", PUBLIC | ABSTRACT, &[]),
+    Method(Extension, "getName", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(Extension, "getParameters", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(ExtensionParameter, "getName", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(ExtensionParameter, "getValue", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(HandshakeResponse, "getHeaders", "()Ljava/util/Map;", PUBLIC | ABSTRACT, &[]),
+    Method(MessageHandlerPartial, "onMessage", "(Ljava/lang/Object;Z)V", PUBLIC | ABSTRACT, &[]),
+    Method(MessageHandlerWhole, "onMessage", "(Ljava/lang/Object;)V", PUBLIC | ABSTRACT, &[]),
+    Method(PongMessage, "getApplicationData", "()Ljava/nio/ByteBuffer;", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpoint, "setBatchingAllowed", "(Z)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpoint, "getBatchingAllowed", "()Z", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpoint, "flushBatch", "()V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpoint, "sendPing", "(Ljava/nio/ByteBuffer;)V", PUBLIC | ABSTRACT, &["java/io/IOException", "java/lang/IllegalArgumentException"]),
+    Method(RemoteEndpoint, "sendPong", "(Ljava/nio/ByteBuffer;)V", PUBLIC | ABSTRACT, &["java/io/IOException", "java/lang/IllegalArgumentException"]),
+    Method(RemoteEndpointAsync, "getSendTimeout", "()J", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "setSendTimeout", "(J)V", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendText", "(Ljava/lang/String;Ljakarta/websocket/SendHandler;)V", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendText", "(Ljava/lang/String;)Ljava/util/concurrent/Future;", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendBinary", "(Ljava/nio/ByteBuffer;)Ljava/util/concurrent/Future;", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendBinary", "(Ljava/nio/ByteBuffer;Ljakarta/websocket/SendHandler;)V", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendObject", "(Ljava/lang/Object;)Ljava/util/concurrent/Future;", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointAsync, "sendObject", "(Ljava/lang/Object;Ljakarta/websocket/SendHandler;)V", PUBLIC | ABSTRACT, &[]),
+    Method(RemoteEndpointBasic, "sendText", "(Ljava/lang/String;)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "sendBinary", "(Ljava/nio/ByteBuffer;)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "sendText", "(Ljava/lang/String;Z)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "sendBinary", "(Ljava/nio/ByteBuffer;Z)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "getSendStream", "()Ljava/io/OutputStream;", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "getSendWriter", "()Ljava/io/Writer;", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(RemoteEndpointBasic, "sendObject", "(Ljava/lang/Object;)V", PUBLIC | ABSTRACT, &["java/io/IOException", "jakarta/websocket/EncodeException"]),
+    Method(SendHandler, "onResult", "(Ljakarta/websocket/SendResult;)V", PUBLIC | ABSTRACT, &[]),
+    Method(SendResult, "<init>", "(Ljakarta/websocket/Session;Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(SendResult, "<init>", "(Ljakarta/websocket/Session;)V", PUBLIC, &[]),
+    Method(SendResult, "<init>", "(Ljava/lang/Throwable;)V", PUBLIC, &[]),
+    Method(SendResult, "<init>", "()V", PUBLIC, &[]),
+    Method(SendResult, "getException", "()Ljava/lang/Throwable;", PUBLIC, &[]),
+    Method(SendResult, "isOK", "()Z", PUBLIC, &[]),
+    Method(SendResult, "getSession", "()Ljakarta/websocket/Session;", PUBLIC, &[]),
+    Method(Session, "getContainer", "()Ljakarta/websocket/WebSocketContainer;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "addMessageHandler", "(Ljakarta/websocket/MessageHandler;)V", PUBLIC | ABSTRACT, &["java/lang/IllegalStateException"]),
+    Method(Session, "addMessageHandler", "(Ljava/lang/Class;Ljakarta/websocket/MessageHandler$Whole;)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "addMessageHandler", "(Ljava/lang/Class;Ljakarta/websocket/MessageHandler$Partial;)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getMessageHandlers", "()Ljava/util/Set;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "removeMessageHandler", "(Ljakarta/websocket/MessageHandler;)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getProtocolVersion", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getNegotiatedSubprotocol", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getNegotiatedExtensions", "()Ljava/util/List;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "isSecure", "()Z", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "isOpen", "()Z", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getMaxIdleTimeout", "()J", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "setMaxIdleTimeout", "(J)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "setMaxBinaryMessageBufferSize", "(I)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getMaxBinaryMessageBufferSize", "()I", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "setMaxTextMessageBufferSize", "(I)V", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getMaxTextMessageBufferSize", "()I", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getAsyncRemote", "()Ljakarta/websocket/RemoteEndpoint$Async;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getBasicRemote", "()Ljakarta/websocket/RemoteEndpoint$Basic;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getId", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "close", "()V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(Session, "close", "(Ljakarta/websocket/CloseReason;)V", PUBLIC | ABSTRACT, &["java/io/IOException"]),
+    Method(Session, "getRequestURI", "()Ljava/net/URI;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getRequestParameterMap", "()Ljava/util/Map;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getQueryString", "()Ljava/lang/String;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getPathParameters", "()Ljava/util/Map;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getUserProperties", "()Ljava/util/Map;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getUserPrincipal", "()Ljava/security/Principal;", PUBLIC | ABSTRACT, &[]),
+    Method(Session, "getOpenSessions", "()Ljava/util/Set;", PUBLIC | ABSTRACT, &[]),
+    Method(SessionException, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;Ljakarta/websocket/Session;)V", PUBLIC, &[]),
+    Method(SessionException, "getSession", "()Ljakarta/websocket/Session;", PUBLIC, &[]),
+    Method(WebSocketContainer, "getDefaultAsyncSendTimeout", "()J", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "setAsyncSendTimeout", "(J)V", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "connectToServer", "(Ljava/lang/Object;Ljava/net/URI;)Ljakarta/websocket/Session;", PUBLIC | ABSTRACT, &["jakarta/websocket/DeploymentException", "java/io/IOException"]),
+    Method(WebSocketContainer, "connectToServer", "(Ljava/lang/Class;Ljava/net/URI;)Ljakarta/websocket/Session;", PUBLIC | ABSTRACT, &["jakarta/websocket/DeploymentException", "java/io/IOException"]),
+    Method(WebSocketContainer, "connectToServer", "(Ljakarta/websocket/Endpoint;Ljakarta/websocket/ClientEndpointConfig;Ljava/net/URI;)Ljakarta/websocket/Session;", PUBLIC | ABSTRACT, &["jakarta/websocket/DeploymentException", "java/io/IOException"]),
+    Method(WebSocketContainer, "connectToServer", "(Ljava/lang/Class;Ljakarta/websocket/ClientEndpointConfig;Ljava/net/URI;)Ljakarta/websocket/Session;", PUBLIC | ABSTRACT, &["jakarta/websocket/DeploymentException", "java/io/IOException"]),
+    Method(WebSocketContainer, "getDefaultMaxSessionIdleTimeout", "()J", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "setDefaultMaxSessionIdleTimeout", "(J)V", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "getDefaultMaxBinaryMessageBufferSize", "()I", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "setDefaultMaxBinaryMessageBufferSize", "(I)V", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "getDefaultMaxTextMessageBufferSize", "()I", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "setDefaultMaxTextMessageBufferSize", "(I)V", PUBLIC | ABSTRACT, &[]),
+    Method(WebSocketContainer, "getInstalledExtensions", "()Ljava/util/Set;", PUBLIC | ABSTRACT, &[]),
+];

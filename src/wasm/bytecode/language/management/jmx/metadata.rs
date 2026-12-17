@@ -1,4 +1,4 @@
-//! Persistent fields of MBean metadata. The descriptor is custom stream data.
+//! Persistent fields of MBean metadata and notification filters. The descriptor is custom stream data.
 use super::{Class, Class::*, builtin};
 use crate::wasm::bytecode::{
     exceptions::Builtin,
@@ -11,6 +11,11 @@ pub(in crate::wasm::bytecode) const DESCRIPTOR_INTERFACE: Builtin = builtin(Clas
 
 pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
     let (uid, fields): (i64, Fields) = match k {
+        FilterSupport => (6579080007561786969, &[("enabledTypes", "Ljava/util/List;")]),
+        ChangeFilter => (
+            -6347317584796410029,
+            &[("enabledAttributes", "Ljava/util/Vector;")],
+        ),
         Feature => (
             3952882688968447265,
             &[
@@ -63,6 +68,7 @@ pub(in crate::wasm::bytecode) fn descriptor(k: Class) -> Option<Descriptor> {
 
 pub(in crate::wasm::bytecode) fn slot(k: Class, name: &str) -> Option<u32> {
     Some(match (k, name) {
+        (FilterSupport, "enabledTypes") | (ChangeFilter, "enabledAttributes") => 0,
         (Feature, "name") | (Info, "className") => 0,
         (Feature | Info, "description") => 1,
         (Info, "attributes") => 2,

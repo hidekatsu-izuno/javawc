@@ -40,6 +40,18 @@ pub(in crate::wasm::bytecode) const ATTRIBUTES: [&str; 6] = [
     "Implementation-Vendor",
 ];
 
+pub(in crate::wasm::bytecode) fn legacy_runtime_attributes() -> [Option<String>; 6] {
+    use crate::java::properties::profile_value;
+    [
+        Some("Java Platform API Specification".into()),
+        profile_value("java.specification.version", 8),
+        profile_value("java.vm.specification.vendor", 8),
+        Some("Java Runtime Environment".into()),
+        profile_value("java.version", 8),
+        profile_value("java.vm.vendor", 8),
+    ]
+}
+
 pub(in crate::wasm::bytecode) const FIELDS: [ValType; 11] = [
     PAYLOAD,
     ValType::I32,

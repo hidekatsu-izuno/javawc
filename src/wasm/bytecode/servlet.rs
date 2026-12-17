@@ -16,10 +16,17 @@ mod error;
 mod initializers;
 mod input;
 mod listeners;
+mod escape_xml;
+mod format_locale;
+mod sql_control;
+mod sql_result;
+mod sql_source;
+mod el;
 
 pub(super) mod methods;
 mod multipart;
 pub(super) mod output;
+mod page_error;
 mod parameters;
 mod path_translation;
 mod program_authentication;
@@ -75,6 +82,10 @@ pub(super) enum Class {
     DefaultServlet,
     Generic,
     Http,
+    JspPage,
+    HttpJspPage,
+    JspBase,
+    JspErrorData,
     Config,
     ConfigImpl,
     Context,
@@ -124,6 +135,14 @@ pub(super) enum Class {
     Mapping,
     MappingImpl,
     MappingMatch,
+    SqlResult,
+    FormattingLocale,
+    SqlSource,
+    SqlResultImpl,
+    SqlResultSupport,
+    LoopTagStatus,
+    LoopStatusImpl,
+    LocalizationContext,
     Cookie,
     CookieViewMap,
     CookieViewSet,
@@ -175,6 +194,41 @@ pub(super) enum Class {
     HttpResponseWrapper,
     ResponseImpl,
     Exception,
+    JspException,
+    JspTagException,
+    ElContext,
+    ElContextEvent,
+    ElContextListener,
+    ElResolver,
+    ElIndex,
+    ElListResolver,
+    ElArrayResolver,
+    ElMapResolver,
+    ElBundleResolver,
+    ElOptionalResolver,
+    ElBeanNameELResolver,
+    ElBeanResolver,
+    ElStaticFieldResolver,
+    ElRecordResolver,
+    ElCompositeResolver,
+    ElEvaluationListener,
+    ElFunctionMapper,
+    ElVariableMapper,
+    ElExpression,
+    ElMethodExpression,
+    ElValueExpression,
+    ElException,
+    ElMethodNotFoundException,
+    ElPropertyNotFoundException,
+    ElPropertyNotWritableException,
+    ElValueReference,
+    ElMethodInfo,
+    ElMethodReference,
+    ElLambdaExpression,
+    ElClass,
+    ElTypeConverter,
+    ElBeanNameResolver,
+    ElImportHandler,
     Unavailable,
 }
 
@@ -186,6 +240,10 @@ impl Class {
             Self::Initializer => "jakarta/servlet/ServletContainerInitializer",
             Self::Generic => "jakarta/servlet/GenericServlet",
             Self::Http => "jakarta/servlet/http/HttpServlet",
+            Self::JspPage => "jakarta/servlet/jsp/JspPage",
+            Self::HttpJspPage => "jakarta/servlet/jsp/HttpJspPage",
+            Self::JspBase => "javawc/internal/HttpJspBase",
+            Self::JspErrorData => "jakarta/servlet/jsp/ErrorData",
             Self::Config => "jakarta/servlet/ServletConfig",
             Self::ConfigImpl => "javawc/internal/ArchiveServletConfig",
             Self::Context => "jakarta/servlet/ServletContext",
@@ -235,6 +293,14 @@ impl Class {
             Self::Mapping => "jakarta/servlet/http/HttpServletMapping",
             Self::MappingImpl => "javawc/internal/ArchiveServletMapping",
             Self::MappingMatch => "jakarta/servlet/http/MappingMatch",
+            Self::SqlResult => "jakarta/servlet/jsp/jstl/sql/Result",
+            Self::FormattingLocale => "javawc/internal/JstlFormat",
+            Self::SqlSource => "javawc/internal/JstlDataSource",
+            Self::SqlResultImpl => "javawc/internal/SqlResult",
+            Self::SqlResultSupport => "jakarta/servlet/jsp/jstl/sql/ResultSupport",
+            Self::LoopTagStatus => "jakarta/servlet/jsp/jstl/core/LoopTagStatus",
+            Self::LoopStatusImpl => "javawc/internal/LoopStatus",
+            Self::LocalizationContext => "jakarta/servlet/jsp/jstl/fmt/LocalizationContext",
             Self::Cookie => "jakarta/servlet/http/Cookie",
             Self::CookieViewMap => "javawc/internal/CookieAttributes",
             Self::CookieViewSet => "javawc/internal/CookieAttributeSet",
@@ -286,6 +352,41 @@ impl Class {
             Self::HttpResponseWrapper => "jakarta/servlet/http/HttpServletResponseWrapper",
             Self::ResponseImpl => "javawc/internal/ArchiveServletResponse",
             Self::Exception => "jakarta/servlet/ServletException",
+            Self::JspException => "jakarta/servlet/jsp/JspException",
+            Self::JspTagException => "jakarta/servlet/jsp/JspTagException",
+            Self::ElContext => "jakarta/el/ELContext",
+            Self::ElContextEvent => "jakarta/el/ELContextEvent",
+            Self::ElContextListener => "jakarta/el/ELContextListener",
+            Self::ElResolver => "jakarta/el/ELResolver",
+            Self::ElIndex => "javawc/internal/ElIndex",
+            Self::ElListResolver => "jakarta/el/ListELResolver",
+            Self::ElArrayResolver => "jakarta/el/ArrayELResolver",
+            Self::ElMapResolver => "jakarta/el/MapELResolver",
+            Self::ElBundleResolver => "jakarta/el/ResourceBundleELResolver",
+            Self::ElOptionalResolver => "jakarta/el/OptionalELResolver",
+            Self::ElBeanNameELResolver => "jakarta/el/BeanNameELResolver",
+            Self::ElBeanResolver => "jakarta/el/BeanELResolver",
+            Self::ElStaticFieldResolver => "jakarta/el/StaticFieldELResolver",
+            Self::ElRecordResolver => "jakarta/el/RecordELResolver",
+            Self::ElCompositeResolver => "jakarta/el/CompositeELResolver",
+            Self::ElEvaluationListener => "jakarta/el/EvaluationListener",
+            Self::ElFunctionMapper => "jakarta/el/FunctionMapper",
+            Self::ElVariableMapper => "jakarta/el/VariableMapper",
+            Self::ElExpression => "jakarta/el/Expression",
+            Self::ElMethodExpression => "jakarta/el/MethodExpression",
+            Self::ElValueExpression => "jakarta/el/ValueExpression",
+            Self::ElException => "jakarta/el/ELException",
+            Self::ElMethodNotFoundException => "jakarta/el/MethodNotFoundException",
+            Self::ElPropertyNotFoundException => "jakarta/el/PropertyNotFoundException",
+            Self::ElPropertyNotWritableException => "jakarta/el/PropertyNotWritableException",
+            Self::ElValueReference => "jakarta/el/ValueReference",
+            Self::ElMethodInfo => "jakarta/el/MethodInfo",
+            Self::ElMethodReference => "jakarta/el/MethodReference",
+            Self::ElLambdaExpression => "jakarta/el/LambdaExpression",
+            Self::ElTypeConverter => "jakarta/el/TypeConverter",
+            Self::ElBeanNameResolver => "jakarta/el/BeanNameResolver",
+            Self::ElImportHandler => "jakarta/el/ImportHandler",
+            Self::ElClass => "jakarta/el/ELClass",
             Self::Unavailable => "jakarta/servlet/UnavailableException",
         }
     }
@@ -296,6 +397,10 @@ impl Class {
         Self::DefaultServlet,
         Self::Generic,
         Self::Http,
+        Self::JspPage,
+        Self::HttpJspPage,
+        Self::JspBase,
+        Self::JspErrorData,
         Self::Config,
         Self::ConfigImpl,
         Self::Context,
@@ -345,6 +450,14 @@ impl Class {
         Self::Mapping,
         Self::MappingImpl,
         Self::MappingMatch,
+        Self::SqlResult,
+        Self::FormattingLocale,
+        Self::SqlSource,
+        Self::SqlResultImpl,
+        Self::SqlResultSupport,
+        Self::LoopTagStatus,
+        Self::LoopStatusImpl,
+        Self::LocalizationContext,
         Self::Cookie,
         Self::CookieViewMap,
         Self::CookieViewSet,
@@ -396,6 +509,41 @@ impl Class {
         Self::HttpResponseWrapper,
         Self::ResponseImpl,
         Self::Exception,
+        Self::JspException,
+        Self::JspTagException,
+        Self::ElContext,
+        Self::ElContextEvent,
+        Self::ElContextListener,
+        Self::ElResolver,
+        Self::ElIndex,
+        Self::ElListResolver,
+        Self::ElArrayResolver,
+        Self::ElMapResolver,
+        Self::ElBundleResolver,
+        Self::ElOptionalResolver,
+        Self::ElBeanNameELResolver,
+        Self::ElBeanResolver,
+        Self::ElStaticFieldResolver,
+        Self::ElRecordResolver,
+        Self::ElCompositeResolver,
+        Self::ElEvaluationListener,
+        Self::ElFunctionMapper,
+        Self::ElVariableMapper,
+        Self::ElExpression,
+        Self::ElMethodExpression,
+        Self::ElValueExpression,
+        Self::ElException,
+        Self::ElMethodNotFoundException,
+        Self::ElPropertyNotFoundException,
+        Self::ElPropertyNotWritableException,
+        Self::ElValueReference,
+        Self::ElMethodInfo,
+        Self::ElMethodReference,
+        Self::ElLambdaExpression,
+        Self::ElClass,
+        Self::ElTypeConverter,
+        Self::ElBeanNameResolver,
+        Self::ElImportHandler,
         Self::Unavailable,
     ];
 
@@ -405,6 +553,7 @@ impl Class {
                 Builtin::Servlet(Self::HttpConstraintElement)
             }
             Self::Http => Builtin::Servlet(Self::Generic),
+            Self::JspBase => Builtin::Servlet(Self::Http),
             Self::HttpFilter => Builtin::Servlet(Self::GenericFilter),
             Self::Input | Self::PartInput => Builtin::InputStream,
             Self::InputImpl => Builtin::Servlet(Self::Input),
@@ -412,10 +561,17 @@ impl Class {
             Self::OutputImpl => Builtin::Servlet(Self::Output),
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
-            Self::Exception => Builtin::Exception,
+            Self::ElMethodExpression | Self::ElValueExpression => Builtin::Servlet(Self::ElExpression),
+            Self::ElTypeConverter | Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBundleResolver | Self::ElBeanNameELResolver | Self::ElBeanResolver | Self::ElStaticFieldResolver | Self::ElRecordResolver | Self::ElOptionalResolver | Self::ElCompositeResolver => Builtin::Servlet(Self::ElResolver),
+            Self::ElException => Builtin::RuntimeException,
+            Self::ElMethodNotFoundException
+            | Self::ElPropertyNotFoundException
+            | Self::ElPropertyNotWritableException => Builtin::Servlet(Self::ElException),
+            Self::Exception | Self::JspException => Builtin::Exception,
+            Self::JspTagException => Builtin::Servlet(Self::JspException),
             Self::Unavailable => Builtin::Servlet(Self::Exception),
             Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => Builtin::Enum,
-            Self::ContextEvent | Self::RequestEvent | Self::SessionEvent => EVENT_OBJECT,
+            Self::ElContextEvent | Self::ContextEvent | Self::RequestEvent | Self::SessionEvent => EVENT_OBJECT,
             Self::ContextAttributeEvent => Builtin::Servlet(Self::ContextEvent),
             Self::RequestAttributeEvent => Builtin::Servlet(Self::RequestEvent),
             Self::SessionBindingEvent => Builtin::Servlet(Self::SessionEvent),
@@ -431,7 +587,10 @@ impl Class {
     pub fn interfaces(self) -> &'static [Builtin] {
         use Class::*;
         match self {
-            DefaultServlet => &[Builtin::Servlet(Servlet)],
+            ElExpression | ElValueReference => &[Builtin::Serializable],
+            DefaultServlet | JspPage => &[Builtin::Servlet(Servlet)],
+            HttpJspPage => &[Builtin::Servlet(JspPage)],
+            JspBase => &[Builtin::Servlet(HttpJspPage)],
             Generic => &[
                 Builtin::Servlet(Servlet),
                 Builtin::Servlet(Config),
@@ -466,6 +625,7 @@ impl Class {
             | SessionAttributeListener
             | SessionBindingListener
             | SessionActivationListener
+            | ElContextListener
             | SessionIdListener => &[Builtin::Servlet(EventListener)],
             GenericFilter => &[
                 Builtin::Servlet(Filter),
@@ -476,6 +636,9 @@ impl Class {
             FilterChainImpl => &[Builtin::Servlet(FilterChain)],
             DispatcherImpl => &[Builtin::Servlet(Dispatcher)],
             MappingImpl => &[Builtin::Servlet(Mapping)],
+            SqlSource => &*sql_source::INTERFACES,
+            SqlResultImpl => &[Builtin::Servlet(SqlResult)],
+            LoopStatusImpl => &[Builtin::Servlet(LoopTagStatus)],
             Cookie => &[Builtin::Serializable, Builtin::Cloneable],
             CookieViewIterator => &[Builtin::Collections(super::collections::Class::Iterator)],
             CookieViewEntry => &[Builtin::Collections(super::collections::Class::MapEntry)],
@@ -510,6 +673,7 @@ impl Class {
             | Self::ServletRegistrationDynamic
             | Self::FilterRegistration
             | Self::FilterRegistrationDynamic
+            | Self::ElContextListener
             | Self::EventListener
             | Self::ContextListener
             | Self::ContextAttributeListener
@@ -522,6 +686,8 @@ impl Class {
             | Self::Mapping
             | Self::Request
             | Self::HttpRequest
+            | Self::JspPage
+            | Self::HttpJspPage
             | Self::JspConfig
             | Self::JspGroup
             | Self::Taglib
@@ -543,14 +709,30 @@ impl Class {
             | Self::SessionIdListener
             | Self::Response
             | Self::HttpResponse => PUBLIC | ABSTRACT | INTERFACE,
-            Self::WriteListener | Self::ReadListener => PUBLIC | ABSTRACT | INTERFACE,
+            Self::SqlResult | Self::LoopTagStatus | Self::WriteListener | Self::ReadListener => PUBLIC | ABSTRACT | INTERFACE,
+            Self::ElContext
+            | Self::ElResolver
+            | Self::ElEvaluationListener
+            | Self::ElFunctionMapper
+            | Self::ElVariableMapper
+            | Self::ElExpression
+            | Self::ElMethodExpression
+            | Self::ElTypeConverter
+            | Self::ElBeanNameResolver
+            | Self::ElValueExpression => PUBLIC | ABSTRACT,
             Self::Generic
             | Self::Http
+            | Self::JspBase
             | Self::GenericFilter
             | Self::HttpFilter
             | Self::Input
             | Self::Output => PUBLIC | ABSTRACT,
-            Self::DefaultServlet
+            Self::FormattingLocale
+            | Self::JspErrorData
+            | Self::SqlSource
+            | Self::SqlResultImpl
+            | Self::LoopStatusImpl
+            | Self::DefaultServlet
             | Self::RequestImpl
             | Self::ConnectionImpl
             | Self::PrincipalImpl
@@ -634,6 +816,22 @@ impl Class {
             Self::FilterChainImpl => &[ValType::I64, ValType::I32, PAYLOAD],
             Self::DispatcherImpl => &[PAYLOAD, ValType::I32],
             Self::MappingImpl => &[PAYLOAD; 4],
+            Self::JspErrorData => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            // begin, end, step, current, index, count, first and last
+            Self::LoopStatusImpl => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                ValType::I32, ValType::I32, ValType::I32, ValType::I32,
+            ],
+            Self::SqlSource => &[PAYLOAD; 4],
+            Self::SqlResultImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::ElContext => &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            Self::ElImportHandler => &[PAYLOAD; 3],
+            Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBeanResolver => &[ValType::I32],
+            Self::ElCompositeResolver => &[PAYLOAD],
+            Self::ElClass | Self::ElBeanNameELResolver => &[PAYLOAD],
+            Self::ElMethodInfo => &[PAYLOAD; 3],
+            Self::ElMethodReference | Self::ElLambdaExpression => &[PAYLOAD; 4],
+            Self::ElValueReference | Self::LocalizationContext => &[PAYLOAD; 2],
             Self::Cookie => &[PAYLOAD; 3],
             Self::CookieViewMap => &[PAYLOAD],
             Self::CookieViewSet | Self::CookieViewValues => &[PAYLOAD, ValType::I32],
@@ -716,6 +914,12 @@ const DISPATCHER: &str = "(Ljava/lang/String;)Ljakarta/servlet/RequestDispatcher
 
 #[derive(Clone, Copy)]
 enum Op {
+    EscapeXml,
+    FormatLocale(bool),
+    SqlControl(sql_control::Method),
+    DataSource(sql_source::Method),
+    ReadRows,
+    ResultSupport(bool),
     Abstract,
     Noop,
     Null,
@@ -741,6 +945,11 @@ enum Op {
     PassFilter,
     GetConfig,
     ConfigName,
+    StoreFields { start: u32, count: u32 },
+    El(el::Operation),
+    ElResolverMethod(el::Resolver),
+    ElMetadata { reference: bool, hash: bool },
+    LocalizationInit { explicit_locale: bool },
     Field(u32),
     Number(i32),
     ContextLoader,
@@ -773,6 +982,10 @@ enum Op {
     Service,
     StaticService,
     HttpService,
+    PageHook(&'static str),
+    PageService,
+    PageError(page_error::Action),
+    ShortErrorData,
     LastModified,
     Head,
     MethodNotAllowed,
@@ -841,6 +1054,52 @@ use upgrade::{INIT as UPGRADE_INIT, INPUT as WEB_INPUT, OUTPUT as WEB_OUTPUT, UP
 impl Method {
     runtime_methods! {
         class, name, descriptor => Op;
+            (SqlSource, "close", "(Ljava/sql/Connection;)V") => Op::SqlControl(sql_control::Method::Close),
+            (SqlSource, "rollback", "(Ljava/sql/Connection;I)V") => Op::SqlControl(sql_control::Method::Restore(true)),
+            (SqlSource, "restore", "(Ljava/sql/Connection;I)V") => Op::SqlControl(sql_control::Method::Restore(false)),
+            (SqlSource, "commit", "(Ljava/sql/Connection;)V") => Op::SqlControl(sql_control::Method::Commit),
+            (SqlSource, "begin", "(Ljava/sql/Connection;I)I") => Op::SqlControl(sql_control::Method::Begin),
+            (SqlSource, "openTransaction", "(Ljavax/sql/DataSource;)Ljava/sql/Connection;") => Op::SqlControl(sql_control::Method::Open(true)),
+            (SqlSource, "open", "(Ljavax/sql/DataSource;)Ljava/sql/Connection;") => Op::SqlControl(sql_control::Method::Open(false)),
+            (FormattingLocale, "escapeXml", "(Ljava/lang/String;Z)Ljava/lang/String;") => Op::EscapeXml,
+            (FormattingLocale, "numberLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(true),
+            (FormattingLocale, "dateLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(false),
+            (SqlSource, "resolve", "(Ljava/lang/Object;)Ljavax/sql/DataSource;") => Op::DataSource(sql_source::Method::Resolve),
+            (SqlSource, "isolation", "(Ljava/lang/String;)I") => Op::DataSource(sql_source::Method::Isolation),
+            (SqlSource, "isWrapperFor", "(Ljava/lang/Class;)Z") => Op::DataSource(sql_source::Method::Wrapper),
+            (SqlSource, "unwrap", "(Ljava/lang/Class;)Ljava/lang/Object;") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "getParentLogger", "()Ljava/util/logging/Logger;") => Op::DataSource(sql_source::Method::Logger),
+            (SqlSource, "setLoginTimeout", "(I)V") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "getLoginTimeout", "()I") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "setLogWriter", "(Ljava/io/PrintWriter;)V") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "getLogWriter", "()Ljava/io/PrintWriter;") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "getConnection", "(Ljava/lang/String;Ljava/lang/String;)Ljava/sql/Connection;") => Op::DataSource(sql_source::Method::Unsupported),
+            (SqlSource, "getConnection", "()Ljava/sql/Connection;") => Op::DataSource(sql_source::Method::Connect),
+            (SqlSource, "create", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/sql/DataSource;") => Op::DataSource(sql_source::Method::Create),
+            (SqlResultSupport, "<init>", "()V") => Op::Noop,
+            (SqlResultSupport, "toResult", "(Ljava/sql/ResultSet;)Ljakarta/servlet/jsp/jstl/sql/Result;") => Op::ResultSupport(false),
+            (SqlResultSupport, "toResult", "(Ljava/sql/ResultSet;I)Ljakarta/servlet/jsp/jstl/sql/Result;") => Op::ResultSupport(true),
+            (SqlResultImpl, "read", "(Ljava/sql/ResultSet;II)Ljakarta/servlet/jsp/jstl/sql/Result;") => Op::ReadRows,
+            (SqlResult | SqlResultImpl, "getRows", "()[Ljava/util/SortedMap;") => Op::Field(0),
+            (SqlResult | SqlResultImpl, "getRowsByIndex", "()[[Ljava/lang/Object;") => Op::Field(1),
+            (SqlResult | SqlResultImpl, "getColumnNames", "()[Ljava/lang/String;") => Op::Field(2),
+            (SqlResult | SqlResultImpl, "getRowCount", "()I") => Op::Field(3),
+            (SqlResult | SqlResultImpl, "isLimitedByMaxRows", "()Z") => Op::Field(4),
+            (LoopStatusImpl, "<init>", "(Ljava/lang/Integer;Ljava/lang/Integer;Ljava/lang/Integer;)V") => Op::StoreFields { start: 0, count: 3 },
+            (LoopStatusImpl, "update", "(Ljava/lang/Object;IIZZ)V") => Op::StoreFields { start: 3, count: 5 },
+            (LoopTagStatus | LoopStatusImpl, "getBegin", "()Ljava/lang/Integer;") => Op::Field(0),
+            (LoopTagStatus | LoopStatusImpl, "getEnd", "()Ljava/lang/Integer;") => Op::Field(1),
+            (LoopTagStatus | LoopStatusImpl, "getStep", "()Ljava/lang/Integer;") => Op::Field(2),
+            (LoopTagStatus | LoopStatusImpl, "getCurrent", "()Ljava/lang/Object;") => Op::Field(3),
+            (LoopTagStatus | LoopStatusImpl, "getIndex", "()I") => Op::Field(4),
+            (LoopTagStatus | LoopStatusImpl, "getCount", "()I") => Op::Field(5),
+            (LoopTagStatus | LoopStatusImpl, "isFirst", "()Z") => Op::Field(6),
+            (LoopTagStatus | LoopStatusImpl, "isLast", "()Z") => Op::Field(7),
+            (LocalizationContext, "<init>", "()V") => Op::Noop,
+            (LocalizationContext, "<init>", "(Ljava/util/ResourceBundle;)V") => Op::LocalizationInit { explicit_locale: false },
+            (LocalizationContext, "<init>", "(Ljava/util/ResourceBundle;Ljava/util/Locale;)V") => Op::LocalizationInit { explicit_locale: true },
+            (LocalizationContext, "getResourceBundle", "()Ljava/util/ResourceBundle;") => Op::Field(0),
+            (LocalizationContext, "getLocale", "()Ljava/util/Locale;") => Op::Field(1),
             (Unavailable, "<init>", "(Ljava/lang/String;I)V") => Op::UnavailableInit { message: 1, seconds: Some(2), servlet: None },
             // Servlet-bearing overloads were removed in Servlet 6. Keep them for
             // applications compiled against earlier Jakarta and Java EE APIs.
@@ -849,7 +1108,25 @@ impl Method {
             (Unavailable, "getServlet", "()Ljakarta/servlet/Servlet;") => Op::UnavailableServlet,
             (Unavailable, "isPermanent", "()Z") => Op::Permanent,
             (Unavailable, "getUnavailableSeconds", "()I") => Op::UnavailableSeconds,
-            (Generic | Http | GenericFilter | HttpFilter, "<init>", "()V") => Op::Noop,
+            (Generic | Http | JspBase | GenericFilter | HttpFilter, "<init>", "()V") => Op::Noop,
+            (JspPage, "jspInit" | "jspDestroy", "()V") => Op::Abstract,
+            (HttpJspPage | JspBase, "_jspService", HTTP_SERVICE) => Op::Abstract,
+            (JspBase, "jspInit" | "jspDestroy", "()V") => Op::Noop,
+            (JspBase, "init", "()V") => Op::PageHook("jspInit"),
+            (JspBase, "destroy", "()V") => Op::PageHook("jspDestroy"),
+            (JspBase, "doGet" | "doPost", HTTP_SERVICE) => Op::PageService,
+            (JspBase, "handlePageFailure", "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;Ljava/lang/Throwable;Ljava/lang/String;)V") => Op::PageError(page_error::Action::Forward),
+            (JspBase, "enterErrorPage", HTTP_SERVICE) => Op::PageError(page_error::Action::Enter),
+            (JspBase, "pageException", "(Ljakarta/servlet/http/HttpServletRequest;)Ljava/lang/Throwable;") => Op::PageError(page_error::Action::Exception),
+            (JspBase, "pageErrorData", "(Ljakarta/servlet/http/HttpServletRequest;)Ljakarta/servlet/jsp/ErrorData;") => Op::PageError(page_error::Action::Data),
+            (JspErrorData, "<init>", "(Ljava/lang/Throwable;ILjava/lang/String;Ljava/lang/String;)V") => Op::ShortErrorData,
+            (JspErrorData, "<init>", "(Ljava/lang/Throwable;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Op::StoreFields {start:0,count:6},
+            (JspErrorData, "getThrowable", "()Ljava/lang/Throwable;") => Op::Field(0),
+            (JspErrorData, "getStatusCode", "()I") => Op::Field(1),
+            (JspErrorData, "getMethod", GET_STRING) => Op::Field(2),
+            (JspErrorData, "getRequestURI", GET_STRING) => Op::Field(3),
+            (JspErrorData, "getServletName", GET_STRING) => Op::Field(4),
+            (JspErrorData, "getQueryString", GET_STRING) => Op::Field(5),
             (Initializer, "onStartup", ON_STARTUP) => Op::Abstract,
             (Servlet, "init", INIT) => Op::Abstract,
             (Servlet | Generic, "service", SERVICE) => Op::Abstract,
@@ -1400,6 +1677,7 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(el::operation_signatures(class))
             .chain(output::Method::operation_signatures(class))
             .chain(
                 class
@@ -1411,6 +1689,8 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         let operation = if let Some(operation) = Self::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = el::operation(class, name, descriptor) {
             operation
         } else if let Some(method) = output::Method::find(class, name, descriptor) {
             Op::OutputStream(method)
@@ -1461,6 +1741,8 @@ impl Method {
             class,
             Servlet
                 | Config
+                | SqlResult
+                | LoopTagStatus
                 | JspConfig
                 | JspGroup
                 | Taglib
@@ -1495,8 +1777,8 @@ impl Method {
                         | parameters::Method::DefaultResponseCharset
                 )
         ) && !(class == Input && name == "<init>");
-        let flags = if matches!(class, DispatcherType | MappingMatch | SessionTrackingMode)
-            || matches!(operation, Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
+        let flags = if matches!(class, ElIndex | DispatcherType | MappingMatch | SessionTrackingMode)
+            || matches!(operation, Op::EscapeXml | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
         {
             PUBLIC | STATIC
         } else if abstract_api
@@ -1506,7 +1788,7 @@ impl Method {
             )
         {
             PUBLIC | ABSTRACT
-        } else if class == Http
+        } else if matches!(class, Http | JspBase)
             && (matches!(operation, Op::LastModified | Op::SensitiveHeader)
                 || name.starts_with("do")
                 || name == "service" && descriptor == HTTP_SERVICE)
@@ -1527,7 +1809,8 @@ impl Method {
                     registration::Method::ServletMappings(true)
                         | registration::Method::AddFilterMappings(_)
                 )
-        ) || class == RestrictedContext && name == "declareRoles" {
+        ) || class == RestrictedContext && name == "declareRoles"
+            || class == ElLambdaExpression && name == "invoke" {
             flags | VARARGS
         } else {
             flags

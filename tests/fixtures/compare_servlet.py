@@ -17,6 +17,40 @@ import time
 from urllib.parse import quote
 
 
+def import_fixture():
+    # The two runtimes and the reference server read the same loopback URL.
+    import atexit
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    class Resource(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path, _, query = self.path.partition("?")
+            content = "東京:" + query
+            media = 'text/plain; charset="UTF-8"'
+            if path == "/long":
+                content += "a" * 9000
+            if path == "/latin":
+                content, media = "café", "text/plain"
+            if path == "/override":
+                media = "text/plain; charset=US-ASCII"
+            data = content.encode("latin-1" if path == "/latin" else "utf-8")
+            self.send_response(404 if path == "/missing" else 200)
+            self.send_header("Content-Type", media)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Resource)
+    Thread(target=server.serve_forever, daemon=True).start()
+    atexit.register(server.server_close)
+    atexit.register(server.shutdown)
+    return server.server_port
+
+
 def context_failure_events(output):
     return re.findall(rb"^context-failure ([\w-]+ [\w-]+)$", output, re.M)
 
@@ -44,7 +78,15 @@ def server(command, env=None):
                         yield int(match[1])
                     except Exception:
                         log.seek(0)
-                        print(log.read().decode(errors="replace")[-4000:], file=sys.stderr)
+                        output = log.read().decode(errors="replace")
+                        # Jasper may report only ClassNotFoundException on later
+                        # requests. Preserve the first translation failure too.
+                        if pages_probe and len(output) > 4000:
+                            for message in dict.fromkeys(re.findall(r"^SEVERE: .*", output, re.M)):
+                                print(message[:500], file=sys.stderr)
+                            first = max(0, output.find("SEVERE:"))
+                            print(output[first:first + 2400], file=sys.stderr)
+                        print(output[-4000:], file=sys.stderr)
                         raise
                     return
                 time.sleep(0.1)
@@ -112,6 +154,9 @@ def server(command, env=None):
 def request(port, method, path):
     # Creating three defining loaders can include cold Wasmtime compilation.
     timeout = 120 if options == ["--library-loader"] else 10
+    # The JDBC fixture creates several proxy classes on the first request.
+    if pages_probe and path.startswith("/objects?sql="):
+        timeout = 120
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         reply = None
@@ -128,6 +173,33 @@ def request(port, method, path):
             else:
                 time.sleep(0.2)
             connection.send(b"bc")
+        elif pages_probe and path.startswith(("/objects?date=", "/bundleLocale.jsp?languages=", "/formatLocale.jsp?languages=")):
+            lang = path.split("=", 1)[1].split("&", 1)[0]
+            connection.request(method, path, headers={"Accept-Language": lang} if lang else {})
+        elif pages_probe and path.startswith("/requestEncoding.jsp"):
+            mode = path.partition("?")[2]
+            headers = {"Content-Type": "application/x-www-form-urlencoded"}
+            if mode in ("existing", "override"):
+                headers["Content-Type"] += "; charset=ISO-8859-1"
+            if mode in ("explicit", "override"):
+                headers["encoding"] = "UTF-8"
+            if mode in ("saved", "existing"):
+                headers["saved"] = "UTF-8"
+            if mode == "invalid":
+                headers["encoding"] = "not-a-character-set"
+            connection.request(method, path, headers=headers, body=b"q=%C3%A9")
+        elif pages_probe and path.startswith("/arguments.jsp?utf8=1"):
+            connection.request(method, path, headers={"Content-Type": "text/plain; charset=UTF-8"}, body=b"")
+        elif pages_probe and path in jsp_cookie_headers:
+            connection.putrequest(method, path)
+            for value in jsp_cookie_headers[path]:
+                connection.putheader("Cookie", value)
+            connection.endheaders()
+        elif pages_probe and path.startswith("/dynamicScope.jsp"):
+            connection.putrequest(method, path)
+            connection.putheader("X-Test", "first")
+            connection.putheader("X-Test", "second")
+            connection.endheaders()
         elif pages_probe:
             connection.request(method, path, headers={"X-Test": "example"}, body=b"")
         elif roles_probe or security_probe:
@@ -160,7 +232,9 @@ def request(port, method, path):
         elif fixed_length_probe:
             connection.request(method, path, headers={"Connection": "close"})
         elif upload_probe and method == "POST":
-            body = (b'--upload-boundary\r\nContent-Disposition: form-data; name="upload"; filename="data.bin"\r\n'
+            body = (b'--upload-boundary\r\nContent-Disposition: form-data; name="note"\r\n\r\n'
+                    b'\xc3\xa9\xed\xa0\x80Z\r\n'
+                    b'--upload-boundary\r\nContent-Disposition: form-data; name="upload"; filename="data.bin"\r\n'
                     b'Content-Type: application/octet-stream\r\n\r\n\x00\x7f\xff\r\n--upload-boundary--\r\n')
             connection.request(method, path, body=body,
                                headers={"Content-Type": "multipart/form-data; boundary=upload-boundary"})
@@ -206,6 +280,8 @@ def request(port, method, path):
         except http.client.IncompleteRead as error:
             body = error.partial
             complete = False
+        if options == ["--mime-types"]:
+            return (reply.status, reply.getheader("Content-Type"), body)
         if fixed_length_probe:
             return (reply.status, reply.getheader("Content-Length"), body, complete)
         if mounted:
@@ -214,6 +290,14 @@ def request(port, method, path):
                 location = location.removeprefix(f"http://127.0.0.1:{port}")
             cookie = re.search(r"Path=([^;]+)", reply.getheader("Set-Cookie", ""))
             return (reply.status, location, cookie[1] if cookie else None, body if reply.status in (200, 409) else None)
+        if pages_probe and path == "/urlSession.jsp":
+            cookie = re.search(r"JSESSIONID=([^;]+)", reply.getheader("Set-Cookie", ""))
+            if not cookie or body.count(cookie[1].encode()) != 1:
+                raise RuntimeError(f"Expected the current session ID in one URL: {body}")
+            body = body.replace(cookie[1].encode(), b"SESSION")
+        if pages_probe and reply.status == 302:
+            location = reply.getheader("Location", "").removeprefix(f"http://127.0.0.1:{port}")
+            return (reply.status, location, body)
         if pages_probe:
             return (reply.status, reply.getheader("Content-Type"), body, reply.getheader("Allow"))
         if security_probe and reply.status == 302:
@@ -312,7 +396,8 @@ def resumed_tls_sessions(port, certificate):
 
 work, classpath, cli, *options = sys.argv[1:]
 standard_locales = options == ["--standard-locales"]
-if standard_locales:
+locale_limit = int(options[1]) if options[:1] == ["--max-locales"] else None
+if standard_locales or locale_limit is not None:
     options = ["--locales"]
 async_access_probe = options in (["--async-access"], ["--legacy-async-access"])
 async_io_handoff_probe = options == ["--async-io-handoff"]
@@ -396,6 +481,15 @@ if options == ["--locales"]:
         ("/locale",),
         ("/locale", "en-US-posix,en-GB-oed,ja-JP-u-ca-japanese"),
     )]
+    if locale_limit is not None:
+        cases = [("GET", fields) for fields in (
+            ("/locale", "fr-CA,ja;q=0.9"),
+            ("/locale?enumeration", "es;q=0.1", "fr;q=0.5,ja,de"),
+            ("/locale?wrapper", "fr;q=0,de;q=bad," + ten + ",nl,pl"),
+            ("/locale?override", ten),
+            ("/locale", "fr;q=0"),
+            ("/locale",),
+        )]
     if standard_locales:
         cases.extend([
             ("GET", ("/locale?wrapper", "zh-Hant-TW-u-nu-hanidec", "sr-Latn-RS;q=0.8")),
@@ -505,6 +599,13 @@ if options == ["--library-loader"]:
     # Each request creates new loaders for the same three binary class names.
     cases = [("GET", "/loader")] * 2
 
+if options == ["--mime-types"]:
+    cases = [("GET", "/mime")]
+    cases += [(method, "/" + name) for method in ("GET", "HEAD") for name in (
+        "font.WOFF2", "data.CSV", "site.wcdemo", "image.avif", "movie.mp4",
+        "download.javawcUnknown", "library.ico",
+    )]
+
 if options == ["--libraries"]:
     private_paths = ("/WEB-INF/classes/ServletLibraryProbe.class", "/WEB-INF/lib/direct.jar")
     cases = [("GET", path) for path in (
@@ -520,6 +621,14 @@ if session_probe:
     cases = [("GET", "/session")] * 2
 
 if pages_probe:
+    jsp_cookie_headers = {
+        "/cookies.jsp": (),
+        "/cookies.jsp?key=id": ("id=first; id=second; flag=",),
+        "/cookies.jsp?key=ID": ("ID=upper; id=lower",),
+        "/cookies.jsp?key=user-id": ("user-id=a=b; id=1",),
+        "/cookies.jsp?key=flag": ("flag=; user-id=two",),
+        "/cookies.jsp?key=missing": ("id=one", "id=two; other=3"),
+    }
     private_paths = ("/WEB-INF/view.jsp",)
     cases = [("GET", "/hello.jsp" + query) for query in
              ("", "?name=", "?name=A&name=B", "?name=%E6%97%A5%F0%9F%92%BB")]
@@ -532,18 +641,138 @@ if pages_probe:
               ("GET", "/send.jsp?view=/WEB-INF/view.jsp&name=internal"),
               ("GET", "/welcome/?name=welcome"), ("GET", "/name.page?name=custom"),
               ("GET", "/library.jsp?name=jar"), ("OPTIONS", "/hello.jsp")]
+    cases += [("GET", "/arguments.jsp" + query) for query in
+              ("", "?x=original&x=next&q=one+two%2B%26%3D", "?q=%E6%97%A5",
+               "?utf8=1&q=%C3%A9%E6%97%A5")]
+    cases += [("GET", "/pass.jsp?view=/WEB-INF/arguments.jsp&x=old&q=first"),
+              ("GET", "/pass.jsp?view=/WEB-INF/arguments.jsp%3Fx%3Dpath&x=old&q=%26%3D"),
+              ("GET", "/pass.jsp?view=/WEB-INF/rawQuery.jsp&q=%C3%A9%E6%97%A5"),
+              ("GET", "/arguments.jspx?x=orig&q=xml+value"),
+              ("GET", "/pass.jspx?x=orig"),
+              ("GET", "/compositePath.jsp?target=arguments&x=one%2Btwo&y=abc"),
+              ("GET", "/compositePath.jsp?target=arguments"),
+              ("GET", "/compositePath.jspx?target=arguments&x=%26&y=two+words")]
     if options == ["--jsp-tags"]:
+        cases += [("GET", "/composite.jsp" + query) for query in
+                  ("", "?x=&y=", "?x=A&x=B&y=C&x%7Dy=brace", "?x=%3Ca%3E%26&y=two+words",
+                   "?x=%E6%97%A5&y=%F0%9F%92%BB", "?x=%22%27%26%3C%3E&escape=TrUe&tail=ue",
+                   "?escape=false&y=%3Ctag%3E")]
+        cases += [("GET", "/" + page + query) for page in ("tags.jspx", "legacyTags.jspx", "markup.jspx", "document.jspx", "element.jsp", "element.jspx", "namedDispatch.jsp", "namedDispatch.jspx")
+                  for query in ("", "?q=", "?q=+aBc+&q=two&extra=%26", "?q=%3Cx%3E%26",
+                                "?q=%22%26%3E&raw=1", "?q=%E6%97%A5%F0%9F%92%BB")]
+        cases += [("POST", "/requestEncoding.jsp?" + mode) for mode in
+                  ("default", "saved", "existing", "override", "explicit", "invalid")]
+        cases += [("POST", "/requestEncoding.jspx?" + mode) for mode in ("default", "existing")]
+        cases += [("GET", "/" + page + query) for page in ("setTimeZone.jsp", "setTimeZone.jspx")
+                  for query in ("", "?zone=", "?zone=++", "?zone=unknown", "?zone=Asia/Tokyo",
+                                "?zone=America/New_York", "?zone=GMT%2B0530", "?zone=UTC")]
+        cases += [("GET", "/objects?date=" + lang + "&pattern=yyyy-MM-dd+HH%3Amm+Z" + query)
+                  for lang in ("en-US", "ja-JP", "")
+                  for query in ("", "&zone=GMT%2B0200", "&zone=", "&xml=1")]
+        cases += [("GET", "/parseDate.jsp?lang=" + lang + "&kind=" + kind + "&style=" + style + query)
+                  for lang in ("en-US", "ja_JP")
+                  for kind, style, query in (("date", "medium", ""), ("TIME", "bad", "&input="),
+                                             ("both", "short", "&input=2024-02-29"),
+                                             ("invalid", "long", "&input=2023-02-29"),
+                                             ("date", "SHORT", "&input=1970-01-01tail"),
+                                             ("both", "bad", "&input=bad"))]
+        cases.append(("GET", "/parseDate.jspx"))
+        cases += [("GET", "/numbers.jsp?lang=" + lang + query)
+                  for lang in ("en-US", "de_DE", "ja_JP")
+                  for query in ("&kind=number", "&kind=currency&input=123.45",
+                                "&kind=PERCENT&input=1%2C25", "&kind=bad&input=bad")]
+        cases.append(("GET", "/numbers.jspx"))
+        cases += [("GET", "/messages.jsp?lang=" + lang + "&name=Ada" + query)
+                  for lang in ("fr_FR", "en_US")
+                  for query in ("&other=Bob&key=app.title", "&key=unknown", "")]
+        cases.append(("GET", "/messages.jspx"))
+        cases += [("GET", "/bundleLocale.jsp?languages=" + languages + "&key=app.title" + query)
+                  for languages, query in (("de-DE,fr-CA", ""), ("fr-FR", ""), ("en-US", ""),
+                                           ("en-US", "&fallback=fr_CH"), ("", ""), ("", "&fallback=fr"))]
+        cases += [("GET", "/formatLocale.jsp?languages=" + languages + query)
+                  for languages, query in (("zz-ZZ,de-DE", ""), ("zz-ZZ", "&fallback=fr_FR"),
+                                           ("de-DE", "&lang=zz_ZZ&fallback=en_US"),
+                                           ("fr-FR", "&lang=de_ZZ"), ("", ""), ("", "&fallback=de_DE"))]
+        cases.append(("GET", "/flushParams.jsp"))
+        cases += [("GET", "/pass.jsp?view=/WEB-INF/decode.jsp&q=" + value)
+                  for value in ("ascii", "%C3%A9%E6%97%A5")]
+        cases += [("GET", path) for path in jsp_cookie_headers]
+        cases += [("GET", "/urls.jsp" + query) for query in
+                  ("", "?q=", "?q=one+two&q=A%2BB&name=%26", "?q=%3C%26%22%2F%25",
+                   "?q=!~*%27%28%29-_.", "?q=%E6%97%A5%F0%9F%92%BB", "?go=true&q=A+B")]
+        cases += [("GET", "/urlLatin.jsp?q=%C3%A9%E6%97%A5"), ("GET", "/urlSession.jsp")]
+        cases += [("GET", "/catching.jsp" + query) for query in ("", "?start=0", "?start=2", "?start=invalid")]
+        cases += [("GET", "/dynamicScope.jsp" + query) for query in (
+            "", "?key=Aa&x=a&x=b", "?key=BB", "?key=unknown", "?key=%E5%90%8D%E5%89%8D", "?key=",
+        )]
+        cases += [("GET", "/objects?pageApi=" + value) for value in ("", "a", "%E6%97%A5")]
+        cases += [("GET", "/closures.jsp" + query) for query in (
+            "", "?x=", "?x=first", "?x=%E6%97%A5",
+        )]
+        cases += [("GET", "/lambdas.jsp" + query) for query in (
+            "", "?x=", "?x=%20abc%20", "?x=%E6%97%A5",
+        )]
+        cases += [("GET", "/assignment.jsp" + query) for query in (
+            "", "?x=a&y=b", "?x=%E6%97%A5&y=", "?x=&y=yes",
+        )]
+        cases += [("GET", "/collections.jsp" + query) for query in (
+            "", "?x=a&y=a&key=a&i=0", "?x=%20abc%20&y=b&key=b&i=1",
+            "?x=%3C%26&key=x&i=2", "?x=%E6%97%A5&y=yes&key=y&i=3", "?key=other&i=9",
+        )]
+        cases += [("GET", "/arithmetic.jsp" + query) for query in (
+            "", "?x=12&a-b=value", "?x=-3", "?x=2.5", "?x=2e2", "?x=", "?x=bad",
+        )]
+        cases += [("GET", "/comparisons.jsp" + query) for query in (
+            "", "?x=2&flag=TRUE", "?x=010&flag=no", "?x=11&flag=false", "?x=", "?x=bad&start=bad",
+        )]
+        cases += [("GET", "/logical.jsp" + query) for query in (
+            "", "?start=bad", "?flag=false&x=a&start=bad", "?flag=true&start=bad",
+            "?flag=TRUE&x=skip&start=0", "?flag=true&x=one&x=two&start=1", "?x=skip",
+        )]
+        cases += [("GET", "/xmlTags.jsp?id=" + quote(key, safe="") + "&xml=" + quote(xml, safe=""))
+                  for key, xml in (("one", "<r>ok</r>"), ("two", "<r/>"), ("absent", "<r>"),
+                                   ("' or true() or '", "<r>&amp;</r>"))]
+        cases.append(("GET", "/xmlTags.jspx"))
+        cases.append(("GET", "/xmlTransform.jspx"))
+        cases += [("GET", "/xmlTransform.jsp?id=" + quote(key, safe=""))
+                  for key in ("", "a", "b", "absent", "' or true() or '")]
+        cases += [("GET", "/imports.jsp" + query) for query in (
+            "", "?path=/importTarget.jsp&value=local&extra=true&encoding=UTF-8",
+            "?path=importSample.txt&value=%3Cx%3E&encoding=ISO-8859-1",
+            "?path=/not-found.txt&value=a+b&encoding=UTF-8")]
+        import_port = import_fixture()
+        cases += [("GET", f"/importRemote.jsp?port={import_port}&mode=" + mode)
+                  for mode in ("utf8", "long", "latin", "override&encoding=UTF-8", "missing")]
+        cases.append(("GET", "/objects?sql=query&id=0"))
+        cases.append(("GET", "/objects?sql=transaction&level=repeatable_read"))
+        cases.append(("GET", "/objects?sql=source&user=user%2B1"))
+        cases.append(("GET", "/objects?filterXml=1"))
+        cases += [("GET", "/objects?sql=1" + suffix) for suffix in ("", "&value=O%27Brien%3F")]
+        cases += [("GET", "/objects?field=" + field) for field in
+                  ("current", "index", "count", "first", "last", "begin", "end", "step")]
+        cases += [("GET", "/iteration.jsp" + query) for query in
+                  ("", "?x=", "?x=one,,two;three;", "?x=%3C%26&x=2&x=3&x=4&x=5&x=6", "?x=%F0%9F%92%BB")]
+        cases += [("GET", "/capture.jsp" + query) for query in
+                  ("", "?x=", "?x=%3Ca%3E%26", "?y=+%26%3C+", "?x=%F0%9F%92%BB", "?x=++")]
+        cases += [("GET", "/scopes.jsp" + query) for query in
+                  ("", "?x=", "?x=%3Ca%3E&x=second", "?x=%E6%97%A5")]
         cases += [("GET", "/conditions.jsp" + query) for query in
                   ("", "?x=", "?x=abc", "?x=another", "?x=b", "?x=x%3D%3Dy",
                    "?x=%3Ca%3E", "?forward=TrUe&name=sent", "?forward=false&x=+abc+")]
         cases += [("GET", "/objects" + query) for query in
-                  ("", "?fill=1&x=a&x=&x=b", "?x=")]
+                  ("", "?fill=1&x=a&x=&x=b", "?x=", "?fill=1&i=0&k=data&x=one&x=two",
+                   "?fill=1&i=1&k=1&x=first&x=second", "?fill=1&i=-1", "?fill=1&i=8",
+                   "?fill=1&i=bad", "?fill=1&i=&k=missing")]
         cases += [("GET", "/functions.jsp" + query) for query in
                   ("", "?x=", "?x=abc,,DeF;b&start=2", "?x=+AbC%3C%26+&a%2Cb=right",
-                   "?x=,;;,", "?x=a%F0%9F%92%BBb&start=3")]
+                   "?x=,;;,", "?x=a%F0%9F%92%BBb&start=3",
+                   "?x=%26%3C%3E%27%22%F0%9F%92%BB%26amp%3B%26%26")]
         cases += [("GET", page + query) for page in ("/tags.jsp", "/current.jsp") for query in
                   ("", "?x=", "?x=%26%3C%3E%27%22", "?x=%E6%97%A5%F0%9F%92%BB%26amp%3B")]
     if options == ["--jsp-pages"]:
+        cases += [("GET", "/failure.jsp"), ("GET", "/failed.jsp?i=3"),
+                  ("GET", "/failed.jsp?i=0"), ("POST", "/failed.jsp?i=x"),
+                  ("GET", "/failed.jspx?i=0"), ("GET", "/ordinaryTarget.jsp")]
         cases += [("GET", "/go?name=forward"), ("GET", "/embed?name=include")]
 
 if jsp_file_probe:
@@ -586,6 +815,9 @@ if dynamic_availability:
 reference_options = ["--listeners"] if dynamic_availability else []
 runtime_options = ["--dir", root / "external"] if upload_probe else []
 locale_properties = []
+if locale_limit is not None:
+    reference_options = ["--max-locales", str(locale_limit)]
+    runtime_options.extend(reference_options)
 if standard_locales:
     locale_properties = ["-Dorg.apache.tomcat.util.http.parser.StandardAcceptLanguageParser=true"]
     runtime_options.extend(locale_properties)
@@ -692,6 +924,13 @@ if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdo
             raise RuntimeError(f"{name} did not reject {phase} with the expected events and diagnostics: {output[-5000:]}")
         print(f"PASS {name} ({phase} startup rejected)")
     sys.exit(0)
+
+# Keep the three baseline requests used to validate the reference page.
+if pages_probe and (pattern := os.environ.get("JAVAWC_JSP_CASES")):
+    selected = [case for case in cases[3:] if re.search(pattern, case[1])]
+    if not selected:
+        raise RuntimeError(f"No JSP cases match {pattern!r}")
+    cases = cases[:3] + selected
 
 with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
@@ -805,11 +1044,13 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             if (status, actual_body, trace_status, trace.strip()) != (200, body, 200, expected_trace):
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
-        if any(item[0] != (404 if path in private_paths else 200)
+        if any(item[0] != (404 if path in private_paths else 302 if path.startswith("/urls.jsp?go=true") else 200)
                for (_, path), item in zip(cases, expected)) or expected[2][2] != ("こんにちは\nname=A / example\n"
                    "ab:true:false::-123:0\nfalse:true:false:false:true\n"
                    "true:false:true:true:false:false:true\n").encode():
-            raise RuntimeError(f"Tomcat JSP rendering failed: {[(x[0], x[2][:200] if len(x)>1 else None) for x in expected]}")
+            errors = [(path, item[0], item[2][:200]) for (_, path), item in zip(cases, expected)
+                      if item[0] >= 400 and path not in private_paths]
+            raise RuntimeError(f"Tomcat JSP rendering failed: {errors or expected[2]}")
     if jsp_file_probe:
         pages = (b"page /WEB-INF/page.jsp inherited local", b"second /another.jsp inherited null",
                  b"jsp /original.jsp inherited null")
@@ -930,7 +1171,8 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             elif method == "GET":
                 markers = [b"bytes=0:127:255:-1\ndeleted=true"]
             else:
-                markers = [b"size=3 name=data.bin", b"saved=true", b"retained=127:0", b"second=127:255"]
+                markers = [b"note=3:233:65533:90 raw=195", b"size=3 name=data.bin", b"saved=true",
+                           b"retained=127:0", b"second=127:255"]
                 if path == "/retry":
                     markers.append(b"retry=0")
             if result[0] != 200 or any(marker not in result[6] for marker in markers):
@@ -976,7 +1218,8 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             raise RuntimeError(f"Tomcat locale probe failed: {expected}")
         overflows = [index for index, item in enumerate(expected)
                      if item[6].startswith(b"java.lang.IllegalArgumentException:")]
-        if overflows != [2, 3, 4, 7]:
+        expected_overflows = {None: [2, 3, 4, 7], 2: [1, 2], 0: [0, 1, 2], -1: []}
+        if overflows != expected_overflows[locale_limit]:
             raise RuntimeError(f"Unexpected Tomcat locale limits: {overflows}")
         if standard_locales and (b"zh:Hant:TW:" not in expected[-3][6]
                                  or b"u-nu-hanidec" not in expected[-3][6]
@@ -1013,6 +1256,12 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                        for name in (b"App", b"First", b"Second"))
                 or expected[1][6] != body):
             raise RuntimeError(f"Tomcat URLClassLoader probe failed: {expected}")
+    if options == ["--mime-types"]:
+        mappings = expected[0][2].splitlines()
+        if (any(row[0] != 200 for row in expected) or len(mappings) != 1021 + 9
+                or b"woff2=font/woff2" not in mappings or b"csv=application/x-table" not in mappings
+                or b"test.WcDemo=application/x-demo" not in mappings):
+            raise RuntimeError(f"Unexpected Tomcat MIME probe results: {len(mappings)} mappings")
     if options == ["--libraries"]:
         if (any(result[0] != 200 for result in expected[:-len(private_paths)])
                 or b"loader true true" not in expected[0][6]
@@ -1056,7 +1305,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                 or b"null request=true" not in expected[3][6]
                 or b"null not HttpServletResponse" not in expected[3][6]):
             raise RuntimeError(f"Tomcat filter probe failed: {expected}")
-if options in (["--library-loader"], ["--libraries"]):
+if options in (["--library-loader"], ["--libraries"], ["--mime-types"]):
     # Both server variants must work without the build-time WAR and class tree.
     (root / "app.war").rename(root / "saved.war")
     (root / "app").rename(root / "saved")
@@ -1070,7 +1319,56 @@ for artifact in ("app.wasm", "app.component.wasm"):
         env = dict(os.environ, TMPDIR=str(temporary))
     with server([cli, "serve", "--addr", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
         for case, reference in zip(cases, expected):
-            actual = observe(port, *case)
+            try:
+                actual = observe(port, *case)
+            except TimeoutError as error:
+                raise TimeoutError(f"{artifact} timed out on {case}") from error
+            if pages_probe and case[1].startswith("/imports.jsp?path=importSample.txt&"):
+                # The repeated static include in Tags 3.0.1 can leak the bytes
+                # directly to the page. Check the original bytes, encoding and
+                # position independently. javawc must always populate var.
+                sample = pathlib.Path(__file__).with_name("importSample.txt").read_bytes()
+                latin = sample.decode("latin-1").encode("utf-8")
+                captured = b"\ndynamic=false:[" + latin + b"]\n"
+                leaked = b"\n" + latin + b"dynamic=false:[]\n"
+                if actual[2].count(captured) != 1 or leaked in actual[2]:
+                    raise RuntimeError(f"{artifact} c:import did not capture the bytes: {actual}")
+                if reference[2].count(leaked) == 1:
+                    print(f"{artifact} reference wrote the repeated include outside var")
+                    reference = (*reference[:2], reference[2].replace(leaked, captured), reference[3])
+            if pages_probe and case[1].startswith("/xmlTags.jsp?"):
+                # Jakarta Tags x:forEach starts with the first item. The Tags
+                # 3.0.1 iterator advances its XPath context while skipping.
+                first = b"[one:0/false:item:A &amp; B][three:2/true:item:C]"
+                advanced = b"[two:0/false:item:Z][three:2/true:item:C]"
+                if actual[2].count(first) != 1:
+                    raise RuntimeError(f"{artifact} incorrect x:forEach step: {actual}")
+                if reference[2].count(advanced) == 1:
+                    reference = (*reference[:2], reference[2].replace(advanced, first), reference[3])
+            if pages_probe and case[1].startswith("/setTimeZone.jspx"):
+                # JSTL reflection cannot invoke ZoneInfo.setRawOffset on a
+                # stock modular JDK. javawc invokes the public TimeZone API.
+                initial, _, update = reference[2].partition(b"|")
+                original = initial.split(b":")[-2]
+                if update not in (b"true:" + original, b"false:3600000"):
+                    raise RuntimeError(f"unexpected reference zone update: {reference}")
+                reference = (*reference[:2], initial + b"|false:3600000", reference[3])
+            if pages_probe and case[1].startswith("/requestEncoding.jspx?"):
+                # ServletRequest.setCharacterEncoding has no effect after
+                # reading parameters. Tomcat changes just the reported name.
+                before = "ISO-8859-1:false" if case[1].endswith("?existing") else ":true"
+                prefix = f"initial={before}|explicit=UTF-8:é|late="
+                if reference[2] != (prefix + "ISO-8859-1:é").encode():
+                    raise RuntimeError(f"unexpected reference request encoding: {reference}")
+                reference = (*reference[:2], (prefix + "UTF-8:é").encode(), reference[3])
+            if pages_probe and case[1].startswith("/urls.jsp?go=true"):
+                # The containers supply different redirect notes. Check each
+                # body independently, then compare status and Location.
+                if reference != (302, "/next?from=A+B&prior=v", b""):
+                    raise RuntimeError(f"unexpected reference redirect: {reference}")
+                if actual[2] != b"Redirecting to /next?from=A+B&prior=v":
+                    raise RuntimeError(f"unexpected javawc redirect body: {actual}")
+                actual, reference = actual[:2], reference[:2]
             if reference != actual:
                 print(artifact, case, "Tomcat", reference, "javawc", actual, sep="\n")
                 mismatches += 1

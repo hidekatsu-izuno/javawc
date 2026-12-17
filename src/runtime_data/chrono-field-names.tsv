@@ -1,0 +1,909 @@
+8	id,id-ID							Detik		Menit				Jam		AM/PM	Hari dalam Seminggu								Bulan			Tahun				Minggu
+8	vi,vi-VN							Giây		Phút				Giờ		SA/CH	Ngày trong tuần								Tháng			Năm	Thời đại			Tuần
+8	ms,ms-MY							Kedua		Minit				Jam		PG/PTG	Hari dalam Minggu								Bulan			Tahun				Minggu
+8	tr,tr-TR							Saniye		Dakika				Saat		AM/PM	Haftanın Günü								Ay			Yıl	Miladi Dönem			Hafta
+8	en,en-AU,en-CA,en-GB,en-IE,en-IN,en-MT,en-NZ,en-PH,en-SG,en-US,en-ZA							Second		Minute				Hour		AM/PM	Day of the Week								Month							Week
+8	ga,ga-IE,hi,sq,sq-AL,und							Second		Minute				Hour		Dayperiod	Day of the Week								Month							Week
+8	nl,nl-BE,nl-NL							Seconde		Minuut				Uur		AM/PM	Dag van de week								Maand			Jaar	Tijdperk			week
+8	pt,pt-BR,pt-PT							Segundo		Minuto				Hora		Período do dia	Dia da semana								Mês			Ano				Semana
+8	mt,mt-MT							Sekonda		Minuta				Siegħa		Dayperiod	Jum tal-Ġimgħa								Xahar			Sena	Epoka			Ġimgħa
+8	pl,pl-PL							Sekunda		Minuta				Godzina		Dayperiod	Dzień tygodnia								Miesiąc			Rok				Tydzień
+8	cs,cs-CZ							Sekunda		Minuta				Hodina		AM/PM	Den v týdnu								Měsíc			Rok	Letopočet			Týden
+8	sl,sl-SI							Sekunda		Minuta				Ura		Čas dneva	Dan v tednu								Mesec			Leto	Doba			Teden
+8	sk,sk-SK							Sekunda		Minúta				Hodina		Časť dňa	Deň v týždni								Mesiac			Rok	Éra			Týždeň
+8	de,de-AT,de-CH,de-DE,de-GR,de-LU							Sekunde		Minute				Stunde		Tageshälfte	Wochentag								Monat			Jahr	Epoche			Woche
+8	lv,lv-LV							Sekundes		Minūtes				Stundas		Dayperiod	Nedēļas diena								Mēnesis			Gads	ēra			Nedēļa
+8	hu,hu-HU							másodperc		perc				óra		napszak	hét napja								hónap			év	éra			hét
+8	fr,fr-BE,fr-CA,fr-CH,fr-FR,fr-LU							seconde		minute				heure		cadran	jour de la semaine								mois			année	ère			semaine
+8	it,it-CH,it-IT							secondo		minuto				ora		periodo del giorno	giorno della settimana								mese			anno	era			settimana
+8	ro,ro-RO							secundă		minut				oră		perioada zilei	zi a săptămânii								lună			an	eră			săptămână
+8	ca,ca-ES							segon		minut				hora		a.m./p.m.	dia de la setmana								mes			any	era			setmana
+8	es,es-AR,es-BO,es-CL,es-CO,es-CR,es-CU,es-DO,es-EC,es-ES,es-GT,es-HN,es-MX,es-NI,es-PA,es-PE,es-PR,es-PY,es-SV,es-US,es-UY,es-VE							segundo		minuto				hora		periodo del día	día de la semana								mes			año	era			semana
+8	da,da-DK							sekund		minut				time		dagtid	ugedag								måned			år	æra			uge
+8	sv,sv-SE							sekund		minut				timme		fm/em	veckodag								månad			år	era			vecka
+8	et,et-EE							sekund		minut				tund		enne/pärast lõunat	nädalapäev								kuu			aasta	ajastu			nädal
+8	sr-Latn,sr-Latn-BA,sr-Latn-ME,sr-Latn-RS							sekund		minut				čas		pre podne/ popodne	dan u nedelji								mesec			godina	era			nedelja
+8	nn-NO,no,no-NO							sekund		minutt				time		AM/PM	ukedag								måned			år	tidsalder			uke
+8	hr,hr-HR							sekunda		minuta				sat		dio dana	dan u tjednu								mjesec			godina	era			tjedan
+8	lt,lt-LT							sekundė		minutė				valanda		dienos metas	savaitės diena								mėnuo			metai	era			savaitė
+8	fi,fi-FI							sekunti		minuutti				tunti		vuorokaudenaika	viikonpäivä								kuukausi			vuosi	aikakausi			viikko
+8	is,is-IS							sekúnda		mínúta				klukkustund		f.h./e.h.	vikudagur								mánuður			ár	tímabil			vika
+8	el,el-CY,el-GR							Δευτερόλεπτο		Λεπτό				Ώρα		π.μ./μ.μ.	Ημέρα εβδομάδας								Μήνας			Έτος	Περίοδος			Εβδομάδα
+8	ru,ru-RU							Секунда		Минута				Час		ДП/ПП	День недели								Месяц			Год	Эра			Неделя
+8	mk,mk-MK							Секунда		Минута				Час		претпладне/попладне	Ден во неделата								Месец			година	Ера			Недела
+8	uk,uk-UA							Секунда		Хвилина				Година		Частина доби	День тижня								Місяць			Рік	Ера			Тиждень
+8	sr,sr-BA,sr-CS,sr-ME,sr-RS							секунд		минут				час		пре подне/поподне	дан у недељи								месец			година	ера			недеља
+8	bg,bg-BG							секунда		минута				час		ден	Ден от седмицата								месец			година	ера			седмица
+8	be,be-BY							секунда		хвіліна				гадзіна		ДП/ПП	дзень тыдня								месяц			год	эра			тыдзень
+8	he,he-IL							שנייה		דקה				שעה		לפה״צ/אחה״צ	יום בשבוע								חודש			שנה	תקופה			שבוע
+8	ar,ar-AE,ar-BH,ar-DZ,ar-EG,ar-IQ,ar-JO,ar-KW,ar-LB,ar-LY,ar-MA,ar-OM,ar-QA,ar-SA,ar-SD,ar-SY,ar-TN,ar-YE							الثواني		الدقائق				الساعات		ص/م	اليوم								الشهر			السنة	العصر			الأسبوع
+8	hi-IN							सेकेंड		मिनट				घंटा		समय अवधि	सप्ताह का दिन								मास			वर्ष	युग			सप्ताह
+8	th,th-TH,th-TH-u-nu-thai-x-lvariant-TH							วินาที		นาที				ชั่วโมง		ช่วงวัน	วันในสัปดาห์								เดือน			ปี	สมัย			สัปดาห์
+8	ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP							秒		分				時		午前/午後	曜日								月			年	時代			週
+8	zh-HK,zh-TW							秒		分鐘				小時		上午/下午	週天								月			年	年代			週
+8	zh,zh-CN,zh-SG							秒钟		分钟				小时		上午/下午	周天								月			年	时期			周
+8	ko,ko-KR							초		분				시		오전/오후	요일								월			년	연호			주
+11	ewo,ewo-CM							Akábəga		Enútɛn				Awola		Kírí / Ngəgógəle	Amǒs yá sɔ́ndɔ								Ngɔn			M̀bú	Abǒg			Sɔ́ndɔ
+11	mua,mua-CM							Cok comme ma laŋ tǝ biŋ		Cok comme ma laŋne				Cok comme		Dayperiod	Kǝsyil luma								Fĩi			Syii	Syii ma tãa			Luma
+11	ha,ha-GH,ha-NE,ha-NG							Daƙiƙa		Minti				Awa		Yini	Rana								Wata			Shekara	Zamani			Mako
+11	guz,guz-KE							Esekendi		Edakika				Ensa		Mambia gose Morogoba	Rituko r’ewiki								Omotienyi			Omwaka	Ebiro			Omokubio
+11	vi,vi-VN							Giây		Phút				Giờ		SA/CH	ngày trong tuần								Tháng			Năm	thời đại			Tuần
+11	ksf,ksf-CM							Háu		Mǝnít				Cámɛɛn		Sárúwá / Cɛɛ́nko	Mǝrú mǝ sɔ́ndǝ								Ŋwíí			Bǝk	Byámɛɛn			Sɔ́ndǝ
+11	rn,rn-BI							Isegonda		Umunota				Isaha		M.s/N.s	Iminsi y’iyinga								Ukwezi			Umwaka	Igihe			Indwi, Iyinga
+11	nd,nd-ZW							Isekendi		Umuzuzu				Ihola		Dayperiod	Ilanga leviki								Inyangacale			Umnyaka				Iviki
+11	zu,zu-ZA							Isekhondi		Iminithi				Ihora		AM/PM	Usuku evikini								Inyanga			Unyaka	Isikhathi			Iviki
+11	teo,teo-KE,teo-UG							Isekonde		Idakika				Esaa		TA/EB	Day of the Week								Elap			Ekan	Enzi			Ewiki
+11	saq,saq-KE							Isekondi		Idakika				Saai		TS/TP	Day of the Week								Lapa			Lari	Nyamata			Saipa napo
+11	sbp,sbp-TZ							Isekunde		Idakika				Ilisala		Uluhaavi lwa lusiku	Ulusiku lwa Lijuma								Mwesi			Mwakha	Uluhaavi lwa			Ilijuma
+11	lg,lg-UG							Kasikonda		Dakiika				Saawa		AM/PM	Lunaku lw’omu sabbiiti								Mwezi			Mwaka	Mulembe			Sabbiiti
+11	lu,lu-CD							Kasunsukusu		Kasunsu				Diba		Mutantshi wa diba	Dituku dia lubingu								Ngondo			Tshidimu	Tshipungu			Lubingu
+11	ff,ff-CM,ff-GN,ff-MR,ff-SN							Majaango		Hoƴom				Waktu		Sahnga	Ñalɗi yontere								Lewru			Hitaande	Jamaanu			Yontere
+11	khq,khq-ML,ses,ses-ML							Miti		Miniti				Guuru		Adduha wala Aluula	Day of the Week								Handu			Jiiri	Zaman			Hebu
+11	dje,dje-NE,twq,twq-NE							Miti		Miniti				Guuru		Subbaahi/Zaarikay banda	Day of the Week								Handu			Jiiri	Zaman			Hebu
+11	ig,ig-NG							Nkejinta		Nkeji				Elekere		N’ụtụtụ/N’anyasị	Ụbọchị izu								Ọnwa			Afọ	Agba			Izu
+11	nmg,nmg-CM							Nyiɛl		Mpálâ				Wulā		Máná, Muó, Kugú, Bvul	Day of the Week								Ngwɛn			Mbvu	Pīl/Lahlɛ̄			Sɔ́ndɔ
+11	sg,sg-CF							Nzîna ngbonga		Ndurü ngbonga				Ngbonga		Na lâ	Bïkua								Nze			Ngû	Kùotângo			Dimâsi
+11	cgg,cgg-UG,nyn,nyn-UG							Obucweka/Esekendi		Edakiika				Shaaha		Nyomushana/nyekiro	Eizooba ry’okukora								Omwezi			Omwaka	Obunaku			Esande
+11	xog,xog-UG							Obutikitiki		Edakiika				Essawa		munkyo/Eigulo	Olunaka lwa sabiiti								Omwezi			Omwaka	Emulembe			Esabiiti
+11	lkt,lkt-US							Okpí		Owápȟe oȟʼáŋkȟo				Owápȟe		Dayperiod	Okó-aŋpétu								Wí			Ómakȟa				Okó
+11	az,az-Latn,az-Latn-AZ							Saniyə		Dəqiqə				Saat		AM/PM	Həftənin Günü								Ay			İl				Həftə
+11	dyo,dyo-SN							Second		Minute				Hour		Bujom / Kalíim	Day of the Week								Fuleeŋ			Emit	Jamanay			Lóokuŋ
+11	az-Cyrl,az-Cyrl-AZ,ckb,ckb-IQ,ckb-IR,cu,cu-RU,eo,eo-001,gv,gv-IM,haw,haw-US,jgo,jgo-CM,kkj,kkj-CM,kl,kl-GL,kw,kw-GB,nds,nds-DE,nds-NL,om,om-ET,om-KE,prg,prg-001,qu,qu-BO,qu-EC,qu-PE,rw,rw-RW,smn,smn-FI,so,so-DJ,so-ET,so-KE,so-SO,und,uz-Arab,uz-Arab-AF,vo,vo-001							Second		Minute				Hour		Dayperiod	Day of the Week								Month							Week
+11	mgo,mgo-CM							Second		Minute				Hour		Dayperiod	anəg agu nkap								iməg			fituʼ				nkap
+11	nnh,nnh-CM							Second		Minute				fʉ̀ʼ nèm		Dayperiod	ngàba láʼ								Month			ngùʼ	tsɔ́ fʉ̀ʼ			Week
+11	pa-Arab,pa-Arab-PK							Second		منٹ				گھنٹا		Dayperiod	ہفتے دا دن								مہينا			ورھا				ہفتہ
+11	mg,mg-MG							Segondra		Minitra				Ora		AM/PM	Day of the Week								Volana			Taona				Herinandro
+11	mfe,mfe-MU							Segonn		Minit				Ler		Peryod dan lazourne	Zour lasemenn								Mwa			Lane	Lepok			Semenn
+11	seh,seh-MZ							Segundo		Minuto				Hora		Dayperiod	Day of the Week								Mwezi			Chaka				Week
+11	es-DO							Segundo		Minuto				hora		a. m./p. m.	Día de la semana								Mes			Año				Semana
+11	ksh,ksh-DE							Sekond		Menutt				Schtund		Daachteil	Wochedaach								Mohnd			Johr	Ähra			Woch
+11	mt,mt-MT							Sekonda		Minuta				Siegħa		Dayperiod	Jum tal-Ġimgħa								Xahar			Sena	Epoka			Ġimgħa
+11	fy,fy-NL							Sekonde		Minút				oere		AM/PM	dei van de wike								Moanne			Jier	Tiidsrin			Wike
+11	sn,sn-ZW							Sekondi		Mineti				Awa		Dayperiod	Zuva revhiki								Mwedzi			Gore	Mukore			Vhiki
+11	bem,bem-ZM							Sekondi		Mineti				Insa		Akasuba	Day of the Week								Umweshi			Umwaka	Inkulo			Umulungu
+11	mer,mer-KE							Sekondi		Ndagika				Ĩthaa		Mũthenya	Ntukũ ya ngũgĩ								Mweri			Mwaka	Ĩgita			Kiumia
+11	ebu,ebu-KE							Sekondi		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Ivinda			Kiumia
+11	kln,kln-KE							Sekondit		Minitit				Sait		BE/KE	Betutab wikit								Arawet			Kenyit	Ibinta			Wikit
+11	lb,lb-LU							Sekonn		Minutt				Stonn		Dageshallschent	Wochendag								Mount			Joer	Epoch			Woch
+11	wae,wae-CH							Sekunda		Mínütta				Schtund		AM/PM	Wučetag								Mánet			Jár	Epoča			Wuča
+11	rof,rof-TZ							Sekunde		Dakika				Isaa		Nkwaya	Mfiri a iwiki								Mweri			Muaka	Kacha			Iwiki
+11	dav,dav-KE							Sekunde		Dakika				Saa		KE/PE	Day of the Week								Mori			Mwaka	Ngelo			Juma
+11	bez,bez-TZ							Sekunde		Dakika				Saa		Lwamelau	Sihudza kasi								Mwedzi			Mwaha	Amajira			Mlungu gumamfu
+11	kde,kde-TZ							Sekunde		Dakika				Saa		Muhi/Chilo	Disiku dya lijuma								Mwedi			Mwaka	Mahiku			Lijuma
+11	ksb,ksb-TZ							Sekunde		Dakika				Saa		Namshii	Mwesiku za wiki								Ng’ezi			Ng’waka	Mishi			Niki
+11	jmc,jmc-TZ,rwk,rwk-TZ,vun,vun-TZ							Sekunde		Dakyika				Saa		Mfiri o siku	Day of the Week								Mori			Maka	Kacha			Wiikyi
+11	luy,luy-KE							Sekunde		Idagika				Isaa		Vuche/Vwira	Mrisiza								Mweri			Muhiga	Rimenya			Risiza
+11	de,de-AT,de-BE,de-CH,de-DE,de-IT,de-LI,de-LU							Sekunde		Minute				Stunde		Tageshälfte	Wochentag								Monat			Jahr	Epoche			Woche
+11	gsw,gsw-CH,gsw-FR,gsw-LI							Sekunde		Minuute				Schtund		Tageshälfti	Wuchetag								Monet			Jaar	Epoche			Wuche
+11	ki,ki-KE							Sekunde		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Kĩhinda			Kiumia
+11	mas,mas-KE,mas-TZ							Sekunde		Oldákikaè				Ɛ́sáâ		Ɛnkakɛnyá/Ɛndámâ	Ɛnkɔ́lɔŋ ewíkî								Ɔlápà			Ɔlárì	Ɛnkátá			Ewíkî
+11	lag,lag-TZ							Sekúunde		Dakíka				Sáa		Mpɨɨndɨ ja sikʉ	Sikʉ ya júma								Mweéri			Mwaáka	Mpɨɨndɨ			Wíiki
+11	kea,kea-CV							Sigundu		Minutu				Ora		am/pm	Dia di simana								Mes			Anu				Simana
+11	ga,ga-IE							Soicind		Nóiméad				Uair		a.m./p.m.	Lá na seachtaine								Mí			Bliain	Ré			Seachtain
+11	ln,ln-AO,ln-CD,ln-CF,ln-CG							Sɛkɔ́ndɛ		Monúti				Ngonga		Eleko ya mokɔlɔ	Mokɔlɔ ya pɔ́sɔ								Sánzá			Mobú	Ntángo			Pɔ́sɔ
+11	ak,ak-GH							Sɛkɛnd		Sema				Dɔnhwer		Da bere	Dapɛn mu da								Bosome			Afe	Bere			Dapɛn
+11	kab,kab-DZ							Tasint		Tamrect				Tamert		n tufat / n tmeddit	Ussan n ddurt								Aggur			Aseggas	Tallit			Ddurt
+11	asa,asa-TZ							Thekunde		Dakika				Thaa		Marango athiku	Thiku ya ndisha								Mweji			Mwaka	Edhi			Ndisha
+11	nus,nus-SS							Thɛkɛni		Minit				Thaak		Dayperiod	Ni̱n jokä								Pay			Ruɔ̱n	Gua̱a̱th Ruëc			Jiɔk
+11	tzm,tzm-MA							Tusnat		Tusdat				Tasragt		Zdat azal/Deffir azal	Ass n Imalass								Ayur			Asseggas	Tallit			Imalass
+11	id,id-ID							detik		menit				Jam		AM/PM	hari dalam seminggu								bulan			tahun	era			minggu
+11	gd,gd-GB							diog		mionaid				uair a thìde		m/f	latha na seachdaine								mìos			bliadhna	linn			seachdain
+11	br,br-FR							eilenn		munut				eur		AM/GM	deiz ar sizhun								miz			bloaz	amzervezh			sizhun
+11	cy,cy-GB							eiliad		munud				awr		AM/PM	diwrnod o’r wythnos								mis			blwyddyn	oes			wythnos
+11	bas,bas-CM							hìŋgeŋget		ŋget				ŋgɛŋ		njǎmùha	hìlɔ hi sɔndɛ̂								soŋ			ŋwìi	kèk			sɔndɛ̂
+11	mgh,mgh-MZ							isekunde		idakika				isaa		Dayperiod	nihuku no mwisho wa wiki								mweri			yaka	kal’lai			iwiki mocha
+11	vai-Latn,vai-Latn-LR							jaki-jaka		mini				hawa		Dayperiod	wikiyɛma tele								kalo			saŋ				wiki
+11	hu,hu-HU							másodperc		perc				óra		napszak	hét napja								hónap			év	éra			hét
+11	luo,luo-KE							nyiriri mar saa		dakika				saa		odieochieng’/otieno	ndalo mar juma								dwe			higa	ndalo			juma
+11	dua,dua-CM							píndí		ndɔkɔ				ŋgandɛ		epasi a búnyá	mínyá má disama								mɔ́di			mbú	póndá			disama
+11	wo,wo-SN							saa		simili				waxtu		Sub/Ngo	bisu ayu-bis								weer			at	jamono			ayu-bis
+11	ms,ms-BN,ms-MY,ms-SG							saat		minit				jam		PG/PTG	Hari dalam Minggu								bulan			tahun	era			minggu
+11	tr,tr-CY,tr-TR							saniye		dakika				saat		ÖÖ/ÖS	haftanın günü								ay			yıl	çağ			hafta
+11	en,en-AS,en-BI,en-GU,en-IN,en-MH,en-MP,en-PR,en-UM,en-US,en-US-POSIX,en-VI							second		minute				hour		AM/PM	day of the week								month			year	era			week
+11	en-CA							second		minute				hour		a.m./p.m.	day of the week								month			year	era			week
+11	en-001,en-150,en-AG,en-AI,en-AT,en-AU,en-BB,en-BE,en-BM,en-BS,en-BW,en-BZ,en-CC,en-CH,en-CK,en-CM,en-CX,en-CY,en-DE,en-DG,en-DK,en-DM,en-ER,en-FI,en-FJ,en-FK,en-FM,en-GB,en-GD,en-GG,en-GH,en-GI,en-GM,en-GY,en-HK,en-IE,en-IL,en-IM,en-IO,en-JE,en-JM,en-KE,en-KI,en-KN,en-KY,en-LC,en-LR,en-LS,en-MG,en-MO,en-MS,en-MT,en-MU,en-MW,en-MY,en-NA,en-NF,en-NG,en-NL,en-NR,en-NU,en-NZ,en-PG,en-PH,en-PK,en-PN,en-PW,en-RW,en-SB,en-SC,en-SD,en-SE,en-SG,en-SH,en-SI,en-SL,en-SS,en-SX,en-SZ,en-TC,en-TK,en-TO,en-TT,en-TV,en-TZ,en-UG,en-VC,en-VG,en-VU,en-WS,en-ZA,en-ZM,en-ZW							second		minute				hour		am/pm	day of the week								month			year	era			week
+11	fr,fr-BE,fr-BF,fr-BI,fr-BJ,fr-BL,fr-CA,fr-CD,fr-CF,fr-CG,fr-CH,fr-CI,fr-CM,fr-DJ,fr-DZ,fr-FR,fr-GA,fr-GF,fr-GN,fr-GP,fr-GQ,fr-HT,fr-KM,fr-LU,fr-MA,fr-MC,fr-MF,fr-MG,fr-ML,fr-MQ,fr-MR,fr-MU,fr-NC,fr-NE,fr-PF,fr-PM,fr-RE,fr-RW,fr-SC,fr-SN,fr-SY,fr-TD,fr-TG,fr-TN,fr-VU,fr-WF,fr-YT							seconde		minute				heure		cadran	jour de la semaine								mois			année	ère			semaine
+11	nl,nl-AW,nl-BE,nl-BQ,nl-CW,nl-NL,nl-SR,nl-SX							seconde		minuut				uur		a.m./p.m.	dag van de week								maand			jaar	tijdperk			week
+11	it,it-CH,it-IT,it-SM,it-VA							secondo		minuto				ora		AM/PM	giorno della settimana								mese			anno	era			settimana
+11	fur,fur-IT							secont		minût				ore		toc dal dì	dì de setemane								mês			an	ere			setemane
+11	rm,rm-CH							secunda		minuta				ura		mesadad dal di	di da l’emna								mais			onn	epoca			emna
+11	ro,ro-MD,ro-RO							secundă		minut				oră		a.m/p.m.	ziua din săptămână								lună			an	eră			săptămână
+11	ca,ca-AD,ca-ES,ca-ES-VALENCIA,ca-FR,ca-IT							segon		minut				hora		a. m./p. m.	dia de la setmana								mes			any	era			setmana
+11	pt,pt-AO,pt-BR,pt-CH,pt-CV,pt-GQ,pt-GW,pt-LU,pt-MO,pt-MZ,pt-PT,pt-ST,pt-TL							segundo		minuto				hora		AM/PM	dia da semana								mês			ano	era			semana
+11	es,es-AR,es-BO,es-CL,es-CO,es-CR,es-EA,es-EC,es-ES,es-GQ,es-GT,es-IC,es-MX,es-PH,es-SV,es-US							segundo		minuto				hora		a. m./p. m.	día de la semana								mes			año	era			semana
+11	gl,gl-ES							segundo		minuto				hora		a.m./p.m.	día da semana								mes			ano	era			semana
+11	es-419,es-BR,es-BZ,es-CU,es-HN,es-NI,es-PA,es-PE,es-PR,es-PY,es-UY,es-VE							segundo		minuto				hora		a.m./p.m.	día de la semana								mes			año	era			semana
+11	fil,fil-PH							segundo		minuto				oras		AM/PM	araw ng linggo								buwan			taon	panahon			linggo
+11	eu,eu-ES							segundoa		minutua				ordua		AM/PM	asteguna								hilabetea			urtea	aroa			astea
+11	ast,ast-ES							segundu		minutu				hora		periodu del día	día de la selmana								mes			añu	era			selmana
+11	ee,ee-GH,ee-TG							sekend		aɖabaƒoƒo				gaƒoƒo		ŋkekea me	kɔsiɖa me ŋkeke								ɣleti			ƒe	ŋɔli			kɔsiɖa ɖeka
+11	af,af-NA,af-ZA							sekonde		minuut				uur		VM/NM	dag van die week								maand			jaar	era			week
+11	kam,kam-KE							sekondi		Ndatĩka				Saa		Ĩyakwakya/Ĩyawĩoo	Kyumwanĩ								Mwai			Mwaka	Ĩvinda			Kyumwa
+11	bm,bm-ML							sekondi		miniti				lɛrɛ		sɔgɔma/tile/wula/su	Day of the Week								kalo			san	tile			dɔgɔkun
+11	sq,sq-AL,sq-MK,sq-XK							sekondë		minutë				orë		paradite/pasdite	ditë e javës								muaj			vit	erë			javë
+11	to,to-TO							sekoni		miniti				houa		AM/PM	ʻaho ʻo e uike								māhina			taʻu	kuonga			uike
+11	sr-Latn,sr-Latn-BA,sr-Latn-ME,sr-Latn-RS,sr-Latn-XK,sr-ME							sekund		minut				sat		pre podne/po podne	dan u nedelji								mesec			godina	era			nedelja
+11	da,da-DK,da-GL							sekund		minut				time		AM/PM	ugedag								måned			år	æra			uge
+11	sv,sv-AX,sv-FI,sv-SE							sekund		minut				timme		fm/em	veckodag								månad			år	era			vecka
+11	et,et-EE							sekund		minut				tund		enne/pärast lõunat	nädalapäev								kuu			aasta	ajastu			nädal
+11	nb,nb-NO,nb-SJ,no,no-NO							sekund		minutt				time		a.m./p.m.	ukedag								måned			år	tidsalder			uke
+11	nn,nn-NO							sekund		minutt				time		f.m./e.m.	vekedag								månad			år	tidsalder			veke
+11	fo,fo-DK,fo-FO							sekund		minuttur				tími		AM/PM	vikudagur								mánaður			ár	tíðarrokning			vika
+11	se,se-NO,se-SE							sekunda		minuhtta				diibmu		beaivi ráidodássi	váhkkubeaivi								mánnu			jáhki	éra			váhkku
+11	se-FI							sekunda		minuhtta				diibmu		ib/eb	vahkkobeaivi								mánnu			jahki	áigodat			vahkku
+11	pl,pl-PL							sekunda		minuta				godzina		rano / po południu / wieczorem	dzień tygodnia								miesiąc			rok	era			tydzień
+11	dsb,dsb-DE							sekunda		minuta				góźina		połojca dnja	źeń tyźenja								mjasec			lěto	epocha			tyźeń
+11	cs,cs-CZ							sekunda		minuta				hodina		část dne	den v týdnu								měsíc			rok	letopočet			týden
+11	hsb,hsb-DE							sekunda		minuta				hodźina		połojca dnja	dźeń tydźenja								měsac			lěto	doba			tydźeń
+11	hr,hr-BA,hr-HR							sekunda		minuta				sat		AM/PM	dan u tjednu								mjesec			godina	era			tjedan
+11	bs,bs-Latn,bs-Latn-BA							sekunda		minuta				sat		prijepodne/poslijepodne	dan u sedmici								mjesec			godina	era			sedmica
+11	sl,sl-SI							sekunda		minuta				ura		dop/pop	dan v tednu								mesec			leto	doba			teden
+11	sk,sk-SK							sekunda		minúta				hodina		AM/PM	deň týždňa								mesiac			rok	letopočet			týždeň
+11	sw,sw-KE,sw-TZ,sw-UG							sekunde		dakika				saa		AM/PM	siku ya wiki								mwezi			mwaka	enzi			wiki
+11	sw-CD							sekunde		dakika				saa		Muda wa siku	Siku ya juma								mwezi			mwaka	Wakati			Juma
+11	lv,lv-LV							sekundes		minūtes				stundas		priekšpusdienā/pēcpusdienā	nedēļas diena								mēnesis			gads	ēra			nedēļa
+11	lt,lt-LT							sekundė		minutė				valanda		iki pietų / po pietų	savaitės diena								mėnuo			metai	era			savaitė
+11	tk,tk-TM							sekunt		minut				sagat		öýländen öň/öýländen soň	hepdäniň güni								aý			ýyl	era			hepde
+11	fi,fi-FI							sekunti		minuutti				tunti		vuorokaudenaika	viikonpäivä								kuukausi			vuosi	aikakausi			viikko
+11	is,is-IS							sekúnda		mínúta				klukkustund		f.h./e.h.	vikudagur								mánuður			ár	tímabil			vika
+11	uz,uz-Latn,uz-Latn-UZ							soniya		daqiqa				soat		TO/TK	hafta kuni								oy			yil	era			hafta
+11	yav,yav-CM							síkɛn		minít				kisikɛl,		kiɛmɛ́ɛm,kisɛ́ndɛ	metúk mɔ́sɔ́ndiɛ								oóli			yɔɔŋ	kipéŋén			sɔ́ndiɛ
+11	agq,agq-CM							sɛkɔ̀n		menè				tàm		â tsɨ̀	tsuʔu mɨ̀ èwɨ̄n								ndzɔŋ			kɨnûm	kɨtîgh			ewɨn
+11	shi-Latn,shi-Latn-MA							tasint		tusdidt				tasragt		tizi g wass: tifawt / tadggʷat	ass g imalass								ayyur			asggʷas	tasut			imalass
+11	yo-BJ							Ìsɛ́jú Ààyá		Ìsɛ́jú				wákàtí		Àárɔ̀/ɔ̀sán	Ɔjɔ́ Ɔ̀sɛ̀								Osù			Ɔdún	Ìgbà			Ɔ̀sè
+11	yo,yo-NG							Ìsẹ́jú Ààyá		Ìsẹ́jú				wákàtí		Àárọ̀/ọ̀sán	Ọjọ́ Ọ̀sẹ̀								Osù			Ọdún	Ìgbà			Ọ̀sè
+11	naq,naq-NA							ǀGâub		Haib				Iiri		ǁgoas/ǃuis	Wekheb tsees								ǁKhâb			Kurib	ǁAeǃgâs			Wekheb
+11	el,el-CY,el-GR							δευτερόλεπτο		λεπτό				ώρα		π.μ./μ.μ.	καθημερινή								μήνας			έτος	περίοδος			εβδομάδα
+11	os,os-GE,os-RU							Секунд		Минут				Сахат		Боны период	Къуырийы бон								Мӕй			Аз	Дуг			Къуыри
+11	uz-Cyrl,uz-Cyrl-UZ							Сония		Дақиқа				Соат		Кун вақти	Ҳафта куни								Ой			Йил	Эра			Ҳафта
+11	sah,sah-RU							Сөкүүндэ		Мүнүүтэ				Чаас		ЭИ/ЭК	Нэдиэлэ күнэ								Ый			Сыл	Ээрэ			Нэдиэлэ
+11	ce,ce-RU							секунд		минот				сахьт		делкъал тӀехьа	кӀиранан де								бутт			шо	мур			кӀира
+11	sr,sr-BA,sr-CS,sr-Cyrl,sr-Cyrl-BA,sr-Cyrl-ME,sr-Cyrl-RS,sr-Cyrl-XK,sr-RS							секунд		минут				сат		пре подне/по подне	дан у недељи								месец			година	ера			недеља
+11	kk,kk-KZ							секунд		минут				сағат		АМ/РМ	апта күні								ай			жыл	дәуір			апта
+11	tt,tt-RU							секунд		минут				сәгать		AM/PM	атна көне								ай			ел	эра			атна
+11	mn,mn-MN							секунд		минут				цаг		ү.ө./ү.х.	гараг								сар			жил	эрин			долоо хоног
+11	bs-Cyrl,bs-Cyrl-BA							секунд		минут				час		пре подне/поподне	дан у недељи								месец			година	ера			недеља
+11	ky,ky-KG							секунд		мүнөт				саат		ТЧ/ТК	аптанын күнү								ай			жыл	заман			апта
+11	ru,ru-BY,ru-KG,ru-KZ,ru-MD,ru-RU,ru-UA							секунда		минута				час		AM/PM	день недели								месяц			год	эра			неделя
+11	bg,bg-BG							секунда		минута				час		пр.об./сл.об.	ден от седмицата								месец			година	ера			седмица
+11	mk,mk-MK							секунда		минута				час		претпладне/попладне	ден од неделата								месец			година	ера			седмица
+11	uk,uk-UA							секунда		хвилина				година		дп/пп	день тижня								місяць			рік	ера			тиждень
+11	be,be-BY							секунда		хвіліна				гадзіна		AM/PM	дзень тыдня								месяц			год	эра			тыд
+11	tg,tg-TJ							сония		дақиқа				соат		пе. чо./па. чо.	рӯзи ҳафта								моҳ			сол	мабдаи таърих			ҳафта
+11	hy,hy-AM							վայրկյան		րոպե				ժամ		ԿԱ/ԿՀ	շաբաթվա օր								ամիս			տարի	թվարկություն			շաբաթ
+11	yi,yi-001							סעקונדע		מינוט				שעה		Dayperiod	טאָג אין דער וואך								מאנאַט			יאָר	תקופֿה			וואך
+11	he,he-IL							שנייה		דקה				שעה		לפנה״צ/אחה״צ	יום בשבוע								חודש			שנה	תקופה			שבוע
+11	ar,ar-001,ar-AE,ar-BH,ar-DJ,ar-DZ,ar-EG,ar-EH,ar-ER,ar-IL,ar-IQ,ar-JO,ar-KM,ar-KW,ar-LB,ar-LY,ar-MA,ar-MR,ar-OM,ar-PS,ar-QA,ar-SA,ar-SD,ar-SO,ar-SS,ar-SY,ar-TD,ar-TN,ar-YE							الثواني		الدقائق				الساعات		ص/م	اليوم								الشهر			السنة	العصر			الأسبوع
+11	ps,ps-AF							ثانيه		دقيقه				ساعت		ورځ شېبه	د اونۍ ورځ								مياشت			کال	پېر			اونۍ
+11	fa,fa-AF,fa-IR							ثانیه		دقیقه				ساعت		قبل/بعدازظهر	روز هفته								ماه			سال	دوره			هفته
+11	mzn,mzn-IR							ثانیه		دقیقه				ساعِت		صواحی/ظُر	هفته‌ی ِروز								ماه			سال	تقویم			هفته
+11	lrc,lrc-IQ,lrc-IR							ثانیە		دئیقە				ساأت		گات روٙز	روٙز ھأفتە								ما			سال	سأرۉ			ھأفتە
+11	sd,sd-PK							سيڪنڊ		منٽ				ڪلاڪ		صبح، منجهند/منجهند، شام	هفتي جو ڏينهن								مهينو			سال	دور			هفتو
+11	ks,ks-IN							سٮ۪کَنڑ		مِنَٹ				گٲنٛٹہٕ		صبح/رات	ہفتُک دۄہ								رٮ۪تھ			ؤری	دور			ہفتہٕ
+11	ur-IN							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	دور			ہفتہ
+11	ur,ur-PK							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	عہد			ہفتہ
+11	ug,ug-CN							سېكۇنت		مىنۇت				سائەت		چۈشتىن بۇرۇن/چۈشتىن كېيىن	ھەپتە كۈنلىرى								ئاي			يىل	مىلادىيە			ھەپتە
+11	hi,hi-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताह का दिन								माह			वर्ष	युग			सप्ताह
+11	mr,mr-IN							सेकंद		मिनिट				तास		[म.पू./म.उ.]	आठवड्याचा दिवस								महिना			वर्ष	युग			आठवडा
+11	kok,kok-IN							सेकंद		मिनीट				वर		दिसाचोकालावधी	सप्तकाचो दीस								म्हयनो			वर्स	शक			सप्तक
+11	ne,ne-IN,ne-NP							सेकेन्ड		मिनेट				घण्टा		पूर्वाह्न / अपराह्न	हप्ताको बार								महिना			वर्ष	काल			हप्ता
+11	brx,brx-IN							सेखेन्द		मिनिथ				रिंगा		फुं/बेलासे	सप्ताह के दिन								दान			बोसोर	जौथाय			सबथा/हबथा
+11	as,as-IN							ছেকেণ্ড		মিনিট				ঘণ্টা		পূৰ্বাহ্ন/অপৰাহ্ন	সপ্তাহৰ দিন								মাহ			বছৰ	যুগ			সপ্তাহ
+11	bn,bn-BD,bn-IN							সেকেন্ড		মিনিট				ঘণ্টা		AM/PM	সপ্তাহের দিন								মাস			বছর	যুগ			সপ্তাহ
+11	pa,pa-Guru,pa-Guru-IN							ਸਕਿੰਟ		ਮਿੰਟ				ਘੰਟਾ		ਪੂ.ਦੁ./ਬਾ.ਦੁ.	ਹਫ਼ਤੇ ਦਾ ਦਿਨ								ਮਹੀਨਾ			ਸਾਲ	ਸੰਮਤ			ਹਫ਼ਤਾ
+11	gu,gu-IN							સેકન્ડ		મિનિટ				કલાક		AM/PM	અઠવાડિયાનો દિવસ								મહિનો			વર્ષ	યુગ			અઠવાડિયું
+11	or,or-IN							ସେକେଣ୍ଡ୍		ମିନିଟ୍				ଘଣ୍ଟା		ପୂର୍ବାହ୍ନ/ଅପରାହ୍ନ	ସ. ର ଦିନ								ମାସ			ବର୍ଷ	ଯୁଗ			ସପ୍ତାହ
+11	ta,ta-IN,ta-LK,ta-MY,ta-SG							விநாடி		நிமிடம்				மணி		முற்பகல்/பிற்பகல்	வாரத்தின் நாள்								மாதம்			ஆண்டு	காலம்			வாரம்
+11	te,te-IN							సెకను		నిమిషము				గంట		AM/PM	వారంలో రోజు								నెల			సంవత్సరం	యుగం			వారము
+11	kn,kn-IN							ಸೆಕೆಂಡ್		ನಿಮಿಷ				ಗಂಟೆ		AM/PM	ವಾರದ ದಿನ								ತಿಂಗಳು			ವರ್ಷ	ಯುಗ			ವಾರ
+11	ml,ml-IN							സെക്കൻഡ്		മിനിറ്റ്				മണിക്കൂർ		AM/PM	ആഴ്ചയിലെ ദിവസം								മാസം			വർഷം	കാലഘട്ടം			ആഴ്ച
+11	si,si-LK							තත්පරය		මිනිත්තුව				පැය		පෙ.ව/ප.ව	සතියේ දිනය								මාසය			වර්ෂය	යුගය			සතිය
+11	th,th-TH,th-TH-u-nu-thai-x-lvariant-TH							วินาที		นาที				ชั่วโมง		ช่วงวัน	วันในสัปดาห์								เดือน			ปี	สมัย			สัปดาห์
+11	lo,lo-LA							ວິນາທີ		ນາທີ				ຊົ່ວໂມງ		ກ່ອນທ່ຽງ/ຫຼັງທ່ຽງ	ມື້ຂອງອາທິດ								ເດືອນ			ປີ	ສະໄໝ			ອາທິດ
+11	bo,bo-CN,bo-IN							སྐར་ཆ།		སྐར་མ།				ཆུ་ཚོད་		Dayperiod	Day of the Week								ཟླ་བ་			ལོ།				Week
+11	dz,dz-BT							སྐར་ཆཱ་		སྐར་མ				ཆུ་ཚོད		སྔ་ཆ/ཕྱི་ཆ་	བདུན་ཕྲག་གི་ཉིམ								ཟླ་ཝ་			ལོ	དུས་བསྐལ			བདུན་ཕྲག
+11	my,my-MM							စက္ကန့်		မိနစ်				နာရီ		နံနက်/ညနေ	နေ့								လ			နှစ်	ခေတ်			ပတ်
+11	ka,ka-GE							წამი		წუთი				საათი		დღის ნახევარი	კვირის დღე								თვე			წელი	ეპოქა			კვირა
+11	am,am-ET							ሰከንድ		ደቂቃ				ሰዓት		ጥዋት/ከሰዓት	አዘቦት								ወር			ዓመት	ዘመን			ሳምንት
+11	ti,ti-ER,ti-ET							ካልኢት		ደቒቕ				ሰዓት		ክፍለ መዓልቲ	መዓልቲ ናይ ሰሙን								ወርሒ			ዓመት	ዘመን			ሰሙን
+11	chr,chr-US							ᎠᏎᏢ		ᎢᏯᏔᏬᏍᏔᏅ				ᏑᏟᎶᏓ		ᏌᎾᎴ/ᏒᎯᏱ	ᎢᎦ ᏕᎨᏌᏗᏒ								ᎧᎸᎢ			ᎤᏕᏘᏴᏌᏗᏒᎢ	ᏗᏓᎴᏂᏍᎬ			ᏒᎾᏙᏓᏆᏍᏗ
+11	km,km-KH							វិនាទី		នាទី				ម៉ោង		ព្រឹក/ល្ងាច	ថ្ងៃ​នៃ​សប្ដាហ៍								ខែ			ឆ្នាំ	សករាជ			សប្ដាហ៍
+11	shi,shi-Tfng,shi-Tfng-MA,zgh,zgh-MA							ⵜⴰⵙⵉⵏⵜ		ⵜⵓⵙⴷⵉⴷⵜ				ⵜⴰⵙⵔⴰⴳⵜ		ⵜⵉⵣⵉ ⴳ ⵡⴰⵙⵙ: ⵜⵉⴼⴰⵡⵜ/ⵜⴰⴷⴳⴳⵯⴰⵜ	ⴰⵙⵙ ⴳ ⵉⵎⴰⵍⴰⵙⵙ								ⴰⵢⵢⵓⵔ			ⴰⵙⴳⴳⵯⴰⵙ	ⵜⴰⵙⵓⵜ			ⵉⵎⴰⵍⴰⵙⵙ
+11	ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP							秒		分				時		午前/午後	曜日								月			年	時代			週
+11	zh-HK,zh-Hant-HK,zh-Hant-MO							秒		分鐘				小時		上午/下午	星期幾								月			年	年代			星期
+11	yue,yue-Hant,yue-Hant-HK,zh-Hant,zh-Hant-TW,zh-TW							秒		分鐘				小時		上午/下午	週天								月			年	年代			週
+11	yue-Hans,yue-Hans-CN							秒		分钟				小时		上午/下午	周天								月			年	年代			周
+11	zh,zh-CN,zh-Hans,zh-Hans-CN,zh-Hans-HK,zh-Hans-MO,zh-Hans-SG,zh-SG							秒		分钟				小时		上午/下午	工作日								月			年	纪元			周
+11	ii,ii-CN							ꇙ		ꃏ				ꄮꈉ		ꎸꄑ/ꁯꋒ	ꆏꑍ								ꆪ			ꈎ	ꃅꋊ			ꑭꆏ
+11	vai,vai-Vaii,vai-Vaii-LR							ꕧꕃꕧꕪ		ꕆꕇ				ꕌꕎ		Dayperiod	ꔨꕃꕮ ꔎꔒ								ꕪꖃ			ꕢꘋ				ꔨꔤꕃ
+11	ko,ko-KP,ko-KR							초		분				시		오전/오후	요일								월			년	연호			주
+11	ccp,ccp-BD,ccp-IN							𑄥𑄬𑄉𑄬𑄚𑄴		𑄟𑄨𑄚𑄨𑄖𑄴				𑄊𑄮𑄚𑄴𑄓		AM/PM	𑄥𑄛𑄴𑄖𑄢𑄴 𑄘𑄨𑄚𑄴								𑄟𑄏𑄴			𑄝𑄧𑄏𑄧𑄢𑄴	𑄡𑄪𑄇𑄴			𑄥𑄛𑄴𑄖
+17	ewo,ewo-CM,ewo-Latn-CM							Akábəga		Enútɛn				Awola		Kírí / Ngəgógəle	Amǒs yá sɔ́ndɔ								Ngɔn			M̀bú	Abǒg			Sɔ́ndɔ
+17	mua,mua-CM,mua-Latn-CM							Cok comme ma laŋ tǝ biŋ		Cok comme ma laŋne				Cok comme		Dayperiod	Kǝsyil luma								Fĩi			Syii	Syii ma tãa			Luma
+17	guz,guz-KE,guz-Latn-KE							Esekendi		Edakika				Ensa		Mambia gose Morogoba	Rituko r’ewiki								Omotienyi			Omwaka	Ebiro			Omokubio
+17	vi,vi-Latn-VN,vi-VN							Giây		Phút				Giờ		SA/CH	ngày trong tuần								Tháng			Năm	thời đại			Tuần
+17	ksf,ksf-CM,ksf-Latn-CM							Háu		Mǝnít				Cámɛɛn		Sárúwá / Cɛɛ́nko	Mǝrú mǝ sɔ́ndǝ								Ŋwíí			Bǝk	Byámɛɛn			Sɔ́ndǝ
+17	rn,rn-BI,rn-Latn-BI							Isegonda		Umunota				Isaha		M.s/N.s	Iminsi y’iyinga								Ukwezi			Umwaka	Igihe			Indwi, Iyinga
+17	nd,nd-Latn-ZW,nd-ZW							Isekendi		Umuzuzu				Ihola		Dayperiod	Ilanga leviki								Inyangacale			Umnyaka				Iviki
+17	zu,zu-Latn-ZA,zu-ZA							Isekhondi		Iminithi				Ihora		AM/PM	Usuku evikini								Inyanga			Unyaka	Isikhathi			Iviki
+17	teo,teo-KE,teo-Latn-UG,teo-UG							Isekonde		Idakika				Esaa		TA/EB	Day of the Week								Elap			Ekan	Enzi			Ewiki
+17	saq,saq-KE,saq-Latn-KE							Isekondi		Idakika				Saai		TS/TP	Day of the Week								Lapa			Lari	Nyamata			Saipa napo
+17	sbp,sbp-Latn-TZ,sbp-TZ							Isekunde		Idakika				Ilisala		Uluhaavi lwa lusiku	Ulusiku lwa Lijuma								Mwesi			Mwakha	Uluhaavi lwa			Ilijuma
+17	lg,lg-Latn-UG,lg-UG							Kasikonda		Dakiika				Saawa		AM/PM	Lunaku lw’omu sabbiiti								Mwezi			Mwaka	Mulembe			Sabbiiti
+17	lu,lu-CD,lu-Latn-CD							Kasunsukusu		Kasunsu				Diba		Mutantshi wa diba	Dituku dia lubingu								Ngondo			Tshidimu	Tshipungu			Lubingu
+17	ff,ff-GN,ff-Latn,ff-Latn-BF,ff-Latn-CM,ff-Latn-GH,ff-Latn-GM,ff-Latn-GN,ff-Latn-GW,ff-Latn-LR,ff-Latn-MR,ff-Latn-NE,ff-Latn-NG,ff-Latn-SL,ff-Latn-SN,ff-SN							Majaango		Hoƴom				Waktu		Sahnga	Ñalɗi yontere								Lewru			Hitaande	Jamaanu			Yontere
+17	khq,khq-Latn-ML,khq-ML,ses,ses-Latn-ML,ses-ML							Miti		Miniti				Guuru		Adduha wala Aluula	Day of the Week								Handu			Jiiri	Zaman			Hebu
+17	dje,dje-Latn-NE,dje-NE,twq,twq-Latn-NE,twq-NE							Miti		Miniti				Guuru		Subbaahi/Zaarikay banda	Day of the Week								Handu			Jiiri	Zaman			Hebu
+17	nmg,nmg-CM,nmg-Latn-CM							Nyiɛl		Mpálâ				Wulā		Máná, Muó, Kugú, Bvul	Day of the Week								Ngwɛn			Mbvu	Pīl/Lahlɛ̄			Sɔ́ndɔ
+17	sg,sg-CF,sg-Latn-CF							Nzîna ngbonga		Ndurü ngbonga				Ngbonga		Na lâ	Bïkua								Nze			Ngû	Kùotângo			Dimâsi
+17	cgg,cgg-Latn-UG,cgg-UG,nyn,nyn-Latn-UG,nyn-UG							Obucweka/Esekendi		Edakiika				Shaaha		Nyomushana/nyekiro	Eizooba ry’okukora								Omwezi			Omwaka	Obunaku			Esande
+17	xog,xog-Latn-UG,xog-UG							Obutikitiki		Edakiika				Essawa		munkyo/Eigulo	Olunaka lwa sabiiti								Omwezi			Omwaka	Emulembe			Esabiiti
+17	lkt,lkt-Latn-US,lkt-US							Okpí		Owápȟe oȟʼáŋkȟo				Owápȟe		Dayperiod	Okó-aŋpétu								Wí			Ómakȟa				Okó
+17	az,az-AZ,az-Latn,az-Latn-AZ							Saniyə		Dəqiqə				Saat		AM/PM	Həftənin Günü								Ay			İl				Həftə
+17	dyo,dyo-Latn-SN,dyo-SN							Second		Minute				Hour		Bujom / Kalíim	Day of the Week								Fuleeŋ			Emit	Jamanay			Lóokuŋ
+17	az-Cyrl,az-Cyrl-AZ,ckb,ckb-Arab-IQ,ckb-IQ,ckb-IR,eo,eo-001,eo-Latn-001,gv,gv-IM,gv-Latn-IM,haw,haw-Latn-US,haw-US,jgo,jgo-CM,jgo-Latn-CM,kkj,kkj-CM,kkj-Latn-CM,kl,kl-GL,kl-Latn-GL,kw,kw-GB,kw-Latn-GB,nds,nds-DE,nds-Latn-DE,nds-NL,om,om-ET,om-KE,om-Latn-ET,qu,qu-BO,qu-EC,qu-Latn-PE,qu-PE,rw,rw-Latn-RW,rw-RW,smn,smn-FI,smn-Latn-FI,und,uz-Arab,uz-Arab-AF,xh,xh-Latn-ZA,xh-ZA							Second		Minute				Hour		Dayperiod	Day of the Week								Month							Week
+17	mgo,mgo-CM,mgo-Latn-CM							Second		Minute				Hour		Dayperiod	anəg agu nkap								iməg			fituʼ				nkap
+17	nnh,nnh-CM,nnh-Latn-CM							Second		Minute				fʉ̀ʼ nèm		Dayperiod	ngàba láʼ								Month			ngùʼ	tsɔ́ fʉ̀ʼ			Week
+17	pa-Arab,pa-Arab-PK							Second		منٹ				گھنٹا		Dayperiod	ہفتے دا دن								مہينا			ورھا				ہفتہ
+17	mg,mg-Latn-MG,mg-MG							Segondra		Minitra				Ora		AM/PM	Day of the Week								Volana			Taona				Herinandro
+17	mfe,mfe-Latn-MU,mfe-MU							Segonn		Minit				Ler		Peryod dan lazourne	Zour lasemenn								Mwa			Lane	Lepok			Semenn
+17	seh,seh-Latn-MZ,seh-MZ							Segundo		Minuto				Hora		Dayperiod	Day of the Week								Mwezi			Chaka				Week
+17	es-DO							Segundo		Minuto				hora		a. m./p. m.	Día de la semana								Mes			Año				Semana
+17	ksh,ksh-DE,ksh-Latn-DE							Sekond		Menutt				Schtund		Daachteil	Wochedaach								Mohnd			Johr	Ähra			Woch
+17	fy,fy-Latn-NL,fy-NL							Sekonde		Minút				oere		AM/PM	dei van de wike								Moanne			Jier	Tiidsrin			Wike
+17	sn,sn-Latn-ZW,sn-ZW							Sekondi		Mineti				Awa		Dayperiod	Zuva revhiki								Mwedzi			Gore	Mukore			Vhiki
+17	bem,bem-Latn-ZM,bem-ZM							Sekondi		Mineti				Insa		Akasuba	Day of the Week								Umweshi			Umwaka	Inkulo			Umulungu
+17	mer,mer-KE,mer-Latn-KE							Sekondi		Ndagika				Ĩthaa		Mũthenya	Ntukũ ya ngũgĩ								Mweri			Mwaka	Ĩgita			Kiumia
+17	ebu,ebu-KE,ebu-Latn-KE							Sekondi		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Ivinda			Kiumia
+17	kln,kln-KE,kln-Latn-KE							Sekondit		Minitit				Sait		BE/KE	Betutab wikit								Arawet			Kenyit	Ibinta			Wikit
+17	lb,lb-LU,lb-Latn-LU							Sekonn		Minutt				Stonn		Dageshallschent	Wochendag								Mount			Joer	Epoch			Woch
+17	wae,wae-CH,wae-Latn-CH							Sekunda		Mínütta				Schtund		AM/PM	Wučetag								Mánet			Jár	Epoča			Wuča
+17	rof,rof-Latn-TZ,rof-TZ							Sekunde		Dakika				Isaa		Nkwaya	Mfiri a iwiki								Mweri			Muaka	Kacha			Iwiki
+17	dav,dav-KE,dav-Latn-KE							Sekunde		Dakika				Saa		KE/PE	Day of the Week								Mori			Mwaka	Ngelo			Juma
+17	bez,bez-Latn-TZ,bez-TZ							Sekunde		Dakika				Saa		Lwamelau	Sihudza kasi								Mwedzi			Mwaha	Amajira			Mlungu gumamfu
+17	kde,kde-Latn-TZ,kde-TZ							Sekunde		Dakika				Saa		Muhi/Chilo	Disiku dya lijuma								Mwedi			Mwaka	Mahiku			Lijuma
+17	ksb,ksb-Latn-TZ,ksb-TZ							Sekunde		Dakika				Saa		Namshii	Mwesiku za wiki								Ng’ezi			Ng’waka	Mishi			Niki
+17	jmc,jmc-Latn-TZ,jmc-TZ,rwk,rwk-Latn-TZ,rwk-TZ,vun,vun-Latn-TZ,vun-TZ							Sekunde		Dakyika				Saa		Mfiri o siku	Day of the Week								Mori			Maka	Kacha			Wiikyi
+17	luy,luy-KE,luy-Latn-KE							Sekunde		Idagika				Isaa		Vuche/Vwira	Mrisiza								Mweri			Muhiga	Rimenya			Risiza
+17	de,de-AT,de-BE,de-CH,de-DE,de-IT,de-LI,de-LU,de-Latn-DE							Sekunde		Minute				Stunde		Tageshälfte	Wochentag								Monat			Jahr	Epoche			Woche
+17	gsw,gsw-CH,gsw-FR,gsw-LI,gsw-Latn-CH							Sekunde		Minuute				Schtund		Tageshälfti	Wuchetag								Monet			Jaar	Epoche			Wuche
+17	ki,ki-KE,ki-Latn-KE							Sekunde		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Kĩhinda			Kiumia
+17	mas,mas-KE,mas-Latn-KE,mas-TZ							Sekunde		Oldákikaè				Ɛ́sáâ		Ɛnkakɛnyá/Ɛndámâ	Ɛnkɔ́lɔŋ ewíkî								Ɔlápà			Ɔlárì	Ɛnkátá			Ewíkî
+17	lag,lag-Latn-TZ,lag-TZ							Sekúunde		Dakíka				Sáa		Mpɨɨndɨ ja sikʉ	Sikʉ ya júma								Mweéri			Mwaáka	Mpɨɨndɨ			Wíiki
+17	ga,ga-GB,ga-IE,ga-Latn-IE							Soicind		Nóiméad				Uair		a.m./p.m.	Lá na seachtaine								Mí			Bliain	Ré			Seachtain
+17	ln,ln-AO,ln-CD,ln-CF,ln-CG,ln-Latn-CD							Sɛkɔ́ndɛ		Monúti				Ngonga		Eleko ya mokɔlɔ	Mokɔlɔ ya pɔ́sɔ								Sánzá			Mobú	Ntángo			Pɔ́sɔ
+17	ak,ak-GH,ak-Latn-GH							Sɛkɛnd		Sema				Dɔnhwer		Da bere	Dapɛn mu da								Bosome			Afe	Bere			Dapɛn
+17	pcm,pcm-Latn-NG,pcm-NG							Sẹ́kọn		Mínit				Awa		fọ mọ́nin fọ áftanun fọ ívnin fọ nait	Dè fọ wik								Mọnt			Yiẹ	Taim			Wik
+17	kab,kab-DZ,kab-Latn-DZ							Tasint		Tamrect				Tamert		n tufat / n tmeddit	Ussan n ddurt								Aggur			Aseggas	Tallit			Ddurt
+17	asa,asa-Latn-TZ,asa-TZ							Thekunde		Dakika				Thaa		Marango athiku	Thiku ya ndisha								Mweji			Mwaka	Edhi			Ndisha
+17	nus,nus-Latn-SS,nus-SS							Thɛkɛni		Minit				Thaak		Dayperiod	Ni̱n jokä								Pay			Ruɔ̱n	Gua̱a̱th Ruëc			Jiɔk
+17	tzm,tzm-Latn-MA,tzm-MA							Tusnat		Tusdat				Tasragt		Zdat azal/Deffir azal	Ass n Imalass								Ayur			Asseggas	Tallit			Imalass
+17	ig,ig-Latn-NG,ig-NG							Tịm kọm		Nkeji				Elekere		N’ụtụtụ/N’abalị	Ụbọchị izu								Ọnwa			Afọ	Agba			Izu
+17	ha,ha-GH,ha-Latn-NG,ha-NE,ha-NG							daƙiƙa		minti				awa		SF/YM	ranar mako								wata			shekara	zamani			mako
+17	id,id-ID,id-Latn-ID							detik		menit				Jam		AM/PM	hari dalam seminggu								bulan			tahun	era			minggu
+17	su,su-ID,su-Latn,su-Latn-ID							detik		menit				jam		AM/PM	dinten dina saminggu								sasih			taun	éra			minggu
+17	jv,jv-ID,jv-Latn-ID							detik		menit				jam		isuk/wengi	dino sepekan								sasi			taun	era			pekan
+17	gd,gd-GB,gd-Latn-GB							diog		mionaid				uair a thìde		m/f	latha na seachdaine								mìos			bliadhna	linn			seachdain
+17	br,br-FR,br-Latn-FR							eilenn		munut				eur		AM/GM	deiz ar sizhun								miz			bloaz	amzervezh			sizhun
+17	cy,cy-GB,cy-Latn-GB							eiliad		munud				awr		AM/PM	diwrnod o’r wythnos								mis			blwyddyn	oes			wythnos
+17	bas,bas-CM,bas-Latn-CM							hìŋgeŋget		ŋget				ŋgɛŋ		njǎmùha	hìlɔ hi sɔndɛ̂								soŋ			ŋwìi	kèk			sɔndɛ̂
+17	mi,mi-Latn-NZ,mi-NZ							hēkona		meneti				hāora		AM/PM	rā o te wiki								marama			tau	wā			wiki
+17	so,so-DJ,so-ET,so-KE,so-Latn-SO,so-SO							ilbiriqsi		daqiiqad				Saacad		GH/GD	maalinta toddobaadka								Bil			Sannad	saman			Toddobaad
+17	mgh,mgh-Latn-MZ,mgh-MZ							isekunde		idakika				isaa		Dayperiod	nihuku no mwisho wa wiki								mweri			yaka	kal’lai			iwiki mocha
+17	vai-Latn,vai-Latn-LR							jaki-jaka		mini				hawa		Dayperiod	wikiyɛma tele								kalo			saŋ				wiki
+17	hu,hu-HU,hu-Latn-HU							másodperc		perc				óra		napszak	hét napja								hónap			év	éra			hét
+17	luo,luo-KE,luo-Latn-KE							nyiriri mar saa		dakika				saa		odieochieng’/otieno	ndalo mar juma								dwe			higa	ndalo			juma
+17	dua,dua-CM,dua-Latn-CM							píndí		ndɔkɔ				ŋgandɛ		epasi a búnyá	mínyá má disama								mɔ́di			mbú	póndá			disama
+17	wo,wo-Latn-SN,wo-SN							saa		simili				waxt		Sub/Ngo	bisu ayu-bis								weer			at	jamono			ayu-bis
+17	ms,ms-BN,ms-ID,ms-Latn-MY,ms-MY,ms-SG							saat		minit				jam		PG/PTG	Hari dalam Minggu								bulan			tahun	era			minggu
+17	tr,tr-CY,tr-Latn-TR,tr-TR							saniye		dakika				saat		ÖÖ/ÖS	haftanın günü								ay			yıl	çağ			hafta
+17	ku,ku-Latn-TR,ku-TR							saniye		deqîqe				saet		BN/PN	roja hefteyê								meh			sal	serdem			hefte
+17	en,en-AE,en-AS,en-BI,en-GU,en-IN,en-Latn-US,en-MH,en-MP,en-PR,en-UM,en-US,en-US-POSIX,en-VI							second		minute				hour		AM/PM	day of the week								month			year	era			week
+17	en-CA							second		minute				hour		a.m./p.m.	day of the week								month			year	era			week
+17	en-001,en-150,en-AG,en-AI,en-AT,en-AU,en-BB,en-BE,en-BM,en-BS,en-BW,en-BZ,en-CC,en-CH,en-CK,en-CM,en-CX,en-CY,en-DE,en-DG,en-DK,en-DM,en-ER,en-FI,en-FJ,en-FK,en-FM,en-GB,en-GD,en-GG,en-GH,en-GI,en-GM,en-GY,en-HK,en-IE,en-IL,en-IM,en-IO,en-JE,en-JM,en-KE,en-KI,en-KN,en-KY,en-LC,en-LR,en-LS,en-MG,en-MO,en-MS,en-MT,en-MU,en-MW,en-MY,en-NA,en-NF,en-NG,en-NL,en-NR,en-NU,en-NZ,en-PG,en-PH,en-PK,en-PN,en-PW,en-RW,en-SB,en-SC,en-SD,en-SE,en-SG,en-SH,en-SI,en-SL,en-SS,en-SX,en-SZ,en-TC,en-TK,en-TO,en-TT,en-TV,en-TZ,en-UG,en-VC,en-VG,en-VU,en-WS,en-ZA,en-ZM,en-ZW							second		minute				hour		am/pm	day of the week								month			year	era			week
+17	fr,fr-BE,fr-BF,fr-BI,fr-BJ,fr-BL,fr-CA,fr-CD,fr-CF,fr-CG,fr-CH,fr-CI,fr-CM,fr-DJ,fr-DZ,fr-FR,fr-GA,fr-GF,fr-GN,fr-GP,fr-GQ,fr-HT,fr-KM,fr-LU,fr-Latn-FR,fr-MA,fr-MC,fr-MF,fr-MG,fr-ML,fr-MQ,fr-MR,fr-MU,fr-NC,fr-NE,fr-PF,fr-PM,fr-RE,fr-RW,fr-SC,fr-SN,fr-SY,fr-TD,fr-TG,fr-TN,fr-VU,fr-WF,fr-YT							seconde		minute				heure		cadran	jour de la semaine								mois			année	ère			semaine
+17	nl,nl-AW,nl-BE,nl-BQ,nl-CW,nl-Latn-NL,nl-NL,nl-SR,nl-SX							seconde		minuut				uur		a.m./p.m.	dag van de week								maand			jaar	tijdperk			week
+17	it,it-CH,it-IT,it-Latn-IT,it-SM,it-VA							secondo		minuto				ora		AM/PM	giorno della settimana								mese			anno	era			settimana
+17	fur,fur-IT,fur-Latn-IT							secont		minût				ore		toc dal dì	dì de setemane								mês			an	ere			setemane
+17	ia,ia-001,ia-Latn-001							secunda		minuta				hora		AM/PM	die del septimana								mense			anno	era			septimana
+17	rm,rm-CH,rm-Latn-CH							secunda		minuta				ura		mesadad dal di	di da l’emna								mais			onn	epoca			emna
+17	ro,ro-Latn-RO,ro-MD,ro-RO							secundă		minut				oră		a.m/p.m.	ziua din săptămână								lună			an	eră			săptămână
+17	ca,ca-AD,ca-ES,ca-ES-VALENCIA,ca-FR,ca-IT,ca-Latn-ES							segon		minut				hora		a. m./p. m.	dia de la setmana								mes			any	era			setmana
+17	pt,pt-BR,pt-Latn-BR							segundo		minuto				hora		AM/PM	dia da semana								mês			ano	era			semana
+17	gl,gl-ES,gl-Latn-ES							segundo		minuto				hora		a.m./p.m.	día da semana								mes			ano	era			semana
+17	es,es-419,es-AR,es-BO,es-BR,es-BZ,es-CL,es-CO,es-CR,es-CU,es-EA,es-EC,es-ES,es-GQ,es-GT,es-HN,es-IC,es-Latn-ES,es-MX,es-NI,es-PA,es-PE,es-PH,es-PR,es-PY,es-SV,es-US,es-UY,es-VE							segundo		minuto				hora		a. m./p. m.	día de la semana								mes			año	era			semana
+17	pt-AO,pt-CH,pt-CV,pt-GQ,pt-GW,pt-LU,pt-MO,pt-MZ,pt-PT,pt-ST,pt-TL							segundo		minuto				hora		am/pm	dia da semana								mês			ano	era			semana
+17	ceb,ceb-Latn-PH,ceb-PH							segundo		minuto				oras		AM/PM	adlaw sa semana								buwan			tuig	panahon			semana
+17	fil,fil-Latn-PH,fil-PH							segundo		minuto				oras		AM/PM	araw ng linggo								buwan			taon	panahon			linggo
+17	eu,eu-ES,eu-Latn-ES							segundoa		minutua				ordua		AM/PM	asteguna								hilabetea			urtea	aroa			astea
+17	ast,ast-ES,ast-Latn-ES							segundu		minutu				hora		periodu del día	día de la selmana								mes			añu	era			selmana
+17	ee,ee-GH,ee-Latn-GH,ee-TG							sekend		aɖabaƒoƒo				gaƒoƒo		ŋkekea me	kɔsiɖa me ŋkeke								ɣleti			ƒe	ŋɔli			kɔsiɖa ɖeka
+17	mt,mt-Latn-MT,mt-MT							sekonda		minuta				siegħa		AM/PM	jum tal-ġimgħa								xahar			Sena				ġimgħa
+17	af,af-Latn-ZA,af-NA,af-ZA							sekonde		minuut				uur		vm./nm.	dag van die week								maand			jaar	era			week
+17	kam,kam-KE,kam-Latn-KE							sekondi		Ndatĩka				Saa		Ĩyakwakya/Ĩyawĩoo	Kyumwanĩ								Mwai			Mwaka	Ĩvinda			Kyumwa
+17	bm,bm-Latn-ML,bm-ML							sekondi		miniti				lɛrɛ		sɔgɔma/tile/wula/su	Day of the Week								kalo			san	tile			dɔgɔkun
+17	sq,sq-AL,sq-Latn-AL,sq-MK,sq-XK							sekondë		minutë				orë		paradite/pasdite	ditë e javës								muaj			vit	erë			javë
+17	to,to-Latn-TO,to-TO							sekoni		miniti				houa		AM/PM	ʻaho ʻo e uike								māhina			taʻu	kuonga			uike
+17	sr-Latn,sr-Latn-ME,sr-Latn-RS,sr-Latn-XK							sekund		minut				sat		pre podne/po podne	dan u nedelji								mesec			godina	era			nedelja
+17	sr-Latn-BA							sekund		minut				sat		prije podne/po podne	dan u nedjelji								mjesec			godina	era			nedjelja
+17	da,da-DK,da-GL,da-Latn-DK							sekund		minut				time		AM/PM	ugedag								måned			år	æra			uge
+17	sv,sv-AX,sv-FI,sv-Latn-SE,sv-SE							sekund		minut				timme		fm/em	veckodag								månad			år	era			vecka
+17	et,et-EE,et-Latn-EE							sekund		minut				tund		enne/pärast lõunat	nädalapäev								kuu			aasta	ajastu			nädal
+17	nb,nb-Latn-NO,nb-NO,nb-SJ,no,no-Latn-NO,no-NO							sekund		minutt				time		a.m./p.m.	ukedag								måned			år	tidsalder			uke
+17	nn,nn-Latn-NO,nn-NO							sekund		minutt				time		a.m./p.m.	vekedag								månad			år	tidsalder			veke
+17	fo,fo-DK,fo-FO,fo-Latn-FO							sekund		minuttur				tími		AM/PM	vikudagur								mánaður			ár	tíðarrokning			vika
+17	se,se-Latn-NO,se-NO,se-SE							sekunda		minuhtta				diibmu		beaivi ráidodássi	váhkkubeaivi								mánnu			jáhki	éra			váhkku
+17	se-FI							sekunda		minuhtta				diibmu		ib/eb	vahkkobeaivi								mánnu			jahki	áigodat			vahkku
+17	pl,pl-Latn-PL,pl-PL							sekunda		minuta				godzina		rano / po południu / wieczorem	dzień tygodnia								miesiąc			rok	era			tydzień
+17	dsb,dsb-DE,dsb-Latn-DE							sekunda		minuta				góźina		połojca dnja	źeń tyźenja								mjasec			lěto	epocha			tyźeń
+17	cs,cs-CZ,cs-Latn-CZ							sekunda		minuta				hodina		část dne	den v týdnu								měsíc			rok	letopočet			týden
+17	hsb,hsb-DE,hsb-Latn-DE							sekunda		minuta				hodźina		połojca dnja	dźeń tydźenja								měsac			lěto	doba			tydźeń
+17	hr,hr-BA,hr-HR,hr-Latn-HR							sekunda		minuta				sat		AM/PM	dan u tjednu								mjesec			godina	era			tjedan
+17	bs,bs-BA,bs-Latn,bs-Latn-BA							sekunda		minuta				sat		prijepodne/poslijepodne	dan u sedmici								mjesec			godina	era			sedmica
+17	sl,sl-Latn-SI,sl-SI							sekunda		minuta				ura		dop/pop	dan v tednu								mesec			leto	doba			teden
+17	sk,sk-Latn-SK,sk-SK							sekunda		minúta				hodina		AM/PM	deň týždňa								mesiac			rok	letopočet			týždeň
+17	sw,sw-KE,sw-Latn-TZ,sw-TZ,sw-UG							sekunde		dakika				saa		AM/PM	siku ya wiki								mwezi			mwaka	enzi			wiki
+17	sw-CD							sekunde		dakika				saa		Muda wa siku	Siku ya juma								mwezi			mwaka	Wakati			Juma
+17	lv,lv-LV,lv-Latn-LV							sekundes		minūtes				stundas		priekšpusdienā/pēcpusdienā	nedēļas diena								mēnesis			gads	ēra			nedēļa
+17	lt,lt-LT,lt-Latn-LT							sekundė		minutė				valanda		iki pietų / po pietų	savaitės diena								mėnuo			metai	era			savaitė
+17	tk,tk-Latn-TM,tk-TM							sekunt		minut				sagat		günortadan öň/günortadan soň	hepdäniň güni								aý			ýyl	era			hepde
+17	fi,fi-FI,fi-Latn-FI							sekunti		minuutti				tunti		vuorokaudenaika	viikonpäivä								kuukausi			vuosi	aikakausi			viikko
+17	is,is-IS,is-Latn-IS							sekúnda		mínúta				klukkustund		f.h./e.h.	vikudagur								mánuður			ár	tímabil			vika
+17	kea,kea-CV,kea-Latn-CV							sigundu		minutu				ora		am/pm	dia di simana								mes			anu	era			simana
+17	uz,uz-AF,uz-Latn,uz-Latn-UZ,uz-UZ							soniya		daqiqa				soat		TO/TK	hafta kuni								oy			yil	era			hafta
+17	yav,yav-CM,yav-Latn-CM							síkɛn		minít				kisikɛl,		kiɛmɛ́ɛm,kisɛ́ndɛ	metúk mɔ́sɔ́ndiɛ								oóli			yɔɔŋ	kipéŋén			sɔ́ndiɛ
+17	agq,agq-CM,agq-Latn-CM							sɛkɔ̀n		menè				tàm		â tsɨ̀	tsuʔu mɨ̀ èwɨ̄n								ndzɔŋ			kɨnûm	kɨtîgh			ewɨn
+17	shi-Latn,shi-Latn-MA							tasint		tusdidt				tasragt		tizi g wass: tifawt / tadggʷat	ass g imalass								ayyur			asggʷas	tasut			imalass
+17	yo-BJ							Ìsɛ́jú Ààyá		Ìsɛ́jú				Wákàtí		Àárɔ̀/ɔ̀sán	Ɔjɔ́ tó wà láàárín ɔ̀sɛ̀								Osù			Ɔdún	sáà			Ɔ̀sɛ̀
+17	yo,yo-Latn-NG,yo-NG							Ìsẹ́jú Ààyá		Ìsẹ́jú				Wákàtí		Àárọ̀/ọ̀sán	Ọjọ́ tó wà láàárín ọ̀sẹ̀								Osù			Ọdún	sáà			Ọ̀sẹ̀
+17	naq,naq-Latn-NA,naq-NA							ǀGâub		Haib				Iiri		ǁgoas/ǃuis	Wekheb tsees								ǁKhâb			Kurib	ǁAeǃgâs			Wekheb
+17	el,el-CY,el-GR,el-Grek-GR							δευτερόλεπτο		λεπτό				ώρα		π.μ./μ.μ.	καθημερινή								μήνας			έτος	περίοδος			εβδομάδα
+17	os,os-Cyrl-GE,os-GE,os-RU							Секунд		Минут				Сахат		Боны период	Къуырийы бон								Мӕй			Аз	Дуг			Къуыри
+17	uz-Cyrl,uz-Cyrl-UZ							Сония		Дақиқа				Соат		Кун вақти	Ҳафта куни								Ой			Йил	Эра			Ҳафта
+17	sah,sah-Cyrl-RU,sah-RU							Сөкүүндэ		Мүнүүтэ				Чаас		ЭИ/ЭК	Нэдиэлэ күнэ								Ый			Сыл	Ээрэ			Нэдиэлэ
+17	ce,ce-Cyrl-RU,ce-RU							секунд		минот				сахьт		делкъал тӀехьа	кӀиранан де								бутт			шо	мур			кӀира
+17	sr,sr-BA,sr-CS,sr-Cyrl,sr-Cyrl-ME,sr-Cyrl-RS,sr-Cyrl-XK,sr-ME,sr-RS							секунд		минут				сат		пре подне/по подне	дан у недељи								месец			година	ера			недеља
+17	sr-Cyrl-BA							секунд		минут				сат		прије подне/по подне	дан у недјељи								мјесец			година	ера			недјеља
+17	bs-Cyrl,bs-Cyrl-BA							секунд		минут				сат		прије подне/послије подне	дан у седмици								мјесец			година	ера			седмица
+17	kk,kk-Cyrl-KZ,kk-KZ							секунд		минут				сағат		АМ/РМ	апта күні								ай			жыл	дәуір			апта
+17	tt,tt-Cyrl-RU,tt-RU							секунд		минут				сәгать		AM/PM	атна көне								ай			ел	эра			атна
+17	mn,mn-Cyrl-MN,mn-MN							секунд		минут				цаг		ү.ө./ү.х.	гараг								сар			жил	эрин			долоо хоног
+17	ky,ky-Cyrl-KG,ky-KG							секунд		мүнөт				саат		ТЧ/ТК	аптанын күнү								ай			жыл	заман			апта
+17	ru,ru-BY,ru-Cyrl-RU,ru-KG,ru-KZ,ru-MD,ru-RU,ru-UA							секунда		минута				час		AM/PM	день недели								месяц			год	эра			неделя
+17	bg,bg-BG,bg-Cyrl-BG							секунда		минута				час		пр.об./сл.об.	ден от седмицата								месец			година	ера			седмица
+17	mk,mk-Cyrl-MK,mk-MK							секунда		минута				час		претпладне/попладне	ден од неделата								месец			година	ера			седмица
+17	uk,uk-Cyrl-UA,uk-UA							секунда		хвилина				година		дп/пп	день тижня								місяць			рік	ера			тиждень
+17	be,be-BY,be-Cyrl-BY							секунда		хвіліна				гадзіна		AM/PM	дзень тыдня								месяц			год	эра			тыд
+17	tg,tg-Cyrl-TJ,tg-TJ							сония		дақиқа				соат		AM/PM	рӯзи ҳафта								моҳ			сол	мабдаи таърих			ҳафта
+17	hy,hy-AM,hy-Armn-AM							վայրկյան		րոպե				ժամ		ԿԱ/ԿՀ	շաբաթվա օր								ամիս			տարի	թվարկություն			շաբաթ
+17	yi,yi-001,yi-Hebr-001							סעקונדע		מינוט				שעה		Dayperiod	טאָג אין דער וואך								מאנאַט			יאָר	תקופֿה			וואך
+17	he,he-Hebr-IL,he-IL							שנייה		דקה				שעה		לפנה״צ/אחה״צ	יום בשבוע								חודש			שנה	תקופה			שבוע
+17	ar,ar-001,ar-AE,ar-Arab-EG,ar-BH,ar-DJ,ar-DZ,ar-EG,ar-EH,ar-ER,ar-IL,ar-IQ,ar-JO,ar-KM,ar-KW,ar-LB,ar-LY,ar-MA,ar-MR,ar-OM,ar-PS,ar-QA,ar-SA,ar-SD,ar-SO,ar-SS,ar-SY,ar-TD,ar-TN,ar-YE							الثواني		الدقائق				الساعات		ص/م	اليوم								الشهر			السنة	العصر			الأسبوع
+17	ps,ps-AF,ps-Arab-AF,ps-PK							ثانيه		دقيقه				ساعت		ورځ شېبه	د اونۍ ورځ								مياشت			کال	پېر			اونۍ
+17	fa,fa-AF,fa-Arab-IR,fa-IR							ثانیه		دقیقه				ساعت		ق.ظ/ب.ظ	روز هفته								ماه			سال	دوره			هفته
+17	mzn,mzn-Arab-IR,mzn-IR							ثانیه		دقیقه				ساعِت		صواحی/ظُر	هفته‌ی ِروز								ماه			سال	تقویم			هفته
+17	lrc,lrc-Arab-IR,lrc-IQ,lrc-IR							ثانیە		دئیقە				ساأت		گات روٙز	روٙز ھأفتە								ما			سال	سأرۉ			ھأفتە
+17	ks,ks-Arab,ks-Arab-IN,ks-IN							سؠکَنڑ		مِنَٹ				گٲنٹہٕ		صبح/رات	ہفتُک دۄہ								رؠتھ			ؤری	دور			ہفتہٕ
+17	sd,sd-Arab,sd-Arab-PK,sd-IN,sd-PK							سيڪنڊ		منٽ				ڪلاڪ		صبح/شام	هفتي جو ڏينهن								مهينو			سال	دور			هفتو
+17	ur-IN							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	دور			ہفتہ
+17	ur,ur-Arab-PK,ur-PK							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	عہد			ہفتہ
+17	ug,ug-Arab-CN,ug-CN							سېكۇنت		مىنۇت				سائەت		چۈشتىن بۇرۇن/چۈشتىن كېيىن	ھەپتە كۈنلىرى								ئاي			يىل	مىلادىيە			ھەپتە
+17	sa,sa-Deva-IN,sa-IN							क्षण		निमेष				होरा		पूर्वाह्न/अपराह्न	सप्ताहस्य दिनं								मास:			वर्ष:	युग			सप्ताह:
+17	doi,doi-Deva-IN,doi-IN							सकैंट		मिंट्‌ट				घैंटा		सवेर/बा.दपै.	हफ्ते दा दिन								म्हीना			ब’रा	जुग			हफ्ता
+17	hi,hi-Deva-IN,hi-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताह का दिन								माह			वर्ष	युग			सप्ताह
+17	mai,mai-Deva-IN,mai-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताह के दिन								महीना			वर्ष	युग			सप्ताह
+17	mr,mr-Deva-IN,mr-IN							सेकंद		मिनिट				तास		AM/PM	आठवड्याचा दिवस								महिना			वर्ष	युग			आठवडा
+17	kok,kok-Deva-IN,kok-IN							सेकंद		मिनीट				वर		AM/PM	सप्तकाचो दीस								म्हयनो			वर्स	शक			सप्तक
+17	sd-Deva,sd-Deva-IN							सेकिंडु		मिंटु				कलाक		ॾींहु/रातु	हफ्ते जो ॾींहु								महीनो			साल	दौर			हफ्तो
+17	ne,ne-Deva-NP,ne-IN,ne-NP							सेकेन्ड		मिनेट				घण्टा		पूर्वाह्न / अपराह्न	हप्ताको बार								महिना			वर्ष	काल			हप्ता
+17	brx,brx-Deva-IN,brx-IN							सेखेन्द		मिनिथ				रिंगा		फुं/बेलासे	सप्ताह के दिन								दान			बोसोर	जौथाय			सबथा/हबथा
+17	as,as-Beng-IN,as-IN							ছেকেণ্ড		মিনিট				ঘণ্টা		পূৰ্বাহ্ন/অপৰাহ্ন	সপ্তাহৰ দিন								মাহ			বছৰ	যুগ			সপ্তাহ
+17	mni,mni-Beng,mni-Beng-IN,mni-IN							সেকেণ্ড		মিনট				পুং		এ এম/পি এম	চয়োলগী নুমিৎ								থা			চহী	চক			চয়োল
+17	bn,bn-BD,bn-Beng-BD,bn-IN							সেকেন্ড		মিনিট				ঘণ্টা		AM/PM	সপ্তাহের দিন								মাস			বছর	যুগ			সপ্তাহ
+17	pa,pa-Guru,pa-Guru-IN,pa-IN,pa-PK							ਸਕਿੰਟ		ਮਿੰਟ				ਘੰਟਾ		ਪੂ.ਦੁ./ਬਾ.ਦੁ.	ਹਫ਼ਤੇ ਦਾ ਦਿਨ								ਮਹੀਨਾ			ਸਾਲ	ਸੰਮਤ			ਹਫ਼ਤਾ
+17	gu,gu-Gujr-IN,gu-IN							સેકન્ડ		મિનિટ				કલાક		AM/PM	અઠવાડિયાનો દિવસ								મહિનો			વર્ષ	યુગ			અઠવાડિયું
+17	or,or-IN,or-Orya-IN							ସେକେଣ୍ଡ୍		ମିନିଟ୍				ଘଣ୍ଟା		ପୂର୍ବାହ୍ନ/ଅପରାହ୍ନ	ସ. ର ଦିନ								ମାସ			ବର୍ଷ	ଯୁଗ			ସପ୍ତାହ
+17	ta,ta-IN,ta-LK,ta-MY,ta-SG,ta-Taml-IN							விநாடி		நிமிடம்				மணி		முற்பகல்/பிற்பகல்	வாரத்தின் நாள்								மாதம்			ஆண்டு	காலம்			வாரம்
+17	te,te-IN,te-Telu-IN							సెకను		నిమిషము				గంట		AM/PM	వారంలో రోజు								నెల			సంవత్సరం	యుగం			వారము
+17	kn,kn-IN,kn-Knda-IN							ಸೆಕೆಂಡ್		ನಿಮಿಷ				ಗಂಟೆ		AM/PM	ವಾರದ ದಿನ								ತಿಂಗಳು			ವರ್ಷ	ಯುಗ			ವಾರ
+17	ml,ml-IN,ml-Mlym-IN							സെക്കൻഡ്		മിനിറ്റ്				മണിക്കൂർ		AM/PM	ആഴ്ചയിലെ ദിവസം								മാസം			വർഷം	കാലഘട്ടം			ആഴ്ച
+17	si,si-LK,si-Sinh-LK							තත්පරය		මිනිත්තුව				පැය		පෙ.ව/ප.ව	සතියේ දිනය								මාසය			වර්ෂය	යුගය			සතිය
+17	th,th-TH,th-TH-u-nu-thai-x-lvariant-TH,th-Thai-TH							วินาที		นาที				ชั่วโมง		ช่วงวัน	วันของสัปดาห์								เดือน			ปี	สมัย			สัปดาห์
+17	lo,lo-LA,lo-Laoo-LA							ວິນາທີ		ນາທີ				ຊົ່ວໂມງ		ກ່ອນທ່ຽງ/ຫຼັງທ່ຽງ	ມື້ຂອງອາທິດ								ເດືອນ			ປີ	ສະໄໝ			ອາທິດ
+17	bo,bo-CN,bo-IN,bo-Tibt-CN							སྐར་ཆ།		སྐར་མ།				ཆུ་ཚོད་		Dayperiod	Day of the Week								ཟླ་བ་			ལོ།				Week
+17	dz,dz-BT,dz-Tibt-BT							སྐར་ཆཱ་		སྐར་མ				ཆུ་ཚོད		སྔ་ཆ/ཕྱི་ཆ་	བདུན་ཕྲག་གི་ཉིམ								ཟླ་ཝ་			ལོ	དུས་བསྐལ			བདུན་ཕྲག
+17	my,my-MM,my-Mymr-MM							စက္ကန့်		မိနစ်				နာရီ		နံနက်/ညနေ	နေ့								လ			နှစ်	ခေတ်			ပတ်
+17	ka,ka-GE,ka-Geor-GE							წამი		წუთი				საათი		დღის ნახევარი	კვირის დღე								თვე			წელი	ეპოქა			კვირა
+17	am,am-ET,am-Ethi-ET							ሰከንድ		ደቂቃ				ሰዓት		ጥዋት/ከሰዓት	አዘቦት								ወር			ዓመት	ዘመን			ሳምንት
+17	ti,ti-ER,ti-ET,ti-Ethi-ET							ካልኢት		ደቒቕ				ሰዓት		ቅድመ ፍርቂ-መዓልቲ/ድሕሪ ፍርቂ-መዓልቲ	መዓልቲ ናይ ሰሙን								ወርሒ			ዓመት	ዘመን			Week
+17	chr,chr-Cher-US,chr-US							ᎠᏎᏢ		ᎢᏯᏔᏬᏍᏔᏅ				ᏑᏟᎶᏓ		ᏌᎾᎴ/ᏒᎯᏱ	ᎢᎦ ᏕᎨᏌᏗᏒ								ᎧᎸᎢ			ᎤᏕᏘᏴᏌᏗᏒᎢ	ᏗᏓᎴᏂᏍᎬ			ᏒᎾᏙᏓᏆᏍᏗ
+17	km,km-KH,km-Khmr-KH							វិនាទី		នាទី				ម៉ោង		ព្រឹក/ល្ងាច	ថ្ងៃ​នៃ​សប្ដាហ៍								ខែ			ឆ្នាំ	សករាជ			សប្ដាហ៍
+17	sat,sat-IN,sat-Olck,sat-Olck-IN							ᱴᱤᱡ		ᱴᱤᱯᱤᱡ				ᱴᱟᱲᱟᱝ		ᱥᱮᱛᱟᱜ/ᱟᱹᱭᱩᱵ	ᱦᱟᱯᱛᱟ ᱨᱮᱭᱟᱜ ᱢᱟᱦᱟ								ᱪᱟᱸᱫᱚ			ᱥᱮᱨᱢᱟ/ᱵᱚᱪᱷᱚᱞᱨ	ᱡᱩᱜᱽ			ᱦᱟᱯᱛᱟ/ᱮᱢᱦᱟ
+17	shi,shi-MA,shi-Tfng,shi-Tfng-MA,zgh,zgh-MA,zgh-Tfng-MA							ⵜⴰⵙⵉⵏⵜ		ⵜⵓⵙⴷⵉⴷⵜ				ⵜⴰⵙⵔⴰⴳⵜ		ⵜⵉⵣⵉ ⴳ ⵡⴰⵙⵙ: ⵜⵉⴼⴰⵡⵜ/ⵜⴰⴷⴳⴳⵯⴰⵜ	ⴰⵙⵙ ⴳ ⵉⵎⴰⵍⴰⵙⵙ								ⴰⵢⵢⵓⵔ			ⴰⵙⴳⴳⵯⴰⵙ	ⵜⴰⵙⵓⵜ			ⵉⵎⴰⵍⴰⵙⵙ
+17	ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP,ja-Jpan-JP							秒		分				時		午前/午後	曜日								月			年	時代			週
+17	zh-HK,zh-Hant-HK,zh-Hant-MO,zh-MO							秒		分鐘				小時		上午/下午	星期幾								月			年	年代			星期
+17	yue,yue-CN,yue-HK,yue-Hant,yue-Hant-HK,zh-Hant,zh-Hant-TW,zh-TW							秒		分鐘				小時		上午/下午	週天								月			年	年代			週
+17	yue-Hans,yue-Hans-CN							秒		分钟				小时		上午/下午	周天								月			年	年代			周
+17	zh,zh-CN,zh-Hans,zh-Hans-CN,zh-Hans-HK,zh-Hans-MO,zh-Hans-SG,zh-SG							秒		分钟				小时		上午/下午	工作日								月			年	纪元			周
+17	ii,ii-CN,ii-Yiii-CN							ꇙ		ꃏ				ꄮꈉ		ꎸꄑ/ꁯꋒ	ꆏꑍ								ꆪ			ꈎ	ꃅꋊ			ꑭꆏ
+17	vai,vai-LR,vai-Vaii,vai-Vaii-LR							ꕧꕃꕧꕪ		ꕆꕇ				ꕌꕎ		Dayperiod	ꔨꕃꕮ ꔎꔒ								ꕪꖃ			ꕢꘋ				ꔨꔤꕃ
+17	ko,ko-KP,ko-KR,ko-Kore-KR							초		분				시		오전/오후	요일								월			년	연호			주
+17	ccp,ccp-BD,ccp-Cakm-BD,ccp-IN							𑄥𑄬𑄉𑄬𑄚𑄴		𑄟𑄨𑄚𑄨𑄖𑄴				𑄊𑄮𑄚𑄴𑄓		AM/PM	𑄥𑄛𑄴𑄖𑄢𑄴 𑄘𑄨𑄚𑄴								𑄟𑄏𑄴			𑄝𑄧𑄏𑄧𑄢𑄴	𑄡𑄪𑄇𑄴			𑄥𑄛𑄴𑄖
+17	ff-Adlm,ff-Adlm-BF,ff-Adlm-CM,ff-Adlm-GH,ff-Adlm-GM,ff-Adlm-GN,ff-Adlm-GW,ff-Adlm-LR,ff-Adlm-MR,ff-Adlm-NE,ff-Adlm-NG,ff-Adlm-SL,ff-Adlm-SN							𞤳𞤭𞤲𞤰𞤫𞤪𞤫		𞤸𞤮𞤶𞤮𞤥𞤢𞥄𞤪𞤫				𞤲𞥋𞤶𞤢𞤥𞤲𞥋𞤣𞤭		𞤀𞤎/𞤇𞤎	𞤻𞤢𞤤𞥆𞤢𞤤 𞤳𞤢 𞤴𞤮𞤲𞤼𞤫𞤪𞤫								𞤤𞤫𞤱𞤪𞤵			𞤸𞤭𞤼𞤢𞥄𞤲𞤣𞤫	𞤺𞤭𞤪𞤢𞤤			𞤴𞤮𞤲𞤼𞤫𞤪𞤫
+21	ewo,ewo-CM,ewo-Latn-CM							Akábəga		Enútɛn				Awola		Kírí / Ngəgógəle	Amǒs yá sɔ́ndɔ								Ngɔn			M̀bú	Abǒg			Sɔ́ndɔ
+21	mua,mua-CM,mua-Latn-CM							Cok comme ma laŋ tǝ biŋ		Cok comme ma laŋne				Cok comme		Dayperiod	Kǝsyil luma								Fĩi			Syii	Syii ma tãa			Luma
+21	guz,guz-KE,guz-Latn-KE							Esekendi		Edakika				Ensa		Mambia gose Morogoba	Rituko r’ewiki								Omotienyi			Omwaka	Ebiro			Omokubio
+21	vi,vi-Latn-VN,vi-VN							Giây		Phút				Giờ		SA/CH	ngày trong tuần								Tháng			Năm	thời đại			Tuần
+21	ksf,ksf-CM,ksf-Latn-CM							Háu		Mǝnít				Cámɛɛn		Sárúwá / Cɛɛ́nko	Mǝrú mǝ sɔ́ndǝ								Ŋwíí			Bǝk	Byámɛɛn			Sɔ́ndǝ
+21	rn,rn-BI,rn-Latn-BI							Isegonda		Umunota				Isaha		M.s/N.s	Iminsi y’iyinga								Ukwezi			Umwaka	Igihe			Indwi, Iyinga
+21	nd,nd-Latn-ZW,nd-ZW							Isekendi		Umuzuzu				Ihola		Dayperiod	Ilanga leviki								Inyangacale			Umnyaka				Iviki
+21	zu,zu-Latn-ZA,zu-ZA							Isekhondi		Iminithi				Ihora		AM/PM	Usuku evikini								Inyanga			Unyaka	Isikhathi			Iviki
+21	teo,teo-KE,teo-Latn-UG,teo-UG							Isekonde		Idakika				Esaa		TA/EB	Day of the Week								Elap			Ekan	Enzi			Ewiki
+21	saq,saq-KE,saq-Latn-KE							Isekondi		Idakika				Saai		TS/TP	Day of the Week								Lapa			Lari	Nyamata			Saipa napo
+21	sbp,sbp-Latn-TZ,sbp-TZ							Isekunde		Idakika				Ilisala		Uluhaavi lwa lusiku	Ulusiku lwa Lijuma								Mwesi			Mwakha	Uluhaavi lwa			Ilijuma
+21	lg,lg-Latn-UG,lg-UG							Kasikonda		Dakiika				Saawa		AM/PM	Lunaku lw’omu sabbiiti								Mwezi			Mwaka	Mulembe			Sabbiiti
+21	lu,lu-CD,lu-Latn-CD							Kasunsukusu		Kasunsu				Diba		Mutantshi wa diba	Dituku dia lubingu								Ngondo			Tshidimu	Tshipungu			Lubingu
+21	ff,ff-GN,ff-Latn,ff-Latn-BF,ff-Latn-CM,ff-Latn-GH,ff-Latn-GM,ff-Latn-GN,ff-Latn-GW,ff-Latn-LR,ff-Latn-MR,ff-Latn-NE,ff-Latn-NG,ff-Latn-SL,ff-Latn-SN,ff-SN							Majaango		Hoƴom				Waktu		Sahnga	Ñalɗi yontere								Lewru			Hitaande	Jamaanu			Yontere
+21	khq,khq-Latn-ML,khq-ML,ses,ses-Latn-ML,ses-ML							Miti		Miniti				Guuru		Adduha wala Aluula	Day of the Week								Handu			Jiiri	Zaman			Hebu
+21	dje,dje-Latn-NE,dje-NE,twq,twq-Latn-NE,twq-NE							Miti		Miniti				Guuru		Subbaahi/Zaarikay banda	Day of the Week								Handu			Jiiri	Zaman			Hebu
+21	nmg,nmg-CM,nmg-Latn-CM							Nyiɛl		Mpálâ				Wulā		Máná, Muó, Kugú, Bvul	Day of the Week								Ngwɛn			Mbvu	Pīl/Lahlɛ̄			Sɔ́ndɔ
+21	sg,sg-CF,sg-Latn-CF							Nzîna ngbonga		Ndurü ngbonga				Ngbonga		Na lâ	Bïkua								Nze			Ngû	Kùotângo			Dimâsi
+21	cgg,cgg-Latn-UG,cgg-UG,nyn,nyn-Latn-UG,nyn-UG							Obucweka/Esekendi		Edakiika				Shaaha		Nyomushana/nyekiro	Eizooba ry’okukora								Omwezi			Omwaka	Obunaku			Esande
+21	xog,xog-Latn-UG,xog-UG							Obutikitiki		Edakiika				Essawa		munkyo/Eigulo	Olunaka lwa sabiiti								Omwezi			Omwaka	Emulembe			Esabiiti
+21	lkt,lkt-Latn-US,lkt-US							Okpí		Owápȟe oȟʼáŋkȟo				Owápȟe		Dayperiod	Okó-aŋpétu								Wí			Ómakȟa				Okó
+21	az,az-AZ,az-Latn,az-Latn-AZ							Saniyə		Dəqiqə				Saat		AM/PM	Həftənin Günü								Ay			İl				Həftə
+21	dyo,dyo-Latn-SN,dyo-SN							Second		Minute				Hour		Bujom / Kalíim	Day of the Week								Fuleeŋ			Emit	Jamanay			Lóokuŋ
+21	ann,ann-Latn-NG,ann-NG,az-Cyrl,az-Cyrl-AZ,bgc,bgc-Deva-IN,bgc-IN,bho,bho-Deva-IN,bho-IN,ckb,ckb-Arab-IQ,ckb-IQ,ckb-IR,eo,eo-001,eo-Latn-001,frr,frr-DE,frr-Latn-DE,gv,gv-IM,gv-Latn-IM,haw,haw-Latn-US,haw-US,jgo,jgo-CM,jgo-Latn-CM,kkj,kkj-CM,kkj-Latn-CM,kl,kl-GL,kl-Latn-GL,kw,kw-GB,kw-Latn-GB,mdf,mdf-Cyrl-RU,mdf-RU,nds,nds-DE,nds-Latn-DE,nds-NL,oc,oc-ES,oc-FR,oc-Latn-FR,om,om-ET,om-KE,om-Latn-ET,pis,pis-Latn-SB,pis-SB,qu,qu-BO,qu-EC,qu-Latn-PE,qu-PE,raj,raj-Deva-IN,raj-IN,rw,rw-Latn-RW,rw-RW,smn,smn-FI,smn-Latn-FI,sms,sms-FI,sms-Latn-FI,tok,tok-001,tok-Latn-001,und,uz-Arab,uz-Arab-AF							Second		Minute				Hour		Dayperiod	Day of the Week								Month							Week
+21	mgo,mgo-CM,mgo-Latn-CM							Second		Minute				Hour		Dayperiod	anəg agu nkap								iməg			fituʼ				nkap
+21	nnh,nnh-CM,nnh-Latn-CM							Second		Minute				fʉ̀ʼ nèm		Dayperiod	ngàba láʼ								Month			ngùʼ	tsɔ́ fʉ̀ʼ			Week
+21	pa-Arab,pa-Arab-PK							Second		منٹ				گھنٹا		Dayperiod	ہفتے دا دن								مہينا			ورھا				ہفتہ
+21	mg,mg-Latn-MG,mg-MG							Segondra		Minitra				Ora		AM/PM	Day of the Week								Volana			Taona				Herinandro
+21	mfe,mfe-Latn-MU,mfe-MU							Segonn		Minit				Ler		Peryod dan lazourne	Zour lasemenn								Mwa			Lane	Lepok			Semenn
+21	seh,seh-Latn-MZ,seh-MZ							Segundo		Minuto				Hora		Dayperiod	Day of the Week								Mwezi			Chaka				Week
+21	es-DO							Segundo		Minuto				hora		a. m./p. m.	Día de la semana								Mes			Año				Semana
+21	ksh,ksh-DE,ksh-Latn-DE							Sekond		Menutt				Schtund		Daachteil	Wochedaach								Mohnd			Johr	Ähra			Woch
+21	fy,fy-Latn-NL,fy-NL							Sekonde		Minút				oere		AM/PM	dei van de wike								Moanne			Jier	Tiidsrin			Wike
+21	sn,sn-Latn-ZW,sn-ZW							Sekondi		Mineti				Awa		Dayperiod	Zuva revhiki								Mwedzi			Gore	Mukore			Vhiki
+21	bem,bem-Latn-ZM,bem-ZM							Sekondi		Mineti				Insa		Akasuba	Day of the Week								Umweshi			Umwaka	Inkulo			Umulungu
+21	mer,mer-KE,mer-Latn-KE							Sekondi		Ndagika				Ĩthaa		Mũthenya	Ntukũ ya ngũgĩ								Mweri			Mwaka	Ĩgita			Kiumia
+21	ebu,ebu-KE,ebu-Latn-KE							Sekondi		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Ivinda			Kiumia
+21	kln,kln-KE,kln-Latn-KE							Sekondit		Minitit				Sait		BE/KE	Betutab wikit								Arawet			Kenyit	Ibinta			Wikit
+21	lb,lb-LU,lb-Latn-LU							Sekonn		Minutt				Stonn		Dageshallschent	Wochendag								Mount			Joer	Epoch			Woch
+21	wae,wae-CH,wae-Latn-CH							Sekunda		Mínütta				Schtund		AM/PM	Wučetag								Mánet			Jár	Epoča			Wuča
+21	rof,rof-Latn-TZ,rof-TZ							Sekunde		Dakika				Isaa		Nkwaya	Mfiri a iwiki								Mweri			Muaka	Kacha			Iwiki
+21	dav,dav-KE,dav-Latn-KE							Sekunde		Dakika				Saa		KE/PE	Day of the Week								Mori			Mwaka	Ngelo			Juma
+21	bez,bez-Latn-TZ,bez-TZ							Sekunde		Dakika				Saa		Lwamelau	Sihudza kasi								Mwedzi			Mwaha	Amajira			Mlungu gumamfu
+21	kde,kde-Latn-TZ,kde-TZ							Sekunde		Dakika				Saa		Muhi/Chilo	Disiku dya lijuma								Mwedi			Mwaka	Mahiku			Lijuma
+21	ksb,ksb-Latn-TZ,ksb-TZ							Sekunde		Dakika				Saa		Namshii	Mwesiku za wiki								Ng’ezi			Ng’waka	Mishi			Niki
+21	jmc,jmc-Latn-TZ,jmc-TZ,rwk,rwk-Latn-TZ,rwk-TZ,vun,vun-Latn-TZ,vun-TZ							Sekunde		Dakyika				Saa		Mfiri o siku	Day of the Week								Mori			Maka	Kacha			Wiikyi
+21	luy,luy-KE,luy-Latn-KE							Sekunde		Idagika				Isaa		Vuche/Vwira	Mrisiza								Mweri			Muhiga	Rimenya			Risiza
+21	de,de-AT,de-BE,de-CH,de-DE,de-IT,de-LI,de-LU,de-Latn-DE							Sekunde		Minute				Stunde		Tageshälfte	Wochentag								Monat			Jahr	Epoche			Woche
+21	gsw,gsw-CH,gsw-FR,gsw-LI,gsw-Latn-CH							Sekunde		Minuute				Schtund		Tageshälfti	Wuchetag								Monet			Jaar	Epoche			Wuche
+21	ki,ki-KE,ki-Latn-KE							Sekunde		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Kĩhinda			Kiumia
+21	mas,mas-KE,mas-Latn-KE,mas-TZ							Sekunde		Oldákikaè				Ɛ́sáâ		Ɛnkakɛnyá/Ɛndámâ	Ɛnkɔ́lɔŋ ewíkî								Ɔlápà			Ɔlárì	Ɛnkátá			Ewíkî
+21	lag,lag-Latn-TZ,lag-TZ							Sekúunde		Dakíka				Sáa		Mpɨɨndɨ ja sikʉ	Sikʉ ya júma								Mweéri			Mwaáka	Mpɨɨndɨ			Wíiki
+21	ln,ln-AO,ln-CD,ln-CF,ln-CG,ln-Latn-CD							Sɛkɔ́ndɛ		Monúti				Ngonga		Eleko ya mokɔlɔ	Mokɔlɔ ya pɔ́sɔ								Sánzá			Mobú	Ntángo			Pɔ́sɔ
+21	ak,ak-GH,ak-Latn-GH							Sɛkɛnd		Sema				Dɔnhwer		Da bere	Dapɛn mu da								Bosome			Afe	Bere			Dapɛn
+21	pcm,pcm-Latn-NG,pcm-NG							Sẹ́kọn		Mínit				Awa		fọ mọ́nin fọ áftanun fọ ívnin fọ nait	Dè fọ wik								Mọnt			Yiẹ	Taim			Wik
+21	kab,kab-DZ,kab-Latn-DZ							Tasint		Tamrect				Tamert		n tufat / n tmeddit	Ussan n ddurt								Aggur			Aseggas	Tallit			Ddurt
+21	asa,asa-Latn-TZ,asa-TZ							Thekunde		Dakika				Thaa		Marango athiku	Thiku ya ndisha								Mweji			Mwaka	Edhi			Ndisha
+21	nus,nus-Latn-SS,nus-SS							Thɛkɛni		Minit				Thaak		Dayperiod	Ni̱n jokä								Pay			Ruɔ̱n	Gua̱a̱th Ruëc			Jiɔk
+21	tzm,tzm-Latn-MA,tzm-MA							Tusnat		Tusdat				Tasragt		Zdat azal/Deffir azal	Ass n Imalass								Ayur			Asseggas	Tallit			Imalass
+21	ig,ig-Latn-NG,ig-NG							Tịm kọm		Nkeji				Elekere		N’ụtụtụ/N’abalị	Ụbọchị izu								Ọnwa			Afọ	Agba			Izu
+21	ha,ha-GH,ha-Latn-NG,ha-NE,ha-NG							daƙiƙa		minti				awa		SF/YM	ranar mako								wata			shekara	zamani			mako
+21	su,su-ID,su-Latn,su-Latn-ID							detik		menit				jam		AM/PM	dinten dina saminggu								sasih			taun	éra			minggu
+21	id,id-ID,id-Latn-ID							detik		menit				jam		AM/PM	hari dalam seminggu								bulan			tahun	era			minggu
+21	jv,jv-ID,jv-Latn-ID							detik		menit				jam		isuk/wengi	dino sepekan								sasi			taun	era			pekan
+21	gd,gd-GB,gd-Latn-GB							diog		mionaid				uair a thìde		m/f	latha na seachdaine								mìos			bliadhna	linn			seachdain
+21	br,br-FR,br-Latn-FR							eilenn		munut				eur		AM/GM	deiz ar sizhun								miz			bloaz	amzervezh			sizhun
+21	cy,cy-GB,cy-Latn-GB							eiliad		munud				awr		AM/PM	diwrnod o’r wythnos								mis			blwyddyn	oes			wythnos
+21	bas,bas-CM,bas-Latn-CM							hìŋgeŋget		ŋget				ŋgɛŋ		njǎmùha	hìlɔ hi sɔndɛ̂								soŋ			ŋwìi	kèk			sɔndɛ̂
+21	mi,mi-Latn-NZ,mi-NZ							hēkona		meneti				hāora		i te ata/i te ahiahi/i te pō	rā o te wiki								marama			tau	takiwātanga			wiki
+21	so,so-DJ,so-ET,so-KE,so-Latn-SO,so-SO							ilbiriqsi		daqiiqad				Saacad		GH/GD	maalinta toddobaadka								Bil			Sannad	saman			Toddobaad
+21	mgh,mgh-Latn-MZ,mgh-MZ							isekunde		idakika				isaa		Dayperiod	nihuku no mwisho wa wiki								mweri			yaka	kal’lai			iwiki mocha
+21	vai-Latn,vai-Latn-LR							jaki-jaka		mini				hawa		Dayperiod	wikiyɛma tele								kalo			saŋ				wiki
+21	hu,hu-HU,hu-Latn-HU							másodperc		perc				óra		napszak	hét napja								hónap			év	éra			hét
+21	luo,luo-KE,luo-Latn-KE							nyiriri mar saa		dakika				saa		odieochieng’/otieno	ndalo mar juma								dwe			higa	ndalo			juma
+21	dua,dua-CM,dua-Latn-CM							píndí		ndɔkɔ				ŋgandɛ		epasi a búnyá	mínyá má disama								mɔ́di			mbú	póndá			disama
+21	wo,wo-Latn-SN,wo-SN							saa		simili				waxt		Sub/Ngo	bisu ayu-bis								weer			at	jamono			ayu-bis
+21	ms,ms-BN,ms-ID,ms-Latn-MY,ms-MY,ms-SG							saat		minit				jam		PG/PTG	Hari dalam Minggu								bulan			tahun	era			minggu
+21	tr,tr-CY,tr-Latn-TR,tr-TR							saniye		dakika				saat		ÖÖ/ÖS	haftanın günü								ay			yıl	çağ			hafta
+21	ku,ku-Latn-TR,ku-TR							saniye		deqîqe				saet		BN/PN	roja hefteyê								meh			sal	serdem			hefte
+21	hi-Latn,hi-Latn-IN							second		minute				ghanta		AM/PM	Week kaa din								mahina			saal	era			hafta
+21	en,en-AE,en-AS,en-BI,en-GU,en-IN,en-Latn-US,en-MH,en-MP,en-PH,en-PR,en-UM,en-US,en-US-POSIX,en-VI							second		minute				hour		AM/PM	day of the week								month			year	era			week
+21	en-CA							second		minute				hour		a.m./p.m.	day of the week								month			year	era			week
+21	en-001,en-150,en-AG,en-AI,en-AT,en-AU,en-BB,en-BE,en-BM,en-BS,en-BW,en-BZ,en-CC,en-CH,en-CK,en-CM,en-CX,en-CY,en-DE,en-DG,en-DK,en-DM,en-ER,en-FI,en-FJ,en-FK,en-FM,en-GB,en-GD,en-GG,en-GH,en-GI,en-GM,en-GY,en-HK,en-IE,en-IL,en-IM,en-IO,en-JE,en-JM,en-KE,en-KI,en-KN,en-KY,en-LC,en-LR,en-LS,en-MG,en-MO,en-MS,en-MT,en-MU,en-MV,en-MW,en-MY,en-NA,en-NF,en-NG,en-NL,en-NR,en-NU,en-NZ,en-PG,en-PK,en-PN,en-PW,en-RW,en-SB,en-SC,en-SD,en-SE,en-SG,en-SH,en-SI,en-SL,en-SS,en-SX,en-SZ,en-TC,en-TK,en-TO,en-TT,en-TV,en-TZ,en-UG,en-VC,en-VG,en-VU,en-WS,en-ZA,en-ZM,en-ZW							second		minute				hour		am/pm	day of the week								month			year	era			week
+21	fr,fr-BE,fr-BF,fr-BI,fr-BJ,fr-BL,fr-CA,fr-CD,fr-CF,fr-CG,fr-CH,fr-CI,fr-CM,fr-DJ,fr-DZ,fr-FR,fr-GA,fr-GF,fr-GN,fr-GP,fr-GQ,fr-HT,fr-KM,fr-LU,fr-Latn-FR,fr-MA,fr-MC,fr-MF,fr-MG,fr-ML,fr-MQ,fr-MR,fr-MU,fr-NC,fr-NE,fr-PF,fr-PM,fr-RE,fr-RW,fr-SC,fr-SN,fr-SY,fr-TD,fr-TG,fr-TN,fr-VU,fr-WF,fr-YT							seconde		minute				heure		cadran	jour de la semaine								mois			année	ère			semaine
+21	nl,nl-AW,nl-BE,nl-BQ,nl-CW,nl-Latn-NL,nl-NL,nl-SR,nl-SX							seconde		minuut				uur		a.m./p.m.	dag van de week								maand			jaar	tijdperk			week
+21	it,it-CH,it-IT,it-Latn-IT,it-SM,it-VA							secondo		minuto				ora		AM/PM	giorno della settimana								mese			anno	era			settimana
+21	fur,fur-IT,fur-Latn-IT							secont		minût				ore		toc dal dì	dì de setemane								mês			an	ere			setemane
+21	ia,ia-001,ia-Latn-001							secunda		minuta				hora		AM/PM	die del septimana								mense			anno	era			septimana
+21	rm,rm-CH,rm-Latn-CH							secunda		minuta				ura		mesadad dal di	di da l’emna								mais			onn	epoca			emna
+21	ro,ro-Latn-RO,ro-MD,ro-RO							secundă		minut				oră		a.m/p.m.	ziua din săptămână								lună			an	eră			săptămână
+21	ca,ca-AD,ca-ES,ca-ES-VALENCIA,ca-FR,ca-IT,ca-Latn-ES							segon		minut				hora		a. m./p. m.	dia de la setmana								mes			any	era			setmana
+21	pt,pt-BR,pt-Latn-BR							segundo		minuto				hora		AM/PM	dia da semana								mês			ano	era			semana
+21	gl,gl-ES,gl-Latn-ES							segundo		minuto				hora		a.m./p.m.	día da semana								mes			ano	era			semana
+21	es-419,es-BR,es-BZ,es-CU,es-HN,es-MX,es-NI,es-PA,es-PE,es-PR,es-PY,es-UY,es-VE							segundo		minuto				hora		a.m./p.m.	día de la semana								mes			año	era			semana
+21	es,es-AR,es-BO,es-CL,es-CO,es-CR,es-EA,es-EC,es-ES,es-GQ,es-GT,es-IC,es-Latn-ES,es-PH,es-SV,es-US							segundo		minuto				hora		a. m./p. m.	día de la semana								mes			año	era			semana
+21	pt-AO,pt-CH,pt-CV,pt-GQ,pt-GW,pt-LU,pt-MO,pt-MZ,pt-PT,pt-ST,pt-TL							segundo		minuto				hora		am/pm	dia da semana								mês			ano	era			semana
+21	ceb,ceb-Latn-PH,ceb-PH							segundo		minuto				oras		AM/PM	adlaw sa semana								buwan			tuig	panahon			semana
+21	fil,fil-Latn-PH,fil-PH							segundo		minuto				oras		AM/PM	araw ng linggo								buwan			taon	panahon			linggo
+21	eu,eu-ES,eu-Latn-ES							segundoa		minutua				ordua		AM/PM	asteguna								hilabetea			urtea	aroa			astea
+21	ast,ast-ES,ast-Latn-ES							segundu		minutu				hora		periodu del día	día de la selmana								mes			añu	era			selmana
+21	sc,sc-IT,sc-Latn-IT							segundu		minutu				ora		AM/PM	die de sa chida								mese			annu	era			chida
+21	yrl,yrl-BR,yrl-Latn-BR							segũdu		minutu				hura		AM/PM	ara sẽmãna suí								yasí			akayú	era			sẽmãna
+21	yrl-CO,yrl-VE							segũdu		minutu				hura		a. m./p. m.	ara sẽmãna suí								yasí			akayú	era			sẽmãna
+21	kgp,kgp-BR,kgp-Latn-BR							segũno		mĩnũtu				óra		AM/PM	simỹnỹ kurã ũ kã								kysã			prỹg	vãsỹ			simỹnỹ
+21	ee,ee-GH,ee-Latn-GH,ee-TG							sekend		aɖabaƒoƒo				gaƒoƒo		ŋkekea me	kɔsiɖa me ŋkeke								ɣleti			ƒe	ŋɔli			kɔsiɖa ɖeka
+21	mt,mt-Latn-MT,mt-MT							sekonda		minuta				siegħa		AM/PM	jum tal-ġimgħa								xahar			Sena				ġimgħa
+21	af,af-Latn-ZA,af-NA,af-ZA							sekonde		minuut				uur		vm./nm.	dag van die week								maand			jaar	era			week
+21	kam,kam-KE,kam-Latn-KE							sekondi		Ndatĩka				Saa		Ĩyakwakya/Ĩyawĩoo	Kyumwanĩ								Mwai			Mwaka	Ĩvinda			Kyumwa
+21	bm,bm-Latn-ML,bm-ML							sekondi		miniti				lɛrɛ		sɔgɔma/tile/wula/su	Day of the Week								kalo			san	tile			dɔgɔkun
+21	sq,sq-AL,sq-Latn-AL,sq-MK,sq-XK							sekondë		minutë				orë		paradite/pasdite	ditë e javës								muaj			vit	erë			javë
+21	to,to-Latn-TO,to-TO							sekoni		miniti				houa		AM/PM	ʻaho ʻo e uike								māhina			taʻu	kuonga			uike
+21	sr-Latn,sr-Latn-ME,sr-Latn-RS,sr-Latn-XK							sekund		minut				sat		AM/PM	dan u nedelji								mesec			godina	era			nedelja
+21	sr-Latn-BA							sekund		minut				sat		prije podne/po podne	dan u sedmici								mjesec			godina	era			sedmica
+21	da,da-DK,da-GL,da-Latn-DK							sekund		minut				time		AM/PM	ugedag								måned			år	æra			uge
+21	sv,sv-AX,sv-FI,sv-Latn-SE,sv-SE							sekund		minut				timme		fm/em	veckodag								månad			år	era			vecka
+21	et,et-EE,et-Latn-EE							sekund		minut				tund		enne/pärast lõunat	nädalapäev								kuu			aasta	ajastu			nädal
+21	nb,nb-Latn-NO,nb-NO,nb-SJ,no,no-Latn-NO,no-NO							sekund		minutt				time		a.m./p.m.	ukedag								måned			år	tidsalder			uke
+21	nn,nn-Latn-NO,nn-NO							sekund		minutt				time		a.m./p.m.	vekedag								månad			år	tidsalder			veke
+21	fo,fo-DK,fo-FO,fo-Latn-FO							sekund		minuttur				tími		AM/PM	vikudagur								mánaður			ár	tíðarrokning			vika
+21	se,se-Latn-NO,se-NO,se-SE							sekunda		minuhtta				diibmu		beaivi ráidodássi	váhkkubeaivi								mánnu			jáhki	éra			váhkku
+21	se-FI							sekunda		minuhtta				diibmu		ib/eb	vahkkobeaivi								mánnu			jahki	áigodat			vahkku
+21	pl,pl-Latn-PL,pl-PL							sekunda		minuta				godzina		rano / po południu / wieczorem	dzień tygodnia								miesiąc			rok	era			tydzień
+21	dsb,dsb-DE,dsb-Latn-DE							sekunda		minuta				góźina		połojca dnja	źeń tyźenja								mjasec			lěto	epocha			tyźeń
+21	cs,cs-CZ,cs-Latn-CZ							sekunda		minuta				hodina		část dne	den v týdnu								měsíc			rok	letopočet			týden
+21	hsb,hsb-DE,hsb-Latn-DE							sekunda		minuta				hodźina		połojca dnja	dźeń tydźenja								měsac			lěto	doba			tydźeń
+21	hr,hr-BA,hr-HR,hr-Latn-HR							sekunda		minuta				sat		AM/PM	dan u tjednu								mjesec			godina	era			tjedan
+21	bs,bs-BA,bs-Latn,bs-Latn-BA							sekunda		minuta				sat		prijepodne/poslijepodne	dan u sedmici								mjesec			godina	era			sedmica
+21	sl,sl-Latn-SI,sl-SI							sekunda		minuta				ura		dop/pop	dan v tednu								mesec			leto	doba			teden
+21	sk,sk-Latn-SK,sk-SK							sekunda		minúta				hodina		AM/PM	deň týždňa								mesiac			rok	letopočet			týždeň
+21	sw,sw-KE,sw-Latn-TZ,sw-TZ,sw-UG							sekunde		dakika				saa		AM/PM	siku ya wiki								mwezi			mwaka	enzi			wiki
+21	sw-CD							sekunde		dakika				saa		Muda wa siku	Siku ya juma								mwezi			mwaka	Wakati			Juma
+21	lv,lv-LV,lv-Latn-LV							sekundes		minūtes				stundas		priekšpusdienā/pēcpusdienā	nedēļas diena								mēnesis			gads	ēra			nedēļa
+21	lt,lt-LT,lt-Latn-LT							sekundė		minutė				valanda		iki pietų / po pietų	savaitės diena								mėnuo			metai	era			savaitė
+21	tk,tk-Latn-TM,tk-TM							sekunt		minut				sagat		günortadan öň/günortadan soň	hepdäniň güni								aý			ýyl	era			hepde
+21	fi,fi-FI,fi-Latn-FI							sekunti		minuutti				tunti		vuorokaudenaika	viikonpäivä								kuukausi			vuosi	aikakausi			viikko
+21	is,is-IS,is-Latn-IS							sekúnda		mínúta				klukkustund		f.h./e.h.	vikudagur								mánuður			ár	tímabil			vika
+21	kea,kea-CV,kea-Latn-CV							sigundu		minutu				ora		am/pm	dia di simana								mes			anu	era			simana
+21	ga,ga-GB,ga-IE,ga-Latn-IE							soicind		nóiméad				uair		a.m./p.m.	lá den tseachtain								mí			bliain	ré			seachtain
+21	uz,uz-AF,uz-Latn,uz-Latn-UZ,uz-UZ							soniya		daqiqa				soat		TO/TK	hafta kuni								oy			yil	era			hafta
+21	yav,yav-CM,yav-Latn-CM							síkɛn		minít				kisikɛl,		kiɛmɛ́ɛm,kisɛ́ndɛ	metúk mɔ́sɔ́ndiɛ								oóli			yɔɔŋ	kipéŋén			sɔ́ndiɛ
+21	agq,agq-CM,agq-Latn-CM							sɛkɔ̀n		menè				tàm		â tsɨ̀	tsuʔu mɨ̀ èwɨ̄n								ndzɔŋ			kɨnûm	kɨtîgh			ewɨn
+21	shi-Latn,shi-Latn-MA							tasint		tusdidt				tasragt		tizi g wass: tifawt / tadggʷat	ass g imalass								ayyur			asggʷas	tasut			imalass
+21	xh,xh-Latn-ZA,xh-ZA							umzuzwana		umzuzu				iyure		Kusasa/Emva kwemini	usuku lweveki								inyanga			unyaka	ixesha leminyaka			iveki
+21	yo-BJ							Ìsɛ́jú Ààyá		Ìsɛ́jú				Wákàtí		Àárɔ̀/ɔ̀sán	Ɔjɔ́ tó wà láàárín ɔ̀sɛ̀								Osù			Ɔdún	sáà			Ɔ̀sɛ̀
+21	yo,yo-Latn-NG,yo-NG							Ìsẹ́jú Ààyá		Ìsẹ́jú				Wákàtí		Àárọ̀/ọ̀sán	Ọjọ́ tó wà láàárín ọ̀sẹ̀								Osù			Ọdún	sáà			Ọ̀sẹ̀
+21	naq,naq-Latn-NA,naq-NA							ǀGâub		Haib				Iiri		ǁgoas/ǃuis	Wekheb tsees								ǁKhâb			Kurib	ǁAeǃgâs			Wekheb
+21	el,el-CY,el-GR,el-Grek-GR,el-POLYTON							δευτερόλεπτο		λεπτό				ώρα		π.μ./μ.μ.	καθημερινή								μήνας			έτος	περίοδος			εβδομάδα
+21	os,os-Cyrl-GE,os-GE,os-RU							Секунд		Минут				Сахат		Боны период	Къуырийы бон								Мӕй			Аз	Дуг			Къуыри
+21	uz-Cyrl,uz-Cyrl-UZ							Сония		Дақиқа				Соат		Кун вақти	Ҳафта куни								Ой			Йил	Эра			Ҳафта
+21	sah,sah-Cyrl-RU,sah-RU							Сөкүүндэ		Мүнүүтэ				Чаас		ЭИ/ЭК	Нэдиэлэ күнэ								Ый			Сыл	Ээрэ			Нэдиэлэ
+21	ce,ce-Cyrl-RU,ce-RU							секунд		минот				сахьт		делкъал тӀехьа	кӀиранан де								бутт			шо	мур			кӀира
+21	sr,sr-BA,sr-CS,sr-Cyrl,sr-Cyrl-ME,sr-Cyrl-RS,sr-Cyrl-XK,sr-ME,sr-RS							секунд		минут				сат		AM/PM	дан у недељи								месец			година	ера			недеља
+21	sr-Cyrl-BA							секунд		минут				сат		прије подне/по подне	дан у седмици								мјесец			година	ера			седмица
+21	bs-Cyrl,bs-Cyrl-BA							секунд		минут				сат		прије подне/послије подне	дан у седмици								мјесец			година	ера			седмица
+21	kk,kk-Cyrl-KZ,kk-KZ							секунд		минут				сағат		АМ/РМ	апта күні								ай			жыл	дәуір			апта
+21	cv,cv-Cyrl-RU,cv-RU							секунд		минут				сехет		AM/PM	эрнери кун								уйӑх			ҫул	эра			эрне
+21	tt,tt-Cyrl-RU,tt-RU							секунд		минут				сәгать		AM/PM	атна көне								ай			ел	эра			атна
+21	mn,mn-Cyrl-MN,mn-MN							секунд		минут				цаг		ү.ө./ү.х.	гараг								сар			жил	эрин			долоо хоног
+21	ky,ky-Cyrl-KG,ky-KG							секунд		мүнөт				саат		ТЧ/ТК	аптанын күнү								ай			жыл	заман			апта
+21	ru,ru-BY,ru-Cyrl-RU,ru-KG,ru-KZ,ru-MD,ru-RU,ru-UA							секунда		минута				час		AM/PM	день недели								месяц			год	эра			неделя
+21	bg,bg-BG,bg-Cyrl-BG							секунда		минута				час		пр.об./сл.об.	ден от седмицата								месец			година	ера			седмица
+21	mk,mk-Cyrl-MK,mk-MK							секунда		минута				час		претпладне/попладне	ден од неделата								месец			година	ера			седмица
+21	uk,uk-Cyrl-UA,uk-UA							секунда		хвилина				година		дп/пп	день тижня								місяць			рік	ера			тиждень
+21	be,be-BY,be-Cyrl-BY,be-TARASK							секунда		хвіліна				гадзіна		AM/PM	дзень тыдня								месяц			год	эра			тыд
+21	tg,tg-Cyrl-TJ,tg-TJ							сония		дақиқа				соат		AM/PM	рӯзи ҳафта								моҳ			сол	мабдаи таърих			ҳафта
+21	hy,hy-AM,hy-Armn-AM							վայրկյան		րոպե				ժամ		ԿԱ/ԿՀ	շաբաթվա օր								ամիս			տարի	թվարկություն			շաբաթ
+21	yi,yi-001,yi-Hebr-001							סעקונדע		מינוט				שעה		Dayperiod	טאָג אין דער וואך								מאנאַט			יאָר	תקופֿה			וואך
+21	he,he-Hebr-IL,he-IL							שנייה		דקה				שעה		לפנה״צ/אחה״צ	יום בשבוע								חודש			שנה	תקופה			שבוע
+21	ar,ar-001,ar-AE,ar-Arab-EG,ar-BH,ar-DJ,ar-DZ,ar-EG,ar-EH,ar-ER,ar-IL,ar-IQ,ar-JO,ar-KM,ar-KW,ar-LB,ar-LY,ar-MA,ar-MR,ar-OM,ar-PS,ar-QA,ar-SA,ar-SD,ar-SO,ar-SS,ar-SY,ar-TD,ar-TN,ar-YE							الثواني		الدقائق				الساعات		ص/م	اليوم								الشهر			السنة	العصر			الأسبوع
+21	ps,ps-AF,ps-Arab-AF,ps-PK							ثانيه		دقيقه				ساعت		ورځ شېبه	د اونۍ ورځ								مياشت			کال	پېر			اونۍ
+21	fa,fa-AF,fa-Arab-IR,fa-IR							ثانیه		دقیقه				ساعت		ق.ظ/ب.ظ	روز هفته								ماه			سال	دوره			هفته
+21	mzn,mzn-Arab-IR,mzn-IR							ثانیه		دقیقه				ساعِت		صواحی/ظُر	هفته‌ی ِروز								ماه			سال	تقویم			هفته
+21	lrc,lrc-Arab-IR,lrc-IQ,lrc-IR							ثانیە		دئیقە				ساأت		گات روٙز	روٙز ھأفتە								ما			سال	سأرۉ			ھأفتە
+21	ks,ks-Arab,ks-Arab-IN,ks-IN							سؠکَنڈ		مِنَٹ				گٲنٹہٕ		صُبح/راتھ	ہفتُک دۄہ								رؠتھ			ؤری	دور			ہفتہٕ
+21	sd,sd-Arab,sd-Arab-PK,sd-IN,sd-PK							سيڪنڊ		منٽ				ڪلاڪ		صبح/شام	هفتي جو ڏينهن								مهينو			سال	دور			هفتو
+21	ur-IN							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	دور			ہفتہ
+21	ur,ur-Arab-PK,ur-PK							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	عہد			ہفتہ
+21	ug,ug-Arab-CN,ug-CN							سېكۇنت		مىنۇت				سائەت		چۈشتىن بۇرۇن/چۈشتىن كېيىن	ھەپتە كۈنلىرى								ئاي			يىل	مىلادىيە			ھەپتە
+21	sa,sa-Deva-IN,sa-IN							क्षण		निमेष				होरा		पूर्वाह्न/अपराह्न	सप्ताहस्य दिनं								मास:			वर्ष:	युग			सप्ताह:
+21	doi,doi-Deva-IN,doi-IN							सकैंट		मिंट्‌ट				घैंटा		सवेर/बा.दपै.	हफ्ते दा दिन								म्हीना			ब’रा	जुग			हफ्ता
+21	ks-Deva,ks-Deva-IN							सेकंड		मिनट				गनटि		AM/PM	हफ़तूक दोह								माह			वरीह	दोर			हफ़ति
+21	hi,hi-Deva-IN,hi-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताह का दिन								माह			वर्ष	युग			सप्ताह
+21	mai,mai-Deva-IN,mai-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताहक दिन								महीना			वर्ष	महीना केर सप्ताह			सप्ताह
+21	mr,mr-Deva-IN,mr-IN							सेकंद		मिनिट				तास		AM/PM	आठवड्याचा दिवस								महिना			वर्ष	युग			आठवडा
+21	kok,kok-Deva-IN,kok-IN							सेकंद		मिनीट				वर		AM/PM	सप्तकाचो दीस								म्हयनो			वर्स	शक			सप्तक
+21	sd-Deva,sd-Deva-IN							सेकिंडु		मिंटु				कलाक		दीं॒हुं/ रातु	हफ्ते जो दीं॒हुं								महिनो			साल	दौर			हफ्तो
+21	brx,brx-Deva-IN,brx-IN							सेकेण्ड		मिनित				घन्टा		फुं/बेलासे	सप्थाहनि सान								दान			बोसोर	मुगा			सप्थाह
+21	ne,ne-Deva-NP,ne-IN,ne-NP							सेकेन्ड		मिनेट				घण्टा		पूर्वाह्न / अपराह्न	हप्ताको बार								महिना			वर्ष	काल			हप्ता
+21	as,as-Beng-IN,as-IN							ছেকেণ্ড		মিনিট				ঘণ্টা		পূৰ্বাহ্ন/অপৰাহ্ন	সপ্তাহৰ দিন								মাহ			বছৰ	যুগ			সপ্তাহ
+21	mni,mni-Beng,mni-Beng-IN,mni-IN							সেকেণ্ড		মিনট				পুং		এ এম/পি এম	চয়োলগী নুমিৎ								থা			চহী	চক			চয়োল
+21	bn,bn-BD,bn-Beng-BD,bn-IN							সেকেন্ড		মিনিট				ঘণ্টা		AM/PM	সপ্তাহের দিন								মাস			বছর	যুগ			সপ্তাহ
+21	pa,pa-Guru,pa-Guru-IN,pa-IN,pa-PK							ਸਕਿੰਟ		ਮਿੰਟ				ਘੰਟਾ		ਪੂ.ਦੁ./ਬਾ.ਦੁ.	ਹਫ਼ਤੇ ਦਾ ਦਿਨ								ਮਹੀਨਾ			ਸਾਲ	ਸੰਮਤ			ਹਫ਼ਤਾ
+21	gu,gu-Gujr-IN,gu-IN							સેકન્ડ		મિનિટ				કલાક		AM/PM	અઠવાડિયાનો દિવસ								મહિનો			વર્ષ	યુગ			અઠવાડિયું
+21	or,or-IN,or-Orya-IN							ସେକେଣ୍ଡ୍		ମିନିଟ୍				ଘଣ୍ଟା		ପୂର୍ବାହ୍ନ/ଅପରାହ୍ନ	ସ. ର ଦିନ								ମାସ			ବର୍ଷ	ଯୁଗ			ସପ୍ତାହ
+21	ta,ta-IN,ta-LK,ta-MY,ta-SG,ta-Taml-IN							விநாடி		நிமிடம்				மணி		முற்பகல்/பிற்பகல்	வாரத்தின் நாள்								மாதம்			ஆண்டு	காலம்			வாரம்
+21	te,te-IN,te-Telu-IN							సెకను		నిమిషము				గంట		AM/PM	వారంలో రోజు								నెల			సంవత్సరం	యుగం			వారము
+21	kn,kn-IN,kn-Knda-IN							ಸೆಕೆಂಡ್		ನಿಮಿಷ				ಗಂಟೆ		AM/PM	ವಾರದ ದಿನ								ತಿಂಗಳು			ವರ್ಷ	ಯುಗ			ವಾರ
+21	ml,ml-IN,ml-Mlym-IN							സെക്കൻഡ്		മിനിറ്റ്				മണിക്കൂർ		AM/PM	ആഴ്ചയിലെ ദിവസം								മാസം			വർഷം	കാലഘട്ടം			ആഴ്ച
+21	si,si-LK,si-Sinh-LK							තත්පරය		මිනිත්තුව				පැය		පෙ.ව/ප.ව	සතියේ දිනය								මාසය			වර්ෂය	යුගය			සතිය
+21	th,th-TH,th-TH-u-nu-thai-x-lvariant-TH,th-Thai-TH							วินาที		นาที				ชั่วโมง		ช่วงวัน	วันของสัปดาห์								เดือน			ปี	สมัย			สัปดาห์
+21	lo,lo-LA,lo-Laoo-LA							ວິນາທີ		ນາທີ				ຊົ່ວໂມງ		ກ່ອນທ່ຽງ/ຫຼັງທ່ຽງ	ມື້ຂອງອາທິດ								ເດືອນ			ປີ	ສະໄໝ			ອາທິດ
+21	bo,bo-CN,bo-IN,bo-Tibt-CN							སྐར་ཆ།		སྐར་མ།				ཆུ་ཚོད་		Dayperiod	Day of the Week								ཟླ་བ་			ལོ།				Week
+21	dz,dz-BT,dz-Tibt-BT							སྐར་ཆཱ་		སྐར་མ				ཆུ་ཚོད		སྔ་ཆ/ཕྱི་ཆ་	བདུན་ཕྲག་གི་ཉིམ								ཟླ་ཝ་			ལོ	དུས་བསྐལ			བདུན་ཕྲག
+21	my,my-MM,my-Mymr-MM							စက္ကန့်		မိနစ်				နာရီ		နံနက်/ညနေ	နေ့								လ			နှစ်	ခေတ်			ပတ်
+21	ka,ka-GE,ka-Geor-GE							წამი		წუთი				საათი		დღის ნახევარი	კვირის დღე								თვე			წელი	ეპოქა			კვირა
+21	am,am-ET,am-Ethi-ET							ሰከንድ		ደቂቃ				ሰዓት		ጥዋት/ከሰዓት	አዘቦት								ወር			ዓመት	ዘመን			ሳምንት
+21	ti,ti-ER,ti-ET,ti-Ethi-ET							ካልኢት		ደቒቕ				ሰዓት		AM/PM	መዓልቲ ናይ ሰሙን								ወርሒ			ዓመት	ዘመን			ሰሙን
+21	chr,chr-Cher-US,chr-US							ᎠᏎᏢ		ᎢᏯᏔᏬᏍᏔᏅ				ᏑᏟᎶᏓ		ᏌᎾᎴ/ᏒᎯᏱ	ᎢᎦ ᏕᎨᏌᏗᏒ								ᎧᎸᎢ			ᎤᏕᏘᏴᏌᏗᏒᎢ	ᏗᏓᎴᏂᏍᎬ			ᏒᎾᏙᏓᏆᏍᏗ
+21	km,km-KH,km-Khmr-KH							វិនាទី		នាទី				ម៉ោង		ព្រឹក/ល្ងាច	ថ្ងៃ​នៃ​សប្ដាហ៍								ខែ			ឆ្នាំ	សករាជ			សប្ដាហ៍
+21	sat,sat-IN,sat-Olck,sat-Olck-IN							ᱴᱤᱨᱤᱡ		ᱴᱤᱯᱤᱡ				ᱴᱟᱲᱟᱝ		ᱥᱮᱛᱟᱜ/ᱟᱹᱭᱩᱵ	ᱦᱟᱯᱛᱟ ᱨᱮᱭᱟᱜ ᱢᱟᱦᱟ								ᱪᱟᱸᱫᱚ			ᱥᱮᱨᱢᱟ/ᱵᱚᱪᱷᱚᱞᱨ	ᱡᱩᱜᱽ			ᱦᱟᱯᱛᱟ/ᱮᱢᱦᱟ
+21	shi,shi-MA,shi-Tfng,shi-Tfng-MA,zgh,zgh-MA,zgh-Tfng-MA							ⵜⴰⵙⵉⵏⵜ		ⵜⵓⵙⴷⵉⴷⵜ				ⵜⴰⵙⵔⴰⴳⵜ		ⵜⵉⵣⵉ ⴳ ⵡⴰⵙⵙ: ⵜⵉⴼⴰⵡⵜ/ⵜⴰⴷⴳⴳⵯⴰⵜ	ⴰⵙⵙ ⴳ ⵉⵎⴰⵍⴰⵙⵙ								ⴰⵢⵢⵓⵔ			ⴰⵙⴳⴳⵯⴰⵙ	ⵜⴰⵙⵓⵜ			ⵉⵎⴰⵍⴰⵙⵙ
+21	ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP,ja-Jpan-JP							秒		分				時		午前/午後	曜日								月			年	時代			週
+21	zh-HK,zh-Hant-HK,zh-Hant-MO,zh-MO							秒		分鐘				小時		上午/下午	星期幾								月			年	年代			星期
+21	yue,yue-CN,yue-HK,yue-Hant,yue-Hant-HK,zh-Hant,zh-Hant-TW,zh-TW							秒		分鐘				小時		上午/下午	週天								月			年	年代			週
+21	yue-Hans,yue-Hans-CN							秒		分钟				小时		上午/下午	周天								月			年	年代			周
+21	zh,zh-CN,zh-Hans,zh-Hans-CN,zh-Hans-HK,zh-Hans-MO,zh-Hans-SG,zh-SG							秒		分钟				小时		上午/下午	工作日								月			年	纪元			周
+21	ii,ii-CN,ii-Yiii-CN							ꇙ		ꃏ				ꄮꈉ		ꎸꄑ/ꁯꋒ	ꆏꑍ								ꆪ			ꈎ	ꃅꋊ			ꑭꆏ
+21	vai,vai-LR,vai-Vaii,vai-Vaii-LR							ꕧꕃꕧꕪ		ꕆꕇ				ꕌꕎ		Dayperiod	ꔨꕃꕮ ꔎꔒ								ꕪꖃ			ꕢꘋ				ꔨꔤꕃ
+21	ko,ko-KP,ko-KR,ko-Kore-KR							초		분				시		오전/오후	요일								월			년	연호			주
+21	ccp,ccp-BD,ccp-Cakm-BD,ccp-IN							𑄥𑄬𑄉𑄬𑄚𑄴		𑄟𑄨𑄚𑄨𑄖𑄴				𑄊𑄮𑄚𑄴𑄓		AM/PM	𑄥𑄛𑄴𑄖𑄢𑄴 𑄘𑄨𑄚𑄴								𑄟𑄏𑄴			𑄝𑄧𑄏𑄧𑄢𑄴	𑄡𑄪𑄇𑄴			𑄥𑄛𑄴𑄖
+21	ff-Adlm,ff-Adlm-BF,ff-Adlm-CM,ff-Adlm-GH,ff-Adlm-GM,ff-Adlm-GN,ff-Adlm-GW,ff-Adlm-LR,ff-Adlm-MR,ff-Adlm-NE,ff-Adlm-NG,ff-Adlm-SL,ff-Adlm-SN							𞤳𞤭𞤲𞤰𞤫𞤪𞤫		𞤸𞤮𞤶𞤮𞤥𞤢𞥄𞤪𞤫				𞤲𞤶𞤢𞤥𞤣𞤭		𞤀𞤎/𞤇𞤎	𞤻𞤢𞤤𞤢𞥄𞤲𞤣𞤫 𞤲𞤣𞤫𞤪 𞤴𞤮𞤲𞤼𞤫𞤪𞤫								𞤤𞤫𞤱𞤪𞤵			𞤸𞤭𞤼𞤢𞥄𞤲𞤣𞤫	𞤺𞤭𞤪𞤢𞤤			𞤴𞤮𞤲𞤼𞤫𞤪𞤫
+25	ewo,ewo-CM,ewo-Latn-CM							Akábəga		Enútɛn				Awola		Kírí / Ngəgógəle	Amǒs yá sɔ́ndɔ								Ngɔn			M̀bú	Abǒg			Sɔ́ndɔ
+25	mua,mua-CM,mua-Latn-CM							Cok comme ma laŋ tǝ biŋ		Cok comme ma laŋne				Cok comme		Dayperiod	Kǝsyil luma								Fĩi			Syii	Syii ma tãa			Luma
+25	guz,guz-KE,guz-Latn-KE							Esekendi		Edakika				Ensa		Mambia gose Morogoba	Rituko r’ewiki								Omotienyi			Omwaka	Ebiro			Omokubio
+25	vi,vi-Latn-VN,vi-VN							Giây		Phút				Giờ		SA/CH	ngày trong tuần								Tháng			Năm	thời đại			Tuần
+25	ksf,ksf-CM,ksf-Latn-CM							Háu		Mǝnít				Cámɛɛn		Sárúwá / Cɛɛ́nko	Mǝrú mǝ sɔ́ndǝ								Ŋwíí			Bǝk	Byámɛɛn			Sɔ́ndǝ
+25	rn,rn-BI,rn-Latn-BI							Isegonda		Umunota				Isaha		M.s/N.s	Iminsi y’iyinga								Ukwezi			Umwaka	Igihe			Indwi, Iyinga
+25	nd,nd-Latn-ZW,nd-ZW							Isekendi		Umuzuzu				Ihola		Dayperiod	Ilanga leviki								Inyangacale			Umnyaka				Iviki
+25	zu,zu-Latn-ZA,zu-ZA							Isekhondi		Iminithi				Ihora		AM/PM	Usuku evikini								Inyanga			Unyaka	Isikhathi			Iviki
+25	teo,teo-KE,teo-Latn-UG,teo-UG							Isekonde		Idakika				Esaa		TA/EB	Day of the Week								Elap			Ekan	Enzi			Ewiki
+25	saq,saq-KE,saq-Latn-KE							Isekondi		Idakika				Saai		TS/TP	Day of the Week								Lapa			Lari	Nyamata			Saipa napo
+25	sbp,sbp-Latn-TZ,sbp-TZ							Isekunde		Idakika				Ilisala		Uluhaavi lwa lusiku	Ulusiku lwa Lijuma								Mwesi			Mwakha	Uluhaavi lwa			Ilijuma
+25	lg,lg-Latn-UG,lg-UG							Kasikonda		Dakiika				Saawa		AM/PM	Lunaku lw’omu sabbiiti								Mwezi			Mwaka	Mulembe			Sabbiiti
+25	lu,lu-CD,lu-Latn-CD							Kasunsukusu		Kasunsu				Diba		Mutantshi wa diba	Dituku dia lubingu								Ngondo			Tshidimu	Tshipungu			Lubingu
+25	bal-Latn,bal-Latn-PK							Katrah		Meletth				Ganthah		Bél	Haptagay róch								Máh			Sál	Ahd			Haptag
+25	ff,ff-GN,ff-Latn,ff-Latn-BF,ff-Latn-CM,ff-Latn-GH,ff-Latn-GM,ff-Latn-GN,ff-Latn-GW,ff-Latn-LR,ff-Latn-MR,ff-Latn-NE,ff-Latn-NG,ff-Latn-SL,ff-Latn-SN,ff-SN							Majaango		Hoƴom				Waktu		Sahnga	Ñalɗi yontere								Lewru			Hitaande	Jamaanu			Yontere
+25	khq,khq-Latn-ML,khq-ML,ses,ses-Latn-ML,ses-ML							Miti		Miniti				Guuru		Adduha wala Aluula	Day of the Week								Handu			Jiiri	Zaman			Hebu
+25	dje,dje-Latn-NE,dje-NE,twq,twq-Latn-NE,twq-NE							Miti		Miniti				Guuru		Subbaahi/Zaarikay banda	Day of the Week								Handu			Jiiri	Zaman			Hebu
+25	nmg,nmg-CM,nmg-Latn-CM							Nyiɛl		Mpálâ				Wulā		Máná, Muó, Kugú, Bvul	Day of the Week								Ngwɛn			Mbvu	Pīl/Lahlɛ̄			Sɔ́ndɔ
+25	sg,sg-CF,sg-Latn-CF							Nzîna ngbonga		Ndurü ngbonga				Ngbonga		Na lâ	Bïkua								Nze			Ngû	Kùotângo			Dimâsi
+25	cgg,cgg-Latn-UG,cgg-UG,nyn,nyn-Latn-UG,nyn-UG							Obucweka/Esekendi		Edakiika				Shaaha		Nyomushana/nyekiro	Eizooba ry’okukora								Omwezi			Omwaka	Obunaku			Esande
+25	xog,xog-Latn-UG,xog-UG							Obutikitiki		Edakiika				Essawa		munkyo/Eigulo	Olunaka lwa sabiiti								Omwezi			Omwaka	Emulembe			Esabiiti
+25	lkt,lkt-Latn-US,lkt-US							Okpí		Owápȟe oȟʼáŋkȟo				Owápȟe		Dayperiod	Okó-aŋpétu								Wí			Ómakȟa				Okó
+25	az,az-AZ,az-Latn,az-Latn-AZ							Saniyə		Dəqiqə				Saat		AM/PM	Həftənin Günü								Ay			İl				Həftə
+25	dyo,dyo-Latn-SN,dyo-SN							Second		Minute				Hour		Bujom / Kalíim	Day of the Week								Fuleeŋ			Emit	Jamanay			Lóokuŋ
+25	ann,ann-Latn-NG,ann-NG,az-Cyrl,az-Cyrl-AZ,bgc,bgc-Deva-IN,bgc-IN,bho,bho-Deva-IN,bho-IN,ckb,ckb-Arab-IQ,ckb-IQ,ckb-IR,eo,eo-001,eo-Latn-001,frr,frr-DE,frr-Latn-DE,gaa,gaa-GH,gaa-Latn-GH,gv,gv-IM,gv-Latn-IM,haw,haw-Latn-US,haw-US,jgo,jgo-CM,jgo-Latn-CM,kkj,kkj-CM,kkj-Latn-CM,kl,kl-GL,kl-Latn-GL,kw,kw-GB,kw-Latn-GB,lij,lij-IT,lij-Latn-IT,lmo,lmo-IT,lmo-Latn-IT,mdf,mdf-Cyrl-RU,mdf-RU,nds,nds-DE,nds-Latn-DE,nds-NL,nso,nso-Latn-ZA,nso-ZA,oc,oc-ES,oc-FR,oc-Latn-FR,pis,pis-Latn-SB,pis-SB,raj,raj-Deva-IN,raj-IN,rw,rw-Latn-RW,rw-RW,smn,smn-FI,smn-Latn-FI,sms,sms-FI,sms-Latn-FI,st,st-LS,st-Latn-ZA,st-ZA,szl,szl-Latn-PL,szl-PL,tn,tn-BW,tn-Latn-ZA,tn-ZA,tok,tok-001,tok-Latn-001,und,uz-Arab,uz-Arab-AF,vmw,vmw-Latn-MZ,vmw-MZ,za,za-CN,za-Latn-CN,zh-Latn,zh-Latn-CN							Second		Minute				Hour		Dayperiod	Day of the Week								Month							Week
+25	mgo,mgo-CM,mgo-Latn-CM							Second		Minute				Hour		Dayperiod	anəg agu nkap								iməg			fituʼ				nkap
+25	nnh,nnh-CM,nnh-Latn-CM							Second		Minute				fʉ̀ʼ nèm		Dayperiod	ngàba láʼ								Month			ngùʼ	tsɔ́ fʉ̀ʼ			Week
+25	ig,ig-Latn-NG,ig-NG							Second		Nkeji				Elekere		N’ụtụtụ/N’abalị	Ụbọchị izu								Ọnwa			Afọ	Oge			Izu
+25	pa-Arab,pa-Arab-PK							Second		منٹ				گھنٹا		Dayperiod	ہفتے دا دن								مہينا			ورھا				ہفتہ
+25	csw,csw-CA,csw-Cans-CA							Second		ᑎᐸᐦᐃᑲᓂᐢ				ᐚᐢᑳᐸᓂᐤ		Dayperiod	Day of the Week								ᐲᓯᒼ			ᐊᐢᑭᕀ				ᑮᓯᑳᐘ
+25	mg,mg-Latn-MG,mg-MG							Segondra		Minitra				Ora		AM/PM	Day of the Week								Volana			Taona				Herinandro
+25	mfe,mfe-Latn-MU,mfe-MU							Segonn		Minit				Ler		Peryod dan lazourne	Zour lasemenn								Mwa			Lane	Lepok			Semenn
+25	seh,seh-Latn-MZ,seh-MZ							Segundo		Minuto				Hora		Dayperiod	Day of the Week								Mwezi			Chaka				Week
+25	es-DO							Segundo		Minuto				hora		a. m./p. m.	Día de la semana								Mes			Año				Semana
+25	ksh,ksh-DE,ksh-Latn-DE							Sekond		Menutt				Schtund		Daachteil	Wochedaach								Mohnd			Johr	Ähra			Woch
+25	fy,fy-Latn-NL,fy-NL							Sekonde		Minút				oere		AM/PM	dei van de wike								Moanne			Jier	Tiidsrin			Wike
+25	sn,sn-Latn-ZW,sn-ZW							Sekondi		Mineti				Awa		Dayperiod	Zuva revhiki								Mwedzi			Gore	Mukore			Vhiki
+25	bem,bem-Latn-ZM,bem-ZM							Sekondi		Mineti				Insa		Akasuba	Day of the Week								Umweshi			Umwaka	Inkulo			Umulungu
+25	mer,mer-KE,mer-Latn-KE							Sekondi		Ndagika				Ĩthaa		Mũthenya	Ntukũ ya ngũgĩ								Mweri			Mwaka	Ĩgita			Kiumia
+25	ebu,ebu-KE,ebu-Latn-KE							Sekondi		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Ivinda			Kiumia
+25	kln,kln-KE,kln-Latn-KE							Sekondit		Minitit				Sait		BE/KE	Betutab wikit								Arawet			Kenyit	Ibinta			Wikit
+25	lb,lb-LU,lb-Latn-LU							Sekonn		Minutt				Stonn		Dageshallschent	Wochendag								Mount			Joer	Epoch			Woch
+25	wae,wae-CH,wae-Latn-CH							Sekunda		Mínütta				Schtund		AM/PM	Wučetag								Mánet			Jár	Epoča			Wuča
+25	rof,rof-Latn-TZ,rof-TZ							Sekunde		Dakika				Isaa		Nkwaya	Mfiri a iwiki								Mweri			Muaka	Kacha			Iwiki
+25	dav,dav-KE,dav-Latn-KE							Sekunde		Dakika				Saa		KE/PE	Day of the Week								Mori			Mwaka	Ngelo			Juma
+25	bez,bez-Latn-TZ,bez-TZ							Sekunde		Dakika				Saa		Lwamelau	Sihudza kasi								Mwedzi			Mwaha	Amajira			Mlungu gumamfu
+25	kde,kde-Latn-TZ,kde-TZ							Sekunde		Dakika				Saa		Muhi/Chilo	Disiku dya lijuma								Mwedi			Mwaka	Mahiku			Lijuma
+25	ksb,ksb-Latn-TZ,ksb-TZ							Sekunde		Dakika				Saa		Namshii	Mwesiku za wiki								Ng’ezi			Ng’waka	Mishi			Niki
+25	jmc,jmc-Latn-TZ,jmc-TZ,rwk,rwk-Latn-TZ,rwk-TZ,vun,vun-Latn-TZ,vun-TZ							Sekunde		Dakyika				Saa		Mfiri o siku	Day of the Week								Mori			Maka	Kacha			Wiikyi
+25	luy,luy-KE,luy-Latn-KE							Sekunde		Idagika				Isaa		Vuche/Vwira	Mrisiza								Mweri			Muhiga	Rimenya			Risiza
+25	de,de-AT,de-BE,de-CH,de-DE,de-IT,de-LI,de-LU,de-Latn-DE							Sekunde		Minute				Stunde		Tageshälfte	Wochentag								Monat			Jahr	Epoche			Woche
+25	gsw,gsw-CH,gsw-FR,gsw-LI,gsw-Latn-CH							Sekunde		Minuute				Schtund		Tageshälfti	Wuchetag								Monet			Jaar	Epoche			Wuche
+25	ki,ki-KE,ki-Latn-KE							Sekunde		Ndagĩka				Ithaa		Dayperiod	Mũthenya kiumia-inĩ								Mweri			Mwaka	Kĩhinda			Kiumia
+25	mas,mas-KE,mas-Latn-KE,mas-TZ							Sekunde		Oldákikaè				Ɛ́sáâ		Ɛnkakɛnyá/Ɛndámâ	Ɛnkɔ́lɔŋ ewíkî								Ɔlápà			Ɔlárì	Ɛnkátá			Ewíkî
+25	lag,lag-Latn-TZ,lag-TZ							Sekúunde		Dakíka				Sáa		Mpɨɨndɨ ja sikʉ	Sikʉ ya júma								Mweéri			Mwaáka	Mpɨɨndɨ			Wíiki
+25	ak,ak-GH,ak-Latn-GH							Simasin		sima				dɔnhwere		anɔpa/anwummerɛ	nnawɔtwe mu da								Bosome			Afe	berɛ			Nnawɔtwe
+25	ln,ln-AO,ln-CD,ln-CF,ln-CG,ln-Latn-CD							Sɛkɔ́ndɛ		Monúti				Ngonga		Eleko ya mokɔlɔ	Mokɔlɔ ya pɔ́sɔ								Sánzá			Mobú	Ntángo			Pɔ́sɔ
+25	pcm,pcm-Latn-NG,pcm-NG							Sẹ́kọn		Mínit				Awa		fọ mọ́nin fọ áftanun fọ ívnin fọ nait	Dè fọ wik								Mọnt			Yiẹ	Taim			Wik
+25	kab,kab-DZ,kab-Latn-DZ							Tasint		Tamrect				Tamert		n tufat / n tmeddit	Ussan n ddurt								Aggur			Aseggas	Tallit			Ddurt
+25	asa,asa-Latn-TZ,asa-TZ							Thekunde		Dakika				Thaa		Marango athiku	Thiku ya ndisha								Mweji			Mwaka	Edhi			Ndisha
+25	nus,nus-Latn-SS,nus-SS							Thɛkɛni		Minit				Thaak		Dayperiod	Ni̱n jokä								Pay			Ruɔ̱n	Gua̱a̱th Ruëc			Jiɔk
+25	tzm,tzm-Latn-MA,tzm-MA							Tusnat		Tusdat				Tasragt		Zdat azal/Deffir azal	Ass n Imalass								Ayur			Asseggas	Tallit			Imalass
+25	ha,ha-GH,ha-Latn-NG,ha-NE,ha-NG							daƙiƙa		minti				awa		SF/YM	ranar mako								wata			shekara	zamani			mako
+25	su,su-ID,su-Latn,su-Latn-ID							detik		menit				jam		AM/PM	dinten dina saminggu								sasih			taun	éra			minggu
+25	id,id-ID,id-Latn-ID							detik		menit				jam		AM/PM	hari dalam seminggu								bulan			tahun	era			minggu
+25	jv,jv-ID,jv-Latn-ID							detik		menit				jam		isuk/wengi	dino sepekan								sasi			taun	era			pekan
+25	gd,gd-GB,gd-Latn-GB							diog		mionaid				uair a thìde		m/f	latha na seachdaine								mìos			bliadhna	linn			seachdain
+25	br,br-FR,br-Latn-FR							eilenn		munut				eur		AM/GM	deiz ar sizhun								miz			bloaz	amzervezh			sizhun
+25	cy,cy-GB,cy-Latn-GB							eiliad		munud				awr		AM/PM	diwrnod o’r wythnos								mis			blwyddyn	oes			wythnos
+25	blo,blo-BJ,blo-Latn-BJ							gɩpi		gʊnaŋa				gakɔŋkɔŋɔ̀		ʊshilé kaŋkǝlǝ́	bɔkɔɩ kʊshilé								aŋɔrɔ			gaja	saamanɩ			bɔkɔɩ
+25	bas,bas-CM,bas-Latn-CM							hìŋgeŋget		ŋget				ŋgɛŋ		njǎmùha	hìlɔ hi sɔndɛ̂								soŋ			ŋwìi	kèk			sɔndɛ̂
+25	mi,mi-Latn-NZ,mi-NZ							hēkona		meneti				hāora		i te ata/i te ahiahi/i te pō	rā o te wiki								marama			tau	takiwātanga			wiki
+25	so,so-DJ,so-ET,so-KE,so-Latn-SO,so-SO							ilbiriqsi		daqiiqad				Saacad		GH/GD	maalinta toddobaadka								Bil			sannad	saman			Toddobaad
+25	mgh,mgh-Latn-MZ,mgh-MZ							isekunde		idakika				isaa		Dayperiod	nihuku no mwisho wa wiki								mweri			yaka	kal’lai			iwiki mocha
+25	vai-Latn,vai-Latn-LR							jaki-jaka		mini				hawa		Dayperiod	wikiyɛma tele								kalo			saŋ				wiki
+25	hu,hu-HU,hu-Latn-HU							másodperc		perc				óra		napszak	hét napja								hónap			év	éra			hét
+25	luo,luo-KE,luo-Latn-KE							nyiriri mar saa		dakika				saa		odieochieng’/otieno	ndalo mar juma								dwe			higa	ndalo			juma
+25	dua,dua-CM,dua-Latn-CM							píndí		ndɔkɔ				ŋgandɛ		epasi a búnyá	mínyá má disama								mɔ́di			mbú	póndá			disama
+25	wo,wo-Latn-SN,wo-SN							saa		simili				waxt		Sub/Ngo	bisu ayu-bis								weer			at	jamono			ayu-bis
+25	ms,ms-BN,ms-ID,ms-Latn-MY,ms-MY,ms-SG							saat		minit				jam		PG/PTG	Hari dalam Minggu								bulan			tahun	era			minggu
+25	tr,tr-CY,tr-Latn-TR,tr-TR							saniye		dakika				saat		ÖÖ/ÖS	haftanın günü								ay			yıl	çağ			hafta
+25	ku,ku-Latn-TR,ku-TR							sanîye		deqîqe				saet		BN/PN	roja hefteyê								meh			sal	serdem			hefte
+25	hi-Latn,hi-Latn-IN							second		minute				ghanta		am/pm	Week kaa din								mahina			saal	era			hafta
+25	en,en-AE,en-AS,en-BI,en-GU,en-Latn-US,en-MH,en-MP,en-PH,en-PR,en-UM,en-US,en-US-POSIX,en-VI							second		minute				hour		AM/PM	day of the week								month			year	era			week
+25	en-CA							second		minute				hour		a.m./p.m.	day of the week								month			year	era			week
+25	en-001,en-150,en-AG,en-AI,en-AT,en-AU,en-BB,en-BE,en-BM,en-BS,en-BW,en-BZ,en-CC,en-CH,en-CK,en-CM,en-CX,en-CY,en-CZ,en-DE,en-DG,en-DK,en-DM,en-ER,en-ES,en-FI,en-FJ,en-FK,en-FM,en-FR,en-GB,en-GD,en-GG,en-GH,en-GI,en-GM,en-GS,en-GY,en-HK,en-HU,en-ID,en-IE,en-IL,en-IM,en-IN,en-IO,en-IT,en-JE,en-JM,en-KE,en-KI,en-KN,en-KY,en-LC,en-LR,en-LS,en-MG,en-MO,en-MS,en-MT,en-MU,en-MV,en-MW,en-MY,en-NA,en-NF,en-NG,en-NL,en-NO,en-NR,en-NU,en-NZ,en-PG,en-PK,en-PL,en-PN,en-PT,en-PW,en-RO,en-RW,en-SB,en-SC,en-SD,en-SE,en-SG,en-SH,en-SI,en-SK,en-SL,en-SS,en-SX,en-SZ,en-TC,en-TK,en-TO,en-TT,en-TV,en-TZ,en-UG,en-VC,en-VG,en-VU,en-WS,en-ZA,en-ZM,en-ZW							second		minute				hour		am/pm	day of the week								month			year	era			week
+25	fr,fr-BE,fr-BF,fr-BI,fr-BJ,fr-BL,fr-CA,fr-CD,fr-CF,fr-CG,fr-CH,fr-CI,fr-CM,fr-DJ,fr-DZ,fr-FR,fr-GA,fr-GF,fr-GN,fr-GP,fr-GQ,fr-HT,fr-KM,fr-LU,fr-Latn-FR,fr-MA,fr-MC,fr-MF,fr-MG,fr-ML,fr-MQ,fr-MR,fr-MU,fr-NC,fr-NE,fr-PF,fr-PM,fr-RE,fr-RW,fr-SC,fr-SN,fr-SY,fr-TD,fr-TG,fr-TN,fr-VU,fr-WF,fr-YT,ht,ht-HT,ht-Latn-HT							seconde		minute				heure		cadran	jour de la semaine								mois			année	ère			semaine
+25	ie,ie-EE,ie-Latn-EE							seconde		minute				hor		midídie	Day of the Week								mensu			annu	era			semane
+25	nl,nl-AW,nl-BE,nl-BQ,nl-CW,nl-Latn-NL,nl-NL,nl-SR,nl-SX							seconde		minuut				uur		a.m./p.m.	dag van de week								maand			jaar	tijdperk			week
+25	it,it-CH,it-IT,it-Latn-IT,it-SM,it-VA							secondo		minuto				ora		AM/PM	giorno della settimana								mese			anno	era			settimana
+25	fur,fur-IT,fur-Latn-IT							secont		minût				ore		toc dal dì	dì de setemane								mês			an	ere			setemane
+25	ia,ia-001,ia-Latn-001							secunda		minuta				hora		AM/PM	die del septimana								mense			anno	era			septimana
+25	rm,rm-CH,rm-Latn-CH							secunda		minuta				ura		mesadad dal di	di da l’emna								mais			onn	epoca			emna
+25	ro,ro-Latn-RO,ro-MD,ro-RO							secundă		minut				oră		a.m/p.m.	ziua din săptămână								lună			an	eră			săptămână
+25	ca,ca-AD,ca-ES,ca-ES-VALENCIA,ca-FR,ca-IT,ca-Latn-ES							segon		minut				hora		a. m./p. m.	dia de la setmana								mes			any	era			setmana
+25	vec,vec-IT,vec-Latn-IT							segondo		menuto				ora		AM/PM	dì de la setemana								meze			ano	era			setemana
+25	pt,pt-BR,pt-Latn-BR							segundo		minuto				hora		AM/PM	dia da semana								mês			ano	era			semana
+25	gl,gl-ES,gl-Latn-ES							segundo		minuto				hora		a.m./p.m.	día da semana								mes			ano	era			semana
+25	es-419,es-BR,es-BZ,es-CU,es-HN,es-MX,es-NI,es-PA,es-PE,es-PR,es-PY,es-UY,es-VE							segundo		minuto				hora		a.m./p.m.	día de la semana								mes			año	era			semana
+25	es,es-AR,es-BO,es-CL,es-CO,es-CR,es-EA,es-EC,es-ES,es-GQ,es-GT,es-IC,es-Latn-ES,es-PH,es-SV,es-US							segundo		minuto				hora		a. m./p. m.	día de la semana								mes			año	era			semana
+25	pt-AO,pt-CH,pt-CV,pt-GQ,pt-GW,pt-LU,pt-MO,pt-MZ,pt-PT,pt-ST,pt-TL							segundo		minuto				hora		am/pm	dia da semana								mês			ano	era			semana
+25	ceb,ceb-Latn-PH,ceb-PH							segundo		minuto				oras		AM/PM	adlaw sa semana								buwan			tuig	panahon			semana
+25	fil,fil-Latn-PH,fil-PH							segundo		minuto				oras		AM/PM	araw ng linggo								buwan			taon	panahon			linggo
+25	eu,eu-ES,eu-Latn-ES							segundoa		minutua				ordua		AM/PM	asteguna								hilabetea			urtea	aroa			astea
+25	ast,ast-ES,ast-Latn-ES							segundu		minutu				hora		periodu del día	día de la selmana								mes			añu	era			selmana
+25	sc,sc-IT,sc-Latn-IT							segundu		minutu				ora		AM/PM	die de sa chida								mese			annu	era			chida
+25	qu,qu-BO,qu-EC,qu-Latn-PE,qu-PE							segundu		minutu				ura		a. m. / p. m.	simanamanta punchaw								killa			wata				simana
+25	yrl,yrl-BR,yrl-Latn-BR							segũdu		minutu				hura		AM/PM	ara sẽmãna suí								yasí			akayú	era			sẽmãna
+25	yrl-CO,yrl-VE							segũdu		minutu				hura		a. m./p. m.	ara sẽmãna suí								yasí			akayú	era			sẽmãna
+25	kgp,kgp-BR,kgp-Latn-BR							segũno		mĩnũtu				óra		AM/PM	simỹnỹ kurã ũ kã								kysã			prỹg	vãsỹ			simỹnỹ
+25	ee,ee-GH,ee-Latn-GH,ee-TG							sekend		aɖabaƒoƒo				gaƒoƒo		ŋkekea me	kɔsiɖa me ŋkeke								ɣleti			ƒe	ŋɔli			kɔsiɖa ɖeka
+25	kxv,kxv-IN,kxv-Latn,kxv-Latn-IN							sekenḍ		miniṭ				belā		am/pm	vara ti dina								lenju			barsa	jug			vara
+25	kok-Latn,kok-Latn-IN							sekond		minut				vor		AM/PM	sumanacho dis								mhoino			voros	yug			suman
+25	mt,mt-Latn-MT,mt-MT							sekonda		minuta				siegħa		AM/PM	jum tal-ġimgħa								xahar			Sena				ġimgħa
+25	af,af-Latn-ZA,af-NA,af-ZA							sekonde		minuut				uur		vm./nm.	dag van die week								maand			jaar	era			week
+25	kam,kam-KE,kam-Latn-KE							sekondi		Ndatĩka				Saa		Ĩyakwakya/Ĩyawĩoo	Kyumwanĩ								Mwai			Mwaka	Ĩvinda			Kyumwa
+25	bm,bm-Latn-ML,bm-ML							sekondi		miniti				lɛrɛ		sɔgɔma/tile/wula/su	Day of the Week								kalo			san	tile			dɔgɔkun
+25	sq,sq-AL,sq-Latn-AL,sq-MK,sq-XK							sekondë		minutë				orë		paradite/pasdite	ditë e javës								muaj			vit	erë			javë
+25	to,to-Latn-TO,to-TO							sekoni		miniti				houa		HH/EA	ʻaho ʻo e uike								māhina			taʻu	kuonga			uike
+25	om,om-ET,om-KE,om-Latn-ET							sekoondii		daqiiqaa				sa’aatii		WD/WB	guyyaa kan torbee								ji’a			waggaa	bara			torbee
+25	sr-Latn,sr-Latn-ME,sr-Latn-RS,sr-Latn-XK							sekund		minut				sat		AM/PM	dan u nedelji								mesec			godina	era			nedelja
+25	sr-Latn-BA							sekund		minut				sat		prije podne/po podne	dan u sedmici								mjesec			godina	era			sedmica
+25	da,da-DK,da-GL,da-Latn-DK							sekund		minut				time		AM/PM	ugedag								måned			år	æra			uge
+25	sv,sv-AX,sv-FI,sv-Latn-SE,sv-SE							sekund		minut				timme		fm/em	veckodag								månad			år	era			vecka
+25	et,et-EE,et-Latn-EE							sekund		minut				tund		enne/pärast lõunat	nädalapäev								kuu			aasta	ajastu			nädal
+25	nb,nb-Latn-NO,nb-NO,nb-SJ,no,no-Latn-NO,no-NO							sekund		minutt				time		a.m./p.m.	ukedag								måned			år	tidsalder			uke
+25	nn,nn-Latn-NO,nn-NO							sekund		minutt				time		a.m./p.m.	vekedag								månad			år	tidsalder			veke
+25	fo,fo-DK,fo-FO,fo-Latn-FO							sekund		minuttur				tími		AM/PM	vikudagur								mánaður			ár	tíðarrokning			vika
+25	se,se-Latn-NO,se-NO,se-SE							sekunda		minuhtta				diibmu		beaivi ráidodássi	váhkkubeaivi								mánnu			jáhki	éra			váhkku
+25	se-FI							sekunda		minuhtta				diibmu		ib/eb	vahkkobeaivi								mánnu			jahki	áigodat			vahkku
+25	pl,pl-Latn-PL,pl-PL							sekunda		minuta				godzina		rano / po południu / wieczorem	dzień tygodnia								miesiąc			rok	era			tydzień
+25	dsb,dsb-DE,dsb-Latn-DE							sekunda		minuta				góźina		połojca dnja	źeń tyźenja								mjasec			lěto	epocha			tyźeń
+25	cs,cs-CZ,cs-Latn-CZ							sekunda		minuta				hodina		část dne	den v týdnu								měsíc			rok	letopočet			týden
+25	hsb,hsb-DE,hsb-Latn-DE							sekunda		minuta				hodźina		połojca dnja	dźeń tydźenja								měsac			lěto	doba			tydźeń
+25	hr,hr-BA,hr-HR,hr-Latn-HR							sekunda		minuta				sat		AM/PM	dan u tjednu								mjesec			godina	era			tjedan
+25	bs,bs-BA,bs-Latn,bs-Latn-BA							sekunda		minuta				sat		prijepodne/poslijepodne	dan u sedmici								mjesec			godina	era			sedmica
+25	sl,sl-Latn-SI,sl-SI							sekunda		minuta				ura		dop/pop	dan v tednu								mesec			leto	doba			teden
+25	sk,sk-Latn-SK,sk-SK							sekunda		minúta				hodina		AM/PM	deň týždňa								mesiac			rok	letopočet			týždeň
+25	sw,sw-KE,sw-Latn-TZ,sw-TZ,sw-UG							sekunde		dakika				saa		AM/PM	siku ya wiki								mwezi			mwaka	enzi			wiki
+25	sw-CD							sekunde		dakika				saa		Muda wa siku	Siku ya juma								mwezi			mwaka	Wakati			Juma
+25	lv,lv-LV,lv-Latn-LV							sekundes		minūtes				stundas		priekšpusdienā/pēcpusdienā	nedēļas diena								mēnesis			gads	ēra			nedēļa
+25	lt,lt-LT,lt-Latn-LT							sekundė		minutė				valanda		iki pietų / po pietų	savaitės diena								mėnuo			metai	era			savaitė
+25	tk,tk-Latn-TM,tk-TM							sekunt		minut				sagat		günortadan öň/günortadan soň	hepdäniň güni								aý			ýyl	era			hepde
+25	fi,fi-FI,fi-Latn-FI							sekunti		minuutti				tunti		vuorokaudenaika	viikonpäivä								kuukausi			vuosi	aikakausi			viikko
+25	is,is-IS,is-Latn-IS							sekúnda		mínúta				klukkustund		f.h./e.h.	vikudagur								mánuður			ár	tímabil			vika
+25	kea,kea-CV,kea-Latn-CV							sigundu		minutu				ora		am/pm	dia di simana								mes			anu	era			simana
+25	ga,ga-GB,ga-IE,ga-Latn-IE							soicind		nóiméad				uair		a.m./p.m.	lá den tseachtain								mí			bliain	ré			seachtain
+25	uz,uz-AF,uz-Latn,uz-Latn-UZ,uz-UZ							soniya		daqiqa				soat		TO/TK	hafta kuni								oy			yil	era			hafta
+25	yav,yav-CM,yav-Latn-CM							síkɛn		minít				kisikɛl,		kiɛmɛ́ɛm,kisɛ́ndɛ	metúk mɔ́sɔ́ndiɛ								oóli			yɔɔŋ	kipéŋén			sɔ́ndiɛ
+25	agq,agq-CM,agq-Latn-CM							sɛkɔ̀n		menè				tàm		â tsɨ̀	tsuʔu mɨ̀ èwɨ̄n								ndzɔŋ			kɨnûm	kɨtîgh			ewɨn
+25	shi-Latn,shi-Latn-MA							tasint		tusdidt				tasragt		tizi g wass: tifawt / tadggʷat	ass g imalass								ayyur			asggʷas	tasut			imalass
+25	xh,xh-Latn-ZA,xh-ZA							umzuzwana		umzuzu				iyure		Kusasa/Emva kwemini	usuku lweveki								inyanga			unyaka	ixesha leminyaka			iveki
+25	yo-BJ							Ìsɛ́jú Ààyá		Ìsɛ́jú				Wákàtí		Àárɔ̀/ɔ̀sán	Ɔjɔ́ tó wà láàárín ɔ̀sɛ̀								Osù			Ɔdún	sáà			Ɔ̀sɛ̀
+25	yo,yo-Latn-NG,yo-NG							Ìsẹ́jú Ààyá		Ìsẹ́jú				Wákàtí		Àárọ̀/ọ̀sán	Ọjọ́ tó wà láàárín ọ̀sẹ̀								Osù			Ọdún	sáà			Ọ̀sẹ̀
+25	naq,naq-Latn-NA,naq-NA							ǀGâub		Haib				Iiri		ǁgoas/ǃuis	Wekheb tsees								ǁKhâb			Kurib	ǁAeǃgâs			Wekheb
+25	el,el-CY,el-GR,el-Grek-GR,el-POLYTON							δευτερόλεπτο		λεπτό				ώρα		π.μ./μ.μ.	καθημερινή								μήνας			έτος	περίοδος			εβδομάδα
+25	os,os-Cyrl-GE,os-GE,os-RU							Секунд		Минут				Сахат		Боны период	Къуырийы бон								Мӕй			Аз	Дуг			Къуыри
+25	uz-Cyrl,uz-Cyrl-UZ							Сония		Дақиқа				Соат		Кун вақти	Ҳафта куни								Ой			Йил	Эра			Ҳафта
+25	sah,sah-Cyrl-RU,sah-RU							Сөкүүндэ		Мүнүүтэ				Чаас		ЭИ/ЭК	Нэдиэлэ күнэ								Ый			Сыл	Ээрэ			Нэдиэлэ
+25	ce,ce-Cyrl-RU,ce-RU							секунд		минот				сахьт		делкъал тӀехьа	кӀиранан де								бутт			шо	мур			кӀира
+25	sr,sr-BA,sr-CS,sr-Cyrl,sr-Cyrl-ME,sr-Cyrl-RS,sr-Cyrl-XK,sr-ME,sr-RS							секунд		минут				сат		AM/PM	дан у недељи								месец			година	ера			недеља
+25	sr-Cyrl-BA							секунд		минут				сат		прије подне/по подне	дан у седмици								мјесец			година	ера			седмица
+25	bs-Cyrl,bs-Cyrl-BA							секунд		минут				сат		прије подне/послије подне	дан у седмици								мјесец			година	ера			седмица
+25	kk,kk-Cyrl,kk-Cyrl-KZ,kk-KZ							секунд		минут				сағат		АМ/РМ	апта күні								ай			жыл	дәуір			апта
+25	cv,cv-Cyrl-RU,cv-RU							секунд		минут				сехет		AM/PM	эрнери кун								уйӑх			ҫул	эра			эрне
+25	tt,tt-Cyrl-RU,tt-RU							секунд		минут				сәгать		AM/PM	атна көне								ай			ел	эра			атна
+25	mn,mn-Cyrl-MN,mn-MN							секунд		минут				цаг		ү.ө./ү.х.	гараг								сар			жил	эрин			долоо хоног
+25	ky,ky-Cyrl-KG,ky-KG							секунд		мүнөт				саат		ТЧ/ТК	аптанын күнү								ай			жыл	заман			апта
+25	ru,ru-BY,ru-Cyrl-RU,ru-KG,ru-KZ,ru-MD,ru-RU,ru-UA							секунда		минута				час		AM/PM	день недели								месяц			год	эра			неделя
+25	bg,bg-BG,bg-Cyrl-BG							секунда		минута				час		пр.об./сл.об.	ден от седмицата								месец			година	ера			седмица
+25	mk,mk-Cyrl-MK,mk-MK							секунда		минута				час		претпладне/попладне	ден од неделата								месец			година	ера			седмица
+25	uk,uk-Cyrl-UA,uk-UA							секунда		хвилина				година		дп/пп	день тижня								місяць			рік	ера			тиждень
+25	be,be-BY,be-Cyrl-BY,be-TARASK							секунда		хвіліна				гадзіна		AM/PM	дзень тыдня								месяц			год	эра			тыд
+25	tg,tg-Cyrl-TJ,tg-TJ							сония		дақиқа				соат		субҳ/бегоҳ	рӯзи ҳафта								моҳ			сол	мабдаи таърих			ҳафта
+25	hy,hy-AM,hy-Armn-AM							վայրկյան		րոպե				ժամ		ԿԱ/ԿՀ	շաբաթվա օր								ամիս			տարի	թվարկություն			շաբաթ
+25	yi,yi-Hebr-UA,yi-UA							סעקונדע		מינוט				שעה		Dayperiod	טאָג אין דער וואך								מאנאַט			יאָר	תקופֿה			וואך
+25	he,he-Hebr-IL,he-IL							שנייה		דקה				שעה		לפנה״צ/אחה״צ	יום בשבוע								חודש			שנה	תקופה			שבוע
+25	ar,ar-001,ar-AE,ar-Arab-EG,ar-BH,ar-DJ,ar-DZ,ar-EG,ar-EH,ar-ER,ar-IL,ar-IQ,ar-JO,ar-KM,ar-KW,ar-LB,ar-LY,ar-MA,ar-MR,ar-OM,ar-PS,ar-QA,ar-SA,ar-SD,ar-SO,ar-SS,ar-SY,ar-TD,ar-TN,ar-YE							الثواني		الدقائق				الساعات		ص/م	اليوم								الشهر			السنة	العصر			الأسبوع
+25	ps,ps-AF,ps-Arab-AF,ps-PK							ثانيه		دقيقه				ساعت		ورځ شېبه	د اونۍ ورځ								مياشت			کال	دور			اونۍ
+25	fa,fa-AF,fa-Arab-IR,fa-IR							ثانیه		دقیقه				ساعت		ق.ظ/ب.ظ	روز هفته								ماه			سال	دوره			هفته
+25	mzn,mzn-Arab-IR,mzn-IR							ثانیه		دقیقه				ساعِت		صواحی/ظُر	هفته‌ی ِروز								ماه			سال	تقویم			هفته
+25	lrc,lrc-Arab-IR,lrc-IQ,lrc-IR							ثانیە		دئیقە				ساأت		گات روٙز	روٙز ھأفتە								ما			سال	سأرۉ			ھأفتە
+25	ks,ks-Arab,ks-Arab-IN,ks-IN							سؠکَنڈ		مِنَٹ				گٲنٹہٕ		صُبح/راتھ	ہفتُک دۄہ								رؠتھ			ؤری	دور			ہفتہٕ
+25	sd,sd-Arab,sd-Arab-PK,sd-IN,sd-PK							سيڪنڊ		منٽ				ڪلاڪ		صبح/شام	هفتي جو ڏينهن								مهينو			سال	دور			هفتو
+25	ur-IN							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	دور			ہفتہ
+25	ur,ur-Arab-PK,ur-PK							سیکنڈ		منٹ				گھنٹہ		قبل دوپہر/بعد دوپہر	ہفتے کا دن								مہینہ			سال	عہد			ہفتہ
+25	ug,ug-Arab-CN,ug-CN							سېكۇنت		مىنۇت				سائەت		چۈشتىن بۇرۇن/چۈشتىن كېيىن	ھەپتە كۈنلىرى								ئاي			يىل	مىلادىيە			ھەپتە
+25	syr,syr-IQ,syr-SY,syr-Syrc-IQ							ܪܦܦܐ		ܩܛܝܢܬܐ				ܫܥܬܐ		ܩܕܡ ܛܗܪܐ/ܒܬܪ ܛܗܪܐ	ܝܘܡܐ ܕܫܒܘܥܐ								ܝܪܚܐ			ܫܢܬܐ	ܕܪܐ			ܫܒܘܥܐ
+25	nqo,nqo-GN,nqo-Nkoo-GN							ߝߌ߬ߟߊ߲		ߡߌ߬ߛߍ߲				ߕߎ߬ߡߊ߬ߙߋ߲		ߛ/ߥ	ߟߐ߯ߕߍ ߟߏ߲ ߠߎ߬								ߞߊߙߏ			ߛߊ߲߭	ߕߎ߬ߡߊ			ߟߐ߯ߕߍ
+25	sa,sa-Deva-IN,sa-IN							क्षण		निमेष				होरा		पूर्वाह्न/अपराह्न	सप्ताहस्य दिनं								मास:			वर्ष:	युग			सप्ताह:
+25	xnr,xnr-Deva-IN,xnr-IN							सकिंट		मिंट				घंटा		भ्यागा/संजा	हफ्ते दा ध्याड़ा								मीन्ना			साल	युग			हफ्ता
+25	doi,doi-Deva-IN,doi-IN							सकैंट		मिंट्‌ट				घैंटा		सवेर/बा.दपै.	हफ्ते दा दिन								म्हीना			ब’रा	जुग			हफ्ता
+25	ks-Deva,ks-Deva-IN							सेकंड		मिनट				गनटि		AM/PM	हफ़तूक दोह								माह			वरीह	दोर			हफ़ति
+25	hi,hi-Deva-IN,hi-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताह का दिन								माह			वर्ष	युग			सप्ताह
+25	mai,mai-Deva-IN,mai-IN							सेकंड		मिनट				घंटा		पूर्वाह्न/अपराह्न	सप्ताहक दिन								महीना			वर्ष	महीना केर सप्ताह			सप्ताह
+25	mr,mr-Deva-IN,mr-IN							सेकंद		मिनिट				तास		AM/PM	आठवड्याचा दिवस								महिना			वर्ष	युग			आठवडा
+25	kok,kok-Deva,kok-Deva-IN,kok-IN							सेकंद		मिनीट				वर		AM/PM	सप्तकाचो दीस								म्हयनो			वर्स	शक			सप्तक
+25	sd-Deva,sd-Deva-IN							सेकिंडु		मिंटु				कलाक		दीं॒हुं/ रातु	हफ्ते जो दीं॒हुं								महिनो			साल	दौर			हफ्तो
+25	brx,brx-Deva-IN,brx-IN							सेकेण्ड		मिनित				घन्टा		फुं/बेलासे	सप्थाहनि सान								दान			बोसोर	मुगा			सप्थाह
+25	kxv-Deva,kxv-Deva-IN							सेकेन्ड		मिनिट				बेला		ए-एम/पी-एम	वारा ति दिना								लेञ्जु			बार्सा	जुगाॅ			वारा
+25	ne,ne-Deva-NP,ne-IN,ne-NP							सेकेन्ड		मिनेट				घण्टा		पूर्वाह्न / अपराह्न	हप्ताको बार								महिना			वर्ष	काल			हप्ता
+25	as,as-Beng-IN,as-IN							ছেকেণ্ড		মিনিট				ঘণ্টা		পূৰ্বাহ্ন/অপৰাহ্ন	সপ্তাহৰ দিন								মাহ			বছৰ	যুগ			সপ্তাহ
+25	mni,mni-Beng,mni-Beng-IN,mni-IN							সেকেণ্ড		মিনট				পুং		এ এম/পি এম	চয়োলগী নুমিৎ								থা			চহী	চক			চয়োল
+25	bn,bn-BD,bn-Beng-BD,bn-IN							সেকেন্ড		মিনিট				ঘণ্টা		AM/PM	সপ্তাহের দিন								মাস			বছর	যুগ			সপ্তাহ
+25	pa,pa-Guru,pa-Guru-IN,pa-IN,pa-PK							ਸਕਿੰਟ		ਮਿੰਟ				ਘੰਟਾ		ਪੂ.ਦੁ./ਬਾ.ਦੁ.	ਹਫ਼ਤੇ ਦਾ ਦਿਨ								ਮਹੀਨਾ			ਸਾਲ	ਸੰਮਤ			ਹਫ਼ਤਾ
+25	gu,gu-Gujr-IN,gu-IN							સેકન્ડ		મિનિટ				કલાક		AM/PM	અઠવાડિયાનો દિવસ								મહિનો			વર્ષ	યુગ			અઠવાડિયું
+25	kxv-Orya,kxv-Orya-IN							ସେକେଣ୍ଡ		ମିନିଟ				ବେଲା		AM/PM	ୱାରା ତି ଦିନା								ଲେଞ୍ଜୁ			ବାର୍ସା	ଜୁଗ			ୱାରା
+25	or,or-IN,or-Orya-IN							ସେକେଣ୍ଡ୍		ମିନିଟ୍				ଘଣ୍ଟା		AM/PM	ସ. ର ଦିନ								ମାସ			ବର୍ଷ	ଯୁଗ			ସପ୍ତାହ
+25	ta,ta-IN,ta-LK,ta-MY,ta-SG,ta-Taml-IN							விநாடி		நிமிடம்				மணி		முற்பகல்/பிற்பகல்	வாரத்தின் நாள்								மாதம்			ஆண்டு	காலம்			வாரம்
+25	kxv-Telu,kxv-Telu-IN,te,te-IN,te-Telu-IN							సెకను		నిమిషము				గంట		AM/PM	వారంలో రోజు								నెల			సంవత్సరం	యుగం			వారము
+25	kn,kn-IN,kn-Knda-IN							ಸೆಕೆಂಡ್		ನಿಮಿಷ				ಗಂಟೆ		AM/PM	ವಾರದ ದಿನ								ತಿಂಗಳು			ವರ್ಷ	ಯುಗ			ವಾರ
+25	ml,ml-IN,ml-Mlym-IN							സെക്കൻഡ്		മിനിറ്റ്				മണിക്കൂർ		AM/PM	ആഴ്ചയിലെ ദിവസം								മാസം			വർഷം	കാലഘട്ടം			ആഴ്ച
+25	si,si-LK,si-Sinh-LK							තත්පරය		මිනිත්තුව				පැය		පෙ.ව/ප.ව	සතියේ දිනය								මාසය			වර්ෂය	යුගය			සතිය
+25	th,th-TH,th-TH-u-nu-thai-x-lvariant-TH,th-Thai-TH							วินาที		นาที				ชั่วโมง		ช่วงวัน	วันของสัปดาห์								เดือน			ปี	สมัย			สัปดาห์
+25	lo,lo-LA,lo-Laoo-LA							ວິນາທີ		ນາທີ				ຊົ່ວໂມງ		ກ່ອນທ່ຽງ/ຫຼັງທ່ຽງ	ມື້ຂອງອາທິດ								ເດືອນ			ປີ	ສະໄໝ			ອາທິດ
+25	bo,bo-CN,bo-IN,bo-Tibt-CN							སྐར་ཆ།		སྐར་མ།				ཆུ་ཚོད་		Dayperiod	Day of the Week								ཟླ་བ་			ལོ།				Week
+25	dz,dz-BT,dz-Tibt-BT							སྐར་ཆཱ་		སྐར་མ				ཆུ་ཚོད		སྔ་ཆ/ཕྱི་ཆ་	བདུན་ཕྲག་གི་ཉིམ								ཟླ་ཝ་			ལོ	དུས་བསྐལ			བདུན་ཕྲག
+25	my,my-MM,my-Mymr-MM							စက္ကန့်		မိနစ်				နာရီ		နံနက်/ညနေ	နေ့								လ			နှစ်	ခေတ်			ပတ်
+25	ka,ka-GE,ka-Geor-GE							წამი		წუთი				საათი		დღის ნახევარი	კვირის დღე								თვე			წელი	ეპოქა			კვირა
+25	am,am-ET,am-Ethi-ET							ሰከንድ		ደቂቃ				ሰዓት		ጥዋት/ከሰዓት	አዘቦት								ወር			ዓመት	ዘመን			ሳምንት
+25	ti,ti-ER,ti-ET,ti-Ethi-ET							ሴኮንድ		ደቒቕ				ሰዓት		AM/PM	መዓልቲ ናይ ሰሙን								ወርሒ			ዓመት	ዘመን			ሰሙን
+25	chr,chr-Cher-US,chr-US							ᎠᏎᏢ		ᎢᏯᏔᏬᏍᏔᏅ				ᏑᏟᎶᏓ		ᏌᎾᎴ/ᏒᎯᏱ	ᎢᎦ ᏕᎨᏌᏗᏒ								ᎧᎸᎢ			ᎤᏕᏘᏴᏌᏗᏒᎢ	ᏗᏓᎴᏂᏍᎬ			ᏒᎾᏙᏓᏆᏍᏗ
+25	km,km-KH,km-Khmr-KH							វិនាទី		នាទី				ម៉ោង		ព្រឹក/ល្ងាច	ថ្ងៃ​នៃ​សប្ដាហ៍								ខែ			ឆ្នាំ	សករាជ			សប្ដាហ៍
+25	sat,sat-IN,sat-Olck,sat-Olck-IN							ᱴᱤᱨᱤᱡ		ᱴᱤᱯᱤᱡ				ᱴᱟᱲᱟᱝ		ᱥᱮᱛᱟᱜ/ᱟᱹᱭᱩᱵ	ᱦᱟᱯᱛᱟ ᱨᱮᱭᱟᱜ ᱢᱟᱦᱟ								ᱪᱟᱸᱫᱚ			ᱥᱮᱨᱢᱟ/ᱵᱚᱪᱷᱚᱞᱨ	ᱡᱩᱜᱽ			ᱦᱟᱯᱛᱟ/ᱮᱢᱦᱟ
+25	shi,shi-MA,shi-Tfng,shi-Tfng-MA,zgh,zgh-MA,zgh-Tfng-MA							ⵜⴰⵙⵉⵏⵜ		ⵜⵓⵙⴷⵉⴷⵜ				ⵜⴰⵙⵔⴰⴳⵜ		ⵜⵉⵣⵉ ⴳ ⵡⴰⵙⵙ: ⵜⵉⴼⴰⵡⵜ/ⵜⴰⴷⴳⴳⵯⴰⵜ	ⴰⵙⵙ ⴳ ⵉⵎⴰⵍⴰⵙⵙ								ⴰⵢⵢⵓⵔ			ⴰⵙⴳⴳⵯⴰⵙ	ⵜⴰⵙⵓⵜ			ⵉⵎⴰⵍⴰⵙⵙ
+25	ja,ja-JP,ja-JP-u-ca-japanese-x-lvariant-JP,ja-Jpan-JP							秒		分				時		午前/午後	曜日								月			年	時代			週
+25	yue,yue-CN,yue-HK,yue-Hant,yue-Hant-CN,yue-Hant-HK,yue-Hant-MO							秒		分鐘				小時		上午/下午	週天								月			年	年代			週
+25	zh-Hant,zh-Hant-MY,zh-Hant-TW,zh-TW							秒		分鐘				小時		時段	星期								月			年	紀元			週
+25	zh-HK,zh-Hant-HK,zh-Hant-MO,zh-MO							秒		分鐘				小時		時段	星期幾								月			年	紀元			星期
+25	yue-Hans,yue-Hans-CN							秒		分钟				小时		上午/下午	周天								月			年	年代			周
+25	zh,zh-CN,zh-Hans,zh-Hans-CN,zh-Hans-HK,zh-Hans-MO,zh-Hans-MY,zh-Hans-SG,zh-SG							秒		分钟				小时		上午/下午	星期								月			年	纪元			周
+25	ii,ii-CN,ii-Yiii-CN							ꄮꈉꇅ		ꄮꈉꃏ				ꄮꈉꂷ		ꎸꄑ/ꁯꋒ	ꆏꑍꃅꑍ								ꃅꆪ			ꃅꈎ	ꃅꋊ			ꆏꊂ
+25	vai,vai-LR,vai-Vaii,vai-Vaii-LR							ꕧꕃꕧꕪ		ꕆꕇ				ꕌꕎ		Dayperiod	ꔨꕃꕮ ꔎꔒ								ꕪꖃ			ꕢꘋ				ꔨꔤꕃ
+25	ko,ko-CN,ko-KP,ko-KR,ko-Kore-KR							초		분				시		오전/오후	요일								월			년	연호			주
+25	ccp,ccp-BD,ccp-Cakm-BD,ccp-IN							𑄥𑄬𑄉𑄬𑄚𑄴		𑄟𑄨𑄚𑄨𑄖𑄴				𑄊𑄮𑄚𑄴𑄓		AM/PM	𑄥𑄛𑄴𑄖𑄢𑄴 𑄘𑄨𑄚𑄴								𑄟𑄏𑄴			𑄝𑄧𑄏𑄧𑄢𑄴	𑄡𑄪𑄇𑄴			𑄥𑄛𑄴𑄖
+25	ff-Adlm,ff-Adlm-BF,ff-Adlm-CM,ff-Adlm-GH,ff-Adlm-GM,ff-Adlm-GN,ff-Adlm-GW,ff-Adlm-LR,ff-Adlm-MR,ff-Adlm-NE,ff-Adlm-NG,ff-Adlm-SL,ff-Adlm-SN							𞤳𞤭𞤲𞤰𞤫𞤪𞤫		𞤸𞤮𞤶𞤮𞤥𞤢𞥄𞤪𞤫				𞤲𞤶𞤢𞤥𞤣𞤭		𞤀𞤎/𞤇𞤎	𞤻𞤢𞤤𞤢𞥄𞤲𞤣𞤫 𞤲𞤣𞤫𞤪 𞤴𞤮𞤲𞤼𞤫𞤪𞤫								𞤤𞤫𞤱𞤪𞤵			𞤸𞤭𞤼𞤢𞥄𞤲𞤣𞤫	𞤺𞤭𞤪𞤢𞤤			𞤴𞤮𞤲𞤼𞤫𞤪𞤫

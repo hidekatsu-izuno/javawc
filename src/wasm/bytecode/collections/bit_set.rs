@@ -41,6 +41,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Size,
     IsEmpty,
     Count,
+    Stream,
     Logic(Logic),
     Equals,
     Intersects,
@@ -84,6 +85,7 @@ impl Method {
         (BitSet, "length", "()I") => Self::Length,
         (BitSet, "size", "()I") => Self::Size,
         (BitSet, "isEmpty", "()Z") => Self::IsEmpty,
+        (BitSet, "stream", "()Ljava/util/stream/IntStream;") => Self::Stream,
         (BitSet, "cardinality", "()I") => Self::Count,
         (BitSet, "and", "(Ljava/util/BitSet;)V") => Self::Logic(Logic::And),
         (BitSet, "andNot", "(Ljava/util/BitSet;)V") => Self::Logic(Logic::AndNot),
@@ -96,6 +98,7 @@ impl Method {
         (BitSet, "toString", "()Ljava/lang/String;") => Self::ToString,
         (BitSet, "valueOf", "([J)Ljava/util/BitSet;") => Self::From(Input::Longs),
         (BitSet, "valueOf", "([B)Ljava/util/BitSet;") => Self::From(Input::Bytes),
+        (BitSet, "valueOf", "(Ljava/nio/LongBuffer;)Ljava/util/BitSet;") => Self::From(Input::LongBuffer),
         (BitSet, "valueOf", "(Ljava/nio/ByteBuffer;)Ljava/util/BitSet;") => Self::From(Input::Buffer),
         (BitSet, "toLongArray", "()[J") => Self::To(false),
         (BitSet, "toByteArray", "()[B") => Self::To(true),
@@ -233,6 +236,11 @@ impl Method {
             Self::IsEmpty => {
                 layout.get(0, USED, &mut code);
                 code.push(W::I32Eqz);
+                vec![]
+            }
+            Self::Stream => {
+                use crate::wasm::bytecode::streams;
+                streams::int_source(streams::Class::BitIndices, linker, &mut code)?;
                 vec![]
             }
             Self::Count | Self::Hash => accumulate(layout, matches!(self, Self::Hash), &mut code),

@@ -3,14 +3,79 @@
 use super::*;
 use crate::wasm::archive_runtime::chrono::{self, ABSENT, Field as ChronoField, NANOS_PER_SECOND};
 
+// Custom slots refer to an immutable array of field objects owned by the
+// guest formatter. No Java references are cached in the shared pattern.
+#[derive(Clone, Copy)]
+pub enum Selector {
+    Standard(ChronoField),
+    Custom(usize),
+}
+
+impl From<ChronoField> for Selector {
+    fn from(field: ChronoField) -> Self {
+        Self::Standard(field)
+    }
+}
+
+impl Selector {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Standard(field) => field.label(),
+            Self::Custom(_) => "TemporalField",
+        }
+    }
+
+    pub(super) fn value(
+        self,
+        date: DateTime,
+        available: i32,
+        release: i32,
+        custom: Option<i64>,
+        remaining: &[(ChronoField, i64)],
+    ) -> Result<i64, (String, bool)> {
+        match self {
+            Self::Standard(field)
+                if available & APPLICATION != 0 && calendar_date::is_date(field) =>
+            {
+                custom
+            }
+            Self::Standard(field) => remaining_value(remaining, field)
+                .or_else(|| chrono_value(date, available, field, release)),
+            Self::Custom(_) => custom,
+        }
+        .ok_or_else(|| (format!("Unsupported field: {}", self.label()), true))
+    }
+
+    fn capture(self, parsed: &mut Parsed, value: i64, start: usize) -> Result<(), ParseError> {
+        match self {
+            Self::Standard(field) => parsed.capture(field, value, start),
+            Self::Custom(slot) => {
+                parsed.custom.push((slot, value, start));
+                Ok(())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Sign {
+    Normal,
+    Always,
+    Never,
+    NotNegative,
+    ExceedsPad,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Number {
+    // DD prints at least two digits and accepts up to three.
+    DayOfYear,
     Value {
-        field: ChronoField,
-        width: Option<usize>,
+        min: usize,
+        max: usize,
+        sign: Sign,
     },
     Fraction {
-        field: ChronoField,
         min: usize,
         max: usize,
         point: bool,
@@ -21,7 +86,11 @@ pub(super) enum Number {
 impl Number {
     pub(super) fn fixed_width(self, release: i32) -> Option<usize> {
         match self {
-            Self::Value { width, .. } => width,
+            Self::Value {
+                min,
+                max,
+                sign: Sign::NotNegative,
+            } if min == max => Some(min),
             Self::Fraction {
                 min,
                 max,
@@ -32,46 +101,42 @@ impl Number {
         }
     }
 
-    pub(super) fn field(self) -> ChronoField {
+    pub(super) fn format(self, number: i64, field: Selector) -> Result<String, (String, bool)> {
         match self {
-            Self::Value { field, .. } | Self::Fraction { field, .. } => field,
-        }
-    }
-
-    pub(super) fn format(
-        self,
-        value: DateTime,
-        available: i32,
-        release: i32,
-    ) -> Result<String, (String, bool)> {
-        let field = self.field();
-        let number = chrono_value(value, available, field, release)
-            .ok_or_else(|| (format!("Unsupported field: {}", field.label()), true))?;
-        match self {
-            Self::Value { width, .. } => {
-                let Some(width) = width else {
-                    return Ok(number.to_string());
+            Self::DayOfYear => Ok(format!("{number:02}")),
+            Self::Value { min, max, sign } => {
+                let magnitude = number.unsigned_abs();
+                let digits = magnitude.to_string();
+                if digits.len() > max {
+                    return Err((
+                        format!(
+                            "Field {} cannot be printed as the value {number} exceeds the maximum print width of {max}",
+                            field.label()
+                        ),
+                        false,
+                    ));
+                }
+                let prefix = match (number < 0, sign) {
+                    (true, Sign::NotNegative) => {
+                        return Err((
+                            format!(
+                                "Field {} cannot be printed as the value {number} cannot be negative according to the SignStyle",
+                                field.label()
+                            ),
+                            false,
+                        ));
+                    }
+                    (true, Sign::Never) => "",
+                    (true, _) => "-",
+                    (false, Sign::Always) => "+",
+                    (false, Sign::ExceedsPad) if digits.len() > min => "+",
+                    _ => "",
                 };
-                if number < 0 {
-                    return Err((
-                        format!(
-                            "Field {} cannot be printed as the value {number} cannot be negative according to the SignStyle",
-                            field.label()
-                        ),
-                        false,
-                    ));
+                if prefix.is_empty() && digits.len() >= min {
+                    Ok(digits)
+                } else {
+                    Ok(format!("{prefix}{digits:0>min$}"))
                 }
-                let digits = number.to_string();
-                if digits.len() > width {
-                    return Err((
-                        format!(
-                            "Field {} cannot be printed as the value {number} exceeds the maximum print width of {width}",
-                            field.label()
-                        ),
-                        false,
-                    ));
-                }
-                Ok(format!("{number:0width$}"))
             }
             Self::Fraction {
                 min,
@@ -81,6 +146,15 @@ impl Number {
                 ..
             } => {
                 let (lower, upper) = range;
+                if !(lower..=upper).contains(&number) {
+                    return Err((
+                        format!(
+                            "Invalid value for {} (valid values {lower} - {upper}): {number}",
+                            field.label()
+                        ),
+                        false,
+                    ));
+                }
                 let size = i128::from(upper) - i128::from(lower) + 1;
                 let scaled =
                     (i128::from(number) - i128::from(lower)) * 10i128.pow(max as u32) / size;
@@ -98,6 +172,7 @@ impl Number {
 
     pub(super) fn parse(
         self,
+        field: Selector,
         parser: &mut Parser<'_>,
         following: &[Part],
         parsed: &mut Parsed,
@@ -105,13 +180,34 @@ impl Number {
     ) -> Result<(), ParseError> {
         let start = parser.position;
         let value = match self {
-            Self::Value { width, .. } => {
-                let negative = width.is_none() && parser.take(b'-');
-                let min = width.unwrap_or(1);
-                let max =
-                    width.unwrap_or_else(|| reserved_width(parser, following, min, 19, release));
-                parse_integer(parser, min, max, negative)
-                    .ok_or_else(|| ParseError::syntax(start))?
+            Self::DayOfYear => {
+                let max = reserved_width(parser, following, 2, 3, release);
+                parse_integer(parser, 2, max, false).ok_or_else(|| ParseError::syntax(start))?
+            }
+            Self::Value { min, max, sign } => {
+                let positive = parser.take(b'+');
+                let negative = !positive && parser.take(b'-');
+                let allowed = match sign {
+                    Sign::Normal => !positive,
+                    Sign::Always => positive || negative,
+                    Sign::NotNegative | Sign::Never => !positive && !negative,
+                    Sign::ExceedsPad => true,
+                };
+                if !allowed {
+                    return Err(ParseError::syntax(start));
+                }
+                let first = parser.position;
+                let max = reserved_width(parser, following, min, max, release);
+                let value = parse_integer(parser, min, max, negative)
+                    .ok_or_else(|| ParseError::syntax(first))?;
+                if (negative && value == 0)
+                    || (sign == Sign::ExceedsPad
+                        && !negative
+                        && positive != (parser.position - first > min))
+                {
+                    return Err(ParseError::syntax(start));
+                }
+                return field.capture(parsed, value, first);
             }
             Self::Fraction {
                 min,
@@ -141,7 +237,7 @@ impl Number {
                 (scaled + i128::from(lower)) as i64
             }
         };
-        parsed.capture(self.field(), value, start)
+        field.capture(parsed, value, start)
     }
 }
 
@@ -150,31 +246,22 @@ impl Number {
 pub type LookupEntry = (Option<i64>, Option<Vec<u16>>);
 
 pub(super) struct TextLookup {
-    field: ChronoField,
     labels: std::collections::HashMap<Option<i64>, Option<Vec<u16>>>,
     parse_order: Vec<Option<i64>>,
 }
 
 impl TextLookup {
-    pub(super) fn format(
-        &self,
-        value: DateTime,
-        available: i32,
-        release: i32,
-        output: &mut Vec<u16>,
-    ) -> Result<(), (String, bool)> {
-        let number = chrono_value(value, available, self.field, release)
-            .ok_or_else(|| (format!("Unsupported field: {}", self.field.label()), true))?;
+    pub(super) fn format(&self, number: i64, output: &mut Vec<u16>) {
         if let Some(Some(label)) = self.labels.get(&Some(number)) {
             output.extend_from_slice(label);
         } else {
             output.extend(number.to_string().encode_utf16());
         }
-        Ok(())
     }
 
     pub(super) fn parse(
         &self,
+        field: Selector,
         parser: &mut Parser<'_>,
         fields: &mut Parsed,
         insensitive: bool,
@@ -196,7 +283,7 @@ impl TextLookup {
                 let number = key.ok_or_else(|| ParseError::invalid(if release <= 11 { "null" } else {
                     r#"Cannot invoke "java.lang.Long.longValue()" because the return value of "java.util.Map$Entry.getValue()" is null"#
                 }))?;
-                fields.capture(self.field, number, start)?;
+                field.capture(fields, number, start)?;
                 parser.position += label.len();
                 return Ok(());
             }
@@ -206,7 +293,18 @@ impl TextLookup {
 }
 
 impl Pattern {
-    pub fn append_lookup(&mut self, field: ChronoField, entries: Vec<LookupEntry>) -> bool {
+    pub fn next_custom(&self) -> Selector {
+        Selector::Custom(self.custom_count)
+    }
+
+    fn register(&mut self, field: Selector) -> Selector {
+        if matches!(field, Selector::Custom(_)) {
+            self.custom_count += 1;
+        }
+        field
+    }
+
+    pub fn append_lookup(&mut self, field: impl Into<Selector>, entries: Vec<LookupEntry>) -> bool {
         // Sorting a null label against another label fails during construction.
         // A single null label only fails when the parser tries to read it.
         if entries.iter().any(|(_, v)| v.is_none()) && entries.iter().any(|(_, v)| v.is_some()) {
@@ -216,16 +314,22 @@ impl Pattern {
         let mut parse_order: Vec<_> = entries.iter().rev().map(|(key, _)| *key).collect();
         let labels: std::collections::HashMap<_, _> = entries.into_iter().collect();
         parse_order.sort_by_key(|key| std::cmp::Reverse(labels[key].as_ref().map_or(0, Vec::len)));
-        self.parts
-            .push(Part::Lookup(std::sync::Arc::new(TextLookup {
-                field,
+        let field = self.register(field.into());
+        self.parts.push(Part::Lookup(
+            field,
+            std::sync::Arc::new(TextLookup {
                 labels,
                 parse_order,
-            })));
+            }),
+        ));
         true
     }
 
-    pub fn append_value(&mut self, field: ChronoField, width: Option<i32>) -> Result<(), String> {
+    pub fn append_value(
+        &mut self,
+        field: impl Into<Selector>,
+        width: Option<i32>,
+    ) -> Result<(), String> {
         if let Some(width) = width
             && !(1..=19).contains(&width)
         {
@@ -233,10 +337,53 @@ impl Pattern {
                 "The width must be from 1 to 19 inclusive but was {width}"
             ));
         }
-        self.parts.push(Part::Number(Number::Value {
+        let field = self.register(field.into());
+        let (min, max, sign) = match width {
+            Some(w) => (w as usize, w as usize, Sign::NotNegative),
+            None => (1, 19, Sign::Normal),
+        };
+        self.parts
+            .push(Part::Number(field, Number::Value { min, max, sign }));
+        Ok(())
+    }
+
+    pub fn append_signed(
+        &mut self,
+        field: Selector,
+        min: i32,
+        max: i32,
+        ordinal: i32,
+    ) -> Result<(), String> {
+        let sign = match ordinal {
+            0 => Sign::Normal,
+            1 => Sign::Always,
+            2 => Sign::Never,
+            3 if min == max => return self.append_value(field, Some(min)),
+            3 => Sign::NotNegative,
+            4 => Sign::ExceedsPad,
+            _ => return Err("Invalid SignStyle".into()),
+        };
+        for (name, width) in [("minimum", min), ("maximum", max)] {
+            if !(1..=19).contains(&width) {
+                return Err(format!(
+                    "The {name} width must be from 1 to 19 inclusive but was {width}"
+                ));
+            }
+        }
+        if max < min {
+            return Err(format!(
+                "The maximum width must exceed or equal the minimum width but {max} < {min}"
+            ));
+        }
+        let field = self.register(field);
+        self.parts.push(Part::Number(
             field,
-            width: width.map(|width| width as usize),
-        }));
+            Number::Value {
+                min: min as usize,
+                max: max as usize,
+                sign,
+            },
+        ));
         Ok(())
     }
 
@@ -249,7 +396,8 @@ impl Pattern {
             _ => return Err("Invalid text style".into()),
         };
         let part = match field {
-            ChronoField::Era if !standalone => Field::Era(false),
+            // The effective chronology is only known when formatting or parsing.
+            ChronoField::Era => Field::Era(standalone),
             ChronoField::MonthOfYear => Field::Month(standalone),
             ChronoField::DayOfWeek => Field::Weekday(standalone),
             ChronoField::AmPmOfDay if !standalone => Field::AmPm,
@@ -274,6 +422,17 @@ impl Pattern {
                 field.label()
             ));
         }
+        self.append_fraction_range(field.into(), min, max, point, (lower, upper))
+    }
+
+    pub fn append_fraction_range(
+        &mut self,
+        field: Selector,
+        min: i32,
+        max: i32,
+        point: bool,
+        range: (i64, i64),
+    ) -> Result<(), String> {
         if !(0..=9).contains(&min) {
             return Err(format!(
                 "Minimum width must be from 0 to 9 inclusive but was {min}"
@@ -289,13 +448,16 @@ impl Pattern {
                 "Maximum width must exceed or equal the minimum width but {max} < {min}"
             ));
         }
-        self.parts.push(Part::Number(Number::Fraction {
+        let field = self.register(field);
+        self.parts.push(Part::Number(
             field,
-            min: min as usize,
-            max: max as usize,
-            point,
-            range: (lower, upper),
-        }));
+            Number::Fraction {
+                min: min as usize,
+                max: max as usize,
+                point,
+                range,
+            },
+        ));
         Ok(())
     }
 
@@ -306,7 +468,17 @@ impl Pattern {
     pub fn append_formatter(&mut self, source: Option<&Self>, style: i32) {
         self.parts.push(Part::Boundary);
         if let Some(source) = source {
-            self.parts.extend(source.parts.iter().cloned());
+            let offset = self.custom_count;
+            self.parts
+                .extend(source.parts.iter().cloned().map(|mut part| {
+                    match &mut part {
+                        Part::Number(Selector::Custom(i), _)
+                        | Part::Lookup(Selector::Custom(i), _) => *i += offset,
+                        _ => {}
+                    }
+                    part
+                }));
+            self.custom_count += source.custom_count;
         } else if style == RFC_1123 {
             self.case_insensitive(true);
             self.parts.push(Part::Rfc1123);
@@ -362,7 +534,7 @@ fn parse_integer(parser: &mut Parser<'_>, min: usize, max: usize, negative: bool
         };
         value = next;
     }
-    (parser.position - start >= min && (!negative || value != 0)).then_some(value)
+    (parser.position - start >= min).then_some(value)
 }
 
 pub(super) fn iso_region(parser: &Parser<'_>) -> Option<(usize, Zone)> {
@@ -382,9 +554,63 @@ fn chrono_value(value: DateTime, available: i32, field: ChronoField, release: i3
     if field == ChronoField::OffsetSeconds {
         return (available & OFFSET != 0).then_some(i64::from(value.offset));
     }
+    if available & INSTANT != 0 {
+        match field {
+            ChronoField::InstantSeconds => return Some(value.seconds),
+            ChronoField::NanoOfSecond => return Some(value.nanos.into()),
+            ChronoField::MicroOfSecond => return Some(i64::from(value.nanos / 1000)),
+            ChronoField::MilliOfSecond => return Some(i64::from(value.nanos / 1_000_000)),
+            _ => {}
+        }
+    }
     if field == ChronoField::InstantSeconds {
         return (available & (DATE | TIME | OFFSET) == DATE | TIME | OFFSET)
             .then_some(value.seconds);
+    }
+    if available & (HIJRAH | DATE) == HIJRAH | DATE
+        && field.units().0 as i32 >= chrono::Unit::Days as i32
+    {
+        return hijrah::execute(
+            release,
+            chrono::FIELD_GET,
+            field as i32,
+            [day, ABSENT, 0, 0],
+        )
+        .ok()
+        .map(|parts| parts[0]);
+    }
+    if available & (JAPANESE | DATE) == JAPANESE | DATE
+        && field.units().0 as i32 >= chrono::Unit::Days as i32
+    {
+        return japanese::execute(
+            release,
+            chrono::FIELD_GET,
+            field as i32,
+            [day, ABSENT, 0, 0],
+        )
+        .ok()
+        .map(|parts| parts[0]);
+    }
+    if let Some(kind) = calendar(available) {
+        if available & DATE != 0
+            && matches!(
+                field,
+                ChronoField::Year
+                    | ChronoField::YearOfEra
+                    | ChronoField::Era
+                    | ChronoField::ProlepticMonth
+            )
+        {
+            return shifted::execute(
+                release,
+                kind,
+                chrono::FIELD_GET,
+                field as i32,
+                [day, ABSENT, 0, 0],
+            )
+            .ok()
+            .map(|parts| parts[0]);
+        }
     }
     let partial = match available & (YEAR_ONLY | YEAR_MONTH | MONTH_DAY) {
         YEAR_ONLY => chrono::YEAR_ONLY,
@@ -471,6 +697,7 @@ impl Parsed {
             Era => &mut self.era,
             MonthOfYear => &mut self.month,
             DayOfMonth => &mut self.day,
+            DayOfYear => &mut self.ordinal,
             DayOfWeek => &mut self.weekday,
             HourOfDay => &mut self.hour,
             ClockHourOfDay => &mut self.clock_hour_day,

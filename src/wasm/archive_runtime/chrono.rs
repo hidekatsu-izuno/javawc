@@ -5,6 +5,9 @@ use super::{
     instant, local_date as date,
 };
 
+pub mod hijrah;
+pub mod japanese;
+pub mod shifted;
 pub mod week;
 
 pub const NANOS_PER_SECOND: i64 = 1_000_000_000;

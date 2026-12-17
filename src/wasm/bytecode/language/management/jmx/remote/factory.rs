@@ -154,38 +154,9 @@ fn environment<R: Read + Seek>(
         W::LocalTee(ENV),
         W::Call(empty),
         W::Else,
-        W::LocalGet(INPUT),
-        W::Call(virtual_call(MAP, "keySet", "()Ljava/util/Set;", l)?),
-        W::Call(virtual_call(
-            Builtin::Collections(Coll::Set),
-            "iterator",
-            "()Ljava/util/Iterator;",
-            l,
-        )?),
-        W::LocalSet(CURSOR),
     ]);
-    begin_iteration(l, c)?;
+    check_keys(INPUT, CURSOR, TMP, l, c)?;
     c.extend([
-        W::LocalTee(TMP),
-        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::String))),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::Call(word("Attributes contain key that is not a string: ", l)),
-        W::LocalGet(TMP),
-        W::Call(l.object_to_string()?),
-        W::Call(l.concatenate_strings(2)),
-        W::LocalSet(TMP),
-    ]);
-    exceptions::throw_new_with_message(
-        l.exception(Builtin::IllegalArgumentException),
-        W::LocalGet(TMP),
-        c,
-    );
-    c.extend([
-        W::End,
-        W::Br(0),
-        W::End,
-        W::End,
         W::StructNewDefault(ty),
         W::LocalTee(ENV),
         W::LocalGet(INPUT),
@@ -228,15 +199,58 @@ fn environment<R: Read + Seek>(
     Ok(())
 }
 
-fn begin_iteration<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+pub(in crate::wasm::bytecode::language::management::jmx) fn check_keys<R: Read + Seek>(
+    input: u32,
+    cursor: u32,
+    tmp: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(input),
+        W::Call(virtual_call(MAP, "keySet", "()Ljava/util/Set;", l)?),
+        W::Call(virtual_call(
+            Builtin::Collections(Coll::Set),
+            "iterator",
+            "()Ljava/util/Iterator;",
+            l,
+        )?),
+        W::LocalSet(cursor),
+    ]);
+    begin_iteration(cursor, l, c)?;
+    c.extend([
+        W::LocalTee(tmp),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::String))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(word("Attributes contain key that is not a string: ", l)),
+        W::LocalGet(tmp),
+        W::Call(l.object_to_string()?),
+        W::Call(l.concatenate_strings(2)),
+        W::LocalSet(tmp),
+    ]);
+    exceptions::throw_new_with_message(
+        l.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(tmp),
+        c,
+    );
+    c.extend([W::End, W::Br(0), W::End, W::End]);
+    Ok(())
+}
+
+fn begin_iteration<R: Read + Seek>(
+    cursor: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
-        W::LocalGet(CURSOR),
+        W::LocalGet(cursor),
         W::Call(virtual_call(ITER, "hasNext", "()Z", l)?),
         W::I32Eqz,
         W::BrIf(1),
-        W::LocalGet(CURSOR),
+        W::LocalGet(cursor),
         W::Call(virtual_call(ITER, "next", "()Ljava/lang/Object;", l)?),
     ]);
     Ok(())
@@ -574,7 +588,7 @@ fn discover<R: Read + Seek>(
         )?),
         W::LocalSet(CURSOR),
     ]);
-    begin_iteration(l, c)?;
+    begin_iteration(CURSOR, l, c)?;
     c.push(W::LocalSet(PROVIDER));
     exceptions::open_catch(c);
     c.extend([W::LocalGet(PROVIDER), W::LocalGet(URL), W::LocalGet(ENV)]);

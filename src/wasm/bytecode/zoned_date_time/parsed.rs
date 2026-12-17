@@ -4,6 +4,7 @@ use super::*;
 use crate::wasm::archive_runtime::chrono::Field;
 use wasm_encoder::RefType;
 
+mod custom_fields;
 mod queries;
 mod zoned;
 pub(in crate::wasm::bytecode) use queries::{chrono_local_query, default_query};
@@ -19,7 +20,9 @@ const QUERY_FROM: &str = "(Ljava/time/temporal/TemporalAccessor;)Ljava/lang/Obje
 const FACTORY: &str = "()Ljava/time/temporal/TemporalQuery;";
 const EXTERN: ValType = ValType::Ref(RefType::EXTERNREF);
 const ZONE_ID: u32 = 1;
-pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD];
+pub(in crate::wasm::bytecode) const CALENDAR: u32 = 3;
+pub(in crate::wasm::bytecode) const PROVIDER_DATE: u32 = 4;
+pub(super) const FIELDS: &[ValType] = &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Access {
@@ -58,6 +61,8 @@ impl Method {
         (Parsed | Zoned | OffsetDateTime | OffsetTime | ZoneOffset | Chrono, "query", QUERY) => Self::Query(class),
         (Chrono | Zoned | OffsetDateTime | OffsetTime,"isSupported","(Ljava/time/temporal/TemporalUnit;)Z") => Self::SupportsUnit(class),
         (Zoned,"from","(Ljava/time/temporal/TemporalAccessor;)Ljava/time/ZonedDateTime;") => Self::ZonedFrom,
+        (Formatter, "parsedLeapSecond", FACTORY) => Self::Factory(queries::Kind::LeapSecond),
+        (Formatter, "parsedExcessDays", FACTORY) => Self::Factory(queries::Kind::ExcessDays),
         (Queries, "chronology", FACTORY) => Self::Factory(queries::Kind::Chronology),
         (Queries, "precision", FACTORY) => Self::Factory(queries::Kind::Precision),
         (Queries, "zoneId", FACTORY) => Self::Factory(queries::Kind::ZoneId),
@@ -181,17 +186,56 @@ fn parse<R: Read + Seek>(
     }
     temporal::string_from_sequence(1, linker, code)?;
     code.push(W::LocalSet(text));
+    let calendar = custom_fields::calendar_slot(text);
+    formatters::calendar_mask(class, 0, true, linker, code);
+    code.push(W::LocalSet(calendar));
     field(string, 0, text, code);
     code.push(W::RefCastNonNull(ARRAY_HEAP));
-    formatters::parse_input(0, linker, code)?;
-    code.extend([
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::ZonedTemporalParse)),
+    formatters::parse_input(0, Some(calendar), linker, code)?;
+    let store_result = [
         W::LocalSet(cause),
         W::LocalSet(message),
         W::LocalSet(index),
         W::LocalSet(zone),
         W::LocalSet(handle),
+    ];
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedTemporalParse)),
+    ]);
+    code.extend(store_result.clone());
+    // Only the provider parser can suspend at an individual text field.
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::I32Const(abi::pattern::REQUEST_LABELS),
+        W::I32Ne,
+        W::BrIf(1),
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::Block(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    formatters::provider_labels(class, index, message, true, linker, code)?;
+    code.push(W::Br(2));
+    custom_fields::close_parse_catch(text, cause, message, linker, code)?;
+    code.push(W::End);
+    field(string, 0, text, code);
+    code.push(W::RefCastNonNull(ARRAY_HEAP));
+    field(class, formatters::PROGRAM, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::LocalGet(handle),
+        W::RefAsNonNull,
+        W::LocalGet(index),
+        W::Call(linker.import(Import::ZonedResumeParse)),
+    ]);
+    code.extend(store_result);
+    code.extend([
+        W::Br(0),
+        W::End,
+        W::End,
         W::LocalGet(index),
         W::I32Const(0),
         W::I32GeS,
@@ -245,20 +289,18 @@ fn parse<R: Read + Seek>(
         W::StructNew(string),
         W::Call(zone_of),
         W::End,
-        W::StructNew(parsed),
     ]);
+    code.push(W::RefNull(NULL_REF));
+    field(class, formatters::CHRONOLOGY, 0, code);
+    code.extend([W::RefNull(NULL_REF), W::StructNew(parsed)]);
+    let extra = custom_fields::resolve(class, parsed, text, linker, code)?;
     if query {
         let query_from = virtual_call(TEMPORAL_QUERY, "queryFrom", QUERY_FROM, linker)?;
         code.push(W::Call(query_from));
     }
-    Ok(vec![
-        PAYLOAD,
-        EXTERN,
-        PAYLOAD,
-        ValType::I32,
-        PAYLOAD,
-        PAYLOAD,
-    ])
+    let mut locals = vec![PAYLOAD, EXTERN, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
+    locals.extend(extra);
+    Ok(locals)
 }
 
 fn get<R: Read + Seek>(
@@ -300,6 +342,15 @@ fn get<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
+    if owner == Parsed && matches!(access, Access::Long | Access::Supports) {
+        custom_fields::read(class, matches!(access, Access::Supports), linker, code)?;
+        crate::wasm::bytecode::chrono::week_field::read_parsed(
+            class,
+            matches!(access, Access::Supports),
+            linker,
+            code,
+        )?;
+    }
     if matches!(access, Access::Int) {
         temporal::get_int(linker, code, if owner == Parsed { 3 } else { 2 })?;
     } else {
@@ -308,6 +359,36 @@ fn get<R: Read + Seek>(
     code.extend([W::Return, W::End]);
     if owner != Parsed {
         return zoned::access(owner, access, class, linker, code);
+    }
+    // A provider can expose a non-ISO year, month or era for the same epoch day.
+    if !matches!(access, Access::Range) {
+        field(class, PROVIDER_DATE, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                Builtin::ChronoField,
+                "isDateBased",
+                "()Z",
+                linker,
+            )?),
+            W::If(BlockType::Empty),
+        ]);
+        field(class, PROVIDER_DATE, 0, code);
+        let (name, desc) = match access {
+            Access::Supports => ("isSupported", SUPPORTS),
+            Access::Int => ("get", "(Ljava/time/temporal/TemporalField;)I"),
+            _ => ("getLong", LONG),
+        };
+        code.extend([
+            W::LocalGet(1),
+            W::Call(virtual_call(ACCESSOR, name, desc, linker)?),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
     }
     field(class, 0, 0, code);
     code.push(W::RefAsNonNull);

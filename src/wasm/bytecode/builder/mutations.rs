@@ -317,7 +317,7 @@ pub(super) fn insert_char<R: Read + Seek>(
     ]
 }
 
-fn insertion_bounds<R: Read + Seek>(
+pub(super) fn insertion_bounds<R: Read + Seek>(
     layout: Layout,
     string: u32,
     [offset, length]: [u32; 2],

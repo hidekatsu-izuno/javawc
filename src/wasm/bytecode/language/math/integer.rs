@@ -61,8 +61,16 @@ impl Width {
 enum Operation {
     Add,
     Subtract,
-    Multiply { unsigned: bool, mixed: bool },
+    Multiply {
+        unsigned: bool,
+        mixed: bool,
+    },
     Divide(Rounding),
+    Rounded {
+        rounding: Rounding,
+        modulo: bool,
+        mixed: bool,
+    },
     Increment,
     Decrement,
     Negate,
@@ -89,6 +97,150 @@ impl Method {
     const METHODS: &[(&str, &str, Self)] = {
         use Operation::*;
         &[
+            (
+                "floorDiv",
+                "(II)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: false,
+                        mixed: false,
+                    },
+                    Int,
+                ),
+            ),
+            (
+                "floorDiv",
+                "(JJ)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: false,
+                        mixed: false,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "floorDiv",
+                "(JI)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: false,
+                        mixed: true,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "floorMod",
+                "(II)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: true,
+                        mixed: false,
+                    },
+                    Int,
+                ),
+            ),
+            (
+                "floorMod",
+                "(JJ)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: true,
+                        mixed: false,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "floorMod",
+                "(JI)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Floor,
+                        modulo: true,
+                        mixed: true,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "ceilDiv",
+                "(II)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: false,
+                        mixed: false,
+                    },
+                    Int,
+                ),
+            ),
+            (
+                "ceilDiv",
+                "(JJ)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: false,
+                        mixed: false,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "ceilDiv",
+                "(JI)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: false,
+                        mixed: true,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "ceilMod",
+                "(II)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: true,
+                        mixed: false,
+                    },
+                    Int,
+                ),
+            ),
+            (
+                "ceilMod",
+                "(JJ)J",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: true,
+                        mixed: false,
+                    },
+                    Long,
+                ),
+            ),
+            (
+                "ceilMod",
+                "(JI)I",
+                Self::new(
+                    Rounded {
+                        rounding: Rounding::Ceiling,
+                        modulo: true,
+                        mixed: true,
+                    },
+                    Long,
+                ),
+            ),
             ("addExact", "(II)I", Self::new(Add, Int)),
             ("addExact", "(JJ)J", Self::new(Add, Long)),
             ("subtractExact", "(II)I", Self::new(Subtract, Int)),
@@ -235,7 +387,12 @@ impl Method {
     pub(in crate::wasm::bytecode::language) fn since(self) -> u16 {
         match self.operation {
             Operation::Power(_) | Operation::Multiply { unsigned: true, .. } => 25,
-            Operation::Divide(_) => 18,
+            Operation::Divide(_)
+            | Operation::Rounded {
+                rounding: Rounding::Ceiling,
+                ..
+            } => 18,
+            Operation::Rounded { mixed: true, .. } => 9,
             Operation::Absolute => 15,
             Operation::Increment | Operation::Decrement | Operation::Negate if self.strict => 14,
             Operation::Multiply { mixed: true, .. } => 9,
@@ -274,7 +431,43 @@ impl Method {
                 unsigned,
                 mixed: false,
             } => product(width, unsigned, linker, code),
-            Divide(rounding) => divide(width, rounding, linker, code),
+            Divide(rounding) => divide(width, rounding, true, false, linker, code),
+            Rounded {
+                rounding,
+                modulo,
+                mixed: false,
+            } => divide(width, rounding, false, modulo, linker, code),
+            Rounded {
+                rounding,
+                modulo,
+                mixed: true,
+            } => {
+                let name = match (rounding, modulo) {
+                    (Rounding::Floor, false) => "floorDiv",
+                    (Rounding::Floor, true) => "floorMod",
+                    (_, false) => "ceilDiv",
+                    (_, true) => "ceilMod",
+                };
+                let target = linker.call(
+                    class,
+                    &MethodRef {
+                        class: "java/lang/Math".into(),
+                        name: name.into(),
+                        descriptor: "(JJ)J".into(),
+                    },
+                    false,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::I64ExtendI32S,
+                    W::Call(target),
+                ]);
+                if modulo {
+                    code.push(W::I32WrapI64);
+                }
+                Vec::new()
+            }
             Increment | Decrement | Negate | Absolute => {
                 unary(width, self.operation, linker, code);
                 Vec::new()
@@ -452,6 +645,8 @@ fn unary<R: Read + Seek>(
 fn divide<R: Read + Seek>(
     width: Width,
     rounding: Rounding,
+    exact: bool,
+    modulo: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
@@ -467,7 +662,21 @@ fn divide<R: Read + Seek>(
         eq,
         W::I32And,
     ]);
-    reject(width.overflow(false), linker, code);
+    if exact {
+        reject(width.overflow(false), linker, code);
+    } else {
+        // Wasm signed division traps here. Java wraps MIN_VALUE / -1.
+        code.extend([
+            W::If(BlockType::Empty),
+            if modulo {
+                width.constant(0)
+            } else {
+                width.min()
+            },
+            W::Return,
+            W::End,
+        ]);
+    }
     code.extend([
         W::LocalGet(0),
         W::LocalGet(1),
@@ -499,10 +708,20 @@ fn divide<R: Read + Seek>(
         W::LocalGet(2),
         width.constant(adjust),
         width.select(W::I32Add, W::I64Add),
-        W::Return,
+        W::LocalSet(2),
         W::End,
-        W::LocalGet(2),
     ]);
+    if modulo {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(2),
+            W::LocalGet(1),
+            width.select(W::I32Mul, W::I64Mul),
+            width.select(W::I32Sub, W::I64Sub),
+        ]);
+    } else {
+        code.push(W::LocalGet(2));
+    }
     vec![width.ty()]
 }
 

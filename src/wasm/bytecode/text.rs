@@ -19,6 +19,7 @@ mod normalization;
 mod position;
 pub(super) mod regular;
 pub(super) mod spi;
+mod util_spi;
 
 use std::io::{Read, Seek};
 
@@ -50,6 +51,12 @@ const ATTRIBUTE_FIELD: u32 = 3;
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     LocaleServiceProvider,
+    CalendarDataProvider,
+    CalendarNameProvider,
+    CurrencyNameProvider,
+    LocaleNameProvider,
+    TimeZoneNameProvider,
+    ToolProvider,
     BreakIteratorProvider,
     CollatorProvider,
     DateFormatProvider,
@@ -114,6 +121,12 @@ use Class::*;
 impl Class {
     pub const ALL: &'static [Self] = &[
         LocaleServiceProvider,
+        CalendarDataProvider,
+        CalendarNameProvider,
+        CurrencyNameProvider,
+        LocaleNameProvider,
+        TimeZoneNameProvider,
+        ToolProvider,
         BreakIteratorProvider,
         CollatorProvider,
         DateFormatProvider,
@@ -180,6 +193,12 @@ impl Class {
     pub fn name(self) -> &'static str {
         match self {
             LocaleServiceProvider => "java/util/spi/LocaleServiceProvider",
+            CalendarDataProvider => "java/util/spi/CalendarDataProvider",
+            CalendarNameProvider => "java/util/spi/CalendarNameProvider",
+            CurrencyNameProvider => "java/util/spi/CurrencyNameProvider",
+            LocaleNameProvider => "java/util/spi/LocaleNameProvider",
+            TimeZoneNameProvider => "java/util/spi/TimeZoneNameProvider",
+            ToolProvider => "java/util/spi/ToolProvider",
             BreakIteratorProvider => "java/text/spi/BreakIteratorProvider",
             CollatorProvider => "java/text/spi/CollatorProvider",
             DateFormatProvider => "java/text/spi/DateFormatProvider",
@@ -246,6 +265,11 @@ impl Class {
         match self {
             LocaleServiceProvider
             | BreakIteratorProvider
+            | CalendarDataProvider
+            | CalendarNameProvider
+            | CurrencyNameProvider
+            | LocaleNameProvider
+            | TimeZoneNameProvider
             | CollatorProvider
             | DateFormatProvider
             | DateFormatSymbolsProvider
@@ -254,7 +278,7 @@ impl Class {
             Format | DateFormat | NumberFormat | BreakIterator | Collator | CollationKey => {
                 PUBLIC | ABSTRACT
             }
-            CharacterIterator | AttributedIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
+            ToolProvider | CharacterIterator | AttributedIterator | MatchResult => PUBLIC | ABSTRACT | INTERFACE,
             ListStyle | ListType | NumberStyle | NormalizerForm => PUBLIC | FINAL | crate::java::classfile::ENUM,
             TextAttribute | Bidi | Normalizer | CollationElementIterator => PUBLIC | FINAL,
             StringCharacterIterator | RegexPattern | RegexMatcher | CompactNumberFormat | ListFormat => {
@@ -277,6 +301,11 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             BreakIteratorProvider
+            | CalendarDataProvider
+            | CalendarNameProvider
+            | CurrencyNameProvider
+            | LocaleNameProvider
+            | TimeZoneNameProvider
             | CollatorProvider
             | DateFormatProvider
             | DateFormatSymbolsProvider
@@ -302,12 +331,17 @@ impl Class {
         match self {
             LocaleServiceProvider
             | BreakIteratorProvider
+            | CalendarDataProvider
+            | CalendarNameProvider
+            | CurrencyNameProvider
+            | LocaleNameProvider
+            | TimeZoneNameProvider
             | CollatorProvider
             | DateFormatProvider
             | DateFormatSymbolsProvider
             | DecimalFormatSymbolsProvider
             | NumberFormatProvider => &[],
-            BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
+            ToolProvider | BreakIterator | CharacterIterator | DictionaryBreakIterator => &[],
             RuleBreakIterator | GraphemeBreakIterator => boundaries::FIELDS,
             StringCharacterIterator => character_iterator::FIELDS,
             SafeCharacterIterator => character_iterator::SAFE_FIELDS,
@@ -367,6 +401,12 @@ pub(super) enum Method {
     AnnotationText,
     Available(Class),
     SupportsLocale,
+    ProviderNull(u32),
+    CurrencyDisplay,
+    ToolName,
+    ToolDescription,
+    ToolFind,
+    ToolRun(bool),
     CompactProvider,
     FormatOne,
     Clone,
@@ -438,6 +478,23 @@ impl Method {
         (DateFormat | ListFormat, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DateFormatProvider),
         (DateSymbols, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DateFormatSymbolsProvider),
         (DecimalSymbols, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(DecimalFormatSymbolsProvider),
+        (CalendarDataProvider | CalendarNameProvider | CurrencyNameProvider | LocaleNameProvider | TimeZoneNameProvider, "<init>", "()V") => Self::FormatInit,
+        (CalendarDataProvider, "getFirstDayOfWeek" | "getMinimalDaysInFirstWeek", "(Ljava/util/Locale;)I") => Self::Abstract,
+        (CalendarNameProvider, "getDisplayName", "(Ljava/lang/String;IIILjava/util/Locale;)Ljava/lang/String;") => Self::Abstract,
+        (CalendarNameProvider, "getDisplayNames", "(Ljava/lang/String;IILjava/util/Locale;)Ljava/util/Map;") => Self::Abstract,
+        (CurrencyNameProvider, "getSymbol", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::Abstract,
+        (CurrencyNameProvider, "getDisplayName", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::CurrencyDisplay,
+        (LocaleNameProvider, "getDisplayCountry" | "getDisplayLanguage" | "getDisplayVariant", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::Abstract,
+        (LocaleNameProvider, "getDisplayScript", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::ProviderNull(0),
+        (LocaleNameProvider, "getDisplayUnicodeExtensionKey", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::ProviderNull(2),
+        (LocaleNameProvider, "getDisplayUnicodeExtensionType", "(Ljava/lang/String;Ljava/lang/String;Ljava/util/Locale;)Ljava/lang/String;") => Self::ProviderNull(3),
+        (TimeZoneNameProvider, "getDisplayName", "(Ljava/lang/String;ZILjava/util/Locale;)Ljava/lang/String;") => Self::Abstract,
+        (TimeZoneNameProvider, "getGenericDisplayName", "(Ljava/lang/String;ILjava/util/Locale;)Ljava/lang/String;") => Self::ProviderNull(0),
+        (ToolProvider, "name", STRING) => Self::ToolName,
+        (ToolProvider, "description", "()Ljava/util/Optional;") => Self::ToolDescription,
+        (ToolProvider, "findFirst", "(Ljava/lang/String;)Ljava/util/Optional;") => Self::ToolFind,
+        (ToolProvider, "run", "(Ljava/io/PrintWriter;Ljava/io/PrintWriter;[Ljava/lang/String;)I") => Self::ToolRun(false),
+        (ToolProvider, "run", "(Ljava/io/PrintStream;Ljava/io/PrintStream;[Ljava/lang/String;)I") => Self::ToolRun(true),
         (LocaleServiceProvider, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Abstract,
         (LocaleServiceProvider, "isSupportedLocale", "(Ljava/util/Locale;)Z") => Self::SupportsLocale,
         (BreakIteratorProvider, "getCharacterInstance" | "getWordInstance" | "getLineInstance" | "getSentenceInstance", "(Ljava/util/Locale;)Ljava/text/BreakIterator;") => Self::Abstract,
@@ -541,6 +598,8 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
+            Self::ToolDescription => 19,
+            Self::ToolFind | Self::ToolRun(_) | Self::ToolName | Self::ProviderNull(2 | 3) => 9,
             Self::Decimal(decimal_format::Method::Init(4)) => 14,
             Self::Decimal(decimal_format::Method::Init(3)) | Self::CompactProvider => 12,
             Self::Regex(method) => method.since(),
@@ -562,7 +621,9 @@ impl Method {
             Self::DateSymbols(method) => method.access(),
             Self::DecimalSymbols(method) => method.access(),
             Self::Decimal(method) => method.access(),
-            Self::Abstract | Self::Attributed(attributed::Method::Abstract) => PUBLIC | ABSTRACT,
+            Self::ToolFind => PUBLIC | STATIC,
+            Self::ToolRun(streams) => PUBLIC | crate::java::classfile::VARARGS | if streams { 0 } else { ABSTRACT },
+            Self::ToolName | Self::Abstract | Self::Attributed(attributed::Method::Abstract) => PUBLIC | ABSTRACT,
             Self::FormatInit | Self::AttributeInit | Self::AttributeName => PROTECTED,
             Self::Choice(choice::Method::Step(Some(_))) => PUBLIC | STATIC | FINAL,
             Self::Choice(choice::Method::Step(None)) => PUBLIC | STATIC,
@@ -619,7 +680,16 @@ impl Method {
             Self::DateSymbols(method) => method.emit(class, linker, &mut code)?,
             Self::DecimalSymbols(method) => method.emit(class, linker, &mut code)?,
             Self::Decimal(method) => method.emit(class, linker, &mut code)?,
-            Self::Abstract => {
+            Self::ProviderNull(count) => {
+                for arg in 1..=count { nonnull(arg, linker, &mut code); }
+                code.push(W::RefNull(NULL_REF));
+                Vec::new()
+            }
+            Self::CurrencyDisplay => util_spi::currency(class, linker, &mut code)?,
+            Self::ToolDescription => util_spi::empty(class, linker, &mut code)?,
+            Self::ToolFind => util_spi::find(class, linker, &mut code)?,
+            Self::ToolRun(true) => util_spi::run(class, linker, &mut code)?,
+            Self::ToolRun(false) | Self::ToolName | Self::Abstract => {
                 code.push(W::Unreachable);
                 Vec::new()
             }

@@ -21,8 +21,9 @@ pub(super) fn standard_parser(environment: &[(String, String)]) -> bool {
         .is_some_and(|(_, value)| value.eq_ignore_ascii_case("true"))
 }
 
+// Previously compiled images truncate the array in Wasm and report overflow there.
 pub(super) fn locales(
-    mut caller: Caller<'_, Host>,
+    caller: Caller<'_, Host>,
     token: i64,
     release: i32,
     layout: Rooted<StructRef>,
@@ -30,17 +31,64 @@ pub(super) fn locales(
     chars: GuestArray,
     array: GuestArray,
 ) -> Result<GuestArray> {
+    let mut caller = caller;
+    let values = collect(&mut caller, token, release, SERVLET_MAX_LOCALES);
+    allocate_locales(
+        caller,
+        layout,
+        text,
+        chars,
+        array,
+        values.into_iter().map(Ok),
+    )
+}
+
+pub(super) fn limited_locales(
+    mut caller: Caller<'_, Host>,
+    token: i64,
+    release: i32,
+    layout: Rooted<StructRef>,
+    text: Rooted<StructRef>,
+    chars: GuestArray,
+    array: GuestArray,
+) -> Result<(GuestArray, Option<GuestArray>)> {
+    let limit = caller.data().max_locales;
+    let mut values = collect(&mut caller, token, release, limit);
+    let error = if limit >= 0 && values.len() > limit as usize {
+        values.truncate(limit as usize);
+        let message = format!(
+            "More than the maximum allowed number of locales, [{limit}], were detected. Use the maxLocaleCount attribute of the connector to resolve this if the application should accept more locales."
+        );
+        Some(super::char_array(
+            &mut caller,
+            &chars,
+            message.encode_utf16(),
+        )?)
+    } else {
+        None
+    };
+    let array = allocate_locales(
+        caller,
+        layout,
+        text,
+        chars,
+        array,
+        values.into_iter().map(Ok),
+    )?;
+    Ok((array, error))
+}
+
+fn collect(caller: &mut Caller<'_, Host>, token: i64, release: i32, limit: i32) -> Vec<Locale> {
     let standard = caller.data().standard_accept_language;
     let old_codes = old_language_codes(&caller.data().archive, release);
-    let mut preferences: Vec<_> = active(&mut caller, token)
+    let mut preferences: Vec<_> = active(caller, token)
         .into_iter()
         .flat_map(|exchange| exchange.request_headers.get_all(header::ACCEPT_LANGUAGE))
         .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
         .filter_map(|member| std::str::from_utf8(member).ok())
         .flat_map(preferences)
         // Tomcat reads one extra positive-weight entry before sorting.
-        // The guest caches the first ten and reports overflow on first access.
-        .take(SERVLET_MAX_LOCALES as usize + 1)
+        .take(usize::try_from(limit).map_or(usize::MAX, |n| n + 1))
         .map(|(quality, tag)| {
             let locale = if standard {
                 Locale::from_tag(tag, old_codes)
@@ -52,14 +100,7 @@ pub(super) fn locales(
         })
         .collect();
     preferences.sort_by_key(|(quality, _)| std::cmp::Reverse(*quality));
-    allocate_locales(
-        caller,
-        layout,
-        text,
-        chars,
-        array,
-        preferences.into_iter().map(|(_, locale)| Ok(locale)),
-    )
+    preferences.into_iter().map(|(_, locale)| locale).collect()
 }
 
 fn preferences(mut member: &str) -> impl Iterator<Item = (u16, &str)> {

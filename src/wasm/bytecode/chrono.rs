@@ -20,6 +20,8 @@ use super::{
 
 pub(super) mod adjusters;
 mod duration;
+pub(super) mod iso_field;
+pub(super) mod julian;
 pub(super) mod local;
 mod range;
 pub(super) mod week_field;
@@ -102,6 +104,7 @@ pub(super) enum Method {
     Values,
     ValueOf,
     Slot(u32),
+    DisplayName,
     OrdinalRange(i32, i32),
     Check(bool),
     Delegate {
@@ -121,6 +124,7 @@ impl Method {
         (ChronoField, "valueOf", "(Ljava/lang/String;)Ljava/time/temporal/ChronoField;") => Self::ValueOf,
         (ChronoUnit, "valueOf", "(Ljava/lang/String;)Ljava/time/temporal/ChronoUnit;") => Self::ValueOf,
         (ChronoField | ChronoUnit, "toString", "()Ljava/lang/String;") => Self::Slot(2),
+        (ChronoField, "getDisplayName", "(Ljava/util/Locale;)Ljava/lang/String;") => Self::DisplayName,
         (ChronoField, "getBaseUnit", "()Ljava/time/temporal/TemporalUnit;") => Self::Slot(3),
         (ChronoField, "getRangeUnit", "()Ljava/time/temporal/TemporalUnit;") => Self::Slot(4),
         (ChronoField, "range", RANGE) => Self::Slot(5),
@@ -180,6 +184,7 @@ pub(super) fn emit<R: Read + Seek>(
         Method::Values => enums::values(builtin, linker, &mut code)?,
         Method::ValueOf => enums::value_of(builtin, linker, &mut code),
         Method::Slot(index) => field(class, index, 0, &mut code),
+        Method::DisplayName => display_name(Some(class), linker, &mut code)?,
         Method::OrdinalRange(min, max) => {
             field(class, 1, 0, &mut code);
             code.extend([
@@ -220,4 +225,35 @@ pub(super) fn emit<R: Read + Seek>(
     }
     code.push(W::End);
     Ok(Body::new([], code))
+}
+
+fn display_name<R: Read + Seek>(
+    chrono: Option<u32>,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::archive_runtime::{Import, zoned_date_time::TEXT_CHRONO_FIELD};
+    super::zoned_date_time::require_nonnull(1, "locale", linker, code);
+    let locale = linker
+        .classes
+        .load_builtin(Builtin::Collections(super::collections::Class::Locale));
+    code.extend([
+        W::LocalGet(1),
+        super::documents::cast(locale),
+        W::I32Const(0),
+        W::ArrayNewDefault(linker.classes.load("[C")?),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(TEXT_CHRONO_FIELD),
+        W::I32Const(0),
+    ]);
+    if let Some(class) = chrono {
+        field(class, 1, 0, code);
+    } else {
+        code.push(W::I32Const(Field::NAMES.len() as i32));
+    }
+    code.extend([
+        W::Call(linker.import(Import::TimeDisplayName)),
+        W::StructNew(linker.runtime_string()),
+    ]);
+    Ok(())
 }

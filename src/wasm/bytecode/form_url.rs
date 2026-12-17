@@ -8,8 +8,9 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, RefType, ValType};
 use crate::wasm::{
     archive_runtime::{Import, form_url as abi},
     bytecode::{
-        Body,
+        Body, Value,
         arrays::ARRAY_HEAP,
+        concat::word,
         documents::{self, field},
         exceptions::{self, Builtin, PAYLOAD},
         instant::static_call,
@@ -31,9 +32,38 @@ const DESCRIPTORS: [&str; 3] = [
 pub(super) struct Method {
     mode: i32,
     encode: bool,
+    jstl: Option<Jstl>,
+}
+
+#[derive(Clone, Copy)]
+enum Jstl {
+    Parameter,
+    ImportUrl,
+    Absolute,
+    Charset,
+    Url,
+    Redirect,
 }
 
 impl Method {
+    pub fn jstl(name: &str, descriptor: &str) -> Option<Self> {
+        use crate::java::compiler::emit::jsp::{PARAM_DESC, URL_DESC};
+        let kind = match (name, descriptor) {
+            ("jstlParameter", PARAM_DESC) => Jstl::Parameter,
+            ("jstlAbsolute", "(Ljava/lang/String;)Z") => Jstl::Absolute,
+            ("jstlCharset", PARAM_DESC) => Jstl::Charset,
+            ("jstlImportUrl", URL_DESC) => Jstl::ImportUrl,
+            ("jstlUrl", URL_DESC) => Jstl::Url,
+            ("jstlRedirect", URL_DESC) => Jstl::Redirect,
+            _ => return None,
+        };
+        Some(Self {
+            mode: abi::NAME,
+            encode: true,
+            jstl: Some(kind),
+        })
+    }
+
     pub fn find(encode: bool, name: &str, descriptor: &str) -> Option<Self> {
         if name != if encode { "encode" } else { "decode" } {
             return None;
@@ -44,6 +74,7 @@ impl Method {
             .map(|mode| Self {
                 mode: mode as i32,
                 encode,
+                jstl: None,
             })
     }
 
@@ -62,16 +93,56 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if let Some(kind) = self.jstl {
+            return kind.emit(linker, code);
+        }
         let mode = self.mode;
         let status = if mode == abi::DEFAULT { 1 } else { 2 };
         let units = status + 1;
         let result = units + 1;
         let string = linker.runtime_string();
         let chars = linker.classes.load("[C")?;
+        let release = linker.classes.target_release();
+        // Through Java 17, even an explicit-charset call initializes the
+        // encoding name shared by URLEncoder and URLDecoder.
+        if release <= 17 {
+            let slot = match linker.form_encoding {
+                Some(slot) => slot,
+                None => {
+                    let slot = linker
+                        .builtin_global("java/net/URLEncoder/dfltEncName", Value::Ref(string));
+                    linker.form_encoding = Some(slot);
+                    slot
+                }
+            };
+            let property = static_call(
+                string,
+                Builtin::System,
+                "getProperty",
+                DESCRIPTORS[0],
+                linker,
+            )?;
+            code.extend([
+                W::GlobalGet(slot),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::Call(word("file.encoding", linker)),
+                W::Call(property),
+                W::GlobalSet(slot),
+                W::End,
+            ]);
+        }
         chars_or_null(0, string, None, &mut code);
         let mut import_mode = mode;
         let charset = Builtin::Document(documents::Class::Charset);
-        if mode == abi::DEFAULT && self.encode {
+        if mode == abi::DEFAULT && release <= 17 {
+            code.extend([
+                W::GlobalGet(linker.form_encoding.unwrap()),
+                W::LocalSet(result),
+            ]);
+            chars_or_null(result, string, None, &mut code);
+            import_mode = abi::NAME;
+        } else if mode == abi::DEFAULT && release >= 25 {
             let default = static_call(
                 string,
                 charset,
@@ -128,6 +199,18 @@ impl Method {
             W::Return,
             W::End,
         ]);
+        if mode == abi::DEFAULT && release < 25 {
+            // The deprecated overload catches UnsupportedEncodingException.
+            code.extend([
+                W::LocalGet(status),
+                W::I32Const(abi::UNSUPPORTED_ENCODING),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::RefNull(NULL_REF),
+                W::Return,
+                W::End,
+            ]);
+        }
         for (kind, exception) in [
             (abi::ILLEGAL_ESCAPE, Builtin::IllegalArgumentException),
             (
@@ -175,4 +258,89 @@ fn chars_or_null(local: u32, string: u32, charset: Option<u32>, code: &mut Vec<W
         field(string, 0, local, code);
     }
     code.extend([W::RefCastNonNull(ARRAY_HEAP), W::End]);
+}
+
+impl Jstl {
+    fn emit<R: Read + Seek>(
+        self,
+        linker: &mut Linker<R>,
+        mut code: Vec<W<'static>>,
+    ) -> Result<Body> {
+        let string = linker.runtime_string();
+        if matches!(self, Self::Absolute) {
+            chars_or_null(0, string, None, &mut code);
+            code.extend([
+                W::RefNull(ARRAY_HEAP),
+                W::RefNull(ARRAY_HEAP),
+                W::I32Const(abi::JSTL_ABSOLUTE),
+                W::Call(linker.import(Import::JstlUrl)),
+                W::Drop,
+                W::End,
+            ]);
+            return Ok(Body::new([], code));
+        }
+        let param = matches!(self, Self::Parameter | Self::Charset);
+        let status = if param { 3 } else { 5 };
+        let units = status + 1;
+        let result = status + 2;
+        for arg in 0..3 {
+            chars_or_null(arg, string, None, &mut code);
+        }
+        code.push(if matches!(self, Self::Charset) {
+            W::I32Const(abi::JSTL_CHARSET)
+        } else if param {
+            W::I32Const(abi::JSTL_PARAM)
+        } else {
+            W::LocalGet(3)
+        });
+        code.extend([
+            W::Call(linker.import(Import::JstlUrl)),
+            W::LocalSet(units),
+            W::LocalTee(status),
+            W::I32Const(abi::BAD_CONTEXT),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::Servlet(super::servlet::Class::JspTagException)),
+        ));
+        code.extend([
+            W::End,
+            W::LocalGet(units),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(0),
+            W::Else,
+            W::LocalGet(units),
+            W::StructNew(string),
+            W::End,
+            W::LocalSet(result),
+        ]);
+        if matches!(self, Self::Url | Self::Redirect) {
+            let method = if matches!(self, Self::Redirect) {
+                "encodeRedirectURL"
+            } else {
+                "encodeURL"
+            };
+            let encode = documents::virtual_call(
+                Builtin::Servlet(super::servlet::Class::HttpResponse),
+                method,
+                DESCRIPTORS[0],
+                linker,
+            )?;
+            code.extend([
+                W::LocalGet(status),
+                W::I32Const(abi::RELATIVE),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::LocalGet(4),
+                W::LocalGet(result),
+                W::Call(encode),
+                W::Return,
+                W::End,
+            ]);
+        }
+        code.extend([W::LocalGet(result), W::End]);
+        Ok(Body::new([ValType::I32, ARRAY, PAYLOAD], code))
+    }
 }

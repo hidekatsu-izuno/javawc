@@ -7,7 +7,7 @@ use hyper::{
 use javawc::wasm::archive_runtime as abi;
 use wasmtime_wasi_http::Error;
 
-use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_input, valid_escapes};
+use super::{super::Runtime, HeaderText, RequestData, http_uri, proxy, url_input};
 
 pub(super) const DEFAULT_ATTEMPTS: usize = 5;
 
@@ -56,6 +56,7 @@ pub(super) fn next(
     status: u16,
     headers: &HeaderMap,
     header_text: HeaderText,
+    release: i32,
     policy: i32,
     strict_post: bool,
     attempts: usize,
@@ -85,11 +86,15 @@ pub(super) fn next(
         .collect();
     // HttpClient parses Location as a URI before checking the redirect
     // policy against its scheme. URLConnection uses its own URL rules.
-    if !url_connection && !super::super::uri::valid_reference(&location) {
-        return Err(Failure::MalformedLocation(location));
-    }
-    let address =
-        resolve(&request.address, &location, url_connection).ok_or(Error::HttpRequestUriInvalid)?;
+    let (address, redirect_view) = if url_connection {
+        (
+            resolve_url(&request.address, &location).ok_or(Error::HttpRequestUriInvalid)?,
+            None,
+        )
+    } else {
+        super::super::uri::resolve_http(&request.address, &location, release)
+            .ok_or(Failure::MalformedLocation(location))?
+    };
     let (scheme, _) = address
         .split_once(':')
         .ok_or(Error::HttpRequestUriInvalid)?;
@@ -163,6 +168,7 @@ pub(super) fn next(
     };
     Ok(Some(RequestData {
         address,
+        redirect_view,
         uri: target,
         target_form,
         method,
@@ -203,8 +209,8 @@ pub(super) fn same_origin(left: &str, right: &str) -> bool {
     }
 }
 
-fn resolve(base: &str, location: &str, url_connection: bool) -> Option<String> {
-    if !valid_location(location, url_connection) {
+fn resolve_url(base: &str, location: &str) -> Option<String> {
+    if !valid_location(location) {
         return None;
     }
     let (scheme, rest) = base.split_once("://")?;
@@ -235,16 +241,11 @@ fn resolve(base: &str, location: &str, url_connection: bool) -> Option<String> {
     let path = rest[authority_end..].split(['?', '#']).next()?;
     let directory = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let boundary = location.find(['?', '#']).unwrap_or(location.len());
-    if url_connection && location.is_empty() {
+    if location.is_empty() {
         return Some(base.to_owned());
     }
-    if !url_connection && path.is_empty() && boundary == 0 {
-        return Some(format!("{origin}{location}"));
-    }
     let joined = format!("{directory}/{}", &location[..boundary]);
-    let resolved = if !url_connection {
-        normalize(&joined)
-    } else if path.is_empty() || boundary == 0 {
+    let resolved = if path.is_empty() || boundary == 0 {
         joined
     } else {
         super::super::url::normalize_relative_path(&joined)
@@ -278,14 +279,13 @@ pub(super) fn normalize(path: &str) -> String {
     result
 }
 
-fn valid_location(location: &str, url_connection: bool) -> bool {
-    (url_connection || valid_escapes(location))
-        && !location.bytes().any(|byte| {
-            matches!(
-                byte,
-                0..=32 | 127 | b'\\' | b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`'
-            )
-        })
+fn valid_location(location: &str) -> bool {
+    !location.bytes().any(|byte| {
+        matches!(
+            byte,
+            0..=32 | 127 | b'\\' | b'<' | b'>' | b'"' | b'{' | b'}' | b'|' | b'^' | b'`'
+        )
+    })
 }
 
 #[cfg(test)]
@@ -318,6 +318,7 @@ mod tests {
                 307,
                 &response,
                 HeaderText::Latin1,
+                25,
                 abi::HTTP_REDIRECT_NORMAL,
                 false,
                 1,
@@ -331,6 +332,7 @@ mod tests {
             307,
             &response,
             HeaderText::Latin1,
+            25,
             abi::HTTP_REDIRECT_ALWAYS,
             false,
             1,
@@ -351,6 +353,7 @@ mod tests {
                 307,
                 &response,
                 HeaderText::Latin1,
+                25,
                 abi::HTTP_REDIRECT_ALWAYS,
                 false,
                 DEFAULT_ATTEMPTS,
@@ -363,6 +366,9 @@ mod tests {
 
     #[test]
     fn resolves_relative_locations_with_java_uri_path_semantics() {
+        let resolve = |base: &str, child: &str| {
+            super::super::super::uri::resolve_http(base, child, 25).map(|(address, _)| address)
+        };
         let base = "https://example.test/a/b/old?before=1#old";
         for (location, expected) in [
             ("../new?q=2#part", "https://example.test/a/new?q=2#part"),
@@ -372,12 +378,12 @@ mod tests {
             ("///new", "https://example.test/new"),
             ("./%2e/new", "https://example.test/a/b/%2e/new"),
         ] {
-            assert_eq!(resolve(base, location, false).as_deref(), Some(expected));
+            assert_eq!(resolve(base, location).as_deref(), Some(expected));
         }
-        assert!(resolve(base, "/new%Q0", false).is_none());
-        assert!(resolve(base, "bad scheme:other", false).is_none());
+        assert!(resolve(base, "/new%Q0").is_none());
+        assert!(resolve(base, "bad scheme:other").is_none());
         assert_eq!(
-            resolve("http://example.test", "?q=1", false).as_deref(),
+            resolve("http://example.test", "?q=1").as_deref(),
             Some("http://example.test?q=1")
         );
     }

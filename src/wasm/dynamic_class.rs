@@ -1117,10 +1117,14 @@ impl Class {
     pub fn shallow_size<'a>(chain: impl Iterator<Item = &'a Self>) -> i64 {
         use super::object_layout::Layout;
         let mut chain = chain.peekable();
-        let mut layout = chain
-            .peek()
-            .and_then(|base| Layout::platform(base.superclass()?, base.target.release()))
-            .unwrap_or_else(Layout::new);
+        let Some(base) = chain.peek() else {
+            return super::object_layout::aligned_header_size();
+        };
+        let release = base.target.release();
+        let mut layout = base
+            .superclass()
+            .and_then(|name| Layout::platform(name, release))
+            .unwrap_or_else(|| Layout::new(release));
         for class in chain {
             layout.declared(&class.file);
         }

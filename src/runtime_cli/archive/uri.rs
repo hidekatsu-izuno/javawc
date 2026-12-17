@@ -8,7 +8,7 @@ use super::http::{GuestArray, char_array, units};
 mod construct;
 mod resolution;
 mod value;
-pub(super) use resolution::request_address;
+pub(super) use resolution::{RedirectView, guest_fields, request_address, resolve_http};
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     resolution::link(linker)?;
@@ -449,10 +449,6 @@ fn transport_target(
             empty_query: parsed.query == Some(""),
         },
     ))
-}
-
-pub(super) fn valid_reference(text: &str) -> bool {
-    parse(text).is_ok()
 }
 
 fn parse(text: &str) -> std::result::Result<Uri<'_>, SyntaxError> {

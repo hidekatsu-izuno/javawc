@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %>ordinary=${pageContext.response.status}:${pageContext.errorData.statusCode}:${pageContext.errorData.requestURI}:${not empty pageContext.exception}

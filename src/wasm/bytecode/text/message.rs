@@ -1,5 +1,6 @@
 //! Java MessageFormat calls over a host-compiled pattern and guest objects.
 
+mod attributes;
 pub(super) mod slots;
 use super::*;
 use crate::wasm::archive_runtime::message_format as abi;
@@ -351,7 +352,7 @@ pub(super) fn format_into<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    formatted_text(TEXT, ARGUMENT, attributed, linker, code)?;
+    formatted_text(class, TEXT, ARGUMENT, attributed, linker, code)?;
     code.extend([
         W::LocalSet(NESTED),
         W::LocalGet(TEXT),
@@ -519,6 +520,7 @@ pub(super) fn format_into<R: Read + Seek>(
             W::LocalGet(3),
             W::StructNew(linker.builtin_instance(AttributeCursor.builtin())),
         ]);
+        attributes::finish(class, linker, code)?;
     }
     locals.extend([
         EXTERN,
@@ -536,6 +538,10 @@ pub(super) fn format_into<R: Read + Seek>(
         ValType::I32,
         PAYLOAD,
     ]);
+    if attributed {
+        debug_assert_eq!(locals.len() as u32 + 2, attributes::PENDING);
+        locals.extend([PAYLOAD; 2]);
+    }
     Ok(locals)
 }
 
@@ -716,6 +722,7 @@ fn render_value<R: Read + Seek>(
 
 // Return the rendered string and merge child field ranges at the current offset.
 fn formatted_text<R: Read + Seek>(
+    class: u32,
     receiver: u32,
     argument: u32,
     attributed: bool,
@@ -754,39 +761,8 @@ fn formatted_text<R: Read + Seek>(
     ]);
     read(cursor, FIELD, 0, code);
     code.push(W::Else);
-    // Application iterators can supply their own character sequence.
-    let iterator = CharacterIterator.builtin();
-    let first = virtual_call(iterator, "first", "()C", linker)?;
-    let next = virtual_call(iterator, "next", "()C", linker)?;
-    let append = virtual_call(
-        Builtin::StringBuffer,
-        "append",
-        "(C)Ljava/lang/StringBuffer;",
-        linker,
-    )?;
-    code.extend([
-        W::LocalGet(FIELD),
-        W::Call(first),
-        W::LocalSet(INTEGRAL),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INTEGRAL),
-        W::I32Const(65535),
-        W::I32Eq,
-        W::BrIf(1),
-        W::LocalGet(2),
-        W::LocalGet(INTEGRAL),
-        W::Call(append),
-        W::Drop,
-        W::LocalGet(FIELD),
-        W::Call(next),
-        W::LocalSet(INTEGRAL),
-        W::Br(0),
-        W::End,
-        W::End,
-        W::Call(concat::word("", linker)),
-        W::End,
-    ]);
+    attributes::snapshot(class, linker, code)?;
+    code.push(W::End);
     Ok(())
 }
 
@@ -821,7 +797,7 @@ fn choice<R: Read + Seek>(
     code.push(W::Call(init));
     if attributed {
         code.push(W::LocalGet(2));
-        formatted_text(NESTED, 1, true, linker, code)?;
+        formatted_text(class, NESTED, 1, true, linker, code)?;
         code.extend([W::Call(calls.string), W::Drop]);
     } else {
         code.extend([

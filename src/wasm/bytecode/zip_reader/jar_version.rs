@@ -7,7 +7,7 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::{FINAL, MethodRef, PUBLIC, STATIC},
-    wasm::archive_runtime::Import,
+    wasm::archive_runtime::{Import, jar_manifest::BOOT_NESTED_LOOKUP},
 };
 
 use super::super::{
@@ -562,17 +562,19 @@ fn same_property<R: Read + Seek>(
     Ok(())
 }
 
+fn versioned_nested_jar(class: u32, code: &mut Vec<W<'static>>) {
+    // The enclosing archive's multi-release flag is independent of the child.
+    field(class, jar::URL_FILE, 0, code);
+    code.extend([W::I32Const(7), W::I32And, W::I32Const(2), W::I32Eq]);
+}
+
 pub(super) fn lookup_feature<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    field(class, jar::URL_FILE, 0, code);
+    versioned_nested_jar(class, code);
     code.extend([
-        W::I32Const(7),
-        W::I32And,
-        W::I32Const(2),
-        W::I32Eq,
         W::If(BlockType::Result(PAYLOAD)),
     ]);
     field(class, CONFIGURED_VERSION, 0, code);
@@ -597,7 +599,12 @@ pub(super) fn version_lookup<R: Read + Seek>(
     code.extend(standard::text(1, string, chars));
     lookup_feature(class, linker, code)?;
     code.extend([
+        W::I32Const(BOOT_NESTED_LOOKUP),
         W::I32Const(i32::from(linker.classes.target_release())),
+    ]);
+    versioned_nested_jar(class, code);
+    code.extend([
+        W::Select,
         W::Call(linker.import(Import::JarFileLookup)),
     ]);
     Ok(())

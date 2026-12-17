@@ -26,7 +26,13 @@ pub(super) fn select<R: Read + Seek>(
                     W::Else,
                 ]);
             }
-            default_charset(linker, code);
+            code.push(W::Call(super::super::instant::static_call(
+                class,
+                Builtin::Document(documents::Class::Charset),
+                "defaultCharset",
+                SIGNATURE,
+                linker,
+            )?));
             if inherit {
                 code.push(W::End);
             }
@@ -70,22 +76,25 @@ pub(super) fn get_charset<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) {
+) -> Result<()> {
     get(class, CHARSET, code);
     code.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
-    default_charset(linker, code);
-    code.push(W::Else);
+    get(class, CONSOLE, code);
+    code.extend([
+        W::I32Const(0),
+        W::ArrayNewDefault(linker.classes.load("[C")?),
+        W::Call(linker.import(Import::ConsoleCharset)),
+        W::StructNew(linker.runtime_string()),
+        W::Call(super::super::instant::static_call(
+            class,
+            Builtin::Document(documents::Class::Charset),
+            "forName",
+            "(Ljava/lang/String;)Ljava/nio/charset/Charset;",
+            linker,
+        )?),
+        W::Else,
+    ]);
     get(class, CHARSET, code);
     code.push(W::End);
-}
-
-fn default_charset<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    let utf8 = linker.object_constant(
-        Builtin::Document(documents::Class::StandardCharsets),
-        "UTF_8",
-    );
-    code.extend([
-        W::Call(linker.initialize(utf8.owner)),
-        W::GlobalGet(utf8.index),
-    ]);
+    Ok(())
 }

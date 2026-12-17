@@ -33,7 +33,9 @@ fn start<T: 'static>(
     output: T,
 ) -> (Store<Host<T>>, Instance) {
     let mut runtime = Runtime::new(&[], &[], vec![], None);
-    runtime.prepare_command(bytes).unwrap();
+    runtime
+        .prepare_command(bytes, std::path::Path::new("test.jar"), &[])
+        .unwrap();
     let mut store = Store::new(module.engine(), Host { runtime, output });
     linker.allow_shadowing(false);
     super::bind_class_linkage(

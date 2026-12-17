@@ -1,4 +1,4 @@
-//! Enumerate the installed provider's algorithm properties.
+//! Enumerate the installed providers' algorithm properties.
 
 use super::*;
 
@@ -41,11 +41,12 @@ pub(super) fn emit<R: Read + Seek>(
     super::super::service::change_case(0, true, linker, code)?;
     code.push(W::LocalSet(0));
     let (set_type, init) = collections::constructor(class, SET, "()V", linker)?;
+    let array = linker.classes.load("[Ljava/security/Provider;")?;
     let lookup = static_call(
         class,
         LOOKUP,
-        "getProvider",
-        "(Ljava/lang/String;)Ljava/security/Provider;",
+        "getProviders",
+        "()[Ljava/security/Provider;",
         linker,
     )?;
     let keys = virtual_call(PROVIDER, "keys", "()Ljava/util/Enumeration;", linker)?;
@@ -66,8 +67,20 @@ pub(super) fn emit<R: Read + Seek>(
         W::StructNewDefault(set_type),
         W::LocalTee(set),
         W::Call(init),
-        W::Call(word("SUN", linker)),
         W::Call(lookup),
+        W::LocalSet(5),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(6),
+        W::LocalGet(5),
+        W::RefCastNonNull(wasm_encoder::HeapType::Concrete(array)),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(5),
+        W::RefCastNonNull(wasm_encoder::HeapType::Concrete(array)),
+        W::LocalGet(6),
+        W::ArrayGet(array),
         W::Call(keys),
         W::LocalSet(properties),
         W::Block(BlockType::Empty),
@@ -105,11 +118,25 @@ pub(super) fn emit<R: Read + Seek>(
         W::Br(0),
         W::End,
         W::End,
+        W::LocalGet(6),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(6),
+        W::Br(0),
+        W::End,
+        W::End,
         W::LocalGet(set),
         W::Call(freeze),
         W::Return,
         W::End,
         W::Call(empty_set),
     ]);
-    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+    Ok(vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        PAYLOAD,
+        ValType::I32,
+    ])
 }

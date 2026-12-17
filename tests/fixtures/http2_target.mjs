@@ -9,6 +9,20 @@ const options = { cert: readFileSync(cert), key: readFileSync(key) };
 const servers = [createSecureServer(options), createServer(options)];
 for (const server of servers) {
     server.on('request', (request, response) => {
+        if (request.url === '/framing' || request.url.startsWith('/replay/')) {
+            const chunks = [];
+            request.on('data', chunk => chunks.push(chunk));
+            request.on('end', () => {
+                if (request.url === '/framing') {
+                    const length = request.headers['content-length'] ?? 'absent';
+                    response.end([request.method, length, Buffer.concat(chunks).toString()].join('|'));
+                } else {
+                    response.writeHead(Number(request.url.slice(8)), { location: '/framing' });
+                    response.end();
+                }
+            });
+            return;
+        }
         if (request.url === '/redirect') {
             response.writeHead(307, { location: '/redirected?#fragment' });
             response.end();

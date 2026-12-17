@@ -235,7 +235,9 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
     ]);
     media::image(class, typed, mime, semi, handler, linker, &mut code)?;
+    media::audio(mime, handler, stream, linker, &mut code)?;
     plain::fallback(mime, handler, stream, linker, &mut code)?;
+    code.push(W::End);
     if typed {
         return filter(1, linker, code);
     }

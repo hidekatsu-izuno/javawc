@@ -1,0 +1,9 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <c:catch var="missing"><fmt:requestEncoding/></c:catch>
+  <jsp:text>initial=${pageContext.request.characterEncoding}:${not empty missing}</jsp:text>
+  <fmt:requestEncoding value="UTF-8"/>
+  <jsp:text>|explicit=${pageContext.request.characterEncoding}:${param.q}</jsp:text>
+  <fmt:requestEncoding value="ISO-8859-1"/>
+  <jsp:text>|late=${pageContext.request.characterEncoding}:${param.q}</jsp:text>
+</jsp:root>

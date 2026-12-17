@@ -16,6 +16,7 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(MODULE, Import::JstlUrl.name(), jstl_url::<T>)?;
     linker.func_wrap(
         MODULE,
         Import::FormUrlDecode.name(),
@@ -28,13 +29,12 @@ pub(super) fn link<T: 'static>(
               -> Result<(i32, Option<GuestArray>)> {
             let label = label.map(|label| units(&mut caller, &label)).transpose()?;
             let encoding = match mode {
-                abi::DEFAULT => Some(
-                    runtime(caller.data_mut())
-                        .properties
-                        .get("file.encoding")
-                        .and_then(|label| Encoding::open(label))
-                        .unwrap_or(Encoding::Utf8),
-                ),
+                abi::DEFAULT => {
+                    let Some(encoding) = default_encoding(runtime(caller.data_mut()), release) else {
+                        return finish(&mut caller, &template, abi::UNSUPPORTED_ENCODING, None);
+                    };
+                    Some(encoding)
+                }
                 abi::CHARSET | abi::NAME => {
                     let Some(label) = label.as_deref() else {
                         let message = if mode == abi::CHARSET {
@@ -90,37 +90,45 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         MODULE,
         Import::FormUrlEncode.name(),
-        |mut caller: Caller<'_, T>,
-         input: Option<GuestArray>,
-         label: Option<GuestArray>,
-         mode: i32,
-         release: i32,
-         template: GuestArray|
-         -> Result<(i32, Option<GuestArray>)> {
+        move |mut caller: Caller<'_, T>,
+              input: Option<GuestArray>,
+              label: Option<GuestArray>,
+              mode: i32,
+              release: i32,
+              template: GuestArray|
+              -> Result<(i32, Option<GuestArray>)> {
             if release == 8 && input.is_none() {
                 return finish(&mut caller, &template, abi::NULL_ARGUMENT, None);
             }
-            let Some(label) = label else {
-                let message = if mode == abi::CHARSET {
-                    "charset"
-                } else {
-                    "charsetName"
+            let encoding = if mode == abi::DEFAULT {
+                let Some(encoding) = default_encoding(runtime(caller.data_mut()), release) else {
+                    return finish(&mut caller, &template, abi::UNSUPPORTED_ENCODING, None);
                 };
-                return finish(
-                    &mut caller,
-                    &template,
-                    abi::NULL_ARGUMENT,
-                    Some(utf16(message)),
-                );
-            };
-            let label = units(&mut caller, &label)?;
-            let Some(encoding) = Encoding::open(&String::from_utf16_lossy(&label)) else {
-                return finish(
-                    &mut caller,
-                    &template,
-                    abi::UNSUPPORTED_ENCODING,
-                    Some(label),
-                );
+                encoding
+            } else {
+                let Some(label) = label else {
+                    let message = if mode == abi::CHARSET {
+                        "charset"
+                    } else {
+                        "charsetName"
+                    };
+                    return finish(
+                        &mut caller,
+                        &template,
+                        abi::NULL_ARGUMENT,
+                        Some(utf16(message)),
+                    );
+                };
+                let label = units(&mut caller, &label)?;
+                let Some(encoding) = Encoding::open(&String::from_utf16_lossy(&label)) else {
+                    return finish(
+                        &mut caller,
+                        &template,
+                        abi::UNSUPPORTED_ENCODING,
+                        Some(label),
+                    );
+                };
+                encoding
             };
             let Some(input) = input else {
                 return finish(
@@ -131,7 +139,7 @@ pub(super) fn link<T: 'static>(
                 );
             };
             let input = units(&mut caller, &input)?;
-            let output = encode(&input, encoding);
+            let output = encode::<false>(&input, encoding);
             let status = if output.is_some() {
                 abi::CHANGED
             } else {
@@ -141,6 +149,22 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
+}
+
+// Java 21 uses the startup encoding name, including an unsupported
+// explicit name. COMPAT selects the native UTF-8 encoding of the guest.
+fn default_encoding(runtime: &Runtime, release: i32) -> Option<Encoding> {
+    if release == 21 && runtime.startup_charset.is_none() {
+        let key = format!("{}file.encoding", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+        if runtime
+            .environment
+            .get(&key)
+            .is_some_and(|name| name != "COMPAT")
+        {
+            return None;
+        }
+    }
+    Some(runtime.startup_charset.unwrap_or(Encoding::Utf8))
 }
 
 fn missing_input(release: i32) -> Option<Vec<u16>> {
@@ -171,8 +195,14 @@ const PLUS: u16 = b'+' as u16;
 const MINUS: u16 = b'-' as u16;
 const PERCENT: u16 = b'%' as u16;
 
-fn encode(input: &[u16], encoding: Encoding) -> Option<Vec<u16>> {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+fn encode<const JSTL: bool>(input: &[u16], encoding: Encoding) -> Option<Vec<u16>> {
+    let hex = if JSTL {
+        b"0123456789abcdef"
+    } else {
+        b"0123456789ABCDEF"
+    };
+    let safe =
+        |unit| safe(unit) || (JSTL && u8::try_from(unit).is_ok_and(|b| b"!~'()".contains(&b)));
     const SPACE: u16 = b' ' as u16;
     let untouched = input.iter().position(|&unit| !safe(unit))?;
     let mut output = Vec::with_capacity(input.len());
@@ -193,8 +223,8 @@ fn encode(input: &[u16], encoding: Encoding) -> Option<Vec<u16>> {
             for byte in encoding.encode_string(&remaining[..length]) {
                 output.extend([
                     PERCENT,
-                    u16::from(HEX[usize::from(byte >> 4)]),
-                    u16::from(HEX[usize::from(byte & 15)]),
+                    u16::from(hex[usize::from(byte >> 4)]),
+                    u16::from(hex[usize::from(byte & 15)]),
                 ]);
             }
             remaining = &remaining[length..];
@@ -318,4 +348,113 @@ fn byte(pair: [u16; 2], release: i32) -> std::result::Result<u8, Failure> {
 
 fn utf16(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
+}
+
+fn absolute_url(first: &[u16]) -> bool {
+    first
+        .iter()
+        .position(|&c| c == b':' as u16)
+        .is_some_and(|end| {
+            first[..end].iter().all(|&c| {
+                u8::try_from(c).is_ok_and(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+            })
+        })
+}
+
+// Parameters start with '&' so a loop can append them without a separator
+// branch. Insert the whole sequence before any existing query exactly once.
+fn jstl_url<T>(
+    mut caller: Caller<'_, T>,
+    first: Option<GuestArray>,
+    second: Option<GuestArray>,
+    third: Option<GuestArray>,
+    mode: i32,
+) -> Result<(i32, Option<GuestArray>)> {
+    let Some(template) = first else {
+        return Ok((abi::BAD_CONTEXT, None));
+    };
+    let first = units(&mut caller, &template)?;
+    if mode == abi::JSTL_ABSOLUTE {
+        return Ok((i32::from(absolute_url(&first)), None));
+    }
+    if mode == abi::JSTL_CHARSET {
+        let explicit = String::from_utf16_lossy(&first);
+        let content_type = if explicit.is_empty() {
+            second
+                .map(|a| units(&mut caller, &a))
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let content_type = String::from_utf16_lossy(&content_type);
+        let name = if explicit.is_empty() {
+            super::http::charset_parameter(&content_type).unwrap_or("")
+        } else {
+            explicit.as_str()
+        };
+        let valid = Encoding::open(name).is_some();
+        if !explicit.is_empty() && valid {
+            return Ok((abi::RELATIVE, None));
+        }
+        let charset = if valid { name } else { "ISO-8859-1" };
+        return finish(&mut caller, &template, abi::RELATIVE, Some(utf16(charset)));
+    }
+    let Some(second) = second else {
+        return Ok((abi::BAD_CONTEXT, None));
+    };
+    let second = units(&mut caller, &second)?;
+    let third = third
+        .map(|a| units(&mut caller, &a))
+        .transpose()?
+        .unwrap_or_default();
+    if mode == abi::JSTL_PARAM {
+        if first.is_empty() {
+            return Ok((abi::RELATIVE, None));
+        }
+        let charset = Encoding::open(&String::from_utf16_lossy(&third)).unwrap_or(Encoding::Utf8);
+        let name = encode::<true>(&first, charset);
+        let value = encode::<true>(&second, charset);
+        let mut out = vec![b'&' as u16];
+        out.extend_from_slice(name.as_deref().unwrap_or(&first));
+        out.push(b'=' as u16);
+        out.extend_from_slice(value.as_deref().unwrap_or(&second));
+        return finish(&mut caller, &template, abi::RELATIVE, Some(out));
+    }
+    let absolute = absolute_url(&first);
+    let slash = b'/' as u16;
+    let status = if absolute {
+        abi::ABSOLUTE
+    } else {
+        abi::RELATIVE
+    };
+    if !absolute
+        && mode == abi::JSTL_EXPLICIT
+        && (!first.starts_with(&[slash]) || !second.starts_with(&[slash]))
+    {
+        return Ok((abi::BAD_CONTEXT, None));
+    }
+    let prefix = if !absolute && first.starts_with(&[slash]) && second != [slash] {
+        second.as_slice()
+    } else {
+        &[]
+    };
+    if prefix.is_empty() && third.is_empty() {
+        return Ok((status, None));
+    }
+    let mut url = Vec::with_capacity(prefix.len() + first.len() + third.len());
+    url.extend_from_slice(prefix);
+    if third.is_empty() {
+        url.extend_from_slice(&first);
+    } else if let Some(mark) = first.iter().position(|&c| c == b'?' as u16) {
+        url.extend_from_slice(&first[..=mark]);
+        url.extend_from_slice(&third[1..]);
+        url.push(b'&' as u16);
+        url.extend_from_slice(&first[mark + 1..]);
+    } else {
+        url.extend_from_slice(&first);
+        url.push(b'?' as u16);
+        url.extend_from_slice(&third[1..]);
+    }
+    finish(&mut caller, &template, status, Some(url))
 }

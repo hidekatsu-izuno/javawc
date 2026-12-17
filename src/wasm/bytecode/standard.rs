@@ -55,11 +55,13 @@ pub(super) fn literal(
 
 pub(super) fn system(
     stream: u32,
+    configure: u32,
+    release: u16,
     globals: [Option<u32>; 2],
     initialized: [Option<u32>; 2],
     input: Option<super::resource::buffered::InputField>,
 ) -> Body {
-    let mut code = Vec::new();
+    let mut code = vec![W::I32Const(i32::from(release)), W::Call(configure)];
     if let Some(input) = input {
         input.initialize(&mut code);
     }
@@ -859,25 +861,10 @@ impl StringMethod {
                 ));
             }
             Self::CharAt | Self::CodePointAt => {
-                code.extend(text(0, string, chars));
-                code.push(W::LocalSet(2));
-                arrays::check_index(
-                    2,
-                    1,
-                    linker.exception(Builtin::StringIndexOutOfBoundsException),
-                    &mut code,
-                );
-                code.extend([
-                    W::LocalGet(2),
-                    W::RefCastNonNull(HeapType::Concrete(chars)),
-                    W::LocalGet(1),
-                    W::ArrayGetU(chars),
-                ]);
-                locals.push(PAYLOAD);
-                if matches!(self, Self::CodePointAt) {
-                    code_point_at(chars, &mut code);
-                    locals.extend([ValType::I32, ValType::I32]);
-                }
+                let points = matches!(self, Self::CodePointAt);
+                locals.extend(string_code_points::at(
+                    string, chars, points, linker, &mut code,
+                ));
             }
             Self::Substring { end } => {
                 let (limit, array, length, result) = if end { (2, 3, 4, 5) } else { (2, 3, 2, 4) };
@@ -898,7 +885,9 @@ impl StringMethod {
                     W::I32Or,
                     W::If(BlockType::Empty),
                 ]);
-                if linker.classes.target_release() == 8 {
+                let release = linker.classes.target_release();
+                // Java 11 still checks the one-argument overload separately.
+                if release == 8 || (release == 11 && !end) {
                     code.extend([W::LocalGet(limit), W::LocalGet(1), W::I32Sub]);
                     if end {
                         code.extend([
@@ -930,9 +919,12 @@ impl StringMethod {
                         &mut code,
                     );
                 } else {
-                    code.extend(exceptions::throw_new(
-                        linker.exception(Builtin::StringIndexOutOfBoundsException),
-                    ));
+                    string_ranges::throw_range(
+                        [string, chars],
+                        [1, limit, length],
+                        linker,
+                        &mut code,
+                    );
                 }
                 code.extend([
                     W::End,
@@ -946,6 +938,20 @@ impl StringMethod {
                     W::LocalGet(0),
                     W::Return,
                     W::End,
+                ]);
+                // A full slice of a distinct empty String still returns the receiver.
+                if release >= 17 {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::LocalGet(limit),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::Call(linker.string_literal(&[]).1),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([
                     W::LocalGet(limit),
                     W::LocalGet(1),
                     W::I32Sub,
@@ -977,7 +983,25 @@ impl StringMethod {
                 locals.extend([PAYLOAD, ValType::I32, ValType::I32]);
             }
             Self::Affix { suffix, offset } => {
-                super::documents::nonnull(1, linker, &mut code);
+                // Java 8 reads prefix.value before testing a negative offset.
+                let check_first = offset && linker.classes.target_release() == 8;
+                if check_first {
+                    super::documents::nonnull(1, linker, &mut code);
+                }
+                if offset {
+                    code.extend([
+                        W::LocalGet(2),
+                        W::I32Const(0),
+                        W::I32LtS,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                if !check_first {
+                    super::documents::nonnull(1, linker, &mut code);
+                }
                 affix(string, chars, suffix, offset, &mut code);
                 locals.extend([PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32]);
             }
@@ -1082,8 +1106,21 @@ impl StringMethod {
                     W::End,
                 ]);
                 code.extend(text(0, string, chars));
-                let (import, error) = if matches!(self, Self::TranslateEscapes) {
-                    (Import::StringEscapes, Builtin::IllegalArgumentException)
+                if matches!(self, Self::TranslateEscapes) {
+                    code.extend([
+                        W::Call(linker.import(Import::StringTranslateEscapes)),
+                        W::LocalSet(result),
+                        W::If(BlockType::Empty),
+                    ]);
+                    exceptions::throw_new_with_detail(
+                        linker.exception(Builtin::IllegalArgumentException),
+                        [
+                            W::LocalGet(result),
+                            W::RefCastNonNull(HeapType::Concrete(chars)),
+                            W::StructNew(string),
+                        ],
+                        &mut code,
+                    );
                 } else {
                     let strip = matches!(self, Self::StripIndent);
                     code.push(if strip {
@@ -1091,16 +1128,17 @@ impl StringMethod {
                     } else {
                         W::LocalGet(1)
                     });
-                    code.push(W::I32Const(i32::from(strip)));
-                    (Import::StringIndent, Builtin::OutOfMemoryError)
-                };
-                code.extend([
-                    W::Call(linker.import(import)),
-                    W::LocalTee(result),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                ]);
-                code.extend(exceptions::throw_new(linker.exception(error)));
+                    code.extend([
+                        W::I32Const(i32::from(strip)),
+                        W::Call(linker.import(Import::StringIndent)),
+                        W::LocalTee(result),
+                        W::RefIsNull,
+                        W::If(BlockType::Empty),
+                    ]);
+                    code.extend(exceptions::throw_new(
+                        linker.exception(Builtin::OutOfMemoryError),
+                    ));
+                }
                 code.extend([
                     W::End,
                     W::LocalGet(result),
@@ -1268,15 +1306,7 @@ fn affix(string: u32, chars: u32, suffix: bool, explicit_offset: bool, code: &mu
         } else {
             W::I32Const(0)
         };
-        code.extend([
-            requested_offset,
-            W::LocalTee(offset),
-            W::I32LtS,
-            W::LocalGet(offset),
-            W::I32Const(0),
-            W::I32LtS,
-            W::I32Or,
-        ]);
+        code.extend([requested_offset, W::LocalTee(offset), W::I32LtS]);
     }
     code.extend([
         W::If(BlockType::Empty),
@@ -1332,30 +1362,22 @@ fn copy_chars<R: Read + Seek>(
     } else {
         W::I32Const(0)
     };
-    code.push(W::LocalGet(1));
-    exceptions::check_nonnull(code, 1, linker.exception(Builtin::NullPointerException));
-    code.extend([
-        W::RefCastNonNull(HeapType::Concrete(bytes.unwrap_or(chars))),
-        W::ArrayLen,
-        W::LocalSet(length),
-    ]);
+    let source = bytes.unwrap_or(chars);
     if range {
+        let input = if bytes.is_some() {
+            string_ranges::Input::HighBytes
+        } else {
+            string_ranges::Input::Chars
+        };
+        string_ranges::validate_constructor_range([string, chars, source], input, linker, code);
+    } else {
+        code.push(W::LocalGet(1));
+        exceptions::check_nonnull(code, 1, linker.exception(Builtin::NullPointerException));
         code.extend([
-            offset.clone(),
-            W::LocalGet(length),
-            W::I32GtU,
-            W::LocalGet(count),
-            W::LocalGet(length),
-            offset.clone(),
-            W::I32Sub,
-            W::I32GtU,
-            W::I32Or,
-            W::If(BlockType::Empty),
+            W::RefCastNonNull(HeapType::Concrete(source)),
+            W::ArrayLen,
+            W::LocalSet(length),
         ]);
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::StringIndexOutOfBoundsException),
-        ));
-        code.push(W::End);
     }
     code.extend([
         W::LocalGet(count),
@@ -1422,53 +1444,6 @@ pub(super) fn backing(string: u32, chars: u32) -> [W<'static>; 3] {
         },
         W::RefCastNonNull(HeapType::Concrete(chars)),
     ]
-}
-
-fn code_point_at(chars: u32, code: &mut Vec<W<'static>>) {
-    let (index, array, high, low) = (1, 2, 3, 4);
-    code.extend([
-        W::LocalTee(high),
-        W::I32Const(0xd800),
-        W::I32Sub,
-        W::I32Const(0x400),
-        W::I32LtU,
-        W::LocalGet(index),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalGet(array),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        W::ArrayLen,
-        W::I32LtU,
-        W::I32And,
-        W::If(BlockType::Empty),
-        W::LocalGet(array),
-        W::RefCastNonNull(HeapType::Concrete(chars)),
-        W::LocalGet(index),
-        W::I32Const(1),
-        W::I32Add,
-        W::ArrayGetU(chars),
-        W::LocalTee(low),
-        W::I32Const(0xdc00),
-        W::I32Sub,
-        W::I32Const(0x400),
-        W::I32LtU,
-        W::If(BlockType::Empty),
-        W::LocalGet(high),
-        W::I32Const(0xd800),
-        W::I32Sub,
-        W::I32Const(10),
-        W::I32Shl,
-        W::LocalGet(low),
-        W::I32Const(0xdc00),
-        W::I32Sub,
-        W::I32Add,
-        W::I32Const(0x10000),
-        W::I32Add,
-        W::LocalSet(high),
-        W::End,
-        W::End,
-        W::LocalGet(high),
-    ]);
 }
 
 fn equals(string: u32, chars: u32, code: &mut Vec<W<'static>>) {

@@ -131,7 +131,8 @@ impl Archives {
         let root = Url::from_file_path(&application)
             .map_err(|()| anyhow!("cannot represent {} as a file URL", application.display()))?;
         let mut pending = Vec::new();
-        extend(&mut pending, &root, manifest);
+        extend(&mut pending, &root, manifest, target)
+            .with_context(|| format!("invalid manifest Class-Path in {}", application.display()))?;
         let mut origins = HashMap::from([(root.clone(), String::from("."))]);
         let mut seen = HashSet::from([root.clone()]);
         let mut links = vec![(root, pending.clone())];
@@ -162,7 +163,9 @@ impl Archives {
             }
             // A JAR's dependencies precede the next sibling in the manifest.
             let start = pending.len();
-            extend(&mut pending, &url, &unit.manifest);
+            if extend(&mut pending, &url, &unit.manifest, target).is_err() {
+                continue;
+            }
             origins.insert(url.clone(), origin.clone());
             if start != pending.len() {
                 links.push((url, pending[start..].to_vec()));
@@ -398,14 +401,60 @@ pub(super) fn entries(manifest: &Manifest) -> impl DoubleEndedIterator<Item = &s
         .split_ascii_whitespace()
 }
 
-pub(super) fn extend(pending: &mut Vec<Url>, base: &Url, manifest: &Manifest) {
-    pending.extend(entries(manifest).rev().filter_map(|entry| {
-        let url = base.join(entry).ok()?;
-        if url.scheme() != "file" || url.has_host() {
-            return None;
+// URLClassPath constructs every URL before publishing the referring
+// loader. A malformed URL invalidates that loader and all its outgoing
+// links. A well-formed remote URL is simply outside the local search path.
+pub(super) fn extend(
+    pending: &mut Vec<Url>,
+    base: &Url,
+    manifest: &Manifest,
+    target: JavaVersion,
+) -> Result<()> {
+    let start = pending.len();
+    for entry in entries(manifest).rev() {
+        match resolve_entry(base, entry, target.release()) {
+            Ok(Some(url)) => pending.push(url),
+            Ok(None) => {}
+            Err(error) => {
+                pending.truncate(start);
+                return Err(error).with_context(|| format!("invalid Class-Path URL {entry:?}"));
+            }
         }
-        Some(url)
-    }));
+    }
+    Ok(())
+}
+
+fn resolve_entry(base: &Url, entry: &str, release: u16) -> Result<Option<Url>> {
+    // java.net.URL accepts a single optional URL: prefix.
+    let entry = if entry
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("url:"))
+    {
+        &entry[4..]
+    } else {
+        entry
+    };
+    let url = base.join(entry)?;
+    match url.scheme() {
+        "file" if !url.has_host() => return Ok(Some(url)),
+        "file" | "ftp" | "http" | "https" => {}
+        "jrt" | "jmod" if release >= 9 => {}
+        "mailto" => ensure!(!url.path().is_empty(), "missing mail address"),
+        "jar" => {
+            let location = &url[url::Position::BeforePath..url::Position::AfterQuery];
+            let (archive, _) = location
+                .rsplit_once("!/")
+                .context("missing !/ in jar URL")?;
+            let inner = Url::parse(archive)?;
+            ensure!(
+                matches!(inner.scheme(), "file" | "ftp" | "http" | "https" | "mailto")
+                    || release >= 9 && matches!(inner.scheme(), "jrt" | "jmod"),
+                "invalid archive URL protocol"
+            );
+        }
+        protocol => anyhow::bail!("unknown protocol: {protocol}"),
+    }
+    Ok(None)
 }
 
 fn is_directory(url: &Url) -> bool {

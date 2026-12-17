@@ -18,8 +18,10 @@ use crate::wasm::bytecode::{
     local_date, temporal,
 };
 
+use super::local::{HIJRAH, JAPANESE, MINGUO, THAI};
 const YEAR: Builtin = Builtin::LocalDate(local_date::Class::Year);
 const YEAR_MONTH: Builtin = Builtin::LocalDate(local_date::Class::YearMonth);
+const MONTH: Builtin = Builtin::LocalDate(local_date::Class::Month);
 const MONTH_DAY: Builtin = Builtin::LocalDate(local_date::Class::MonthDay);
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
 const CHRONO_DATE: Builtin = Builtin::LocalDate(local_date::Class::Chrono);
@@ -38,7 +40,8 @@ const CHRONO_DATE_WITH: &str =
 const CHRONO_DATE_TIME_WITH: &str =
     "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/chrono/ChronoLocalDateTime;";
 
-pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[ValType::I32; 3];
+pub(in crate::wasm::bytecode) const FIELDS: &[ValType] =
+    &[ValType::I32, ValType::I32, ValType::I32, PAYLOAD];
 
 use Builtin::{
     ChronoLocalDateTime, LocalDateTime, LocalTime, TemporalAdjusterValue, TemporalAdjusters,
@@ -77,6 +80,7 @@ const RELATIVE_OPERATIONS: [Operation; 4] = [
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    DateOperator,
     Factory(Operation, Option<u32>, Option<i32>),
     Adjust,
     WeekdayFrom,
@@ -87,6 +91,7 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
+        (TemporalAdjusters, "ofDateAdjuster", "(Ljava/util/function/UnaryOperator;)Ljava/time/temporal/TemporalAdjuster;") => Self::DateOperator,
         (TemporalAdjusters, "firstDayOfMonth", FACTORY) => Self::Factory(Operation::FirstMonth, None, None),
         (TemporalAdjusters, "lastDayOfMonth", FACTORY) => Self::Factory(Operation::LastMonth, None, None),
         (TemporalAdjusters, "firstDayOfNextMonth", FACTORY) => Self::Factory(Operation::NextMonth, None, None),
@@ -108,11 +113,16 @@ impl Method {
         (YEAR | YEAR_MONTH | DATE | LocalTime | LocalDateTime, "with", TEMPORAL_WITH) => Self::With(true),
         (CHRONO_DATE | ChronoLocalDateTime, "with", TEMPORAL_WITH) => Self::With(true),
         (DATE, "with", DATE_WITH | CHRONO_DATE_WITH) => Self::With(descriptor != DATE_WITH),
+        (MINGUO | THAI | JAPANESE | HIJRAH, "with", TEMPORAL_WITH | CHRONO_DATE_WITH) => Self::With(true),
+        (MINGUO, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/chrono/MinguoDate;") => Self::With(false),
+        (HIJRAH, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/chrono/HijrahDate;") => Self::With(false),
+        (JAPANESE, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/chrono/JapaneseDate;") => Self::With(false),
+        (THAI, "with", "(Ljava/time/temporal/TemporalAdjuster;)Ljava/time/chrono/ThaiBuddhistDate;") => Self::With(false),
         (CHRONO_DATE, "with", CHRONO_DATE_WITH) => Self::With(false),
         (LocalTime, "with", TIME_WITH) => Self::With(false),
         (LocalDateTime, "with", DATE_TIME_WITH | CHRONO_DATE_TIME_WITH) => Self::With(descriptor != DATE_TIME_WITH),
         (ChronoLocalDateTime, "with", CHRONO_DATE_TIME_WITH) => Self::With(false),
-        (YEAR | YEAR_MONTH | MONTH_DAY | DATE | CHRONO_DATE | ChronoLocalDateTime | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
+        (YEAR | YEAR_MONTH | MONTH | MONTH_DAY | DATE | CHRONO_DATE | ChronoLocalDateTime | LocalTime | LocalDateTime, "adjustInto", APPLY) => Self::ApplyThis,
     }
 
     pub(in crate::wasm::bytecode) fn signatures(
@@ -124,7 +134,7 @@ impl Method {
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Factory(..) | Self::WeekdayFrom => STATIC,
+                Self::DateOperator | Self::Factory(..) | Self::WeekdayFrom => STATIC,
                 Self::With(true) => BRIDGE | SYNTHETIC,
                 _ => 0,
             }
@@ -184,6 +194,7 @@ fn factory<R: Read + Seek>(
     } else {
         code.push(W::I32Const(0));
     }
+    code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
     code.push(W::StructNew(linker.builtin_instance(TemporalAdjusterValue)));
     Ok(())
 }
@@ -380,6 +391,37 @@ fn adjust<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     use ValType::I32;
     nonnull(1, linker, code);
+    // A date operator changes only the date of the original Temporal.
+    field(class, 3, 0, code);
+    code.extend([
+        W::LocalTee(3),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::LocalGet(3),
+        W::LocalGet(1),
+        W::Call(static_call(
+            class,
+            DATE,
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/LocalDate;",
+            linker,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Sam(crate::wasm::bytecode::sam::UNARY_OPERATOR),
+            "apply",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    let date = linker.classes.load_builtin(DATE);
+    linker.checked_cast(date, 3, code);
+    code.extend([
+        W::Call(virtual_call(TEMPORAL, "with", TEMPORAL_WITH, linker)?),
+        W::Return,
+        W::End,
+    ]);
     for operation in PERIOD_OPERATIONS
         .into_iter()
         .chain(RELATIVE_OPERATIONS)
@@ -506,7 +548,7 @@ fn apply_partial<R: Read + Seek>(
     let component = match builtin {
         YEAR => "YEAR",
         YEAR_MONTH => "PROLEPTIC_MONTH",
-        MONTH_DAY => "MONTH_OF_YEAR",
+        MONTH | MONTH_DAY => "MONTH_OF_YEAR",
         _ => unreachable!(),
     };
     let with = virtual_call(TEMPORAL, "with", WITH, linker)?;
@@ -610,13 +652,30 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
     let class = linker.classes.load_builtin(builtin);
     let mut code = Vec::new();
     let locals = match method {
+        Method::DateOperator => {
+            code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
+            exceptions::throw_new_with_message(
+                linker.exception(Builtin::NullPointerException),
+                W::Call(super::super::concat::word("dateBasedAdjuster", linker)),
+                &mut code,
+            );
+            code.extend([
+                W::End,
+                W::I32Const(0),
+                W::I32Const(0),
+                W::I32Const(0),
+                W::LocalGet(0),
+                W::StructNew(linker.builtin_instance(TemporalAdjusterValue)),
+            ]);
+            Vec::new()
+        }
         Method::Factory(op, day, ordinal) => {
             factory(op, day, ordinal, linker, &mut code)?;
             Vec::new()
         }
         Method::Adjust => adjust(class, linker, &mut code)?,
         Method::WeekdayFrom => weekday_from(class, linker, &mut code)?,
-        Method::ApplyThis if matches!(builtin, YEAR | YEAR_MONTH | MONTH_DAY) => {
+        Method::ApplyThis if matches!(builtin, YEAR | YEAR_MONTH | MONTH | MONTH_DAY) => {
             apply_partial(builtin, class, linker, &mut code)?
         }
         Method::ApplyThis => {

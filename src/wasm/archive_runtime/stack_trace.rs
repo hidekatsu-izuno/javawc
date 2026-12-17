@@ -10,6 +10,10 @@ pub struct Frame {
     pub class: String,
     pub method: String,
     pub file: Option<String>,
+    pub descriptor: String,
+    // A line marker below -2 indexes the (source line, bytecode index)
+    // table. This keeps both coordinates together across Wasm rewrites.
+    pub sites: Vec<(i32, i32)>,
     pub hidden_at_capture: bool,
     /// The first offset after generated method entry checks.
     pub entry: usize,
@@ -65,13 +69,16 @@ pub struct TraceMap {
     pub loader: Option<String>,
     pub frames: Frames,
 }
-type EncodedFrame = (
+#[derive(serde::Deserialize)]
+struct EncodedFrame(
     String,
     String,
     Option<String>,
     bool,
     usize,
     Vec<(usize, i32)>,
+    #[serde(default)] String,
+    #[serde(default)] Vec<(i32, i32)>,
 );
 
 pub(crate) fn encode(
@@ -92,6 +99,8 @@ pub(crate) fn encode(
                     frame.hidden_at_capture,
                     frame.entry,
                     &frame.lines,
+                    &frame.descriptor,
+                    &frame.sites,
                 ),
             )
         })
@@ -127,13 +136,27 @@ pub fn decode(bytes: &[u8]) -> Result<TraceMap> {
     let frames = entries
         .into_iter()
         .map(
-            |(index, (class, method, file, hidden_at_capture, entry, lines))| {
+            |(
+                index,
+                EncodedFrame(
+                    class,
+                    method,
+                    file,
+                    hidden_at_capture,
+                    entry,
+                    lines,
+                    descriptor,
+                    sites,
+                ),
+            )| {
                 (
                     index,
                     Frame {
                         class,
                         method,
                         file,
+                        descriptor,
+                        sites,
                         hidden_at_capture,
                         entry,
                         lines,

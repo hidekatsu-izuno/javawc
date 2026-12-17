@@ -1,5 +1,6 @@
 //! Numerical and ISO text operations for Java LocalDate.
 
+use super::chrono::japanese;
 use super::gregorian::{civil_date, epoch_day, is_leap_year, month_length};
 
 pub const NOW: i32 = 0;
@@ -29,6 +30,22 @@ pub const MONTH_DAY_OF: i32 = 23;
 pub const MONTH_DAY_WITH_DAY: i32 = 24;
 pub const VALID_YEAR: i32 = 25;
 pub const YEAR_LEAP: i32 = 26;
+pub const JAPANESE_OF: i32 = 27;
+pub const JAPANESE_YEAR_DAY: i32 = 28;
+pub const JAPANESE_EPOCH: i32 = 29;
+pub const JAPANESE_ERA_DATE: i32 = 30;
+pub const JAPANESE_ERA_DAY: i32 = 31;
+pub const JAPANESE_YEAR: i32 = 32;
+pub const JAPANESE_ERA: i32 = 33;
+pub const JAPANESE_LENGTH: i32 = 34;
+pub const HIJRAH_OF: i32 = 35;
+pub const HIJRAH_YEAR_DAY: i32 = 36;
+pub const HIJRAH_EPOCH: i32 = 37;
+pub const HIJRAH_LEAP: i32 = 38;
+pub const HIJRAH_MONTH_LENGTH: i32 = 39;
+pub const HIJRAH_LENGTH: i32 = 40;
+pub const HIJRAH_HASH: i32 = 41;
+pub const HIJRAH_PERIOD: i32 = 42;
 pub const DAYS: i64 = 0;
 pub const WEEKS: i64 = 1;
 pub const MONTHS: i64 = 2;
@@ -39,6 +56,7 @@ pub const MAX_DAY: i64 = 365_241_780_471;
 const YEAR_RANGE: &str = "-999999999 - 999999999";
 pub const INVALID_DATE: i32 = 1;
 pub const OVERFLOW: i32 = 2;
+pub const HIJRAH_BOUNDS: i32 = 4;
 
 /// The ISO year, month and day components between two Java epoch days.
 pub fn period_between(start: i64, end: i64) -> Option<(i32, i32, i32)> {
@@ -151,7 +169,7 @@ pub fn of(year: i64, month: i64, day: i64) -> DateResult {
     Ok(epoch_day(year, month, day as u32))
 }
 
-fn of_year_day(year: i64, day: i64) -> DateResult {
+pub(super) fn of_year_day(year: i64, day: i64) -> DateResult {
     valid_year(year)?;
     if !(1..=366).contains(&day) {
         return Err(invalid("DayOfYear", "1 - 365/366", day));
@@ -278,6 +296,18 @@ pub fn dates_until(start: i64, end: i64, months: i64, days: i64) -> Result<i64, 
 
 pub fn execute(release: i32, operation: i32, a: i64, b: i64, c: i64) -> DateResult {
     match operation {
+        HIJRAH_OF..=HIJRAH_PERIOD => {
+            return super::chrono::hijrah::local(release, operation, a, b, c);
+        }
+        JAPANESE_OF => return japanese::supported(of(a, b, c)?),
+        JAPANESE_YEAR_DAY => return japanese::supported(of_year_day(a, b)?),
+        JAPANESE_EPOCH => return japanese::supported(of_epoch_day(release, a)?),
+        JAPANESE_ERA_DATE | JAPANESE_ERA_DAY => {
+            return japanese::of(a, b, c, operation == JAPANESE_ERA_DAY);
+        }
+        JAPANESE_YEAR => return japanese::year(a, b),
+        JAPANESE_ERA => return Ok(japanese::era(of_epoch_day(release, a)?)),
+        JAPANESE_LENGTH => return Ok(japanese::length(of_epoch_day(release, a)?)),
         OF => return of(a, b, c),
         MONTH_DAY_OF => return month_day(a, b),
         YEAR_LEAP => return Ok(i64::from(is_leap_year(a))),

@@ -747,6 +747,9 @@ pub(super) struct Registry {
     pub unrestricted_construct: bool,
     pub no_arg_construct: bool,
     pub bean_readers: bool,
+    pub bean_arities: u8,
+    pub record_methods: bool,
+    pub public_static_methods: bool,
     pub model_operations: bool,
     pub remote_interface: Option<u32>,
     pub literal_members: Option<(u32, u32)>,
@@ -796,7 +799,11 @@ struct AdapterScan {
     calls: usize,
     invoke_callers: usize,
     reader_owners: Option<usize>,
+    bean_arities: u8,
+    bean_readers: bool,
     model_operations: bool,
+    record_methods: bool,
+    public_static_methods: bool,
     remote_interface: Option<u32>,
     unrestricted_construct: bool,
     no_arg_construct: bool,
@@ -1413,7 +1420,7 @@ impl Registry {
                 || self.literal_members.is_some_and(|(literal, annotation)| {
                     literal_bound_is_open(&linker.classes, literal, annotation)
                 });
-            let readers = (!unrestricted && (self.bean_readers || self.model_operations))
+            let readers = (!unrestricted && (self.bean_readers || self.bean_arities != 0 || self.model_operations))
                 .then(|| linker.allocated_receivers());
             let reader_owners = readers
                 .as_ref()
@@ -1423,6 +1430,10 @@ impl Registry {
             let start = if self.adapter_scan.calls == calls.len()
                 && self.adapter_scan.invoke_callers == invoke_callers.len()
                 && self.adapter_scan.reader_owners == reader_owners
+                && self.adapter_scan.bean_arities == self.bean_arities
+                && self.adapter_scan.bean_readers == self.bean_readers
+                && self.adapter_scan.public_static_methods == self.public_static_methods
+                && self.adapter_scan.record_methods == self.record_methods
                 && self.adapter_scan.model_operations == self.model_operations
                 && self.adapter_scan.remote_interface == self.remote_interface
                 && self.adapter_scan.unrestricted == unrestricted
@@ -1453,11 +1464,30 @@ impl Registry {
                     }
                     if call == Call::Invoke
                         && !unrestricted
+                        && !(self.public_static_methods
+                            && member.kind == Kind::Method
+                            && member.access & PUBLIC != 0
+                            && member.access & crate::java::classfile::STATIC != 0)
+                        // RecordELResolver can also invoke inherited defaults
+                        // and static methods returned by Class.getMethod.
+                        && !(self.record_methods
+                            && member.kind == Kind::Method
+                            && member.access & PUBLIC != 0
+                            && member.reference.descriptor.starts_with("()"))
                         && !readers.as_ref().is_some_and(|rows| {
                             let allocated = !rows[member.owner as usize].is_empty();
                             // RequiredModelMBean uses Class.getMethod. A descriptor
                             // can name a static method without allocating its owner.
                             (self.bean_readers && allocated && member.bean_reader())
+                                // Explicit BeanInfo may use names other than getX/setX.
+                                // A property descriptor still takes zero or one argument.
+                                || (self.bean_arities != 0
+                                    && member.kind == Kind::Method
+                                    && member.params.len() <= 1
+                                    && self.bean_arities & (1 << member.params.len()) != 0
+                                    && member.access & PUBLIC != 0
+                                    && (allocated
+                                        || member.access & crate::java::classfile::STATIC != 0))
                                 || (self.model_operations
                                     && member.kind == Kind::Method
                                     && member.access & PUBLIC != 0
@@ -1508,7 +1538,11 @@ impl Registry {
                 calls: calls.len(),
                 invoke_callers: invoke_callers.len(),
                 reader_owners,
+                bean_arities: self.bean_arities,
+                bean_readers: self.bean_readers,
                 model_operations: self.model_operations,
+                record_methods: self.record_methods,
+                public_static_methods: self.public_static_methods,
                 remote_interface: self.remote_interface,
                 unrestricted_construct: self.unrestricted_construct,
                 no_arg_construct: self.no_arg_construct,
@@ -1989,7 +2023,10 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::ImageMeta(class) => return methods(super::imagemeta::Method::signatures(class)),
         Builtin::ImageStream(class) => return methods(super::imagestream::Method::signatures(class)),
         Builtin::Accessibility(class) => return methods(super::accessibility::Method::signatures(class)),
+        Builtin::WebSocket(class) => return methods(super::websocket::Method::signatures(class)),
+        Builtin::WebSocketServer(class) => return methods(super::websocket_server::Method::signatures(class)),
         Builtin::CdiEvent(class) => return methods(super::cdievent::Method::signatures(class)),
+        Builtin::Transaction(class) => return methods(super::transaction::Method::signatures(class)),
         Builtin::CdiLiteral(class) => return methods(super::cdiliteral::Method::signatures(class)),
         Builtin::CdiSpi(class) => return methods(super::cdi::spi::Method::signatures(class)),
         Builtin::Cdi(class) => return methods(super::cdi::Method::signatures(class)),
@@ -2117,6 +2154,12 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         }
         Builtin::WeekFields => {
             return methods(super::chrono::week_fields::Method::signatures(builtin));
+        }
+        Builtin::IsoField => {
+            return methods(super::chrono::iso_field::Method::signatures(builtin));
+        }
+        Builtin::JulianField => {
+            return methods(super::chrono::julian::Method::signatures(builtin));
         }
         Builtin::ComputedWeekField => {
             return methods(super::chrono::week_field::Method::signatures(builtin));
@@ -2441,6 +2484,11 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
             ("toString", "()Ljava/lang/String;"),
         ],
         Builtin::Enum => &[
+            ("clone", "()Ljava/lang/Object;"),
+            ("equals", "(Ljava/lang/Object;)Z"),
+            ("hashCode", "()I"),
+            ("finalize", "()V"),
+            ("describeConstable", "()Ljava/util/Optional;"),
             ("name", "()Ljava/lang/String;"),
             ("toString", "()Ljava/lang/String;"),
             ("ordinal", "()I"),
@@ -2461,6 +2509,8 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
             super::language::CHAR_SEQUENCE_METHODS
         }
         Builtin::System => &[
+            ("arraycopy", "(Ljava/lang/Object;ILjava/lang/Object;II)V"),
+            ("identityHashCode", "(Ljava/lang/Object;)I"),
             ("gc", "()V"),
             ("exit", "(I)V"),
             ("setIn", "(Ljava/io/InputStream;)V"),
@@ -2539,6 +2589,15 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
     if let Builtin::Wrapper(primitive) = builtin
         && primitive.value().is_some()
     {
+        methods.extend([
+            ("hashCode".into(), "()I".into()),
+            ("toString".into(), "()Ljava/lang/String;".into()),
+            ("compareTo".into(), format!("(L{};)I", primitive.wrapper())),
+            ("compare".into(), format!("({0}{0})I", primitive.descriptor())),
+        ]);
+        methods.extend(super::boxing::extra::Method::signatures(primitive)
+            .filter(|(name, _)| *name != "<init>")
+            .map(|(name, desc)| (name.into(), desc.into())));
         if let Some(typed) = primitive.constant_resolution() {
             methods.push(("describeConstable".into(), "()Ljava/util/Optional;".into()));
             methods.push(("resolveConstantDesc".into(), typed.into()));

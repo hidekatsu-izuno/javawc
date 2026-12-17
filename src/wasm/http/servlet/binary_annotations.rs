@@ -40,7 +40,7 @@ pub(super) fn scan<R: Read + Seek>(
     let mut deployment = DeploymentAnnotations::default();
     let (mut servlets, mut filters, mut listeners) =
         (HashSet::new(), HashSet::new(), HashSet::new());
-    for (unit, entries) in scan_order(archive, libraries) {
+    for (unit, entries) in scan_order(archive, libraries, namespace) {
         for entry in entries {
             let result = (|| -> Result<()> {
                 let bytes = archive.read_entry(unit, entry)?;
@@ -159,6 +159,7 @@ pub(super) fn scan<R: Read + Seek>(
 fn scan_order<R: Read + Seek>(
     archive: &BinaryArchive<R>,
     libraries: &Libraries,
+    namespace: JakartaNamespace<'_>,
 ) -> Vec<(usize, Vec<usize>)> {
     let units = archive.units();
     let application = units
@@ -192,7 +193,19 @@ fn scan_order<R: Read + Seek>(
                 && seen.insert(entry.name.as_str())
                 && let Some(entries) = &mut entries[unit]
             {
-                entries.push(index);
+                let name = entry.name.strip_suffix(".class").expect("class entry");
+                let mapped;
+                let name = if namespace.enabled && name.starts_with("javax/") {
+                    mapped = namespace.binary_name(&name.replace('/', ".")).replace('.', "/");
+                    &mapped
+                } else {
+                    name
+                };
+                if !crate::wasm::bytecode::declarations::runtime_class_exists(
+                    archive.target_release(), archive.opentelemetry, name,
+                ) {
+                    entries.push(index);
+                }
             }
         }
     }

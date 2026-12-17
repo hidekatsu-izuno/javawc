@@ -1,5 +1,10 @@
 //! JSR 105 DOM signature bindings for binary archives.
 
+mod context;
+mod results;
+mod service;
+use context::*;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -31,8 +36,8 @@ const SIGNATURE: Builtin = Builtin::Crypto(XmlSignatureError);
 const KEY: u32 = 0;
 const PREFIX: u32 = 1;
 const IDS: u32 = 2;
-const NODE: u32 = 3;
-const NEXT: u32 = 4;
+const NODE: u32 = 9;
+const NEXT: u32 = 10;
 const NODE_RESULT: &str = "()Lorg/w3c/dom/Node;";
 const NODE_SET: &str = "(Lorg/w3c/dom/Node;)V";
 const GET_LIST: &str = "()Ljava/util/List;";
@@ -43,6 +48,9 @@ const GET_KEY: &str = "()Ljava/security/Key;";
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
+    Cause,
+    Trace(&'static str),
+    Stream(i32),
     Algorithm(i32),
     AlgorithmName,
     Reference(u8),
@@ -57,6 +65,12 @@ pub(super) enum Op {
     ContextGet(u32),
     ContextSet(u32),
     RegisterId,
+    Octets(bool),
+    UriError,
+    Lookup(u32, bool),
+    IdIterator,
+    Structure(Class, bool),
+    Abstract,
     Text(i32),
     Value(i32),
     Part(i32, Class),
@@ -75,9 +89,9 @@ pub(super) enum Op {
     KeyValue,
     PublicKey,
     KeyInfoPart,
+    TransformFactory(u8),
     SelectorInit,
     MakeSelector,
-    GetSelector,
     Select,
     SelectorKey,
 }
@@ -85,6 +99,59 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (XmlUriError | XmlKeySelectorError | XmlMarshalError | NoMechanism | XmlSignatureError | XmlTransformError, "getCause", "()Ljava/lang/Throwable;") => Self::Cause,
+        (XmlUriError | XmlKeySelectorError | XmlMarshalError | NoMechanism | XmlSignatureError | XmlTransformError, "printStackTrace", "()V") => Self::Trace("()V"),
+        (XmlUriError | XmlKeySelectorError | XmlMarshalError | NoMechanism | XmlSignatureError | XmlTransformError, "printStackTrace", "(Ljava/io/PrintStream;)V") => Self::Trace("(Ljava/io/PrintStream;)V"),
+        (XmlUriError | XmlKeySelectorError | XmlMarshalError | NoMechanism | XmlSignatureError | XmlTransformError, "printStackTrace", "(Ljava/io/PrintWriter;)V") => Self::Trace("(Ljava/io/PrintWriter;)V"),
+        (XmlCanonical | DigestMethod | XmlMethod, "getParameterSpec", GET_PARAM) => Self::Abstract,
+        (XmlSignature | XmlSignatureImpl, "getKeySelectorResult", "()Ljavax/xml/crypto/KeySelectorResult;") => Self::ContextGet(1),
+        (XmlInfo | XmlInfoImpl, "getCanonicalizedData", "()Ljava/io/InputStream;") => Self::Stream(ds::CANONICAL_BYTES),
+        (XmlReference | XmlReferenceImpl, "getDigestInputStream", "()Ljava/io/InputStream;") => Self::Stream(ds::DIGEST_BYTES),
+        (XmlTransformService, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/TransformService;") => Self::TransformFactory(0),
+        (XmlTransformService, "getInstance", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/TransformService;") => Self::TransformFactory(1),
+        (XmlTransformService, "getInstance", "(Ljava/lang/String;Ljava/lang/String;Ljava/security/Provider;)Ljavax/xml/crypto/dsig/TransformService;") => Self::TransformFactory(2),
+        (XmlTransformService, "getAlgorithm", GET_STRING) => Self::ContextGet(0),
+        (XmlTransformService, "getMechanismType", GET_STRING) => Self::ContextGet(1),
+        (XmlTransformService, "getProvider", "()Ljava/security/Provider;") => Self::ContextGet(2),
+        (XmlTransformService, "init", "(Ljavax/xml/crypto/dsig/spec/TransformParameterSpec;)V") => Self::Abstract,
+        (XmlTransformService, "init" | "marshalParams", "(Ljavax/xml/crypto/XMLStructure;Ljavax/xml/crypto/XMLCryptoContext;)V") => Self::Abstract,
+        (XmlTransform, "getParameterSpec", GET_PARAM) => Self::Abstract,
+        (XmlTransform, "transform", "(Ljavax/xml/crypto/Data;Ljavax/xml/crypto/XMLCryptoContext;)Ljavax/xml/crypto/Data;" | "(Ljavax/xml/crypto/Data;Ljavax/xml/crypto/XMLCryptoContext;Ljava/io/OutputStream;)Ljavax/xml/crypto/Data;") => Self::Abstract,
+        (XmlNodeSet, "iterator", "()Ljava/util/Iterator;") => Self::Abstract,
+        (XmlDereferencer, "dereference", "(Ljavax/xml/crypto/URIReference;Ljavax/xml/crypto/XMLCryptoContext;)Ljavax/xml/crypto/Data;") => Self::Abstract,
+        (XmlDomUri, "getHere", NODE_RESULT) => Self::Abstract,
+        (XmlUriError, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;Ljavax/xml/crypto/URIReference;)V") => Self::UriError,
+        (XmlUriError, "getURIReference", "()Ljavax/xml/crypto/URIReference;") => Self::ContextGet(exceptions::THROWABLE_FIELDS.len() as u32),
+        (XmlOctets, "<init>", "(Ljava/io/InputStream;)V") => Self::Octets(false),
+        (XmlOctets, "<init>", "(Ljava/io/InputStream;Ljava/lang/String;Ljava/lang/String;)V") => Self::Octets(true),
+        (XmlOctets, "getOctetStream", "()Ljava/io/InputStream;") => Self::ContextGet(0),
+        (XmlOctets, "getURI", GET_STRING) => Self::ContextGet(1),
+        (XmlOctets, "getMimeType", GET_STRING) => Self::ContextGet(2),
+        (XmlDomContext | XmlFactory | XmlTransformService, "<init>", "()V") => Self::SelectorInit,
+        (XmlContext | XmlDomContext, "getBaseURI", GET_STRING) => Self::ContextGet(BASE_URI),
+        (XmlContext | XmlDomContext, "setBaseURI", "(Ljava/lang/String;)V") => Self::ContextSet(BASE_URI),
+        (XmlContext | XmlDomContext, "getURIDereferencer", "()Ljavax/xml/crypto/URIDereferencer;") => Self::ContextGet(DEREF),
+        (XmlContext | XmlDomContext, "setURIDereferencer", "(Ljavax/xml/crypto/URIDereferencer;)V") => Self::ContextSet(DEREF),
+        (XmlContext | XmlDomContext, "getNamespacePrefix", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Self::Lookup(NAMESPACES, false),
+        (XmlContext | XmlDomContext, "putNamespacePrefix", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Self::Lookup(NAMESPACES, true),
+        (XmlContext | XmlDomContext, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Lookup(PROPERTIES, false),
+        (XmlContext | XmlDomContext, "setProperty", "(Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;") => Self::Lookup(PROPERTIES, true),
+        (XmlContext | XmlDomContext, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") => Self::Lookup(OBJECTS, false),
+        (XmlContext | XmlDomContext, "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::Lookup(OBJECTS, true),
+        (XmlDomContext, "getElementById", "(Ljava/lang/String;)Lorg/w3c/dom/Element;") => Self::Lookup(ELEMENTS, false),
+        (XmlDomContext, "iterator", "()Ljava/util/Iterator;") => Self::IdIterator,
+        (XmlFactory, "newManifest", "(Ljava/util/List;)Ljavax/xml/crypto/dsig/Manifest;") => Self::Structure(XmlManifestImpl, false),
+        (XmlFactory, "newManifest", "(Ljava/util/List;Ljava/lang/String;)Ljavax/xml/crypto/dsig/Manifest;") => Self::Structure(XmlManifestImpl, true),
+        (XmlFactory, "newSignatureProperty", "(Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/SignatureProperty;") => Self::Structure(XmlPropertyImpl, true),
+        (XmlFactory, "newSignatureProperties", "(Ljava/util/List;Ljava/lang/String;)Ljavax/xml/crypto/dsig/SignatureProperties;") => Self::Structure(XmlPropertiesImpl, true),
+        (XmlFactory, "newXMLObject", "(Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/xml/crypto/dsig/XMLObject;") => Self::Structure(XmlObjectImpl, true),
+        (XmlProperties | XmlPropertiesImpl, "getProperties", GET_LIST) => Self::ContextGet(0),
+        (XmlManifest | XmlManifestImpl, "getReferences", GET_LIST) => Self::ContextGet(0),
+        (XmlObject | XmlObjectImpl | XmlProperty | XmlPropertyImpl, "getContent", GET_LIST) => Self::ContextGet(0),
+        (XmlProperty | XmlPropertyImpl, "getTarget", GET_STRING) => Self::ContextGet(2),
+        (XmlProperties | XmlPropertiesImpl | XmlProperty | XmlPropertyImpl | XmlObject | XmlObjectImpl | XmlManifest | XmlManifestImpl, "getId", GET_STRING) => Self::ContextGet(1),
+        (XmlObject | XmlObjectImpl, "getMimeType", GET_STRING) => Self::ContextGet(2),
+        (XmlObject | XmlObjectImpl, "getEncoding", GET_STRING) => Self::ContextGet(3),
         (XmlFactory, "getKeyInfoFactory", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(2),
         (XmlKeyFactory, "getInstance", "()Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(0),
         (XmlKeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/xml/crypto/dsig/keyinfo/KeyInfoFactory;") => Self::OpenKeyFactory(1),
@@ -129,7 +196,7 @@ impl Op {
         (XmlDomSign | XmlDomVerify, "<init>", "(Ljava/security/Key;Lorg/w3c/dom/Node;)V") => Self::ContextInit(false),
         (XmlDomSign | XmlDomVerify, "<init>", "(Ljavax/xml/crypto/KeySelector;Lorg/w3c/dom/Node;)V") => Self::ContextInit(false),
         (XmlDomSign, "<init>", "(Ljavax/xml/crypto/KeySelector;Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)V") => Self::ContextInit(true),
-        (XmlContext | XmlDomContext, "getKeySelector", "()Ljavax/xml/crypto/KeySelector;") => Self::GetSelector,
+        (XmlContext | XmlDomContext, "getKeySelector", "()Ljavax/xml/crypto/KeySelector;") => Self::ContextGet(KEY),
         (XmlContext | XmlDomContext, "setKeySelector", "(Ljavax/xml/crypto/KeySelector;)V") => Self::ContextSet(KEY),
         (XmlDomSign, "<init>", "(Ljava/security/Key;Lorg/w3c/dom/Node;Lorg/w3c/dom/Node;)V") => Self::ContextInit(true),
         (XmlDomSign, "setParent", NODE_SET) => Self::ContextSet(NODE),
@@ -161,7 +228,7 @@ impl Op {
         (XmlReference | XmlReferenceImpl, "getDigestValue", "()[B") => Self::Value(ds::EXPECTED_DIGEST),
         (XmlReference | XmlReferenceImpl, "getCalculatedDigestValue", "()[B") => Self::Value(ds::CALCULATED_DIGEST),
         (XmlSigValue | XmlSigValueImpl, "getValue", "()[B") => Self::Value(ds::SIGNATURE_VALUE),
-        (XmlFactory | XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl | XmlSignatureImpl | XmlInfoImpl | XmlReferenceImpl | XmlSigValueImpl | XmlKeyInfoImpl | XmlKeyValueImpl | XmlKeyFactory | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl | XmlDomStructure, "isFeatureSupported", "(Ljava/lang/String;)Z") => Self::Feature,
+        (XmlFactory | XmlMethodImpl | XmlCanonicalImpl | XmlTransformImpl | XmlSignatureImpl | XmlInfoImpl | XmlReferenceImpl | XmlSigValueImpl | XmlKeyInfoImpl | XmlKeyValueImpl | XmlKeyFactory | XmlKeyNameImpl | XmlX509DataImpl | XmlIssuerSerialImpl | XmlDomStructure | XmlManifestImpl | XmlPropertyImpl | XmlPropertiesImpl | XmlObjectImpl, "isFeatureSupported", "(Ljava/lang/String;)Z") => Self::Feature,
     }
 
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
@@ -170,7 +237,9 @@ impl Op {
 
     pub(super) fn flags(self, class: Class) -> u16 {
         match self {
-            Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
+            Self::ContextGet(_) if class == XmlTransformService => PUBLIC | crate::java::classfile::FINAL,
+            Self::Abstract => PUBLIC | ABSTRACT,
+            Self::TransformFactory(_) | Self::OpenKeyFactory(0 | 1) | Self::MakeSelector => PUBLIC | STATIC,
             Self::SelectorInit => PROTECTED,
             Self::Select if class == XmlKeySelector => PUBLIC | ABSTRACT,
             _ if class.access() & INTERFACE != 0 => PUBLIC | ABSTRACT,
@@ -185,11 +254,19 @@ impl Op {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
-        if owner.access() & INTERFACE != 0 {
+        if owner.access() & INTERFACE != 0 || matches!(self, Self::Abstract) {
             code.push(W::Unreachable);
             return Ok(Vec::new());
         }
         match self {
+            Self::Cause => {
+                code.push(W::LocalGet(0));
+                code.extend(exceptions::get_cause(class));
+                Ok(vec![])
+            }
+            Self::Trace(descriptor) => results::trace(class, descriptor, linker, code),
+            Self::Stream(which) => results::stream(class, which, linker, code),
+            Self::TransformFactory(mode) => service::resolve(mode, class, linker, code),
             Self::Algorithm(kind) => algorithm(kind, linker, code),
             Self::OpenKeyFactory(arity) => {
                 if arity == 1 {
@@ -232,29 +309,6 @@ impl Op {
                     W::StructNew(instance(XmlSingletonSelector, linker)),
                 ]);
                 Ok(vec![])
-            }
-            Self::GetSelector => {
-                field(class, KEY, 0, code);
-                code.extend([
-                    W::LocalTee(1),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(PAYLOAD)),
-                    NONE,
-                    W::Else,
-                ]);
-                let selector = instance(XmlKeySelector, linker);
-                code.extend([
-                    W::LocalGet(1),
-                    W::RefTestNonNull(HeapType::Concrete(selector)),
-                    W::If(BlockType::Result(PAYLOAD)),
-                    W::LocalGet(1),
-                    W::Else,
-                    W::LocalGet(1),
-                    W::StructNew(instance(XmlSingletonSelector, linker)),
-                    W::End,
-                    W::End,
-                ]);
-                Ok(vec![PAYLOAD])
             }
             Self::Select => {
                 code.push(if owner == XmlKeySelector {
@@ -349,12 +403,27 @@ impl Op {
                 Ok(vec![])
             }
             Self::ContextSet(index) => {
+                if index == BASE_URI {
+                    check_uri(class, linker, code)?;
+                }
                 if index == NODE {
                     nonnull(1, linker, code);
                 }
                 set_field(class, index, [W::LocalGet(1)], code);
                 Ok(vec![])
             }
+            Self::Abstract => unreachable!(),
+            Self::Octets(named) => {
+                nonnull(1, linker, code);
+                for i in 0..if named { 3 } else { 1 } {
+                    set_field(class, i, [W::LocalGet(i + 1)], code);
+                }
+                Ok(vec![])
+            }
+            Self::UriError => uri_error(class, linker, code),
+            Self::Lookup(slot, put) => lookup(class, slot, put, linker, code),
+            Self::IdIterator => id_iterator(class, linker, code),
+            Self::Structure(kind, named) => structure(class, kind, named, linker, code),
             Self::RegisterId => register_id(class, linker, code),
             Self::Text(index) => {
                 read_text(class, index, W::I32Const(0), 1, linker, code)?;
@@ -628,6 +697,7 @@ fn new_signature<R: Read + Seek>(
     code.push(W::End);
     code.extend([
         W::Call(linker.import(Import::XmlDsigNew)),
+        NONE,
         W::StructNew(instance(XmlSignatureImpl, linker)),
     ]);
     Ok(vec![])
@@ -680,10 +750,9 @@ fn read_signature<R: Read + Seek>(
     } else {
         XmlSignatureImpl
     };
-    code.extend([
-        W::LocalGet(3),
-        W::StructNew(instance(implementation, linker)),
-    ]);
+    code.push(W::LocalGet(3));
+    if !key_info { code.push(NONE); }
+    code.push(W::StructNew(instance(implementation, linker)));
     Ok(vec![PAYLOAD, EXTERN])
 }
 
@@ -697,6 +766,16 @@ fn context_init<R: Read + Seek>(
     nonnull(1, linker, code);
     nonnull(2, linker, code);
     let base = linker.classes.load_builtin(Builtin::Crypto(XmlDomContext));
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(instance(XmlKeySelector, linker))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(1),
+        W::StructNew(instance(XmlSingletonSelector, linker)),
+        W::LocalSet(1),
+        W::End,
+    ]);
     set_field(base, KEY, [W::LocalGet(1)], code);
     set_field(class, NODE, [W::LocalGet(2)], code);
     if owner == XmlDomSign && next {
@@ -720,6 +799,7 @@ fn register_id<R: Read + Seek>(
     code.extend([W::Call(linker.import(Import::XmlDsigId)), W::LocalSet(4)]);
     fail_if(ARGUMENT, linker, code);
     set_field(class, IDS, [W::LocalGet(4)], code);
+    register_element(class, linker, code)?;
     Ok(vec![EXTERN])
 }
 
@@ -735,7 +815,7 @@ fn run<R: Read + Seek>(
     nonnull(1, linker, code);
     field(context, NODE, 1, code);
     code.push(W::LocalSet(2));
-    code.push(W::I32Const(operation));
+    results::operation(operation, linker, code)?;
     native(class, code);
     node_handle(2, linker, code);
     if signing {
@@ -752,13 +832,13 @@ fn run<R: Read + Seek>(
     } else {
         code.push(NO_HANDLE);
     }
-    field(base, PREFIX, 1, code);
+    signature_prefix(base, linker, code)?;
     code.push(W::LocalSet(2));
     text(2, true, linker, code)?;
     if operation == ds::VERIFY_REFERENCE {
         code.push(NONE);
     } else {
-        selected_key(class, base, signing, linker, code)?;
+        selected_key(class, base, signing, operation != ds::VERIFY_VALUE, linker, code)?;
         let key_type = linker.classes.load_builtin(Builtin::Crypto(if signing {
             PrivateKey
         } else {
@@ -1018,6 +1098,7 @@ fn selected_key<R: Read + Seek>(
     signature: u32,
     context: u32,
     signing: bool,
+    retain: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -1077,6 +1158,7 @@ fn selected_key<R: Read + Seek>(
     ]);
     code.extend([W::LocalGet(2), W::RefIsNull]);
     fail_if(SIGNATURE, linker, code);
+    if retain { set_field(signature, 1, [W::LocalGet(2)], code); }
     code.extend([
         W::LocalGet(2),
         W::Call(virtual_call(

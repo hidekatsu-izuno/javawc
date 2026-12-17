@@ -12,11 +12,12 @@ public class StringTextProbe {
             show(text.stripIndent());
         }
         for (String text : new String[]{"", "x\ud800", "\\b\\t\\n\\r\\f\\s\\\"\\'\\\\",
-                "\\0\\123\\377\\400\\77x", "a\\\r\nb\\\rc\\\nd", "\\8", "\\u1234", "x\\"}) {
+                "\\0\\123\\377\\400\\77x", "a\\\r\nb\\\rc\\\nd", "\\8", "\\u1234", "x\\",
+                "\\t\\9", "\\Ω", "\\\ud800", "\\😀", "\\0\\z"}) {
             try {
                 show(text.translateEscapes());
             } catch (IllegalArgumentException expected) {
-                System.out.println("invalid");
+                show(expected.getMessage());
             }
         }
         String s = new String("test");

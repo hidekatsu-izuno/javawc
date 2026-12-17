@@ -1,16 +1,16 @@
 mod array_loop;
 mod array_temporary;
-mod character_loop;
-mod iterator_step;
-mod sequences;
-mod value_array;
 mod assertions;
+mod character_loop;
 mod decimal_sum;
 mod empty_close;
 pub(super) mod fixed_properties;
 mod frequency;
 mod indexed_helper;
 mod internal;
+mod iterator_step;
+mod sequences;
+mod value_array;
 pub(super) use internal::Reduction;
 mod legacy_frames;
 pub mod lifetime;
@@ -27,6 +27,7 @@ mod verification;
 
 pub(super) use indexed_helper::needs_array_entry;
 pub(in crate::wasm) use verification::verify_class;
+pub(super) use verification::verify_with_loads;
 
 use std::{
     borrow::Cow,
@@ -332,10 +333,7 @@ pub(super) fn compile<R: Read + Seek>(
             .any(|(_, operation)| operation.targets().next().is_some());
     let mut loop_entries = Vec::new();
     let mut catches = Vec::new();
-    if matches!(entry, MethodEntry::Static(_))
-        && method.handlers.is_empty()
-        && expanded.is_none()
-    {
+    if matches!(entry, MethodEntry::Static(_)) && method.handlers.is_empty() && expanded.is_none() {
         if matches!(instructions.len(), 28 | 29 | 47)
             && link.classes.defined_identity(owner).is_none()
         {
@@ -399,6 +397,7 @@ pub(super) fn compile<R: Read + Seek>(
     let mut line_entries = method.lines.iter().peekable();
     let mut line = -1;
     let mut mapped_line = -1;
+    let mut sites = Vec::new();
     let scratch_arrays = expanded.is_none()
         && method.handlers.is_empty()
         && (1..=16).contains(
@@ -457,7 +456,8 @@ pub(super) fn compile<R: Read + Seek>(
         if diagnostics {
             frame.operands = incoming_operands.remove(&offset).unwrap_or_default();
         }
-        if offset == 0 && !loop_headers.contains(&0)
+        if offset == 0
+            && !loop_headers.contains(&0)
             && let MethodEntry::Internal(_, reduction) = entry
         {
             reduction.enter(&mut frame.facts);
@@ -538,7 +538,11 @@ pub(super) fn compile<R: Read + Seek>(
                 }
                 *offset
             };
-            if line != mapped_line {
+            if matches!(operation, Op::Call { .. } | Op::InvokeDynamic(_)) {
+                lines.push((code.len(), -3 - sites.len() as i32));
+                sites.push((line, origin as i32));
+                mapped_line = line;
+            } else if line != mapped_line {
                 lines.push((code.len(), line));
                 mapped_line = line;
             }
@@ -635,10 +639,19 @@ pub(super) fn compile<R: Read + Seek>(
             .with_context(|| format!("bytecode offset {origin}"));
             let guard = link.finish_module_operand();
             flow = emitted?;
-            if matches!(operation, Op::Field { write: false, is_static: false, .. })
-                && guard.is_empty()
+            if matches!(
+                operation,
+                Op::Field {
+                    write: false,
+                    is_static: false,
+                    ..
+                }
+            ) && guard.is_empty()
                 && non_null::reuse_array_field(
-                    &instructions[start..=start + position], before, link, &mut code,
+                    &instructions[start..=start + position],
+                    before,
+                    link,
+                    &mut code,
                 )
             {
                 frame.mark_nonnull();
@@ -1123,6 +1136,8 @@ pub(super) fn compile<R: Read + Seek>(
     body.trace = Some(TraceFrame {
         class: link.classes.binary_name(owner),
         method: current.name.clone(),
+        descriptor: current.descriptor.clone(),
+        sites,
         file: class.source_file.clone(),
         entry: trace_entry,
         hidden_at_capture: matches!(current.name.as_str(), "<init>" | "fillInStackTrace")
@@ -1342,6 +1357,43 @@ fn emit_linkage_throw<R: Read + Seek>(
     Ok(())
 }
 
+// A launcher agent may have added a parent definition since compilation.
+// Evaluate operands once, then choose the linked member only for the
+// original class. A loader can also relink its own class against a new parent.
+fn agent_member_branch<R: Read + Seek>(
+    nominal: u32,
+    params: &[Value],
+    result: Option<Value>,
+    locals: &mut Locals,
+    link: &mut Linker<R>,
+    code: &mut Instructions,
+    symbolic: impl FnOnce(&mut Linker<R>, &mut Instructions) -> Result<()>,
+) -> Result<()> {
+    let args: Vec<_> = params
+        .iter()
+        .enumerate()
+        .map(|(i, &kind)| locals.index(Location::Temporary(i), kind))
+        .collect();
+    code.extend(args.iter().rev().copied().map(W::LocalSet));
+    let class = link.builtin_instance(Builtin::Class);
+    code.extend([
+        W::Call(link.lookup_mirror(nominal).1),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        W::StructGet {
+            struct_type_index: class,
+            field_index: crate::wasm::dynamic_class::MIRROR_ID,
+        },
+        W::I32Const(link.classes.mirror_id(nominal)),
+        W::I32Ne,
+        W::If(result.map_or(BlockType::Empty, |kind| BlockType::Result(kind.wasm()))),
+    ]);
+    code.extend(args.iter().copied().map(W::LocalGet));
+    symbolic(link, code)?;
+    code.push(W::Else);
+    code.extend(args.into_iter().map(W::LocalGet));
+    Ok(())
+}
+
 fn emit<'a, R: Read + Seek>(
     (offset, operation, literal_proxy, proof, drop_width): (
         usize,
@@ -1384,11 +1436,22 @@ fn emit<'a, R: Read + Seek>(
                 code.push(W::Call(link.allocate_resolved_object()));
                 return Ok(Flow::Next);
             }
+            let delegated = link.agent_member_target(owner, class);
+            if delegated {
+                agent_member_branch(class, &[], Some(value), locals, link, code, |link, code| {
+                    link.emit_class_constant(owner, *index, code)?;
+                    code.push(W::Call(link.allocate_resolved_object()));
+                    Ok(())
+                })?;
+            }
             match link.allocate(owner, name) {
                 Ok(class) => code.extend([W::Call(link.initialize(class)), link.new_object(class)]),
                 Err(error) => {
                     emit_linkage_throw(link, error, Some((owner, name)), 0, Some(value), code)?
                 }
+            }
+            if delegated {
+                code.push(W::End);
             }
         }
         Op::NewArray(descriptor) => {
@@ -1557,15 +1620,23 @@ fn emit<'a, R: Read + Seek>(
                     .same_defining_loader(link.classes.name(owner), name)
             {
                 link.class_mirror(class);
-                frame.set_top_hint(Hint::ClassByName(class));
+                if !link.agent_searchable(class) {
+                    frame.set_top_hint(Hint::ClassByName(class));
+                }
             }
         }
         Op::ClassLiteral { name, index } => match link.cast_target(owner, name) {
+            Ok(class) if name.starts_with('[') && link.agent_type_target(owner, class) => {
+                frame.push(link.emit_class_constant(owner, *index, code)?)?;
+                frame.mark_nonnull();
+            }
             Ok(class) => {
-                let (kind, function) = link.class_mirror(class);
+                let (kind, function) = link.lookup_mirror(class);
                 frame.push(kind)?;
                 frame.mark_nonnull();
-                frame.set_top_hint(Hint::ClassLiteral(class));
+                if !link.agent_searchable(class) {
+                    frame.set_top_hint(Hint::ClassLiteral(class));
+                }
                 code.push(W::Call(function));
             }
             Err(error) if link.defer_missing_class_constant(owner, &error) => {
@@ -1828,6 +1899,52 @@ fn emit<'a, R: Read + Seek>(
                     || link.classes.defined_identity(owner).is_some())
             {
                 let nominal = link.classes.nominal_verification_type(&method.class)?;
+                if !matches!(kind, CallKind::Special) && link.agent_member_target(owner, nominal) {
+                    let target = if invocation.is_static() {
+                        link.call(owner, method, *interface)
+                    } else {
+                        link.virtual_call(owner, method, *interface)
+                            .map(|(function, _)| function)
+                    };
+                    let mut params = call.params.clone();
+                    if !invocation.is_static() {
+                        let receiver = if *interface { OBJECT } else { nominal };
+                        frame.pop_verified(owner, Value::Ref(receiver), link)?;
+                        params.insert(0, Value::Ref(receiver));
+                    }
+                    if let Some(result) = call.result {
+                        frame.push(result)?;
+                    }
+                    agent_member_branch(
+                        nominal,
+                        &params,
+                        call.result,
+                        locals,
+                        link,
+                        code,
+                        |link, code| {
+                            link.emit_symbolic_invocation(
+                                owner,
+                                *index,
+                                *class_index,
+                                &method.descriptor,
+                                invocation,
+                                code,
+                            )
+                        },
+                    )?;
+                    match target {
+                        Ok(function) => code.push(W::Call(function)),
+                        Err(mut error) => {
+                            link.invocation_error_message(
+                                method, invocation, *interface, &mut error,
+                            );
+                            linkage_throw(link, error, params.len(), call.result, code)?;
+                        }
+                    }
+                    code.push(W::End);
+                    return Ok(Flow::Next);
+                }
                 if link
                     .classes
                     .missing_verification_dependency(nominal)
@@ -1894,6 +2011,35 @@ fn emit<'a, R: Read + Seek>(
                         );
                     }
                     ensure!(call.result.is_none(), "constructor must return void");
+                    if allocation.is_some()
+                        && !deferred
+                        && link.agent_member_target(owner, selected)
+                    {
+                        let mut params = call.params.clone();
+                        params.insert(0, Value::Ref(OBJECT));
+                        agent_member_branch(
+                            selected,
+                            &params,
+                            None,
+                            locals,
+                            link,
+                            code,
+                            |link, code| {
+                                code.push(W::Call(
+                                    link.resolved_constructor(owner, *index, method),
+                                ));
+                                Ok(())
+                            },
+                        )?;
+                        match link.construct_with_literal(owner, method, selected, class, None) {
+                            Ok(Some(function)) => code.push(W::Call(function)),
+                            Ok(None) => code.push(W::Drop),
+                            Err(error) => linkage_throw(link, error, params.len(), None, code)?,
+                        }
+                        code.push(W::End);
+                        frame.initialize(receiver, class);
+                        return Ok(Flow::Next);
+                    }
                     let target = match failure {
                         Some(error) => Err(error),
                         None if deferred => {
@@ -2093,6 +2239,33 @@ fn emit<'a, R: Read + Seek>(
             if let Some(result) = result {
                 frame.push(result)?;
             }
+            let delegated = link.agent_member_target(owner, nominal);
+            if delegated {
+                let params: Vec<_> = (!is_static)
+                    .then_some(Value::Ref(nominal))
+                    .into_iter()
+                    .chain(write.then_some(kind))
+                    .collect();
+                agent_member_branch(
+                    nominal,
+                    &params,
+                    result,
+                    locals,
+                    link,
+                    code,
+                    |link, code| {
+                        link.emit_symbolic_field(
+                            owner,
+                            *index,
+                            *class_index,
+                            field,
+                            crate::wasm::dynamic_class::FieldOperation::new(*is_static, *write),
+                            current,
+                            code,
+                        )
+                    },
+                )?;
+            }
             if let Some(error) = failure {
                 linkage_throw(
                     link,
@@ -2101,6 +2274,9 @@ fn emit<'a, R: Read + Seek>(
                     result,
                     code,
                 )?;
+                if delegated {
+                    code.push(W::End);
+                }
                 return Ok(Flow::Next);
             }
             if !write && (kind.is_reference() || kind == Int) && frame.producer.is_some() {
@@ -2162,6 +2338,9 @@ fn emit<'a, R: Read + Seek>(
                         },
                     ]);
                 }
+            }
+            if delegated {
+                code.push(W::End);
             }
         }
         Op::Cast {
@@ -2461,6 +2640,13 @@ fn type_operand<R: Read + Seek>(
     }
 
     let (class, failure) = link.classes.verification_operand(type_name)?;
+    if let Some((_, index)) = constant
+        && link.agent_type_target(owner, class)
+    {
+        // Resolve the original constant pool entry. For anewarray this is
+        // the component type, for multianewarray it is the full array type.
+        return Ok((class, TypeResolution::Runtime(index)));
+    }
     let resolution = match failure.or_else(|| link.check_class_access(owner, class).err()) {
         Some(error) => {
             if let Some((_, index)) = constant

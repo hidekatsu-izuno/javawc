@@ -16,6 +16,10 @@ pub(in crate::wasm::bytecode) enum Method {
     From,
     Factory,
     Order,
+    CalendarInit,
+    CalendarEquals,
+    CalendarHash,
+    CalendarText,
     Calendar(bool),
     Compare(bool),
     Abstract,
@@ -34,12 +38,22 @@ impl Method {
         (Chrono, "hashCode", "()I") => Self::Abstract,
         (Chrono, "toString", GET_ID) => Self::Abstract,
         (Chrono | OffsetDateTime, "timeLineOrder", "()Ljava/util/Comparator;") => Self::Factory,
+        (AbstractChronology, "<init>", "()V") => Self::CalendarInit,
+        (AbstractChronology, "equals", "(Ljava/lang/Object;)Z") => Self::CalendarEquals,
+        (AbstractChronology, "hashCode", "()I") => Self::CalendarHash,
+        (AbstractChronology, "toString", GET_ID) => Self::CalendarText,
+        (Chronology, "equals", "(Ljava/lang/Object;)Z") => Self::Abstract,
+        (Chronology, "hashCode", "()I") => Self::Abstract,
+        (Chronology, "toString", GET_ID) => Self::Abstract,
         (Chronology, "compareTo", CALENDAR_COMPARE) => Self::Abstract,
         (AbstractChronology, "compareTo", CALENDAR_COMPARE) => Self::Calendar(false),
         (Chronology | AbstractChronology, "compareTo", "(Ljava/lang/Object;)I") => Self::Calendar(true),
         (DateOrder | StampOrder | ChronoOrder | OffsetOrder, "compare", "(Ljava/lang/Object;Ljava/lang/Object;)I") => Self::Order,
     }
     pub(super) fn access(self) -> u16 {
+        if matches!(self, Self::CalendarInit) {
+            return crate::java::classfile::PROTECTED;
+        }
         PUBLIC
             | match self {
                 Self::Factory | Self::From => STATIC,
@@ -145,6 +159,50 @@ impl Method {
                     linker,
                     code,
                 );
+            }
+            Self::CalendarInit => {}
+            Self::CalendarEquals => {
+                let base = AbstractChronology.builtin();
+                let ty = linker.builtin_instance(base);
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::RefEq,
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::I32Const(1),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::RefTestNonNull(HeapType::Concrete(ty)),
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(base, "compareTo", CALENDAR_COMPARE, linker)?),
+                    W::I32Eqz,
+                    W::Else,
+                    W::I32Const(0),
+                    W::End,
+                    W::End,
+                ]);
+            }
+            Self::CalendarText | Self::CalendarHash => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(Chronology.builtin(), "getId", GET_ID, linker)?),
+                ]);
+                if matches!(self, Self::CalendarHash) {
+                    code.extend([
+                        W::Call(virtual_call(Builtin::String, "hashCode", "()I", linker)?),
+                        W::LocalGet(0),
+                        W::Call(virtual_call(
+                            Builtin::Object,
+                            "getClass",
+                            "()Ljava/lang/Class;",
+                            linker,
+                        )?),
+                        W::Call(virtual_call(Builtin::Object, "hashCode", "()I", linker)?),
+                        W::I32Xor,
+                    ]);
+                }
             }
             Self::Calendar(bridge) => {
                 let calendar = Chronology.builtin();

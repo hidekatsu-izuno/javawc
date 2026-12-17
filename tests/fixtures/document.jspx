@@ -1,0 +1,7 @@
+<html xmlns:jsp="http://java.sun.com/JSP/Page" xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:c="jakarta.tags.core" xmlns:f="jakarta.tags.functions">
+  <jsp:directive.page session="false"/>
+  <body xml:lang="en" title="${f:toUpperCase(param.q)}" data-small="${f:length(param.q) &lt; 2}">
+    <c:forEach items="${paramValues.q}" var="word"><p><c:out value="${word}"/></p></c:forEach>
+  </body>
+</html>

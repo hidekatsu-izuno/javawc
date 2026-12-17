@@ -7,6 +7,21 @@ from threading import Event, Thread
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/first/") or self.path == "/echo":
+            length = self.headers.get("Content-Length")
+            payload = self.rfile.read(int(length or 0))
+            if self.path == "/echo":
+                self.send_response(200)
+                body = f"{self.command}/{length}/{self.headers.get('X-B')}/".encode() + payload
+            else:
+                self.send_response(int(self.path.split("/")[2]))
+                self.send_header("Location", "/echo")
+                body = b""
+            self.send_header("Connection", "close")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/redirect-limit/challenge":
             self.send_response(302)
             self.send_header("Location", "/redirect-limit/credentials")
@@ -114,11 +129,18 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if self.path == "/charset":
+            body = {
+                "utf8": b"A\xed\xa0\x80B\xf0\x9f\x98\x80\xe2\x82",
+                "utf16": b"\x00A\xd8\x00\x00B\x00C",
+                "bom": b"\xef\xbb\xbfabc",
+                "cesu": b"\xed\xa0\xbd\xed\xb8\x80",
+            }.get(self.headers.get("X-Sample"), b"\x80\xc3\xa9\n")
             self.send_response(200)
-            self.send_header("Content-Type", "text/plain; " + self.headers["X-Parameters"])
-            self.send_header("Content-Length", "4")
+            if "X-Parameters" in self.headers:
+                self.send_header("Content-Type", "text/plain; " + self.headers["X-Parameters"])
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(b"\x80\xc3\xa9\n")
+            self.wfile.write(body)
             return
         if self.path.startswith("/strict-post/"):
             body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("ascii")
@@ -155,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(504)
             return
         locations = {
+            "/redirect-target/network": [f"//127.0.0.1:0{self.server.server_port}/received?network"],
+            "/redirect-target/absolute": [f"http://127.0.0.1:0{self.server.server_port}/received?absolute"],
+            "/redirect-target/chain": ["dots"],
             "/redirect-target/duplicate": ["/first", "/last"],
             "/redirect-target/slashes": ["child//next?x=//"],
             "/redirect-target/query": ["?query=here"],
@@ -227,13 +252,15 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("X-Received-Origin", self.headers.get("Origin", "absent"))
                 self.send_header("X-Received-Mixed", ",".join(self.headers.get_all("X-Mixed")))
             self.send_header("Connection", "close")
+        if self.path == "/bytes":
+            self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
         if self.path == "/both/right":
             self.server.right_sent.set()
 
-    do_POST = do_GET
+    do_POST = do_PUT = do_DELETE = do_GET
 
     def do_HEAD(self):
         self.send_response(200)
@@ -245,6 +272,8 @@ class Handler(BaseHTTPRequestHandler):
         content = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         body = f"{self.command}/{self.headers.get('Content-Length')}/".encode() + content
         self.send_response(200)
+        if self.path == "/bytes":
+            self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

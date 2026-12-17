@@ -1,5 +1,6 @@
 //! JavaBeans executable statements and lazy, explicitly bindable expressions.
 use super::*;
+use crate::java::classfile::{SYNTHETIC, VARARGS};
 use crate::wasm::bytecode::{
     boxing::Primitive, concat::word, documents::nonnull, exceptions, link::NULL_REF,
 };
@@ -154,13 +155,50 @@ impl Method {
                     W::End,
                     W::LocalGet(1),
                     W::Call(virtual_call(Builtin::Object, "getClass", GET_CLASS, l)?),
+                    // NameGenerator keeps nested binary names and uses an
+                    // "Array" suffix for each dimension, including primitives.
+                    W::LocalSet(1),
+                    W::Call(word("", l)),
+                    W::LocalSet(2),
+                    W::Block(BlockType::Empty),
+                    W::Loop(BlockType::Empty),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(Builtin::Class, "isArray", "()Z", l)?),
+                    W::I32Eqz,
+                    W::BrIf(1),
+                    W::LocalGet(1),
                     W::Call(virtual_call(
                         Builtin::Class,
-                        "getSimpleName",
-                        GET_STRING,
+                        "getComponentType",
+                        GET_CLASS,
                         l,
                     )?),
+                    W::LocalSet(1),
+                    W::LocalGet(2),
+                    W::Call(word("Array", l)),
+                    W::Call(l.concatenate_strings(2)),
+                    W::LocalSet(2),
+                    W::Br(0),
+                    W::End,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(virtual_call(Builtin::Class, "getName", GET_STRING, l)?),
+                    W::LocalTee(1),
+                    W::LocalGet(1),
+                    W::I32Const(i32::from(b'.')),
+                    W::Call(virtual_call(Builtin::String, "lastIndexOf", "(I)I", l)?),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "substring",
+                        "(I)Ljava/lang/String;",
+                        l,
+                    )?),
+                    W::LocalGet(2),
+                    W::Call(l.concatenate_strings(2)),
                 ]);
+                return Ok(vec![PAYLOAD]);
             }
             Self::Text(expression) => {
                 let describe = l
@@ -264,8 +302,22 @@ const BEST: u32 = 10;
 const COUNT: u32 = 11;
 const INDEX: u32 = 12;
 const ARG: u32 = 13;
-const SCORE: u32 = 14;
-const BEST_SCORE: u32 = 15;
+const USE_NEW: u32 = 14;
+const USE_OLD: u32 = 15;
+const AMBIGUOUS: u32 = 16;
+const BEST_TYPES: u32 = 17;
+const EXPAND: u32 = 18;
+const HAS_VARARGS: u32 = 19;
+const BEST_EXPANDED: u32 = 20;
+const PREFIX_LEN: u32 = 21;
+
+fn resolver_locals(first: u32) -> Vec<ValType> {
+    let mut locals = vec![PAYLOAD; (COUNT - first) as usize];
+    locals.extend([ValType::I32; (BEST_TYPES - COUNT) as usize]);
+    locals.push(PAYLOAD);
+    locals.extend([ValType::I32; (PREFIX_LEN - EXPAND + 1) as usize]);
+    locals
+}
 
 fn invoke<R: Read + Seek>(
     base: u32,
@@ -319,13 +371,30 @@ fn invoke<R: Read + Seek>(
     ]);
     let equals = virtual_call(Builtin::String, "equals", EQUALS, l)?;
     c.extend([
+        W::LocalGet(TARGET),
+        W::Call(l.class_mirror(class).1),
+        W::RefEq,
+        W::LocalGet(NAME),
+        W::Call(word("forName", l)),
+        W::Call(equals),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    resolve_class(base, array, equals, l, c)?;
+    c.extend([
+        W::End,
+        // Keep the original name in the Statement, but search static factories
+        // and Class methods under newInstance if no constructor matches.
         W::LocalGet(NAME),
         W::Call(word("new", l)),
         W::Call(equals),
+        W::If(BlockType::Empty),
+        W::Call(word("newInstance", l)),
+        W::LocalSet(NAME),
+        W::End,
         W::LocalGet(NAME),
         W::Call(word("newInstance", l)),
         W::Call(equals),
-        W::I32Or,
         W::If(BlockType::Empty),
     ]);
     // JavaBeans treats an array constructor's arguments as the initial
@@ -403,10 +472,25 @@ fn invoke<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    c.extend([W::LocalGet(COUNT), W::If(BlockType::Empty)]);
     select(true, l, c)?;
-    c.push(W::End);
+    c.extend([W::End, W::End]);
     select(false, l, c)?;
-    c.push(W::End);
+    // A zero-argument static factory wins over Class.newInstance().
+    c.extend([
+        W::LocalGet(COUNT),
+        W::I32Eqz,
+        W::LocalGet(NAME),
+        W::Call(word("newInstance", l)),
+        W::Call(equals),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(TARGET),
+        W::Call(virtual_call(Builtin::Class, "newInstance", GET_OBJECT, l)?),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
     c.extend([
         W::LocalGet(TARGET),
         W::Call(virtual_call(Builtin::Object, "getClass", GET_CLASS, l)?),
@@ -480,12 +564,125 @@ fn invoke<R: Read + Seek>(
         ],
         c,
     );
-    Ok([vec![PAYLOAD; 10], vec![ValType::I32; 5]].concat())
+    Ok(resolver_locals(TARGET))
+}
+
+// Statement treats Class.forName(String) as a JavaBeans class lookup.
+// Consult the context loader without triggering static initialization.
+fn resolve_class<R: Read + Seek>(
+    base: u32,
+    array: u32,
+    equals: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([W::LocalGet(COUNT), W::I32Eqz, W::If(BlockType::Empty)]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::ArrayIndexOutOfBoundsException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(ARGUMENTS),
+        cast(array),
+        W::I32Const(0),
+        W::ArrayGet(array),
+        W::LocalTee(ACTUAL),
+        W::RefTestNullable(HeapType::Concrete(l.runtime_string())),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::ClassCastException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(COUNT),
+        W::I32Const(1),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    nonnull(ACTUAL, l, c);
+    for ty in Primitive::VALUES.into_iter().chain([Primitive::Void]) {
+        c.extend([
+            W::LocalGet(ACTUAL),
+            W::Call(word(ty.name(), l)),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+            W::Call(l.primitive_mirror(ty).1),
+            W::Return,
+            W::End,
+        ]);
+    }
+    c.extend([
+        W::Call(call(
+            base,
+            Builtin::Thread,
+            "currentThread",
+            "()Ljava/lang/Thread;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Thread,
+            "getContextClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        W::LocalTee(MEMBER),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Call(call(
+            base,
+            Builtin::ClassLoader,
+            "getSystemClassLoader",
+            "()Ljava/lang/ClassLoader;",
+            l,
+        )?),
+        W::LocalSet(MEMBER),
+        W::End,
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(ACTUAL),
+        W::I32Const(0),
+        W::LocalGet(MEMBER),
+        W::Call(call(
+            base,
+            Builtin::Class,
+            "forName",
+            "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+            l,
+        )?),
+        W::Return,
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalTee(MEMBER),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.exception(Builtin::ClassNotFoundException),
+        )),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(MEMBER),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(ACTUAL),
+        W::Call(call(
+            base,
+            Builtin::Class,
+            "forName",
+            "(Ljava/lang/String;)Ljava/lang/Class;",
+            l,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    Ok(())
 }
 
 // Resolve public overloads using runtime argument classes. A boxed value
-// matches a primitive of its own kind. Null only matches reference types.
-fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+// matches a primitive of its own kind. As in AbstractFinder, null arguments
+// are ignored for both applicability and specificity.
+fn resolve<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
     let (member, getter, descriptor, array_type) = if ctor {
         (
             Builtin::ReflectConstructor,
@@ -509,11 +706,18 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
         W::Call(virtual_call(Builtin::Class, getter, descriptor, l)?),
         W::LocalSet(MEMBERS),
         W::I32Const(0),
-        W::LocalSet(INDEX),
-        W::I32Const(-1),
-        W::LocalSet(BEST_SCORE),
+        W::LocalSet(EXPAND),
+        W::I32Const(0),
+        W::LocalSet(HAS_VARARGS),
+        W::I32Const(0),
+        W::LocalSet(AMBIGUOUS),
         W::RefNull(NULL_REF),
         W::LocalSet(BEST),
+        // First match declared signatures, including explicit arrays. Only
+        // repeat the search if this name has variable-arity candidates.
+        W::Loop(BlockType::Empty),
+        W::I32Const(0),
+        W::LocalSet(INDEX),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(INDEX),
@@ -553,6 +757,20 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
             W::End,
         ]);
     }
+    let modifiers = virtual_call(member, "getModifiers", "()I", l)?;
+    c.extend([
+        W::LocalGet(MEMBER),
+        W::Call(modifiers),
+        W::I32Const(VARARGS as i32),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::I32Const(1),
+        W::LocalSet(HAS_VARARGS),
+        W::Else,
+        W::LocalGet(EXPAND),
+        W::BrIf(1),
+        W::End,
+    ]);
     c.extend([
         W::LocalGet(MEMBER),
         W::Call(virtual_call(
@@ -561,16 +779,63 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
             "()[Ljava/lang/Class;",
             l,
         )?),
-        W::LocalTee(TYPES),
+        W::LocalSet(TYPES),
+        W::LocalGet(EXPAND),
+        W::If(BlockType::Empty),
+        // Expand only the parameter types for overload selection. JavaBeans
+        // passes the original arguments unchanged to reflection.
+        W::LocalGet(TYPES),
+        cast(types),
+        W::ArrayLen,
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(PREFIX_LEN),
+        W::LocalGet(COUNT),
+        W::I32GtU,
+        W::BrIf(1),
+        W::LocalGet(TYPES),
+        cast(types),
+        W::LocalGet(PREFIX_LEN),
+        W::ArrayGet(types),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getComponentType",
+            GET_CLASS,
+            l,
+        )?),
+        W::LocalTee(FORMAL),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::LocalGet(FORMAL),
+        W::LocalGet(COUNT),
+        W::ArrayNew(types),
+        W::LocalTee(ACTUAL),
+        cast(types),
+        W::I32Const(0),
+        W::LocalGet(TYPES),
+        cast(types),
+        W::I32Const(0),
+        W::LocalGet(PREFIX_LEN),
+        W::ArrayCopy {
+            array_type_index_dst: types,
+            array_type_index_src: types,
+        },
+        W::LocalGet(ACTUAL),
+        W::LocalSet(TYPES),
+        W::Else,
+        W::LocalGet(TYPES),
         cast(types),
         W::ArrayLen,
         W::LocalGet(COUNT),
         W::I32Ne,
-        W::BrIf(0),
+        W::BrIf(1),
+        W::End,
         W::I32Const(0),
         W::LocalSet(ARG),
-        W::I32Const(0),
-        W::LocalSet(SCORE),
+        W::I32Const(1),
+        W::LocalSet(USE_NEW),
+        W::I32Const(1),
+        W::LocalSet(USE_OLD),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(ARG),
@@ -581,7 +846,10 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
         cast(args),
         W::LocalGet(ARG),
         W::ArrayGet(args),
-        W::LocalSet(ACTUAL),
+        W::LocalTee(ACTUAL),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
         W::LocalGet(TYPES),
         cast(types),
         W::LocalGet(ARG),
@@ -589,9 +857,6 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
         W::LocalTee(FORMAL),
         W::Call(virtual_call(Builtin::Class, "isPrimitive", "()Z", l)?),
         W::If(BlockType::Empty),
-        W::LocalGet(ACTUAL),
-        W::RefIsNull,
-        W::BrIf(3),
     ]);
     for primitive in Primitive::VALUES {
         let wrapper = l.classes.load_builtin(Builtin::Wrapper(primitive));
@@ -605,24 +870,49 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
             W::End,
         ]);
     }
+    let assignable = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        l,
+    )?;
     c.extend([
+        // getParameterTypes returns a private copy. Keep its normalized
+        // parameters for comparisons with later candidates.
+        W::LocalGet(TYPES),
+        cast(types),
+        W::LocalGet(ARG),
+        W::LocalGet(FORMAL),
+        W::ArraySet(types),
         W::End,
-        W::LocalGet(ACTUAL),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
         W::LocalGet(FORMAL),
         W::LocalGet(ACTUAL),
         W::Call(virtual_call(Builtin::Class, "isInstance", EQUALS, l)?),
         W::I32Eqz,
         W::BrIf(3),
-        W::LocalGet(SCORE),
-        W::LocalGet(ACTUAL),
-        W::Call(virtual_call(Builtin::Object, "getClass", GET_CLASS, l)?),
-        W::LocalGet(FORMAL),
-        W::RefEq,
-        W::I32Add,
-        W::LocalSet(SCORE),
+        W::LocalGet(BEST),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(BEST_TYPES),
+        cast(types),
+        W::LocalGet(ARG),
+        W::ArrayGet(types),
+        W::LocalSet(ACTUAL),
+    ]);
+    // A more specific signature must be assignable at every position.
+    for (flag, parent, child) in [(USE_NEW, ACTUAL, FORMAL), (USE_OLD, FORMAL, ACTUAL)] {
+        c.extend([
+            W::LocalGet(flag),
+            W::LocalGet(parent),
+            W::LocalGet(child),
+            W::Call(assignable),
+            W::I32And,
+            W::LocalSet(flag),
+        ]);
+    }
+    c.extend([
+        W::End,
         W::End,
         W::LocalGet(ARG),
         W::I32Const(1),
@@ -631,22 +921,122 @@ fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(SCORE),
-        W::LocalGet(BEST_SCORE),
-        W::I32LeS,
-        W::BrIf(0),
-        W::LocalGet(SCORE),
-        W::LocalSet(BEST_SCORE),
+        W::LocalGet(BEST),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(USE_NEW),
+        W::LocalGet(USE_OLD),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    // Prefer a real declaration over its synthetic bridge.
+    for (flag, candidate) in [(USE_NEW, MEMBER), (USE_OLD, BEST)] {
+        c.extend([
+            W::LocalGet(candidate),
+            W::Call(modifiers),
+            W::I32Const(SYNTHETIC as i32),
+            W::I32And,
+            W::I32Eqz,
+            W::LocalSet(flag),
+        ]);
+    }
+    c.extend([
+        W::End,
+        W::LocalGet(USE_NEW),
+        W::LocalGet(USE_OLD),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        // A tie with an expanded signature preserves a fixed-arity winner.
+        W::LocalGet(EXPAND),
+        W::LocalGet(BEST_EXPANDED),
+        W::I32Ne,
+        W::BrIf(2),
+        W::I32Const(1),
+        W::LocalSet(AMBIGUOUS),
+        W::Br(2),
+        W::End,
+        W::LocalGet(USE_OLD),
+        W::BrIf(1),
+        W::End,
+        W::I32Const(0),
+        W::LocalSet(AMBIGUOUS),
+        W::LocalGet(EXPAND),
+        W::LocalSet(BEST_EXPANDED),
+        W::LocalGet(TYPES),
+        W::LocalSet(BEST_TYPES),
         W::LocalGet(MEMBER),
         W::LocalSet(BEST),
         W::Br(0),
         W::End,
         W::End,
-        W::LocalGet(BEST),
-        W::RefIsNull,
+        W::LocalGet(EXPAND),
         W::I32Eqz,
-        W::If(BlockType::Empty),
+        W::LocalGet(HAS_VARARGS),
+        W::I32And,
+        W::LocalTee(EXPAND),
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(AMBIGUOUS),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(BEST),
+        W::End,
     ]);
+    Ok(())
+}
+
+// Internal EL helper parameters are (constructor, class, name, arguments).
+// TARGET == TYPE restricts method selection to public static members.
+pub(in crate::wasm::bytecode) fn find_static_member<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    c.extend([
+        W::LocalGet(TARGET),
+        W::LocalSet(TYPE),
+        W::LocalGet(ARGUMENTS),
+        cast(l.classes.load(OBJECTS)?),
+        W::ArrayLen,
+        W::LocalSet(COUNT),
+        W::LocalGet(0),
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    resolve(true, l, c)?;
+    c.push(W::Else);
+    resolve(false, l, c)?;
+    c.push(W::End);
+    Ok(resolver_locals(TYPE))
+}
+
+// EventHandler uses the same overload rules, with target, name and arguments
+// already occupying the corresponding Statement scratch locals.
+pub(in crate::wasm::bytecode) fn find_action<R: Read + Seek>(
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    c.extend([
+        W::LocalGet(TARGET),
+        W::Call(virtual_call(Builtin::Object, "getClass", GET_CLASS, l)?),
+        W::LocalSet(TYPE),
+        W::LocalGet(ARGUMENTS),
+        cast(l.classes.load(OBJECTS)?),
+        W::ArrayLen,
+        W::LocalSet(COUNT),
+    ]);
+    resolve(false, l, c)?;
+    Ok(resolver_locals(TYPE))
+}
+
+fn select<R: Read + Seek>(ctor: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    let member = if ctor {
+        Builtin::ReflectConstructor
+    } else {
+        Builtin::Method
+    };
+    resolve(ctor, l, c)?;
+    c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     exceptions::open_catch(c);
     c.push(W::LocalGet(BEST));
     let (name, desc) = if ctor {

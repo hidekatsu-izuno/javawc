@@ -1,6 +1,6 @@
 //! JAXP XML Schema factories and reusable validators over stream, SAX, StAX and DOM sources.
 mod entity;
-mod reader;
+pub(super) mod reader;
 mod resolver;
 mod settings;
 mod stax;
@@ -38,6 +38,12 @@ pub(super) enum Op {
     Singleton,
     Location(bool),
     NewValidator,
+    NewHandler,
+    Forward(&'static str, &'static str, u32),
+    SchemaElement,
+    Content(bool),
+    Provider,
+    TypeInfo,
     Validate,
     Delegate,
     Handler(bool),
@@ -50,6 +56,17 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ValidatorHandlerImpl, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V") => Self::Forward("setDocumentLocator", "(Lorg/xml/sax/Locator;)V", 1),
+        (ValidatorHandlerImpl, "startDocument", "()V") => Self::Forward("startDocument", "()V", 0),
+        (ValidatorHandlerImpl, "endDocument", "()V") => Self::Forward("endDocument", "()V", 0),
+        (ValidatorHandlerImpl, "startPrefixMapping", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Forward("startPrefixMapping", "(Ljava/lang/String;Ljava/lang/String;)V", 2),
+        (ValidatorHandlerImpl, "endPrefixMapping", "(Ljava/lang/String;)V") => Self::Forward("endPrefixMapping", "(Ljava/lang/String;)V", 1),
+        (ValidatorHandlerImpl, "skippedEntity", "(Ljava/lang/String;)V") => Self::Forward("skippedEntity", "(Ljava/lang/String;)V", 1),
+        (ValidatorHandlerImpl, "processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Forward("processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V", 2),
+        (ValidatorHandlerImpl, "characters", "([CII)V") => Self::Forward("characters", "([CII)V", 3),
+        (ValidatorHandlerImpl, "ignorableWhitespace", "([CII)V") => Self::Forward("ignorableWhitespace", "([CII)V", 3),
+        (ValidatorHandlerImpl, "startElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lorg/xml/sax/Attributes;)V") => Self::SchemaElement,
+        (ValidatorHandlerImpl, "endElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::SchemaElement,
         (SchemaEntityResolver, "resolveEntity", RESOLVE_ENTITY2) => Self::ResolveEntity,
         (SchemaEventSink, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V") => Self::Locator,
         (SchemaEventSink, "error", "(Lorg/xml/sax/SAXParseException;)V") => Self::ReaderError,
@@ -59,13 +76,13 @@ impl Op {
         (SchemaEventSink, "characters" | "ignorableWhitespace", "([CII)V") => Self::Event(reader::CHARACTERS),
         (SchemaEventSink, "processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Event(reader::PROCESSING_INSTRUCTION),
         (SchemaFactoryLoader, "newFactory", "(Ljava/lang/String;)Ljavax/xml/validation/SchemaFactory;") => Self::Abstract,
-        (TypeInfoProvider, "getElementTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::Abstract,
-        (TypeInfoProvider, "getAttributeTypeInfo", "(I)Lorg/w3c/dom/TypeInfo;") => Self::Abstract,
-        (TypeInfoProvider, "isIdAttribute" | "isSpecified", "(I)Z") => Self::Abstract,
-        (ValidatorHandler, "getTypeInfoProvider", "()Ljavax/xml/validation/TypeInfoProvider;") => Self::Abstract,
-        (ValidatorHandler, "getContentHandler", "()Lorg/xml/sax/ContentHandler;") => Self::Abstract,
-        (ValidatorHandler, "setContentHandler", "(Lorg/xml/sax/ContentHandler;)V") => Self::Abstract,
-        (Schema, "newValidatorHandler", "()Ljavax/xml/validation/ValidatorHandler;") => Self::Abstract,
+        (TypeInfoProvider | TypeInfoProviderImpl, "getElementTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo,
+        (TypeInfoProvider | TypeInfoProviderImpl, "getAttributeTypeInfo", "(I)Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo,
+        (TypeInfoProvider | TypeInfoProviderImpl, "isIdAttribute" | "isSpecified", "(I)Z") => Self::TypeInfo,
+        (ValidatorHandler | ValidatorHandlerImpl, "getTypeInfoProvider", "()Ljavax/xml/validation/TypeInfoProvider;") => Self::Provider,
+        (ValidatorHandler | ValidatorHandlerImpl, "getContentHandler", "()Lorg/xml/sax/ContentHandler;") => Self::Content(false),
+        (ValidatorHandler | ValidatorHandlerImpl, "setContentHandler", "(Lorg/xml/sax/ContentHandler;)V") => Self::Content(true),
+        (Schema | SchemaImpl, "newValidatorHandler", "()Ljavax/xml/validation/ValidatorHandler;") => Self::NewHandler,
         (SchemaFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/validation/SchemaFactory;") => Self::NamedFactory,
         (SchemaFactory | Schema | Validator | SchemaFactoryLoader | TypeInfoProvider | ValidatorHandler, "<init>", "()V") => Self::Constructor,
         (SchemaFactory, "newInstance", "(Ljava/lang/String;)Ljavax/xml/validation/SchemaFactory;") => Self::Factory(false),
@@ -79,15 +96,15 @@ impl Op {
         (Schema | SchemaImpl, "newValidator", "()Ljavax/xml/validation/Validator;") => Self::NewValidator,
         (Validator, "validate", "(Ljavax/xml/transform/Source;)V") => Self::Delegate,
         (Validator | ValidatorImpl, "validate", VALIDATE) => Self::Validate,
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getFeature", "(Ljava/lang/String;)Z") => Self::Feature(false),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setFeature", "(Ljava/lang/String;Z)V") => Self::Feature(true),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Property(false),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setProperty", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Property(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "getFeature", "(Ljava/lang/String;)Z") => Self::Feature(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "setFeature", "(Ljava/lang/String;Z)V") => Self::Feature(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Property(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "setProperty", "(Ljava/lang/String;Ljava/lang/Object;)V") => Self::Property(true),
         (Validator | ValidatorImpl, "reset", "()V") => Self::Reset,
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setResourceResolver", "(Lorg/w3c/dom/ls/LSResourceResolver;)V") => Self::Resolver(true),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getResourceResolver", "()Lorg/w3c/dom/ls/LSResourceResolver;") => Self::Resolver(false),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Self::Handler(true),
-        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler, "getErrorHandler", "()Lorg/xml/sax/ErrorHandler;") => Self::Handler(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "setResourceResolver", "(Lorg/w3c/dom/ls/LSResourceResolver;)V") => Self::Resolver(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "getResourceResolver", "()Lorg/w3c/dom/ls/LSResourceResolver;") => Self::Resolver(false),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "setErrorHandler", "(Lorg/xml/sax/ErrorHandler;)V") => Self::Handler(true),
+        (SchemaFactory | SchemaFactoryImpl | Validator | ValidatorImpl | ValidatorHandler | ValidatorHandlerImpl, "getErrorHandler", "()Lorg/xml/sax/ErrorHandler;") => Self::Handler(false),
     }
 
     pub(super) fn flags(self, owner: Class) -> u16 {
@@ -136,7 +153,7 @@ impl Op {
                     ]);
                     reject(ARGUMENT, linker, code);
                 }
-                code.push(W::StructNewDefault(instance(SchemaFactoryImpl, linker)));
+                settings::factory(linker, code);
             }
             Self::Feature(set) | Self::Property(set) => {
                 settings::emit(
@@ -224,8 +241,7 @@ impl Op {
             Self::Dynamic => {
                 new_pool(None, linker, code);
                 code.push(W::I32Const(1));
-                field(class, settings::FACTORY_INSECURE, 0, code);
-                code.push(W::StructNew(instance(SchemaImpl, linker)));
+                settings::finish_schema(class, linker, code);
             }
             Self::Compile => {
                 nonnull(1, linker, code);
@@ -296,8 +312,7 @@ impl Op {
                 report(class, 0, None, linker, code)?;
                 code.extend([W::End, W::LocalGet(8)]);
                 field(class, settings::ALLOW_HINTS, 0, code);
-                field(class, settings::FACTORY_INSECURE, 0, code);
-                code.push(W::StructNew(instance(SchemaImpl, linker)));
+                settings::finish_schema(class, linker, code);
                 return Ok(stax::locals(
                     2,
                     vec![
@@ -313,7 +328,37 @@ impl Op {
                     ],
                 ));
             }
-            Self::NewValidator => {
+            Self::Forward(name, descriptor, count) => {
+                field(class, 7, 0, code);
+                code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
+                field(class, 7, 0, code);
+                code.extend((1..=count).map(W::LocalGet));
+                code.push(W::Call(virtual_call(
+                    Builtin::Document(SaxContentHandler),
+                    name,
+                    descriptor,
+                    linker,
+                )?));
+            }
+            // Never inherit the no-op ContentHandler methods for unchecked elements.
+            Self::SchemaElement => throw(Builtin::Document(SaxNotSupported), linker, code),
+            Self::TypeInfo => {
+                let message = literal(
+                    "A TypeInfoProvider cannot be queried outside of a startElement callback.",
+                    linker,
+                );
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::IllegalStateException),
+                    message,
+                    code,
+                );
+            }
+            Self::Provider => field(class, 8, 0, code),
+            Self::Content(false) => field(class, 7, 0, code),
+            Self::Content(true) => {
+                code.extend([W::LocalGet(0), cast(class), W::LocalGet(1), store(class, 7)])
+            }
+            Self::NewValidator | Self::NewHandler => {
                 code.push(NONE);
                 field(class, 1, 0, code);
                 code.push(W::If(BlockType::Result(EXTERN)));
@@ -323,12 +368,24 @@ impl Op {
                 code.push(W::End);
                 code.push(NONE);
                 field(class, 1, 0, code);
-                if linker.classes.target_release() == 8 {
+                if matches!(self, Self::NewHandler) {
                     field(class, 2, 0, code);
+                    code.extend([
+                        NONE,
+                        NONE,
+                        NONE,
+                        W::StructNewDefault(instance(TypeInfoProviderImpl, linker)),
+                        W::I32Const(0),
+                        W::StructNew(instance(ValidatorHandlerImpl, linker)),
+                    ]);
                 } else {
-                    code.push(W::I32Const(0));
+                    if linker.classes.target_release() == 8 {
+                        field(class, 3, 0, code);
+                    } else {
+                        code.push(W::I32Const(0));
+                    }
+                    code.extend([NONE, NONE, W::StructNew(instance(ValidatorImpl, linker))]);
                 }
-                code.extend([NONE, NONE, W::StructNew(instance(ValidatorImpl, linker))]);
             }
             Self::Delegate => {
                 code.extend([

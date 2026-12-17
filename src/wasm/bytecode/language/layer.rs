@@ -17,6 +17,7 @@ use crate::wasm::bytecode::{
 };
 
 use super::Class;
+mod controller;
 
 pub(in crate::wasm::bytecode) const BOOT: u32 = 0;
 const MODULES: u32 = 1;
@@ -47,6 +48,14 @@ impl View {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Define { associated: bool, mapping: bool },
+    Resolve(bool),
+    Finder,
+    FindEmpty,
+    AllEmpty,
+    Controlled,
+    Change(super::module::Update),
+    EnableNative,
     SystemFinder,
     FindSystem,
     AllSystem,
@@ -94,6 +103,16 @@ impl Method {
         nonnull(0, linker, code);
         match self {
             Self::Abstract => code.push(W::Unreachable),
+            Self::Define {
+                associated,
+                mapping,
+            } => return controller::define(associated, mapping, linker, code),
+            Self::Resolve(associated) => return controller::resolve(associated, linker, code),
+            Self::Controlled => field(class, 0, 0, code),
+            Self::Change(_) | Self::EnableNative => controller::change(self, class, linker, code)?,
+            Self::Finder | Self::FindEmpty | Self::AllEmpty => {
+                controller::finder(self, linker, code)?
+            }
             Self::SystemFinder => unreachable!(),
             Self::FindSystem | Self::AllSystem => {
                 // System discovery includes observable modules outside the boot layer
@@ -153,6 +172,10 @@ impl Method {
                 ]);
             }
             Self::Configuration => {
+                field(class, 3, 0, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                field(class, 3, 0, code);
+                code.extend([W::Return, W::End]);
                 field(class, BOOT, 0, code);
                 code.extend([
                     W::If(BlockType::Result(PAYLOAD)),
@@ -205,6 +228,7 @@ impl Method {
                 });
             }
             Self::FindModule | Self::FindLoader => {
+                controller::inherited(view, matches!(self, Self::FindLoader), class, linker, code)?;
                 code.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
@@ -235,8 +259,8 @@ impl Method {
                         .classes
                         .load_builtin(Builtin::Language(Class::Module));
                     field(module, super::module::LOADER, 2, code);
-                    return Ok(vec![PAYLOAD]);
                 }
+                return Ok(vec![PAYLOAD, ValType::I32, PAYLOAD]);
             }
             Self::ToString => {
                 let names = linker

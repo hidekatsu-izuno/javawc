@@ -25,18 +25,18 @@ struct Property {
     pattern: bool,
 }
 
-struct Name {
+pub(super) struct Name {
     domain: Vec<u16>,
     members: Vec<Property>,
     domain_pattern: bool,
     list_pattern: bool,
     value_pattern: bool,
     canonical_keys: Vec<u16>,
-    canonical: Vec<u16>,
+    pub(super) canonical: Vec<u16>,
 }
 
 impl Name {
-    fn parse(input: &[u16]) -> Option<Self> {
+    pub(super) fn parse(input: &[u16]) -> Option<Self> {
         if input.is_empty() {
             return Self::of(vec![STAR], Vec::new(), true);
         }
@@ -126,7 +126,7 @@ impl Name {
             .map(|member| member.value.as_slice())
     }
 
-    fn matches(&self, name: &Self) -> bool {
+    pub(super) fn matches(&self, name: &Self) -> bool {
         if name.domain_pattern || name.list_pattern || name.value_pattern {
             return false;
         }

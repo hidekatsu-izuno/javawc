@@ -11,7 +11,7 @@ use super::{
     DescriptorFlags, ErrorCode, Filesystem, GuestArray, HostDescriptor, Location, OpenFlags,
     PathFlags, Runtime, in_tokio, units,
 };
-use crate::runtime_cli::http_io::bytes_array;
+use crate::runtime_cli::http_io::{GuestBytes, bytes_array};
 
 const CHUNK: usize = 16 * 1024;
 type Handle = Rooted<ExternRef>;
@@ -80,11 +80,26 @@ pub(super) fn link<T: 'static>(
         MODULE,
         Import::ReadHttpFile.name(),
         |mut caller: Caller<'_, T>, handle: Handle, template: GuestArray| {
-            let (event, data) = input(&caller, &handle)?.lock().unwrap().next()?;
+            let (event, data) = input(&caller, &handle)?.lock().unwrap().next(CHUNK)?;
             let data = data
                 .map(|data| bytes_array(&mut caller, &template, &data))
                 .transpose()?;
             Ok((event, data))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ReadHttpFileInto.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, buffer: GuestArray| -> Result<(i32, i32)> {
+            let capacity = i32::try_from(buffer.len(&caller)?)?;
+            wasmtime::ensure!(capacity > 0, "empty HTTP file buffer");
+            let dest = GuestBytes::new(&caller, &buffer, 0, capacity)?;
+            let (event, data) = input(&caller, &handle)?.lock().unwrap().next(dest.len())?;
+            let Some(data) = data else {
+                return Ok((event, 0));
+            };
+            dest.copy_from(&mut caller, 0, &data)?;
+            Ok((event, data.len() as i32))
         },
     )?;
     linker.func_wrap(
@@ -149,7 +164,7 @@ impl Input {
         !std::mem::replace(&mut self.draining, true)
     }
 
-    fn next(&mut self) -> Result<(i32, Option<Bytes>)> {
+    fn next(&mut self, limit: usize) -> Result<(i32, Option<Bytes>)> {
         if self.ended {
             return Ok((abi::WAIT, None));
         }
@@ -161,7 +176,7 @@ impl Input {
         if self.buffered.is_none() {
             // Read one chunk ahead so EOF can be reported after the exact last demand.
             let stream = self.stream.as_mut().context("missing HTTP file input")?;
-            match in_tokio(stream.blocking_read(CHUNK)) {
+            match in_tokio(stream.blocking_read(limit)) {
                 Ok(data) if !data.is_empty() => self.buffered = Some(data),
                 Ok(_) | Err(StreamError::Closed) => {
                     self.close();

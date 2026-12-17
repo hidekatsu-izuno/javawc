@@ -179,6 +179,9 @@ impl DefinedClasses {
     pub(super) fn register_bindings(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
         use wasmparser::{Parser, Payload};
 
+        // Only the general CLI can load legacy Wasm with ZIP class bindings.
+        // Native images always use the current packed resource section.
+        #[cfg(feature = "compiler")]
         for payload in Parser::new(0).parse_all(bytes) {
             if let Payload::CustomSection(section) = payload?
                 && section.name() == CLASS_BINDINGS_SECTION

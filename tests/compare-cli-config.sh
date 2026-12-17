@@ -30,9 +30,18 @@ cat > jwc.config.json <<'JSON'
 {
   "compile": ["--output", "default.wasm"],
   "run": ["--env", "APP_MODE=file", "-Dapp.name=file", "-Djava.security.manager=default", "-Djava.security.policy=missing.policy"],
-  "serve": ["--addr", "127.0.0.1:8080"]
+  "serve": ["--addr", "127.0.0.1:8080", "--max-locales", "2"]
 }
 JSON
+"$cli" serve --config jwc.config.json --max-locales -1 --help > serve-help.txt
+grep -q -- '--max-locales' serve-help.txt
+for count in -2 2147483648 invalid; do
+    if "$cli" serve --max-locales "$count" --help >stdout 2>stderr; then
+        echo "accepted invalid locale limit $count" >&2
+        exit 1
+    fi
+    grep -q -- '--max-locales requires' stderr
+done
 "$cli" --config jwc.config.json probe.jar -o override.wasm
 test -s override.wasm
 test ! -e default.wasm

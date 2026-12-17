@@ -53,7 +53,7 @@ use super::{
         h2_exchange,
         handshake::{HttpEngine, Source as HandshakeCallbacks},
         keep_alive,
-        local_address::{self, LocalAddress},
+        local_address::{self, SocketOptions},
         proxy::Endpoint,
         request_headers::{self, ArchiveRequest},
     },
@@ -277,7 +277,7 @@ pub(super) async fn send_cleartext(
     }
     let host = tls::host_name(authority.host());
     let port = authority.port_u16().unwrap_or(80);
-    let local = LocalAddress::for_request(&request);
+    let local = SocketOptions::for_request(&request);
     let expect = expect::Settings::for_request(&request);
     let (mut sender, connection) = until(deadline_after(options.connect_timeout), async {
         let stream = local_address::connect(host, port, local).await?;
@@ -308,7 +308,7 @@ pub(super) async fn send(
         .ok_or(Error::HttpRequestUriInvalid)?
         .clone();
     let deadline = deadline_after(options.connect_timeout);
-    let local = LocalAddress::for_request(&request);
+    let local = SocketOptions::for_request(&request);
     let expect = expect::Settings::for_request(&request);
     let push = h2_exchange::wants_push(&request);
     if prefer_http2 && request.extensions().get::<Permit>().is_some() {
@@ -440,7 +440,7 @@ pub(super) async fn send_proxy(
     callbacks: Option<&HandshakeCallbacks>,
 ) -> Result<(Response<WasiBody>, Option<Driver>, Option<Session>), Error> {
     let deadline = deadline_after(options.connect_timeout);
-    let local = LocalAddress::for_request(&request);
+    let local = SocketOptions::for_request(&request);
     let expect = expect::Settings::for_request(&request);
     let stream = until(deadline, proxy.connect(local))
         .await
@@ -549,7 +549,7 @@ pub(super) async fn connect_websocket_tunnel(
     host: &str,
     port: u16,
     headers: HeaderMap,
-    local: Option<LocalAddress>,
+    local: Option<SocketOptions>,
 ) -> Result<Tunnel, Error> {
     let stream = proxy.connect(local).await?;
     connect_tunnel(stream, host, port, headers, true).await
@@ -602,7 +602,7 @@ async fn connect(
     config: &ClientTls,
     prefer_http2: bool,
     callbacks: Option<&HandshakeCallbacks>,
-    local: Option<LocalAddress>,
+    local: Option<SocketOptions>,
     expect: expect::Settings,
     push: bool,
 ) -> Result<(Sender, Driver, Session), Error> {
@@ -644,7 +644,7 @@ async fn connect_stream(
     config: &ClientTls,
     prefer_http2: bool,
     callbacks: Option<&HandshakeCallbacks>,
-    local: Option<LocalAddress>,
+    local: Option<SocketOptions>,
 ) -> Result<(SslStream<TcpStream>, Session), Error> {
     let host = tls::host_name(authority.host());
     let port = authority.port_u16().unwrap_or(443);
@@ -689,7 +689,7 @@ async fn send_with_continue(
     callbacks: Option<&HandshakeCallbacks>,
     deadline: Option<time::Instant>,
 ) -> Result<(Response<WasiBody>, Option<Driver>, Session), Error> {
-    let local = LocalAddress::for_request(&request);
+    let local = SocketOptions::for_request(&request);
     let (stream, session) = until(
         deadline,
         connect_stream(authority, config, true, callbacks, local),

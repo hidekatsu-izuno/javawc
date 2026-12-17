@@ -1,5 +1,6 @@
 //! Classpath streams over immutable ranges in the runtime resource store.
 
+pub(super) mod agent_path;
 pub(super) mod assertions;
 pub(super) mod buffered;
 pub(super) mod class_type;
@@ -22,7 +23,8 @@ pub(super) mod sealed;
 pub(super) mod sequence;
 pub(super) mod serialization;
 mod stream;
-pub(super) use stream::{generic_skip, line_number_skip};
+pub(super) mod system;
+pub(super) use stream::{byte_array, generic_skip, line_number_skip};
 mod url;
 pub(super) mod url_loader;
 
@@ -218,6 +220,7 @@ const ENTRY_FLAGS: i32 = 2;
 const DIRECTORY_LISTING: i32 = 8;
 const JAR_FRAGMENT: i32 = 16;
 const DIRECTORY_FILE: i32 = 32;
+const INVALID_JAR_UTF8: i32 = 64;
 const ENTRY_MODULE: i32 = 5;
 const ENTRY_ACCESS: i32 = 6;
 const ENTRY_JRT: i32 = 7;
@@ -264,6 +267,7 @@ pub(super) enum LoaderMethod {
     ClassModule,
     LoadClass,
     LoadClassWithResolve,
+    LoadModuleClass,
     FindClass,
     FindModuleClass,
     FindLibrary,
@@ -541,6 +545,12 @@ impl LoaderMethod {
         ),
         (
             Builtin::ClassLoader,
+            "loadClass",
+            lookup::MODULE_DESCRIPTOR,
+            Self::LoadModuleClass,
+        ),
+        (
+            Builtin::ClassLoader,
             "findClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
             Self::FindClass,
@@ -578,7 +588,7 @@ impl LoaderMethod {
         (
             Builtin::Class,
             "forName",
-            "(Ljava/lang/Module;Ljava/lang/String;)Ljava/lang/Class;",
+            lookup::MODULE_DESCRIPTOR,
             Self::ForName(lookup::Method::Module),
         ),
         (
@@ -672,6 +682,7 @@ impl LoaderMethod {
                 | Self::IsParallel
                 | Self::FindModuleResource
                 | Self::FindModuleClass
+                | Self::LoadModuleClass
                 | Self::StreamResources
                 | Self::LoaderConstructor { name: true, .. }
         ) {
@@ -688,6 +699,9 @@ impl LoaderMethod {
         }
         if let Self::UrlLoader(method) = self {
             return method.access();
+        }
+        if matches!(self, Self::LoadModuleClass) {
+            return FINAL;
         }
         if matches!(self, Self::RegisterParallel) {
             return PROTECTED | STATIC;
@@ -762,9 +776,12 @@ impl LoaderMethod {
                         W::ArrayLen,
                     ]);
                     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-                    code.extend(exceptions::throw_new(
+                    let message = super::concat::word("name must be non-empty or null", linker);
+                    exceptions::throw_new_with_message(
                         linker.exception(Builtin::IllegalArgumentException),
-                    ));
+                        W::Call(message),
+                        &mut code,
+                    );
                     code.extend([
                         W::End,
                         W::End,
@@ -780,7 +797,7 @@ impl LoaderMethod {
                 let parent = if parent {
                     W::LocalGet(if name { 2 } else { 1 })
                 } else {
-                    W::Call(linker.loader(SYSTEM))
+                    W::Call(system::getter(class, linker)?)
                 };
                 code.extend([
                     W::LocalGet(0),
@@ -823,7 +840,17 @@ impl LoaderMethod {
                 ]);
                 locals.push(PAYLOAD);
             }
-            Self::SystemResources(lookup) if linker.uses_runtime_modules() => {
+            Self::SystemResources(Lookup::Stream) if linker.classes.system_loader().is_some() => {
+                // ClassLoader.getSystemResourceAsStream opens getSystemResource's URL.
+                // It never calls a custom loader's getResourceAsStream override.
+                code.extend([W::Call(system::getter(class,linker)?), W::LocalGet(0),
+                    W::Call(loader_method(linker,class,"getResource","(Ljava/lang/String;)Ljava/net/URL;")?)]);
+                loader::open_url(1,Builtin::IOException,linker,&mut code)?;
+                locals.push(PAYLOAD);
+            }
+            Self::SystemResources(lookup)
+                if linker.uses_runtime_modules() || linker.classes.system_loader().is_some() =>
+            {
                 // A runtime-defined class has no archive of its own. Dispatch
                 // through the shared system loader, even under a Boot loader.
                 let (name, descriptor) = match lookup {
@@ -838,7 +865,7 @@ impl LoaderMethod {
                     ),
                 };
                 code.extend([
-                    W::Call(linker.loader(SYSTEM)),
+                    W::Call(system::getter(class, linker)?),
                     W::LocalGet(0),
                     W::Call(loader_method(linker, class, name, descriptor)?),
                 ]);
@@ -852,7 +879,7 @@ impl LoaderMethod {
                     W::Call(linker.resources(lookup)),
                 ]);
             }
-            Self::SystemLoader => code.push(W::Call(linker.loader(SYSTEM))),
+            Self::SystemLoader => system::get(linker, &mut code),
             Self::PlatformLoader => code.push(W::Call(linker.loader(PLATFORM))),
             Self::LoaderResources(lookup) => {
                 locals = loader::get(lookup, class, linker, &mut code)?
@@ -903,6 +930,20 @@ impl LoaderMethod {
                     W::RefIsNull,
                     W::I32Eqz,
                     W::If(BlockType::Empty),
+                ]);
+                if linker.classes.has_launcher_agent() {
+                    // The private bootstrap path is an implementation detail.
+                    code.extend([
+                        W::LocalGet(1),
+                        W::GlobalGet(agent_path::path(false, linker)),
+                        W::RefEq,
+                        W::If(BlockType::Empty),
+                        W::RefNull(NULL_REF),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([
                     W::LocalGet(1),
                     W::Return,
                     W::End,
@@ -935,6 +976,7 @@ impl LoaderMethod {
                     "(Ljava/lang/String;Z)Ljava/lang/Class;",
                 )?),
             ]),
+            Self::LoadModuleClass => locals = lookup::load_module_class(class, linker, &mut code)?,
             Self::LoadClassWithResolve => {
                 lookup::remap_name(1, false, linker, &mut code)?;
                 let resolve_class = linker.resolve_class();
@@ -1039,7 +1081,7 @@ impl LoaderMethod {
                 ]);
             }
             Self::FindSystemClass => {
-                let system = linker.loader(SYSTEM);
+                let system = system::getter(class, linker)?;
                 let load = loader_method(
                     linker,
                     class,
@@ -1290,6 +1332,7 @@ pub(super) struct Table {
     directory: Option<DirectoryStream>,
     stat_base: i32,
     malformed_jar_url: Option<u32>,
+    invalid_jar_utf8: Option<(u32, u32)>,
     pub payload: i64,
     read: u32,
     copy: u32,
@@ -1405,6 +1448,11 @@ impl PlatformResource {
     }
 }
 
+enum ResourceBody {
+    Data(Vec<u8>),
+    Library(bytes::Bytes),
+}
+
 impl ResourceData {
     // A selected module member and its explicit META-INF/versions path may
     // differ in package visibility. Reuse the URL and payload in either case.
@@ -1452,13 +1500,22 @@ impl ResourceData {
         &mut self,
         pack: &mut crate::wasm::archive_runtime::resources::Builder,
         platform: Option<(u16, &str, &str)>,
-        bytes: Vec<u8>,
+        body: ResourceBody,
         flags: i32,
         address: String,
         module: i32,
         access: i32,
         source: i32,
     ) -> Result<i32> {
+        let bytes = match body {
+            ResourceBody::Data(bytes) => bytes,
+            ResourceBody::Library(bytes) => {
+                let start = self.payload.offset();
+                self.payload.library_resource(pack, &address, &bytes)?;
+                let length = self.payload.offset() - start;
+                return self.record(start, length, flags, address, module, access, source);
+            }
+        };
         let length = i32::try_from(bytes.len()).context("resource exceeds JVM array limits")?;
         let start = if flags & DIRECTORY_LISTING != 0 {
             match self.listings.entry(bytes) {
@@ -1545,6 +1602,7 @@ impl Table {
     pub fn build<R: Read + Seek>(linker: &mut Linker<R>) -> Result<Self> {
         let release = linker.classes.target_release();
         let mut has_fragment = false;
+        let mut invalid_jar_utf8 = false;
         let mut modules: BTreeMap<i32, Vec<i32>> = linker
             .classes
             .boot_module_names()
@@ -1799,7 +1857,7 @@ impl Table {
                 matches.push(data.append(
                     &mut linker.resources,
                     Some((release, module, name)),
-                    bytes,
+                    ResourceBody::Data(bytes),
                     1,
                     address,
                     id,
@@ -1874,8 +1932,16 @@ impl Table {
                             )?
                         } else {
                             let key = shared.map(|(key, _)| key);
-                            let (bytes, stored, member, archive) =
-                                linker.classes.read_resource(entry)?;
+                            let (body, stored, member, archive) =
+                                if let Some((bytes, stored, member)) =
+                                    linker.classes.root_library_resource(entry)?
+                                {
+                                    (ResourceBody::Library(bytes), stored, member, None)
+                                } else {
+                                    let (bytes, stored, member, archive) =
+                                        linker.classes.read_resource(entry)?;
+                                    (ResourceBody::Data(bytes), stored, member, archive)
+                                };
                             let address = classpath_address(child, logical, archive, &member)?;
                             // Directory files behave like file streams after close.
                             // Only stored ZIP members use the ZIP EOF convention.
@@ -1884,11 +1950,20 @@ impl Table {
                                 flags |= DIRECTORY_LISTING;
                             } else if !zip {
                                 flags |= DIRECTORY_FILE;
+                            } else if child.is_none() && member.chars().any(|c| c.len_utf16() == 2)
+                            {
+                                invalid_jar_utf8 = true;
+                                flags |= INVALID_JAR_UTF8;
                             }
                             let source = if !zip {
                                 data.add_file_stat(
                                     linker.classes.directory_metadata(entry),
-                                    (!entry.directory_listing).then_some(bytes.len()),
+                                    match &body {
+                                        ResourceBody::Data(bytes) if !entry.directory_listing => {
+                                            Some(bytes.len())
+                                        }
+                                        _ => None,
+                                    },
                                 )?
                             } else if member.ends_with(".class") {
                                 0
@@ -1898,7 +1973,7 @@ impl Table {
                             let index = data.append(
                                 &mut linker.resources,
                                 None,
-                                bytes,
+                                body,
                                 flags,
                                 address,
                                 module,
@@ -1948,7 +2023,9 @@ impl Table {
             if system_count == 1 && visible_count == 1 && hidden.is_empty() {
                 let index = *matches.last().unwrap() as usize;
                 let flags = data.entries[index + 2];
-                if flags & (DIRECTORY_LISTING | DIRECTORY_FILE | JAR_FRAGMENT) == 0 {
+                if flags & (DIRECTORY_LISTING | DIRECTORY_FILE | JAR_FRAGMENT | INVALID_JAR_UTF8)
+                    == 0
+                {
                     let start = records[row as usize] as usize;
                     linker.stream_ranges.insert(
                         names[start..].to_vec(),
@@ -2058,6 +2135,12 @@ impl Table {
         Ok(Self {
             directory,
             stat_base,
+            invalid_jar_utf8: invalid_jar_utf8.then(|| {
+                (
+                    linker.exception(Builtin::IllegalArgumentException),
+                    super::concat::word("Error decoding percent encoded characters", linker),
+                )
+            }),
             malformed_jar_url: has_fragment
                 .then(|| linker.exception(Builtin::MalformedURLException)),
             payload: payload.finish(&mut linker.resources)?,
@@ -2479,6 +2562,18 @@ impl Table {
         // On newer JDKs the loader can read classes from this JAR, but
         // the fragment consumes the !/ separator of its resource URLs.
         self.check_fragment(entry, direct, code);
+        // A loader stream bypasses JarURLConnection. Preserve its decode
+        // failure when the JAR URL contains encoded surrogate code units.
+        if let Some((error, detail)) = self.invalid_jar_utf8 {
+            self.int(self.entries, entry, ENTRY_FLAGS, code);
+            code.extend([
+                W::I32Const(INVALID_JAR_UTF8),
+                W::I32And,
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(error, W::Call(detail), code);
+            code.push(W::End);
+        }
         if let Some(directory) = self.directory {
             self.int(self.entries, entry, ENTRY_FLAGS, code);
             code.extend([

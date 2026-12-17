@@ -317,10 +317,12 @@ impl Resources {
                             .with_context(|| {
                                 format!("unsupported REST parameter type {ty} on {path}")
                             })?;
-                        let found = if let Some(platform) =
-                            crate::wasm::bytecode::declarations::platform_class_by_name(
+                        let found = if crate::wasm::bytecode::declarations::runtime_class_exists(
+                            release, archive.opentelemetry, owner,
+                        ) {
+                            let platform = crate::wasm::bytecode::declarations::platform_class_by_name(
                                 release, owner,
-                            ) {
+                            ).with_context(|| format!("missing runtime declaration for {owner}"))?;
                             converter(
                                 owner,
                                 platform.access,

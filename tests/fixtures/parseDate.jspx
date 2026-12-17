@@ -1,0 +1,12 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <c:catch var="missing"><fmt:parseDate value="2024-02-29" pattern="yyyy-MM-dd" var="local"/></c:catch>
+  <jsp:text>noLocale=${not empty missing}</jsp:text>
+  <fmt:setLocale value="en-US" variant="POSIX"/>
+  <c:set var="loc" value="${pageScope['jakarta.servlet.jsp.jstl.fmt.locale.page']}"/>
+  <fmt:setLocale value="${loc}" scope="request"/>
+  <jsp:text>|${loc.language}:${loc.country}:${requestScope['jakarta.servlet.jsp.jstl.fmt.locale.request'].variant}</jsp:text>
+  <fmt:parseDate var="parsed" parseLocale="${loc}" pattern="yyyy/MM/dd" timeZone="UTC">1970/01/02</fmt:parseDate>
+  <jsp:text>|${parsed.time}</jsp:text>
+  <fmt:parseDate value="1970-01-01" pattern="yyyy-MM-dd" timeZone="UTC"/>
+</jsp:root>

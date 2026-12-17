@@ -31,14 +31,19 @@ pub(super) fn type_failure<R: Read + Seek>(
     // A package can predate a class by many releases. Check known
     // declarations before the package fallback for unimplemented APIs.
     let release = classes.target_release();
-    if let Some(builtin) = Builtin::by_name(component) {
-        return (!builtin.available(release)).then(|| SignatureFailure {
-            detail: name.to_owned(),
-            definitions: DefinitionTrace::default(),
-            exception_index: None,
-        });
+    if classes.runtime_class(component).is_some() {
+        return None;
     }
-    if classes.loaded(component).is_some()
+    if Builtin::by_name(component).is_some() {
+        // An application can supply a backport outside the reserved java.* namespace.
+        if component.starts_with("java/") {
+            return Some(SignatureFailure {
+                detail: name.to_owned(),
+                definitions: DefinitionTrace::default(),
+                exception_index: None,
+            });
+        }
+    } else if classes.loaded(component).is_some()
         || platform::module_of(release.max(11), package(component)).is_some()
     {
         return None;

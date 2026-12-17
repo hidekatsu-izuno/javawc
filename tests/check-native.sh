@@ -22,10 +22,18 @@ reject() {
 cd "$work"
 mode=${1:-all}
 case $mode in
-    all|jar|hello|reflect|war) ;;
-    *) echo "usage: $0 [jar|hello|reflect|war]" >&2; exit 2 ;;
+    all|jar|init|hello|input|reflect|war) ;;
+    *) echo "usage: $0 [jar|init|hello|input|reflect|war]" >&2; exit 2 ;;
 esac
-if [[ $mode == all || $mode == jar || $mode == hello ]]; then
+build_command() {
+    local host=$1
+    shift
+    "$cli" native --java-version 17 "$@" 2>build.log || { cat build.log >&2; exit 1; }
+    cat build.log >&2
+    grep -Fq ", $host host" build.log
+}
+
+if [[ $mode == all || $mode == jar || $mode == init || $mode == hello ]]; then
     cat >Hello.java <<'JAVA'
 public class Hello {
     public static void main(String[] args) {
@@ -42,7 +50,7 @@ JAVA
     grep -q 'no matching class' rejection
     reject --split-jar '*' hello.jar
     reject hello.jar -o hello.jar
-    "$cli" native --java-version 17 hello.jar
+    build_command archive hello.jar
     mv hello bin/
     mv hello.jar hidden.jar
     (
@@ -55,6 +63,27 @@ JAVA
     )
     test ! -e "$JAVAWC_AOT_CACHE_DIR"
     stat -c 'PASS %n %s bytes' bin/hello
+fi
+
+# System.in is an archive import, but its implementation reads WASI stdin.
+if [[ $mode == all || $mode == jar || $mode == init || $mode == input ]]; then
+    cat >Input.java <<'JAVA'
+public class Input {
+    public static void main(String[] args) throws Exception {
+        System.out.println(System.in.read());
+        System.out.println(System.in.read());
+    }
+}
+JAVA
+    javac --release 17 -d classes Input.java
+    jar cfe input.jar Input -C classes Input.class
+    build_command system input.jar -o bin/input
+    mv input.jar hidden-input.jar
+    printf A | bin/input >actual
+    printf '%s\n' 65 -1 >expected
+    diff -u expected actual
+    test ! -e "$JAVAWC_AOT_CACHE_DIR"
+    stat -c 'PASS %n %s bytes' bin/input
 fi
 
 if [[ $mode == all || $mode == jar || $mode == reflect ]]; then

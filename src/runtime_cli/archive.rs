@@ -35,6 +35,7 @@ pub(super) mod filesystem;
 mod floating_parse;
 mod form_url;
 mod formatter;
+mod floating;
 pub(super) mod http;
 mod instant;
 mod integer_parse;
@@ -116,11 +117,14 @@ pub(super) struct Runtime {
     system_properties: Option<wasmtime::OwnedRooted<wasmtime::EqRef>>,
     startup_serial_filter: Option<String>,
     startup_charset: Option<structured::Encoding>,
+    encodings_initialized: bool,
+    defer_default_charset: bool,
     startup_line_separator: Option<String>,
     legacy_temporary_directory: Option<Vec<u16>>,
     legacy_file_temporary_directory: Option<Vec<u16>>,
     environment: HashMap<String, String>,
     pub(super) processes: process::Capabilities,
+    process_children: Vec<std::sync::Weak<process::HostProcess>>,
     legacy_time_zone_default: Option<legacy_time_zone::Shared>,
     date_century_start: i32,
     pub mounts: Vec<(String, Dir)>,
@@ -130,9 +134,10 @@ pub(super) struct Runtime {
     user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
     preferences: filesystem::PreferencesStore,
     delete_on_exit: filesystem::PendingDeletions,
-    nio_sockets: super::datagrams::Datagrams,
+    nio_sockets: Option<Box<super::datagrams::Datagrams>>,
     pub(super) finalizers: super::finalization::Finalizers,
     high_surrogate: [Option<u16>; 2],
+    console_encoders: Option<[Option<structured::StreamEncoder>; 2]>,
     hint_keys: fonts::HintKeys,
     class_mirrors: array_classes::ClassMirrors,
     defined_classes: dynamic_classes::DefinedClasses,
@@ -147,6 +152,7 @@ pub(super) struct Runtime {
     http_headers: http::request_headers::Settings,
     strict_post_redirect: std::sync::Arc<std::sync::atomic::AtomicBool>,
     http_keep_alive: Option<http::keep_alive::Policy>,
+    http_buffer_size: Option<i32>,
     http_retry_limit: Option<usize>,
     url_redirect_limit: Option<i32>,
     http_retry_all_methods: Option<bool>,
@@ -159,6 +165,7 @@ pub(super) struct Runtime {
     url_auth_cache: std::sync::Arc<http::UrlAuthCache>,
     tls_bindings: crypto::session::Bindings,
     rmi_leases: rmi::Leases,
+    rmi_registries: rmi::Registries,
     traces: stack_trace::Traces,
     zip_inflaters: super::zip_stream::Streams,
     operating_system: management::Measurements,
@@ -184,6 +191,25 @@ fn builtin_global<T>(
         .builtin_globals
         .insert(name.into(), global);
     Ok(global)
+}
+
+// The Java launcher writes these after parsing -D options. Use the artifact
+// actually launched and the original arguments, before Boot prepends defaults.
+pub(super) fn command_properties(
+    path: &std::path::Path,
+    arguments: &[OsString],
+) -> [(String, String); 3] {
+    let path = path.to_string_lossy().into_owned();
+    let mut command = path.clone();
+    for arg in arguments {
+        command.push(' ');
+        command.push_str(&arg.to_string_lossy());
+    }
+    [
+        ("java.class.path".into(), path),
+        ("sun.java.command".into(), command),
+        ("sun.java.launcher".into(), "SUN_STANDARD".into()),
+    ]
 }
 
 pub(super) fn launch_properties(environment: &[(String, String)]) -> HashMap<String, String> {
@@ -226,12 +252,38 @@ impl Runtime {
         }
     }
 
-    pub(super) fn prepare_command(&mut self, bytes: &[u8]) -> anyhow::Result<()> {
+    pub(super) fn command(
+        bytes: &[u8],
+        path: &std::path::Path,
+        arguments: &[OsString],
+        environment: &[(String, String)],
+        mounts: Vec<(String, Dir)>,
+        cache: Option<&super::aot_cache::Cache>,
+    ) -> anyhow::Result<Self> {
+        let mut runtime = Self::new(arguments, environment, mounts, cache);
+        runtime.prepare_command(bytes, path, arguments)?;
+        Ok(runtime)
+    }
+
+    pub(super) fn prepare_command(
+        &mut self,
+        bytes: &[u8],
+        path: &std::path::Path,
+        arguments: &[OsString],
+    ) -> anyhow::Result<()> {
         use wasmparser::{Parser, Payload};
         for payload in Parser::new(0).parse_all(bytes) {
             if let Payload::CustomSection(section) = payload?
                 && section.name() == abi::COMMAND_SECTION
             {
+                // Keep the startup values for System.setProperties(null).
+                for (key, value) in command_properties(path, arguments) {
+                    self.environment.insert(
+                        format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
+                        value.clone(),
+                    );
+                    self.properties.insert(key, value);
+                }
                 // Older artifacts already prepend their defaults in Wasm.
                 if !section.data().is_empty() {
                     let defaults = javawc::java::binary_archive::boot_arguments(
@@ -250,8 +302,17 @@ impl Runtime {
         Ok(())
     }
 
+    fn nio_sockets(&mut self) -> &mut super::datagrams::Datagrams {
+        self.nio_sockets.get_or_insert_default()
+    }
+
+    // Printing alone must not create socket tables or inherited stream handles.
+    fn command_stream_detached(&self, stream: usize) -> bool {
+        self.nio_sockets.as_ref().is_some_and(|sockets| sockets.command_stream_detached(stream))
+    }
+
     pub(super) fn share_command_streams(&mut self, sockets: &super::datagrams::Datagrams) {
-        self.nio_sockets.share_command_streams(sockets);
+        self.nio_sockets().share_command_streams(sockets);
     }
 
     pub(super) fn resources(&mut self) -> &mut abi::resources::Store {
@@ -309,6 +370,44 @@ impl Runtime {
             .unwrap_or(language::PLATFORM_LINE_SEPARATOR)
     }
 
+    fn configure_console(&mut self, release: i32) {
+        if self.console_encoders.is_some() {
+            return;
+        }
+        let setting = |key: &str| {
+            let key = format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+            self.environment.get(&key).map(String::as_str)
+        };
+        // On 11 and 17, constructing either standard stream with the default
+        // charset forces its lookup at startup. If both have explicit codecs
+        // the first application use still observes changes to file.encoding.
+        self.defer_default_charset = matches!(release, 11 | 17)
+            && ["sun.stdout.encoding", "sun.stderr.encoding"].iter()
+                .all(|key| setting(key).and_then(structured::Encoding::open).is_some());
+        self.console_encoders = Some(["stdout", "stderr"].map(|name| {
+            let legacy = setting(&format!("sun.{name}.encoding"));
+            let encoding = if release >= 19 {
+                setting(&format!("{name}.encoding"))
+                    .or(legacy)
+                    .and_then(structured::Encoding::open)
+            } else {
+                legacy.and_then(structured::Encoding::open).or(self.startup_charset)
+            };
+            match encoding {
+                None | Some(structured::Encoding::Utf8) => None,
+                Some(encoding) => Some(structured::StreamEncoder::new(encoding, release, false)),
+            }
+        }));
+    }
+
+    fn default_charset(&mut self) -> structured::Encoding {
+        if std::mem::take(&mut self.defer_default_charset) {
+            self.startup_charset = self.properties.get("file.encoding")
+                .and_then(|name| structured::Encoding::open(name));
+        }
+        self.startup_charset.unwrap_or(structured::Encoding::Utf8)
+    }
+
     fn print(
         &mut self,
         stream: i32,
@@ -316,7 +415,7 @@ impl Runtime {
         line: bool,
     ) -> Result<()> {
         ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-        if self.nio_sockets.command_stream_detached(stream as usize) {
+        if self.command_stream_detached(stream as usize) {
             return Ok(());
         }
         let newline = if line {
@@ -326,6 +425,20 @@ impl Runtime {
         } else {
             ""
         };
+        // Keep the direct UTF-8 path for the normal console. Other encodings
+        // retain their BOM, shift state and pending surrogate across calls.
+        if let Some(encoder) = self.console_encoders.as_mut()
+            .and_then(|streams| streams[stream as usize - 1].as_mut())
+        {
+            let text: Vec<_> = units.into_iter().chain(newline.encode_utf16()).collect();
+            let result = if stream == 1 {
+                encoder.print(&text, &mut io::stdout().lock())
+            } else {
+                encoder.print(&text, &mut io::stderr().lock())
+            };
+            self.print_error[stream as usize - 1] |= result.is_err();
+            return Ok(());
+        }
         let pending = &mut self.high_surrogate[stream as usize - 1];
         let mut buffer = String::new();
         for unit in units.into_iter().chain(newline.encode_utf16()) {
@@ -455,8 +568,8 @@ pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
         |l, r, _, _| form_url::link(l, r),
         |l, _, _, _| stream_tokenizer::link(l),
         |l, r, _, _| filesystem::link(l, r),
-        |l, r, _, _| super::datagrams::archive::link(l, move |value| &mut r(value).nio_sockets),
-        |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| &mut r(value).nio_sockets),
+        |l, r, _, _| super::datagrams::archive::link(l, move |value| r(value).nio_sockets()),
+        |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| r(value).nio_sockets()),
         |l, _, _, _| floating_parse::link(l),
         |l, _, _, _| instant::link(l),
         |l, r, _, _| zoned_date_time::link(l, r),
@@ -504,11 +617,35 @@ pub(super) fn link_base<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::ProcessCharset.name(),
+        move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>| {
+            // Process character streams use the guest's native pipe encoding.
+            http::char_array(&mut caller, &template, "UTF-8".encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ConfigureConsole.name(),
+        move |mut caller: Caller<'_, T>, release: i32| {
+            runtime(caller.data_mut()).configure_console(release);
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ConsoleCharset.name(),
+        move |mut caller: Caller<'_, T>, stream: i32, template: Rooted<ArrayRef>| {
+            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+            let name = runtime(caller.data_mut()).console_encoders.as_ref()
+                .and_then(|streams| streams[stream as usize - 1].as_ref())
+                .map_or("UTF-8", structured::StreamEncoder::console_name);
+            http::char_array(&mut caller, &template, name.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::TextDefaultCharset.name(),
         move |mut caller: Caller<'_, T>, template: Rooted<ArrayRef>| {
-            let encoding = runtime(caller.data_mut())
-                .startup_charset
-                .unwrap_or(structured::Encoding::Utf8);
+            let encoding = runtime(caller.data_mut()).default_charset();
             http::char_array(&mut caller, &template, encoding.name().encode_utf16())
         },
     )?;
@@ -573,10 +710,7 @@ pub(super) fn link_base<T: 'static>(
               start: i32,
               len: i32| {
             ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            if runtime(caller.data_mut())
-                .nio_sockets
-                .command_stream_detached(stream as usize)
-            {
+            if runtime(caller.data_mut()).command_stream_detached(stream as usize) {
                 return Ok(());
             }
             let mut failed = false;
@@ -667,12 +801,24 @@ pub(super) fn link_base<T: 'static>(
             runtime(caller.data_mut()).print(stream, value.to_string().encode_utf16(), line != 0)
         },
     )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::ConvertHalf.name(),
+        |bits: i32, to_half: i32| {
+            if to_half != 0 {
+                floating::to_half(bits as u32) as i16 as i32
+            } else {
+                floating::from_half(bits as u16) as i32
+            }
+        },
+    )?;
     for (import, convert) in [
         (
             Import::FormatFloating,
             abi::floating_text as fn(i64, bool) -> String,
         ),
         (Import::FormatLegacyFloating, abi::legacy_floating_text),
+        (Import::FormatHexFloating, floating::hex),
     ] {
         linker.func_wrap(
             abi::MODULE,

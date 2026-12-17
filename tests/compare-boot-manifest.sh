@@ -37,7 +37,9 @@ echo C >"$app/order.txt"
 printf 'Class-Path: ../plugins/entry.jar ../loose%%20files/\n' >"$work/api.mf"
 jar cfm "$home/lib/api.jar" "$work/api.mf" -C "$work/api" .
 jar cf "$home/plugins/other.jar" -C "$work/other" .
-printf 'Class-Path: ../lib/api.jar missing.jar ../shared.jar ../loose%%20files/ ../lib/api.jar\n' >"$work/entry.mf"
+printf 'Class-Path: jar:file:missing-separator.jar\n' >"$work/bad.mf"
+jar cfm "$home/lib/bad.jar" "$work/bad.mf" -C "$work" order.txt
+printf 'Class-Path: ../lib/bad.jar ../lib/api.jar missing.jar ../shared.jar ../loose%%20files/ ../lib/api.jar\n' >"$work/entry.mf"
 jar cfm "$home/plugins/entry.jar" "$work/entry.mf" -C "$work" order.txt
 printf 'Main-Class: org.springframework.boot.loader.launch.PropertiesLauncher\nStart-Class: BootManifestProbe\nClass-Path: home/shared.jar\n' >"$work/app.mf"
 echo 'loader.path=plugins/entry.jar,plugins/other.jar,lib/api.jar' >"$root/loader.properties"

@@ -17,6 +17,11 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ServletRequestLocalePreferences.name(),
+        super::request_locales::limited_locales,
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ServletContentLength.name(),
         |mut caller: Caller<'_, Host>, token: i64| {
             active(&mut caller, token).map_or(-1, |exchange| exchange.request_content_length)

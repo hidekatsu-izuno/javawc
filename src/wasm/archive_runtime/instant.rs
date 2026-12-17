@@ -160,6 +160,11 @@ impl Instant {
     }
 
     pub fn format(self) -> String {
+        self.format_precision(-2)
+    }
+
+    // -2 groups fractional digits in threes, -1 trims all trailing zeros.
+    pub(super) fn format_precision(self, precision: i32) -> String {
         let (year, month, day) = civil_date(self.seconds.div_euclid(86_400));
         let time = self.seconds.rem_euclid(86_400);
         let year = match year {
@@ -171,15 +176,16 @@ impl Instant {
         let minute = time / 60 % 60;
         let second = time % 60;
         let mut text = format!("{year}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
-        if self.nanos != 0 {
-            use std::fmt::Write;
-            if self.nanos % 1_000_000 == 0 {
-                write!(text, ".{:03}", self.nanos / 1_000_000).unwrap();
-            } else if self.nanos % 1_000 == 0 {
-                write!(text, ".{:06}", self.nanos / 1_000).unwrap();
-            } else {
-                write!(text, ".{:09}", self.nanos).unwrap();
-            }
+        if precision > 0 || (precision < 0 && self.nanos != 0) {
+            let digits = format!("{:09}", self.nanos);
+            let significant = digits.trim_end_matches('0').len();
+            let width = match precision {
+                -2 => significant.div_ceil(3) * 3,
+                -1 => significant,
+                _ => precision as usize,
+            };
+            text.push('.');
+            text.push_str(&digits[..width]);
         }
         text.push('Z');
         text
@@ -199,7 +205,30 @@ pub enum ParseErrorKind {
 }
 
 pub fn parse(text: &[u16], release: i32) -> Result<Instant, ParseError> {
-    let mut parser = Parser { text, position: 0 };
+    let (instant, consumed, _) = parse_prefix(text, release, -2, true)?;
+    if consumed < text.len() {
+        return Err(ParseError {
+            index: consumed,
+            kind: ParseErrorKind::Trailing,
+        });
+    }
+    Instant::normalize(instant.seconds, i64::from(instant.nanos)).map_err(|_| ParseError {
+        index: 0,
+        kind: ParseErrorKind::Range(instant),
+    })
+}
+
+pub(super) fn parse_prefix(
+    text: &[u16],
+    release: i32,
+    precision: i32,
+    insensitive: bool,
+) -> Result<(Instant, usize, bool), ParseError> {
+    let mut parser = Parser {
+        text,
+        position: 0,
+        insensitive,
+    };
     let year = parser.year().map_err(syntax)?;
     parser.expect(b'-').map_err(syntax)?;
     let month = parser.two_digits().map_err(syntax)?;
@@ -211,7 +240,7 @@ pub fn parse(text: &[u16], release: i32) -> Result<Instant, ParseError> {
     let minute = parser.two_digits().map_err(syntax)?;
     parser.expect(b':').map_err(syntax)?;
     let second = parser.two_digits().map_err(syntax)?;
-    let nanos = parser.fraction();
+    let nanos = parser.fraction(precision, release)?;
     let offset = parser.offset(release)?;
     // ISO_INSTANT resolves the year within a 10,000-year cycle before
     // applying the cycle count. The date itself repeats every 400 years.
@@ -229,18 +258,9 @@ pub fn parse(text: &[u16], release: i32) -> Result<Instant, ParseError> {
     if offset.unsigned_abs() > 18 * 3_600 {
         return Err(syntax(0));
     }
-    if parser.position < text.len() {
-        return Err(ParseError {
-            index: parser.position,
-            kind: ParseErrorKind::Trailing,
-        });
-    }
     let days = epoch_day(year_in_cycle, month, day) + year / 10_000 * 3_652_425;
     let seconds = days * 86_400 + i64::from(time) - i64::from(offset);
-    Instant::normalize(seconds, i64::from(nanos)).map_err(|_| ParseError {
-        index: 0,
-        kind: ParseErrorKind::Range(Instant { seconds, nanos }),
-    })
+    Ok((Instant { seconds, nanos }, parser.position, second == 60))
 }
 
 fn syntax(index: usize) -> ParseError {
@@ -251,6 +271,7 @@ fn syntax(index: usize) -> ParseError {
 }
 
 struct Parser<'a> {
+    insensitive: bool,
     text: &'a [u16],
     position: usize,
 }
@@ -263,10 +284,9 @@ impl Parser<'_> {
     }
 
     fn take(&mut self, character: u8) -> bool {
-        if self
-            .peek()
-            .is_some_and(|unit| unit.eq_ignore_ascii_case(&character))
-        {
+        if self.peek().is_some_and(|unit| {
+            unit == character || self.insensitive && unit.eq_ignore_ascii_case(&character)
+        }) {
             self.position += 1;
             true
         } else {
@@ -311,12 +331,24 @@ impl Parser<'_> {
         Ok(if negative { -year } else { year })
     }
 
-    fn fraction(&mut self) -> i32 {
+    fn fraction(&mut self, precision: i32, release: i32) -> Result<i32, ParseError> {
         if !self.take(b'.') {
-            return 0;
+            return if precision > 0 {
+                Err(syntax(self.position))
+            } else {
+                Ok(0)
+            };
         }
-        let (value, length) = self.digits(9);
-        value as i32 * 10_i32.pow(9 - length as u32)
+        let first = self.position;
+        let max = if precision < 0 { 9 } else { precision as usize };
+        let (value, length) = self.digits(max);
+        // In 8 and 11 the first non-digit was counted while checking
+        // the minimum width, then left for the offset parser.
+        let lookahead = usize::from(release <= 11 && self.peek().is_some());
+        if precision > 0 && length + lookahead < max {
+            return Err(syntax(first));
+        }
+        Ok(value as i32 * 10_i32.pow(9 - length as u32))
     }
 
     fn offset(&mut self, release: i32) -> Result<i32, ParseError> {

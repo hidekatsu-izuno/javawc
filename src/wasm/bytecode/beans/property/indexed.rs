@@ -2,9 +2,9 @@
 use super::*;
 
 pub(super) const INDEXED: Builtin = Builtin::Beans(IndexedPropertyDescriptor);
-pub(super) const READ: u32 = super::READ + FIELDS.len() as u32;
-pub(super) const WRITE: u32 = READ + 1;
-pub(super) const TYPE: u32 = READ + 2;
+pub(in super::super) const READ: u32 = super::READ + FIELDS.len() as u32;
+pub(in super::super) const WRITE: u32 = READ + 1;
+pub(in super::super) const TYPE: u32 = READ + 2;
 
 pub(super) fn conventional<R: Read + Seek>(
     class: u32,

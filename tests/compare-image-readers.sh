@@ -5,7 +5,10 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=ImageReaderRegionProbe
-if [[ ${1:-} == --bmp-bands ]]; then
+if [[ ${1:-} == --bmp-raster ]]; then
+    shift
+    probe=ImageBmpRasterProbe
+elif [[ ${1:-} == --bmp-bands ]]; then
     shift
     probe=ImageBmpBandsProbe
 elif [[ ${1:-} == --codec-bands ]]; then
@@ -29,6 +32,41 @@ for java in "$@"; do
     if [[ $probe == ImageCodecBandsProbe ]]; then
         formats=(gif wbmp)
         if (( version >= 9 )); then formats+=(tiff); fi
+    fi
+    if [[ $probe == ImageBmpRasterProbe ]]; then
+        ref="$work/ref-$version"
+        runtime="$work/wasm-$version"
+        mkdir -p "$ref" "$runtime"
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar") >"$work/expected"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run --dir "$runtime::." "$work/app.wasm" >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        (cd "$runtime"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" check) >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- check >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        "$java" -Djava.awt.headless=true -jar "$work/app.jar" bands >"$work/expected"
+        "$cli" run "$work/app.wasm" -- bands >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        reference=$java
+        if (( version == 8 )); then
+            # Keep checking inputs that 8u514 accepts against that JDK.
+            "$java" -Djava.awt.headless=true -jar "$work/app.jar" rle-basic >"$work/expected"
+            "$cli" run "$work/app.wasm" -- rle-basic >"$work/actual"
+            diff -u "$work/expected" "$work/actual"
+            # The Java 8 guest also accepts newer BMP headers and RLE streams.
+            reference=${JAVAWC_BMP_REFERENCE_JAVA:-$(dirname "$(readlink -f "$(command -v javac)")")/java}
+        fi
+        for test in rle extensions; do
+            "$reference" -Djava.awt.headless=true -jar "$work/app.jar" "$test" >"$work/expected"
+            "$cli" run "$work/app.wasm" -- "$test" >"$work/actual"
+            diff -u "$work/expected" "$work/actual"
+        done
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" embedded generate) >"$work/expected"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- embedded >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG)"
+        continue
     fi
     "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${formats[@]}" >"$work/expected"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"

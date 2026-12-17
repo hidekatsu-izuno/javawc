@@ -273,6 +273,28 @@ pub(super) fn is_blank<R: Read + Seek>(
     Ok([PAYLOAD, ValType::I32, ValType::I32])
 }
 
+pub(in crate::wasm::bytecode) fn throw_null_destination<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let release = linker.classes.target_release();
+    let null_pointer = linker.exception(Builtin::NullPointerException);
+    let destination_name = match release {
+        8 | 11 => None,
+        17 => Some(r#"Cannot read the array length because "<parameter3>" is null"#),
+        _ => Some(r#"Cannot read the array length because "dst" is null"#),
+    };
+    if let Some(message) = destination_name {
+        exceptions::throw_new_with_message(
+            null_pointer,
+            W::Call(concat::word(message, linker)),
+            code,
+        );
+    } else {
+        code.extend(exceptions::throw_new(null_pointer));
+    }
+}
+
 pub(super) fn get_chars<R: Read + Seek>(
     string: u32,
     chars: u32,
@@ -329,26 +351,7 @@ pub(super) fn get_chars<R: Read + Seek>(
                 code,
             );
         }
-        11 | 17 => throw_indices(
-            layout,
-            &[
-                ("begin ", BEGIN),
-                (", end ", END),
-                (", length ", SOURCE_LENGTH),
-            ],
-            linker,
-            code,
-        ),
-        _ => throw_indices(
-            layout,
-            &[
-                ("Range [", BEGIN),
-                (", ", END),
-                (") out of bounds for length ", SOURCE_LENGTH),
-            ],
-            linker,
-            code,
-        ),
+        _ => throw_range(layout, [BEGIN, END, SOURCE_LENGTH], linker, code),
     }
     code.extend([
         W::End,
@@ -356,21 +359,7 @@ pub(super) fn get_chars<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
-    let null_pointer = linker.exception(Builtin::NullPointerException);
-    let destination_name = match release {
-        8 | 11 => None,
-        17 => Some(r#"Cannot read the array length because "<parameter3>" is null"#),
-        _ => Some(r#"Cannot read the array length because "dst" is null"#),
-    };
-    if let Some(message) = destination_name {
-        exceptions::throw_new_with_message(
-            null_pointer,
-            W::Call(concat::word(message, linker)),
-            code,
-        );
-    } else {
-        code.extend(exceptions::throw_new(null_pointer));
-    }
+    throw_null_destination(linker, code);
     code.extend([
         W::End,
         W::LocalGet(DESTINATION),
@@ -459,6 +448,24 @@ pub(super) fn get_chars<R: Read + Seek>(
     ]
 }
 
+pub(super) fn throw_range<R: Read + Seek>(
+    layout: [u32; 2],
+    [begin, end, length]: [u32; 3],
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let parts = if linker.classes.target_release() <= 17 {
+        [("begin ", begin), (", end ", end), (", length ", length)]
+    } else {
+        [
+            ("Range [", begin),
+            (", ", end),
+            (") out of bounds for length ", length),
+        ]
+    };
+    throw_indices(layout, &parts, linker, code);
+}
+
 pub(in crate::wasm::bytecode) fn throw_indices<R: Read + Seek>(
     layout: [u32; 2],
     parts: &[(&str, u32)],
@@ -498,4 +505,116 @@ pub(in crate::wasm::bytecode) fn throw_index_message<R: Read + Seek>(
         ]);
     }
     code.extend([detail, flags, trace, throwable, W::Throw(exceptions::TAG)]);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Input {
+    Chars,
+    HighBytes,
+    CodePoints,
+}
+
+pub(super) fn validate_constructor_range<R: Read + Seek>(
+    [string, chars, array]: [u32; 3],
+    input: Input,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let high_bytes = matches!(input, Input::HighBytes);
+    let offset = if high_bytes { 3 } else { 2 };
+    let count = offset + 1;
+    let length = count + 1;
+    let release = linker.classes.target_release();
+    if release == 8 {
+        // Java 8 checks negative arguments before reading the source array.
+        // The deprecated high-byte constructor checks count first.
+        let order = if high_bytes {
+            [count, offset]
+        } else {
+            [offset, count]
+        };
+        for local in order {
+            code.extend([
+                W::LocalGet(local),
+                W::I32Const(0),
+                W::I32LtS,
+                W::If(BlockType::Empty),
+            ]);
+            throw_indices(
+                [string, chars],
+                &[("String index out of range: ", local)],
+                linker,
+                code,
+            );
+            code.push(W::End);
+        }
+    }
+
+    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    let null = linker.exception(Builtin::NullPointerException);
+    if release >= 17 {
+        let name = match (release, input) {
+            (17, Input::Chars) => "<parameter0>",
+            (17, _) => "<parameter1>",
+            (_, Input::Chars) => "value",
+            (_, Input::HighBytes) => "ascii",
+            (_, Input::CodePoints) => "codePoints",
+        };
+        let detail = format!("Cannot read the array length because \"{name}\" is null");
+        let message = W::Call(concat::word(&detail, linker));
+        exceptions::throw_new_with_message(null, message, code);
+    } else {
+        code.extend(exceptions::throw_new(null));
+    }
+    code.extend([
+        W::End,
+        W::LocalGet(1),
+        W::RefCastNonNull(HeapType::Concrete(array)),
+        W::ArrayLen,
+        W::LocalSet(length),
+        W::LocalGet(offset),
+        W::LocalGet(length),
+        W::I32GtU,
+        W::LocalGet(count),
+        W::LocalGet(length),
+        W::LocalGet(offset),
+        W::I32Sub,
+        W::I32GtU,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    if release == 8 {
+        code.extend([
+            W::LocalGet(offset),
+            W::LocalGet(count),
+            W::I32Add,
+            W::LocalSet(length),
+        ]);
+        throw_indices(
+            [string, chars],
+            &[("String index out of range: ", length)],
+            linker,
+            code,
+        );
+    } else if release <= 17 {
+        throw_indices(
+            [string, chars],
+            &[("offset ", offset), (", count ", count), (", length ", length)],
+            linker,
+            code,
+        );
+    } else {
+        throw_indices(
+            [string, chars],
+            &[
+                ("Range [", offset),
+                (", ", offset),
+                (" + ", count),
+                (") out of bounds for length ", length),
+            ],
+            linker,
+            code,
+        );
+    }
+    code.push(W::End);
 }

@@ -1,6 +1,7 @@
 use std::io::{Read, Seek};
 
 pub(in crate::wasm::bytecode) mod array;
+pub(super) mod traversal;
 
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};

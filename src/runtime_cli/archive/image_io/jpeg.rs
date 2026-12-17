@@ -3,6 +3,25 @@
 use super::super::object::Payload;
 use super::*;
 
+pub(super) fn push_packed(out: &mut Vec<u8>, pixel: i32, kind: i32, order: [usize; 3], luma: bool) {
+    let (shift, green_mask) = if kind == 8 { (11, 63) } else { (10, 31) };
+    let samples = [(pixel >> shift) & 31, (pixel >> 5) & green_mask, pixel & 31];
+    let max = [31, green_mask, 31];
+    let scale = |v: i32, limit: i32| ((v * 255 + limit / 2) / limit) as u8;
+    if luma {
+        let src = order[0];
+        out.push(scale(samples[src], max[src]));
+        return;
+    }
+    // JPEGImageWriter keeps the original sample sizes for a full permutation.
+    // Keep source scaling if a green sample would exceed a five-bit slot.
+    let overflow = samples[1] > 31 && order[1] != 1;
+    for (dst, src) in order.into_iter().enumerate() {
+        out.push(scale(samples[src], max[if overflow { src } else { dst }]));
+    }
+    out.push(255);
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,

@@ -126,7 +126,14 @@ impl Method {
             }
             Self::SubscribeBytes => {
                 subscribe_bytes(class, linker, &mut code)?;
-                locals.extend([PAYLOAD, ValType::I32, ValType::I32, ValType::I32, PAYLOAD]);
+                locals.extend([
+                    PAYLOAD,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    PAYLOAD,
+                    ValType::I32,
+                ]);
             }
             Self::ByteDemand => {
                 byte_demand(class, linker, &mut code)?;
@@ -216,7 +223,6 @@ const CHUNKS: u32 = 1;
 const PHASE: u32 = 2;
 const CURSOR: u32 = 3;
 const LIMIT: u32 = 4;
-const CHUNK_SIZE: i32 = 16 * 1024;
 
 fn subscribe_bytes<R: Read + Seek>(
     class: u32,
@@ -228,6 +234,9 @@ fn subscribe_bytes<R: Read + Seek>(
     const LEFT: u32 = 4;
     const SIZE: u32 = 5;
     const COPY: u32 = 6;
+    const CAPACITY: u32 = 7;
+    code.extend(super::emit::buffer_size(linker));
+    code.push(W::LocalSet(CAPACITY));
     nonnull(1, linker, code);
     let bytes = linker.classes.load("[B")?;
     let chunks = linker.classes.load("[[B")?;
@@ -238,9 +247,11 @@ fn subscribe_bytes<R: Read + Seek>(
     code.extend(field(class, 2));
     code.extend([
         W::LocalTee(LEFT),
-        W::I32Const(CHUNK_SIZE - 1),
+        W::LocalGet(CAPACITY),
+        W::I32Const(1),
+        W::I32Sub,
         W::I32Add,
-        W::I32Const(CHUNK_SIZE),
+        W::LocalGet(CAPACITY),
         W::I32DivU,
         W::ArrayNewDefault(chunks),
         W::LocalSet(SNAPSHOT),
@@ -250,9 +261,9 @@ fn subscribe_bytes<R: Read + Seek>(
         W::I32Eqz,
         W::BrIf(1),
         W::LocalGet(LEFT),
-        W::I32Const(CHUNK_SIZE),
+        W::LocalGet(CAPACITY),
         W::LocalGet(LEFT),
-        W::I32Const(CHUNK_SIZE),
+        W::LocalGet(CAPACITY),
         W::I32LtU,
         W::Select,
         W::LocalTee(SIZE),
@@ -275,7 +286,7 @@ fn subscribe_bytes<R: Read + Seek>(
         W::LocalGet(SNAPSHOT),
         cast(chunks),
         W::LocalGet(OFFSET),
-        W::I32Const(CHUNK_SIZE),
+        W::LocalGet(CAPACITY),
         W::I32DivU,
         W::LocalGet(COPY),
         W::ArraySet(chunks),

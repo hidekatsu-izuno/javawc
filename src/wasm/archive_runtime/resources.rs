@@ -5,7 +5,7 @@ mod index;
 mod jar_urls;
 mod transfer;
 pub(crate) use archive::{is_archive, nested};
-pub(crate) use archive::{virtualize, virtualize_root};
+pub(crate) use archive::virtualize;
 pub use transfer::{Destination, Transfer};
 
 use crate::java::{

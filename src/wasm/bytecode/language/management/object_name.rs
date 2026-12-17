@@ -273,7 +273,7 @@ fn parse<R: Read + Seek>(
     Ok(locals.into_iter().chain(FIELDS.iter().copied()).collect())
 }
 
-pub(super) fn known<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn known<R: Read + Seek>(
     name: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,

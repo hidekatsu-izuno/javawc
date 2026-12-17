@@ -23,7 +23,7 @@ macro_rules! primitives{
     ($(($kind:ident,$name:literal,$size:literal,$desc:literal)),*)=>{
         impl Class{
             pub(in crate::wasm::bytecode) const ALL:&'static [Self]=&[
-                Segment,Heap,Scope,HeapScope,Layout,Value,Arena,Allocator,ArenaImpl,SliceAllocator,Padding,PaddingImpl,Sequence,SequenceImpl,Group,Struct,Union,StructImpl,UnionImpl,Path,PathImpl,Descriptor,DescriptorImpl,Address,AddressImpl,AddressEntry,CleanupEntry,AutoCleanup,LiveEntry,SegmentSplit,$(Of($kind),Impl($kind)),*
+                Segment,Heap,Scope,HeapScope,Layout,Value,Arena,Allocator,ArenaImpl,SliceAllocator,Padding,PaddingImpl,Sequence,SequenceImpl,Group,Struct,Union,StructImpl,UnionImpl,Path,PathImpl,Descriptor,DescriptorImpl,Address,AddressImpl,AddressEntry,CleanupEntry,AutoCleanup,LiveEntry,SegmentSplit,NativeLinker,NativeLinkerImpl,LinkOption,OptionImpl,Lookup,LookupChain,EmptyLookup,$(Of($kind),Impl($kind)),*
             ];
         }
         const TYPES:&[Info]=&[$(Info{

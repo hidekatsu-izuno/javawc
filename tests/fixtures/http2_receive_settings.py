@@ -14,7 +14,20 @@ def frame(kind, flags, stream, payload=b""):
 
 
 def selected(payload):
-    return {kind: value for kind, value in sorted(iter_unpack("!HI", payload)) if kind in (4, 5)}
+    return {kind: value for kind, value in sorted(iter_unpack("!HI", payload)) if kind in (1, 2, 3, 4, 5)}
+
+
+def table_update(size):
+    # HPACK dynamic table size update with a five-bit integer prefix.
+    if size < 31:
+        return bytes([0x20 | size])
+    encoded = bytearray([0x3f])
+    size -= 31
+    while size >= 128:
+        encoded.append(0x80 | (size & 127))
+        size >>= 7
+    encoded.append(size)
+    return bytes(encoded)
 
 
 class Peer(http.server.BaseHTTPRequestHandler):
@@ -64,7 +77,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         # frame limit and a sufficient stream window to be usable by the peer.
         length = min(settings.get(4, 65535), settings.get(5, 16384), 32768)
         response = b"a" + b"b" * (length - 2) + b"z"
-        self.wfile.write(frame(1, 4, stream, b"\x88") + frame(0, 1, stream, response))
+        headers = table_update(settings.get(1, 4096)) + b"\x88"
+        self.wfile.write(frame(1, 4, stream, headers) + frame(0, 1, stream, response))
         # Closing directly after END_STREAM can race OpenJDK's delivery.
         self.server.finished.wait(1)
 

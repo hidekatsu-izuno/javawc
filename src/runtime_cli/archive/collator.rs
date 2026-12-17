@@ -162,7 +162,7 @@ fn table(id: i32, release: i32) -> Result<&'static Table> {
         .context("unknown collation table")
 }
 
-fn data(release: i32) -> Result<&'static Data> {
+pub(super) fn data(release: i32) -> Result<&'static Data> {
     let version = match release {
         8 => JavaVersion::Java8,
         11 => JavaVersion::Java11,

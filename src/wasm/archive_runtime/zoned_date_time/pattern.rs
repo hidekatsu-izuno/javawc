@@ -1,9 +1,17 @@
-//! Pattern-based ISO chronology date-time formatting.
+//! Pattern-based date-time formatting.
 
 use super::*;
+use crate::wasm::archive_runtime::chrono::Field as ChronoField;
 
 mod builder;
+pub(super) mod calendar_date;
+mod day_period;
+pub use day_period::DayPeriods;
+mod labels;
+pub use labels::CalendarLabels;
 mod layout;
+mod localized_week;
+use super::super::chrono::week;
 mod offset;
 mod preset;
 mod resolved;
@@ -11,19 +19,52 @@ mod resolved;
 pub use layout::{Layout, Plan};
 pub use preset::Preset;
 
-pub use builder::LookupEntry;
-pub use resolved::Resolved;
+pub use builder::{LookupEntry, Selector};
+pub use resolved::{Remaining, Resolved};
 
 pub const DATE: i32 = 1;
 pub const TIME: i32 = 2;
 pub const ZONE: i32 = 4;
 pub const OFFSET: i32 = 8;
+pub const INSTANT: i32 = 1 << 17;
 // Partial dates share LocalDate storage, but do not expose the filler fields.
 pub const YEAR_ONLY: i32 = 16;
 pub const YEAR_MONTH: i32 = 32;
 pub const MONTH_DAY: i32 = 64;
 
+pub const MINGUO: i32 = 128;
+pub const THAI: i32 = 256;
+pub const JAPANESE: i32 = 512;
+pub const HIJRAH: i32 = 1024;
+// The guest owns application calendars. It resolves their raw parse fields
+// and supplies the requested date fields when formatting.
+pub const APPLICATION: i32 = 2048;
+// Providers select a name table independently of their arithmetic.
+pub const TEXT_SHIFT: u32 = 5;
+pub const UNKNOWN_TEXT: i32 = 1 << 16;
+pub const TEXT_CALENDAR: i32 = (CALENDAR << TEXT_SHIFT) | UNKNOWN_TEXT;
+
+fn text_calendar(mask: i32) -> i32 {
+    if mask & APPLICATION != 0 {
+        (mask & TEXT_CALENDAR) >> TEXT_SHIFT
+    } else {
+        mask & CALENDAR
+    }
+}
+pub const CALENDAR: i32 = MINGUO | THAI | JAPANESE | HIJRAH;
+
+use crate::wasm::archive_runtime::chrono::{hijrah, japanese, shifted};
+fn calendar(available: i32) -> Option<i32> {
+    match available & CALENDAR {
+        MINGUO => Some(shifted::MINGUO),
+        THAI => Some(shifted::THAI),
+        _ => None,
+    }
+}
+
 pub struct Names<'a> {
+    pub week: week::Rule,
+    pub calendar_eras: CalendarLabels,
     pub eras: [&'a [&'a str]; 6],
     pub narrow_months: [&'a [&'a str]; 2],
     pub narrow_weekdays: [&'a [&'a str]; 2],
@@ -36,13 +77,38 @@ pub struct Names<'a> {
     pub weekdays: &'a [&'a str],
     pub short_weekdays: &'a [&'a str],
     pub offset_prefix: &'a str,
+    pub periods: Option<&'a DayPeriods>,
     pub am_pm: &'a [&'a str],
 }
 
 #[derive(Clone, Default)]
 pub struct Pattern {
+    pub decimal: Option<[u16; 4]>,
+    pub iso_week: bool,
     parts: Vec<Part>,
     open: Vec<usize>,
+    custom_count: usize,
+}
+
+#[derive(Default)]
+pub struct RenderCursor {
+    output: Vec<u16>,
+    checkpoints: Vec<(usize, usize)>,
+    index: usize,
+}
+
+pub enum RenderStep {
+    Field(usize, bool),
+    CalendarField {
+        field: ChronoField,
+        optional: bool,
+        reduced: bool,
+        text: bool,
+    },
+    CalendarLabels,
+    Week(week::Field, bool, bool),
+    Error(String, bool),
+    Done(Vec<u16>),
 }
 
 #[derive(Clone)]
@@ -54,9 +120,11 @@ enum Part {
     Literal(Vec<u16>),
     Insensitive(bool),
     Field(Field, usize),
+    Week(week::Field, usize),
     Boundary,
-    Number(builder::Number),
-    Lookup(std::sync::Arc<builder::TextLookup>),
+    Number(Selector, builder::Number),
+    Lookup(Selector, std::sync::Arc<builder::TextLookup>),
+    Instant(i32),
     IsoTime,
     IsoOffset {
         require_minutes: bool,
@@ -78,6 +146,7 @@ enum Field {
     ClockHourOfHalfDay,
     HourOfHalfDay,
     AmPm,
+    Period,
     Minute,
     Second,
     Fraction,
@@ -85,18 +154,80 @@ enum Field {
     Offset(u8),
 }
 
+const ASCII_DECIMAL: [u16; 4] = [48, 43, 45, 46];
+
+fn localize(unit: u16, style: [u16; 4]) -> u16 {
+    match unit {
+        48..=57 => style[0].wrapping_add(unit - 48),
+        43 => style[1],
+        45 => style[2],
+        46 => style[3],
+        _ => unit,
+    }
+}
+
+// Numeric parsers use ASCII units. Preserve UTF-16 positions and reject
+// ASCII symbols replaced by the style. Literal and text parts use the original.
+fn normalize(unit: u16, style: [u16; 4]) -> u16 {
+    let digit = unit.wrapping_sub(style[0]);
+    if digit < 10 {
+        return digit + 48;
+    }
+    for i in 1..4 {
+        if unit == style[i] {
+            return ASCII_DECIMAL[i];
+        }
+    }
+    match unit {
+        48..=57 | 43 | 45 | 46 => 0xffff,
+        _ => unit,
+    }
+}
+
+impl Part {
+    fn numeric(&self) -> bool {
+        match self {
+            Part::Number(..) | Part::IsoTime | Part::Week(..) => true,
+            Part::Field(Field::Month(_), n) => *n <= 2,
+            Part::Field(
+                Field::Zone(_)
+                | Field::Offset(_)
+                | Field::Era(_)
+                | Field::Weekday(_)
+                | Field::AmPm
+                | Field::Period,
+                _,
+            ) => false,
+            Part::Field(..) => true,
+            _ => false,
+        }
+    }
+}
+
 impl Pattern {
+    pub fn append_instant(&mut self, precision: i32) {
+        self.parts.push(Part::Instant(precision));
+    }
+
+    pub fn has_week_fields(&self) -> bool {
+        self.parts.iter().any(|part| matches!(part, Part::Week(..)))
+    }
+
     // Localized formatters defer pattern resolution failures until use.
     pub fn localized(template: &str) -> Self {
         Self::compile(&template.encode_utf16().collect::<Vec<_>>()).unwrap_or_else(|error| Self {
             parts: vec![Part::Invalid(error)],
-            open: Vec::new(),
+            ..Self::default()
         })
     }
 
     pub fn compile(pattern: &[u16]) -> Result<Self, String> {
+        Self::compile_for(pattern, 25)
+    }
+
+    pub fn compile_for(pattern: &[u16], release: i32) -> Result<Self, String> {
         let mut compiled = Self::default();
-        compiled.append_pattern(pattern)?;
+        compiled.append_for(pattern, release)?;
         compiled.close_optionals();
         Ok(compiled)
     }
@@ -134,6 +265,10 @@ impl Pattern {
     }
 
     pub fn append_pattern(&mut self, pattern: &[u16]) -> Result<(), String> {
+        self.append_for(pattern, 25)
+    }
+
+    pub fn append_for(&mut self, pattern: &[u16], release: i32) -> Result<(), String> {
         let mut literal = Vec::new();
         let mut input = pattern;
         let mut quoted = false;
@@ -154,16 +289,52 @@ impl Pattern {
                 let count = repeated + 1;
                 self.append_literal(std::mem::take(&mut literal));
                 let field = match letter {
+                    b'Y' if count <= 19 => {
+                        self.parts
+                            .push(Part::Week(week::Field::WeekBasedYear, count));
+                        continue;
+                    }
+                    b'w' if count <= 2 => {
+                        self.parts.push(Part::Week(week::Field::WeekBased, count));
+                        continue;
+                    }
+                    b'W' if count == 1 => {
+                        self.parts.push(Part::Week(week::Field::Month, count));
+                        continue;
+                    }
+                    b'e' | b'c' if count == 1 || (letter == b'e' && count == 2) => {
+                        self.parts.push(Part::Week(week::Field::Day, count));
+                        continue;
+                    }
+                    b'c' if count == 2 => return Err(r#"Invalid pattern "cc""#.into()),
+                    b'F' if count == 1 => {
+                        self.append_value(ChronoField::AlignedDayOfWeekInMonth, None)?;
+                        continue;
+                    }
                     b'G' if count <= 5 => Field::Era(false),
                     b'y' | b'u' if count <= 19 => Field::Year(letter == b'y'),
                     b'M' | b'L' if count <= 5 => Field::Month(letter == b'L'),
+                    b'D' if count <= 3 => {
+                        let field = crate::wasm::archive_runtime::chrono::Field::DayOfYear;
+                        if count == 2 && release >= 9 {
+                            self.parts
+                                .push(Part::Number(field.into(), builder::Number::DayOfYear));
+                        } else {
+                            self.append_value(field, (count > 1).then_some(count as i32))?;
+                        }
+                        continue;
+                    }
                     b'd' if count <= 2 => Field::Day,
                     b'c' if (3..=5).contains(&count) => Field::Weekday(true),
-                    b'E' if count <= 5 => Field::Weekday(false),
+                    b'e' | b'E' if count <= 5 => Field::Weekday(false),
                     b'H' if count <= 2 => Field::Hour,
                     b'k' if count <= 2 => Field::ClockHourOfDay,
                     b'h' if count <= 2 => Field::ClockHourOfHalfDay,
                     b'K' if count <= 2 => Field::HourOfHalfDay,
+                    b'B' if release >= 17 => match count {
+                        1 | 4 | 5 => Field::Period,
+                        _ => return Err("Wrong number of pattern letters: B".into()),
+                    },
                     b'a' if count == 1 => Field::AmPm,
                     b'm' if count <= 2 => Field::Minute,
                     b's' if count <= 2 => Field::Second,
@@ -171,8 +342,9 @@ impl Pattern {
                     b'z' if count <= 4 => Field::Zone(false),
                     b'V' if count == 2 => Field::Zone(true),
                     b'X' | b'x' | b'Z' if count <= 5 => Field::Offset(letter),
-                    b'G' | b'y' | b'u' | b'M' | b'L' | b'd' | b'E' | b'H' | b'k' | b'h' | b'K'
-                    | b'a' | b'm' | b's' | b'S' | b'z' | b'X' | b'x' | b'Z' => {
+                    b'Y' | b'w' | b'W' | b'e' | b'c' | b'F' | b'G' | b'y' | b'u' | b'M' | b'L'
+                    | b'd' | b'D' | b'E' | b'H' | b'k' | b'h' | b'K' | b'a' | b'm' | b's'
+                    | b'S' | b'z' | b'X' | b'x' | b'Z' => {
                         return Err(format!("Too many pattern letters: {}", char::from(letter)));
                     }
                     b'V' => return Err("Pattern letter count must be 2: V".into()),
@@ -214,40 +386,153 @@ impl Pattern {
         names: &Names<'_>,
         release: i32,
     ) -> Result<Vec<u16>, (String, bool)> {
-        let mut output = Vec::new();
-        let mut checkpoints = Vec::new();
-        let mut index = 0;
-        while index < self.parts.len() {
-            match &self.parts[index] {
+        self.format_fields(
+            value,
+            available,
+            &Remaining::default(),
+            zone,
+            names,
+            release,
+        )
+    }
+
+    pub fn format_fields(
+        &self,
+        value: DateTime,
+        available: i32,
+        remaining: &Remaining,
+        zone: Option<&str>,
+        names: &Names<'_>,
+        release: i32,
+    ) -> Result<Vec<u16>, (String, bool)> {
+        let mut cursor = RenderCursor::default();
+        match self.advance(
+            &mut cursor,
+            value,
+            available,
+            remaining,
+            zone,
+            names,
+            release,
+            None,
+        ) {
+            RenderStep::Done(text) => Ok(text),
+            RenderStep::Error(message, unsupported) => Err((message, unsupported)),
+            RenderStep::Field(..)
+            | RenderStep::CalendarField { .. }
+            | RenderStep::Week(..)
+            | RenderStep::CalendarLabels => Err(("Unsupported field: TemporalField".into(), true)),
+        }
+    }
+
+    // Stop before each application callback. Never hold a host lock while
+    // executing Java code, which may reenter the same formatter.
+    pub fn advance(
+        &self,
+        cursor: &mut RenderCursor,
+        value: DateTime,
+        available: i32,
+        remaining: &Remaining,
+        zone: Option<&str>,
+        names: &Names<'_>,
+        release: i32,
+        mut reply: Option<Option<i64>>,
+    ) -> RenderStep {
+        if available & (JAPANESE | DATE) == JAPANESE | DATE
+            && japanese::supported(value.local().0).is_err()
+        {
+            return RenderStep::Error(japanese::MINIMUM.into(), false);
+        }
+        if available & (HIJRAH | DATE) == HIJRAH | DATE
+            && let Err(e) = hijrah::parts(value.local().0)
+        {
+            return RenderStep::Error(e.message, false);
+        }
+        let RenderCursor {
+            output,
+            checkpoints,
+            index,
+        } = cursor;
+        while *index < self.parts.len() {
+            match &self.parts[*index] {
                 Part::Start(span) => checkpoints.push((index.saturating_add(*span), output.len())),
                 Part::End => {
                     checkpoints.pop();
                 }
                 part => {
-                    if let Err(error) = part.render(
-                        &mut output,
+                    let custom = match part {
+                        Part::Lookup(Selector::Custom(slot), _)
+                        | Part::Number(Selector::Custom(slot), _) => {
+                            let Some(value) = reply.take() else {
+                                return RenderStep::Field(*slot, !checkpoints.is_empty());
+                            };
+                            value
+                        }
+                        Part::Week(field, width) if available & APPLICATION != 0 => {
+                            let Some(value) = reply.take() else {
+                                return RenderStep::Week(
+                                    *field,
+                                    !checkpoints.is_empty(),
+                                    matches!(field, week::Field::WeekBasedYear) && *width == 2,
+                                );
+                            };
+                            value
+                        }
+                        _ if available & APPLICATION != 0
+                            && let Some(field) = part.calendar_field() =>
+                        {
+                            let Some(value) = reply.take() else {
+                                return RenderStep::CalendarField {
+                                    field,
+                                    optional: !checkpoints.is_empty(),
+                                    reduced: matches!(part, Part::Field(Field::Year(_), 2)),
+                                    text: part.calendar_text(),
+                                };
+                            };
+                            value
+                        }
+                        Part::Field(Field::AmPm, _)
+                            if available & (APPLICATION | TIME) == APPLICATION | TIME =>
+                        {
+                            // Time comes from the original accessor, not the provider date.
+                            if reply.take().is_none() {
+                                return RenderStep::CalendarLabels;
+                            }
+                            None
+                        }
+                        _ => None,
+                    };
+                    let begin = output.len();
+                    if let Err((message, missing)) = part.render(
+                        output,
                         value,
                         available,
+                        remaining,
                         zone,
                         names,
                         release,
                         !checkpoints.is_empty(),
+                        custom,
                     ) {
-                        // Only a missing field suppresses the enclosing optional.
-                        if error.1
-                            && let Some((end, length)) = checkpoints.pop()
-                        {
+                        if missing && let Some((end, length)) = checkpoints.pop() {
                             output.truncate(length);
-                            index = end;
+                            *index = end;
                             continue;
                         }
-                        return Err(error);
+                        return RenderStep::Error(message, missing);
+                    }
+                    if let Some(style) = self.decimal
+                        && part.numeric()
+                    {
+                        for unit in &mut output[begin..] {
+                            *unit = localize(*unit, style);
+                        }
                     }
                 }
             }
-            index += 1;
+            *index += 1;
         }
-        Ok(output)
+        RenderStep::Done(std::mem::take(output))
     }
 
     pub fn parse(
@@ -257,8 +542,9 @@ impl Pattern {
         override_zone: Option<&str>,
         release: i32,
         resolver: Resolver,
+        calendar: i32,
     ) -> Result<(DateTime, Option<String>), ParseError> {
-        self.parse_fields(text, names, false, release)?
+        self.parse_fields(text, names, false, release, calendar)?
             .zoned(override_zone, release, resolver)
     }
 
@@ -270,8 +556,14 @@ impl Pattern {
         insensitive: bool,
         release: i32,
         resolver: Resolver,
+        calendar: i32,
     ) -> Result<Resolved, ParseError> {
-        self.parse_fields(text, names, insensitive, release)?
+        if calendar & APPLICATION != 0 {
+            return Ok(self
+                .parse_fields(text, names, insensitive, release, calendar)?
+                .application_fields(override_zone));
+        }
+        self.parse_fields(text, names, insensitive, release, calendar)?
             .resolve(override_zone, release, resolver)
     }
 
@@ -281,7 +573,7 @@ impl Pattern {
         names: &Names<'_>,
         release: i32,
     ) -> Result<(Option<Resolved>, usize), ParseError> {
-        let (parsed, length) = self.read_prefix(text, names, false, release)?;
+        let (parsed, length) = self.read_prefix(text, names, false, release, 0)?;
         Ok((parsed.resolve(None, release, Resolver::Smart).ok(), length))
     }
 
@@ -291,8 +583,9 @@ impl Pattern {
         names: &Names<'_>,
         insensitive: bool,
         release: i32,
+        calendar: i32,
     ) -> Result<Parsed, ParseError> {
-        let (fields, length) = self.read_prefix(text, names, insensitive, release)?;
+        let (fields, length) = self.read_prefix(text, names, insensitive, release, calendar)?;
         if length != text.len() {
             return Err(ParseError::trailing(length));
         }
@@ -303,59 +596,182 @@ impl Pattern {
         &self,
         text: &[u16],
         names: &Names<'_>,
-        mut insensitive: bool,
+        insensitive: bool,
         release: i32,
+        calendar: i32,
     ) -> Result<(Parsed, usize), ParseError> {
-        let mut parser = Parser { text, position: 0 };
-        let mut fields = Parsed::default();
-        let mut checkpoints = Vec::new();
-        let mut index = 0;
-        while index < self.parts.len() {
-            match &self.parts[index] {
-                Part::Start(span) => {
-                    checkpoints.push((index.saturating_add(*span), parser.position, fields.clone()))
-                }
+        let mut state = ParseCursor::new(insensitive, calendar);
+        self.read_parts(&mut state, text, names, release, false, None)?;
+        Ok((state.fields, state.position))
+    }
+
+    // Pause only at a text field actually reached by the parser. Optional
+    // rollback restores fields and input position, never application calls.
+    fn read_parts(
+        &self,
+        state: &mut ParseCursor,
+        text: &[u16],
+        names: &Names<'_>,
+        release: i32,
+        provider: bool,
+        mut labels: Option<i32>,
+    ) -> Result<(), ParseError> {
+        let numeric = self.decimal.map(|style| {
+            text.iter()
+                .map(|&u| normalize(u, style))
+                .collect::<Vec<_>>()
+        });
+        let mut parser = Parser {
+            text,
+            position: state.position,
+        };
+        while state.index < self.parts.len() {
+            match &self.parts[state.index] {
+                Part::Start(span) => state.checkpoints.push((
+                    state.index.saturating_add(*span),
+                    parser.position,
+                    state.fields.clone(),
+                )),
                 Part::End => {
-                    checkpoints.pop();
+                    state.checkpoints.pop();
                 }
                 part => {
+                    if provider && part.calendar_text() {
+                        let Some(mask) = labels.take() else { break };
+                        state.fields.calendar = APPLICATION | (mask & TEXT_CALENDAR);
+                    }
+                    parser.text = if part.numeric() {
+                        numeric.as_deref().unwrap_or(text)
+                    } else {
+                        text
+                    };
                     if let Err(error) = part.read(
                         &mut parser,
-                        &mut fields,
-                        &self.parts[index + 1..],
+                        &mut state.fields,
+                        &self.parts[state.index + 1..],
                         names,
-                        &mut insensitive,
+                        &mut state.insensitive,
                         release,
                     ) {
                         // Case directives are parser settings, not parsed field values.
                         if error.cause.is_none()
-                            && let Some((end, position, previous)) = checkpoints.pop()
+                            && let Some((end, position, previous)) = state.checkpoints.pop()
                         {
-                            fields = previous;
+                            state.fields = previous;
                             parser.position = position;
-                            index = end;
+                            state.index = end;
                             continue;
                         }
                         return Err(error);
                     }
                 }
             }
-            index += 1;
+            state.index += 1;
         }
-        Ok((fields, parser.position))
+        state.position = parser.position;
+        Ok(())
     }
 }
 
+struct ParseCursor {
+    index: usize,
+    position: usize,
+    insensitive: bool,
+    fields: Parsed,
+    checkpoints: Vec<(usize, usize, Parsed)>,
+}
+
+impl ParseCursor {
+    fn new(insensitive: bool, calendar: i32) -> Self {
+        Self {
+            index: 0,
+            position: 0,
+            insensitive,
+            fields: Parsed {
+                calendar,
+                ..Parsed::default()
+            },
+            checkpoints: Vec::new(),
+        }
+    }
+}
+
+pub const REQUEST_LABELS: i32 = -2;
+// Successful provider parse with localized fields in the result buffer.
+pub const PROVIDER_WEEKS: i32 = -3;
+
+pub struct ProviderParse {
+    text: Vec<u16>,
+    zone: Option<String>,
+    state: ParseCursor,
+}
+
+impl ProviderParse {
+    pub fn new(text: Vec<u16>, zone: Option<String>) -> Self {
+        Self {
+            text,
+            zone,
+            state: ParseCursor::new(false, APPLICATION),
+        }
+    }
+
+    pub fn text(&self) -> &[u16] {
+        &self.text
+    }
+
+    pub fn advance(
+        &mut self,
+        pattern: &Pattern,
+        names: &Names<'_>,
+        release: i32,
+        labels: Option<i32>,
+    ) -> Result<Option<Resolved>, ParseError> {
+        pattern.read_parts(&mut self.state, &self.text, names, release, true, labels)?;
+        if self.state.index < pattern.parts.len() {
+            return Ok(None);
+        }
+        if self.state.position != self.text.len() {
+            return Err(ParseError::trailing(self.state.position));
+        }
+        Ok(Some(
+            std::mem::take(&mut self.state.fields).application_fields(self.zone.as_deref()),
+        ))
+    }
+}
+
+fn remaining_value(fields: &[(ChronoField, i64)], key: ChronoField) -> Option<i64> {
+    fields.iter().find_map(|&(f, n)| (f == key).then_some(n))
+}
+
 impl Part {
+    fn calendar_text(&self) -> bool {
+        matches!(
+            self,
+            Part::Field(Field::Era(_) | Field::Weekday(_) | Field::AmPm, _)
+                | Part::Field(Field::Month(_), 3..=5)
+        )
+    }
+
+    fn calendar_field(&self) -> Option<ChronoField> {
+        let field = match self {
+            Part::Field(field, _) => field.attributes().1?,
+            Part::Number(Selector::Standard(f), _) | Part::Lookup(Selector::Standard(f), _) => *f,
+            _ => return None,
+        };
+        calendar_date::is_date(field).then_some(field)
+    }
+
     fn render(
         &self,
         output: &mut Vec<u16>,
         value: DateTime,
         available: i32,
+        remaining: &Remaining,
         zone: Option<&str>,
         names: &Names<'_>,
         release: i32,
         optional: bool,
+        custom: Option<i64>,
     ) -> Result<(), (String, bool)> {
         let (field, width) = match self {
             Part::Start(_) | Part::End => unreachable!(),
@@ -365,12 +781,35 @@ impl Part {
                 return Ok(());
             }
             Part::Insensitive(_) | Part::Boundary => return Ok(()),
-            Part::Lookup(table) => {
-                table.format(value, available, release, output)?;
+            Part::Lookup(field, table) => {
+                table.format(
+                    field.value(value, available, release, custom, &remaining.chrono)?,
+                    output,
+                );
                 return Ok(());
             }
-            Part::Number(number) => {
-                output.extend(number.format(value, available, release)?.encode_utf16());
+            Part::Number(field, number) => {
+                output.extend(
+                    number
+                        .format(
+                            field.value(value, available, release, custom, &remaining.chrono)?,
+                            *field,
+                        )?
+                        .encode_utf16(),
+                );
+                return Ok(());
+            }
+            Part::Instant(precision) => {
+                if available & INSTANT == 0
+                    && available & (DATE | TIME | OFFSET) != DATE | TIME | OFFSET
+                {
+                    return Err(("Unsupported field: InstantSeconds".into(), true));
+                }
+                let instant = crate::wasm::archive_runtime::instant::Instant {
+                    seconds: value.seconds,
+                    nanos: value.nanos,
+                };
+                output.extend(instant.format_precision(*precision).encode_utf16());
                 return Ok(());
             }
             Part::IsoTime | Part::Rfc1123 => {
@@ -414,20 +853,113 @@ impl Part {
                 }
                 return Ok(());
             }
+            Part::Week(field, width) => {
+                let n = if available & APPLICATION != 0 {
+                    custom.ok_or_else(|| (format!("Unsupported field: {}", field.name()), true))?
+                } else {
+                    localized_week::number(
+                        names.week,
+                        *field,
+                        value.local().0,
+                        available,
+                        remaining,
+                    )?
+                };
+                if matches!(field, week::Field::WeekBasedYear) {
+                    render_year(output, n, *width);
+                } else {
+                    output.extend(format!("{n:0w$}", w = *width).encode_utf16());
+                }
+                return Ok(());
+            }
             Part::Field(field, width) => (*field, *width),
         };
-        let (required, name, selector) = field.attributes();
-        if available & required == 0 {
+        let (required, key, selector) = field.attributes();
+        // A field that survived resolution is available only under its exact
+        // key. In particular Year does not imply YearOfEra or Era.
+        let provider = available & APPLICATION != 0 && required & DATE != 0;
+        let raw = if provider {
+            custom
+        } else if available & required == 0 {
+            key.and_then(|key| remaining_value(&remaining.chrono, key))
+        } else {
+            None
+        };
+        if (provider || available & required == 0) && raw.is_none() {
+            let name = key.map_or("ZoneId", ChronoField::label);
             if required == ZONE && !optional {
                 return Err(("Unable to extract ZoneId from temporal".into(), false));
             }
             return Err((format!("Unsupported field: {name}"), true));
         }
-        let number = value.field(selector);
+        let mut number = if let Some(number) = raw {
+            number
+        } else if available & HIJRAH != 0 && matches!(selector, YEAR | MONTH | DAY) {
+            let (y, m, d) = hijrah::parts(value.local().0).map_err(|e| (e.message, false))?;
+            match selector {
+                YEAR => y,
+                MONTH => m,
+                _ => d,
+            }
+        } else {
+            value.field(selector)
+        };
+        if raw.is_none() && selector == YEAR {
+            if let Some(kind) = calendar(available) {
+                number += shifted::year_shift(kind);
+            }
+        }
         match field {
+            // Non-ISO names use Calendar's empty UNDECIMBER slot.
+            Field::Month(_)
+                if width >= 3 && number == 13 && available & (CALENDAR | APPLICATION) != 0 => {}
+            Field::Month(_) if width >= 3 && !(1..=12).contains(&number) => {
+                // TextPrinterParser falls back to a number for unknown labels.
+                output.extend(number.to_string().encode_utf16());
+            }
+            Field::Era(true) if available & (CALENDAR | APPLICATION) == 0 => {
+                // A complete ISO date supplies the year, a partial parse the era.
+                let era = raw.unwrap_or_else(|| i64::from(number > 0));
+                output.extend(era.to_string().encode_utf16());
+            }
+            Field::Era(standalone) if available & APPLICATION != 0 => {
+                let labels = names.provider_eras(available, standalone, width, release);
+                if let Some(label) = usize::try_from(number)
+                    .ok()
+                    .and_then(|i| labels.get(i))
+                    .copied()
+                    .flatten()
+                {
+                    output.extend(label.encode_utf16());
+                } else {
+                    output.extend(number.to_string().encode_utf16());
+                }
+            }
             Field::Era(standalone) => {
-                let labels = names.era_names(standalone, width);
-                output.extend(labels[usize::from(number > 0)].encode_utf16());
+                let index = usize::from(number > 0);
+                let label = if available & HIJRAH != 0 {
+                    names
+                        .calendar_eras
+                        .date_era(9 * 6 + Names::era_style(standalone, width), release)
+                } else if available & JAPANESE != 0 {
+                    let slot = (raw.unwrap_or_else(|| japanese::era(value.local().0)) + 1) as usize
+                        * 6
+                        + Names::era_style(standalone, width);
+                    names.calendar_eras.date_era(slot, release)
+                } else if let Some(kind) = calendar(available) {
+                    let first = if kind == shifted::MINGUO { 5 } else { 7 };
+                    let slot = (first + index) * 6 + Names::era_style(standalone, width);
+                    names.calendar_eras.date_era(slot, release)
+                } else {
+                    names.era_names(standalone, width)[index]
+                };
+                output.extend(label.encode_utf16());
+            }
+            Field::Month(standalone) if width >= 3 && text_calendar(available) == HIJRAH => {
+                let label = names
+                    .calendar_eras
+                    .hijrah_month(Names::era_style(standalone, width), number as usize);
+                output.extend(label.encode_utf16());
             }
             Field::Month(standalone) if width >= 3 => {
                 let table = names.months(standalone, width);
@@ -438,28 +970,36 @@ impl Part {
                 output.extend(table[number as usize % 7 + 1].encode_utf16());
             }
             Field::Year(era) => {
-                let year = if era && number <= 0 {
+                let year = if raw.is_some() {
+                    number
+                } else if era && available & JAPANESE != 0 {
+                    japanese::year_of_era(value.local().0)
+                } else if era && number <= 0 {
                     1 - number
                 } else {
                     number
                 };
-                let magnitude = year.unsigned_abs();
-                let text = if width == 2 {
-                    format!("{:02}", magnitude % 100)
-                } else if year < 0 {
-                    format!("-{magnitude:0width$}")
-                } else if width >= 4 && magnitude.to_string().len() > width {
-                    format!("+{year}")
-                } else {
-                    format!("{year:0width$}")
-                };
-                output.extend(text.encode_utf16());
+                render_year(output, year, width);
             }
             Field::Fraction => {
-                let digits = value.nanos / 10_i32.pow((9 - width) as u32);
+                let digits = raw.unwrap_or(i64::from(value.nanos)) / 10_i64.pow((9 - width) as u32);
                 output.extend(format!("{digits:0width$}").encode_utf16());
             }
-            Field::AmPm => output.extend(names.am_pm[(number / 12) as usize].encode_utf16()),
+            Field::Period => {
+                let label = names
+                    .periods
+                    .and_then(|p| p.format(width, number / 60))
+                    .ok_or_else(|| ("Unsupported field: DayPeriod".to_string(), true))?;
+                output.extend(label.encode_utf16());
+            }
+            Field::AmPm => {
+                let index = raw.unwrap_or(number / 12);
+                if let Some(name) = names.am_pm.get(index as usize) {
+                    output.extend(name.encode_utf16());
+                } else {
+                    output.extend(index.to_string().encode_utf16());
+                }
+            }
             Field::ClockHourOfDay => {
                 let hour = if number == 0 { 24 } else { number };
                 output.extend(format!("{hour:0width$}").encode_utf16());
@@ -523,12 +1063,33 @@ impl Part {
             }
             Part::Invalid(message) => return Err(ParseError::invalid(message.clone())),
             Part::Boundary => return Ok(()),
-            Part::Lookup(table) => {
-                table.parse(parser, fields, insensitive, release)?;
+            Part::Lookup(field, table) => {
+                table.parse(*field, parser, fields, insensitive, release)?;
                 return Ok(());
             }
-            Part::Number(number) => {
-                number.parse(parser, following, fields, release)?;
+            Part::Number(field, number) => {
+                number.parse(*field, parser, following, fields, release)?;
+                return Ok(());
+            }
+            Part::Instant(precision) => {
+                use crate::wasm::archive_runtime::instant;
+                if *precision == 0 {
+                    return Err(ParseError::invalid(
+                        "Maximum width must be from 1 to 9 inclusive but was 0",
+                    ));
+                }
+                let (value, length, leap) =
+                    instant::parse_prefix(&parser.text[first..], release, *precision, insensitive)
+                        .map_err(|e| match e.kind {
+                            instant::ParseErrorKind::OffsetRange => ParseError::invalid(
+                                "Value out of range: Hour[0-23], Minute[0-59], Second[0-59]",
+                            ),
+                            _ => ParseError::syntax(first + e.index),
+                        })?;
+                fields.capture(ChronoField::InstantSeconds, value.seconds, first)?;
+                fields.capture(ChronoField::NanoOfSecond, i64::from(value.nanos), first)?;
+                fields.leap_second |= leap;
+                parser.position += length;
                 return Ok(());
             }
             Part::IsoTime => {
@@ -565,36 +1126,67 @@ impl Part {
                 fields.parse_rfc(parser, release)?;
                 return Ok(());
             }
+            Part::Week(field, width) => {
+                return localized_week::read(
+                    *field, *width, names.week, parser, fields, following, release,
+                );
+            }
             Part::Field(field, width) => (*field, *width),
         };
         let number_width = if width == 1 { 2 } else { width };
         match field {
             Field::Era(standalone) => {
-                let labels = names.era_names(standalone, width);
-                let era = parse_name(parser, labels, insensitive)?;
-                set(&mut fields.era, era as i64, first)?;
+                let era = if fields.calendar & APPLICATION != 0 {
+                    let labels = names.provider_eras(fields.calendar, standalone, width, release);
+                    let options = labels.map(|v| v.unwrap_or(""));
+                    if options.iter().enumerate().all(|(index, label)| {
+                        label.is_empty()
+                            || (label.len() == 1 && label.as_bytes()[0] == b'0' + index as u8)
+                    }) {
+                        read_year(parser, following, 1, 19, release)?
+                    } else {
+                        parse_name(parser, &options, insensitive)? as i64
+                    }
+                } else if fields.calendar == 0 && standalone {
+                    read_year(parser, following, 1, 19, release)?
+                } else if fields.calendar == 0 {
+                    parse_name(parser, names.era_names(standalone, width), insensitive)? as i64
+                } else {
+                    let (start, count, base) = match fields.calendar {
+                        JAPANESE => (0, 5, -1),
+                        MINGUO => (5, 2, 0),
+                        THAI => (7, 2, 0),
+                        HIJRAH => (9, 1, 1),
+                        _ => return Err(ParseError::syntax(first)),
+                    };
+                    let style = Names::era_style(standalone, width);
+                    let mut labels = [""; 5];
+                    for (n, label) in labels[..count].iter_mut().enumerate() {
+                        *label = names
+                            .calendar_eras
+                            .date_era((start + n) * 6 + style, release);
+                    }
+                    base + parse_name(parser, &labels[..count], insensitive)? as i64
+                };
+                set(&mut fields.era, era, first)?;
             }
             Field::Year(era) => {
-                let negative = width != 2 && parser.take(b'-');
-                let positive = !negative && width >= 4 && parser.take(b'+');
-                let digits = parser.position;
-                let max = if width == 2 {
-                    2
-                } else {
-                    reserved_width(parser, following, width, width.max(10), release)
-                };
-                let year =
-                    year_digits(parser, width, max).ok_or_else(|| ParseError::syntax(first))?;
-                let count = parser.position - digits;
-                if (negative && year == 0)
-                    || (width >= 4 && !negative && positive != (count > width))
-                {
-                    return Err(ParseError::syntax(first));
-                }
+                let year = read_year(parser, following, width, 10, release)?;
                 let year = if width == 2 {
-                    year + 2000
-                } else if negative {
-                    -year
+                    // Reduced years use 2000-01-01 converted to the effective
+                    // calendar, including its then-current year of era.
+                    let base = if fields.calendar == 0 || fields.calendar & APPLICATION != 0 {
+                        // Preserve the token for application_fields, which can
+                        // only evaluate the effective base date in the guest.
+                        fields.reduced[usize::from(era)] = true;
+                        2000
+                    } else {
+                        use crate::wasm::archive_runtime::chrono::Field as F;
+                        let f = if era { F::YearOfEra } else { F::Year };
+                        calendar_date::get(fields.calendar, release, epoch_day(2000, 1, 1), f)
+                            .ok_or_else(|| ParseError::syntax(first))?
+                    };
+                    base + (year - base).rem_euclid(100)
                 } else {
                     year
                 };
@@ -606,14 +1198,33 @@ impl Part {
                 set(slot, year, first)?;
             }
             Field::Month(standalone) if width >= 3 => {
-                let values = names.months(standalone, width);
-                let month = (parse_name(parser, values, insensitive)? + 1) as i64;
+                let hijrah;
+                let values = if text_calendar(fields.calendar) == HIJRAH {
+                    let style = Names::era_style(standalone, width);
+                    hijrah = std::array::from_fn::<_, 12, _>(|i| {
+                        names.calendar_eras.hijrah_month(style, i + 1)
+                    });
+                    &hijrah[..]
+                } else {
+                    names.months(standalone, width)
+                };
+                // Non-ISO text iterators require unambiguous labels. A
+                // duplicated narrow month switches the parser to numbers.
+                let month = if fields.calendar & APPLICATION != 0 && duplicate_labels(values) {
+                    read_year(parser, following, 1, 19, release)?
+                } else {
+                    (parse_name(parser, values, insensitive)? + 1) as i64
+                };
                 set(&mut fields.month, month, first)?;
             }
             Field::Weekday(standalone) => {
                 let values = names.weekdays(standalone, width);
                 let weekday = ((parse_name(parser, values, insensitive)? + 5) % 7 + 1) as i64;
                 set(&mut fields.weekday, weekday, first)?;
+            }
+            Field::Period => {
+                let periods = names.periods.ok_or_else(|| ParseError::syntax(first))?;
+                fields.period = Some(periods.parse(parser, width, insensitive)?);
             }
             Field::AmPm => {
                 let half_day = parse_name(parser, names.am_pm, insensitive)? as i64;
@@ -688,6 +1299,42 @@ impl Part {
     }
 }
 
+fn render_year(output: &mut Vec<u16>, year: i64, width: usize) {
+    let magnitude = year.unsigned_abs();
+    let text = if width == 2 {
+        format!("{:02}", magnitude % 100)
+    } else if year < 0 {
+        format!("-{magnitude:0width$}")
+    } else if width >= 4 && magnitude.to_string().len() > width {
+        format!("+{year}")
+    } else {
+        format!("{year:0width$}")
+    };
+    output.extend(text.encode_utf16());
+}
+fn read_year(
+    parser: &mut Parser<'_>,
+    following: &[Part],
+    width: usize,
+    max_width: usize,
+    release: i32,
+) -> Result<i64, ParseError> {
+    let first = parser.position;
+    let negative = width != 2 && parser.take(b'-');
+    let positive = !negative && width >= 4 && parser.take(b'+');
+    let digits = parser.position;
+    let max = if width == 2 {
+        2
+    } else {
+        reserved_width(parser, following, width, width.max(max_width), release)
+    };
+    let year = year_digits(parser, width, max).ok_or_else(|| ParseError::syntax(first))?;
+    let count = parser.position - digits;
+    if (negative && year == 0) || (width >= 4 && !negative && positive != (count > width)) {
+        return Err(ParseError::syntax(first));
+    }
+    Ok(if negative { -year } else { year })
+}
 fn year_digits(parser: &mut Parser<'_>, min: usize, max: usize) -> Option<i64> {
     let start = parser.position;
     let mut value = 0i64;
@@ -735,7 +1382,11 @@ fn reserved_width(
                 | Field::Second,
                 2,
             ) => Some(2),
-            Part::Number(number) => number.fixed_width(release),
+            // JDK 8 treated localized fields as independent parsers.
+            Part::Week(..) if release == 8 => None,
+            Part::Week(_, 2) => Some(2),
+            Part::Week(week::Field::Day | week::Field::Month, 1) => Some(1),
+            Part::Number(_, number) => number.fixed_width(release),
             _ => None,
         })
         .sum::<usize>();
@@ -767,36 +1418,85 @@ fn parse_zone(id: &str, insensitive: bool) -> Option<Zone> {
 }
 
 impl Field {
-    fn attributes(self) -> (i32, &'static str, i32) {
+    fn attributes(self) -> (i32, Option<ChronoField>, i32) {
         match self {
-            Self::Era(_) => (DATE | YEAR_ONLY | YEAR_MONTH, "Era", YEAR),
-            Self::Year(true) => (DATE | YEAR_ONLY | YEAR_MONTH, "YearOfEra", YEAR),
-            Self::Year(false) => (DATE | YEAR_ONLY | YEAR_MONTH, "Year", YEAR),
-            Self::Month(_) => (DATE | YEAR_MONTH | MONTH_DAY, "MonthOfYear", MONTH),
-            Self::Day => (DATE | MONTH_DAY, "DayOfMonth", DAY),
-            Self::Weekday(_) => (DATE, "DayOfWeek", WEEKDAY),
-            Self::Hour => (TIME, "HourOfDay", HOUR),
-            Self::ClockHourOfDay => (TIME, "ClockHourOfDay", HOUR),
-            Self::ClockHourOfHalfDay => (TIME, "ClockHourOfAmPm", HOUR),
-            Self::HourOfHalfDay => (TIME, "HourOfAmPm", HOUR),
-            Self::AmPm => (TIME, "AmPmOfDay", HOUR),
-            Self::Minute => (TIME, "MinuteOfHour", MINUTE),
-            Self::Second => (TIME, "SecondOfMinute", SECOND),
-            Self::Fraction => (TIME, "NanoOfSecond", 0),
-            Self::Zone(_) => (ZONE, "ZoneId", 0),
-            Self::Offset(_) => (OFFSET, "OffsetSeconds", 0),
+            Self::Era(_) => (DATE | YEAR_ONLY | YEAR_MONTH, Some(ChronoField::Era), YEAR),
+            Self::Year(true) => (
+                DATE | YEAR_ONLY | YEAR_MONTH,
+                Some(ChronoField::YearOfEra),
+                YEAR,
+            ),
+            Self::Year(false) => (DATE | YEAR_ONLY | YEAR_MONTH, Some(ChronoField::Year), YEAR),
+            Self::Month(_) => (
+                DATE | YEAR_MONTH | MONTH_DAY,
+                Some(ChronoField::MonthOfYear),
+                MONTH,
+            ),
+            Self::Day => (DATE | MONTH_DAY, Some(ChronoField::DayOfMonth), DAY),
+            Self::Weekday(_) => (DATE, Some(ChronoField::DayOfWeek), WEEKDAY),
+            Self::Hour => (TIME, Some(ChronoField::HourOfDay), HOUR),
+            Self::ClockHourOfDay => (TIME, Some(ChronoField::ClockHourOfDay), HOUR),
+            Self::ClockHourOfHalfDay => (TIME, Some(ChronoField::ClockHourOfAmPm), HOUR),
+            Self::HourOfHalfDay => (TIME, Some(ChronoField::HourOfAmPm), HOUR),
+            Self::Period => (TIME, Some(ChronoField::HourOfDay), SECOND_OF_DAY),
+            Self::AmPm => (TIME, Some(ChronoField::AmPmOfDay), HOUR),
+            Self::Minute => (TIME, Some(ChronoField::MinuteOfHour), MINUTE),
+            Self::Second => (TIME, Some(ChronoField::SecondOfMinute), SECOND),
+            Self::Fraction => (TIME, Some(ChronoField::NanoOfSecond), 0),
+            Self::Zone(_) => (ZONE, None, 0),
+            Self::Offset(_) => (OFFSET, Some(ChronoField::OffsetSeconds), 0),
         }
     }
 }
 
 impl<'a> Names<'a> {
-    fn era_names(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+    fn era_style(standalone: bool, width: usize) -> usize {
         let style = match width {
             4 => 0,
             5 => 4,
             _ => 2,
         };
-        self.eras[style + usize::from(standalone)]
+        style + usize::from(standalone)
+    }
+
+    // Calendar.ERA uses zero-based indices even for a provider with
+    // calendar type "japanese". Only JapaneseChronology shifts those values.
+    fn provider_eras(
+        &self,
+        flags: i32,
+        standalone: bool,
+        width: usize,
+        release: i32,
+    ) -> [Option<&'a str>; 6] {
+        let style = Self::era_style(standalone, width);
+        let mut labels = [None; 6];
+        let (offset, first, count) = match text_calendar(flags) {
+            0 => {
+                for (slot, label) in labels.iter_mut().zip(self.era_names(standalone, width)) {
+                    *slot = Some(*label);
+                }
+                return labels;
+            }
+            JAPANESE => (0, 1, 5),
+            MINGUO => (5, 0, 2),
+            THAI => (7, 0, 2),
+            HIJRAH => (9, 1, 1),
+            _ => return labels,
+        };
+        if first == 1 {
+            labels[0] = Some(self.calendar_eras.provider_zero(offset == 9, style));
+        }
+        for i in 0..count {
+            labels[first + i] = Some(
+                self.calendar_eras
+                    .date_era((offset + i) * 6 + style, release),
+            );
+        }
+        labels
+    }
+
+    fn era_names(&self, standalone: bool, width: usize) -> &'a [&'a str] {
+        self.eras[Self::era_style(standalone, width)]
     }
 
     pub fn months(&self, standalone: bool, width: usize) -> &'a [&'a str] {
@@ -828,6 +1528,13 @@ impl<'a> Names<'a> {
     }
 }
 
+fn duplicate_labels(options: &[&str]) -> bool {
+    options
+        .iter()
+        .enumerate()
+        .any(|(i, name)| !name.is_empty() && options[..i].contains(name))
+}
+
 fn parse_name(
     parser: &mut Parser<'_>,
     options: &[&str],
@@ -837,19 +1544,23 @@ fn parse_name(
     let (index, len) = options
         .iter()
         .enumerate()
-        .filter_map(|(index, text)| {
-            let text: Vec<_> = text.encode_utf16().collect();
-            if text.is_empty() {
-                return None;
-            }
-            let value = input.get(..text.len())?;
-            (value == text || insensitive && insensitive_eq(value, &text))
-                .then_some((index, text.len()))
-        })
+        .filter_map(|(index, text)| Some((index, match_label(input, text, insensitive)?)))
         .max_by_key(|&(_, len)| len)
         .ok_or_else(|| ParseError::syntax(parser.position))?;
     parser.position += len;
     Ok(index)
+}
+
+fn match_label(input: &[u16], text: &str, insensitive: bool) -> Option<usize> {
+    if text.is_empty() {
+        return None;
+    }
+    let len = text.encode_utf16().count();
+    let value = input.get(..len)?;
+    if value.iter().copied().eq(text.encode_utf16()) {
+        return Some(len);
+    }
+    (insensitive && insensitive_eq(value, &text.encode_utf16().collect::<Vec<_>>())).then_some(len)
 }
 
 fn insensitive_eq(left: &[u16], right: &[u16]) -> bool {
@@ -866,23 +1577,30 @@ fn insensitive_eq(left: &[u16], right: &[u16]) -> bool {
 
 #[derive(Clone, Default)]
 struct Parsed {
+    leap_second: bool,
+    reduced: [bool; 2],
+    calendar: i32,
+    week: Option<localized_week::Input>,
     year: Option<i64>,
     era: Option<i64>,
     year_of_era: Option<i64>,
     month: Option<i64>,
     day: Option<i64>,
+    ordinal: Option<i64>,
     weekday: Option<i64>,
     hour: Option<i64>,
     clock_hour_day: Option<i64>,
     clock_hour_half: Option<i64>,
     hour_half: Option<i64>,
     am_pm: Option<i64>,
+    period: Option<day_period::Interval>,
     minute: Option<i64>,
     second: Option<i64>,
     nanos: Option<i32>,
     zone: Option<Zone>,
     offset: Option<i32>,
     remaining: Vec<(super::super::chrono::Field, i64)>,
+    custom: Vec<(usize, i64, usize)>,
 }
 
 impl Parsed {

@@ -1,5 +1,6 @@
 //! JMX remote identity and notification values, independent of the transport.
 mod factory;
+pub(super) use factory::check_keys;
 mod server;
 use super::{Class, Class::*, builtin, notifications};
 use crate::{

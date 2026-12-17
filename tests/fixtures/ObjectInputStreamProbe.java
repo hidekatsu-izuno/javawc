@@ -92,7 +92,7 @@ public class ObjectInputStreamProbe {
                 + chunked.skip(237) + "/" + chunked.readUnsignedByte() + "/" + chunked.available());
     }
     private static void failures() throws Exception {
-        for (int mode = 0; mode < 7; mode++) {
+        for (int mode = 0; mode < 9; mode++) {
             try {
                 if (mode == 0) new ObjectInputStream(new ByteArrayInputStream(new byte[] {1, 2, 3, 4}));
                 if (mode == 1) new ObjectInputStream(new ByteArrayInputStream(new byte[] {(byte) 0xac, (byte) 0xed, 0}));
@@ -101,6 +101,9 @@ public class ObjectInputStreamProbe {
                 if (mode == 4) stream(0x77, 5, 1).readInt();
                 if (mode == 5) stream(0x65).available();
                 if (mode == 6) stream().readObject();
+                if (mode == 7) new ObjectInputStream(new ByteArrayInputStream(
+                        new byte[] {(byte) 0xab, (byte) 0xcd, (byte) 0xef, 0x09}));
+                if (mode == 8) stream(0xfa).readObject();
                 System.out.println("failure=" + mode + "/ok");
             } catch (IOException e) {
                 System.out.println("failure=" + mode + "/" + e.getClass().getName() + "/" + e.getMessage());

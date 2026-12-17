@@ -16,6 +16,9 @@ mod factory;
 mod factory_native;
 mod key_selection;
 mod interface_specs;
+mod cipher_specs;
+mod jsse;
+mod jce;
 mod security_interfaces;
 mod key_specs;
 mod matcher;
@@ -149,6 +152,30 @@ pub(super) enum Class {
     DhGenParameters,
     DhPublicSpec,
     DhPrivateSpec,
+    KeyGenerator,
+    KeyGeneratorSpi,
+    KeyAgreementSpi,
+    SecretKeyFactorySpi,
+    ExemptionMechanismSpi,
+    ExemptionMechanismException,
+    DecapsulateException,
+    KdfParameters,
+    KdfSpi,
+    KemSpi,
+    EncapsulatorSpi,
+    DecapsulatorSpi,
+    Encapsulated,
+    ChaCha20Spec,
+    OaepSpec,
+    PSource,
+    PSpecified,
+    Rc2Spec,
+    Rc5Spec,
+    HkdfSpec,
+    HkdfBuilder,
+    HkdfExpand,
+    HkdfExtract,
+    HkdfBoth,
     DesKeySpec,
     DesEdeKeySpec,
     PbeKeySpec,
@@ -159,6 +186,7 @@ pub(super) enum Class {
     SecretKey,
     SecretKeySpec,
     KeySpec,
+    AlgorithmConstraints,
     AlgorithmParameterSpec,
     AlgorithmParameters,
     InvalidParameterSpec,
@@ -179,6 +207,22 @@ pub(super) enum Class {
     XmlCanonicalImpl,
     XmlReference,
     XmlReferenceImpl,
+    XmlData,
+    XmlNodeSet,
+    XmlOctets,
+    XmlDereferencer,
+    XmlUriError,
+    XmlDomUri,
+    XmlTransformError,
+    XmlTransformService,
+    XmlManifest,
+    XmlManifestImpl,
+    XmlProperties,
+    XmlPropertiesImpl,
+    XmlProperty,
+    XmlPropertyImpl,
+    XmlObject,
+    XmlObjectImpl,
     XmlUriReference,
     XmlInfo,
     XmlInfoImpl,
@@ -216,6 +260,17 @@ pub(super) enum Class {
     DigestParameters,
     XmlDigest,
     NoMechanism,
+    HandshakeEvent,
+    HandshakeListener,
+    HttpsConnection,
+    DefaultVerifier,
+    HostnameVerifier,
+    KeyManagerSpi,
+    TrustManagerSpi,
+    SslContextSpi,
+    KeyStoreBuilderParams,
+    SslProtocolException,
+    SslConstants,
     SslContext,
     SslParameters,
     SslEngine,
@@ -471,6 +526,30 @@ impl Class {
         DhGenParameters,
         DhPublicSpec,
         DhPrivateSpec,
+        KeyGenerator,
+        KeyGeneratorSpi,
+        KeyAgreementSpi,
+        SecretKeyFactorySpi,
+        ExemptionMechanismSpi,
+        ExemptionMechanismException,
+        DecapsulateException,
+        KdfParameters,
+        KdfSpi,
+        KemSpi,
+        EncapsulatorSpi,
+        DecapsulatorSpi,
+        Encapsulated,
+        ChaCha20Spec,
+        OaepSpec,
+        PSource,
+        PSpecified,
+        Rc2Spec,
+        Rc5Spec,
+        HkdfSpec,
+        HkdfBuilder,
+        HkdfExpand,
+        HkdfExtract,
+        HkdfBoth,
         DesKeySpec,
         DesEdeKeySpec,
         PbeKeySpec,
@@ -481,6 +560,7 @@ impl Class {
         SecretKey,
         SecretKeySpec,
         KeySpec,
+        AlgorithmConstraints,
         AlgorithmParameterSpec,
         AlgorithmParameters,
         InvalidParameterSpec,
@@ -501,6 +581,22 @@ impl Class {
         XmlCanonicalImpl,
         XmlReference,
         XmlReferenceImpl,
+        XmlData,
+        XmlNodeSet,
+        XmlOctets,
+        XmlDereferencer,
+        XmlUriError,
+        XmlDomUri,
+        XmlTransformError,
+        XmlTransformService,
+        XmlManifest,
+        XmlManifestImpl,
+        XmlProperties,
+        XmlPropertiesImpl,
+        XmlProperty,
+        XmlPropertyImpl,
+        XmlObject,
+        XmlObjectImpl,
         XmlUriReference,
         XmlInfo,
         XmlInfoImpl,
@@ -538,6 +634,17 @@ impl Class {
         DigestParameters,
         XmlDigest,
         NoMechanism,
+        HandshakeEvent,
+        HandshakeListener,
+        HttpsConnection,
+        DefaultVerifier,
+        HostnameVerifier,
+        KeyManagerSpi,
+        TrustManagerSpi,
+        SslContextSpi,
+        KeyStoreBuilderParams,
+        SslProtocolException,
+        SslConstants,
         SslContext,
         SslParameters,
         SslEngine,
@@ -789,6 +896,30 @@ impl Class {
             DhGenParameters => "javax/crypto/spec/DHGenParameterSpec",
             DhPublicSpec => "javax/crypto/spec/DHPublicKeySpec",
             DhPrivateSpec => "javax/crypto/spec/DHPrivateKeySpec",
+            KeyGenerator => "javax/crypto/KeyGenerator",
+            KeyGeneratorSpi => "javax/crypto/KeyGeneratorSpi",
+            KeyAgreementSpi => "javax/crypto/KeyAgreementSpi",
+            SecretKeyFactorySpi => "javax/crypto/SecretKeyFactorySpi",
+            ExemptionMechanismSpi => "javax/crypto/ExemptionMechanismSpi",
+            ExemptionMechanismException => "javax/crypto/ExemptionMechanismException",
+            DecapsulateException => "javax/crypto/DecapsulateException",
+            KdfParameters => "javax/crypto/KDFParameters",
+            KdfSpi => "javax/crypto/KDFSpi",
+            KemSpi => "javax/crypto/KEMSpi",
+            EncapsulatorSpi => "javax/crypto/KEMSpi$EncapsulatorSpi",
+            DecapsulatorSpi => "javax/crypto/KEMSpi$DecapsulatorSpi",
+            Encapsulated => "javax/crypto/KEM$Encapsulated",
+            ChaCha20Spec => "javax/crypto/spec/ChaCha20ParameterSpec",
+            OaepSpec => "javax/crypto/spec/OAEPParameterSpec",
+            PSource => "javax/crypto/spec/PSource",
+            PSpecified => "javax/crypto/spec/PSource$PSpecified",
+            Rc2Spec => "javax/crypto/spec/RC2ParameterSpec",
+            Rc5Spec => "javax/crypto/spec/RC5ParameterSpec",
+            HkdfSpec => "javax/crypto/spec/HKDFParameterSpec",
+            HkdfBuilder => "javax/crypto/spec/HKDFParameterSpec$Builder",
+            HkdfExpand => "javax/crypto/spec/HKDFParameterSpec$Expand",
+            HkdfExtract => "javax/crypto/spec/HKDFParameterSpec$Extract",
+            HkdfBoth => "javax/crypto/spec/HKDFParameterSpec$ExtractThenExpand",
             DesKeySpec => "javax/crypto/spec/DESKeySpec",
             DesEdeKeySpec => "javax/crypto/spec/DESedeKeySpec",
             PbeKeySpec => "javax/crypto/spec/PBEKeySpec",
@@ -799,6 +930,7 @@ impl Class {
             SecretKey => "javax/crypto/SecretKey",
             SecretKeySpec => "javax/crypto/spec/SecretKeySpec",
             KeySpec => "java/security/spec/KeySpec",
+            AlgorithmConstraints => "java/security/AlgorithmConstraints",
             AlgorithmParameterSpec => "java/security/spec/AlgorithmParameterSpec",
             AlgorithmParameters => "java/security/AlgorithmParameters",
             InvalidParameterSpec => "java/security/spec/InvalidParameterSpecException",
@@ -819,6 +951,22 @@ impl Class {
             XmlCanonicalImpl => "javawc/internal/XmlCanonicalizationMethod",
             XmlReference => "javax/xml/crypto/dsig/Reference",
             XmlReferenceImpl => "javawc/internal/XmlSignatureReference",
+            XmlData => "javax/xml/crypto/Data",
+            XmlNodeSet => "javax/xml/crypto/NodeSetData",
+            XmlOctets => "javax/xml/crypto/OctetStreamData",
+            XmlDereferencer => "javax/xml/crypto/URIDereferencer",
+            XmlUriError => "javax/xml/crypto/URIReferenceException",
+            XmlDomUri => "javax/xml/crypto/dom/DOMURIReference",
+            XmlTransformError => "javax/xml/crypto/dsig/TransformException",
+            XmlTransformService => "javax/xml/crypto/dsig/TransformService",
+            XmlManifest => "javax/xml/crypto/dsig/Manifest",
+            XmlManifestImpl => "javawc/internal/XmlManifest",
+            XmlProperties => "javax/xml/crypto/dsig/SignatureProperties",
+            XmlPropertiesImpl => "javawc/internal/XmlProperties",
+            XmlProperty => "javax/xml/crypto/dsig/SignatureProperty",
+            XmlPropertyImpl => "javawc/internal/XmlProperty",
+            XmlObject => "javax/xml/crypto/dsig/XMLObject",
+            XmlObjectImpl => "javawc/internal/XmlObject",
             XmlUriReference => "javax/xml/crypto/URIReference",
             XmlInfo => "javax/xml/crypto/dsig/SignedInfo",
             XmlInfoImpl => "javawc/internal/XmlSignedInfo",
@@ -856,6 +1004,17 @@ impl Class {
             DigestParameters => "javax/xml/crypto/dsig/spec/DigestMethodParameterSpec",
             XmlDigest => "javawc/internal/OpenSslDigestMethod",
             NoMechanism => "javax/xml/crypto/NoSuchMechanismException",
+            HandshakeEvent => "javax/net/ssl/HandshakeCompletedEvent",
+            HandshakeListener => "javax/net/ssl/HandshakeCompletedListener",
+            HttpsConnection => "javax/net/ssl/HttpsURLConnection",
+            DefaultVerifier => "javax/net/ssl/HttpsURLConnection$DefaultHostnameVerifier",
+            HostnameVerifier => "javax/net/ssl/HostnameVerifier",
+            KeyManagerSpi => "javax/net/ssl/KeyManagerFactorySpi",
+            TrustManagerSpi => "javax/net/ssl/TrustManagerFactorySpi",
+            SslContextSpi => "javax/net/ssl/SSLContextSpi",
+            KeyStoreBuilderParams => "javax/net/ssl/KeyStoreBuilderParameters",
+            SslProtocolException => "javax/net/ssl/SSLProtocolException",
+            SslConstants => "javax/net/ssl/StandardConstants",
             SslContext => "javax/net/ssl/SSLContext",
             SslParameters => "javax/net/ssl/SSLParameters",
             SslEngine => "javax/net/ssl/SSLEngine",
@@ -1021,6 +1180,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         use Builtin::Crypto as Api;
         match self {
+            HttpsConnection => Builtin::HttpUrlConnection,
             SecurityException => Builtin::Exception,
             DestroyFailed => Builtin::Exception,
             BigDecimal | BigInteger => Builtin::Number,
@@ -1041,7 +1201,7 @@ impl Class {
             XmlKeyFactoryImpl => Api(XmlKeyFactory),
             XmlSingletonSelector => Api(XmlKeySelector),
             XmlDomSign | XmlDomVerify => Api(XmlDomContext),
-            XmlMarshalError | XmlSignatureError | XmlKeySelectorError => Builtin::Exception,
+            XmlMarshalError | XmlSignatureError | XmlKeySelectorError | XmlUriError | XmlTransformError => Builtin::Exception,
             SslEngineImpl => Api(SslEngine),
             SessionImpl => Api(ExtendedSslSession),
             HttpSessionImpl => Api(SessionImpl),
@@ -1051,11 +1211,11 @@ impl Class {
             KeyManagerImpl => Api(X509ExtendedKeyManager),
             TrustManagerImpl | PkixTrustManager => Api(X509ExtendedTrustManager),
             InvalidParameter => Builtin::IllegalArgumentException,
-            SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
+            HandshakeEvent | SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
             EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
             | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,
-            HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
+            SslProtocolException | HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
             InvalidKey | KeyManagement => Api(KeyException),
             KeyStoreException | CertificateException | UnrecoverableEntry => Api(SecurityException),
             CertPathValidatorError | CertStoreError => Api(SecurityException),
@@ -1082,6 +1242,8 @@ impl Class {
             KeyException | InvalidParameters | NoAlgorithm | DigestException | ShortBuffer
             | NoProvider | NoPadding | BadPadding | IllegalBlockSize | InvalidParameterSpec
             | SignatureException | InvalidKeySpec => Api(SecurityException),
+            DecapsulateException | ExemptionMechanismException => Api(SecurityException),
+            PSpecified => Api(PSource),
             BadTag => Api(BadPadding),
             NoMechanism | ProviderException => Builtin::RuntimeException,
             SslSocket => Api(Socket),
@@ -1129,11 +1291,14 @@ impl Class {
             | DhKey | DhPublicKey | DhPrivateKey | PbeKey
             | SecretKey
             | KeySpec
+            | AlgorithmConstraints
             | AlgorithmParameterSpec
             | XmlMethod
             | XmlTransform
             | XmlCanonical
             | XmlReference
+            | XmlData | XmlNodeSet | XmlDereferencer | XmlDomUri
+            | XmlManifest | XmlProperties | XmlProperty | XmlObject
             | XmlUriReference
             | XmlInfo
             | XmlSignature
@@ -1172,6 +1337,7 @@ impl Class {
             | XmlFactory
             | XmlKeyFactory
             | XmlKeySelector
+            | XmlTransformService
             | XmlDomContext
             | Signature
             | SignatureSpi
@@ -1202,10 +1368,9 @@ impl Class {
             | SocketImpl | DatagramSocketImpl | SocketAddress
             | MessageDigestSpi
             | SecureRandomSpi => PUBLIC | ABSTRACT,
-            RoundingMode | CertPathBasicReason | PkixReason | CrlReason => PUBLIC | FINAL | ENUM,
-            EngineStatus
-            | HandshakeStatus
-            | X500Principal
+            EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            | CrlReason => PUBLIC | FINAL | ENUM,
+            X500Principal
             | SniHostName
             | KeyPair
             | MathContext
@@ -1222,7 +1387,14 @@ impl Class {
             DsaPublicImpl | DsaPrivateImpl | EcPublicImpl | EcPrivateImpl | EdEcPublicImpl
             | EdEcPrivateImpl | RsaPublicImpl | RsaPrivateImpl | RsaSimplePrivateImpl
             | XecPublicImpl | XecPrivateImpl => FINAL,
-            EdEcPoint => PUBLIC | FINAL,
+            DefaultVerifier => FINAL,
+            HttpsConnection | SslContextSpi | KeyManagerSpi | TrustManagerSpi => PUBLIC | ABSTRACT,
+            HostnameVerifier | HandshakeListener => PUBLIC | ABSTRACT | INTERFACE,
+            SslConstants => PUBLIC | FINAL,
+            KdfSpi | KeyGeneratorSpi | KeyAgreementSpi | SecretKeyFactorySpi | ExemptionMechanismSpi => PUBLIC | ABSTRACT,
+            Encapsulated => PUBLIC | FINAL,
+            KdfParameters | KemSpi | EncapsulatorSpi | DecapsulatorSpi | HkdfSpec => PUBLIC | ABSTRACT | INTERFACE,
+            PSpecified | HkdfBuilder | HkdfExtract | HkdfExpand | HkdfBoth | ChaCha20Spec | EdEcPoint => PUBLIC | FINAL,
             PublicKeyImpl | PrivateKeyImpl => 0,
             TlsTask => ABSTRACT,
             SessionImpl => 0,
@@ -1303,6 +1475,8 @@ impl Class {
             DhPublicImpl => &[Api(DhPublicKey)],
             DhPrivateImpl => &[Api(DhPrivateKey)],
             DhPrivateSpec | DhPublicSpec | DesKeySpec | DesEdeKeySpec | PbeKeySpec => &[Api(KeySpec)],
+            HkdfExtract | HkdfExpand | HkdfBoth => &[Api(HkdfSpec)],
+            HkdfSpec | OaepSpec | ChaCha20Spec | Rc2Spec | Rc5Spec |
             DhParameters | DhGenParameters | PbeParameters => &[Api(AlgorithmParameterSpec)],
             PbeKey => &[Api(SecretKey)],
             RawSecretKey => &[Api(SecretKey)],
@@ -1314,6 +1488,15 @@ impl Class {
             DigestParameters => &[Api(AlgorithmParameterSpec)],
             XmlDigest => &[Api(DigestMethod)],
             XmlMethod => &[Api(AlgorithmMethod), Api(XmlStructure)],
+            XmlManifest | XmlProperties | XmlProperty | XmlObject => &[Api(XmlStructure)],
+            XmlManifestImpl => &[Api(XmlManifest)],
+            XmlPropertyImpl => &[Api(XmlProperty)],
+            XmlPropertiesImpl => &[Api(XmlProperties)],
+            XmlObjectImpl => &[Api(XmlObject)],
+            XmlNodeSet => &[Api(XmlData), Builtin::Collections(super::collections::Class::Iterable)],
+            XmlOctets => &[Api(XmlData)],
+            XmlDomUri => &[Api(XmlUriReference)],
+            XmlTransformService => &[Api(XmlTransform)],
             XmlTransform => &[Api(AlgorithmMethod), Api(XmlStructure)],
             XmlCanonical => &[Api(XmlTransform)],
             XmlReference => &[Api(XmlUriReference), Api(XmlStructure)],
@@ -1341,7 +1524,9 @@ impl Class {
             ExtendedSslSession => &[Api(SslSession)],
             TlsTask => &[Builtin::Sam(super::sam::RUNNABLE)],
             SessionContextImpl => &[Api(SslSessionContext)],
-            SslSessionBindingListener => &[Builtin::Servlet(super::servlet::Class::EventListener)],
+            KeyStoreBuilderParams => &[Api(ManagerFactoryParameters)],
+            DefaultVerifier => &[Api(HostnameVerifier)],
+            HandshakeListener | SslSessionBindingListener => &[Builtin::Servlet(super::servlet::Class::EventListener)],
             X509TrustManager => &[Api(TrustManager)],
             X509ExtendedTrustManager => &[Api(X509TrustManager)],
             X509KeyManager => &[Api(KeyManager)],
@@ -1368,6 +1553,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            HttpsConnection => &[PAYLOAD; 2],
             Signature => &[EXTERN, PAYLOAD],
             DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
             | EdEcPoint | RsaOtherPrimeInfo => interface_specs::fields(self),
@@ -1391,12 +1577,16 @@ impl Class {
             IvParameterSpec => &[PAYLOAD],
             GcmParameterSpec => &[PAYLOAD, ValType::I32],
             AlgorithmParameters => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32],
-            XmlDigest => &[EXTERN, PAYLOAD],
+            XmlDigest | XmlSignatureImpl => &[EXTERN, PAYLOAD],
             XmlMethodImpl | XmlTransformImpl | XmlCanonicalImpl | XmlSelectorPurpose
             | XmlSingletonSelector => &[PAYLOAD],
-            XmlReferenceImpl | XmlInfoImpl | XmlSignatureImpl | XmlSigValueImpl
+            XmlReferenceImpl | XmlInfoImpl | XmlSigValueImpl
             | XmlKeyInfoImpl | XmlKeyValueImpl => &[EXTERN],
-            XmlDomContext => &[PAYLOAD, PAYLOAD, EXTERN],
+            XmlManifestImpl | XmlPropertiesImpl => &[PAYLOAD; 2],
+            XmlTransformService | XmlPropertyImpl | XmlOctets => &[PAYLOAD; 3],
+            XmlObjectImpl => &[PAYLOAD; 4],
+            XmlUriError => &[PAYLOAD],
+            XmlDomContext => &[PAYLOAD, PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             XmlDomSign => &[PAYLOAD, PAYLOAD],
             XmlDomVerify => &[PAYLOAD],
             SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
@@ -1434,7 +1624,15 @@ impl Class {
             DhGenParameters => &[ValType::I32; 2],
             DhPrivateSpec | DhPublicSpec => &[PAYLOAD; 3],
             PbeParameters => &[PAYLOAD, ValType::I32, PAYLOAD],
-            DesKeySpec | DesEdeKeySpec => &[PAYLOAD],
+            PSource | PSpecified | DesKeySpec | DesEdeKeySpec => &[PAYLOAD],
+            Encapsulated => &[PAYLOAD;3],
+            KeyGenerator => &[PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,PAYLOAD,ValType::I32,ValType::I32],
+            OaepSpec => &[PAYLOAD;4],
+            ChaCha20Spec | Rc2Spec => &[PAYLOAD, ValType::I32],
+            Rc5Spec => &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
+            HkdfBuilder | HkdfExtract => &[PAYLOAD;2],
+            HkdfExpand => &[PAYLOAD, PAYLOAD, ValType::I32],
+            HkdfBoth => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             PbeKeySpec => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             SecretKeyFactory => &[PAYLOAD, ValType::I32],
             PbeKeyImpl => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
@@ -1451,6 +1649,9 @@ impl Class {
                 ValType::I32,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // AlgorithmConstraints
+                PAYLOAD, // signature schemes
+                PAYLOAD, // named groups
             ],
             SslEngine => &[
                 EXTERN,
@@ -1471,10 +1672,13 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // AlgorithmConstraints
+                PAYLOAD, // signature schemes
+                PAYLOAD, // named groups
             ],
             EngineResult => engine::result::FIELDS,
             SessionImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, EXTERN, PAYLOAD],
-            SslSessionValues | SslSessionBindingEvent => &[PAYLOAD],
+            KeyStoreBuilderParams | HandshakeEvent | SslSessionValues | SslSessionBindingEvent => &[PAYLOAD],
             SslSessionValueEntry => &[PAYLOAD, PAYLOAD, PAYLOAD],
             SniServerName => &[ValType::I32, PAYLOAD],
             SniHostName => &[PAYLOAD],
@@ -1498,6 +1702,11 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // handshake listener set
+                ValType::I32, // handshake completion published
+                PAYLOAD, // AlgorithmConstraints
+                PAYLOAD, // signature schemes
+                PAYLOAD, // named groups
             ],
             SslRmiServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerSocket => &[EXTERN],
@@ -1511,8 +1720,12 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // AlgorithmConstraints
+                PAYLOAD, // signature schemes
+                PAYLOAD, // named groups
             ],
             SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
+            SslEngineImpl | SslSocketImpl | SslServerSocketImpl => &[ValType::I32], // session creation
             SocketImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             DatagramSocketImpl => &[PAYLOAD, ValType::I32],
             InetSocketAddress => &[PAYLOAD, ValType::I32, PAYLOAD],
@@ -1551,6 +1764,7 @@ enum Op {
     ParametersInit(u8),
     ParameterArray(usize),
     SetParameterArray(usize),
+    Constraints(bool),
     ParameterClientAuth(i32, bool),
     ParameterCipherOrder(bool),
     PacketParameter(usize, bool),
@@ -1586,6 +1800,9 @@ enum Op {
     MathContext(math_context::Op),
     BigInteger(big_integer::Op),
     InterfaceSpecs(interface_specs::Op),
+    CipherSpecs(cipher_specs::Op),
+    Jsse(jsse::Op),
+    Jce(jce::Op),
     SecurityInterfaces(security_interfaces::Op),
     KeySpecs(key_specs::Op),
     Signature(signature::Op),
@@ -1649,6 +1866,15 @@ impl Method {
         (SslParameters, "setMaximumPacketSize", "(I)V") => Op::PacketParameter(jca::PARAMETERS_PACKET_SIZE, true),
         (SslParameters, "getEnableRetransmissions", "()Z") => Op::PacketParameter(jca::PARAMETERS_RETRANSMISSIONS, false),
         (SslParameters, "setEnableRetransmissions", "(Z)V") => Op::PacketParameter(jca::PARAMETERS_RETRANSMISSIONS, true),
+        (AlgorithmConstraints, "permits", "(Ljava/util/Set;Ljava/lang/String;Ljava/security/AlgorithmParameters;)Z"
+            | "(Ljava/util/Set;Ljava/security/Key;)Z"
+            | "(Ljava/util/Set;Ljava/lang/String;Ljava/security/Key;Ljava/security/AlgorithmParameters;)Z") => Op::Abstract,
+        (SslParameters, "getAlgorithmConstraints", "()Ljava/security/AlgorithmConstraints;") => Op::Constraints(false),
+        (SslParameters, "setAlgorithmConstraints", "(Ljava/security/AlgorithmConstraints;)V") => Op::Constraints(true),
+        (SslParameters, "getSignatureSchemes", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_SCHEMES),
+        (SslParameters, "setSignatureSchemes", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_SCHEMES),
+        (SslParameters, "getNamedGroups", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_GROUPS),
+        (SslParameters, "setNamedGroups", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_GROUPS),
         (SslParameters, "getProtocols", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_PROTOCOLS),
         (SslParameters, "setProtocols", "([Ljava/lang/String;)V") => Op::SetParameterArray(jca::PARAMETERS_PROTOCOLS),
         (SslParameters, "getCipherSuites", PROTOCOLS) => Op::ParameterArray(jca::PARAMETERS_CIPHERS),
@@ -1696,6 +1922,15 @@ impl Method {
                     op: Op::XmlSignature(operation),
                     flags: operation.flags(class),
                 });
+            }
+            if let Some(method) = jce::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::Jce(method), flags: method.flags() });
+            }
+            if let Some(method) = jsse::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::Jsse(method), flags: method.flags(class) });
+            }
+            if let Some(method) = cipher_specs::Op::operation(class, name, descriptor) {
+                return Some(Self { op: Op::CipherSpecs(method), flags: method.flags() });
             }
             if let Some(method) = interface_specs::Op::operation(class, name, descriptor) {
                 return Some(Self { op: Op::InterfaceSpecs(method), flags: method.flags(class) });
@@ -1889,6 +2124,9 @@ impl Method {
             .chain(big_integer::Op::operation_signatures(class))
             .chain(cipher::Op::signatures(class))
             .chain(random::Method::operation_signatures(class))
+            .chain(jce::Op::operation_signatures(class))
+            .chain(jsse::Op::operation_signatures(class))
+            .chain(cipher_specs::Op::operation_signatures(class))
             .chain(interface_specs::Op::operation_signatures(class))
             .chain(security_interfaces::Op::operation_signatures(class))
             .chain(key_specs::Op::operation_signatures(class))
@@ -1922,10 +2160,13 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self.op {
+            Op::Jsse(jsse::Op::HttpsSession) => 12,
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
             Op::SocketImplOp(method) => method.since(),
             Op::Session(operation) => operation.since(),
             Op::PacketParameter(..) => 9,
+            Op::ParameterArray(jca::PARAMETERS_SCHEMES) | Op::SetParameterArray(jca::PARAMETERS_SCHEMES) => 19,
+            Op::ParameterArray(jca::PARAMETERS_GROUPS) | Op::SetParameterArray(jca::PARAMETERS_GROUPS) => 20,
             Op::SecurityInterfaces(operation) => operation.since(),
             Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
             Op::BigInteger(operation) => operation.since(),
@@ -1967,6 +2208,9 @@ impl Method {
             Op::BigInteger(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Cipher(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::Random(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Jce(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::Jsse(op) => locals.extend(op.emit(class, linker, &mut code)?),
+            Op::CipherSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::InterfaceSpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::SecurityInterfaces(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
             Op::KeySpecs(op) => locals.extend(op.emit(class, owner, linker, &mut code)?),
@@ -2307,6 +2551,9 @@ impl Method {
                     W::I32Const(i32::from(default_cipher_order(linker))),
                     W::I32Const(DEFAULT_TLS_PACKET_SIZE),
                     W::I32Const(0),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::RefNull(RefType::EQREF.heap_type),
+                    W::RefNull(RefType::EQREF.heap_type),
                     W::StructNew(instance(SslParameters, linker)),
                 ]);
             }
@@ -2372,6 +2619,14 @@ impl Method {
                     field(class, index, 0, &mut code);
                 }
             }
+            Op::Constraints(set) => {
+                let index = jca::PARAMETERS_CONSTRAINTS as u32;
+                if set {
+                    set_field(class, index, [W::LocalGet(1)], &mut code);
+                } else {
+                    field(class, index, 0, &mut code);
+                }
+            }
             Op::SetParameterArray(index) => {
                 locals.extend([PAYLOAD, ValType::I32]);
                 let array = linker.classes.load("[Ljava/lang/String;")?;
@@ -2383,6 +2638,9 @@ impl Method {
                 if application {
                     locals.extend([ValType::I32, PAYLOAD]);
                     validate_application_protocols(array, linker, &mut code)?;
+                } else if matches!(index, jca::PARAMETERS_SCHEMES | jca::PARAMETERS_GROUPS) {
+                    locals.extend([ValType::I32, PAYLOAD, PAYLOAD]);
+                    validate_tls_names(array, index == jca::PARAMETERS_GROUPS, class, linker, &mut code)?;
                 }
                 set_field(class, index as u32, [W::LocalGet(2)], &mut code);
             }
@@ -2715,5 +2973,64 @@ fn validate_application_protocols<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    Ok(())
+}
+
+// The three additional settings follow the existing fields. Arrays may be
+// shared here because SSLParameters clones on input and output.
+const ENGINE_SECURITY: u32 = 18;
+const SOCKET_SECURITY: u32 = 18;
+const SERVER_SECURITY: u32 = 9;
+
+fn security_fields(class: u32, offset: u32, code: &mut Vec<W<'static>>) {
+    for i in 0..3 {
+        field(class, offset + i, 0, code);
+    }
+}
+
+fn copy_security_parameters(class: u32, offset: u32, params: u32, code: &mut Vec<W<'static>>) {
+    for (i, source) in [jca::PARAMETERS_CONSTRAINTS, jca::PARAMETERS_SCHEMES, jca::PARAMETERS_GROUPS].into_iter().enumerate() {
+        // A null named group list restores provider defaults. For constraints
+        // and signature schemes, null leaves earlier selections untouched.
+        if source != jca::PARAMETERS_GROUPS {
+            field(params, source as u32, 1, code);
+            code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+        }
+        code.extend([W::LocalGet(0), cast(class)]);
+        field(params, source as u32, 1, code);
+        code.push(W::StructSet { struct_type_index: class, field_index: offset + i as u32 });
+        if source != jca::PARAMETERS_GROUPS { code.push(W::End); }
+    }
+}
+
+fn validate_tls_names<R: Read + Seek>(
+    array: u32, groups: bool, class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::collections::{self,Class as Collection};
+    use W::*;
+    let set = Builtin::Collections(Collection::HashSet);
+    let empty = BlockType::Empty;
+    if groups {
+        let (ty, ctor) = collections::constructor(class, set, "()V", linker)?;
+        code.extend([StructNewDefault(ty), LocalTee(6), Call(ctor)]);
+    }
+    // Validate the private copy before publishing it. clone_array leaves
+    // length at zero for null, so both null and empty arrays are accepted.
+    code.extend([Block(empty), Loop(empty), LocalGet(4), LocalGet(3), I32GeU, BrIf(1),
+        LocalGet(2), cast(array), LocalGet(4), ArrayGet(array), LocalTee(5), RefIsNull,
+        If(BlockType::Result(ValType::I32)), I32Const(1), Else, LocalGet(5),
+        Call(virtual_call(Builtin::String, "isBlank", "()Z", linker)?), End, If(empty)]);
+    let message = if groups { "An element of namedGroups is null or blank" }
+        else { "An element of signatureSchemes is null or blank" };
+    exceptions::throw_new_with_message(linker.exception(Builtin::IllegalArgumentException), literal(message, linker), code);
+    code.push(End);
+    if groups {
+        code.extend([LocalGet(6), LocalGet(5), Call(virtual_call(set, "add", "(Ljava/lang/Object;)Z", linker)?),
+            I32Eqz, If(empty)]);
+        exceptions::throw_new_with_detail(linker.exception(Builtin::IllegalArgumentException),
+            [literal("Duplicate element of namedGroups: ", linker), LocalGet(5), Call(linker.concatenate_strings(2))], code);
+        code.push(End);
+    }
+    code.extend([LocalGet(4), I32Const(1), I32Add, LocalSet(4), Br(0), End, End]);
     Ok(())
 }

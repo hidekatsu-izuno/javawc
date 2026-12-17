@@ -719,7 +719,7 @@ fn hex_error<R: Read + Seek>(
                 W::I32And,
                 W::I32Const(10),
                 W::I32GeU,
-                W::I32Const(17),
+                W::I32Const(i32::from(b'A' - b'0' - 10)),
                 W::I32Mul,
                 W::I32Add,
                 W::ArraySet(chars),

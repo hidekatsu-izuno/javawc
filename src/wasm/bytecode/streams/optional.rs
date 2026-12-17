@@ -20,7 +20,7 @@ enum Operation {
     Else(bool),
     ThrowFromSupplier,
     Consume(bool),
-    ToStream,
+    ToStream(Class),
     Equals,
     Hash,
     Text,
@@ -64,7 +64,9 @@ impl Method {
         (OptionalInt, "ifPresentOrElse", "(Ljava/util/function/IntConsumer;Ljava/lang/Runnable;)V") => Consume(true),
         (OptionalLong, "ifPresentOrElse", "(Ljava/util/function/LongConsumer;Ljava/lang/Runnable;)V") => Consume(true),
         (OptionalDouble, "ifPresentOrElse", "(Ljava/util/function/DoubleConsumer;Ljava/lang/Runnable;)V") => Consume(true),
-        (OptionalLong, "stream", "()Ljava/util/stream/LongStream;") => ToStream,
+        (OptionalInt, "stream", "()Ljava/util/stream/IntStream;") => ToStream(IntStream),
+        (OptionalLong, "stream", "()Ljava/util/stream/LongStream;") => ToStream(LongStream),
+        (OptionalDouble, "stream", "()Ljava/util/stream/DoubleStream;") => ToStream(DoubleStream),
         (OptionalInt | OptionalLong | OptionalDouble, "equals", "(Ljava/lang/Object;)Z") => Equals,
         (OptionalInt | OptionalLong | OptionalDouble, "hashCode", "()I") => Hash,
         (OptionalInt | OptionalLong | OptionalDouble, "toString", "()Ljava/lang/String;") => Text,
@@ -82,7 +84,7 @@ impl Method {
         match self.operation {
             Present(true) => 11,
             Require(true) => 10,
-            Consume(true) | ToStream => 9,
+            Consume(true) | ToStream(_) => 9,
             _ => 8,
         }
     }
@@ -200,17 +202,17 @@ impl Method {
                 }
                 code.push(W::End);
             }
-            ToStream => {
+            ToStream(stream) => {
                 let method = |name: &str, args: &str| MethodRef {
-                    class: LongStream.name().into(),
+                    class: stream.name().into(),
                     name: name.into(),
-                    descriptor: format!("({args})Ljava/util/stream/LongStream;"),
+                    descriptor: format!("({args})L{};", stream.name()),
                 };
                 code.extend(field(class, 0, PRESENT));
                 code.push(W::If(BlockType::Result(PAYLOAD)));
                 code.extend(field(class, 0, VALUE));
                 code.extend([
-                    W::Call(linker.call(class, &method("of", "J"), true)?),
+                    W::Call(linker.call(class, &method("of", descriptor), true)?),
                     W::Else,
                     W::Call(linker.call(class, &method("empty", ""), true)?),
                     W::End,

@@ -11,6 +11,12 @@ public final class ServletReferenceServer {
         server.setBaseDir(Path.of(args[0]).toAbsolutePath().toString());
         server.setPort(0);
         server.getConnector().setProperty("address", "127.0.0.1");
+        if (args.length > 3 && args[2].equals("--max-locales")) {
+            // The same reference server also compiles against older Tomcat APIs.
+            var connector = server.getConnector();
+            connector.getClass().getMethod("setMaxLocaleCount", int.class)
+                    .invoke(connector, Integer.parseInt(args[3]));
+        }
         boolean tls = args.length > 2 && args[2].equals("--tls");
         if (tls) {
             SSLHostConfig config = new SSLHostConfig();

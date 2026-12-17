@@ -1,0 +1,7 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><%@ taglib prefix="fn" uri="jakarta.tags.functions" %>map=${empty cookie}:${fn:length(cookie)}
+<c:set var="all" value="${cookie}"/>same=${all[param.key] == cookie[param.key]}
+named=${cookie.id.name}:${cookie.id.value}:${cookie.ID.value}:${cookie['user-id'].value}:${cookie['flag'].value == ''}
+computed=<c:out value="${cookie[param.key].value}" default="missing"/>:${cookie['i' += 'd']['name']}:${cookie.absent.value == null}
+attributes=${cookie.id.secure}:${cookie.id.httpOnly}:${cookie.id.maxAge}:${cookie.id.path == null}:${cookie.id.domain == null}:${empty cookie.id.attributes}
+<c:if test="${not empty cookie.id}"><c:set var="saved" value="${cookie.id}"/><c:set target="${cookie.id}" property="value" value="changed"/><c:set target="${cookie.id}" property="secure" value="true"/><c:set target="${cookie.id}" property="maxAge" value="17"/><c:set target="${cookie.id}" property="httpOnly" value="true"/>updated=${cookie.id.httpOnly}:${cookie.id.value}:${saved.secure}:${cookie.id.maxAge}:${cookie.id == saved}</c:if>
+<c:set var="seen" value="${0}"/><c:set var="ids" value="${0}"/><c:set var="same" value="${0}"/><c:forEach items="${all}" var="entry"><c:set var="seen" value="${seen+1}"/><c:if test="${entry.key == 'id'}"><c:set var="ids" value="${ids+1}"/></c:if><c:if test="${entry.value == cookie[entry.key]}"><c:set var="same" value="${same+1}"/></c:if></c:forEach>saved=${fn:length(all)}:${seen}:${ids}:${same}:${empty all}

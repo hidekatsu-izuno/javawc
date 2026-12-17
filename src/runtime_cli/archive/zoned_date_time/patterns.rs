@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use javawc::wasm::archive_runtime::zoned_date_time::pattern::{self, Pattern};
@@ -43,7 +43,48 @@ impl std::ops::Deref for Compiled {
 }
 
 impl Compiled {
+    // Only the pattern is shared. Locale and release stay on the Program.
+    fn fixed(style: i32) -> Result<Self> {
+        const COUNT: usize = abi::ISO_INSTANT as usize + 1;
+        static FIXED: [OnceLock<Arc<Pattern>>; COUNT] = [const { OnceLock::new() }; COUNT];
+        let slot = FIXED
+            .get(style as usize)
+            .context("invalid fixed date-time style")?;
+        let pattern = slot.get_or_init(|| {
+            let mut pattern = Pattern::default();
+            match style {
+                abi::ISO_INSTANT => {
+                    pattern.case_insensitive(true);
+                    pattern.append_instant(-2);
+                }
+                abi::ISO_WEEK_DATE => {
+                    pattern.iso_week = true;
+                    pattern.case_insensitive(true);
+                    pattern
+                        .append_pattern(&"YYYY-'W'ww-e[XXXXX]".encode_utf16().collect::<Vec<_>>())
+                        .expect("ISO week date pattern");
+                }
+                abi::BASIC_ISO_DATE | abi::ISO_ORDINAL_DATE => {
+                    let text = if style == abi::BASIC_ISO_DATE {
+                        "uuuuMMdd[XXXX]"
+                    } else {
+                        "uuuu-DDD[XXXXX]"
+                    };
+                    pattern
+                        .append_pattern(&text.encode_utf16().collect::<Vec<_>>())
+                        .expect("built-in date pattern");
+                }
+                _ => pattern.append_formatter(None, style),
+            }
+            Arc::new(pattern)
+        });
+        Ok(Self::Other(Arc::clone(pattern)))
+    }
+
     fn fast_format(&self, value: abi::DateTime, available: i32) -> Option<Vec<u16>> {
+        if available & pattern::CALENDAR != 0 {
+            return None;
+        }
         match self {
             Self::Preset(preset) => preset.format(value, available),
             Self::Layout(layout) => layout.format(value, available),
@@ -140,7 +181,8 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let result = {
                 let mut builder = builder(&caller, &handle)?.lock().unwrap();
                 if pattern != 0 {
-                    builder.append_pattern(&input)
+                    // Older modules pass 1 for a pattern instead of the release.
+                    builder.append_for(&input, if pattern == 1 { 25 } else { pattern })
                 } else {
                     builder.append_literal(input);
                     Ok(())
@@ -198,12 +240,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderLookup.name(),
         |caller: Caller<'_, T>, handle: Handle, field: i32, lookup: Handle| -> Result<i32> {
-            let field = Field::at(field).context("invalid ChronoField index")?;
             let values = std::mem::take(&mut *entries(&caller, &lookup)?.lock().unwrap());
-            let success = builder(&caller, &handle)?
-                .lock()
-                .unwrap()
-                .append_lookup(field, values);
+            let mut builder = builder(&caller, &handle)?.lock().unwrap();
+            let selector = selector(&builder, field)?;
+            let success = builder.append_lookup(selector, values);
             Ok(i32::from(success))
         },
     )?;
@@ -218,14 +258,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          max: i32,
          release: i32,
          template: GuestArray| {
-            let field = Field::at(field).context("invalid ChronoField index")?;
             let result = {
                 let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                let field = selector(&builder, field)?;
                 match operation {
                     0 => builder.append_value(field, None),
                     1 => builder.append_value(field, Some(min)),
-                    4 => builder.append_text(field, min),
-                    2 | 3 => builder.append_fraction(field, min, max, operation == 3, release),
+                    4 => match field {
+                        pattern::Selector::Standard(field) => builder.append_text(field, min),
+                        _ => builder.append_value(field, None),
+                    },
+                    2 | 3 => match field {
+                        pattern::Selector::Standard(field) => {
+                            builder.append_fraction(field, min, max, operation == 3, release)
+                        }
+                        _ => wasmtime::bail!("missing custom field range"),
+                    },
+                    op if op >= abi::SIGNED_VALUE => {
+                        builder.append_signed(field, min, max, op - abi::SIGNED_VALUE)
+                    }
                     _ => unreachable!("invalid date-time formatter numeric operation"),
                 }
             };
@@ -237,6 +288,70 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     message.encode_utf16(),
                 )?)),
             }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderCustomFraction.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         min: i32,
+         max: i32,
+         point: i32,
+         low: i64,
+         high: i64,
+         template: GuestArray| {
+            let result = {
+                let mut builder = builder(&caller, &handle)?.lock().unwrap();
+                let selector = builder.next_custom();
+                builder.append_fraction_range(selector, min, max, point != 0, (low, high))
+            };
+            match result {
+                Ok(()) => Ok(None),
+                Err(message) => Ok(Some(char_array(
+                    &mut caller,
+                    &template,
+                    message.encode_utf16(),
+                )?)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedBuilderInstant.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         explicit: i32,
+         precision: i32,
+         template: GuestArray|
+         -> Result<Option<GuestArray>> {
+            if explicit != 0 && !(-1..=9).contains(&precision) {
+                let error = format!(
+                    "The fractional digits must be from -1 to 9 inclusive but was {precision}"
+                );
+                return Ok(Some(char_array(
+                    &mut caller,
+                    &template,
+                    error.encode_utf16(),
+                )?));
+            }
+            builder(&caller, &handle)?
+                .lock()
+                .unwrap()
+                .append_instant(if explicit == 0 { -2 } else { precision });
+            Ok(None)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedParsedInfo.name(),
+        |caller: Caller<'_, T>, handle: Handle, leap: i32| -> Result<i32> {
+            let result = parsed(&caller, &handle)?;
+            Ok(if leap != 0 {
+                i32::from(result.leap_second)
+            } else {
+                result.excess_days
+            })
         },
     )?;
     linker.func_wrap(
@@ -254,13 +369,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedBuilderFinish.name(),
         |mut caller: Caller<'_, T>, handle: Handle, locale: Object, release: i32| {
-            let locale = locale::decimal_locale(&mut caller, &locale)?;
-            let names = date_format::symbols(release, &locale).time_names();
             let pattern = {
                 let mut active = builder(&caller, &handle)?.lock().unwrap();
                 active.close_optionals();
                 active.clone()
             };
+            let names =
+                locale::pattern_names(&mut caller, &locale, release, pattern.has_week_fields())?;
             ExternRef::new(
                 &mut caller,
                 Program {
@@ -276,14 +391,19 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::ZonedPatternPreset.name(),
         |mut caller: Caller<'_, T>, id: i32, locale: Object, release: i32| {
-            let preset = pattern::Preset::get(id).context("invalid date-time preset")?;
+            let compiled = if id < 0 {
+                let style = !id;
+                Compiled::fixed(style)?
+            } else {
+                Compiled::Preset(pattern::Preset::get(id).context("invalid date-time preset")?)
+            };
             let locale = locale::decimal_locale(&mut caller, &locale)?;
             let names = date_format::symbols(release, &locale).time_names();
             ExternRef::new(
                 &mut caller,
                 Program {
                     localized: None,
-                    pattern: Compiled::Preset(preset),
+                    pattern: compiled,
                     names,
                     release,
                 },
@@ -329,10 +449,14 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::ZonedPatternCompile.name(),
         |mut caller: Caller<'_, T>, template: GuestArray, locale: Object, release: i32| {
             let input = units(&mut caller, &template)?;
-            match Pattern::compile(&input) {
+            match Pattern::compile_for(&input, release) {
                 Ok(pattern) => {
-                    let locale = locale::decimal_locale(&mut caller, &locale)?;
-                    let names = date_format::symbols(release, &locale).time_names();
+                    let names = locale::pattern_names(
+                        &mut caller,
+                        &locale,
+                        release,
+                        pattern.has_week_fields(),
+                    )?;
                     Ok((
                         Some(ExternRef::new(
                             &mut caller,
@@ -353,6 +477,45 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             }
         },
     )?;
+    linker.func_wrap(MODULE, Import::ZonedResumeParse.name(), resume_parse::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternDecimal.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Option<Handle>,
+         style: i32,
+         locale: Object,
+         release: i32,
+         zero: i32,
+         positive: i32,
+         negative: i32,
+         point: i32|
+         -> Result<Handle> {
+            let (pattern, localized) = if let Some(handle) = handle {
+                let previous = get(&caller, &handle)?;
+                (previous.pattern.clone(), previous.localized)
+            } else {
+                (Compiled::fixed(style)?, None)
+            };
+            let mut names =
+                locale::pattern_names(&mut caller, &locale, release, pattern.has_week_fields())?;
+            if pattern.iso_week {
+                names.week = javawc::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
+            }
+            // The preset and layout fast paths only understand ASCII.
+            let mut pattern = (*pattern).clone();
+            pattern.decimal = Some([zero, positive, negative, point].map(|v| v as u16));
+            ExternRef::new(
+                &mut caller,
+                Program {
+                    localized,
+                    pattern: Compiled::Other(Arc::new(pattern)),
+                    names,
+                    release,
+                },
+            )
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::ZonedPatternLocale.name(),
@@ -364,22 +527,157 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let Some(handle) = handle else {
                 return Ok(None);
             };
-            let locale = locale::decimal_locale(&mut caller, &locale)?;
             let previous = get(&caller, &handle)?;
+            let release = previous.release;
             let program = if let Some(style) = previous.localized {
-                localized(previous.release, &locale, style)
+                let decimal = previous.pattern.decimal;
+                let location = locale::decimal_locale(&mut caller, &locale)?;
+                let mut program = localized(release, &location, style);
+                if let Compiled::Other(pattern) = &mut program.pattern {
+                    Arc::make_mut(pattern).decimal = decimal;
+                }
+                program
             } else {
+                let pattern = previous.pattern.clone();
+                let mut names = locale::pattern_names(
+                    &mut caller,
+                    &locale,
+                    release,
+                    pattern.has_week_fields(),
+                )?;
+                if pattern.iso_week {
+                    names.week =
+                        javawc::wasm::archive_runtime::chrono::week::Rule::new(1, 4).unwrap();
+                }
                 Program {
                     localized: None,
-                    pattern: previous.pattern.clone(),
-                    names: date_format::symbols(previous.release, &locale).time_names(),
-                    release: previous.release,
+                    pattern,
+                    names,
+                    release,
                 }
             };
             Ok(Some(ExternRef::new(&mut caller, program)?))
         },
     )?;
-    linker.func_wrap(MODULE, Import::ZonedPatternFormat.name(), render::<T>)?;
+    // Existing archives omit the optional source parse result.
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedPatternFormat.name(),
+        |caller: Caller<'_, T>,
+         out: GuestArray,
+         style: i32,
+         program: Option<Handle>,
+         seconds: i64,
+         nanos: i32,
+         offset: i32,
+         region: Option<GuestArray>,
+         available: i32| {
+            render(
+                caller, out, style, program, seconds, nanos, offset, region, available, None,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedStartFields.name(),
+        |caller: Caller<'_, T>,
+         seconds: i64,
+         nanos: i32,
+         offset: i32,
+         region: Option<GuestArray>,
+         available: i32| {
+            start_fields(caller, seconds, nanos, offset, region, available, None)
+        },
+    )?;
+    linker.func_wrap(MODULE, Import::ZonedPatternFormatFrom.name(), render::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedStartFieldsFrom.name(),
+        start_fields::<T>,
+    )?;
+    linker.func_wrap(MODULE, Import::ZonedStepFields.name(), step_fields::<T>)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedCustomValue.name(),
+        |caller: Caller<'_, T>, handle: Handle, slot: i32| -> Result<(i64, i32)> {
+            Ok(parsed(&caller, &handle)?
+                .custom_value(slot as usize)
+                .map_or((0, -1), |(n, start)| (n, start as i32)))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedTemporalAttach.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         day: i64,
+         time: i64,
+         region: Option<GuestArray>,
+         release: i32|
+         -> Result<Option<Handle>> {
+            let region = text(&mut caller, region)?;
+            parsed(&caller, &handle)?
+                .with_resolved_fields(day, time, region.as_deref(), release)
+                .map(|result| ExternRef::new(&mut caller, result))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedRemainingFields.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, values: GuestArray| -> Result<()> {
+            const END: usize = Field::NAMES.len() * 2;
+            let mut raw = [0i64; END + 10];
+            let parsed = parsed(&caller, &handle)?;
+            for &(field, value) in parsed.remaining_fields() {
+                let index = field as usize * 2;
+                // 0 absent, 1 literal, 2 requires the provider's reduced-year base.
+                raw[index] = if parsed.reduced_year(field) { 2 } else { 1 };
+                raw[index + 1] = value;
+            }
+            if let Some(weeks) = parsed.provider_weeks() {
+                for (pair, (n, reduced)) in raw[END..].chunks_exact_mut(2).zip(weeks) {
+                    if let Some(n) = n {
+                        pair[0] = if reduced { 2 } else { 1 };
+                        pair[1] = n;
+                    }
+                }
+            }
+            let len = if values.len(&caller)? as usize >= raw.len() {
+                raw.len()
+            } else {
+                END
+            };
+            values.copy_i64_range_from_slice(&mut caller, 0, &raw[..len])?;
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedResolveChanges.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         values: GuestArray,
+         mode: i32,
+         release: i32|
+         -> Result<Option<Handle>> {
+            const END: usize = Field::NAMES.len() * 2;
+            let mut raw = [0i64; END + 10];
+            let len = if values.len(&caller)? as usize >= raw.len() {
+                raw.len()
+            } else {
+                END
+            };
+            let raw = &mut raw[..len];
+            values.copy_i64_range_to_slice(&mut caller, 0, raw)?;
+            let mode = abi::Resolver::from_ordinal(mode).context("invalid resolver style")?;
+            parsed(&caller, &handle)?
+                .resolve_changes(raw, release, mode)
+                .ok()
+                .map(|v| ExternRef::new(&mut caller, v))
+                .transpose()
+        },
+    )?;
     linker.func_wrap(MODULE, Import::ZonedPatternParse.name(), parse::<T>)?;
     linker.func_wrap(MODULE, Import::ZonedTemporalParse.name(), temporal::<T>)?;
     linker.func_wrap(
@@ -388,6 +686,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |caller: Caller<'_, T>, value: Handle, field: i32, release: i32| {
             Ok(parsed_field(&caller, &value, field, release)?.unwrap_or(ABSENT))
         },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZonedTemporalParts.name(),
+        |caller: Caller<'_, T>, value: Handle| Ok(parsed(&caller, &value)?.render_parts()),
     )?;
     linker.func_wrap(
         MODULE,
@@ -400,16 +703,32 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+fn selector(pattern: &Pattern, index: i32) -> Result<pattern::Selector> {
+    if index == -1 {
+        return Ok(pattern.next_custom());
+    }
+    Ok(Field::at(index)
+        .context("invalid ChronoField index")?
+        .into())
+}
+
+fn parsed<'a, T>(caller: &'a Caller<'_, T>, value: &Handle) -> Result<&'a pattern::Resolved> {
+    value
+        .data(caller)?
+        .and_then(|data| data.downcast_ref::<pattern::Resolved>())
+        .context("invalid date-time parse result")
+}
+
 fn parsed_field<T>(
     caller: &Caller<'_, T>,
     value: &Handle,
     field: i32,
     release: i32,
 ) -> Result<Option<i64>> {
-    let value = value
-        .data(caller)?
-        .and_then(|data| data.downcast_ref::<pattern::Resolved>())
-        .context("invalid date-time parse result")?;
+    let value = parsed(caller, value)?;
+    if field < 0 {
+        return Ok(value.week_value(field));
+    }
     let field = Field::at(field).context("invalid ChronoField index")?;
     Ok(value.get(field, release))
 }
@@ -434,6 +753,123 @@ fn text<T>(caller: &mut Caller<'_, T>, array: Option<GuestArray>) -> Result<Opti
         .transpose()
 }
 
+fn start_fields<T>(
+    mut caller: Caller<'_, T>,
+    seconds: i64,
+    nanos: i32,
+    offset: i32,
+    region: Option<GuestArray>,
+    available: i32,
+    source: Option<Handle>,
+) -> Result<Handle> {
+    // Only the callback path needs a snapshot across guest calls.
+    let parsed = source.as_ref().map(|s| parsed(&caller, s)).transpose()?;
+    let state = FieldRender {
+        error: parsed.and_then(|v| v.override_error(available)),
+        remaining: parsed.map_or_else(pattern::Remaining::default, |v| v.render_fields().clone()),
+        value: abi::DateTime {
+            seconds,
+            nanos,
+            offset,
+        },
+        region: text(&mut caller, region)?,
+        available,
+        cursor: Mutex::default(),
+    };
+    Ok(ExternRef::new(&mut caller, state)?)
+}
+
+struct FieldRender {
+    error: Option<String>,
+    remaining: pattern::Remaining,
+    value: abi::DateTime,
+    region: Option<String>,
+    available: i32,
+    cursor: Mutex<pattern::RenderCursor>,
+}
+
+// First call has no reply (-1). Later calls supply a missing (0) or
+// present (1) field. Keep all long values available, including MIN_VALUE.
+fn step_fields<T>(
+    mut caller: Caller<'_, T>,
+    output: GuestArray,
+    program: Handle,
+    state: Handle,
+    present: i32,
+    number: i64,
+) -> Result<(Option<GuestArray>, Option<GuestArray>, i32, i32)> {
+    let state = state
+        .data(&caller)?
+        .and_then(|v| v.downcast_ref::<FieldRender>())
+        .context("invalid field render cursor")?;
+    let program = get(&caller, &program)?;
+    let step = if let Some(message) = &state.error {
+        pattern::RenderStep::Error(message.clone(), false)
+    } else {
+        program.pattern.advance(
+            &mut state.cursor.lock().unwrap(),
+            state.value,
+            state.available | (present.max(0) & pattern::TEXT_CALENDAR),
+            &state.remaining,
+            state.region.as_deref(),
+            &program.names,
+            program.release,
+            (present >= 0).then_some((present != 0).then_some(number)),
+        )
+    };
+    use pattern::RenderStep;
+    let (units, status) = match step {
+        RenderStep::Field(slot, optional) => {
+            return Ok((None, None, slot as i32, if optional { 5 } else { 4 }));
+        }
+        RenderStep::CalendarField {
+            field,
+            optional,
+            reduced,
+            text,
+        } => {
+            // Non-negative slots index the formatter's application fields.
+            return Ok((
+                None,
+                None,
+                !(field as i32),
+                4 + i32::from(optional) + 2 * i32::from(reduced) + 8 * i32::from(text),
+            ));
+        }
+        RenderStep::Week(field, optional, reduced) => {
+            return Ok((
+                None,
+                None,
+                field as i32,
+                16 + i32::from(optional) + 2 * i32::from(reduced),
+            ));
+        }
+        RenderStep::CalendarLabels => return Ok((None, None, 0, 8)),
+        RenderStep::Done(text) => (text, 0),
+        RenderStep::Error(message, missing) => {
+            // Only failures need the Java field's potentially observable toString().
+            if let Some((before, after)) = message.split_once("TemporalField") {
+                return Ok((
+                    Some(char_array(&mut caller, &output, before.encode_utf16())?),
+                    Some(char_array(&mut caller, &output, after.encode_utf16())?),
+                    0,
+                    3,
+                ));
+            }
+            (
+                message.encode_utf16().collect(),
+                if missing { 2 } else { 1 },
+            )
+        }
+    };
+    Ok((
+        Some(char_array(&mut caller, &output, units)?),
+        None,
+        0,
+        status,
+    ))
+}
+
 fn render<T>(
     mut caller: Caller<'_, T>,
     output: GuestArray,
@@ -444,6 +880,7 @@ fn render<T>(
     offset: i32,
     region: Option<GuestArray>,
     available: i32,
+    source: Option<Handle>,
 ) -> Result<(GuestArray, i32)> {
     let value = abi::DateTime {
         seconds,
@@ -451,19 +888,34 @@ fn render<T>(
         offset,
     };
     let region = text(&mut caller, region)?;
-    let result = if let Some(program) = program {
+    let parsed = source.as_ref().map(|s| parsed(&caller, s)).transpose()?;
+    let empty = pattern::Remaining::default();
+    let remaining = parsed.map_or(&empty, pattern::Resolved::render_fields);
+    let result = if let Some(message) = parsed.and_then(|v| v.override_error(available)) {
+        Err((message, false))
+    } else if let Some(program) = program {
         let program = get(&caller, &program)?;
-        if let Some(text) = program.pattern.fast_format(value, available) {
+        if remaining.is_empty()
+            && let Some(text) = program.pattern.fast_format(value, available)
+        {
             Ok(text)
         } else {
-            program.pattern.format(
+            program.pattern.format_fields(
                 value,
                 available,
+                remaining,
                 region.as_deref(),
                 &program.names,
                 program.release,
             )
         }
+    } else if style == abi::ISO_WEEK_DATE
+        && available & pattern::APPLICATION != 0
+        && parsed.is_some()
+    {
+        Err(("Unsupported field: WeekBasedYear".into(), true))
+    } else if let Some(label) = parsed.and_then(|p| p.missing_date_field(style)) {
+        Err((format!("Unsupported field: {label}"), true))
     } else {
         value
             .format_temporal(style, region.as_deref(), available)
@@ -489,16 +941,22 @@ fn parse<T>(
     release: i32,
 ) -> Result<Parsed> {
     let value = units(&mut caller, &input)?;
-    let resolver =
-        abi::Resolver::from_ordinal(resolver).context("invalid ResolverStyle ordinal")?;
+    let calendar = resolver & pattern::CALENDAR;
+    let resolver = abi::Resolver::from_ordinal(resolver & !pattern::CALENDAR)
+        .context("invalid ResolverStyle ordinal")?;
     let zone = text(&mut caller, zone)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        program
-            .pattern
-            .parse(&value, &program.names, zone.as_deref(), release, resolver)
+        program.pattern.parse(
+            &value,
+            &program.names,
+            zone.as_deref(),
+            release,
+            resolver,
+            calendar,
+        )
     } else {
-        abi::parse_with_resolver(&value, style, release, resolver)
+        abi::parse_with_resolver(&value, style, release, resolver, calendar)
     };
     super::parsed(&mut caller, &input, &value, result)
 }
@@ -521,12 +979,26 @@ fn temporal<T>(
     release: i32,
 ) -> Result<TemporalResult> {
     let value = units(&mut caller, &input)?;
+    let calendar = resolver & (pattern::CALENDAR | pattern::APPLICATION);
     let resolver =
-        abi::Resolver::from_ordinal(resolver).context("invalid ResolverStyle ordinal")?;
+        abi::Resolver::from_ordinal(resolver & !(pattern::CALENDAR | pattern::APPLICATION))
+            .context("invalid ResolverStyle ordinal")?;
     let zone = text(&mut caller, zone)?;
     let result = if let Some(program) = program {
         let program = get(&caller, &program)?;
-        if zone.is_none()
+        if calendar == pattern::APPLICATION {
+            let mut state = pattern::ProviderParse::new(value, zone);
+            let result = state.advance(&program.pattern, &program.names, release, None);
+            return match result {
+                Ok(None) => {
+                    let handle = ExternRef::new(&mut caller, Mutex::new(Some(state)))?;
+                    Ok((Some(handle), None, pattern::REQUEST_LABELS, None, None))
+                }
+                done => finish_parse(caller, input, state.text(), done.map(Option::unwrap)),
+            };
+        }
+        if calendar == 0
+            && zone.is_none()
             && let Some(local) = program.pattern.fast_parse(&value, resolver)
         {
             Ok(local)
@@ -538,22 +1010,70 @@ fn temporal<T>(
                 false,
                 release,
                 resolver,
+                calendar,
             )
         }
     } else {
-        abi::parse_temporal(&value, style, release, zone.as_deref(), resolver)
+        abi::parse_temporal(&value, style, release, zone.as_deref(), resolver, calendar)
     };
+    finish_parse(caller, input, &value, result)
+}
+
+// The same handle carries the cursor and UTF-16 input across callbacks.
+// Take the state out before touching the guest and release it on completion.
+fn resume_parse<T>(
+    caller: Caller<'_, T>,
+    input: GuestArray,
+    format: Handle,
+    handle: Handle,
+    labels: i32,
+) -> Result<TemporalResult> {
+    let slot = handle
+        .data(&caller)?
+        .and_then(|v| v.downcast_ref::<Mutex<Option<pattern::ProviderParse>>>())
+        .context("invalid date-time parse cursor")?;
+    let mut state = slot
+        .lock()
+        .unwrap()
+        .take()
+        .context("completed date-time parse cursor")?;
+    let program = get(&caller, &format)?;
+    match state.advance(
+        &program.pattern,
+        &program.names,
+        program.release,
+        Some(labels),
+    ) {
+        Ok(None) => {
+            *slot.lock().unwrap() = Some(state);
+            Ok((Some(handle), None, pattern::REQUEST_LABELS, None, None))
+        }
+        done => finish_parse(caller, input, state.text(), done.map(Option::unwrap)),
+    }
+}
+
+fn finish_parse<T>(
+    mut caller: Caller<'_, T>,
+    input: GuestArray,
+    value: &[u16],
+    result: std::result::Result<pattern::Resolved, abi::ParseError>,
+) -> Result<TemporalResult> {
     Ok(match result {
         Ok(value) => {
             let zone = value
                 .zone_id()
                 .map(|name| char_array(&mut caller, &input, name.encode_utf16()))
                 .transpose()?;
+            let status = if value.provider_weeks().is_some() {
+                pattern::PROVIDER_WEEKS
+            } else {
+                -1
+            };
             let result = ExternRef::new(&mut caller, value)?;
-            (Some(result), zone, -1, None, None)
+            (Some(result), zone, status, None, None)
         }
         Err(error) => {
-            let message = char_array(&mut caller, &input, error.message(&value))?;
+            let message = char_array(&mut caller, &input, error.message(value))?;
             let cause = error
                 .cause
                 .map(|cause| char_array(&mut caller, &input, cause.encode_utf16()))

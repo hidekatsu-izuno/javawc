@@ -22,6 +22,7 @@ const NS: &str = "http://www.w3.org/2000/09/xmldsig#";
 const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
 
 struct Digests {
+    input: Option<Vec<u8>>,
     expected: Option<Vec<u8>>,
     calculated: Option<Vec<u8>>,
 }
@@ -37,6 +38,7 @@ struct Reference {
 }
 
 struct Info {
+    canonical_bytes: Mutex<Option<Vec<u8>>>,
     canonical: String,
     method: String,
     references: Vec<Arc<Reference>>,
@@ -150,7 +152,8 @@ fn reference_digest(
     at: &Location,
     signature: Id,
     ids: &[(String, Xml)],
-) -> Option<Vec<u8>> {
+    cache: bool,
+) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let (target, comments) = dereference(tree, at, reference.uri.as_deref(), ids)?;
     let mut skip = None;
     let mut canonical = None;
@@ -168,7 +171,7 @@ fn reference_digest(
     let data = canonical.write(tree, target, skip, comments)?;
     hash(digest(&reference.digest)?, &data)
         .ok()
-        .map(|value| value.to_vec())
+        .map(|value| (value.to_vec(), cache.then_some(data)))
 }
 
 fn element(tree: &mut Tree, parent: Option<Id>, prefix: &str, local: &str) -> Id {
@@ -247,6 +250,7 @@ impl Signature {
         prefix: &str,
         key: &[u8],
         ids: &[(String, Xml)],
+        cache: bool,
     ) -> Option<()> {
         if !prefix.is_empty()
             && (!valid_name(prefix) || prefix.contains(':') || matches!(prefix, "xml" | "xmlns"))
@@ -272,16 +276,16 @@ impl Signature {
                 }
                 let mut results = Vec::with_capacity(self.info.references.len());
                 for (reference, node) in self.info.references.iter().zip(digest_values) {
-                    let bytes = match &reference.supplied_digest {
-                        Some(bytes) => bytes.clone(),
-                        None => reference_digest(reference, tree, at, root, ids)?,
+                    let (bytes, input) = match &reference.supplied_digest {
+                        Some(bytes) => (bytes.clone(), None),
+                        None => reference_digest(reference, tree, at, root, ids, cache)?,
                     };
                     tree.set_text(
                         node,
                         Some(base64::encode_block(&bytes).encode_utf16().collect()),
                         true,
                     );
-                    results.push(bytes);
+                    results.push((bytes, input));
                 }
                 let canonical =
                     Canonical::open(&self.info.canonical)?.write(tree, info, None, true)?;
@@ -292,9 +296,11 @@ impl Signature {
                     Some(base64::encode_block(&signed).encode_utf16().collect()),
                     true,
                 );
-                for (reference, bytes) in self.info.references.iter().zip(results) {
+                *self.info.canonical_bytes.lock().ok()? = Some(canonical);
+                for (reference, (bytes, input)) in self.info.references.iter().zip(results) {
                     let mut values = reference.values.lock().ok()?;
                     values.expected = Some(bytes);
+                    values.input = input;
                 }
                 *bound = Some((tree.handle(&at.tree, root), signed));
                 Some(())
@@ -306,7 +312,14 @@ impl Signature {
         })
     }
 
-    fn verify(&self, node: &Xml, key: &[u8], ids: &[(String, Xml)], full: bool) -> Option<bool> {
+    fn verify(
+        &self,
+        node: &Xml,
+        key: &[u8],
+        ids: &[(String, Xml)],
+        full: bool,
+        cache: bool,
+    ) -> Option<bool> {
         let (bound, _) = self.location.lock().ok()?.clone()?;
         if !Arc::ptr_eq(&bound.location, &node.location) {
             return None;
@@ -316,20 +329,25 @@ impl Signature {
             let info = parsed.info;
             let canonical =
                 Canonical::open(&info.canonical)?.write(tree, parsed.signed_info, None, true)?;
-            if !crypto::verify_xml(
+            let valid = crypto::verify_xml(
                 signature_algorithm(&info.method)?,
                 key,
                 &canonical,
                 &parsed.value,
-            )? {
+            )?;
+            *self.info.canonical_bytes.lock().ok()? = Some(canonical);
+            if !valid {
                 return Some(false);
             }
             if full {
                 for (index, reference) in info.references.iter().enumerate() {
-                    let computed = reference_digest(reference, tree, at, at.id, ids)?;
+                    let (computed, input) =
+                        reference_digest(reference, tree, at, at.id, ids, cache)?;
                     let expected = reference.values.lock().ok()?.expected.clone()?;
                     if let Some(original) = self.info.references.get(index) {
-                        original.values.lock().ok()?.calculated = Some(computed.clone());
+                        let mut values = original.values.lock().ok()?;
+                        values.calculated = Some(computed.clone());
+                        values.input = input;
                     }
                     if !compare(&expected, &computed) {
                         return Some(false);
@@ -415,6 +433,7 @@ fn read_reference(tree: &Tree, id: Id) -> Option<Arc<Reference>> {
         id: find_attribute(tree, id, "Id"),
         supplied_digest: None,
         values: Mutex::new(Digests {
+            input: None,
             expected: Some(binary(tree, expected)?),
             calculated: None,
         }),
@@ -460,6 +479,7 @@ fn read_signature(tree: &Tree, id: Id) -> Option<ReadSignature> {
         return None;
     }
     let info = Arc::new(Info {
+        canonical_bytes: Mutex::new(None),
         canonical,
         method,
         references,
@@ -494,12 +514,14 @@ mod tests {
             id: None,
             supplied_digest: None,
             values: Mutex::new(Digests {
+                input: None,
                 expected: None,
                 calculated: None,
             }),
         });
         Signature {
             info: Arc::new(Info {
+                canonical_bytes: Mutex::new(None),
                 canonical: canonical::INCLUSIVE.to_owned(),
                 method: "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256".to_owned(),
                 references: vec![reference],
@@ -523,7 +545,9 @@ mod tests {
         let key = PKey::from_rsa(Rsa::generate(1024).unwrap()).unwrap();
         let private = key.private_key_to_pkcs8().unwrap();
         let public = key.public_key_to_der().unwrap();
-        signature.sign(&root, None, "ds", &private, &[]).unwrap();
+        signature
+            .sign(&root, None, "ds", &private, &[], false)
+            .unwrap();
         let node = signature
             .location
             .lock()
@@ -532,13 +556,22 @@ mod tests {
             .unwrap()
             .0
             .clone();
-        assert_eq!(signature.verify(&node, &public, &[], true), Some(true));
+        assert_eq!(
+            signature.verify(&node, &public, &[], true, false),
+            Some(true)
+        );
 
         root.with_tree(|_, tree| {
             tree.set_text(target, Some("modified".encode_utf16().collect()), true);
         });
-        assert_eq!(signature.verify(&node, &public, &[], false), Some(true));
-        assert_eq!(signature.verify(&node, &public, &[], true), Some(false));
+        assert_eq!(
+            signature.verify(&node, &public, &[], false, false),
+            Some(true)
+        );
+        assert_eq!(
+            signature.verify(&node, &public, &[], true, false),
+            Some(false)
+        );
     }
 
     #[test]
@@ -554,7 +587,10 @@ mod tests {
             tree.handle(&at.tree, root)
         });
         let signature = signature("#duplicate");
-        assert_eq!(signature.sign(&root, None, "", b"unused key", &[]), None);
+        assert_eq!(
+            signature.sign(&root, None, "", b"unused key", &[], false),
+            None
+        );
         root.with_tree(|at, tree| assert_eq!(tree.children(at.id).count(), 2));
     }
 }

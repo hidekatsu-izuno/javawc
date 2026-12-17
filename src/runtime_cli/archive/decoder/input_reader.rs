@@ -32,13 +32,7 @@ pub(super) fn link<T: 'static>(
                   -> Result<(Option<Handle>, Option<GuestArray>)> {
                 let encoding = match label {
                     Some(label) => Encoding::open(&string(&mut caller, &label)?),
-                    None => Some(
-                        runtime(caller.data_mut())
-                            .properties
-                            .get("file.encoding")
-                            .and_then(|label| Encoding::open(label))
-                            .unwrap_or(Encoding::Utf8),
-                    ),
+                    None => Some(runtime(caller.data_mut()).default_charset()),
                 };
                 let Some(encoding) = encoding else {
                     return Ok((None, None));

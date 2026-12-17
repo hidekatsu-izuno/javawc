@@ -6,7 +6,7 @@ pub(in crate::wasm::bytecode) mod jmx;
 mod lock_info;
 mod memory;
 pub(in crate::wasm::bytecode) mod memory_pool;
-mod object_name;
+pub(in crate::wasm::bytecode) mod object_name;
 mod platform_logging;
 pub(in crate::wasm::bytecode) mod rmi;
 mod runtime;
@@ -45,7 +45,7 @@ const PLATFORM: Builtin = Builtin::Language(LanguageClass::Management(Class::Pla
 const STANDARD: Builtin = Builtin::Language(LanguageClass::Management(Class::Standard));
 const EXTENDED: Builtin = Builtin::Language(LanguageClass::Management(Class::Extended));
 const BEAN: Builtin = Builtin::Language(LanguageClass::Management(Class::Bean));
-const NAME: Builtin = Builtin::Language(LanguageClass::Management(Class::ObjectName));
+pub(in crate::wasm::bytecode) const NAME: Builtin = Builtin::Language(LanguageClass::Management(Class::ObjectName));
 const NAME_INTERFACES: &[Builtin] = &[
     jmx::builtin(jmx::Class::Query),
     Builtin::Crypto(super::super::crypto::Class::Comparable),

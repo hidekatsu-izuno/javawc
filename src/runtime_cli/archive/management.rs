@@ -1,6 +1,7 @@
 mod baggage;
 pub(super) mod memory;
 mod object_name;
+mod permission;
 mod service_url;
 mod rmi;
 mod trace;
@@ -40,6 +41,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
     object_name::link(linker)?;
+    permission::link(linker)?;
     service_url::link(linker)?;
     rmi::link(linker)?;
     trace::link(linker)?;

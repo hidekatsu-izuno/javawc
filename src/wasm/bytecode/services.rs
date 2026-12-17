@@ -729,7 +729,7 @@ pub(super) fn system_providers<R: Read + Seek>(
     let service = linker.classes.load_builtin(provider);
     code.extend([
         W::Call(linker.class_mirror(service).1),
-        W::Call(linker.loader(SYSTEM)),
+        W::Call(super::resource::system::getter(caller, linker)?),
         W::Call(super::instant::static_call(
             caller,
             loader,

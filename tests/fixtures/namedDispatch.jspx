@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:c="jakarta.tags.core" version="2.3">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:forward>
+    <jsp:attribute name="page">/WEB-INF/<c:out value="arguments"/>.jsp</jsp:attribute>
+    <jsp:body>
+      <jsp:param name="x" value="${param.q}"/>
+      <jsp:param xmlns:fn="jakarta.tags.functions" name="symbols" value="${fn:toUpperCase(param.q)}"/>
+    </jsp:body>
+  </jsp:forward>
+</jsp:root>

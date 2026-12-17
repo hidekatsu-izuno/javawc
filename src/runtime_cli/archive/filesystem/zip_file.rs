@@ -10,7 +10,7 @@ use std::{
 use javawc::wasm::archive_runtime::{
     Import, MODULE,
     filesystem::output::NATIVE_CHANNEL,
-    jar_manifest::ManifestIndex,
+    jar_manifest::{BOOT_NESTED_LOOKUP, ManifestIndex, VersionedDirectories},
     resources::{Destination, ResourceFile, Transfer},
     zip_file as abi,
 };
@@ -32,6 +32,8 @@ use crate::runtime_cli::{
 
 type Handle = Rooted<ExternRef>;
 type SharedFile = Arc<Mutex<Option<Backing>>>;
+mod directory;
+use directory::Directory;
 mod signed;
 mod url_cache;
 pub(in crate::runtime_cli::archive) use url_cache::JarUrlCache;
@@ -352,16 +354,18 @@ pub(super) fn link<T: 'static>(
             let Ok(name) = String::from_utf16(&text) else {
                 return Ok(-1);
             };
+            let directories =
+                VersionedDirectories::for_loader(release as u32, release == BOOT_NESTED_LOOKUP);
             if feature <= 8
                 || name.starts_with("META-INF/")
-                || (release >= 25 && name.ends_with('/'))
+                || (directories == VersionedDirectories::None && name.ends_with('/'))
             {
                 return Ok(-1);
             }
             let archive = archive(&caller, &handle)?;
             let guard = archive.entries.lock().unwrap();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
-            let versions = if release <= 11 {
+            let versions = if directories == VersionedDirectories::All {
                 &archive.versions
             } else {
                 &archive.file_versions
@@ -371,7 +375,7 @@ pub(super) fn link<T: 'static>(
                 let index = entries
                     .index_for_name_raw(candidate.as_bytes())
                     .or_else(|| {
-                        (release < 25 && !name.ends_with('/'))
+                        (directories != VersionedDirectories::None && !name.ends_with('/'))
                             .then(|| entries.index_for_name_raw(format!("{candidate}/").as_bytes()))
                             .flatten()
                     });
@@ -433,8 +437,8 @@ pub(super) fn link<T: 'static>(
                 let zip = archive(&caller, &handle)?;
                 let guard = zip.entries.lock().unwrap();
                 let archive = guard.as_ref().context("closed ZIP metadata")?;
-                (!archive.comment().is_empty())
-                    .then(|| zip.encoding.decode(archive.comment()).into_owned())
+                (!archive.archive.comment().is_empty())
+                    .then(|| zip.encoding.decode(archive.archive.comment()).into_owned())
             };
             comment
                 .map(|comment| char_array(&mut caller, &chars, comment.encode_utf16()))
@@ -447,7 +451,7 @@ pub(super) fn link<T: 'static>(
         |mut caller: Caller<'_, T>, handle: Handle, index: i32, release: i32| {
             let reader = archive(&caller, &handle)?.reader(usize::try_from(index)?, release);
             match reader {
-                Ok(reader) => Ok(Some(ExternRef::new(&mut caller, Mutex::new(reader))?)),
+                Ok((reader, _)) => Ok(Some(ExternRef::new(&mut caller, Mutex::new(reader))?)),
                 Err(_) => Ok(None),
             }
         },
@@ -565,7 +569,7 @@ struct JarNames {
 }
 
 impl JarNames {
-    fn next(&mut self, entries: &ZipArchive<BufReader<Source>>) -> Result<Option<String>> {
+    fn next(&mut self, entries: &Directory) -> Result<Option<String>> {
         while self.index < entries.len() {
             let index = self.index;
             self.index += 1;
@@ -609,7 +613,7 @@ struct Archive {
     declarations: Option<Mutex<Option<Declaration>>>,
     file: SharedFile,
     length: u64,
-    entries: Mutex<Option<ZipArchive<BufReader<Source>>>>,
+    entries: Mutex<Option<Directory>>,
     manifest: ManifestIndex,
     signed: bool,
     signing: OnceLock<std::result::Result<signed::Plan, signed::Error>>,
@@ -671,7 +675,7 @@ impl Archive {
             .get_or_init(|| {
                 let mut entries = self.entries.lock().unwrap();
                 let archive = entries.as_mut().ok_or(signed::Error::Metadata)?;
-                signed::Plan::load(archive, release as u16)
+                signed::Plan::load(&mut archive.archive, release as u16)
             })
             .as_ref()
             .map_err(|error| match error {
@@ -681,7 +685,7 @@ impl Archive {
     }
 
     fn verified_reader(&self, index: usize, release: i32) -> std::result::Result<EntryReader, i32> {
-        let mut reader = self.reader(index, release).map_err(|_| abi::BAD_ENTRY)?;
+        let (mut reader, index) = self.reader(index, release).map_err(|_| abi::BAD_ENTRY)?;
         if self.signed {
             let plan = self.signed_plan(release)?;
             let item = self.metadata(index).map_err(|_| abi::BAD_ENTRY)?;
@@ -765,12 +769,12 @@ impl Archive {
         let declarations =
             matches!(backing, Backing::Bytes(_) | Backing::Packed(_)).then(|| Mutex::new(None));
         let file = Arc::new(Mutex::new(Some(backing)));
-        let source = BufReader::new(Source {
+        let source = Source {
             file: file.clone(),
             length,
             position: 0,
-        });
-        let entries = ZipArchive::new(source).map_err(|_| abi::OPEN_BAD)?;
+        };
+        let entries = Directory::new(source).map_err(|_| abi::OPEN_BAD)?;
         let count = i32::try_from(entries.len()).map_err(|_| abi::OPEN_BAD)?;
         // Keep the existing raw index for UTF-8 archives, including all JARs.
         let mut decoded_names = (!matches!(encoding, Encoding::Utf8)).then(HashMap::new);
@@ -839,7 +843,7 @@ impl Archive {
 
     fn declaration(
         &self,
-        archive: &mut ZipArchive<BufReader<Source>>,
+        archive: &mut Directory,
         index: usize,
     ) -> Result<Option<(Arc<[u8]>, u32)>> {
         let Some(cache) = &self.declarations else {
@@ -896,6 +900,7 @@ impl Archive {
                 method(entry.compression()).context("unsupported ZIP method")?,
             )
         };
+        archive.remember(index);
         Ok(Metadata {
             name,
             size,
@@ -928,11 +933,12 @@ impl Archive {
         Ok((dos, Some(extra)))
     }
 
-    fn reader(&self, index: usize, release: i32) -> Result<EntryReader> {
+    fn reader(&self, index: usize, release: i32) -> Result<(EntryReader, usize)> {
         let mut guard = self.entries.lock().unwrap();
         let archive = guard.as_mut().context("closed ZIP metadata")?;
+        let index = archive.stream_index(index);
         let declaration = self.declaration(archive, index)?.map(|(bytes, _)| bytes);
-        let entry = archive.by_index_raw(index)?;
+        let entry = archive.for_stream(index)?;
         let start = entry.data_start().context("missing ZIP data offset")?;
         let end = start
             .checked_add(entry.compressed_size())
@@ -954,21 +960,24 @@ impl Archive {
         } else {
             None
         };
-        Ok(EntryReader {
-            file: self.file.clone(),
-            start,
-            size: match &declaration {
-                Some(data) => i64::try_from(data.len())?,
-                None => i64::try_from(entry.size())?,
+        Ok((
+            EntryReader {
+                file: self.file.clone(),
+                start,
+                size: match &declaration {
+                    Some(data) => i64::try_from(data.len())?,
+                    None => i64::try_from(entry.size())?,
+                },
+                declaration,
+                consumed: 0,
+                release,
+                closed: false,
+                compressed,
+                deflated: method == DEFLATED,
+                verification: None,
             },
-            declaration,
-            consumed: 0,
-            release,
-            closed: false,
-            compressed,
-            deflated: method == DEFLATED,
-            verification: None,
-        })
+            index,
+        ))
     }
 }
 
@@ -980,6 +989,7 @@ fn method(method: CompressionMethod) -> Option<i32> {
     }
 }
 
+#[derive(Clone)]
 struct Source {
     file: SharedFile,
     length: u64,

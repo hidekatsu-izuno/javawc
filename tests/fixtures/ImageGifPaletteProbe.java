@@ -55,8 +55,30 @@ public class ImageGifPaletteProbe {
         } finally { reader.dispose(); }
     }
 
+    static void packed(int bits, boolean check) throws Exception {
+        // The PNG supplies a 4- or 16-level IndexColorModel on every target JDK.
+        String png = bits == 2
+            ? "iVBORw0KGgoAAAANSUhEUgAAABEAAAACAgAAAADR9HCyAAAAD0lEQVR4nGOQBoIGBjAJAAmIAdmjj5zHAAAAAElFTkSuQmCC"
+            : "iVBORw0KGgoAAAANSUhEUgAAABEAAAACBAAAAABetIUSAAAAFUlEQVR4nGNgVHZN71x99n0BA5wFAEjsCGEzYOc4AAAAAElFTkSuQmCC";
+        File file = new File("packed" + bits + ".gif");
+        if (!check) {
+            BufferedImage input = ImageIO.read(new java.io.ByteArrayInputStream(
+                    java.util.Base64.getDecoder().decode(png)));
+            BufferedImage view = input.getSubimage(1, 0, 9, 1);
+            if (!ImageIO.write(view, "GIF", file)) throw new AssertionError(file);
+        }
+        BufferedImage image = ImageIO.read(file);
+        show(image);
+        IndexColorModel map = (IndexColorModel) image.getColorModel();
+        int hash = 1;
+        for (int i = 0; i < map.getMapSize(); i++) hash = 31 * hash + map.getRGB(i);
+        System.out.println(bits + " " + map.getPixelSize() + " " + map.getMapSize() + " " + hash);
+    }
+
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
+        packed(2, args.length > 0);
+        packed(4, args.length > 0);
         for (int type : new int[]{12,13,10}) for (int mode : new int[]{-1,0,1,3}) {
             File file = new File("palette" + type + "-" + mode + ".gif");
             if (args.length == 0) write(file, type, mode);

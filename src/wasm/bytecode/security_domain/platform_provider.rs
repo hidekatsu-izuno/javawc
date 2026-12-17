@@ -30,6 +30,8 @@ const SERVICE_CTOR: &str = "(Ljava/security/Provider;Ljava/lang/String;Ljava/lan
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Lookup,
+    Insert(bool),
+    Remove,
     Algorithms,
     Providers,
     Property(bool),
@@ -38,6 +40,9 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::Security, "addProvider", "(Ljava/security/Provider;)I") => Self::Insert(false),
+        (Class::Security, "insertProviderAt", "(Ljava/security/Provider;I)I") => Self::Insert(true),
+        (Class::Security, "removeProvider", "(Ljava/lang/String;)V") => Self::Remove,
         (Class::Security, "getProvider", "(Ljava/lang/String;)Ljava/security/Provider;") => Self::Lookup,
         (Class::Security, "getAlgorithms", "(Ljava/lang/String;)Ljava/util/Set;") => Self::Algorithms,
         (Class::Security, "getProviders", "()[Ljava/security/Provider;") => Self::Providers,
@@ -51,51 +56,186 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        use W::*;
+        const E: BlockType = BlockType::Empty;
         match self {
             Self::Algorithms => return algorithms::emit(class, linker, code),
             Self::Property(set) => return properties::emit(class, set, linker, code),
-            Self::Providers => {
-                let array = linker.classes.load("[Ljava/security/Provider;")?;
-                let lookup = static_call(
-                    class,
-                    LOOKUP,
-                    "getProvider",
-                    "(Ljava/lang/String;)Ljava/security/Provider;",
-                    linker,
-                )?;
-                code.extend([
-                    W::Call(word("SUN", linker)),
-                    W::Call(lookup),
-                    W::Call(word("SunJSSE", linker)),
-                    W::Call(lookup),
-                    W::ArrayNewFixed {
-                        array_type_index: array,
-                        array_size: 2,
-                    },
-                ]);
-                return Ok(Vec::new());
-            }
-            Self::Lookup => {}
+            _ => {}
         }
-        let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+        let registry = linker.object_constant(LOOKUP, "installedProviders").index;
+        let array = linker.classes.load("[Ljava/security/Provider;")?;
+        let cast = || RefCastNonNull(wasm_encoder::HeapType::Concrete(array));
+        let copy = || ArrayCopy {
+            array_type_index_dst: array,
+            array_type_index_src: array,
+        };
+        // Build the platform list once per deployment. Never expose the mutable
+        // registry to callers of Security.getProviders().
+        if matches!(self, Self::Providers) {
+            code.extend([GlobalGet(registry), RefIsNull, If(E)]);
+            sun(class, linker, code)?;
+            jsse::instance(false, linker, code)?;
+            jsse::instance(true, linker, code)?;
+            code.extend([
+                ArrayNewFixed {
+                    array_type_index: array,
+                    array_size: 3,
+                },
+                GlobalSet(registry),
+                End,
+                GlobalGet(registry),
+                cast(),
+                ArrayLen,
+                ArrayNewDefault(array),
+                LocalTee(0),
+                cast(),
+                I32Const(0),
+                GlobalGet(registry),
+                cast(),
+                I32Const(0),
+                GlobalGet(registry),
+                cast(),
+                ArrayLen,
+                copy(),
+                LocalGet(0),
+            ]);
+            return Ok(vec![PAYLOAD; 3]);
+        }
+        let (snapshot, name, entry, index, len) = (2, 3, 4, 5, 6);
+        let mut locals = if matches!(self, Self::Insert(true)) {
+            vec![]
+        } else {
+            vec![PAYLOAD]
+        };
+        locals.extend([PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]);
+        let get_name = virtual_call(PROVIDER, "getName", "()Ljava/lang/String;", linker)?;
+        code.push(LocalGet(0));
+        if matches!(self, Self::Insert(_)) {
+            code.push(Call(get_name));
+        }
         code.extend([
-            W::Call(word("SUN", linker)),
-            W::LocalGet(0),
-            W::Call(equals),
-            W::If(BlockType::Empty),
+            LocalSet(name),
+            Call(static_call(
+                class,
+                LOOKUP,
+                "getProviders",
+                "()[Ljava/security/Provider;",
+                linker,
+            )?),
+            LocalTee(snapshot),
+            cast(),
+            ArrayLen,
+            LocalSet(len),
+            Block(E),
+            Loop(E),
+            LocalGet(index),
+            LocalGet(len),
+            I32GeU,
+            BrIf(1),
+            LocalGet(snapshot),
+            cast(),
+            LocalGet(index),
+            ArrayGet(array),
+            LocalTee(entry),
+            Call(get_name),
+            LocalGet(name),
+            Call(linker.string_equals()),
+            If(E),
         ]);
-        sun(class, linker, code)?;
+        match self {
+            Self::Lookup => code.extend([LocalGet(entry), Return]),
+            Self::Insert(_) => code.extend([I32Const(-1), Return]),
+            Self::Remove => code.extend([Br(2)]),
+            _ => unreachable!(),
+        }
         code.extend([
-            W::Return,
-            W::End,
-            W::Call(word("SunJSSE", linker)),
-            W::LocalGet(0),
-            W::Call(equals),
-            W::If(BlockType::Empty),
+            End,
+            LocalGet(index),
+            I32Const(1),
+            I32Add,
+            LocalSet(index),
+            Br(0),
+            End,
+            End,
         ]);
-        jsse::instance(linker, code)?;
-        code.extend([W::Return, W::End, W::RefNull(NULL_REF)]);
-        Ok(vec![PAYLOAD, PAYLOAD])
+        let insert = match self {
+            Self::Lookup => {
+                code.push(RefNull(NULL_REF));
+                return Ok(locals);
+            }
+            Self::Remove => {
+                code.extend([LocalGet(index), LocalGet(len), I32Eq, If(E), Return, End]);
+                false
+            }
+            Self::Insert(positioned) => {
+                if positioned {
+                    code.extend([
+                        LocalGet(1),
+                        I32Const(1),
+                        I32Sub,
+                        LocalGet(len),
+                        I32LtU,
+                        If(E),
+                        LocalGet(1),
+                        I32Const(1),
+                        I32Sub,
+                        LocalSet(index),
+                        End,
+                    ]);
+                }
+                true
+            }
+            _ => unreachable!(),
+        };
+        // Splice the selected slot and publish only the completed array.
+        code.extend([
+            LocalGet(len),
+            I32Const(if insert { 1 } else { -1 }),
+            I32Add,
+            ArrayNewDefault(array),
+            LocalTee(entry),
+            cast(),
+            I32Const(0),
+            LocalGet(snapshot),
+            cast(),
+            I32Const(0),
+            LocalGet(index),
+            copy(),
+        ]);
+        if insert {
+            code.extend([
+                LocalGet(entry),
+                cast(),
+                LocalGet(index),
+                LocalGet(0),
+                ArraySet(array),
+            ]);
+        }
+        code.extend([
+            LocalGet(entry),
+            cast(),
+            LocalGet(index),
+            I32Const(insert as i32),
+            I32Add,
+            LocalGet(snapshot),
+            cast(),
+            LocalGet(index),
+            I32Const(!insert as i32),
+            I32Add,
+            LocalGet(len),
+            LocalGet(index),
+            I32Sub,
+            I32Const(!insert as i32),
+            I32Sub,
+            copy(),
+            LocalGet(entry),
+            GlobalSet(registry),
+        ]);
+        if insert {
+            code.extend([LocalGet(index), I32Const(1), I32Add]);
+        }
+        Ok(locals)
     }
 }
 

@@ -51,6 +51,7 @@ pub(super) enum Launch {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct Entry {
+    pub initial: u32,
     pub boot: bool,
     pub args: bool,
     pub discard_result: bool,
@@ -261,6 +262,9 @@ pub(super) fn emit<R: Read + Seek>(
         } else {
             (entry.initialize, entry.main)
         };
+        if !entry.boot && linker.classes.system_loader().is_some() {
+            super::resource::system::lookup(entry.initial, linker, &mut code)?;
+        }
         code.push(W::Call(initialize));
         if let Some((class, constructor)) = entry.receiver {
             code.extend([

@@ -26,6 +26,7 @@ const fn select<T: 'static>(selection: &[u8]) -> Services<T> {
 }
 
 enum Bindings {
+    Archive(Services<archive::Runtime>),
     Command(Services<core_host::Host>, Option<System>, bool),
     Servlet(Services<binary_servlet::Host>),
 }
@@ -49,6 +50,12 @@ impl Application {
         assert!(selection.len() == SERVICES + archive::SERVICE_COUNT);
         let (bindings, entry) = if selection[SERVLET] != 0 {
             (Bindings::Servlet(select(selection)), serve as Entry)
+        } else if selection[COMMAND_HOST] == 0 {
+            // The selected entry never constructs or drops a core_host::Host.
+            (
+                Bindings::Archive(select(selection)),
+                command::<false> as Entry,
+            )
         } else {
             let system = if selection[SYSTEM] != 0 {
                 Some(core_host::link_system as System)
@@ -57,7 +64,7 @@ impl Application {
             };
             (
                 Bindings::Command(select(selection), system, selection[PROCESS_EXIT] != 0),
-                command as Entry,
+                command::<true> as Entry,
             )
         };
         Self {
@@ -142,23 +149,6 @@ impl Cache {
         Ok(())
     }
 
-    pub(in crate::runtime_cli) fn link_command(
-        &self,
-        linker: &mut Linker<core_host::Host>,
-    ) -> Result<()> {
-        let Bindings::Command(services, system, exit) = &self.0.bindings else {
-            anyhow::bail!("expected a command image");
-        };
-        archive::link_base(linker, core_host::runtime)?;
-        for register in services.iter().flatten() {
-            register(linker, core_host::runtime, Some(core_host::wasi), |_| None)?;
-        }
-        if let Some(system) = system {
-            system(linker, *exit)?;
-        }
-        Ok(())
-    }
-
     pub(in crate::runtime_cli) fn link_servlet(
         &self,
         linker: &mut Linker<binary_servlet::Host>,
@@ -179,7 +169,7 @@ impl Cache {
     }
 }
 
-fn command(app: &'static Application) -> Result<ExitCode, String> {
+fn command<const SYSTEM_HOST: bool>(app: &'static Application) -> Result<ExitCode, String> {
     let mut args = std::env::args_os();
     let program = PathBuf::from(args.next().unwrap_or_default());
     let args: Vec<_> = args.collect();
@@ -197,25 +187,90 @@ fn command(app: &'static Application) -> Result<ExitCode, String> {
         .join(" ");
     env.push((javawc::wasm::LAUNCH_COMMAND_ENV.into(), command));
     env.push((javawc::wasm::LAUNCH_VM_ARGUMENTS_ENV.into(), String::new()));
-    runtime_cli::embedded_status(core_host::run(
-        app.metadata,
-        &program,
-        None,
-        &args,
-        &[],
-        &env,
-        &Default::default(),
-        Some(&Cache(app)),
-    ))
+    runtime_cli::embedded_status(start::<SYSTEM_HOST>(app, &program, &args, &env))
+}
+
+fn start<const SYSTEM_HOST: bool>(
+    app: &'static Application,
+    program: &std::path::Path,
+    args: &[OsString],
+    env: &[(String, String)],
+) -> Result<()> {
+    let cache = Cache(app);
+    let engine = runtime_cli::archive_engine(
+        javawc::wasm::uses_thread_scheduler(app.metadata),
+        archive::stack_trace::section(app.metadata).is_some(),
+    )?;
+    if SYSTEM_HOST {
+        let Bindings::Command(services, system, exit) = &app.bindings else {
+            anyhow::bail!("expected a system command image");
+        };
+        let mut linker = Linker::new(&engine);
+        archive::link_base(&mut linker, core_host::runtime)?;
+        for register in services.iter().flatten() {
+            register(
+                &mut linker,
+                core_host::runtime,
+                Some(core_host::wasi),
+                |_| None,
+            )?;
+        }
+        if let Some(system) = system {
+            system(&mut linker, *exit)?;
+        }
+        let host = core_host::host(
+            program,
+            args,
+            &[],
+            env,
+            &Default::default(),
+            app.metadata,
+            Some(&cache),
+        )?;
+        execute(cache, linker, host, core_host::runtime)
+    } else {
+        let Bindings::Archive(services) = &app.bindings else {
+            anyhow::bail!("expected an archive command image");
+        };
+        let mut linker = Linker::new(&engine);
+        archive::link_base(&mut linker, |runtime| runtime)?;
+        for register in services.iter().flatten() {
+            register(&mut linker, |runtime| runtime, None, |_| None)?;
+        }
+        let runtime =
+            archive::Runtime::command(app.metadata, program, args, env, Vec::new(), Some(&cache))?;
+        execute(cache, linker, runtime, |runtime| runtime)
+    }
+}
+
+fn execute<T: 'static>(
+    cache: Cache,
+    mut linker: Linker<T>,
+    mut host: T,
+    runtime: fn(&mut T) -> &mut archive::Runtime,
+) -> Result<()> {
+    let bytes = cache.0.metadata;
+    let (module, elapsed) = archive::compile_module(linker.engine(), bytes, Some(&cache));
+    let module = module?;
+    runtime(&mut host).register_module_metadata(&module, bytes, elapsed)?;
+    let _java = runtime(&mut host).enter_java();
+    let mut store = Store::new(linker.engine(), host);
+    cache.bind_helpers(&mut store, &mut linker, &module)?;
+    let instance = linker.instantiate(&mut store, &module)?;
+    core_host::invoke_entry(store, instance, runtime, None, &[])
 }
 
 fn serve(app: &'static Application) -> Result<ExitCode, String> {
     let mut args = std::env::args_os().skip(1);
     let mut addr = None;
     let mut context = String::new();
+    let mut max_locales = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--addr") => addr = Some(args.next().ok_or("--addr requires an address")?),
+            Some("--max-locales") if max_locales.is_none() => {
+                max_locales = Some(runtime_cli::parse_max_locales(args.next())?);
+            }
             Some("--context-path") => {
                 context = args
                     .next()
@@ -229,7 +284,9 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
                 }
             }
             Some("--help" | "-h") => {
-                println!("Usage: <server> [--addr ADDRESS] [--context-path PATH]");
+                println!(
+                    "Usage: <server> [--addr ADDRESS] [--context-path PATH] [--max-locales COUNT]"
+                );
                 return Ok(ExitCode::SUCCESS);
             }
             _ => return Err(format!("unknown server option {}", arg.to_string_lossy())),
@@ -240,6 +297,7 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
         Default::default(),
         addr.as_deref(),
         &context,
+        max_locales,
         &[],
         &[],
         None,

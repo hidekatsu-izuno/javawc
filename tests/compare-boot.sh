@@ -41,6 +41,9 @@ JAVA
 javac --release 17 -d "$work/external" "$work/ExternalBridge.java"
 echo E >"$work/external/order.txt"
 echo D >"$work/parent dir/order.txt"
+# An unusable parent JAR would otherwise shadow the nested Choice class.
+printf 'Class-Path: jar:file:missing-separator.jar\n' >"$work/invalid-manifest"
+jar cfm "$work/invalid.jar" "$work/invalid-manifest" -C "$work/A" .
 printf 'Class-Path: parent%%20dir/ external.jar\n' >"$work/external-manifest"
 jar cfm "$work/external.jar" "$work/external-manifest" -C "$work/external" .
 javac --release 17 -cp "$work/A.jar" -d "$work/parent" tests/fixtures/boot/ParentBridge.java
@@ -82,7 +85,7 @@ compare_boot() {
     cat >"$work/manifest" <<MANIFEST
 Main-Class: org.springframework.boot.loader.launch.$launcher
 Start-Class: BootProbe
-Class-Path: external.jar external.jar
+Class-Path: invalid.jar external.jar external.jar
 Multi-Release: true
 Spring-Boot-Classpath-Index: $path/classpath.idx
 MANIFEST
@@ -123,7 +126,7 @@ MANIFEST
     "$cli" compile --java-version "$version" "$archive" -o "$archive.wasm"
     # Only the Wasm artifact is available at its original path during execution.
     mkdir "$work/hidden"
-    mv "$work/external.jar" "$work/parent dir" "$archive" "$work/hidden/"
+    mv "$work/invalid.jar" "$work/external.jar" "$work/parent dir" "$archive" "$work/hidden/"
     "$cli" run "$archive.wasm" -- >"$work/actual"
     mv "$work/hidden/"* "$work/"
     rmdir "$work/hidden"
@@ -135,6 +138,7 @@ MANIFEST
 
 compare_boot jar BOOT-INF JarLauncher
 compare_boot war WEB-INF WarLauncher
+if [[ ${2:-} == --manifest-only ]]; then exit 0; fi
 
 # A WAR deployed without the Boot launcher only uses WEB-INF/lib/*.jar.
 (cd "$work/war" && jar c0f "$work/plain.war" BOOT-INF/classes WEB-INF/classes WEB-INF/lib/A.jar \

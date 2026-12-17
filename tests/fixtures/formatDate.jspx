@@ -1,0 +1,9 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <fmt:setTimeZone value="Asia/Tokyo" scope="application"/>
+  <fmt:formatDate value="${stamp}" var="saved" scope="request" pattern="yyyy-MM-dd HH:mm Z"/>
+  <jsp:text>app=${requestScope.saved}</jsp:text>
+  <fmt:timeZone value="GMT-04:00"><jsp:text>|</jsp:text><fmt:formatDate value="${stamp}" pattern="yyyy-MM-dd HH:mm Z"/></fmt:timeZone>
+  <fmt:formatDate value="${null}" scope="request" var="saved"/>
+  <jsp:text>|removed=${empty requestScope.saved}</jsp:text>
+</jsp:root>

@@ -2,6 +2,7 @@
 
 mod collection;
 mod file;
+mod jmx;
 mod property;
 mod socket;
 
@@ -53,6 +54,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Collection(collection::Method),
     Property(property::Method),
     File(file::Method),
+    Jmx(jmx::Method),
     Socket(socket::Method),
 }
 
@@ -70,7 +72,7 @@ impl Method {
         (Class::Permission, "toString", TEXT) => Self::Text,
         (Class::Permission, "newPermissionCollection", COLLECTION) => Self::NewCollection(false),
         (Class::LinkPermission, "<init>", STRING | STRINGS) => Self::InitLink(descriptor == STRINGS),
-        (Class::BasicPermission | Class::RuntimePermission | Class::NetPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
+        (Class::BasicPermission | Class::RuntimePermission | Class::NetPermission | Class::SslPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
         (Class::BasicPermission, "implies", IMPLIES) => Self::Implies,
         (Class::BasicPermission, "equals", EQUALS) => Self::Equals,
         (Class::BasicPermission, "hashCode", "()I") => Self::Hash,
@@ -85,6 +87,7 @@ impl Method {
             })
             .or_else(|| property::Method::find(class, name, descriptor).map(Self::Property))
             .or_else(|| socket::Method::operation(class, name, descriptor).map(Self::Socket))
+            .or_else(|| jmx::Method::operation(class, name, descriptor).map(Self::Jmx))
             .or_else(|| file::Method::find(class, name, descriptor).map(Self::File))
     }
 
@@ -92,6 +95,7 @@ impl Method {
         Self::operation_signatures(class)
             .chain(collection::Method::operation_signatures(class))
             .chain(property::Method::signatures(class))
+            .chain(jmx::Method::operation_signatures(class))
             .chain(file::Method::signatures(class))
             .chain(socket::Method::operation_signatures(class))
     }
@@ -194,6 +198,7 @@ impl Method {
             Self::NewCollection(false) => code.push(W::RefNull(NULL_REF)),
             Self::Collection(method) => return method.emit(class, linker, code),
             Self::Property(method) => return method.emit(class, linker, code),
+            Self::Jmx(method) => return method.emit(class, linker, code),
             Self::File(method) => return method.emit(class, linker, code),
             Self::Socket(method) => return method.emit(class, linker, code),
         }

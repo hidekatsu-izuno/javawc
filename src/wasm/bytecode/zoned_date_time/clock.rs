@@ -73,8 +73,8 @@ impl Method {
         (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "getZone", GET_ZONE) => Self::GetZone,
         (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "withZone", WITH_ZONE) => Self::WithZone,
         (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "instant", TO_INSTANT) => Self::Instant,
-        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "equals", EQUALS) => Self::Equals,
-        (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "hashCode", HASH) => Self::Hash,
+        (Clock | SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "equals", EQUALS) => Self::Equals,
+        (Clock | SystemClock | FixedClock | OffsetClock | TickClock | SourceClock, "hashCode", HASH) => Self::Hash,
         (SystemClock | FixedClock | OffsetClock | TickClock | SourceClock | SystemInstantSource, "toString", GET_ID) => Self::Text,
         (InstantSource, "system", "()Ljava/time/InstantSource;") => Self::SystemSource,
         (InstantSource, "fixed", "(Ljava/time/Instant;)Ljava/time/InstantSource;") => Self::FixedSource,
@@ -321,6 +321,21 @@ impl Method {
                     )?));
                 }
             },
+            Self::Equals if kind == Clock => {
+                code.extend([W::LocalGet(0), W::LocalGet(1), W::RefEq]);
+            }
+            Self::Hash if kind == Clock => {
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(instant::static_call(
+                        class,
+                        Builtin::System,
+                        "identityHashCode",
+                        "(Ljava/lang/Object;)I",
+                        linker,
+                    )?),
+                ]);
+            }
             Self::Equals => {
                 code.extend([
                     W::LocalGet(1),

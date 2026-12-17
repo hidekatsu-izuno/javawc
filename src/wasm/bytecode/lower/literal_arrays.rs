@@ -39,6 +39,20 @@ pub(super) fn proxy_interfaces<'a>(
             {
                 register_rmi(names);
             }
+            // JMX builds its own Class[] and may append NotificationEmitter.
+            // Keep the ordered pair for literal interfaces in standalone images.
+            if let [
+                (_, Op::ClassLiteral { name, .. }),
+                (_, flag @ (Op::Constant(Number::Int(_)) | Op::Load(Value::Int, _))),
+                (_, Op::Call { kind: CallKind::Static, method, .. }), ..
+            ] = &block[index..]
+                && !matches!(flag, Op::Constant(Number::Int(0)))
+                && matches!((method.class.as_str(), method.name.as_str()),
+                    ("javax/management/JMX", "newMBeanProxy" | "newMXBeanProxy")
+                    | ("javax/management/MBeanServerInvocationHandler", "newProxyInstance"))
+            {
+                lists.push((vec![name.as_str(), "javax/management/NotificationEmitter"], None));
+            }
             if let Some(interfaces) = class_initializer(&block[index..]) {
                 // A complete fresh array passed immediately in this block has no
                 // escaping alias and cannot be mutated before getProxyClass.

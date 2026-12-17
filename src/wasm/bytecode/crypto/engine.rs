@@ -334,6 +334,7 @@ impl Op {
                     ]);
                     field(class, PACKET_SETTINGS, 0, code);
                     field(class, PACKET_SETTINGS + 1, 0, code);
+                    super::security_fields(class, super::ENGINE_SECURITY, code);
                     code.push(W::StructNew(instance(SslParameters, linker)));
                 }
             }
@@ -399,6 +400,7 @@ impl Op {
                     super::sni::copy_requested_names(class, SERVER_NAMES, params, code);
                     super::sni::copy_matchers(class, SNI_MATCHERS, params, code);
                     super::copy_packet_parameters(class, PACKET_SETTINGS, params, code);
+                    super::copy_security_parameters(class, super::ENGINE_SECURITY, params, code);
                 } else {
                     code.push(W::I32Const(0));
                     code.extend((0..3).map(|_| W::RefNull(ARRAY.heap_type)));
@@ -627,7 +629,8 @@ fn finish_engine<R: Read + Seek>(
     code.push(null);
     field(context, jca::SSL_CONTEXT_TRUST, receiver, code);
     code.extend([W::I32Const(super::DEFAULT_TLS_PACKET_SIZE), W::I32Const(0)]);
-    code.push(W::StructNew(instance(SslEngineImpl, linker)));
+    code.extend((0..3).map(|_| W::RefNull(RefType::EQREF.heap_type)));
+    code.extend([W::I32Const(1), W::StructNew(instance(SslEngineImpl, linker))]);
 }
 
 pub(in crate::wasm::bytecode) fn http_engine<R: Read + Seek>(

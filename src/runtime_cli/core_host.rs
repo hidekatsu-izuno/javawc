@@ -362,8 +362,8 @@ pub(super) fn host(
     let datagrams = super::datagrams::Datagrams::for_command(&mut builder);
     let mut wasi = builder.build_p1();
     let mounts = unix_filesystem::mounts(&mut wasi)?;
-    let mut archive = super::archive::Runtime::new(arguments, environment, mounts, cache);
-    archive.prepare_command(bytes)?;
+    let mut archive =
+        super::archive::Runtime::command(bytes, path, arguments, environment, mounts, cache)?;
     archive.share_command_streams(&datagrams);
     archive.processes = processes.clone();
     Ok(Host {
@@ -385,6 +385,7 @@ pub(super) fn host(
     })
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn run(
     bytes: &[u8],
     path: &Path,
@@ -393,12 +394,9 @@ pub(super) fn run(
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     processes: &super::archive::process::Capabilities,
-    #[cfg(feature = "compiler")] inputs: Preloads<'_>,
+    inputs: Preloads<'_>,
     cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
-    #[cfg(not(feature = "compiler"))]
-    let preloads: Vec<(&str, Vec<u8>)> = Vec::new();
-    #[cfg(feature = "compiler")]
     let (libraries, preloads) = {
         let mut inputs = inputs;
         let libraries =
@@ -431,7 +429,6 @@ pub(super) fn run(
     let (module, compilation) = super::archive::compile_module(&engine, bytes, cache);
     let module = module?;
     let mut linker = Linker::new(&engine);
-    #[cfg(feature = "compiler")]
     {
         super::archive::link(&mut linker, runtime, Some(wasi))?;
         link_system(
@@ -440,17 +437,12 @@ pub(super) fn run(
                 || preloads.iter().any(|(_, bytes)| javawc::wasm::uses_core_process_exit(bytes)),
         )?;
     }
-    #[cfg(not(feature = "compiler"))]
-    let image = cache.context("missing native image")?;
-    #[cfg(not(feature = "compiler"))]
-    image.link_command(&mut linker)?;
     let host = host(path, arguments, directories, environment, processes, bytes, cache)?;
     let mut store = Store::new(&engine, host);
     store
         .data_mut()
         .archive
         .register_module_metadata(&module, bytes, compilation)?;
-    #[cfg(feature = "compiler")]
     let dependencies = preloads
         .into_iter()
         .map(|(name, bytes)| {
@@ -464,7 +456,6 @@ pub(super) fn run(
         })
         .collect::<Result<Vec<_>>>()?;
     let _java = store.data().archive.enter_java();
-    #[cfg(feature = "compiler")]
     {
         if std::iter::once(&module)
             .chain(dependencies.iter().map(|(_, module)| module))
@@ -500,18 +491,25 @@ pub(super) fn run(
             &module,
         )?;
     }
-    #[cfg(not(feature = "compiler"))]
-    image.bind_helpers(&mut store, &mut linker, &module)?;
     let instance = linker.instantiate(&mut store, &module)?;
-    #[cfg(feature = "compiler")]
     libraries.bind(&mut store, &mut linker, instance, cache, |host| {
         &mut host.archive
     })?;
+    invoke_entry(store, instance, runtime, invoke, arguments)
+}
+
+pub(super) fn invoke_entry<T: 'static>(
+    mut store: Store<T>,
+    instance: wasmtime::Instance,
+    runtime: fn(&mut T) -> &mut super::archive::Runtime,
+    invoke: Option<&OsStr>,
+    arguments: &[OsString],
+) -> Result<()> {
     let resolver = instance.get_func(
         &mut store,
         javawc::wasm::dynamic_class::RESOLVE_ARCHIVE_CLASS,
     );
-    store.data_mut().archive.archive_class_resolver = resolver;
+    runtime(store.data_mut()).archive_class_resolver = resolver;
     if invoke.is_some()
         && let Ok(initialize) = instance.get_typed_func::<(), ()>(&mut store, "_initialize")
     {
@@ -543,7 +541,7 @@ pub(super) fn run(
     }
     let mut results = vec![Val::I32(0); ty.results().len()];
     let called = function.call(&mut store, &params, &mut results);
-    super::archive::report_gc(&mut store, |host: &mut Host| &mut host.archive);
+    super::archive::report_gc(&mut store, runtime);
     called?;
     for result in results {
         match result {

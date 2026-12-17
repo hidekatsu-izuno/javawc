@@ -41,7 +41,7 @@ use hyper::{
 };
 use incoming::{BodyReadError, IncomingBody, IncomingTransport};
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca, http_layout as layout};
-use local_address::LocalAddress;
+use local_address::SocketOptions;
 use wasmtime::{
     AnyRef, ArrayRef, ArrayRefPre, AsContextMut, Caller, ExternRef, Linker, Result, Rooted,
     StorageType, StructRef, Val, ValType, ensure, error::Context,
@@ -80,6 +80,22 @@ pub(super) fn link<T: 'static>(
     headers::link(linker)?;
     request_headers::link(linker, runtime)?;
     upload::flow::link(linker, runtime)?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::HttpBufferSize.name(),
+        move |mut caller: Caller<'_, T>, release: i32| {
+            let state = runtime(caller.data_mut());
+            *state.http_buffer_size.get_or_insert_with(|| {
+                state
+                    .properties
+                    .get("jdk.httpclient.bufsize")
+                    .and_then(|s| proxy::decode_number(s, release))
+                    // A zero-sized read cannot advance the publisher.
+                    .filter(|&n| n > 0)
+                    .unwrap_or(16 * 1024)
+            })
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::ValidateHttpUri.name(),
@@ -139,11 +155,10 @@ pub(super) fn link<T: 'static>(
         abi::MODULE,
         Import::EncodeUtf8.name(),
         |mut caller: Caller<'_, T>, text: GuestArray, template: GuestArray| -> Result<GuestArray> {
-            // Java's UTF-8 encoder replaces unpaired surrogates with '?'.
-            let text: String = char::decode_utf16(units(&mut caller, &text)?)
-                .map(|unit| unit.unwrap_or('?'))
-                .collect();
-            bytes_array(&mut caller, &template, text.as_bytes())
+            // BodyPublishers.ofString always uses UTF-8, independent of file.encoding.
+            super::structured::encode_array(&mut caller, &text, &template, |units| {
+                super::decoder::encode_known(abi::charset_decoder::UTF8, units)
+            })
         },
     )?;
     linker.func_wrap(abi::MODULE, Import::SendHttp.name(), send::<T>)?;
@@ -283,7 +298,7 @@ fn send<T>(
             receive_settings: None,
             version: abi::HTTP_VERSION_1_1,
             tls: ClientTls::default(),
-            local_address: None,
+            socket_options: None,
             user_agent: None,
             tls_callbacks: None,
             cookies: None,
@@ -304,7 +319,7 @@ fn send<T>(
         abi::HTTP_TEXT => Some(char_array(
             &mut caller,
             &address,
-            decode(&hop.headers, &body, hop.release),
+            decode(&hop.headers, &body, hop.release)?,
         )?),
         abi::HTTP_BYTES => Some(bytes_array(&mut caller, &byte_template, &body)?),
         _ => None,
@@ -359,7 +374,7 @@ fn send_with_policy<T: 'static>(
             header_limit(runtime(caller.data_mut()), release)
         }),
         receive_settings: runtime_state
-            .map(|runtime| h2_receive_settings(runtime(caller.data_mut()), release)),
+            .map(|runtime| h2_receive_settings(runtime(caller.data_mut()), release, false)),
         interim_limit: if features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0 {
             runtime_state.map_or(interim::DEFAULT_LIMIT, |runtime| {
                 interim::limit(runtime(caller.data_mut()), release)
@@ -369,7 +384,7 @@ fn send_with_policy<T: 'static>(
         },
         version: client_version(&mut caller, client.as_ref())?,
         tls: tls_settings(&mut caller, client.as_ref())?,
-        local_address: LocalAddress::read(&mut caller, client.as_ref())?,
+        socket_options: SocketOptions::read(&mut caller, client.as_ref(), runtime_state, release)?,
         user_agent: runtime_state
             .map(|runtime| request_headers::user_agent(runtime(caller.data_mut()), release)),
         tls_callbacks: if let (Some(client), Some(runtime)) = (client, runtime_state) {
@@ -662,11 +677,23 @@ fn finish_transfer<T>(
         let request = if index == 0 {
             original
         } else {
-            let chars = char_array(caller, &address_chars, hop.request.address.encode_utf16())?;
-            let address = struct_like(caller, &uri_text, &[entry(chars)])?;
-            // A redirect URI has no cached URL. Older artifacts only store the text.
             let uri_fields = 1 + usize::from(uri_object.ty(&*caller)?.payload_field(1).is_some());
-            let uri_payload = [structure(address), Val::AnyRef(None)];
+            // Header pairs and URI component tables both use guest char[][].
+            let (text, metadata) = match hop.request.redirect_view.as_deref() {
+                Some(view) if uri_fields == 2 => (
+                    &view.text,
+                    entry(super::uri::guest_fields(
+                        caller,
+                        &address_chars,
+                        &fields,
+                        &view.fields,
+                    )?),
+                ),
+                _ => (&hop.request.address, Val::AnyRef(None)),
+            };
+            let chars = char_array(caller, &address_chars, text.encode_utf16())?;
+            let address = struct_like(caller, &uri_text, &[entry(chars)])?;
+            let uri_payload = [structure(address), metadata];
             let uri = struct_like(caller, &uri_object, &uri_payload[..uri_fields])?;
             let chars = char_array(
                 caller,
@@ -730,7 +757,7 @@ fn finish_transfer<T>(
                     let chars = char_array(
                         caller,
                         &address_chars,
-                        decode(&hop.headers, &body, hop.release),
+                        decode(&hop.headers, &body, hop.release)?,
                     )?;
                     structure(struct_like(caller, &uri_text, &[entry(chars)])?)
                 }
@@ -815,6 +842,7 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
 #[derive(Clone)]
 struct RequestData {
     address: String,
+    redirect_view: Option<Arc<super::uri::RedirectView>>,
     target_form: TargetForm,
     uri: Uri,
     method: Method,
@@ -862,6 +890,7 @@ impl RequestData {
         let method = method.parse::<Method>().ok()?;
         (method != Method::CONNECT).then_some(Self {
             address,
+            redirect_view: None,
             target_form,
             uri,
             method,
@@ -920,6 +949,7 @@ impl RequestData {
             .extensions_mut()
             .insert(request_headers::ArchiveRequest {
                 empty_http1_length: release == 11 && self.body.is_none(),
+                explicit_length: self.headers.contains_key(header::CONTENT_LENGTH),
                 target_form: self.target_form,
             });
         if let Some(user_agent) = user_agent {
@@ -1046,7 +1076,11 @@ fn header_limit(runtime: &mut super::Runtime, release: i32) -> usize {
     })
 }
 
-fn h2_receive_settings(runtime: &super::Runtime, release: i32) -> ReceiveSettings {
+fn h2_receive_settings(
+    runtime: &super::Runtime,
+    release: i32,
+    push_handler: bool,
+) -> ReceiveSettings {
     const KIB: u32 = 1024;
     const MIB: u32 = KIB * KIB;
     const FRAME_MIN: u32 = 16 * KIB;
@@ -1061,8 +1095,30 @@ fn h2_receive_settings(runtime: &super::Runtime, release: i32) -> ReceiveSetting
             .unwrap_or(default)
     };
     let stream_window = setting("jdk.httpclient.windowsize", FRAME_MIN, WINDOW_MAX, 16 * MIB);
+    // Our 21.0.2 reference predates the push defaults backported to
+    // the supported 11 and 17 updates. Its minimum stream count is one.
+    let legacy_push = release == 21;
+    let enable_push = setting(
+        "jdk.httpclient.enablepush",
+        0,
+        1,
+        u32::from(legacy_push || push_handler),
+    ) != 0;
     ReceiveSettings {
         idle_timeout: None,
+        header_table_size: setting(
+            "jdk.httpclient.hpack.maxheadertablesize",
+            0,
+            WINDOW_MAX,
+            16 * KIB,
+        ),
+        enable_push,
+        max_streams: setting(
+            "jdk.httpclient.maxstreams",
+            u32::from(legacy_push),
+            WINDOW_MAX,
+            if enable_push || legacy_push { 100 } else { 0 },
+        ),
         stream_window,
         connection_window: setting(
             "jdk.httpclient.connectionWindowSize",
@@ -1146,7 +1202,7 @@ struct TransferOptions {
     receive_settings: Option<ReceiveSettings>,
     version: i32,
     tls: ClientTls,
-    local_address: Option<LocalAddress>,
+    socket_options: Option<SocketOptions>,
     user_agent: Option<HeaderValue>,
     tls_callbacks: Option<Arc<handshake::Source>>,
     cookies: Option<Arc<cookies::Source>>,
@@ -1176,7 +1232,7 @@ async fn transfer(
         receive_settings,
         version,
         tls,
-        local_address,
+        socket_options,
         user_agent,
         tls_callbacks,
         cookies,
@@ -1276,8 +1332,8 @@ async fn transfer(
                     request.expect_continue == abi::HTTP_EXPECT_DISABLED,
                 );
             }
-            if let Some(local_address) = local_address {
-                outgoing.extensions_mut().insert(local_address);
+            if let Some(socket_options) = socket_options {
+                outgoing.extensions_mut().insert(socket_options);
             }
             let continued = outgoing
                 .extensions()
@@ -1482,6 +1538,7 @@ async fn transfer(
                     status,
                     &parts.headers,
                     header_text,
+                    release,
                     redirect,
                     legacy.as_ref().is_some_and(|url| {
                         url.strict_post.load(std::sync::atomic::Ordering::Relaxed)
@@ -2025,16 +2082,16 @@ fn http_uri(ascii: &str) -> Option<Uri> {
     .then_some(uri)
 }
 
-fn decode(headers: &HeaderMap, body: &[u8], release: i32) -> Vec<u16> {
+fn decode(headers: &HeaderMap, body: &[u8], release: i32) -> Result<Vec<u16>> {
     let content_type = headers.get(header::CONTENT_TYPE).map(|value| {
         value.to_str().map(Cow::Borrowed).unwrap_or_else(|_| {
             Cow::Owned(value.as_bytes().iter().copied().map(char::from).collect())
         })
     });
-    content_charset(content_type.as_deref().unwrap_or_default(), release)
-        .decode(body)
-        .encode_utf16()
-        .collect()
+    // BodyHandlers.ofString uses the same malformed-sequence boundaries
+    // as the Java String constructor. Older imports supply release zero.
+    let encoding = content_charset(content_type.as_deref().unwrap_or_default(), release);
+    super::structured::decode_chars(encoding.for_release(release), body, release == 11)
 }
 
 fn content_charset(content_type: &str, release: i32) -> Encoding {

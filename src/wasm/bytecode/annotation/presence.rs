@@ -367,6 +367,7 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                 OnOpen | OnClose | OnError | OnMessage => {
                     return Some(vec![runtime, target(&["METHOD"])]);
                 }
+                ClientEndpoint | ServerEndpoint => return Some(vec![runtime, target(&["TYPE"])]),
                 PathParam => return Some(vec![runtime, target(&["PARAMETER"])]),
                 XmlRootElement | XmlRegistry => return Some(vec![runtime, target(&["TYPE"])]),
                 XmlAttribute | XmlValue | XmlID | XmlIDREF | XmlElementWrapper => {
@@ -640,8 +641,16 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
         BeanProperty => vec![documented, target(&["METHOD"]), retention("RUNTIME")],
         JavaBean => vec![documented, target(&["TYPE"]), retention("RUNTIME")],
         BeanTransient => vec![target(&["METHOD"]), retention("RUNTIME")],
-        ConstructorProperties => vec![documented, target(&["CONSTRUCTOR"]), retention("RUNTIME")],
+        DescriptorKey => vec![documented, target(&["METHOD"]), retention("RUNTIME")],
+        MXBean => vec![documented, target(&["TYPE"]), retention("RUNTIME")],
+        ConstructorProperties | ConstructorParameters => vec![documented, target(&["CONSTRUCTOR"]), retention("RUNTIME")],
         Serial => vec![target(&["METHOD", "FIELD"]), retention("SOURCE")],
+        SupportedOptions | SupportedAnnotationTypes | SupportedSourceVersion => {
+            vec![documented, target(&["TYPE"]), retention("RUNTIME")]
+        }
+        ProcessingGenerated => vec![documented, retention("SOURCE"), target(&[
+            "PACKAGE", "TYPE", "METHOD", "CONSTRUCTOR", "FIELD", "LOCAL_VARIABLE", "PARAMETER"
+        ])],
         SafeVarargs => vec![
             documented,
             retention("RUNTIME"),

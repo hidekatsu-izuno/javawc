@@ -3,7 +3,7 @@
 use std::io::{Read, Seek};
 
 use anyhow::Result;
-use wasm_encoder::{BlockType, Instruction as W, ValType};
+use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::{
     java::classfile::PUBLIC,
@@ -16,13 +16,17 @@ use crate::{
             Body,
             concat::word,
             documents::{cast, field, nonnull, virtual_call},
-            exceptions::{Builtin, PAYLOAD},
+            exceptions::{self, Builtin, PAYLOAD},
             instant::static_call,
             link::Linker,
-            local_date, temporal,
+            local_date, temporal, zoned_date_time,
         },
     },
 };
+
+mod provider;
+mod resolve;
+use resolve::DESC as RESOLVE;
 
 use Builtin::{ComputedWeekField, WeekFields};
 use abi::Field;
@@ -57,6 +61,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Get,
     Refine,
     Adjust,
+    Resolve,
     DisplayName,
     Text,
 }
@@ -73,6 +78,7 @@ impl Method {
         (ComputedWeekField, "getFrom", GET) => Self::Get,
         (ComputedWeekField, "rangeRefinedBy", REFINE) => Self::Refine,
         (ComputedWeekField, "adjustInto", ADJUST) => Self::Adjust,
+        (ComputedWeekField, "resolve", RESOLVE) => Self::Resolve,
         (ComputedWeekField, "getDisplayName", "(Ljava/util/Locale;)Ljava/lang/String;") => Self::DisplayName,
         (ComputedWeekField, "toString", "()Ljava/lang/String;") => Self::Text,
     }
@@ -106,15 +112,16 @@ impl Method {
             }
             Self::Get => {
                 get(class, linker, &mut code)?;
-                vec![ValType::I32]
+                provider::locals(ValType::I32)
             }
             Self::Refine => {
                 refine(class, linker, &mut code)?;
-                vec![ValType::I64, ValType::I64]
+                provider::locals(ValType::I64)
             }
+            Self::Resolve => resolve::emit(class, linker, &mut code)?,
             Self::Adjust => {
                 adjust(class, linker, &mut code)?;
-                vec![ValType::I64, ValType::I64]
+                resolve::adjust_locals()
             }
             Self::DisplayName => {
                 nonnull(1, linker, &mut code);
@@ -262,7 +269,7 @@ fn get<R: Read + Seek>(
         W::LocalSet(2),
     ]);
     code.extend([W::LocalGet(2), W::I32Const(7), W::I32Add]);
-    first_day(class, linker, code);
+    first_day(class, 0, linker, code);
     code.extend([
         W::I32Sub,
         W::I32Const(7),
@@ -273,9 +280,24 @@ fn get<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
+    provider::read(class, false, linker, code)?;
     calculate(class, abi::VALUE, W::I64Const(0), linker, code)?;
     code.push(W::Drop);
+    checked_value(3, linker, code);
     Ok(())
+}
+
+fn checked_value<R: Read + Seek>(temp: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalTee(temp),
+        W::I64Const(i64::MIN),
+        W::I64Eq,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::DateTimeException),
+    ));
+    code.extend([W::End, W::LocalGet(temp)]);
 }
 
 fn refine<R: Read + Seek>(
@@ -289,9 +311,52 @@ fn refine<R: Read + Seek>(
     field(class, RANGE, 0, code);
     code.extend([W::Return, W::End]);
     nonnull(1, linker, code);
-    calculate(class, abi::LIMITS, W::I64Const(0), linker, code)?;
+    let parsed = linker
+        .classes
+        .load_builtin(zoned_date_time::Class::Parsed.builtin());
     code.extend([
-        W::LocalSet(3),
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(parsed)),
+        W::If(BlockType::Empty),
+    ]);
+    // A partial week-based date has no day-of-year to refine the range.
+    test_kind(class, Field::WeekBased, code);
+    code.extend([W::If(BlockType::Empty), W::LocalGet(1)]);
+    chrono_field(ChronoField::DayOfYear, linker, code);
+    code.extend([
+        W::Call(virtual_call(
+            ACCESSOR,
+            "isSupported",
+            ACCESSOR_SUPPORT,
+            linker,
+        )?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(Field::Year.range().map(W::I64Const));
+    code.extend([
+        W::StructNew(linker.builtin_instance(Builtin::ValueRange)),
+        W::Return,
+        W::End,
+        W::End,
+    ]);
+    // A week of month requires both the weekday and the calendar day.
+    test_kind(class, Field::Month, code);
+    code.push(W::If(BlockType::Empty));
+    for f in [ChronoField::DayOfWeek, ChronoField::DayOfMonth] {
+        code.push(W::LocalGet(1));
+        chrono_field(f, linker, code);
+        code.extend([
+            W::Call(virtual_call(ACCESSOR, "get", ACCESSOR_GET, linker)?),
+            W::Drop,
+        ]);
+    }
+    code.extend([W::End, W::End]);
+    provider::read(class, true, linker, code)?;
+    calculate(class, abi::LIMITS, W::I64Const(0), linker, code)?;
+    code.push(W::LocalSet(3));
+    checked_value(2, linker, code);
+    code.extend([
         W::LocalTee(2),
         W::LocalGet(2),
         W::LocalGet(3),
@@ -334,16 +399,35 @@ fn adjust<R: Read + Seek>(
     ]);
     test_kind(class, Field::WeekBasedYear, code);
     code.push(W::If(BlockType::Empty));
+    code.push(W::Block(BlockType::Empty));
+    provider::skip_builtin_dates(linker, code);
+    resolve::adjust(class, linker, code)?;
+    code.push(W::End);
+    // Built-in dates keep their direct epoch-day computation.
+    let api = zoned_date_time::Class::Chronology.builtin();
+    code.extend([
+        W::LocalGet(1),
+        W::Call(static_call(
+            class,
+            api,
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;",
+            linker,
+        )?),
+    ]);
     calculate(class, abi::MOVE_TO_YEAR, W::LocalGet(2), linker, code)?;
-    let date = Builtin::LocalDate(local_date::Class::Date);
-    let of_epoch = static_call(
-        class,
-        date,
-        "ofEpochDay",
-        "(J)Ljava/time/LocalDate;",
-        linker,
-    )?;
-    code.extend([W::Drop, W::Call(of_epoch), W::Return, W::End]);
+    code.push(W::Drop);
+    checked_value(3, linker, code);
+    code.extend([
+        W::Call(virtual_call(
+            api,
+            "dateEpochDay",
+            "(J)Ljava/time/chrono/ChronoLocalDate;",
+            linker,
+        )?),
+        W::Return,
+        W::End,
+    ]);
     let plus = virtual_call(
         TEMPORAL,
         "plus",
@@ -361,10 +445,15 @@ fn test_kind(class: u32, kind: Field, code: &mut Vec<W<'static>>) {
     code.extend([W::I32Const(kind as i32), W::I32Eq]);
 }
 
-fn first_day<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn first_day<R: Read + Seek>(
+    class: u32,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let owner = linker.classes.load_builtin(WeekFields);
     let weekday = linker.classes.load_builtin(super::week_fields::DOW);
-    field(class, DEFINITION, 0, code);
+    field(class, DEFINITION, local, code);
     code.extend([
         cast(owner),
         W::StructGet {
@@ -381,6 +470,94 @@ fn first_day<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<
     ]);
 }
 
+// Parsed.getLong and isSupported first consult the stored fields, before
+// invoking WeekFields on a potentially incomplete date. Negative selectors
+// keep localized definitions distinct from ordinary ChronoField ordinals.
+pub(in crate::wasm::bytecode) fn read_parsed<R: Read + Seek>(
+    parsed: u32,
+    supports: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker.classes.load_builtin(ComputedWeekField);
+    let owner = linker.classes.load_builtin(WeekFields);
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+    ]);
+    // Parsed.getLong delegates to its resolved date before consulting
+    // the computed field. Direct getFrom(parsed) has its own field ranges.
+    field(parsed, zoned_date_time::PROVIDER_DATE, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(parsed, zoned_date_time::PROVIDER_DATE, 0, code);
+    let (method, desc) = if supports {
+        ("isSupported", ACCESSOR_SUPPORT)
+    } else {
+        ("getLong", ACCESSOR_LONG)
+    };
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(ACCESSOR, method, desc, linker)?),
+        W::Return,
+        W::End,
+    ]);
+    if !supports {
+        code.push(W::Block(BlockType::Result(ValType::I64)));
+    }
+    field(parsed, 0, 0, code);
+    code.push(W::RefAsNonNull);
+    field(class, KIND, 1, code);
+    first_day(class, 1, linker, code);
+    code.extend([W::I32Const(3), W::I32Shl, W::I32Or]);
+    field(class, DEFINITION, 1, code);
+    code.extend([
+        cast(owner),
+        W::StructGet {
+            struct_type_index: owner,
+            field_index: super::week_fields::MINIMUM,
+        },
+        W::I32Const(6),
+        W::I32Shl,
+        W::I32Or,
+        W::I32Const(i32::MIN),
+        W::I32Or,
+    ]);
+    // Through Java 11 the ISO constant owns distinct field objects.
+    // Pattern parsing always uses the cached WeekFields.of(locale) fields.
+    if linker.classes.target_release() <= 11 {
+        let iso = linker.object_constant(WeekFields, "ISO");
+        field(class, DEFINITION, 1, code);
+        code.extend([
+            W::Call(linker.initialize(iso.owner)),
+            W::GlobalGet(iso.index),
+            W::RefEq,
+            W::I32Const(abi::DISTINCT_ISO),
+            W::I32Mul,
+            W::I32Or,
+        ]);
+    }
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ZonedTemporalFieldValue)),
+    ]);
+    if supports {
+        code.extend([
+            W::LocalSet(2),
+            W::Drop,
+            W::LocalGet(2),
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::Return,
+            W::End,
+        ]);
+    } else {
+        code.extend([W::BrIf(0), W::Drop, W::Br(1), W::End, W::Return]);
+    }
+    code.push(W::End);
+    Ok(())
+}
+
 fn calculate<R: Read + Seek>(
     class: u32,
     operation: i32,
@@ -389,12 +566,59 @@ fn calculate<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let get_day = virtual_call(ACCESSOR, "getLong", ACCESSOR_LONG, linker)?;
-    code.push(W::I32Const(operation));
+    // WeekFieldOp keeps the operation in its low three bits.
+    use crate::wasm::archive_runtime::chrono::{hijrah, japanese, shifted};
+    use local_date::Class::*;
+    code.push(W::Block(BlockType::Result(ValType::I32)));
+    for (kind, cal) in [
+        (JapaneseDate, japanese::CALENDAR),
+        (HijrahDate, hijrah::CALENDAR),
+        (MinguoDate, shifted::MINGUO),
+        (ThaiBuddhistDate, shifted::THAI),
+    ] {
+        let ty = linker.classes.load_builtin(kind.builtin());
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Empty),
+            W::I32Const(operation | cal),
+            W::Br(1),
+            W::End,
+        ]);
+    }
+    // Parsed stores the chronology override independently of its epoch day.
+    // rangeRefinedBy and direct getFrom calls must also use that calendar.
+    let parsed = linker
+        .classes
+        .load_builtin(zoned_date_time::Class::Parsed.builtin());
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(parsed)),
+        W::If(BlockType::Empty),
+    ]);
+    for (kind, cal) in [
+        (JapaneseChronology, japanese::CALENDAR),
+        (HijrahChronology, hijrah::CALENDAR),
+        (MinguoChronology, shifted::MINGUO),
+        (ThaiBuddhistChronology, shifted::THAI),
+    ] {
+        let ty = linker.classes.load_builtin(kind.builtin());
+        field(parsed, zoned_date_time::PARSED_CALENDAR, 1, code);
+        code.extend([
+            W::RefTestNonNull(HeapType::Concrete(ty)),
+            W::If(BlockType::Empty),
+            W::I32Const(operation | cal | abi::PARSED),
+            W::Br(2),
+            W::End,
+        ]);
+    }
+    code.extend([W::I32Const(operation | abi::PARSED), W::Br(1), W::End]);
+    code.extend([W::I32Const(operation), W::End]);
     field(class, KIND, 0, code);
     code.push(W::LocalGet(1));
     chrono_field(ChronoField::EpochDay, linker, code);
     code.push(W::Call(get_day));
-    first_day(class, linker, code);
+    first_day(class, 0, linker, code);
     let owner = linker.classes.load_builtin(WeekFields);
     field(class, DEFINITION, 0, code);
     code.extend([

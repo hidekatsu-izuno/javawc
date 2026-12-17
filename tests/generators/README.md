@@ -32,3 +32,124 @@ a zero-based index, and a replacement value. Style indices use the same order
 as the 24 patterns above. Name indices follow the pattern list in
 [TimeNameData.java](TimeNameData.java). The Java 8 name table is empty
 because no replacements were needed.
+
+## Day-period names and intervals
+
+Run the following script through `tools/low-load` on Linux or WSL. The
+generator reads OpenJDK's intervals and names for the locales in the date
+tables. Only this offline step needs access to JDK internals. The grouped
+table is shared by Java 17, 21 and 25. Java 8 and 11 reject the pattern
+letter `B`.
+
+```bash
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 17 -d "$work" tests/generators/DayPeriodData.java
+for version in 17 21 25; do
+    home="JAVA${version}_HOME"
+    "${!home}/bin/java" -Xmx128m --add-opens java.base/java.time.format=ALL-UNNAMED \
+        -cp "$work" DayPeriodData "src/runtime_data/date-format-$version.tsv" \
+        "$work/day-period-$version.tsv"
+done
+python3 tests/generators/group_date_labels.py "$work" day-period 17 21 25 > src/runtime_data/day-period.tsv
+```
+
+The first column groups locale tags by release. Each successive group of
+five columns gives the start and end in minutes, then the short, full and
+narrow labels. A leading `~` marks a display-only label whose input maps
+to another rule. Equal endpoints denote an exact minute. The end of a range
+is exclusive and can wrap past midnight. Rules are stored in matching
+order, with more specific periods before overlapping longer periods.
+
+## Calendar era labels
+
+Generate the labels from the same five JDKs and date locale lists as the
+style tables. Use `tools/low-load` on Linux or WSL.
+
+```bash
+set -eu
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 8 -d "$work" tests/generators/CalendarEraData.java
+for version in 8 11 17 21 25; do
+    home="JAVA${version}_HOME"
+    "${!home}/bin/java" -Xmx160m -cp "$work" CalendarEraData \
+        "src/runtime_data/date-format-$version.tsv" "$work/calendar-era-$version.tsv"
+done
+python3 tests/generators/group_date_labels.py "$work" calendar-era 8 11 17 21 25 \
+    > "$work/calendar-era.tsv"
+python3 tests/generators/pack_calendar_labels.py "$work/calendar-era.tsv"
+```
+
+Each row contains the six `TextStyle` labels for each Japanese, Minguo,
+Thai Buddhist and Hijrah era in `values()` order. Empty display names are
+significant. Java 8 adds 60 columns for the six styles of all ten eras when formatting a date yields different text.
+An empty override reuses the corresponding era label.
+Next come four chronology names, each checked against all six styles,
+and the twelve Hijrah month names for each style. The final twelve columns
+give the labels for era zero of application chronologies with the Japanese
+and Islamic calendar types. These use the raw calendar era number. The
+packer shares these rows across locales and stores a single index for
+the combination of built-in and provider era labels. The packer emits
+`calendar-labels.bin` with a shared UTF-8 string pool and four indices
+per locale in the order of the corresponding `date-format-*.tsv`.
+Regenerate the binary whenever those locale rows change.
+Verify with `bash tests/compare-runtime.sh --calendar-eras` and
+`bash tests/compare-runtime.sh --provider-eras` for each JDK.
+
+## Umm al-Qura month lengths
+
+Use the JDK paths from the previous section. The generated data covers
+Hijrah years 1300 through 1600. Each record has a one-byte difference
+from a series of 354-day years and a big-endian mask with one bit for
+each month that lasts 30 days. The first month uses the least significant
+bit. Compare all versions before updating the shared table.
+
+```bash
+set -eu
+work=$(mktemp -d)
+javac --release 8 -d "$work" tests/generators/HijrahMonths.java
+for version in 8 11 17 21 25; do
+    home="JAVA${version}_HOME"
+    "${!home}/bin/java" -cp "$work" HijrahMonths "$work/$version.bin"
+    cmp "$work/8.bin" "$work/$version.bin"
+done
+cp "$work/25.bin" src/runtime_data/hijrah-months.bin
+```
+
+Run `bash tests/compare-runtime.sh --hijrah-days` to check every day
+and `--hijrah-calendar` for operations and locale-sensitive rendering.
+
+## Time-zone name size experiment
+
+Run the following through `tools/low-load` on Linux or WSL. This generates
+a candidate archive in a temporary directory. It has no effect on runtime
+packaging. Use a JDK that can compile for Java 8. Each reference JDK
+supplies its own display names and resolves ambiguous names via
+`DateTimeFormatter.parseUnresolved`. The generator reads the overlap
+preference from the parsed result where the JDK exposes it internally.
+
+```bash
+set -eu
+work=$(mktemp -d)
+javac --release 8 -d "$work" tests/generators/ZoneNameData.java
+for version in 8 11 17 21 25; do
+    home="JAVA${version}_HOME"
+    opts=()
+    if [[ $version != 8 ]]; then
+        opts=(--add-opens java.base/java.time.format=ALL-UNNAMED)
+    fi
+    "${!home}/bin/java" -XX:+UseSerialGC -Xmx384m "${opts[@]}" -cp "$work" \
+        ZoneNameData "src/runtime_data/date-format-$version.tsv" "$work/$version.gz"
+done
+python3 tests/generators/zone_names.py "$work" "$work/zone-names.bin"
+python3 -B tests/generators/verify_zone_names.py "$work" "$work/zone-names.bin"
+wc -c "$work/zone-names.bin"
+```
+
+The zlib-compressed index maps each JDK and locale to six display columns
+and six reverse lookup columns. Each column stores differences relative
+to at most five earlier columns. Labels share a dictionary split into
+independently compressed blocks of 512 strings. The verifier checks all
+display names, target zone IDs and overlap preferences against the exports.

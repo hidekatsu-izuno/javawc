@@ -47,3 +47,10 @@ pub const RUNTIME_START_TIME: i32 = 0;
 pub const RUNTIME_UPTIME: i32 = 1;
 pub const RUNTIME_PID: i32 = 2;
 pub const RUNTIME_COMPILATION_TIME: i32 = 3;
+
+pub const MBEAN_SERVER_PARSE: i32 = 0;
+pub const MBEAN_SERVER_UNION: i32 = 1;
+pub const MBEAN_PARSE: i32 = 2;
+pub const MBEAN_MATCH: i32 = 3;
+pub const QUERY_MBEANS: i32 = 1 << 11;
+pub const QUERY_NAMES: i32 = 1 << 12;

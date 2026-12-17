@@ -1,4 +1,5 @@
 //! Chronology factories, including IsoChronology's covariant return types.
+use super::resolve_date::DESC as RESOLVE_DESC;
 use super::*;
 
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
@@ -112,6 +113,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Factory(usize, bool),
     Abstract,
     From,
+    Lookup(bool),
+    Available,
+    Resolve(bool),
     Range,
     IsoBased,
     Epoch,
@@ -125,6 +129,9 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Chronology, "resolveDate", RESOLVE_DESC) => Self::Abstract,
+        (AbstractChronology, "resolveDate", RESOLVE_DESC) => Self::Resolve(false),
+        (IsoChronology, "resolveDate", RESOLVE_DESC | "(Ljava/util/Map;Ljava/time/format/ResolverStyle;)Ljava/time/LocalDate;") => Self::Resolve(descriptor == RESOLVE_DESC),
         (Chronology, "prolepticYear", "(Ljava/time/chrono/Era;I)I") => Self::Abstract,
         (Chronology, "eraOf", "(I)Ljava/time/chrono/Era;") => Self::Abstract,
         (Chronology, "eras", "()Ljava/util/List;") => Self::Abstract,
@@ -136,6 +143,9 @@ impl Method {
         (IsoChronology, "date", "(Ljava/time/chrono/Era;III)Ljava/time/LocalDate;") => Self::EraDate(false,false),
         (IsoChronology, "dateYearDay", "(Ljava/time/chrono/Era;II)Ljava/time/LocalDate;") => Self::EraDate(true,false),
         (Chronology, "epochSecond", "(Ljava/time/chrono/Era;IIIIIILjava/time/ZoneOffset;)J") => Self::EraEpoch,
+        (Chronology, "getAvailableChronologies", "()Ljava/util/Set;") => Self::Available,
+        (Chronology, "of", "(Ljava/lang/String;)Ljava/time/chrono/Chronology;") => Self::Lookup(false),
+        (Chronology, "ofLocale", "(Ljava/util/Locale;)Ljava/time/chrono/Chronology;") => Self::Lookup(true),
         (Chronology, "from", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/Chronology;") => Self::From,
         (Chronology, "range", "(Ljava/time/temporal/ChronoField;)Ljava/time/temporal/ValueRange;") => Self::Abstract,
         (IsoChronology, "range", "(Ljava/time/temporal/ChronoField;)Ljava/time/temporal/ValueRange;") => Self::Range,
@@ -144,6 +154,9 @@ impl Method {
     }
 
     pub(super) fn find(kind: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if kind == AbstractChronology {
+            return Self::operation(kind, name, descriptor);
+        }
         if !matches!(kind, Chronology | IsoChronology) {
             return None;
         }
@@ -181,11 +194,12 @@ impl Method {
     pub(super) fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::From => STATIC,
+                Self::From | Self::Lookup(_) | Self::Available => STATIC,
                 Self::Abstract => ABSTRACT,
-                Self::EraDate(_, true) | Self::EraOf(true) | Self::Factory(_, true) => {
-                    BRIDGE | SYNTHETIC
-                }
+                Self::Resolve(true)
+                | Self::EraDate(_, true)
+                | Self::EraOf(true)
+                | Self::Factory(_, true) => BRIDGE | SYNTHETIC,
                 _ => 0,
             }
     }
@@ -199,6 +213,12 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<()> {
         match self {
+            Self::Resolve(_) if kind == AbstractChronology => {
+                resolve_date::emit(class, linker, locals, code)?
+            }
+            Self::Resolve(_) => resolve_date::delegate(class, linker, code)?,
+            Self::Available => available(class, linker, locals, code)?,
+            Self::Lookup(locale) => lookup(locale, class, linker, locals, code)?,
             Self::Abstract => code.push(W::Unreachable),
             Self::Proleptic => {
                 let era = linker
@@ -344,8 +364,10 @@ impl Method {
                     ]);
                     return Ok(());
                 }
-                let today = kind == Chronology && f.name == "dateNow";
-                if bridge || today {
+                if kind == Chronology && f.name == "dateNow" {
+                    return date_now(class, f, linker, code);
+                }
+                if bridge {
                     code.push(W::LocalGet(0));
                 }
                 code.extend((1..=f.arguments).map(W::LocalGet));
@@ -355,14 +377,59 @@ impl Method {
                     code.push(W::Call(instant::static_call(
                         class, f.target, f.method, f.concrete, linker,
                     )?));
-                    if today {
-                        code.push(W::Call(virtual_call(API, "date", "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/ChronoLocalDate;", linker)?));
-                    }
                 }
             }
         }
         Ok(())
     }
+}
+
+// Preserve virtual dispatch through dateNow(Clock) even when the caller
+// supplies no clock. A provider can override that overload independently.
+fn date_now<R: Read + Seek>(
+    class: u32,
+    factory: &Factory,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const CLOCK_DATE: &str = "(Ljava/time/Clock;)Ljava/time/chrono/ChronoLocalDate;";
+    code.push(W::LocalGet(0));
+    if factory.erased == CLOCK_DATE {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(instant::static_call(
+                class,
+                DATE,
+                "now",
+                factory.concrete,
+                linker,
+            )?),
+            W::Call(virtual_call(
+                API,
+                "date",
+                "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/chrono/ChronoLocalDate;",
+                linker,
+            )?),
+        ]);
+    } else {
+        let (name, desc) = if factory.arguments == 0 {
+            ("systemDefaultZone", "()Ljava/time/Clock;")
+        } else {
+            code.push(W::LocalGet(1));
+            ("system", "(Ljava/time/ZoneId;)Ljava/time/Clock;")
+        };
+        code.extend([
+            W::Call(instant::static_call(
+                class,
+                Clock.builtin(),
+                name,
+                desc,
+                linker,
+            )?),
+            W::Call(virtual_call(API, "dateNow", CLOCK_DATE, linker)?),
+        ]);
+    }
+    Ok(())
 }
 
 pub(super) fn query<R: Read + Seek>(
@@ -545,7 +612,7 @@ pub(in crate::wasm::bytecode) fn from_temporal<R: Read + Seek>(
     Ok(())
 }
 
-fn local_date_time<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn local_date_time<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -587,7 +654,7 @@ fn local_date_time<R: Read + Seek>(
     )
 }
 
-fn zoned_date_time<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn zoned_date_time<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -700,5 +767,263 @@ fn conversion_error<R: Read + Seek>(
         true,
     ));
     code.push(W::Throw(exceptions::TAG));
+    Ok(())
+}
+
+// Static lookups prefer the runtime singletons. Application providers are
+// discovered anew through the caller's context class loader on a miss.
+fn lookup<R: Read + Seek>(
+    locale: bool,
+    class: u32,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::collections;
+    require_nonnull(0, if locale { "locale" } else { "id" }, linker, code);
+    if locale {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(concat::word("ca", linker)),
+            W::Call(virtual_call(
+                Builtin::Collections(collections::Class::Locale),
+                "getUnicodeLocaleType",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                linker,
+            )?),
+            W::LocalTee(0),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+        iso(linker, code);
+        code.extend([W::Return, W::End]);
+    }
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    // Hijrah and islamic are ID aliases, not Unicode calendar types.
+    let aliases = (!locale).then_some((
+        local_date::Class::HijrahChronology.builtin(),
+        "Hijrah",
+        "islamic",
+    ));
+    for (owner, id, ty) in calendars().into_iter().chain(aliases) {
+        code.extend([
+            W::LocalGet(0),
+            W::Call(concat::word(ty, linker)),
+            W::Call(equals),
+        ]);
+        if !locale || owner == ISO {
+            code.extend([
+                W::LocalGet(0),
+                W::Call(concat::word(if locale { "iso" } else { id }, linker)),
+                W::Call(equals),
+                W::I32Or,
+            ]);
+        }
+        let slot = linker.object_constant(owner, "INSTANCE");
+        code.extend([
+            W::If(BlockType::Empty),
+            W::Call(linker.initialize(slot.owner)),
+            W::GlobalGet(slot.index),
+            W::Return,
+            W::End,
+        ]);
+    }
+    providers(class, linker, locals, code, |linker, code| {
+        for getter in ["getId", "getCalendarType"] {
+            if locale && getter == "getId" {
+                continue;
+            }
+            code.extend([
+                W::LocalGet(0),
+                W::LocalGet(2),
+                W::Call(virtual_call(API, getter, GET_ID, linker)?),
+                W::Call(equals),
+                W::If(BlockType::Empty),
+                W::LocalGet(2),
+                W::Return,
+                W::End,
+            ]);
+        }
+        Ok(())
+    })?;
+    let prefix = if locale {
+        "Unknown calendar system: "
+    } else {
+        "Unknown chronology: "
+    };
+    code.extend([
+        W::Call(concat::word(prefix, linker)),
+        W::LocalGet(0),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(0),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::DateTimeException),
+        W::LocalGet(0),
+        code,
+    );
+    Ok(())
+}
+
+// Built-ins already know the label index. Providers can use the same
+// localized labels by returning the corresponding Unicode calendar type.
+// iso8601 has no calendarname resource, so custom providers keep their ID.
+pub(super) fn display_label<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let labels = [
+        abi::TEXT_ISO,
+        abi::TEXT_HIJRAH_CALENDAR,
+        abi::TEXT_JAPANESE_CALENDAR,
+        abi::TEXT_MINGUO_CALENDAR,
+        abi::TEXT_THAI_CALENDAR,
+    ];
+    code.push(W::Block(BlockType::Empty));
+    for ((owner, _, _), label) in calendars().into_iter().zip(labels) {
+        code.extend([
+            W::I32Const(label),
+            W::LocalSet(3),
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(linker.classes.load_builtin(owner))),
+            W::BrIf(0),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(API, "getCalendarType", GET_ID, linker)?),
+        W::LocalSet(4),
+    ]);
+    let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    for ((_, _, ty), label) in calendars().into_iter().zip(labels).skip(1) {
+        code.extend([
+            W::I32Const(label),
+            W::LocalSet(3),
+            W::Call(concat::word(ty, linker)),
+            W::LocalGet(4),
+            W::Call(equals),
+            W::BrIf(0),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(API, "getId", GET_ID, linker)?),
+        W::Return,
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn calendars() -> [(Builtin, &'static str, &'static str); 5] {
+    [
+        (ISO, "ISO", "iso8601"),
+        (
+            local_date::Class::HijrahChronology.builtin(),
+            "Hijrah-umalqura",
+            "islamic-umalqura",
+        ),
+        (
+            local_date::Class::JapaneseChronology.builtin(),
+            "Japanese",
+            "japanese",
+        ),
+        (
+            local_date::Class::MinguoChronology.builtin(),
+            "Minguo",
+            "roc",
+        ),
+        (
+            local_date::Class::ThaiBuddhistChronology.builtin(),
+            "ThaiBuddhist",
+            "buddhist",
+        ),
+    ]
+}
+
+// Local 0 holds the lookup key or result set. Locals 1 and 2 are only
+// required when the archive declares a provider.
+fn providers<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+    visit: impl FnOnce(&mut Linker<R>, &mut Vec<W<'static>>) -> Result<()>,
+) -> Result<()> {
+    use crate::wasm::bytecode::{collections, services};
+    if linker.classes.declares_service(API) {
+        locals.extend([PAYLOAD; 2]);
+        let loader = Builtin::Services(services::Class::Loader);
+        let iter = Builtin::Collections(collections::Class::Iterator);
+        let api = linker.classes.load_builtin(API);
+        code.extend([
+            W::Call(linker.class_mirror(api).1),
+            W::Call(instant::static_call(
+                class,
+                loader,
+                "load",
+                "(Ljava/lang/Class;)Ljava/util/ServiceLoader;",
+                linker,
+            )?),
+            W::Call(virtual_call(
+                loader,
+                "iterator",
+                "()Ljava/util/Iterator;",
+                linker,
+            )?),
+            W::LocalSet(1),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(1),
+            W::Call(virtual_call(iter, "hasNext", "()Z", linker)?),
+            W::I32Eqz,
+            W::BrIf(1),
+            W::LocalGet(1),
+            W::Call(virtual_call(iter, "next", "()Ljava/lang/Object;", linker)?),
+            W::LocalSet(2),
+        ]);
+        visit(linker, code)?;
+        code.extend([W::Br(0), W::End, W::End]);
+    }
+    Ok(())
+}
+
+fn available<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::{java::classfile::MethodRef, wasm::bytecode::collections};
+    let set = Builtin::Collections(collections::Class::HashSet);
+    let ty = linker.builtin_instance(set);
+    let ctor = MethodRef {
+        class: set.name().into(),
+        name: "<init>".into(),
+        descriptor: "()V".into(),
+    };
+    let new = linker.construct(class, &ctor, ty, ty)?.expect("HashSet()");
+    let add = virtual_call(set, "add", "(Ljava/lang/Object;)Z", linker)?;
+    locals.push(PAYLOAD);
+    code.extend([
+        W::Call(linker.initialize(ty)),
+        W::StructNewDefault(ty),
+        W::LocalTee(0),
+        W::Call(new),
+    ]);
+    for (owner, _, _) in calendars() {
+        let slot = linker.object_constant(owner, "INSTANCE");
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.initialize(slot.owner)),
+            W::GlobalGet(slot.index),
+            W::Call(add),
+            W::Drop,
+        ]);
+    }
+    providers(class, linker, locals, code, |_, code| {
+        code.extend([W::LocalGet(0), W::LocalGet(2), W::Call(add), W::Drop]);
+        Ok(())
+    })?;
+    code.push(W::LocalGet(0));
     Ok(())
 }

@@ -6,6 +6,7 @@ mod builders;
 pub(super) mod dom;
 pub(super) mod file_reader;
 mod input_reader;
+pub(super) use input_reader::synchronize as synchronize_stream;
 pub(super) use input_reader::{channel_reader_buffer, synchronize};
 mod filter_reader;
 mod json_builder_factory;
@@ -158,6 +159,9 @@ pub(super) enum Class {
     SchemaFactoryConfigurationError,
     TypeInfoProvider,
     ValidatorHandler,
+    ValidatorHandlerImpl,
+    TypeInfoProviderImpl,
+    SchemaOptions,
     SchemaFactoryImpl,
     Schema,
     SchemaImpl,
@@ -170,6 +174,7 @@ pub(super) enum Class {
     Transformer,
     TransformerImpl,
     Templates,
+    TemplatesImpl,
     TransformError,
     TransformConfigurationError,
     TransformFactoryError,
@@ -491,6 +496,9 @@ impl Class {
         SchemaFactoryConfigurationError,
         TypeInfoProvider,
         ValidatorHandler,
+        ValidatorHandlerImpl,
+        TypeInfoProviderImpl,
+        SchemaOptions,
         SchemaFactoryImpl,
         Schema,
         SchemaImpl,
@@ -503,6 +511,7 @@ impl Class {
         Transformer,
         TransformerImpl,
         Templates,
+        TemplatesImpl,
         TransformError,
         TransformConfigurationError,
         TransformFactoryError,
@@ -824,6 +833,9 @@ impl Class {
             SchemaFactoryLoader => "javax/xml/validation/SchemaFactoryLoader",
             TypeInfoProvider => "javax/xml/validation/TypeInfoProvider",
             ValidatorHandler => "javax/xml/validation/ValidatorHandler",
+            ValidatorHandlerImpl => "javawc/internal/XsdValidatorHandler",
+            TypeInfoProviderImpl => "javawc/internal/XsdTypeInfoProvider",
+            SchemaOptions => "javawc/internal/XsdOptions",
             SchemaFactoryImpl => "javawc/internal/XsdSchemaFactory",
             Schema => "javax/xml/validation/Schema",
             SchemaImpl => "javawc/internal/XsdSchema",
@@ -836,6 +848,7 @@ impl Class {
             Transformer => "javax/xml/transform/Transformer",
             TransformerImpl => "javawc/internal/XmlTransformer",
             Templates => "javax/xml/transform/Templates",
+            TemplatesImpl => "javawc/internal/XmlTemplates",
             TransformError => "javax/xml/transform/TransformerException",
             TransformConfigurationError => "javax/xml/transform/TransformerConfigurationException",
             TransformFactoryError => "javax/xml/transform/TransformerFactoryConfigurationError",
@@ -1362,6 +1375,8 @@ impl Class {
             SchemaFactoryImpl => Builtin::Document(SchemaFactory),
             SchemaImpl => Builtin::Document(Schema),
             ValidatorImpl => Builtin::Document(Validator),
+            ValidatorHandlerImpl => Builtin::Document(ValidatorHandler),
+            TypeInfoProviderImpl => Builtin::Document(TypeInfoProvider),
             TransformFactoryImpl => Builtin::Document(SaxTransformFactory),
             SaxTransformFactory => Builtin::Document(TransformFactory),
             TransformerImpl => Builtin::Document(Transformer),
@@ -1392,6 +1407,7 @@ impl Class {
             ValidatorHandler => &[Api(SaxContentHandler)],
             XmlEventWriter => &[Api(XmlEventConsumer)],
             TemplatesHandler => &[Api(SaxContentHandler)],
+            TemplatesImpl => &[Api(Templates)],
             TransformerHandler => &[
                 Api(SaxContentHandler),
                 Api(SaxLexicalHandler),
@@ -1568,10 +1584,13 @@ impl Class {
             SaxSource => &[PAYLOAD; 2],
             SaxResult | StaxSource | StaxResult => &[PAYLOAD; 3],
             TransformError => &[PAYLOAD],
-            Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
-            SchemaFactoryImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
+            TemplatesImpl => &[EXTERN,PAYLOAD,PAYLOAD],
+            Transformer => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, EXTERN],
+            SchemaFactoryImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             SchemaEntityResolver => &[PAYLOAD],
-            SchemaImpl => &[EXTERN, ValType::I32, ValType::I32],
+            SchemaImpl => &[EXTERN, ValType::I32, PAYLOAD, ValType::I32],
+            SchemaOptions => &[ValType::I32],
+            ValidatorHandlerImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             SchemaEventSink => &[EXTERN, PAYLOAD, ValType::I32],
             ValidatorImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
             TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
@@ -2810,12 +2829,24 @@ pub(super) fn virtual_call<R: Read + Seek>(
     descriptor: &str,
     linker: &mut Linker<R>,
 ) -> Result<u32> {
+    virtual_call_from(0, class, name, descriptor, linker)
+}
+
+// For non-public classes and protected SPI methods the JVM verifies access
+// from the declaring caller, even when an application override is public.
+pub(super) fn virtual_call_from<R: Read + Seek>(
+    caller: u32,
+    class: Builtin,
+    name: &str,
+    descriptor: &str,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
     let method = MethodRef {
         class: class.name().into(),
         name: name.into(),
         descriptor: descriptor.into(),
     };
-    Ok(linker.virtual_call(0, &method, class.is_interface())?.0)
+    Ok(linker.virtual_call(caller, &method, class.is_interface())?.0)
 }
 
 pub(super) fn read_stream<R: Read + Seek>(

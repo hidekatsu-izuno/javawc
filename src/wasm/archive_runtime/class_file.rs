@@ -9,6 +9,12 @@ pub const METHOD: i32 = 2;
 pub const INTERFACE: i32 = 3;
 pub const INNER_CLASS: i32 = 4;
 pub const CODE: i32 = 6;
+pub const FIELD_CONSTANT: i32 = 7;
+pub const NEST_HOST: i32 = 8;
+pub const MODULE_MAIN: i32 = 9;
+pub const NEST_MEMBERS: i32 = 10;
+pub const PERMITTED: i32 = 11;
+pub const THROWS: i32 = 12;
 
 pub const FLAGS: i32 = 0;
 pub const MAJOR: i32 = 1;
@@ -109,6 +115,7 @@ pub struct ReadModel(
     ModelAttributes,
     annotations::Table,
     Vec<OnceLock<Option<decoded::Table>>>,
+    Vec<OnceLock<Option<decoded::Table>>>,
 );
 
 impl ReadModel {
@@ -127,7 +134,8 @@ impl ReadModel {
             .map(|(class, mut attributes)| {
                 let table = annotations::Table::new(&mut attributes);
                 let code = class.methods.iter().map(|_| OnceLock::new()).collect();
-                Self(class, attributes, table, code)
+                let constants = class.fields.iter().map(|_| OnceLock::new()).collect();
+                Self(class, attributes, table, code, constants)
             })
             .map_err(|error| {
                 let reason = error.root_cause().to_string();
@@ -147,6 +155,12 @@ impl ReadModel {
             CODE => &self.1.code.get(index)?.attributes,
             _ => return None,
         })
+    }
+
+    fn field_constant(&self, field: usize) -> Option<&decoded::Table> {
+        self.4.get(field)?
+            .get_or_init(|| decoded::Table::field_constant(&self.0, field))
+            .as_ref()
     }
 
     fn instructions(&self, category: i32) -> Option<&decoded::Table> {
@@ -179,6 +193,10 @@ impl ReadModel {
                 }
                 return self.instructions(c)?.number(property, index);
             }
+            (NEST_MEMBERS, COUNT) => class.nest_members.len() as i32,
+            (PERMITTED, COUNT) => class.permitted_subclasses.as_ref()?.len() as i32,
+            (THROWS, COUNT) => class.methods.get(index)?.exceptions.len() as i32,
+            (FIELD_CONSTANT, _) => return self.field_constant(index)?.number(property, 0),
             (NODE, _) => return self.2.number(index, property),
             (
                 _,
@@ -224,6 +242,9 @@ impl ReadModel {
 
     /// Encoded JVM constants may contain unpaired surrogate code units.
     pub fn code_text(&self, category: i32, property: i32, index: i32) -> Option<&[u16]> {
+        if category == FIELD_CONSTANT {
+            return self.field_constant(usize::try_from(index).ok()?)?.text(property, 0);
+        }
         if category < decoded::BASE {
             return None;
         }
@@ -240,6 +261,11 @@ impl ReadModel {
         let index = usize::try_from(index).ok()?;
         Some(match (category, property) {
             (_, p) if p >= ORIGINAL_ATTRIBUTE_BASE => self.attribute_name(category, index, p)?,
+            (NEST_HOST, _) => class.nest_host.as_deref()?,
+            (MODULE_MAIN, _) => class.module.as_ref()?.file.main_class.as_deref()?,
+            (NEST_MEMBERS, _) => class.nest_members.get(index)?,
+            (PERMITTED, _) => class.permitted_subclasses.as_ref()?.get(index)?,
+            (THROWS, method) => class.methods.get(usize::try_from(method).ok()?)?.exceptions.get(index)?,
             (CLASS, SOURCE_FILE) => class.source_file.as_deref()?,
             (CLASS, SIGNATURE) => class.signature.as_deref()?,
             (FIELD, SIGNATURE) => class.fields.get(index)?.signature.as_deref()?,

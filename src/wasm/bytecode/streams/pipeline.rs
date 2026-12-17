@@ -153,10 +153,13 @@ pub(in crate::wasm::bytecode) enum Stage {
     IntBatch,
     LongBatch,
     DoubleBatch,
+    Gather,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Helper {
+    GatherSingleton(Class),
+    GatherComposition,
     RandomRange(collections::random::stream::Kind),
     CheckOpen,
     Claim,
@@ -216,6 +219,15 @@ impl Helper {
         }
         let stream = instance(Pipeline, linker);
         let (result, mut code, locals) = match self {
+            Self::GatherComposition => return gatherer::compose(linker),
+            Self::GatherSingleton(kind) => {
+                let class = instance(kind, linker);
+                let global = linker.global(Value::Ref(class));
+                return Ok((
+                    Signature { params: vec![], result: Some(Value::Ref(class)) },
+                    super::super::resource::singleton(class, global, []),
+                ));
+            }
             Self::CheckOpen => (None, check_open(stream, linker), Vec::new()),
             Self::Claim => {
                 let mut code = vec![
@@ -696,6 +708,7 @@ pub(super) fn append<R: Read + Seek>(
         stage,
         Stage::Filter
             | Stage::Map
+            | Stage::Gather
             | Stage::Peek
             | Stage::TakeWhile
             | Stage::DropWhile
@@ -959,6 +972,11 @@ fn advance<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result<Vec<W<
     code.extend(field(stream, 0, PARENT));
     code.push(W::LocalSet(UPSTREAM));
     let take = linker.stream_helper(Helper::Take);
+    if linker.classes.target_release() >= 24 {
+        code.extend(case(Stage::Gather));
+        gatherer::advance(stream, VALUE, UPSTREAM, TEMPORARY, linker, &mut code)?;
+        code.push(W::End);
+    }
     super::long::advance_sources(stream, &case, linker, &mut code)?;
     super::int::advance_sources(stream, &case, linker, &mut code)?;
     any_stage(STAGE, FLAT_MAP_STAGES, &mut code);
@@ -1935,6 +1953,11 @@ fn release_nested<R: Read + Seek>(stream: u32, linker: &mut Linker<R>) -> Result
         W::RefIsNull,
         W::BrIf(1),
     ]);
+    if linker.classes.target_release() >= 24 {
+        let mut release = Vec::new();
+        gatherer::release(stream, STAGE, NEST, PRIMARY, linker, &mut release)?;
+        catch_close(release, PRIMARY, FAILURE, suppress, &mut code);
+    }
     code.extend(field(stream, STAGE, NESTED));
     code.push(W::LocalSet(NEST));
     for (i, (stage, _)) in long_split::SOURCES.into_iter().enumerate() {

@@ -1,0 +1,675 @@
+//! Resolve public bean accessors from the WAR, then emit only the methods
+//! referenced by a page. Maps keep object values and dynamic keys.
+use super::VerificationType as Type;
+use super::functions::skip;
+use super::*;
+
+const OBJECT: &str = "java/lang/Object";
+const STRING: &str = "java/lang/String";
+const MAP: &str = "java/util/Map";
+use crate::java::classfile::{ClassFile, INTERFACE, PRIVATE, PUBLIC, STATIC, SYNTHETIC};
+use std::collections::{BTreeMap, BTreeSet};
+const READ: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;";
+const WRITE: &str = "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;";
+
+pub(super) fn read(
+    helpers: &mut Helpers<'_>,
+    pool: &mut Pool,
+    code: &mut Code,
+    base: &Value,
+    key: &str,
+) -> Result<()> {
+    base.emit_raw(pool, code, helpers)?;
+    literal(pool, code, key)?;
+    helpers.properties.read = true;
+    helpers.properties.register(base, false, key);
+    code.indexed(
+        0xb8,
+        pool.member(10, helpers.name, "readProperty", READ)?,
+        2,
+        1,
+    )
+}
+
+pub(super) fn set(
+    target: &Value,
+    key: &Value,
+    value: Option<&Value>,
+    body: &[Part],
+    pool: &mut Pool,
+    code: &mut Code,
+    helpers: &mut Helpers<'_>,
+    locals: &[Type],
+    max_locals: &mut u16,
+) -> Result<()> {
+    let base = u16::try_from(locals.len())?;
+    *max_locals = (*max_locals).max(u16::try_from(locals.len() + 3)?);
+    target.emit_raw(pool, code, helpers)?;
+    code.local(0x3a, base, 1, 0)?;
+    key.emit(pool, code, helpers)?;
+    code.local(0x3a, base + 1, 1, 0)?;
+    if let Some(value) = value {
+        value.emit_raw(pool, code, helpers)?;
+    } else if body.is_empty() {
+        code.op(&[0x01], 0, 1)?;
+    } else {
+        let mut state = locals.to_vec();
+        state.push(Type::Object(pool.class(OBJECT)?));
+        state.push(Type::Object(pool.class(STRING)?));
+        capture::trimmed(body, pool, code, helpers, &state, max_locals)?;
+    }
+    code.local(0x3a, base + 2, 1, 0)?;
+    for offset in 0..3 {
+        code.local(0x19, base + offset, 0, 1)?;
+    }
+    helpers.properties.write = true;
+    helpers.properties.register_names(target, true, key);
+    code.indexed(
+        0xb8,
+        pool.member(10, helpers.name, "writeProperty", WRITE)?,
+        3,
+        1,
+    )?;
+    code.op(&[0x57], 1, 0)
+}
+
+fn map_call(pool: &mut Pool, code: &mut Code, method: &str) -> Result<()> {
+    code.op(&[0x2a], 0, 1)?;
+    code.indexed(0xc0, pool.class(MAP)?, 1, 1)?;
+    code.op(&[0x2b], 0, 1)?;
+    if method == "put" {
+        code.op(&[0x2c], 0, 1)?;
+        interface(
+            code,
+            pool.member(
+                11,
+                MAP,
+                method,
+                "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+            )?,
+            3,
+            1,
+        )?;
+    } else {
+        interface(
+            code,
+            pool.member(11, MAP, method, "(Ljava/lang/Object;)Ljava/lang/Object;")?,
+            2,
+            1,
+        )?;
+    }
+    code.op(&[0xb0], 1, 0)
+}
+
+fn helper(
+    properties: &Properties,
+    beans: Option<&Beans>,
+    pool: &mut Pool,
+    code: &mut Code,
+    locals: &mut [Type],
+    write: bool,
+) -> Result<()> {
+    locals[0] = Type::Object(pool.class(OBJECT)?);
+    if write {
+        locals[2] = locals[0];
+    } else {
+        code.op(&[0x2a], 0, 1)?;
+        let mut missing = Code::default();
+        missing.op(&[0x01], 0, 1)?;
+        missing.op(&[0xb0], 1, 0)?;
+        skip(code, 0xc7, locals, missing)?;
+    }
+    code.op(&[0x2a], 0, 1)?;
+    code.indexed(0xc1, pool.class(MAP)?, 1, 1)?;
+    let mut map = Code::default();
+    if write {
+        map.op(&[0x2c], 0, 1)?;
+        let mut remove = Code::default();
+        map_call(pool, &mut remove, "remove")?;
+        skip(&mut map, 0xc7, locals, remove)?;
+        map_call(pool, &mut map, "put")?;
+    } else {
+        map_call(pool, &mut map, "get")?;
+    }
+    skip(code, 0x99, locals, map)?;
+    if !write {
+        super::messages::read_entry(pool, code, locals)?;
+    }
+
+    for entry @ (setter, key) in properties.keys.union(&properties.cookie_keys) {
+        if *setter != write {
+            continue;
+        }
+        let builtin = if properties.cookies {
+            cookie_accessor(write, key)
+        } else {
+            None
+        };
+        let candidates = beans
+            .filter(|_| properties.keys.contains(entry))
+            .and_then(|beans| beans.0.get(entry));
+        let mut named = Code::default();
+        if properties.servlet && !write && properties.keys.contains(entry) {
+            for getter in servlet_properties::named(key) {
+                let class = pool.class(getter.owner())?;
+                named.op(&[0x2a], 0, 1)?;
+                named.indexed(0xc1, class, 1, 1)?;
+                let mut matched = Code::default();
+                matched.op(&[0x2a], 0, 1)?;
+                matched.indexed(0xc0, class, 1, 1)?;
+                getter.invoke(pool, &mut matched)?;
+                matched.op(&[0xb0], 1, 0)?;
+                skip(&mut named, 0x99, locals, matched)?;
+                named.op(&[0x00], 0, 0)?;
+            }
+        }
+        if !write && properties.keys.contains(entry) {
+            iteration::read_status(pool, &mut named, locals, Some(key))?;
+        }
+        let zone = formatting_accessor(write, key);
+        let readonly = (!write)
+            .then(|| {
+                error_accessor(key)
+                    .or_else(|| dom_accessor(key))
+                    .or_else(|| sql_accessor(key))
+                    .or_else(|| throwable_accessor(key))
+            })
+            .flatten();
+        for candidate in builtin
+            .iter()
+            .chain(zone.iter())
+            .chain(readonly.iter())
+            .chain(candidates.into_iter().flatten())
+        {
+            named.op(&[0x2a], 0, 1)?;
+            let class = pool.class(&candidate.owner)?;
+            named.indexed(0xc1, class, 1, 1)?;
+            let mut matched = Code::default();
+            matched.op(&[0x2a], 0, 1)?;
+            matched.indexed(0xc0, class, 1, 1)?;
+            let primitive = primitive(&candidate.ty);
+            let width = if matches!(candidate.ty.as_str(), "J" | "D") {
+                2
+            } else {
+                1
+            };
+            if write {
+                matched.op(&[0x2c], 0, 1)?;
+                if let Some((wrapper, method)) = primitive {
+                    matched.indexed(
+                        0xb8,
+                        pool.member(
+                            10,
+                            STRING,
+                            "valueOf",
+                            "(Ljava/lang/Object;)Ljava/lang/String;",
+                        )?,
+                        1,
+                        1,
+                    )?;
+                    if candidate.ty == "C" {
+                        // The first UTF-16 code unit, or NUL for empty text.
+                        literal(pool, &mut matched, "\0")?;
+                        matched.indexed(
+                            0xb6,
+                            pool.member(
+                                10,
+                                STRING,
+                                "concat",
+                                "(Ljava/lang/String;)Ljava/lang/String;",
+                            )?,
+                            2,
+                            1,
+                        )?;
+                        matched.op(&[0x03], 0, 1)?;
+                        matched.indexed(0xb6, pool.member(10, STRING, method, "(I)C")?, 2, 1)?;
+                    } else {
+                        matched.indexed(
+                            0xb8,
+                            pool.member(
+                                10,
+                                wrapper,
+                                method,
+                                &format!("(Ljava/lang/String;){}", candidate.ty),
+                            )?,
+                            1,
+                            width,
+                        )?;
+                    }
+                } else {
+                    let ty = candidate
+                        .ty
+                        .strip_prefix('L')
+                        .and_then(|s| s.strip_suffix(';'))
+                        .unwrap_or(&candidate.ty);
+                    matched.indexed(0xc0, pool.class(ty)?, 1, 1)?;
+                }
+            }
+            if candidate.interface {
+                let member =
+                    pool.member(11, &candidate.owner, &candidate.name, &candidate.descriptor)?;
+                interface(&mut matched, member, 1, width)?;
+            } else {
+                let member =
+                    pool.member(10, &candidate.owner, &candidate.name, &candidate.descriptor)?;
+                matched.indexed(
+                    0xb6,
+                    member,
+                    if write { 1 + width } else { 1 },
+                    if write { 0 } else { width },
+                )?;
+            }
+            if write {
+                matched.op(&[0x01], 0, 1)?;
+            } else if let Some((wrapper, _)) = primitive {
+                matched.indexed(
+                    0xb8,
+                    pool.member(
+                        10,
+                        wrapper,
+                        "valueOf",
+                        &format!("({})L{wrapper};", candidate.ty),
+                    )?,
+                    width,
+                    1,
+                )?;
+            }
+            matched.op(&[0xb0], 1, 0)?;
+            skip(&mut named, 0x99, locals, matched)?;
+            named.op(&[0x00], 0, 0)?;
+        }
+        // Test a literal property name once, then dispatch on the receiver.
+        if named.position() != 0 {
+            code.op(&[0x2b], 0, 1)?;
+            literal(pool, code, key)?;
+            code.indexed(
+                0xb6,
+                pool.member(10, STRING, "equals", "(Ljava/lang/Object;)Z")?,
+                2,
+                1,
+            )?;
+            skip(code, 0x99, locals, named)?;
+        }
+    }
+    let err = "java/lang/IllegalArgumentException";
+    code.indexed(0xbb, pool.class(err)?, 0, 1)?;
+    code.op(&[0x59, 0x2b], 1, 3)?;
+    code.indexed(
+        0xb7,
+        pool.member(10, err, "<init>", "(Ljava/lang/String;)V")?,
+        2,
+        0,
+    )?;
+    code.op(&[0xbf], 1, 0)
+}
+
+fn primitive(ty: &str) -> Option<(&'static str, &'static str)> {
+    Some(match ty {
+        "Z" => ("java/lang/Boolean", "parseBoolean"),
+        "I" => ("java/lang/Integer", "parseInt"),
+        "B" => ("java/lang/Byte", "parseByte"),
+        "S" => ("java/lang/Short", "parseShort"),
+        "F" => ("java/lang/Float", "parseFloat"),
+        "C" => ("java/lang/Character", "charAt"),
+        "J" => ("java/lang/Long", "parseLong"),
+        "D" => ("java/lang/Double", "parseDouble"),
+        _ => return None,
+    })
+}
+
+struct Accessor {
+    interface: bool,
+    owner: String,
+    name: String,
+    descriptor: String,
+    ty: String,
+}
+
+fn error_accessor(key: &str) -> Option<Accessor> {
+    let (suffix, ty) = match key {
+        "throwable" => ("Throwable", "Ljava/lang/Throwable;"),
+        "statusCode" => ("StatusCode", "I"),
+        "method" => ("Method", "Ljava/lang/String;"),
+        "requestURI" => ("RequestURI", "Ljava/lang/String;"),
+        "servletName" => ("ServletName", "Ljava/lang/String;"),
+        "queryString" => ("QueryString", "Ljava/lang/String;"),
+        _ => return None,
+    };
+    Some(Accessor::bean(
+        "jakarta/servlet/jsp/ErrorData",
+        "get",
+        suffix,
+        ty,
+    ))
+}
+
+fn throwable_accessor(key: &str) -> Option<Accessor> {
+    let (suffix, ty) = match key {
+        "cause" => ("Cause", "Ljava/lang/Throwable;"),
+        "message" => ("Message", "Ljava/lang/String;"),
+        "localizedMessage" => ("LocalizedMessage", "Ljava/lang/String;"),
+        "suppressed" => ("Suppressed", "[Ljava/lang/Throwable;"),
+        "stackTrace" => ("StackTrace", "[Ljava/lang/StackTraceElement;"),
+        _ => return None,
+    };
+    Some(Accessor::bean("java/lang/Throwable", "get", suffix, ty))
+}
+
+fn sql_accessor(key: &str) -> Option<Accessor> {
+    let (prefix, suffix, ty) = match key {
+        "rows" => ("get", "Rows", "[Ljava/util/SortedMap;"),
+        "rowsByIndex" => ("get", "RowsByIndex", "[[Ljava/lang/Object;"),
+        "columnNames" => ("get", "ColumnNames", "[Ljava/lang/String;"),
+        "rowCount" => ("get", "RowCount", "I"),
+        "limitedByMaxRows" => ("is", "LimitedByMaxRows", "Z"),
+        _ => return None,
+    };
+    Some(Accessor {
+        interface: true,
+        ..Accessor::bean("jakarta/servlet/jsp/jstl/sql/Result", prefix, suffix, ty)
+    })
+}
+
+fn dom_accessor(key: &str) -> Option<Accessor> {
+    let node = "org/w3c/dom/Node";
+    let (owner, ty) = match key {
+        "nodeName" | "localName" | "namespaceURI" | "prefix" | "nodeValue" | "textContent" => {
+            (node, "Ljava/lang/String;")
+        }
+        "nodeType" => (node, "S"),
+        "firstChild" | "lastChild" | "previousSibling" | "nextSibling" | "parentNode" => {
+            (node, "Lorg/w3c/dom/Node;")
+        }
+        "childNodes" => (node, "Lorg/w3c/dom/NodeList;"),
+        "attributes" => (node, "Lorg/w3c/dom/NamedNodeMap;"),
+        "tagName" => ("org/w3c/dom/Element", "Ljava/lang/String;"),
+        "documentElement" => ("org/w3c/dom/Document", "Lorg/w3c/dom/Element;"),
+        "length" => ("org/w3c/dom/NodeList", "I"),
+        _ => return None,
+    };
+    let mut suffix = key.to_owned();
+    suffix[..1].make_ascii_uppercase();
+    Some(Accessor {
+        interface: true,
+        ..Accessor::bean(owner, "get", &suffix, ty)
+    })
+}
+
+fn formatting_accessor(write: bool, key: &str) -> Option<Accessor> {
+    if !write {
+        if matches!(key, "locale" | "resourceBundle") {
+            let (suffix, ty) = if key == "locale" {
+                ("Locale", "Ljava/util/Locale;")
+            } else {
+                ("ResourceBundle", "Ljava/util/ResourceBundle;")
+            };
+            return Some(Accessor::bean(
+                super::messages::CONTEXT_CLASS,
+                "get",
+                suffix,
+                ty,
+            ));
+        }
+        let getter = match key {
+            "language" => Some("Language"),
+            "country" => Some("Country"),
+            "variant" => Some("Variant"),
+            "script" => Some("Script"),
+            _ => None,
+        };
+        if let Some(suffix) = getter {
+            return Some(Accessor::bean(
+                "java/util/Locale",
+                "get",
+                suffix,
+                "Ljava/lang/String;",
+            ));
+        }
+    }
+    if key == "time" {
+        return Some(Accessor::bean(
+            "java/util/Date",
+            if write { "set" } else { "get" },
+            "Time",
+            "J",
+        ));
+    }
+    let (suffix, ty) = match key {
+        "ID" => ("ID", "Ljava/lang/String;"),
+        "rawOffset" => ("RawOffset", "I"),
+        "DSTSavings" if !write => ("DSTSavings", "I"),
+        _ => return None,
+    };
+    Some(Accessor::bean(
+        formatting::ZONE,
+        if write { "set" } else { "get" },
+        suffix,
+        ty,
+    ))
+}
+
+fn cookie_accessor(write: bool, key: &str) -> Option<Accessor> {
+    let (suffix, ty) = match key {
+        "name" if !write => ("Name", "Ljava/lang/String;"),
+        "value" => ("Value", "Ljava/lang/String;"),
+        "comment" => ("Comment", "Ljava/lang/String;"),
+        "domain" => ("Domain", "Ljava/lang/String;"),
+        "path" => ("Path", "Ljava/lang/String;"),
+        "maxAge" => ("MaxAge", "I"),
+        "version" => ("Version", "I"),
+        "secure" => ("Secure", "Z"),
+        "httpOnly" => ("HttpOnly", "Z"),
+        "attributes" if !write => ("Attributes", "Ljava/util/Map;"),
+        _ => return None,
+    };
+    let prefix = if write {
+        "set"
+    } else if key == "httpOnly" {
+        "is"
+    } else {
+        "get"
+    };
+    Some(Accessor::bean(cookies::COOKIE, prefix, suffix, ty))
+}
+
+impl Accessor {
+    fn bean(owner: &str, prefix: &str, suffix: &str, ty: &str) -> Self {
+        Self {
+            interface: false,
+            owner: owner.into(),
+            name: format!("{prefix}{suffix}"),
+            descriptor: if prefix == "set" {
+                format!("({ty})V")
+            } else {
+                format!("(){ty}")
+            },
+            ty: ty.into(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Beans(BTreeMap<(bool, String), Vec<Accessor>>);
+
+impl Beans {
+    pub(crate) fn add(&mut self, class: ClassFile) {
+        if class.access & (PUBLIC | INTERFACE) != PUBLIC {
+            return;
+        }
+        let mut methods = BTreeMap::<(bool, String), Vec<Accessor>>::new();
+        for method in class.methods {
+            if method.access & (PUBLIC | STATIC | SYNTHETIC) != PUBLIC {
+                continue;
+            }
+            let descriptor = method.descriptor.as_str();
+            let (setter, suffix, ty) = if let Some(name) = method.name.strip_prefix("get")
+                && let Some(ty) = descriptor.strip_prefix("()")
+            {
+                (false, name, ty)
+            } else if let Some(name) = method.name.strip_prefix("is")
+                && descriptor == "()Z"
+            {
+                (false, name, "Z")
+            } else if let Some(name) = method.name.strip_prefix("set")
+                && let Some(ty) = descriptor
+                    .strip_prefix('(')
+                    .and_then(|s| s.strip_suffix(")V"))
+            {
+                (true, name, ty)
+            } else {
+                continue;
+            };
+            let Some(first) = suffix.chars().next() else {
+                continue;
+            };
+            let element = ty.trim_start_matches('[');
+            if primitive(element).is_none()
+                && !(element.starts_with('L')
+                    && element.ends_with(';')
+                    && !element[..element.len() - 1].contains(';'))
+            {
+                continue;
+            }
+            let mut chars = suffix.chars();
+            chars.next();
+            let key = if chars.clone().next().is_some_and(char::is_uppercase) {
+                suffix.to_owned()
+            } else {
+                format!("{}{}", first.to_lowercase(), chars.as_str())
+            };
+            methods.entry((setter, key)).or_default().push(Accessor {
+                interface: false,
+                owner: class.name.clone(),
+                name: method.name,
+                ty: ty.into(),
+                descriptor: method.descriptor,
+            });
+        }
+        // Prefer isX for boolean properties. Resolve overloaded setters only
+        // when their parameter type agrees with an unambiguous getter.
+        for ((setter, _), list) in &mut methods {
+            if !setter && list.iter().any(|a| a.name.starts_with("is")) {
+                list.retain(|a| a.name.starts_with("is"));
+            }
+        }
+        let reads: BTreeMap<_, _> = methods
+            .iter()
+            .filter(|((setter, _), list)| !setter && list.len() == 1)
+            .map(|((_, key), list)| (key.clone(), list[0].ty.clone()))
+            .collect();
+        for ((setter, key), mut list) in methods {
+            if setter && list.len() > 1 {
+                list.retain(|a| reads.get(&key) == Some(&a.ty));
+            }
+            if list.len() == 1 {
+                self.0.entry((setter, key)).or_default().append(&mut list);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Properties {
+    pub read: bool,
+    pub write: bool,
+    pub cookies: bool,
+    pub servlet: bool,
+    keys: BTreeSet<(bool, String)>,
+    cookie_keys: BTreeSet<(bool, String)>,
+}
+
+// Keep the typed index path if even one possible key is a number or
+// unknown. Visiting the AST must never evaluate the condition or the key.
+fn property_names<'a>(key: &'a Value, names: &mut Vec<&'a str>) -> bool {
+    match key {
+        Value::Literal(name)
+            if name.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$')) =>
+        {
+            names.push(name);
+            true
+        }
+        Value::Select(_, yes, no) => property_names(yes, names) && property_names(no, names),
+        Value::Sequence(values) => values.last().is_some_and(|v| property_names(v, names)),
+        Value::Assign(_, value) => property_names(value, names),
+        _ => false,
+    }
+}
+
+pub(super) fn indexed_read(
+    helpers: &mut Helpers<'_>,
+    pool: &mut Pool,
+    code: &mut Code,
+    base: &Value,
+    key: &Value,
+) -> Result<bool> {
+    if !helpers.properties.register_names(base, false, key) {
+        return Ok(false);
+    }
+    helpers.properties.read = true;
+    code.indexed(0xc0, pool.class(STRING)?, 1, 1)?;
+    code.indexed(
+        0xb8,
+        pool.member(10, helpers.name, "readProperty", READ)?,
+        2,
+        1,
+    )?;
+    Ok(true)
+}
+
+impl Properties {
+    pub(super) fn register_names(&mut self, base: &Value, write: bool, key: &Value) -> bool {
+        let mut names = Vec::new();
+        if !property_names(key, &mut names) {
+            return false;
+        }
+        for name in names {
+            self.register(base, write, name);
+        }
+        true
+    }
+
+    pub(super) fn register(&mut self, base: &Value, write: bool, key: &str) {
+        // The implicit cookie object has a known receiver. Do not link
+        // unrelated application accessors with common names like getValue.
+        let keys = if matches!(base, Value::Cookie(_)) {
+            &mut self.cookie_keys
+        } else {
+            &mut self.keys
+        };
+        keys.insert((write, key.into()));
+    }
+
+    pub(super) fn needs_beans(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub(super) fn emit(
+        &self,
+        pool: &mut Pool,
+        beans: Option<&Beans>,
+        methods: &mut Vec<Member>,
+    ) -> Result<()> {
+        for (enabled, write, name, desc) in [
+            (self.read, false, "readProperty", READ),
+            (self.write, true, "writeProperty", WRITE),
+        ] {
+            if !enabled {
+                continue;
+            }
+            let mut code = Code::default();
+            let mut locals = vec![Type::Object(pool.class(STRING)?); if write { 3 } else { 2 }];
+            helper(self, beans, pool, &mut code, &mut locals, write)?;
+            methods.push(Member {
+                name: name.into(),
+                descriptor: desc.into(),
+                access: PRIVATE | STATIC,
+                body: Some(code.body(locals.len() as u16, vec![], vec![])?),
+                annotations: Default::default(),
+                exceptions: vec![],
+                parameters: vec![],
+                signature: None,
+            });
+        }
+        Ok(())
+    }
+}

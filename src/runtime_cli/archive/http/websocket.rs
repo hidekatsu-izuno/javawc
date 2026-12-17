@@ -120,7 +120,7 @@ struct Opening {
     timeout: i64,
     connect_timeout: i64,
     with_client: bool,
-    local: Option<local_address::LocalAddress>,
+    local: Option<local_address::SocketOptions>,
     tls: Option<ClientTls>,
     tls_callbacks: Option<Arc<handshake::Source>>,
     proxy: Option<Arc<cookies::Source>>,
@@ -356,7 +356,12 @@ fn start<T: 'static>(
             };
             if let Some((client, connect_timeout)) = client {
                 opening.connect_timeout = connect_timeout;
-                opening.local = local_address::LocalAddress::read(caller, Some(&client))?;
+                opening.local = local_address::SocketOptions::read(
+                    caller,
+                    Some(&client),
+                    Some(runtime),
+                    input.release,
+                )?;
                 if let Some(fields) = &input.fields {
                     opening.proxy =
                         cookies::register(caller, client, &input.address, fields, runtime)?;
@@ -833,7 +838,7 @@ async fn connect_tunnel(
     endpoint: &Endpoint,
     options: &Options,
     headers: HeaderMap,
-    local: Option<local_address::LocalAddress>,
+    local: Option<local_address::SocketOptions>,
     credentials: Option<(&asynchronous::ClientTasks, &cookies::Source)>,
 ) -> std::result::Result<Tunnel, Error> {
     let connect = |headers| {
@@ -958,7 +963,7 @@ where
     Ok(Outcome::Rejected {
         status: parts.status.as_u16(),
         address: options.address,
-        body: Some(decode(&parts.headers, &bytes, options.release)),
+        body: Some(decode(&parts.headers, &bytes, options.release)?),
         headers: parts.headers,
         session,
     })

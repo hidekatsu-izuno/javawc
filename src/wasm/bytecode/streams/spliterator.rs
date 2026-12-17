@@ -85,6 +85,8 @@ impl Method {
             Self::DelegateText(class) => {
                 use crate::wasm::bytecode::concat::{object_string, word};
                 let resolve = match class {
+                    DeferredIntSplit => Helper::ResolveIntSplit,
+                    DeferredDoubleSplit => Helper::ResolveDoubleSplit,
                     DeferredLongSplit => Helper::ResolveLongSplit,
                     DeferredReferenceSplit => Helper::ResolveReferenceSplit,
                     _ => unreachable!(),

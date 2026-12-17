@@ -96,6 +96,102 @@ fn initialize<R: Read + Seek>(
     threads::store(class, obj, 1, W::LocalGet(tmp), c);
     Ok(())
 }
+// The five supported categories are disjoint SPI classes. Each provider
+// therefore has just one set of direct predecessors in this registry.
+fn forget<R: Read + Seek>(
+    class: u32,
+    provider: u32,
+    iter: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    field(class, 1, 0, c);
+    c.extend([W::LocalGet(provider), call(MAP, "remove", GET, l)?, W::Drop]);
+    field(class, 1, 0, c);
+    c.extend([
+        call(MAP, "values", "()Ljava/util/Collection;", l)?,
+        call(api("java/util/Collection"), "iterator", ITERATOR, l)?,
+    ]);
+    begin(iter, iter + 1, l, c)?;
+    c.extend([
+        W::LocalGet(iter + 1),
+        W::LocalGet(provider),
+        call(api("java/util/Set"), "remove", HAS, l)?,
+        W::Drop,
+    ]);
+    end(c);
+    Ok(())
+}
+
+// Scan the small registry in registration order until no more providers
+// are ready. Cycles and providers blocked by them stay out of the result.
+// Apply the caller's filter only after resolving all dependencies.
+fn ordered<R: Read + Seek>(class: u32, b: u32, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let set = api("java/util/Set");
+    let ready = b + 1;
+    let provider = b + 3;
+    let deps = b + 4;
+    let size = b + 5;
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(b - 1),
+        W::I32Eqz,
+        W::BrIf(0),
+    ]);
+    field(class, 1, 0, c);
+    c.extend([call(MAP, "isEmpty", "()Z", l)?, W::BrIf(0)]);
+    create(
+        class,
+        Builtin::Collections(Coll::LinkedHashSet),
+        ready,
+        l,
+        c,
+    )?;
+    c.extend([
+        W::Loop(BlockType::Empty),
+        W::LocalGet(ready),
+        call(set, "size", "()I", l)?,
+        W::LocalSet(size),
+        W::LocalGet(b),
+        call(LIST, "iterator", ITERATOR, l)?,
+    ]);
+    begin(b + 2, provider, l, c)?;
+    field(class, 1, 0, c);
+    c.extend([
+        W::LocalGet(provider),
+        call(MAP, "get", GET, l)?,
+        W::LocalTee(deps),
+        W::RefIsNull,
+        W::If(BlockType::Result(INT)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(ready),
+        W::LocalGet(deps),
+        call(set, "containsAll", "(Ljava/util/Collection;)Z", l)?,
+        W::End,
+        W::If(BlockType::Empty),
+        W::LocalGet(ready),
+        W::LocalGet(provider),
+        call(set, "add", HAS, l)?,
+        W::Drop,
+        W::End,
+    ]);
+    end(c);
+    c.extend([
+        W::LocalGet(ready),
+        call(set, "size", "()I", l)?,
+        W::LocalGet(size),
+        W::I32Ne,
+        W::BrIf(0),
+        W::End,
+        W::LocalGet(ready),
+        call(set, "iterator", ITERATOR, l)?,
+        W::LocalSet(b + 2),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn emit<R: Read + Seek>(
     m: Method,
     class: u32,
@@ -268,6 +364,7 @@ pub(super) fn emit<R: Read + Seek>(
                 W::LocalGet(4),
                 call(ITER, "remove", "()V", l)?,
             ]);
+            forget(class, 5, 7, l, c)?;
             callback(false, 5, 2, l, c)?;
             c.extend([W::I32Const(1), W::LocalSet(6), W::Br(2), W::End]);
             end(c);
@@ -284,14 +381,20 @@ pub(super) fn emit<R: Read + Seek>(
             if add {
                 c.push(W::I32Eqz);
             }
-            a = vec![PAYLOAD, PAYLOAD, PAYLOAD, INT]
+            a = vec![PAYLOAD, PAYLOAD, PAYLOAD, INT, PAYLOAD, PAYLOAD]
         }
         "getServiceProviders" => {
             let filter = d.contains("$Filter;");
             let b = if filter { 4 } else { 3 };
             bucket(class, 1, b, l, c)?;
+            c.extend([
+                W::LocalGet(b),
+                call(LIST, "iterator", ITERATOR, l)?,
+                W::LocalSet(b + 2),
+            ]);
+            ordered(class, b, l, c)?;
             create(class, LIST, b + 1, l, c)?;
-            c.extend([W::LocalGet(b), call(LIST, "iterator", ITERATOR, l)?]);
+            c.push(W::LocalGet(b + 2));
             begin(b + 2, b + 3, l, c)?;
             if filter {
                 c.extend([
@@ -310,7 +413,8 @@ pub(super) fn emit<R: Read + Seek>(
             ]);
             end(c);
             c.extend([W::LocalGet(b + 1), call(LIST, "iterator", ITERATOR, l)?]);
-            a = vec![PAYLOAD; 4];
+            a = vec![PAYLOAD; 5];
+            a.push(INT);
         }
         "contains" | "getServiceProviderByClass" => {
             required(1, l, c);
@@ -361,9 +465,10 @@ pub(super) fn emit<R: Read + Seek>(
             c.extend([W::LocalGet(2), call(LIST, "iterator", ITERATOR, l)?]);
             begin(3, 4, l, c)?;
             c.extend([W::LocalGet(3), call(ITER, "remove", "()V", l)?]);
+            forget(class, 4, 5, l, c)?;
             callback(false, 4, 1, l, c)?;
             end(c);
-            a = vec![PAYLOAD; 3]
+            a = vec![PAYLOAD; 5]
         }
         "setOrdering" | "unsetOrdering" => {
             bucket(class, 1, 4, l, c)?;
@@ -383,47 +488,58 @@ pub(super) fn emit<R: Read + Seek>(
                     W::End,
                 ]);
             }
+            let set = api("java/util/Set");
+            // Either operation first removes the reverse edge.
             field(class, 1, 0, c);
             c.extend([
                 W::LocalGet(2),
                 call(MAP, "get", GET, l)?,
+                W::LocalTee(5),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+                W::Else,
+                W::LocalGet(5),
                 W::LocalGet(3),
-                W::RefEq,
+                call(set, "remove", HAS, l)?,
+            ]);
+            if n == "unsetOrdering" {
+                c.extend([W::If(BlockType::Empty), W::I32Const(1), W::Return, W::End]);
+            } else {
+                c.push(W::Drop);
+            }
+            c.push(W::End);
+            field(class, 1, 0, c);
+            c.extend([
+                W::LocalGet(3),
+                call(MAP, "get", GET, l)?,
+                W::LocalTee(5),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
             ]);
             if n == "setOrdering" {
-                c.extend([W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
+                create(class, Builtin::Collections(Coll::HashSet), 5, l, c)?;
                 field(class, 1, 0, c);
                 c.extend([
-                    W::LocalGet(2),
                     W::LocalGet(3),
+                    W::LocalGet(5),
                     call(MAP, "put", PUT, l)?,
                     W::Drop,
-                    W::LocalGet(4),
-                    W::LocalGet(2),
-                    call(LIST, "remove", HAS, l)?,
-                    W::Drop,
-                    W::LocalGet(4),
-                    W::LocalGet(4),
-                    W::LocalGet(3),
-                    call(LIST, "indexOf", "(Ljava/lang/Object;)I", l)?,
-                    W::LocalGet(2),
-                    call(LIST, "add", "(ILjava/lang/Object;)V", l)?,
-                    W::I32Const(1),
                 ]);
             } else {
-                c.extend([W::If(BlockType::Result(INT))]);
-                field(class, 1, 0, c);
-                c.extend([
-                    W::LocalGet(2),
-                    call(MAP, "remove", GET, l)?,
-                    W::Drop,
-                    W::I32Const(1),
-                    W::Else,
-                    W::I32Const(0),
-                    W::End,
-                ]);
+                c.extend([W::I32Const(0), W::Return]);
             }
-            a.push(PAYLOAD)
+            c.extend([
+                W::End,
+                W::LocalGet(5),
+                W::LocalGet(2),
+                call(
+                    set,
+                    if n == "setOrdering" { "add" } else { "remove" },
+                    HAS,
+                    l,
+                )?,
+            ]);
+            a = vec![PAYLOAD; 2];
         }
         _ => throw(Builtin::UnsupportedOperationException, l, c),
     }

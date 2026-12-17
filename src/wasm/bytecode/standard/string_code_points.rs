@@ -4,7 +4,6 @@ use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::wasm::bytecode::{
-    concat,
     exceptions::{self, Builtin, PAYLOAD},
     language::character::surrogate,
     link::Linker,
@@ -24,6 +23,123 @@ const POINT: u32 = 6;
 const UNITS: u32 = 7;
 const OUTPUT: u32 = 8;
 const WRITTEN: u32 = 9;
+
+pub(super) fn at<R: Read + Seek>(
+    string: u32,
+    chars: u32,
+    points: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Vec<ValType> {
+    let (index, array, length, cursor) = (1, 2, 3, 4);
+    let release = linker.classes.target_release();
+    let compact_check = !points && matches!(release, 11 | 17);
+    let mut locals = vec![PAYLOAD, ValType::I32];
+    if compact_check || points {
+        locals.push(ValType::I32);
+    }
+    code.extend(super::text(0, string, chars));
+    code.extend([
+        W::LocalSet(array),
+        W::LocalGet(index),
+        W::LocalGet(array),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::ArrayLen,
+        W::LocalTee(length),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+    ]);
+    let layout = [string, chars];
+    let legacy = [("String index out of range: ", index)];
+    // Only failed charAt calls on 11 and 17 distinguish compact Latin-1
+    // strings from UTF-16. The guest stores both as UTF-16 arrays.
+    if compact_check {
+        code.extend([
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(cursor),
+            W::LocalGet(length),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        throw_indices(layout, &legacy, linker, code);
+        code.push(W::End);
+        code.extend(super::unit(array, cursor, chars));
+        code.extend([
+            W::I32Const(255),
+            W::I32GtU,
+            W::BrIf(1),
+            W::LocalGet(cursor),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(cursor),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+    }
+    let parts: &[_] = match release {
+        8 => &legacy,
+        11 => &[("index ", index), (",length ", length)],
+        17 => &[("index ", index), (", length ", length)],
+        _ => &[("Index ", index), (" out of bounds for length ", length)],
+    };
+    throw_indices(layout, parts, linker, code);
+    code.push(W::End);
+    code.extend(super::unit(array, index, chars));
+    if points {
+        // The bounds check's length and cursor slots are free on success.
+        code_point_at(chars, code);
+    }
+    locals
+}
+
+fn code_point_at(chars: u32, code: &mut Vec<W<'static>>) {
+    let (index, array, high, low) = (1, 2, 3, 4);
+    code.extend([
+        W::LocalTee(high),
+        W::I32Const(0xd800),
+        W::I32Sub,
+        W::I32Const(0x400),
+        W::I32LtU,
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalGet(array),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::ArrayLen,
+        W::I32LtU,
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(array),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::ArrayGetU(chars),
+        W::LocalTee(low),
+        W::I32Const(0xdc00),
+        W::I32Sub,
+        W::I32Const(0x400),
+        W::I32LtU,
+        W::If(BlockType::Empty),
+        W::LocalGet(high),
+        W::I32Const(0xd800),
+        W::I32Sub,
+        W::I32Const(10),
+        W::I32Shl,
+        W::LocalGet(low),
+        W::I32Const(0xdc00),
+        W::I32Sub,
+        W::I32Add,
+        W::I32Const(0x10000),
+        W::I32Add,
+        W::LocalSet(high),
+        W::End,
+        W::End,
+        W::LocalGet(high),
+    ]);
+}
 
 pub(super) fn before<R: Read + Seek>(
     string: u32,
@@ -153,7 +269,12 @@ pub(super) fn construct<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<[ValType; 6]> {
     let ints = linker.classes.load("[I")?;
-    validate_range([string, chars, ints], linker, code);
+    super::string_ranges::validate_constructor_range(
+        [string, chars, ints],
+        super::string_ranges::Input::CodePoints,
+        linker,
+        code,
+    );
 
     code.extend([
         W::LocalGet(COUNT),
@@ -252,96 +373,6 @@ pub(super) fn construct<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
     ])
-}
-
-fn validate_range<R: Read + Seek>(
-    [string, chars, ints]: [u32; 3],
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) {
-    let release = linker.classes.target_release();
-    if release == 8 {
-        for local in [OFFSET, COUNT] {
-            code.extend([
-                W::LocalGet(local),
-                W::I32Const(0),
-                W::I32LtS,
-                W::If(BlockType::Empty),
-            ]);
-            throw_indices(
-                [string, chars],
-                &[("String index out of range: ", local)],
-                linker,
-                code,
-            );
-            code.push(W::End);
-        }
-    }
-
-    code.extend([W::LocalGet(SOURCE), W::RefIsNull, W::If(BlockType::Empty)]);
-    let null = linker.exception(Builtin::NullPointerException);
-    if release >= 17 {
-        let message = if release == 17 {
-            "Cannot read the array length because \"<parameter1>\" is null"
-        } else {
-            "Cannot read the array length because \"codePoints\" is null"
-        };
-        let message = W::Call(concat::word(message, linker));
-        exceptions::throw_new_with_message(null, message, code);
-    } else {
-        code.extend(exceptions::throw_new(null));
-    }
-    code.extend([
-        W::End,
-        W::LocalGet(SOURCE),
-        W::RefCastNonNull(HeapType::Concrete(ints)),
-        W::ArrayLen,
-        W::LocalSet(END),
-        W::LocalGet(OFFSET),
-        W::LocalGet(END),
-        W::I32GtU,
-        W::LocalGet(COUNT),
-        W::LocalGet(END),
-        W::LocalGet(OFFSET),
-        W::I32Sub,
-        W::I32GtU,
-        W::I32Or,
-        W::If(BlockType::Empty),
-    ]);
-    if release == 8 {
-        code.extend([
-            W::LocalGet(OFFSET),
-            W::LocalGet(COUNT),
-            W::I32Add,
-            W::LocalSet(END),
-        ]);
-        throw_indices(
-            [string, chars],
-            &[("String index out of range: ", END)],
-            linker,
-            code,
-        );
-    } else if release <= 17 {
-        throw_indices(
-            [string, chars],
-            &[("offset ", OFFSET), (", count ", COUNT), (", length ", END)],
-            linker,
-            code,
-        );
-    } else {
-        throw_indices(
-            [string, chars],
-            &[
-                ("Range [", OFFSET),
-                (", ", OFFSET),
-                (" + ", COUNT),
-                (") out of bounds for length ", END),
-            ],
-            linker,
-            code,
-        );
-    }
-    code.push(W::End);
 }
 
 fn read_next_point(ints: u32, code: &mut Vec<W<'static>>) {

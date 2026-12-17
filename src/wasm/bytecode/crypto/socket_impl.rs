@@ -16,6 +16,7 @@ const OPTIONS: &str = "()Ljava/util/Set;";
 impl Class {
     pub fn socket_impl_fields(self) -> &'static [(u32, u16, &'static str, &'static str)] {
         match self {
+            HttpsConnection => &[(super::jsse::VERIFIER, PROTECTED, "hostnameVerifier", "Ljavax/net/ssl/HostnameVerifier;")],
             SocketImpl => &[
                 (FD, PROTECTED, "fd", "Ljava/io/FileDescriptor;"),
                 (ADDRESS, PROTECTED, "address", "Ljava/net/InetAddress;"),

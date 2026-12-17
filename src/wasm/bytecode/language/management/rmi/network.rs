@@ -148,7 +148,16 @@ fn register<R: Read + Seek>(
         W::BrIf(0),
     ]);
     field(network, 2, local, c);
-    c.extend([W::RefIsNull, W::I32Eqz, W::BrIf(0)]);
+    // A failed StreamProtocol renewal closes the worker's receiver.
+    // Clear its old owner even when the replacement factory throws.
+    c.extend([
+        W::Call(l.import(Import::RmiDgcActive)),
+        W::BrIf(0),
+        W::LocalGet(local),
+        cast(network),
+        W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type),
+        store(),
+    ]);
     field(network, FACTORY, local, c);
     c.extend([
         W::LocalTee(socket),
@@ -555,7 +564,7 @@ pub(super) fn lookup<R: Read + Seek>(
         field(handler, 0, host, c);
         c.extend([
             W::Else,
-            W::RefNull(wasm_encoder::HeapType::None),
+            W::RefNull(crate::wasm::bytecode::link::NULL_REF),
             W::End,
             W::End,
             W::LocalSet(host),

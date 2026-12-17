@@ -189,7 +189,11 @@ impl<R: Read + Seek> Classes<R> {
             for (index, unit) in archive.units().iter().enumerate() {
                 if !matches!(
                     unit.scope,
-                    Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher | Scope::Extension
+                    Scope::Application
+                        | Scope::Dependency
+                        | Scope::Provided
+                        | Scope::Launcher
+                        | Scope::Extension
                 ) || archive.named_modules().contains_key(&index)
                 {
                     continue;
@@ -419,6 +423,9 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn launcher_file(&mut self, name: &str) -> Option<ClassFile> {
+        if self.runtime_class(name).is_some() {
+            return None;
+        }
         let &(unit, index) = self
             .class_sources
             .get_or_insert_with(|| self.archive.class_index_with_namespace(self.remap_servlet))
@@ -459,6 +466,14 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn boot_paths(&self) -> Result<Vec<String>> {
         self.archive.boot_paths()
+    }
+
+    pub(super) fn has_launcher_agent(&self) -> bool {
+        self.archive.launcher_agent().is_some()
+    }
+
+    pub(super) fn system_loader(&self) -> Option<&str> {
+        self.archive.system_loader.as_deref()
     }
 
     pub fn separate_application_loader(&self) -> bool {
@@ -611,11 +626,24 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub fn classpath_annotations(&mut self, class: &str) -> Result<Vec<RuntimeAnnotation>> {
+        if let Some(builtin) = self.runtime_class(class) {
+            return Ok(match builtin {
+                Builtin::Annotation(kind) => {
+                    super::annotation::presence::platform_annotations(kind, self.target.release())
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            });
+        }
         for unit in self.archive.class_unit_order() {
             let scope = self.archive.units()[unit].scope;
             if matches!(
                 scope,
-                Scope::Application | Scope::Dependency | Scope::Provided | Scope::Launcher | Scope::Extension
+                Scope::Application
+                    | Scope::Dependency
+                    | Scope::Provided
+                    | Scope::Launcher
+                    | Scope::Extension
             ) && !self.archive.named_modules().contains_key(&unit)
                 && let Some(annotations) = self.archive_annotations(unit, class)?
             {
@@ -1217,9 +1245,14 @@ impl<R: Read + Seek> Classes<R> {
         if self.target_release() == 8 {
             return self.archive.units().iter().any(|unit| {
                 unit.scope == Scope::Extension
-                    && unit.entries.binary_search_by(|entry| {
-                        entry.name.as_str().cmp("META-INF/services/java.util.spi.ResourceBundleControlProvider")
-                    }).is_ok()
+                    && unit
+                        .entries
+                        .binary_search_by(|entry| {
+                            entry.name.as_str().cmp(
+                                "META-INF/services/java.util.spi.ResourceBundleControlProvider",
+                            )
+                        })
+                        .is_ok()
             });
         }
         self.archive
@@ -1234,10 +1267,13 @@ impl<R: Read + Seek> Classes<R> {
 
     pub(super) fn declares_service(&self, service: Builtin) -> bool {
         let name = service.name();
-        self.archive.has_classpath_resource(&format!("META-INF/services/{}", name.replace('/', ".")))
-            || self.archive.named_modules().values().any(|module| {
-                module.provides.iter().any(|(provided, _)| provided == name)
-            })
+        self.archive
+            .has_classpath_resource(&format!("META-INF/services/{}", name.replace('/', ".")))
+            || self
+                .archive
+                .named_modules()
+                .values()
+                .any(|module| module.provides.iter().any(|(provided, _)| provided == name))
     }
 
     pub(super) fn declares_charset_provider(&self) -> bool {
@@ -1290,10 +1326,15 @@ impl<R: Read + Seek> Classes<R> {
         if names.is_empty() || names.len() > 128 {
             return true;
         }
-        names.into_iter().any(|name| self.requires_class_lookup(&name, None))
+        names
+            .into_iter()
+            .any(|name| self.requires_class_lookup(&name, None))
     }
 
     fn requires_class_lookup(&mut self, name: &str, provider: Option<&str>) -> bool {
+        if self.runtime_class(name).is_some() {
+            return false;
+        }
         let requires_lookup = |file: &ClassFile| {
             let parent = file.super_class.as_deref();
             (provider.is_some() && parent == provider)
@@ -1320,9 +1361,7 @@ impl<R: Read + Seek> Classes<R> {
         }
         let possible = self.declares_json_provider()
             || self.classpath_class_names().into_iter().any(|name| {
-                // Classpath definitions for builtins are replaced during loading.
-                self.runtime_class(&name).is_none()
-                    && self.requires_class_lookup(&name, Some("jakarta/json/spi/JsonProvider"))
+                self.requires_class_lookup(&name, Some("jakarta/json/spi/JsonProvider"))
             });
         self.json_provider_possible = Some(possible);
         possible
@@ -1421,7 +1460,7 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn runtime_class(&self, name: &str) -> Option<Builtin> {
-        Builtin::by_name(name).filter(|class| class.enabled(self.archive.opentelemetry))
+        Builtin::provided(name, self.target.release(), self.archive.opentelemetry)
     }
 
     pub fn load_runtime_classes(&mut self) {
@@ -1463,6 +1502,13 @@ impl<R: Read + Seek> Classes<R> {
     pub fn class_module_id(&self, class: u32) -> i32 {
         self.module_name(self.defining_class(class))
             .map_or(0, |name| self.module_id(name))
+    }
+
+    pub fn root_library_resource(
+        &mut self,
+        entry: ResourceEntry,
+    ) -> Result<Option<(bytes::Bytes, bool, String)>> {
+        self.archive.root_library_resource(entry)
     }
 
     pub fn read_resource(
@@ -1556,18 +1602,17 @@ impl<R: Read + Seek> Classes<R> {
                         continue;
                     }
                     if let Some(builtin) = self.runtime_class(&name) {
-                        // A supported classfile can refer to APIs from a later
-                        // release. Resolve that reference at its Java use site,
-                        // including when it is a superclass or superinterface.
-                        if !builtin.available(self.target.release()) {
-                            return Err(trace(
-                                LinkageFailure::missing_class(&name).into(),
-                                &visiting,
-                                self,
-                            ));
-                        }
                         self.load_builtin(builtin);
                         continue;
+                    }
+                    // A later JDK may supply a class that was application-defined
+                    // on this release. Only java.* cannot come from the archive.
+                    if name.starts_with("java/") && Builtin::by_name(&name).is_some() {
+                        return Err(trace(
+                            LinkageFailure::missing_class(&name).into(),
+                            &visiting,
+                            self,
+                        ));
                     }
                     ensure!(!name.starts_with('['), "invalid class hierarchy at {name}");
                     if !visiting.insert(name.clone()) {
@@ -2203,8 +2248,10 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     fn read(&mut self, class: &str) -> Result<ClassFile> {
+        // Metadata scans (CDI, bundles and provider discovery) can read a
+        // classfile directly, before load() has selected its runtime definition.
         ensure!(
-            !class.starts_with("java/"),
+            !class.starts_with("java/") && self.runtime_class(class).is_none(),
             MissingRuntimeClass(class.to_owned())
         );
         let selected = self
@@ -2620,6 +2667,8 @@ impl<R> Classes<R> {
             Builtin::ChronoUnit => super::chrono::UNIT_FIELDS,
             Builtin::ValueRange => super::chrono::RANGE_FIELDS,
             Builtin::WeekFields => super::chrono::week_fields::FIELDS,
+            Builtin::IsoField => super::chrono::iso_field::FIELDS,
+            Builtin::JulianField => super::chrono::julian::FIELDS,
             Builtin::ComputedWeekField => super::chrono::week_field::FIELDS,
             Builtin::IsoDateUnit => super::chrono::week_unit::FIELDS,
             Builtin::TemporalAdjusterValue => super::chrono::adjusters::FIELDS,
@@ -2657,8 +2706,14 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::TemplateProcessorImpl) => {
                 &[ValType::I32, PAYLOAD]
             }
+            Builtin::Language(super::language::Class::Walker) => &[ValType::I32],
+            Builtin::Language(super::language::Class::FrameImpl) => {
+                &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+            }
             Builtin::Language(super::language::Class::ScopedCarrier) => &[PAYLOAD; 3],
-            Builtin::Language(super::language::Class::CharacterSubset | super::language::Class::ClassValue) => &[PAYLOAD],
+            Builtin::Language(
+                super::language::Class::CharacterSubset | super::language::Class::ClassValue,
+            ) => &[PAYLOAD],
             super::language::instrumentation::IMPLEMENTATION => &[PAYLOAD],
             Builtin::Language(super::language::Class::ClassDefinition) => &[PAYLOAD; 2],
             super::language::call_site::SWITCH_POINT => &[ValType::I32],
@@ -2671,13 +2726,16 @@ impl<R> Classes<R> {
             super::language::method_type::BUILTIN => &super::language::method_type::FIELDS,
             Builtin::Language(super::language::Class::VarHandle) => &[ValType::I32; 3],
             Builtin::Language(super::language::Class::ArrayVarHandle) => &[PAYLOAD; 2],
-            Builtin::Language(super::language::Class::SegmentVarHandle) => &[PAYLOAD,ValType::I32,PAYLOAD,PAYLOAD,ValType::I32],
+            Builtin::Language(super::language::Class::SegmentVarHandle) => {
+                &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, ValType::I32]
+            }
             Builtin::Language(super::language::Class::FieldVarHandle) => {
                 super::language::var_handle::fields::FIELDS
             }
             Builtin::Language(Module) => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Builtin::Language(super::language::Class::LayerController) => &[PAYLOAD],
             Builtin::Language(ModuleLayer | super::language::Class::Configuration) => {
-                &[ValType::I32, PAYLOAD, PAYLOAD]
+                &[ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD]
             }
             Builtin::Language(super::language::Class::ResolvedModule) => {
                 super::language::configuration::RESOLVED_FIELDS
@@ -2789,7 +2847,10 @@ impl<R> Classes<R> {
             Builtin::ImageMeta(class) => class.fields(),
             Builtin::ImageStream(class) => class.fields(),
             Builtin::Accessibility(class) => class.fields(),
+            Builtin::WebSocket(class) => class.fields(),
+            Builtin::WebSocketServer(class) => class.fields(),
             Builtin::CdiEvent(class) => class.fields(),
+            Builtin::Transaction(class) => class.fields(),
             Builtin::CdiLiteral(class) => class.fields(),
             Builtin::CdiSpi(class) => class.fields(),
             Builtin::Cdi(class) => class.fields(),

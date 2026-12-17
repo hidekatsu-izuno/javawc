@@ -1,8 +1,11 @@
 //! JavaBeans descriptors for reflection over guest classes.
 
+mod applet;
 mod change_support;
 mod editor;
+mod manager;
 mod events;
+mod handler;
 mod factory;
 mod feature;
 mod info;
@@ -10,6 +13,9 @@ mod lookup;
 mod property;
 mod persistence;
 mod statement;
+pub(super) use statement::{find_action, find_static_member};
+mod xml_reader;
+mod xml_writer;
 
 use std::io::{Read, Seek};
 
@@ -40,13 +46,27 @@ const LOCALE: Builtin = Builtin::Collections(super::collections::Class::Locale);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
+    AppletInitializer,
+    Applet,
+    AppletContext,
+    AppletStub,
+    Panel,
+    Container,
     Encoder,
+    XMLEncoder,
+    XMLDecoder,
+    XmlHandler,
+    XmlElement,
     PersistenceDelegate,
     DefaultPersistenceDelegate,
     DefaultExceptionListener,
+    EventHandler,
     Statement,
     Expression,
     ExceptionListener,
+    PropertyEditorManager,
+    ScalarEditor,
+    EnumEditor,
     PropertyEditor,
     PropertyEditorSupport,
     BeanDescriptor,
@@ -79,13 +99,27 @@ use Class::*;
 
 impl Class {
     pub const ALL: &[Self] = &[
+        AppletInitializer,
+        Applet,
+        AppletContext,
+        AppletStub,
+        Panel,
+        Container,
         Encoder,
+        XMLEncoder,
+        XMLDecoder,
+        XmlHandler,
+        XmlElement,
         PersistenceDelegate,
         DefaultPersistenceDelegate,
         DefaultExceptionListener,
+        EventHandler,
         Statement,
         Expression,
         ExceptionListener,
+        PropertyEditorManager,
+        ScalarEditor,
+        EnumEditor,
         PropertyEditor,
         PropertyEditorSupport,
         BeanDescriptor,
@@ -116,13 +150,27 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            AppletInitializer => "java/beans/AppletInitializer",
+            Applet => "java/applet/Applet",
+            AppletContext => "java/applet/AppletContext",
+            AppletStub => "java/applet/AppletStub",
+            Panel => "java/awt/Panel",
+            Container => "java/awt/Container",
             Encoder => "java/beans/Encoder",
+            XMLEncoder => "java/beans/XMLEncoder",
+            XMLDecoder => "java/beans/XMLDecoder",
+            XmlHandler => "javawc/internal/BeanXmlHandler",
+            XmlElement => "javawc/internal/BeanXmlElement",
             PersistenceDelegate => "java/beans/PersistenceDelegate",
             DefaultPersistenceDelegate => "java/beans/DefaultPersistenceDelegate",
             DefaultExceptionListener => "javawc/internal/BeansExceptionListener",
+            EventHandler => "java/beans/EventHandler",
             Statement => "java/beans/Statement",
             Expression => "java/beans/Expression",
             ExceptionListener => "java/beans/ExceptionListener",
+            PropertyEditorManager => "java/beans/PropertyEditorManager",
+            ScalarEditor => "javawc/internal/ScalarEditor",
+            EnumEditor => "javawc/internal/EnumEditor",
             PropertyEditor => "java/beans/PropertyEditor",
             PropertyEditorSupport => "java/beans/PropertyEditorSupport",
             BeanDescriptor => "java/beans/BeanDescriptor",
@@ -154,9 +202,9 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            DefaultExceptionListener => 0,
+            DefaultExceptionListener | XmlHandler | XmlElement => 0,
             PersistenceDelegate => PUBLIC | ABSTRACT,
-            ExceptionListener => PUBLIC | ABSTRACT | INTERFACE,
+            AppletInitializer | AppletContext | AppletStub | ExceptionListener => PUBLIC | ABSTRACT | INTERFACE,
             Customizer | PropertyEditor | BeanInfo | EventListener | PropertyChangeListener => {
                 PUBLIC | ABSTRACT | INTERFACE
             }
@@ -168,6 +216,12 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
+            Applet => Builtin::Beans(Panel),
+            Panel => Builtin::Beans(Container),
+            Container => Builtin::Desktop(super::desktop::Class::Component),
+            XMLEncoder => Builtin::Beans(Encoder),
+            XmlHandler => Builtin::Document(super::documents::Class::SaxDefaultHandler),
+            ScalarEditor => Builtin::Beans(PropertyEditorSupport),
             DefaultPersistenceDelegate => Builtin::Beans(PersistenceDelegate),
             Expression => Builtin::Beans(Statement),
             BeanDescriptor | PropertyDescriptor | MethodDescriptor | ParameterDescriptor
@@ -184,9 +238,12 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
+            XMLDecoder | XMLEncoder => &[Builtin::AutoCloseable],
+            Applet | Panel => &[Builtin::Accessibility(super::accessibility::Class::Accessible)],
             DefaultExceptionListener => &[Builtin::Beans(ExceptionListener)],
-            PropertyEditorSupport => &[Builtin::Beans(PropertyEditor)],
+            PropertyEditorSupport | EnumEditor => &[Builtin::Beans(PropertyEditor)],
             EventObject | PropertyChangeSupport => &[Builtin::Serializable],
+            EventHandler => &[super::proxy::HANDLER],
             EventListenerProxy => &[Builtin::Beans(EventListener)],
             PropertyChangeListener => &[Builtin::Beans(EventListener)],
             PropertyChangeListenerProxy => &[Builtin::Beans(PropertyChangeListener)],
@@ -198,11 +255,18 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Applet => &[PAYLOAD],
             Encoder => &[PAYLOAD; 4],
+            XMLEncoder => xml_writer::FIELDS,
+            XMLDecoder => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            XmlHandler => &[PAYLOAD; 6],
+            XmlElement => xml_reader::ELEMENT_FIELDS,
             DefaultPersistenceDelegate => &[PAYLOAD],
+            EventHandler => &[PAYLOAD; 4],
             Statement => &[PAYLOAD; 3],
             Expression => &[PAYLOAD, ValType::I32],
-            PropertyEditorSupport => &[PAYLOAD; 3],
+            ScalarEditor => &[ValType::I32],
+            PropertyEditorSupport | EnumEditor => &[PAYLOAD; 3],
             FeatureDescriptor => feature::FIELDS,
             PropertyDescriptor => property::FIELDS,
             IndexedPropertyDescriptor => &[PAYLOAD; 3],
@@ -210,7 +274,11 @@ impl Class {
             PropertyChangeEvent => &[PAYLOAD; 4],
             IndexedPropertyChangeEvent => &[ValType::I32],
             MethodDescriptor | BeanDescriptor => &[PAYLOAD; 2],
-            GenericBeanInfo => &[PAYLOAD; 4],
+            GenericBeanInfo => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                ValType::I32, // default property after merging additional BeanInfo
+                ValType::I32, // default event after merging additional BeanInfo
+            ],
             EventSetDescriptor => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -218,6 +286,9 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 ValType::I32,
+                PAYLOAD, // explicit Method[]
+                PAYLOAD, // explicit MethodDescriptor[]
+                ValType::I32, // supplied by constructor, including explicit null
             ],
             PropertyVetoException | EventListenerProxy | PropertyChangeListenerProxy | VetoableChangeListenerProxy => &[PAYLOAD],
             PropertyChangeSupport => &[PAYLOAD; 2],
@@ -240,9 +311,14 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    AppletOp(applet::Method),
     Factory(factory::Method),
     Persistence(persistence::Method),
+    Writer(xml_writer::Method),
+    Reader(xml_reader::Method),
+    Handler(handler::Method),
     StatementOp(statement::Method),
+    Manager(manager::Method),
     Editor(editor::Method),
     Feature(feature::Method),
     Property(property::Method),
@@ -266,8 +342,13 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| applet::Method::operation(class, name, descriptor).map(Self::AppletOp))
             .or_else(|| persistence::Method::operation(class, name, descriptor).map(Self::Persistence))
+            .or_else(|| xml_writer::Method::operation(class, name, descriptor).map(Self::Writer))
+            .or_else(|| xml_reader::Method::operation(class, name, descriptor).map(Self::Reader))
+            .or_else(|| manager::Method::operation(class, name, descriptor).map(Self::Manager))
             .or_else(|| factory::Method::operation(class, name, descriptor).map(Self::Factory))
+            .or_else(|| handler::Method::operation(class, name, descriptor).map(Self::Handler))
             .or_else(|| statement::Method::operation(class, name, descriptor).map(Self::StatementOp))
             .or_else(|| {
                 editor::Method::operation(class, name, descriptor).map(|method| {
@@ -290,9 +371,14 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(applet::Method::operation_signatures(class))
             .chain(persistence::Method::operation_signatures(class))
+            .chain(xml_writer::Method::operation_signatures(class))
+            .chain(xml_reader::Method::operation_signatures(class))
             .chain(factory::Method::operation_signatures(class))
+            .chain(handler::Method::operation_signatures(class))
             .chain(statement::Method::operation_signatures(class))
+            .chain(manager::Method::operation_signatures(class))
             .chain(editor::Method::operation_signatures(class))
             .chain(feature::Method::operation_signatures(class))
             .chain(property::Method::operation_signatures(class))
@@ -307,8 +393,14 @@ impl Method {
             Self::Feature(feature::Method::Table) | Self::Property(property::Method::Type | property::Method::IndexedType) => {
                 PRIVATE
             }
+            Self::AppletOp(method) => method.access(),
             Self::Persistence(method) => method.access(),
+            Self::Writer(method) => method.access(),
+            Self::Reader(method) => method.access(),
+            Self::Handler(handler::Method::Create(_)) => PUBLIC | STATIC,
+            Self::Handler(handler::Method::Getters | handler::Method::Find) => PRIVATE,
             Self::StatementOp(statement::Method::Invoke | statement::Method::Describe) => PRIVATE,
+            Self::Manager(method) => method.access(),
             Self::Factory(factory::Method::Init) => PUBLIC,
             Self::Factory(_) => PUBLIC | STATIC,
             Self::Editor(editor::Method::Listener(_)) => PUBLIC | SYNCHRONIZED,
@@ -328,9 +420,14 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let locals = match self {
+            Self::AppletOp(method) => method.emit(class, linker, &mut code)?,
             Self::Persistence(method) => method.emit(class, linker, &mut code)?,
+            Self::Writer(method) => method.emit(class, linker, &mut code)?,
+            Self::Reader(method) => method.emit(class, linker, &mut code)?,
+            Self::Handler(method) => method.emit(class, linker, &mut code)?,
             Self::StatementOp(method) => method.emit(class, linker, &mut code)?,
             Self::Factory(method) => method.emit(class, linker, &mut code)?,
+            Self::Manager(method) => method.emit(class, linker, &mut code)?,
             Self::Editor(method) => method.emit(class, linker, &mut code)?,
             Self::Feature(method) => method.emit(class, linker, &mut code)?,
             Self::Property(method) => method.emit(class, linker, &mut code)?,
@@ -366,13 +463,17 @@ pub(super) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if owner == AppletContext.name() && name == "setStream" { return Some(&["java/io/IOException"]); }
+    if owner == Applet.name() && name == "<init>" { return Some(&["java/awt/HeadlessException"]); }
     if owner == Beans.name() && name == "instantiate" { return Some(&["java/io/IOException","java/lang/ClassNotFoundException"]); }
     if matches!((owner, name, descriptor),
         ("java/beans/Statement" | "java/beans/Expression", "execute", "()V")
         | ("java/beans/Expression", "getValue", GET_OBJECT)) {
         return Some(&["java/lang/Exception"]);
     }
-    ((owner == IndexedPropertyDescriptor.name()
+    ((owner == EventSetDescriptor.name() && name == "<init>"
+        && Method::find(EventSetDescriptor, name, descriptor).is_some())
+        || (owner == IndexedPropertyDescriptor.name()
         && matches!(name, "<init>" | "setIndexedReadMethod" | "setIndexedWriteMethod")
         && Method::find(IndexedPropertyDescriptor, name, descriptor).is_some())
         || (owner == PropertyDescriptor.name()
@@ -386,6 +487,11 @@ pub(super) fn checked_exceptions(
 
 pub(super) fn signature(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     match (owner, name, descriptor) {
+        ("java/beans/EventHandler", "create", handler::CREATE3) => Some("<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;Ljava/lang/Object;Ljava/lang/String;)TT;"),
+        ("java/beans/EventHandler", "create", handler::CREATE4) => Some("<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)TT;"),
+        ("java/beans/EventHandler", "create", handler::CREATE5) => Some("<T:Ljava/lang/Object;>(Ljava/lang/Class<TT;>;Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)TT;"),
+        ("java/beans/PropertyEditorManager", "findEditor", _) => Some("(Ljava/lang/Class<*>;)Ljava/beans/PropertyEditor;"),
+        ("java/beans/PropertyEditorManager", "registerEditor", _) => Some("(Ljava/lang/Class<*>;Ljava/lang/Class<*>;)V"),
         ("java/beans/Encoder", "getPersistenceDelegate", _) => {
             Some("(Ljava/lang/Class<*>;)Ljava/beans/PersistenceDelegate;")
         }

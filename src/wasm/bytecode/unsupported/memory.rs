@@ -40,6 +40,8 @@ macro_rules! operations {
             ("getDouble","(J)D",PUBLIC),
             ("putDouble","(JD)V",PUBLIC),
             ("getUnsafe", "()Lsun/misc/Unsafe;", PUBLIC | STATIC),
+            ("ensureClassInitialized","(Ljava/lang/Class;)V",PUBLIC),
+            ("shouldBeInitialized","(Ljava/lang/Class;)Z",PUBLIC),
             ("allocateInstance","(Ljava/lang/Class;)Ljava/lang/Object;",PUBLIC),
             ("addressSize", "()I", PUBLIC),
             ("pageSize", "()I", PUBLIC),
@@ -94,6 +96,15 @@ pub(super) fn emit<R: Read + Seek>(
             return Ok(Body::new(locals, c));
         }
         "getUnsafe" => throw(Builtin::SecurityException, l, &mut c),
+        "ensureClassInitialized" | "shouldBeInitialized" => {
+            nonnull(1, l, &mut c);
+            let function = if name == "ensureClassInitialized" {
+                l.initialize_mirror()
+            } else {
+                l.should_initialize_mirror()
+            };
+            c.extend([W::LocalGet(1), W::Call(function)]);
+        }
         "allocateInstance" => return super::allocate::emit(l, c),
         "addressSize" => c.push(W::I32Const(8)),
         "pageSize" => c.push(W::I32Const(4096)),

@@ -80,6 +80,15 @@ pub(super) fn link<T: 'static>(
             Ok(Some(char_array(&mut caller, &path, entry.encode_utf16())?))
         },
     )?;
+    linker.func_wrap(
+        MODULE,
+        Import::MountedJarResource.name(),
+        |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray| {
+            let mut address = format!("jar:{}!/", string(&mut caller, &base)?);
+            javawc::wasm::archive_runtime::web::encode_jar_entry(&mut address, &string(&mut caller, &name)?);
+            char_array(&mut caller, &base, address.encode_utf16())
+        },
+    )?;
     for (import, resolve) in [
         (
             Import::JarLoaderResource,

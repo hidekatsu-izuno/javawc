@@ -547,12 +547,11 @@ fn construct<R: Read + Seek>(
     Ok((class, init))
 }
 
-fn enqueue<R: Read + Seek>(
-    receiver: u32,
-    locals: &Locals,
-    completion: &Completion,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
+// Both invokeAny and ExecutorCompletionService enqueue the original
+// future only after its enclosing FutureTask has run to completion.
+pub(super) fn wrap<R: Read + Seek>(
+    receiver: u32, future: u32, queue: u32, wrapper: u32,
+    linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     let alloc = linker.builtin_instance(QUEUEING);
     let future_task = linker.classes.load_builtin(future_task::TASK);
@@ -568,6 +567,37 @@ fn enqueue<R: Read + Seek>(
             alloc,
         )?
         .expect("FutureTask constructor");
+    code.extend([
+        W::StructNewDefault(alloc),
+        W::LocalTee(wrapper),
+        W::LocalGet(future),
+        W::RefNull(NULL_REF),
+        W::Call(init),
+    ]);
+    for (index, local) in [
+        (COMPLETION_TASK, future),
+        (COMPLETION_QUEUE, queue),
+    ] {
+        code.extend([
+            W::LocalGet(wrapper),
+            cast(alloc),
+            W::LocalGet(local),
+            W::StructSet {
+                struct_type_index: alloc,
+                field_index: index,
+            },
+        ]);
+    }
+    Ok(())
+}
+
+fn enqueue<R: Read + Seek>(
+    receiver: u32,
+    locals: &Locals,
+    completion: &Completion,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let next = virtual_call(ITERATOR, "next", "()Ljava/lang/Object;", linker)?;
     let task = linker
         .virtual_call(
@@ -594,26 +624,8 @@ fn enqueue<R: Read + Seek>(
     code.extend([
         W::Call(task),
         W::LocalSet(locals.future),
-        W::StructNewDefault(alloc),
-        W::LocalTee(completion.wrapper),
-        W::LocalGet(locals.future),
-        W::RefNull(NULL_REF),
-        W::Call(init),
     ]);
-    for (index, local) in [
-        (COMPLETION_TASK, locals.future),
-        (COMPLETION_QUEUE, completion.queue),
-    ] {
-        code.extend([
-            W::LocalGet(completion.wrapper),
-            cast(alloc),
-            W::LocalGet(local),
-            W::StructSet {
-                struct_type_index: alloc,
-                field_index: index,
-            },
-        ]);
-    }
+    wrap(receiver, locals.future, completion.queue, completion.wrapper, linker, code)?;
     code.extend([
         W::LocalGet(0),
         W::LocalGet(completion.wrapper),

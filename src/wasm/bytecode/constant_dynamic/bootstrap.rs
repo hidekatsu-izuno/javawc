@@ -2,7 +2,7 @@
 
 use std::io::{Read, Seek};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W};
 
 use super::{
@@ -19,11 +19,8 @@ pub(super) fn emit<R: Read + Seek>(
     resolution: &mut Resolution,
     invocation: bool,
 ) -> Result<()> {
-    ensure!(
-        matches!(site.handle_kind, 6 | 8),
-        "unsupported dynamic constant bootstrap handle kind {}",
-        site.handle_kind
-    );
+    // Resolve every legal CONSTANT_MethodHandle kind before adapting the
+    // VM-supplied arguments. An incompatible handle fails at the use site.
     let handle = MethodHandle {
         kind: site.handle_kind,
         target: site.bootstrap.clone(),
@@ -37,9 +34,17 @@ pub(super) fn emit<R: Read + Seek>(
     let call = call?;
     let lookup_class = Type::Reference(linker.classes.load_builtin(lookup::BUILTIN));
     if !invocation && (call.parameters.len() < 2 || call.parameters[0] != lookup_class) {
-        resolution.code.extend(exceptions::throw_new(
+        // ConstantBootstraps checks the lookup parameter before requesting
+        // the static arguments, which may themselves run bootstrap code.
+        let message = format!(
+            "Invalid bootstrap method declared for resolving a dynamic constant: MethodHandle{}",
+            call.display_type(call.result, linker)
+        );
+        exceptions::throw_new_with_message(
             linker.exception(Builtin::BootstrapMethodError),
-        ));
+            W::Call(concat::word(&message, linker)),
+            &mut resolution.code,
+        );
         return Ok(());
     }
     let static_arguments = stage_arguments(caller, file, site.arguments, linker, resolution)?;

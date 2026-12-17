@@ -21,13 +21,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         MODULE,
         Import::DecimalSymbolsNew.name(),
         |mut caller: Caller<'_, T>, locale: Object, release: i32| {
-            let locale = locale::decimal_locale(&mut caller, &locale)?;
+            let (locale, numbering) = locale::decimal_symbols_locale(&mut caller, &locale, release)?;
             let data = number::symbols(release, &locale);
             let symbols = DecimalSymbols {
                 locale,
                 release,
                 defaults: data,
-                characters: data.characters(),
+                characters: data.numbering_characters(numbering.as_deref()),
                 texts: data.texts().map(|text| Some(text.encode_utf16().collect())),
             };
             ExternRef::new(&mut caller, Mutex::new(symbols))

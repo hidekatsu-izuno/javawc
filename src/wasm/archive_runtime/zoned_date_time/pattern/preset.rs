@@ -76,7 +76,7 @@ impl Preset {
             }
             Pattern {
                 parts,
-                open: vec![],
+                ..Pattern::default()
             }
         })
     }

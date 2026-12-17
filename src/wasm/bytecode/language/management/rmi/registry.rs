@@ -84,7 +84,6 @@ impl Op {
             Self::Create(n) => {
                 let slot = global(l);
                 let boxed = box_port(class, l)?;
-                let get = virtual_call(MAP, "get", GET, l)?;
                 let put = virtual_call(MAP, "put", PUT, l)?;
                 c.extend([W::LocalGet(0), W::I32Const(65535), W::I32GtU]);
                 reject(Builtin::IllegalArgumentException, l, c);
@@ -101,36 +100,8 @@ impl Op {
                     W::GlobalSet(slot),
                     W::End,
                     W::LocalGet(0),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::I32Const(49152),
-                    W::LocalSet(0),
-                    W::Block(BlockType::Empty),
-                    W::Loop(BlockType::Empty),
-                    W::GlobalGet(slot),
-                    W::LocalGet(0),
-                    W::Call(boxed),
-                    W::Call(get),
-                    W::RefIsNull,
-                    W::BrIf(1),
-                    W::LocalGet(0),
-                    W::I32Const(1),
-                    W::I32Add,
+                    W::Call(l.import(Import::RmiListenWritable)),
                     W::LocalTee(0),
-                    W::I32Const(65535),
-                    W::I32GtU,
-                ]);
-                reject(builtin(ExportException), l, c);
-                c.extend([
-                    W::Br(0),
-                    W::End,
-                    W::End,
-                    W::End,
-                    W::GlobalGet(slot),
-                    W::LocalGet(0),
-                    W::Call(boxed),
-                    W::Call(get),
-                    W::RefIsNull,
                     W::I32Eqz,
                 ]);
                 reject(builtin(ExportException), l, c);
@@ -882,6 +853,126 @@ impl Action {
         if !naming {
             c.push(W::End);
         }
+        // Apply incoming registry mutations on the store thread. No WasmGC
+        // object escapes to a network task. Keep local-only object identity.
+        let chars = l.classes.load("[C")?;
+        let change = endpoint.socket;
+        c.extend([
+            W::Block(BlockType::Empty),
+            W::LocalGet(bindings),
+            W::RefIsNull,
+            W::BrIf(0),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(port),
+            W::I32Const(0),
+            W::ArrayNewDefault(chars),
+            W::Call(l.import(Import::RmiChange)),
+            W::LocalSet(index),
+            W::LocalSet(tcp_port),
+            W::LocalSet(host),
+            W::LocalTee(change),
+            W::RefIsNull,
+            W::BrIf(1),
+            W::LocalGet(change),
+            cast(chars),
+            W::StructNew(string),
+            W::LocalSet(tmp),
+            W::LocalGet(tcp_port),
+            W::If(BlockType::Empty),
+            W::LocalGet(bindings),
+            W::LocalGet(tmp),
+            W::I32Const(-2),
+            W::RefNull(NULL_REF),
+            W::LocalGet(host),
+            W::LocalGet(tcp_port),
+            W::LocalGet(index),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::StructNewDefault(l.builtin_instance(network::TLS_FACTORY)),
+            W::Else,
+            W::RefNull(NULL_REF),
+            W::End,
+            W::StructNew(ty),
+            W::Call(virtual_call(MAP, "put", PUT, l)?),
+            W::Drop,
+            W::Else,
+            W::LocalGet(bindings),
+            W::LocalGet(tmp),
+            W::Call(virtual_call(MAP, "remove", GET, l)?),
+            W::Drop,
+            W::End,
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+        if set || self == Self::Unbind {
+            // Check for conflicts under the same lock as incoming writes.
+            let chars = l.classes.load("[C")?;
+            c.extend([
+                W::RefNull(NULL_REF),
+                W::LocalSet(host),
+                W::I32Const(if set { 0 } else { -1 }),
+                W::LocalSet(tcp_port),
+                W::I32Const(0),
+                W::LocalSet(index),
+            ]);
+            if set {
+                let value = name + 1;
+                let tls = l.classes.load_builtin(network::TLS_FACTORY);
+                c.extend([
+                    W::Block(BlockType::Empty),
+                    W::LocalGet(value),
+                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(ty)),
+                    W::I32Eqz,
+                    W::BrIf(0),
+                ]);
+                field(ty, FACTORY, value, c);
+                c.extend([
+                    W::LocalTee(tmp),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(tmp),
+                    W::Call(l.object_class_function()),
+                    W::Call(l.class_mirror(tls).1),
+                    W::RefEq,
+                    W::I32Eqz,
+                    W::BrIf(1),
+                    W::I32Const(1),
+                    W::LocalSet(index),
+                    W::End,
+                ]);
+                field(ty, HOST, value, c);
+                c.push(W::LocalSet(host));
+                field(ty, TCP_PORT, value, c);
+                c.extend([W::LocalSet(tcp_port), W::End]);
+            }
+            c.push(W::LocalGet(port));
+            c.extend(standard::text(name, string, chars));
+            c.extend([
+                W::LocalGet(host),
+                W::RefCastNullable(wasm_encoder::HeapType::Concrete(chars)),
+                W::LocalGet(tcp_port),
+                W::LocalGet(index),
+                W::I32Const(match self {
+                    Self::Bind => 0,
+                    Self::Rebind => 3,
+                    Self::Unbind => 4,
+                    _ => unreachable!(),
+                }),
+                W::Call(l.import(Import::RmiMutate)),
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(
+                l.exception(builtin(if set {
+                    AlreadyBoundException
+                } else {
+                    NotBoundException
+                })),
+                W::LocalGet(name),
+                c,
+            );
+            c.extend([W::End]);
+        }
         if !list {
             c.push(W::LocalGet(bindings));
         }
@@ -954,11 +1045,6 @@ impl Action {
                 }
             }
             Self::Bind | Self::Rebind => {
-                if self == Self::Bind {
-                    c.extend([W::LocalGet(name), W::Call(get), W::RefIsNull, W::I32Eqz]);
-                    reject(builtin(AlreadyBoundException), l, c);
-                    c.push(W::LocalGet(bindings));
-                }
                 c.extend([
                     W::LocalGet(name),
                     W::LocalGet(name + 1),
@@ -966,15 +1052,19 @@ impl Action {
                     W::Drop,
                 ]);
             }
-            Self::Lookup | Self::Unbind => {
-                let op = if self == Self::Lookup {
-                    get
-                } else {
-                    virtual_call(MAP, "remove", GET, l)?
-                };
+            Self::Unbind => {
+                // The host already checked existence atomically. An incoming
+                // bind can have committed between the drain and our removal.
                 c.extend([
                     W::LocalGet(name),
-                    W::Call(op),
+                    W::Call(virtual_call(MAP, "remove", GET, l)?),
+                    W::Drop,
+                ]);
+            }
+            Self::Lookup => {
+                c.extend([
+                    W::LocalGet(name),
+                    W::Call(get),
                     W::LocalTee(tmp),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
@@ -984,19 +1074,17 @@ impl Action {
                     W::LocalGet(name),
                     c,
                 );
-                c.push(W::End);
-                if self == Self::Lookup {
-                    // A non-null registry local distinguishes stub dispatch
-                    // from calls made directly on the registry implementation.
-                    c.extend([
-                        W::LocalGet(registry),
-                        W::RefIsNull,
-                        W::I32Eqz,
-                        W::If(BlockType::Empty),
-                    ]);
-                    unicast::substitute(tmp, registry, W::LocalSet(tmp), l, c)?;
-                    c.extend([W::End, W::LocalGet(tmp)]);
-                }
+                // A non-null registry local distinguishes stub dispatch
+                // from calls made directly on the registry implementation.
+                c.extend([
+                    W::End,
+                    W::LocalGet(registry),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                ]);
+                unicast::substitute(tmp, registry, W::LocalSet(tmp), l, c)?;
+                c.extend([W::End, W::LocalGet(tmp)]);
             }
         }
         Ok(locals)
@@ -1044,6 +1132,8 @@ fn exported<R: Read + Seek>(
     ]);
     reject(builtin(NoSuchObjectException), l, c);
     if remove {
+        field(ty, PORT, 0, c);
+        c.push(W::Call(l.import(Import::RmiStop)));
         c.push(W::GlobalGet(slot));
         field(ty, PORT, 0, c);
         c.extend([

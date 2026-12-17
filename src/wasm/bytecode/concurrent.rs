@@ -31,6 +31,8 @@ pub(super) mod thread_pool;
 mod thread_random;
 pub(super) mod time_unit;
 mod timer;
+mod services;
+mod stamped;
 
 use std::io::{Read, Seek};
 
@@ -106,6 +108,7 @@ pub(super) enum Class {
     WriteLock,
     OwnableSynchronizer,
     QueuedSynchronizer,
+    LongSynchronizer,
     Semaphore,
     SemaphoreSync,
     SemaphoreFair,
@@ -125,6 +128,15 @@ pub(super) enum Class {
     Phaser,
     BarrierGeneration,
     Exchanger,
+    Observable,
+    Observer,
+    CompletionService,
+    ExecutorCompletionService,
+    TransferQueue,
+    StampedLock,
+    StampedRead,
+    StampedWrite,
+    StampedBoth,
     Timer,
     TimerTask,
     TimerWorker,
@@ -220,6 +232,7 @@ impl Class {
         WriteLock,
         OwnableSynchronizer,
         QueuedSynchronizer,
+        LongSynchronizer,
         Semaphore,
         SemaphoreSync,
         SemaphoreFair,
@@ -239,6 +252,15 @@ impl Class {
         Phaser,
         BarrierGeneration,
         Exchanger,
+        Observable,
+        Observer,
+        CompletionService,
+        ExecutorCompletionService,
+        TransferQueue,
+        StampedLock,
+        StampedRead,
+        StampedWrite,
+        StampedBoth,
         Timer,
         TimerTask,
         TimerWorker,
@@ -372,6 +394,7 @@ impl Class {
             ReadLock => "java/util/concurrent/locks/ReentrantReadWriteLock$ReadLock",
             WriteLock => "java/util/concurrent/locks/ReentrantReadWriteLock$WriteLock",
             OwnableSynchronizer => "java/util/concurrent/locks/AbstractOwnableSynchronizer",
+            LongSynchronizer => "java/util/concurrent/locks/AbstractQueuedLongSynchronizer",
             QueuedSynchronizer => "java/util/concurrent/locks/AbstractQueuedSynchronizer",
             Semaphore => "java/util/concurrent/Semaphore",
             SemaphoreSync => "java/util/concurrent/Semaphore$Sync",
@@ -394,6 +417,15 @@ impl Class {
             BarrierGeneration => "java/util/concurrent/CyclicBarrier$Generation",
             CountDownLatch => "java/util/concurrent/CountDownLatch",
             Exchanger => "java/util/concurrent/Exchanger",
+            Observable => "java/util/Observable",
+            Observer => "java/util/Observer",
+            CompletionService => "java/util/concurrent/CompletionService",
+            ExecutorCompletionService => "java/util/concurrent/ExecutorCompletionService",
+            TransferQueue => "java/util/concurrent/TransferQueue",
+            StampedLock => "java/util/concurrent/locks/StampedLock",
+            StampedRead => "java/util/concurrent/locks/StampedLock$ReadLockView",
+            StampedWrite => "java/util/concurrent/locks/StampedLock$WriteLockView",
+            StampedBoth => "java/util/concurrent/locks/StampedLock$ReadWriteLockView",
             Timer => "java/util/Timer",
             TimerTask => "java/util/TimerTask",
             TimerWorker => "javawc/internal/TimerWorker",
@@ -452,7 +484,7 @@ impl Class {
             LongAdder | DoubleAdder | LongAccumulator | DoubleAccumulator => {
                 Builtin::Concurrent(Striped64)
             }
-            QueuedSynchronizer => Builtin::Concurrent(OwnableSynchronizer),
+            QueuedSynchronizer | LongSynchronizer => Builtin::Concurrent(OwnableSynchronizer),
             SemaphoreSync => Builtin::Concurrent(QueuedSynchronizer),
             SemaphoreFair | SemaphoreNonfair => Builtin::Concurrent(SemaphoreSync),
             QueueingFuture => Builtin::Concurrent(FutureTask),
@@ -506,7 +538,7 @@ impl Class {
             ReentrantLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
             ReentrantReadWriteLock => &[Builtin::Concurrent(ReadWriteLock), Builtin::Serializable],
             ReadLock | WriteLock => &[Builtin::Concurrent(Lock), Builtin::Serializable],
-            OwnableSynchronizer | QueuedSynchronizer | Semaphore => &[Builtin::Serializable],
+            OwnableSynchronizer | QueuedSynchronizer | LongSynchronizer | Semaphore => &[Builtin::Serializable],
             LockCondition => &[Builtin::Concurrent(Condition), Builtin::Serializable],
             DefaultThreadFactory => &[Builtin::Sam(super::sam::THREAD_FACTORY)],
             DelayedExecutor | ExecutorService => &[Builtin::Sam(super::sam::EXECUTOR)],
@@ -518,6 +550,11 @@ impl Class {
             FutureTask => &[executor::RUNNABLE_FUTURE],
             TimerTask | TimerWorker | TimerReaper => &[Builtin::Sam(super::sam::RUNNABLE)],
             TimerEntry => &[Builtin::Sam(super::sam::COMPARABLE)],
+            StampedLock => &[Builtin::Serializable],
+            StampedRead | StampedWrite => &[Builtin::Concurrent(Lock)],
+            StampedBoth => &[Builtin::Concurrent(ReadWriteLock)],
+            TransferQueue => &[Builtin::Concurrent(BlockingQueue)],
+            ExecutorCompletionService => &[Builtin::Concurrent(CompletionService)],
             BlockingQueue => &[Builtin::Collections(super::collections::Class::Queue)],
             BlockingDeque => &[
                 Builtin::Concurrent(BlockingQueue),
@@ -558,7 +595,8 @@ impl Class {
             }
             Scope | ScopeConfig | Subtask | Joiner | AsyncMarker | Future | Stage | Lock
             | ReadWriteLock | Condition | ExecutorService | RunnableFuture | BlockingQueue
-            | BlockingDeque | Delayed => PUBLIC | ABSTRACT | INTERFACE,
+            | Observer | TransferQueue | CompletionService | BlockingDeque | Delayed => PUBLIC | ABSTRACT | INTERFACE,
+            StampedRead | StampedWrite | StampedBoth => FINAL,
             Striped64 => ABSTRACT,
             LongAccumulatorProxy | DoubleAccumulatorProxy => FINAL,
             BarrierGeneration => FINAL,
@@ -568,7 +606,7 @@ impl Class {
             AtomicIntegerFieldUpdater | AtomicLongFieldUpdater | AtomicReferenceFieldUpdater => {
                 PUBLIC | ABSTRACT
             }
-            AbstractExecutorService | OwnableSynchronizer | QueuedSynchronizer => PUBLIC | ABSTRACT,
+            AbstractExecutorService | OwnableSynchronizer | QueuedSynchronizer | LongSynchronizer => PUBLIC | ABSTRACT,
             LongAdder | DoubleAdder | LongAccumulator | DoubleAccumulator => PUBLIC,
             Completable
             | AtomicBoolean
@@ -591,6 +629,7 @@ impl Class {
             | Phaser
             | Exchanger
             | Semaphore
+            | StampedLock | Observable | ExecutorCompletionService
             | Timer
             | LinkedBlockingQueue
             | LinkedBlockingDeque
@@ -662,6 +701,7 @@ impl Class {
             ReentrantReadWriteLock => locks::READ_WRITE_FIELDS,
             ReadLock | WriteLock => locks::READ_WRITE_VIEW_FIELDS,
             OwnableSynchronizer => locks::SYNCHRONIZER_OWNER_FIELDS,
+            LongSynchronizer => &[PAYLOAD, ValType::I64],
             QueuedSynchronizer => locks::SYNCHRONIZER_FIELDS,
             Semaphore => locks::SEMAPHORE_FIELDS,
             LockCondition => &[PAYLOAD, PAYLOAD],
@@ -674,6 +714,10 @@ impl Class {
             Phaser => phaser::FIELDS,
             BarrierGeneration => &[ValType::I32],
             Exchanger => synchronous_queue::EXCHANGER_FIELDS,
+            Observable => &[PAYLOAD, ValType::I32],
+            ExecutorCompletionService => &[PAYLOAD, PAYLOAD],
+            StampedLock => &[PAYLOAD, ValType::I64, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
+            StampedRead | StampedWrite | StampedBoth => &[PAYLOAD],
             Timer => timer::TIMER_FIELDS,
             TimerTask => timer::TASK_FIELDS,
             TimerWorker => timer::WORKER_FIELDS,
@@ -789,6 +833,8 @@ enum Operation {
     Barrier(cyclic_barrier::Method),
     Phaser(phaser::Method),
     Timer(timer::Method),
+    Stamped(stamped::Method),
+    Services(services::Method),
     BlockingQueue(blocking_queue::Method),
     BlockingDeque(linked_blocking_deque::Method),
     ConcurrentDeque(linked_blocking_deque::unbounded::Method),
@@ -952,6 +998,8 @@ impl Method {
             .or_else(|| phaser::Method::operation(class, name, descriptor).map(Op::Phaser))
             .or_else(|| cyclic_barrier::Method::operation(class, name, descriptor).map(Op::Barrier))
             .or_else(|| count_down_latch::Method::operation(class, name, descriptor).map(Op::Latch))
+            .or_else(|| services::Method::operation(class, name, descriptor).map(Op::Services))
+            .or_else(|| stamped::Method::operation(class, name, descriptor).map(Op::Stamped))
             .or_else(|| timer::Method::operation(class, name, descriptor).map(Op::Timer))
             .or_else(|| {
                 blocking_queue::Method::operation(class, name, descriptor).map(Op::BlockingQueue)
@@ -1009,6 +1057,10 @@ impl Method {
         } else if let Op::PriorityBlocking(method) = operation {
             method.flags()
         } else if let Op::ThreadPool(method) = operation {
+            method.flags()
+        } else if let Op::Services(method) = operation {
+            method.flags()
+        } else if let Op::Stamped(method) = operation {
             method.flags()
         } else if let Op::Timer(method) = operation {
             method.flags()
@@ -1068,6 +1120,8 @@ impl Method {
             .chain(count_down_latch::Method::operation_signatures(class))
             .chain(cyclic_barrier::Method::operation_signatures(class))
             .chain(phaser::Method::operation_signatures(class))
+            .chain(services::Method::operation_signatures(class))
+            .chain(stamped::Method::operation_signatures(class))
             .chain(timer::Method::operation_signatures(class))
             .chain(blocking_queue::Method::operation_signatures(class))
             .chain(linked_blocking_deque::Method::operation_signatures(class))
@@ -1113,6 +1167,7 @@ impl Method {
             Op::AtomicArray(method) => method.since(),
             Op::AtomicReference(method) => method.since(),
             Op::AtomicReferenceArray(method) => method.since(),
+            Op::Stamped(method) => method.since(),
             Op::LockSupport(method) => method.since(),
             Op::Executor(method) => method.since(),
             Op::PriorityBlocking(method) => method.since(),
@@ -1124,6 +1179,7 @@ impl Method {
 
     pub(super) fn backing_monitor(&self) -> Option<u32> {
         match self.operation {
+            Op::Stamped(method) => method.monitor(),
             Op::BlockingQueue(method) => method.lock(),
             Op::SynchronousQueue(method) => method.lock(),
             Op::DelayQueue(method) => method.lock(),
@@ -1182,6 +1238,8 @@ impl Method {
             Op::Latch(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Barrier(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Phaser(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Services(method) => locals = method.emit(class, linker, &mut code)?,
+            Op::Stamped(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Timer(method) => locals = method.emit(class, linker, &mut code)?,
             Op::ThreadPool(method) => locals = method.emit(class, linker, &mut code)?,
             Op::Identity => code.push(W::LocalGet(0)),

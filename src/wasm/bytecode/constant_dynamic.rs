@@ -140,6 +140,21 @@ pub(super) fn bootstrap_site<R: Read + Seek>(
     finish(kind, signature, site, resolution, result, linker)
 }
 
+fn require_concat_value<R: Read + Seek>(
+    local: u32,
+    message: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::NullPointerException),
+        W::Call(super::concat::word(message, linker)),
+        code,
+    );
+    code.push(W::End);
+}
+
 // Resolve every bootstrap argument before running user toString methods.
 // The cached value belongs to the instruction, while nested dynamic constants
 // retain the independent resolution state of their constant pool entries.
@@ -151,12 +166,39 @@ fn concat_constants<R: Read + Seek>(
     linker: &mut Linker<R>,
     resolution: &mut Resolution,
 ) -> Result<bool> {
-    let params = linker.signature(&site.descriptor)?.params.len();
+    if super::concat::wrong_arity(site) {
+        stage_arguments(caller, file, site.arguments, linker, resolution)?;
+        let count = site.arguments.len();
+        let message = if count == 0 {
+            "cannot build collector".to_owned()
+        } else {
+            let mut args = vec!["Object"; 3 + count];
+            if count <= 6 {
+                args[..3].copy_from_slice(&["Lookup", "String", "MethodType"]);
+            }
+            format!(
+                "cannot convert MethodHandle(Lookup,String,MethodType)CallSite to ({})Object",
+                args.join(",")
+            )
+        };
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::WrongMethodTypeException),
+            W::Call(super::concat::word(&message, linker)),
+            &mut resolution.code,
+        );
+        return Ok(true);
+    }
+    let signature = linker.signature(&site.descriptor)?;
+    let params = signature.params.len();
     let computed = super::concat::runtime_pattern(file, site, params)?;
     let staged = stage_arguments(
         caller,
         file,
-        &site.arguments[usize::from(!computed)..],
+        if computed {
+            site.arguments
+        } else {
+            site.arguments.get(1..).unwrap_or_default()
+        },
         linker,
         resolution,
     )?;
@@ -166,7 +208,7 @@ fn concat_constants<R: Read + Seek>(
         resolution.code.push(W::LocalGet(local));
         adapt_argument(ty, Type::Reference(string), linker, &mut resolution.code)?;
         resolution.code.push(W::LocalSet(TEMPORARY));
-        documents::nonnull(TEMPORARY, linker, &mut resolution.code);
+        require_concat_value(TEMPORARY, "Recipe is null", linker, &mut resolution.code);
         &staged[1..]
     } else {
         &staged[..]
@@ -174,9 +216,24 @@ fn concat_constants<R: Read + Seek>(
     let code = &mut resolution.code;
     for &(local, ty) in constants {
         if matches!(ty, Type::Reference(_)) {
-            documents::nonnull(local, linker, code);
+            require_concat_value(local, "Cannot accept null constants", linker, code);
         }
     }
+    let render_arrays =
+        if computed && !constants.is_empty() && linker.classes.target_release() >= 17 {
+            let objects = linker.classes.load("[Ljava/lang/Object;")?;
+            for &(local, ty) in constants {
+                code.push(W::LocalGet(local));
+                adapt_argument(ty, Type::Reference(super::classes::OBJECT), linker, code)?;
+            }
+            code.push(W::ArrayNewFixed {
+                array_type_index: objects,
+                array_size: constants.len() as u32,
+            });
+            Some((objects, array))
+        } else {
+            None
+        };
     if computed {
         let first = RESULT + 1 + resolution.locals.len() as u32;
         resolution.locals.extend(super::concat::pattern::validate(
@@ -184,21 +241,40 @@ fn concat_constants<R: Read + Seek>(
             first,
             params,
             constants.len(),
+            render_arrays,
             linker,
             code,
         )?);
-        code.push(W::LocalGet(TEMPORARY));
+        if render_arrays.is_none() {
+            code.push(W::LocalGet(TEMPORARY));
+        }
     }
-    let render = linker.object_to_string()?;
-    for &(local, ty) in constants {
-        code.push(W::LocalGet(local));
-        adapt_argument(ty, Type::Reference(super::classes::OBJECT), linker, code)?;
-        code.push(W::Call(render));
+    let error = super::concat::type_error(site, &signature, linker);
+    // Java 11 checks the method type before rendering recipe constants.
+    // Later releases render while parsing the recipe, before the check.
+    if render_arrays.is_none()
+        && !constants.is_empty()
+        && (error.is_none() || linker.classes.target_release() >= 17)
+    {
+        let render = linker.object_to_string()?;
+        for &(local, ty) in constants {
+            code.push(W::LocalGet(local));
+            adapt_argument(ty, Type::Reference(super::classes::OBJECT), linker, code)?;
+            code.push(W::Call(render));
+        }
     }
-    code.push(W::ArrayNewFixed {
-        array_type_index: array,
-        array_size: staged.len() as u32,
-    });
+    if let Some(message) = error {
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::StringConcatException),
+            W::Call(super::concat::word(&message, linker)),
+            code,
+        );
+    } else if render_arrays.is_none() {
+        code.push(W::ArrayNewFixed {
+            array_type_index: array,
+            array_size: staged.len() as u32,
+        });
+    }
     Ok(true)
 }
 
@@ -266,17 +342,10 @@ fn emit<R: Read + Seek>(
     resolution: &mut Resolution,
 ) -> Result<bool> {
     let bootstrap = &site.bootstrap;
-    if bootstrap.class != OWNER {
+    if bootstrap.class != OWNER || site.handle_kind != 6 || site.interface {
         bootstrap::emit(caller, file, site, linker, resolution, false)?;
         return Ok(true);
     }
-    ensure!(
-        site.handle_kind == 6 && !site.interface,
-        "unsupported dynamic constant bootstrap {}.{}{}",
-        bootstrap.class,
-        bootstrap.name,
-        bootstrap.descriptor
-    );
     let code = &mut resolution.code;
     match (
         bootstrap.name.as_str(),
@@ -902,34 +971,36 @@ impl MethodCall {
         self.parameters.len() - usize::from(self.collector.is_some())
     }
 
+    fn display_type<R: Read + Seek>(&self, result: Type, linker: &Linker<R>) -> String {
+        let name = |ty: Type| match ty {
+            Type::Primitive(p) => p.name().to_owned(),
+            Type::Reference(id) => linker.classes.simple_name(id),
+        };
+        let params = self
+            .parameters
+            .iter()
+            .copied()
+            .map(name)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("({params}){}", name(result))
+    }
+
     fn wrong_type<R: Read + Seek>(
         &self,
         target: RequestedType,
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) {
-        let name = |ty: Type| match ty {
-            Type::Primitive(p) => p.name().to_owned(),
-            Type::Reference(id) => linker.classes.simple_name(id),
-        };
         let message = if matches!(target, RequestedType::Arguments(_)) && self.collector.is_some() {
             "cannot build collector".to_owned()
         } else {
-            let params = self
-                .parameters
-                .iter()
-                .copied()
-                .map(name)
-                .collect::<Vec<_>>()
-                .join(",");
+            let source = self.display_type(self.result, linker);
             let requested = match target {
-                RequestedType::Result(to) => format!("({params}){}", name(to)),
+                RequestedType::Result(to) => self.display_type(to, linker),
                 RequestedType::Arguments(args) => format!("({})Object", args.join(",")),
             };
-            format!(
-                "cannot convert MethodHandle({params}){} to {requested}",
-                name(self.result)
-            )
+            format!("cannot convert MethodHandle{source} to {requested}")
         };
         exceptions::throw_new_with_message(
             linker.exception(Builtin::WrongMethodTypeException),

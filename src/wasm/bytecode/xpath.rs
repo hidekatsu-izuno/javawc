@@ -1,5 +1,6 @@
 //! JAXP XPath bridge. Compiled expressions are immutable fastxml syntax trees.
 mod bindings;
+mod jstl;
 mod results;
 use super::{
     Body,
@@ -43,6 +44,8 @@ pub(super) enum Class {
     ExpressionError,
     FactoryError,
     FunctionError,
+    JstlPath,
+    JstlNodes,
     VariableResolver,
     FunctionResolver,
     Function,
@@ -66,6 +69,8 @@ impl Class {
         ExpressionError,
         FactoryError,
         FunctionError,
+        JstlPath,
+        JstlNodes,
         VariableResolver,
         FunctionResolver,
         Function,
@@ -89,6 +94,8 @@ impl Class {
             ExpressionError => "javax/xml/xpath/XPathExpressionException",
             FactoryError => "javax/xml/xpath/XPathFactoryConfigurationException",
             FunctionError => "javax/xml/xpath/XPathFunctionException",
+            JstlPath => "javawc/internal/JstlPath",
+            JstlNodes => "javawc/internal/JstlNodes",
             VariableResolver => "javax/xml/xpath/XPathVariableResolver",
             FunctionResolver => "javax/xml/xpath/XPathFunctionResolver",
             Function => "javax/xml/xpath/XPathFunction",
@@ -97,6 +104,7 @@ impl Class {
     pub(super) fn access(self) -> u16 {
         match self {
             ResultType => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            JstlPath | JstlNodes => PUBLIC | FINAL,
             Factory => PUBLIC | ABSTRACT,
             Nodes | Evaluation | Path | Expression | VariableResolver | FunctionResolver
             | Function => PUBLIC | ABSTRACT | INTERFACE,
@@ -107,6 +115,7 @@ impl Class {
     pub(super) fn parent(self) -> Builtin {
         match self {
             ResultType => Builtin::Enum,
+            JstlNodes => Builtin::Collections(super::collections::Class::AbstractList),
             FactoryImpl => Builtin::Xpath(Factory),
             Error => Builtin::Exception,
             ExpressionError | FactoryError => Builtin::Xpath(Error),
@@ -121,12 +130,14 @@ impl Class {
             Compiled => &[EXT, PAYLOAD, PAYLOAD, I, PAYLOAD, PAYLOAD],
             EvaluationImpl => &[PAYLOAD; 2],
             Cursor => &[PAYLOAD, I],
-            NodesImpl => &[PAYLOAD],
+            NodesImpl | JstlPath | JstlNodes => &[PAYLOAD],
             _ => &[],
         }
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            JstlPath => &[Builtin::Xpath(VariableResolver)],
+            JstlNodes => &[Builtin::Document(D::NodeList)],
             PathImpl => &[Builtin::Xpath(Path)],
             Compiled => &[Builtin::Xpath(Expression)],
             Nodes => &[Builtin::Collections(super::collections::Class::Iterable)],
@@ -152,6 +163,23 @@ pub(super) struct Method(Class, &'static str, &'static str);
 impl Method {
     pub(super) fn signatures(owner: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         let entries: &'static [(&str, &str)] = match owner {
+            JstlPath => &[
+                ("<init>", "(Ljava/util/Map;)V"),
+                (
+                    "resolveVariable",
+                    "(Ljavax/xml/namespace/QName;)Ljava/lang/Object;",
+                ),
+                (
+                    "select",
+                    "(Ljava/lang/String;Ljava/lang/Object;I)Ljava/lang/Object;",
+                ),
+            ],
+            JstlNodes => &[
+                ("size", "()I"),
+                ("getLength", "()I"),
+                ("item", "(I)Lorg/w3c/dom/Node;"),
+                ("get", "(I)Ljava/lang/Object;"),
+            ],
             Evaluation | EvaluationImpl => &[
                 (
                     "type",
@@ -334,6 +362,9 @@ impl Method {
         if self.1 == "resolveBinding" {
             return PUBLIC | STATIC | crate::java::classfile::SYNTHETIC;
         }
+        if self.0 == JstlPath {
+            return PUBLIC;
+        }
         if self.1 == "<init>" {
             return crate::java::classfile::PROTECTED;
         }
@@ -363,6 +394,8 @@ impl Method {
             c.push(W::Unreachable)
         } else {
             match name {
+                "select" => locals = evaluate(owner, class, desc, false, l, c)?,
+                _ if matches!(owner, JstlPath | JstlNodes) => jstl::emit(name, class, l, c)?,
                 "resolveBinding" => locals = bindings::callback(class, l, c)?,
                 "<init>" => {}
                 "getProperty" | "setProperty" => {
@@ -576,13 +609,16 @@ fn evaluate<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let context = if owner == Compiled { 1 } else { 2 };
     let explicit = desc.contains("Ljava/lang/Class;");
-    let typed = modern || desc.contains("QName;");
-    let mode = context + 1 + u32::from(explicit || desc.contains("QName;"));
+    let jstl = owner == JstlPath;
+    let typed = jstl || modern || desc.contains("QName;");
+    let mode = context + 1 + u32::from(jstl || explicit || desc.contains("QName;"));
     let original = mode + 8;
     let (list, text, number, status) = (mode + 1, mode + 2, mode + 3, mode + 4);
     let chars = l.classes.load("[C")?;
     let node = l.classes.load_builtin(Builtin::Document(D::NodeImpl));
-    if modern {
+    if jstl {
+        c.extend([W::LocalGet(3), W::LocalSet(mode)]);
+    } else if modern {
         if explicit {
             results::mode(context + 1, Some(mode), l, c)
         } else {
@@ -615,6 +651,8 @@ fn evaluate<R: Read + Seek>(
     }
     if owner == Compiled {
         field(class, 0, 0, c)
+    } else if jstl {
+        jstl::compile(l, c)?;
     } else {
         compile(status + 1, l, c)?
     }
@@ -662,7 +700,7 @@ fn evaluate<R: Read + Seek>(
     ]);
     throw(Builtin::Xpath(ExpressionError), l, c);
     c.push(W::End);
-    if modern {
+    if modern || jstl {
         c.extend([
             W::LocalGet(mode),
             W::I32Const(5),
@@ -742,7 +780,15 @@ fn evaluate<R: Read + Seek>(
             W::End,
             W::LocalGet(context),
         ]);
-        if modern {
+        if jstl {
+            // AbstractList.modCount precedes the backing DOM NodeList.
+            c.extend([
+                W::Drop,
+                W::I32Const(0),
+                W::LocalGet(context),
+                W::StructNew(l.builtin_instance(Builtin::Xpath(JstlNodes))),
+            ]);
+        } else if modern {
             c.push(W::StructNew(l.builtin_instance(Builtin::Xpath(NodesImpl))));
             results::finish(context, original, "NODESET", l, c)
         }

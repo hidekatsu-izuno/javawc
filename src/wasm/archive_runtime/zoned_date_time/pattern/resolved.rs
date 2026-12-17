@@ -3,40 +3,73 @@
 use super::{super::super::chrono, *};
 use chrono::{ABSENT, Field, NANOS_PER_SECOND};
 
+// An unresolved localized week belongs to a specific WeekFields definition.
+// Keep its extra storage off the common path for complete dates.
+#[derive(Clone, Default)]
+pub struct Remaining {
+    pub(super) chrono: Vec<(Field, i64)>,
+    pub(super) week: Option<Box<localized_week::Input>>,
+}
+
+impl Remaining {
+    pub fn is_empty(&self) -> bool {
+        self.chrono.is_empty() && self.week.is_none()
+    }
+}
+
+#[derive(Clone)]
 pub struct Resolved {
+    pub leap_second: bool,
+    pub excess_days: i32,
+    reduced: [bool; 2],
+    calendar: i32,
     pub date: Option<i64>,
     pub time: Option<i64>,
     pub instant: Option<i64>,
     pub offset: Option<i32>,
     pub(super) zone: Option<Zone>,
-    remaining: Vec<(Field, i64)>,
+    remaining: Remaining,
+    custom: Vec<(usize, i64, usize)>,
 }
 
 impl Resolved {
     pub fn from_instant(instant: crate::wasm::archive_runtime::instant::Instant) -> Self {
         let nanos = i64::from(instant.nanos);
         Self {
+            leap_second: false,
+            excess_days: 0,
+            reduced: [false; 2],
+            calendar: 0,
             date: None,
             time: None,
             instant: Some(instant.seconds),
             offset: None,
             zone: None,
-            remaining: vec![
-                (Field::NanoOfSecond, nanos),
-                (Field::MicroOfSecond, nanos / 1000),
-                (Field::MilliOfSecond, nanos / 1_000_000),
-            ],
+            custom: Vec::new(),
+            remaining: Remaining {
+                week: None,
+                chrono: vec![
+                    (Field::NanoOfSecond, nanos),
+                    (Field::MicroOfSecond, nanos / 1000),
+                    (Field::MilliOfSecond, nanos / 1_000_000),
+                ],
+            },
         }
     }
 
     pub(super) fn fixed_local(day: i64, time: Option<i64>) -> Self {
         Self {
+            leap_second: false,
+            excess_days: 0,
+            reduced: [false; 2],
+            calendar: 0,
             date: Some(day),
             time,
             instant: None,
             offset: None,
             zone: None,
-            remaining: Vec::new(),
+            custom: Vec::new(),
+            remaining: Remaining::default(),
         }
     }
 
@@ -45,7 +78,16 @@ impl Resolved {
         mode: i32,
         release: i32,
         override_zone: Option<&str>,
+        calendar: i32,
     ) -> Self {
+        if let Some(raw) = parsed.raw {
+            return Parsed {
+                zone: parsed.zone,
+                remaining: raw.into_vec(),
+                ..Parsed::default()
+            }
+            .application_fields(override_zone);
+        }
         let date = (!time_only(mode)).then_some(parsed.local_seconds.div_euclid(DAY_SECONDS));
         let time = (!date_only(mode)).then_some(
             parsed.local_seconds.rem_euclid(DAY_SECONDS) * NANOS_PER_SECOND
@@ -55,19 +97,233 @@ impl Resolved {
             .zone
             .or_else(|| override_zone.and_then(|id| zone(id, false).ok()));
         let mut value = Self {
+            leap_second: false,
+            excess_days: 0,
+            reduced: [false; 2],
+            calendar,
             date,
             time,
             zone,
             instant: None,
             offset: parsed.offset,
-            remaining: Vec::new(),
+            custom: Vec::new(),
+            remaining: Remaining::default(),
         };
         value.resolve_instant(release);
         value
     }
 
+    // Return the resolved components together. Formatting a Parsed value
+    // needs neither a temporary guest date nor a separate call per field.
+    pub fn render_parts(&self) -> (i64, i32, i32, i32) {
+        let offset = self.offset.unwrap_or_default();
+        let time = self.time.unwrap_or_default();
+        let seconds = self.date.unwrap_or_default() * DAY_SECONDS + time / NANOS_PER_SECOND
+            - i64::from(offset);
+        let mut flags = self.calendar;
+        if self.date.is_some() {
+            flags |= DATE;
+        }
+        if self.time.is_some() {
+            flags |= TIME;
+        }
+        if self.offset.is_some() {
+            flags |= OFFSET;
+        }
+        if self.zone.is_some() {
+            flags |= ZONE;
+        }
+        if let Some(instant) = self.instant
+            && self.date.is_none()
+        {
+            let nanos = remaining_value(&self.remaining.chrono, Field::NanoOfSecond).unwrap_or(0);
+            return (instant, nanos as i32, offset, flags | INSTANT);
+        }
+        (seconds, (time % NANOS_PER_SECOND) as i32, offset, flags)
+    }
+
+    // Preset formatters do not have a list of pattern parts. Identify the
+    // first required field in print order, just as a compiled pattern does.
+    pub fn missing_date_field(&self, style: i32) -> Option<&'static str> {
+        if self.date.is_some() || time_only(style) {
+            return None;
+        }
+        use Field::*;
+        let keys: &[Field] = match style {
+            ISO_ORDINAL_DATE => &[Year, DayOfYear],
+            ISO_WEEK_DATE => return Some("WeekBasedYear"),
+            RFC_1123 => &[DayOfMonth, MonthOfYear, Year],
+            _ => &[Year, MonthOfYear, DayOfMonth],
+        };
+        keys.iter()
+            .find(|&&f| remaining_value(&self.remaining.chrono, f).is_none())
+            .map(|f| f.label())
+    }
+
+    // A chronology override requires an epoch day when any date field is present.
+    pub fn override_error(&self, available: i32) -> Option<String> {
+        let target = available & CALENDAR;
+        if target == self.calendar
+            || self.date.is_some()
+            || !self
+                .remaining
+                .chrono
+                .iter()
+                .any(|&(f, _)| calendar_date::is_date(f))
+        {
+            return None;
+        }
+        let name = |calendar| match calendar {
+            HIJRAH => hijrah::ID,
+            JAPANESE => "Japanese",
+            MINGUO => "Minguo",
+            THAI => "ThaiBuddhist",
+            _ => "ISO",
+        };
+        let mut fields = self
+            .remaining
+            .chrono
+            .iter()
+            .map(|(f, v)| format!("{}={v}", f.label()))
+            .collect::<Vec<_>>();
+        if let Some(offset) = self.offset {
+            fields.push(format!("OffsetSeconds={offset}"));
+        }
+        let mut detail = format!("{{{}}},{}", fields.join(", "), name(self.calendar));
+        if let Some(zone) = self.zone_id() {
+            detail.push(',');
+            detail.push_str(zone);
+        }
+        if let Some(time) = self.time {
+            let clock = DateTime {
+                seconds: time / NANOS_PER_SECOND,
+                nanos: (time % NANOS_PER_SECOND) as i32,
+                offset: 0,
+            };
+            detail.push_str(" resolved to ");
+            detail.push_str(&clock.format(LOCAL_TIME_TEXT, None).ok()?);
+        }
+        Some(format!(
+            "Unable to apply override chronology '{}' because the temporal object being formatted contains date fields but does not represent a whole date: {detail}",
+            name(target)
+        ))
+    }
+
     pub fn zone_id(&self) -> Option<&str> {
         self.zone.as_ref().map(|zone| zone.id.as_str())
+    }
+
+    // Only unresolved fields participate in the mutable map passed to
+    // TemporalField.resolve. Resolved dates and times remain on the accessor.
+    pub fn provider_weeks(&self) -> Option<[(Option<i64>, bool); 5]> {
+        if self.calendar != APPLICATION {
+            return None;
+        }
+        Some(self.remaining.week.as_ref()?.raw())
+    }
+
+    pub fn remaining_fields(&self) -> &[(Field, i64)] {
+        &self.remaining.chrono
+    }
+
+    pub fn reduced_year(&self, field: Field) -> bool {
+        match field {
+            Field::Year => self.reduced[0],
+            Field::YearOfEra => self.reduced[1],
+            _ => false,
+        }
+    }
+
+    pub fn render_fields(&self) -> &Remaining {
+        &self.remaining
+    }
+
+    pub fn week_value(&self, key: i32) -> Option<i64> {
+        let field = week::Field::at(key & 7)?;
+        let rule = week::Rule::new((key >> 3) & 7, (key >> 6) & 7)?;
+        if let Some(day) = self.date {
+            return rule.calendar_value(localized_week::kind(self.calendar), field, day);
+        }
+        if key & week::DISTINCT_ISO != 0 {
+            return None;
+        }
+        self.remaining.week.as_ref()?.value(rule, field)
+    }
+
+    pub fn resolve_changes(
+        &self,
+        fields: &[i64],
+        release: i32,
+        resolver: Resolver,
+    ) -> Result<Self, ParseError> {
+        let mut pending = Parsed {
+            leap_second: self.leap_second,
+            // Provider weeks are resolved as canonical WeekFields keys in
+            // the guest. Replaying them here would apply ISO arithmetic.
+            week: if self.calendar == APPLICATION {
+                None
+            } else {
+                self.remaining.week.as_deref().cloned()
+            },
+            calendar: self.calendar,
+            zone: self.zone.clone(),
+            offset: self.offset,
+            ..Parsed::default()
+        };
+        if let Some(epoch) = self.date {
+            pending.capture(Field::EpochDay, epoch, 0)?;
+        }
+        if let Some(nanos) = self.time {
+            pending.capture(Field::NanoOfDay, nanos, 0)?;
+        }
+        let (fields, weeks) = fields.split_at(fields.len().min(Field::NAMES.len() * 2));
+        for (i, entry) in fields.chunks_exact(2).enumerate() {
+            if entry[0] != 0 {
+                let field =
+                    Field::at(i as i32).ok_or_else(|| ParseError::invalid("Invalid field"))?;
+                pending.capture(field, entry[1], 0)?;
+            }
+        }
+        let mut result = pending.resolve(None, release, resolver)?;
+        if weeks.len() == 10
+            && let Some(input) = &self.remaining.week
+        {
+            result.remaining.week = input.remaining(weeks);
+        }
+        Ok(result)
+    }
+
+    pub fn custom_value(&self, slot: usize) -> Option<(i64, usize)> {
+        self.custom
+            .binary_search_by_key(&slot, |entry| entry.0)
+            .ok()
+            .map(|i| (self.custom[i].1, self.custom[i].2))
+    }
+
+    pub fn with_resolved_fields(
+        &self,
+        date: i64,
+        time: i64,
+        region: Option<&str>,
+        release: i32,
+    ) -> Option<Self> {
+        let mut result = self.clone();
+        if let Some(id) = region {
+            if self.zone_id().is_some_and(|old| old != id) {
+                return None;
+            }
+            result.zone = Some(zone(id, false).ok()?);
+        }
+        for (slot, value) in [(&mut result.date, date), (&mut result.time, time)] {
+            if value != ABSENT {
+                if slot.is_some_and(|old| old != value) {
+                    return None;
+                }
+                *slot = Some(value);
+            }
+        }
+        result.resolve_instant(release);
+        Some(result)
     }
 
     pub fn get(&self, field: Field, release: i32) -> Option<i64> {
@@ -76,9 +332,13 @@ impl Resolved {
             Field::OffsetSeconds => self.offset.map(i64::from),
             _ => self
                 .remaining
+                .chrono
                 .iter()
                 .find_map(|&(candidate, value)| (candidate == field).then_some(value))
                 .or_else(|| {
+                    if self.calendar != 0 && calendar_date::is_date(field) {
+                        return calendar_date::get(self.calendar, release, self.date?, field);
+                    }
                     chrono::execute(
                         release,
                         chrono::FIELD_GET,
@@ -114,6 +374,52 @@ impl Resolved {
 }
 
 impl Parsed {
+    // Keep the field names as written. In particular a provider may use
+    // YearOfEra without Era, a 13th month, or a non-Gregorian ordinal.
+    pub(super) fn application_fields(mut self, override_zone: Option<&str>) -> Resolved {
+        use Field::*;
+        self.remaining.extend(
+            [
+                (Year, self.year),
+                (YearOfEra, self.year_of_era),
+                (Era, self.era),
+                (MonthOfYear, self.month),
+                (DayOfMonth, self.day),
+                (DayOfYear, self.ordinal),
+                (DayOfWeek, self.weekday),
+                (HourOfDay, self.hour),
+                (ClockHourOfDay, self.clock_hour_day),
+                (ClockHourOfAmPm, self.clock_hour_half),
+                (HourOfAmPm, self.hour_half),
+                (AmPmOfDay, self.am_pm),
+                (MinuteOfHour, self.minute),
+                (SecondOfMinute, self.second),
+                (NanoOfSecond, self.nanos.map(i64::from)),
+                (OffsetSeconds, self.offset.map(i64::from)),
+            ]
+            .into_iter()
+            .filter_map(|(f, v)| Some((f, v?))),
+        );
+        Resolved {
+            leap_second: self.leap_second,
+            excess_days: 0,
+            reduced: self.reduced,
+            calendar: APPLICATION,
+            date: None,
+            time: None,
+            instant: None,
+            offset: None,
+            zone: self
+                .zone
+                .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),
+            remaining: Remaining {
+                chrono: self.remaining,
+                week: self.week.map(Box::new),
+            },
+            custom: self.custom,
+        }
+    }
+
     pub(super) fn resolve(
         mut self,
         override_zone: Option<&str>,
@@ -122,13 +428,34 @@ impl Parsed {
     ) -> Result<Resolved, ParseError> {
         self.resolve_clock(release, resolver)?;
         self.resolve_time_fields(release)?;
-        let mut date = self.date(resolver)?;
+        self.resolve_fraction(resolver)?;
+        self.resolve_period(resolver)?;
+        let week = self.week.take();
+        if let Some(input) = &week {
+            input.prepare(&mut self)?;
+        }
+        let mut date = if self.calendar == APPLICATION {
+            // The provider has already consumed the fields it resolved.
+            // Do not run the ISO resolver on any partial date it left behind.
+            self.calendar = 0;
+            self.unresolved(Field::EpochDay)
+        } else if self.calendar == 0 {
+            self.date(resolver)?
+        } else {
+            self.calendar_date(release, resolver)?
+        };
+        if let Some(input) = &week {
+            date = input.resolve(&self, date, release, resolver)?;
+        }
         let (time, next_day) = self.time(resolver)?;
         if let Some(time) = time {
             self.check_clock(time)?;
         }
         if let Some(day) = &mut date {
             *day += next_day;
+            if self.calendar != 0 && next_day != 0 {
+                calendar_date::valid_day(self.calendar, *day)?;
+            }
             range(
                 "EpochDay",
                 *day,
@@ -138,7 +465,10 @@ impl Parsed {
         }
         let instant = self.unresolved(Field::InstantSeconds);
         let mut remaining = std::mem::take(&mut self.remaining);
-        if date.is_none() {
+        if date.is_some() {
+            // EpochDay is consumed by the date. A clock overflow can change it.
+            remaining.retain(|&(field, _)| field != Field::EpochDay);
+        } else {
             remaining.extend(
                 [
                     (Field::Year, self.year),
@@ -146,6 +476,7 @@ impl Parsed {
                     (Field::Era, self.era),
                     (Field::MonthOfYear, self.month),
                     (Field::DayOfMonth, self.day),
+                    (Field::DayOfYear, self.ordinal),
                     (Field::DayOfWeek, self.weekday),
                 ]
                 .into_iter()
@@ -153,6 +484,14 @@ impl Parsed {
             );
         }
         if time.is_none() {
+            // Partial seconds imply fractional fields, even without a clock.
+            if self.second.is_some() || instant.is_some() {
+                let nanos = i64::from(*self.nanos.get_or_insert(0));
+                remaining.extend([
+                    (Field::MicroOfSecond, nanos / 1_000),
+                    (Field::MilliOfSecond, nanos / 1_000_000),
+                ]);
+            }
             remaining.extend(
                 [
                     (Field::HourOfDay, self.hour),
@@ -167,6 +506,10 @@ impl Parsed {
             );
         }
         let mut result = Resolved {
+            leap_second: self.leap_second,
+            excess_days: if date.is_none() { next_day as i32 } else { 0 },
+            reduced: [false; 2],
+            calendar: self.calendar,
             date,
             time,
             instant,
@@ -174,7 +517,13 @@ impl Parsed {
             zone: self
                 .zone
                 .or_else(|| override_zone.and_then(|id| zone(id, false).ok())),
-            remaining,
+            remaining: Remaining {
+                chrono: remaining,
+                week: week
+                    .filter(|input| date.is_none() && input.has_unresolved())
+                    .map(Box::new),
+            },
+            custom: self.custom,
         };
         if result.local_seconds().is_some()
             && self.offset.is_some_and(|offset| offset.abs() > MAX_OFFSET)
@@ -187,10 +536,45 @@ impl Parsed {
         Ok(result)
     }
 
-    fn unresolved(&self, field: Field) -> Option<i64> {
+    pub(super) fn unresolved(&self, field: Field) -> Option<i64> {
         self.remaining
             .iter()
             .find_map(|&(candidate, value)| (candidate == field).then_some(value))
+    }
+
+    fn resolve_fraction(&mut self, style: Resolver) -> Result<(), ParseError> {
+        use Field::{MicroOfSecond, MilliOfSecond};
+        let micro = self.unresolved(MicroOfSecond);
+        let milli = self.unresolved(MilliOfSecond);
+        if micro.is_none() && milli.is_none() {
+            return Ok(());
+        }
+        self.remaining
+            .retain(|&(f, _)| !matches!(f, MicroOfSecond | MilliOfSecond));
+        let mut nanos = self.nanos.map(i64::from);
+        for (field, value, scale) in [
+            (MicroOfSecond, micro, 1_000),
+            (MilliOfSecond, milli, 1_000_000),
+        ] {
+            if let Some(value) = value {
+                if style != Resolver::Lenient {
+                    range(field.label(), value, 0, (NANOS_PER_SECOND / scale) - 1)?;
+                }
+                let merged = value
+                    .wrapping_mul(scale)
+                    .wrapping_add(nanos.unwrap_or(0) % scale);
+                if self.nanos.is_none() && field == MilliOfSecond && micro.is_some() {
+                    let mut prior = micro;
+                    set_hour(&mut prior, merged / 1_000, "MicroOfSecond", "MilliOfSecond")?;
+                } else {
+                    set_hour(&mut nanos, merged, "NanoOfSecond", field.label())?;
+                }
+            }
+        }
+        self.nanos = Some(
+            i32::try_from(nanos.unwrap()).map_err(|_| ParseError::invalid("integer overflow"))?,
+        );
+        Ok(())
     }
 
     fn resolve_time_fields(&mut self, release: i32) -> Result<(), ParseError> {
@@ -303,6 +687,7 @@ impl Parsed {
                 ),
                 ("MonthOfYear", self.month, i64::from(month)),
                 ("DayOfMonth", self.day, i64::from(day)),
+                ("DayOfYear", self.ordinal, epoch - epoch_day(year, 1, 1) + 1),
                 ("DayOfWeek", self.weekday, (epoch + 3).rem_euclid(7) + 1),
             ] {
                 if let Some(parsed) = parsed
@@ -317,11 +702,51 @@ impl Parsed {
             return Ok(Some(epoch));
         }
         self.resolve_year(resolver)?;
-        let (Some(year), Some(month), Some(day)) = (self.year, self.month, self.day) else {
+        let Some(year) = self.year else {
             return Ok(None);
         };
-        let epoch = resolver.date(year, month, day)?;
+        let epoch = if let (Some(month), Some(day)) = (self.month, self.day) {
+            resolver.date(year, month, day)?
+        } else if let Some(n) = self.ordinal.take() {
+            if resolver == Resolver::Lenient {
+                range("Year", year, -MAX_YEAR, MAX_YEAR)?;
+                let day = epoch_day(year, 1, 1)
+                    .checked_add(n)
+                    .and_then(|d| d.checked_sub(1))
+                    .ok_or_else(|| ParseError::invalid("long overflow"))?;
+                range(
+                    "EpochDay",
+                    day,
+                    epoch_day(-MAX_YEAR, 1, 1),
+                    epoch_day(MAX_YEAR, 12, 31),
+                )?;
+                day
+            } else {
+                crate::wasm::archive_runtime::local_date::of_year_day(year, n)
+                    .map_err(|e| ParseError::invalid(e.message))?
+            }
+        } else {
+            return Ok(None);
+        };
         let (year, month, day) = civil_date(epoch);
+        let check = |name: &str, parsed: i64, actual: i64| {
+            if parsed != actual {
+                Err(ParseError::invalid(format!(
+                    "Conflict found: Field {name} {actual} differs from {name} {parsed} derived from {}",
+                    date_text(year, month, day)
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(ordinal) = self.ordinal {
+            check("DayOfYear", ordinal, epoch - epoch_day(year, 1, 1) + 1)?;
+        }
+        match (self.month, self.day) {
+            (Some(m), None) => check("MonthOfYear", m, i64::from(month))?,
+            (None, Some(d)) => check("DayOfMonth", d, i64::from(day))?,
+            _ => {}
+        }
         if let Some(era) = self.era {
             let actual = i64::from(year >= 1);
             if actual != era {
@@ -384,6 +809,8 @@ impl Parsed {
                 self.hour_half = None;
                 self.am_pm = None;
             } else if release >= 17
+                && resolver != Resolver::Strict
+                && self.period.is_none()
                 && self.hour.is_none()
                 && self.minute.is_none()
                 && self.second.is_none()
@@ -443,7 +870,7 @@ impl Parsed {
     }
 }
 
-fn set_hour(
+pub(super) fn set_hour(
     field: &mut Option<i64>,
     value: i64,
     target: &str,

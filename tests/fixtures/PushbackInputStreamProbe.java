@@ -7,6 +7,7 @@ import java.lang.reflect.Modifier;
 
 public class PushbackInputStreamProbe {
     public static void main(String[] args) throws Exception {
+        new Probe(new byte[]{7, 8, 9}, 1, 100).fields();
         Probe source = new Probe(new byte[] {30, 31, 32, 33});
         Inspect stream = new Inspect(source, 4);
         System.out.println("initial=" + stream.position() + "/" + stream.available() + "/"
@@ -91,6 +92,20 @@ public class PushbackInputStreamProbe {
         int closes;
         boolean failClose;
         Probe(byte[] bytes) { super(bytes); }
+        Probe(byte[] bytes, int start, int length) { super(bytes, start, length); }
+        void fields() {
+            System.out.println("slice=" + pos + ":" + mark + ":" + count + ":" + buf[pos]);
+            read();
+            mark(0);
+            System.out.println("progress=" + pos + ":" + mark + ":" + available());
+            buf = new byte[]{11, 22, 33, 44};
+            pos = 0;
+            mark = 1;
+            count = 3;
+            System.out.println("replaced=" + read() + ":" + available());
+            reset();
+            System.out.println("reset=" + read() + ":" + read() + ":" + read());
+        }
         @Override public void close() throws IOException {
             closes++;
             if (failClose) {

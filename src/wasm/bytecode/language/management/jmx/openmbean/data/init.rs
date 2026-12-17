@@ -52,7 +52,7 @@ pub(super) fn emit<R: Read + Seek>(
         keys(IT, KEY, l, c)?;
     } else {
         let names = l.classes.load("[Ljava/lang/String;")?;
-        let items = l.classes.load("[Ljava/lang/Object;")?;
+        let items = l.classes.reference_array().expect("String array storage");
         let number = static_call(
             class,
             Builtin::Wrapper(Primitive::Int),

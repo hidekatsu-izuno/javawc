@@ -76,6 +76,7 @@ pub(super) enum Method {
     Constructor,
     Abstract,
     Create(i32),
+    Available { filtered: bool, stream: bool },
     SetDefault,
     Id,
     SetId,
@@ -98,6 +99,10 @@ impl Method {
         (Zone, "<init>", "()V") => Self::Constructor,
         (Zone, "getTimeZone", "(Ljava/lang/String;)Ljava/util/TimeZone;") => Self::Create(abi::FROM_STRING),
         (Zone, "getTimeZone", "(Ljava/time/ZoneId;)Ljava/util/TimeZone;") => Self::Create(abi::FROM_ZONE_ID),
+        (Zone, "getAvailableIDs", "()[Ljava/lang/String;" | "(I)[Ljava/lang/String;") =>
+            Self::Available { filtered: desc.starts_with("(I)"), stream: false },
+        (Zone, "availableIDs", "()Ljava/util/stream/Stream;" | "(I)Ljava/util/stream/Stream;") =>
+            Self::Available { filtered: desc.starts_with("(I)"), stream: true },
         (Zone, "getDefault", ZONE) => Self::Create(abi::DEFAULT),
         (Zone, "setDefault", "(Ljava/util/TimeZone;)V") => Self::SetDefault,
         (Zone, "getID", TEXT) => Self::Id,
@@ -128,7 +133,7 @@ impl Method {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Create(_) | Self::SetDefault => STATIC,
+                Self::Create(_) | Self::SetDefault | Self::Available { .. } => STATIC,
                 Self::Abstract => ABSTRACT,
                 _ => 0,
             }
@@ -147,6 +152,24 @@ impl Method {
                 Vec::new()
             }
             Self::Create(mode) => create(mode, linker, &mut code)?,
+            Self::Available { filtered, stream } => {
+                let mode = if filtered {
+                    abi::BY_RAW_OFFSET
+                } else {
+                    abi::ALL_IDS
+                };
+                available_ids(mode, linker, &mut code)?;
+                if stream {
+                    code.push(W::Call(static_call(
+                        class,
+                        Builtin::Streams(super::streams::Class::Arrays),
+                        "stream",
+                        "([Ljava/lang/Object;)Ljava/util/stream/Stream;",
+                        linker,
+                    )?));
+                }
+                Vec::new()
+            }
             Self::SetDefault => {
                 code.extend([
                     W::LocalGet(0),
@@ -385,6 +408,31 @@ fn put(class: u32, index: u32, receiver: u32, value: W<'static>, code: &mut Vec<
     ]);
 }
 
+pub(super) fn available_ids<R: Read + Seek>(
+    mode: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    let strings = linker.classes.load("[Ljava/lang/String;")?;
+    code.extend([
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::I32Const(mode),
+        if mode == abi::BY_RAW_OFFSET {
+            W::LocalGet(0)
+        } else {
+            W::I32Const(0)
+        },
+        W::I32Const(0),
+        W::ArrayNewDefault(chars),
+        W::I32Const(0),
+        W::ArrayNewDefault(strings),
+        W::StructNewDefault(linker.runtime_string()),
+        W::Call(linker.import(Import::LegacyZoneIds)),
+    ]);
+    Ok(())
+}
+
 fn create<R: Read + Seek>(
     mode: i32,
     linker: &mut Linker<R>,
@@ -441,7 +489,7 @@ fn create<R: Read + Seek>(
         string_chars(0, linker, code);
     }
     code.extend([
-        W::I32Const(mode),
+        W::I32Const(mode | (i32::from(linker.classes.target_release()) << abi::RELEASE_SHIFT)),
         W::Call(linker.import(Import::LegacyZoneNew)),
         W::LocalSet(local),
         W::StructNew(linker.runtime_string()),

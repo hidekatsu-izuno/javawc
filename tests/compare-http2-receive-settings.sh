@@ -19,24 +19,39 @@ keytool -importcert -noprompt -alias loopback -file "$work/cert.pem" \
 
 peer=(python3 tests/fixtures/http2_receive_settings.py)
 trust=("-Djavax.net.ssl.trustStore=$work/trust.p12" -Djavax.net.ssl.trustStorePassword=changeit)
-for profile in default override invalid; do
+for profile in default override invalid handler disabled; do
     properties=()
+    args=()
+    mode=async
     case $profile in
         override) properties=(-Djdk.httpclient.windowsize=0x9000
                               -Djdk.httpclient.connectionWindowSize=0x40000
-                              -Djdk.httpclient.maxframesize=32768) ;;
+                              -Djdk.httpclient.maxframesize=32768
+                              -Djdk.httpclient.hpack.maxheadertablesize=0x2000
+                              -Djdk.httpclient.enablepush=1
+                              -Djdk.httpclient.maxstreams=7) ;;
         invalid) properties=(-Djdk.httpclient.windowsize=16383
                              -Djdk.httpclient.connectionWindowSize=100000
-                             -Djdk.httpclient.maxframesize=16777216) ;;
+                             -Djdk.httpclient.maxframesize=16777216
+                             -Djdk.httpclient.hpack.maxheadertablesize=-1
+                             -Djdk.httpclient.enablepush=2
+                             -Djdk.httpclient.maxstreams=-1) ;;
+        handler) mode=push
+                 args=(push) ;;
+        disabled) mode=push
+                  args=(push)
+                  properties=(-Djdk.httpclient.hpack.maxheadertablesize=0
+                              -Djdk.httpclient.enablepush=0
+                              -Djdk.httpclient.maxstreams=0) ;;
     esac
-    "${peer[@]}" "$java" "${properties[@]}" -jar "$work/probe.jar" >"$work/reference"
-    "${peer[@]}" "$cli" run --no-aot-cache "${properties[@]}" "$work/probe.wasm" -- >"$work/actual"
+    "${peer[@]}" "$java" "${properties[@]}" -jar "$work/probe.jar" "${args[@]}" >"$work/reference"
+    "${peer[@]}" "$cli" run --no-aot-cache "${properties[@]}" "$work/probe.wasm" -- "${args[@]}" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
 
     tls=("${peer[@]}" --tls "$work/cert.pem" "$work/key.pem")
-    "${tls[@]}" "$java" "${trust[@]}" "${properties[@]}" -jar "$work/probe.jar" async >"$work/reference"
+    "${tls[@]}" "$java" "${trust[@]}" "${properties[@]}" -jar "$work/probe.jar" "$mode" >"$work/reference"
     SSL_CERT_FILE="$work/cert.pem" "${tls[@]}" "$cli" run --no-aot-cache \
-        "${properties[@]}" "$work/probe.wasm" -- async >"$work/actual"
+        "${properties[@]}" "$work/probe.wasm" -- "$mode" >"$work/actual"
     diff -u "$work/reference" "$work/actual"
 done
 echo "PASS HTTP/2 receive settings (Java $version, h2c and TLS)"

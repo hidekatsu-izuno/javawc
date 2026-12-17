@@ -5,14 +5,14 @@ use crate::wasm::bytecode::{builder::TextBuilder, collections, concat::word, lin
 use wasm_encoder::BlockType;
 
 pub(super) const NAME: u32 = 0;
-const DISPLAY: u32 = 1;
-const DESCRIPTION: u32 = 2;
-const TABLE: u32 = 3;
-const FLAGS: u32 = 4;
+pub(super) const DISPLAY: u32 = 1;
+pub(super) const DESCRIPTION: u32 = 2;
+pub(super) const TABLE: u32 = 3;
+pub(super) const FLAGS: u32 = 4;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
 
 const FEATURE: Builtin = Builtin::Beans(FeatureDescriptor);
-const HASHTABLE: Builtin = Builtin::Collections(collections::Class::Hashtable);
+pub(super) const HASHTABLE: Builtin = Builtin::Collections(collections::Class::Hashtable);
 const ENUMERATION: Builtin = Builtin::Collections(collections::Class::Enumeration);
 const GET_TABLE: &str = "()Ljava/util/Hashtable;";
 const PUT: &str = "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;";
@@ -239,9 +239,11 @@ fn text<R: Read + Seek>(
     ]);
     property::append_text(&builder, property_class, stringify, linker, code);
     code.push(W::End);
+    info::append_method_text(&builder, stringify, linker, code)?;
+    info::append_event_text(&builder, stringify, linker, code);
     builder.append([W::Call(word("]", linker))], code);
     builder.finish(code);
-    Ok(vec![PAYLOAD; 4])
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }
 
 pub(super) fn append_field<R: Read + Seek>(

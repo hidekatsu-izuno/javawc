@@ -18,7 +18,7 @@ public class JavaSeDeclarations {
     // Scope applies to the reference inventory and missing-member list only.
     // The JDK module descriptors still describe the original platform.
     static final Set<String> EXCLUDED_PACKAGES = Set.of(
-            "java.applet", "javax.swing", "java.awt.datatransfer", "java.awt.desktop",
+            "javax.swing", "java.awt.datatransfer", "java.awt.desktop",
             "java.awt.dnd", "java.awt.event", "java.awt.im");
 
     static boolean inScope(String pkg) {
@@ -212,7 +212,7 @@ public class JavaSeDeclarations {
             The counts and missing-declaration TSV omit preview types and members,
             including nested types of preview classes. Final APIs such as `java.lang.foreign`
             and `ScopedValue` are included for Java 25.
-            Other exclusions include `java.applet`, `javax.swing`,
+            Other exclusions include `javax.swing`,
             `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
             `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
             server-side types and their nested types. It also omits `java.awt.image.BufferStrategy`.

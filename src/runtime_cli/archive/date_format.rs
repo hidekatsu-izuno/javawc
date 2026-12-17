@@ -5,7 +5,10 @@ mod parse;
 
 use std::{collections::HashMap, sync::OnceLock};
 
-use javawc::wasm::archive_runtime::{Import, MODULE};
+use javawc::wasm::archive_runtime::{
+    Import, MODULE,
+    zoned_date_time::pattern::{CalendarLabels, DayPeriods},
+};
 use jiff::{
     Timestamp,
     tz::{Offset, TimeZone},
@@ -732,6 +735,8 @@ pub(super) struct Symbols {
     pub(super) calendar: &'static str,
     pattern: &'static str,
     time_text: std::sync::Arc<TimeText>,
+    periods: Option<std::sync::Arc<DayPeriods>>,
+    calendar_eras: CalendarLabels,
     time_names: Option<Box<[Option<Vec<&'static str>>; 9]>>,
     pub(super) time_styles: std::sync::Arc<[&'static str; 24]>,
     styles: std::sync::Arc<[&'static str; 24]>,
@@ -759,6 +764,13 @@ impl Symbols {
                 .unwrap_or(base)
         };
         javawc::wasm::archive_runtime::zoned_date_time::pattern::Names {
+            week: javawc::wasm::archive_runtime::chrono::week::Rule::new(
+                ((self.first_day + 5) % 7 + 1) as i32,
+                self.min_days as i32,
+            )
+            .expect("valid calendar week definition"),
+            calendar_eras: self.calendar_eras,
+            periods: self.periods.as_deref(),
             eras: std::array::from_fn(|style| {
                 let start = style * 3;
                 &self.time_text.era_and_calendar[start..start + 2]
@@ -782,6 +794,29 @@ impl Symbols {
 type Locales = HashMap<&'static str, Symbols>;
 static DATE_SYMBOLS: [OnceLock<Locales>; 5] = [const { OnceLock::new() }; 5];
 
+// A row groups all locale tags and releases that use the same labels.
+fn grouped_labels<T: Clone>(
+    data: &'static str,
+    release: i32,
+    decode: impl Fn(&'static str) -> T,
+) -> HashMap<&'static str, T> {
+    let mut result = HashMap::new();
+    let version = release.to_string();
+    for line in data.lines() {
+        let (groups, source) = line.split_once('\t').unwrap();
+        for group in groups.split(';') {
+            let (versions, tags) = group.split_once(':').unwrap();
+            if versions.split(',').any(|v| v == version) {
+                let rules = decode(source);
+                for tag in tags.split(',') {
+                    result.insert(tag, rules.clone());
+                }
+            }
+        }
+    }
+    result
+}
+
 fn locales(release: i32) -> &'static Locales {
     let index = super::string_case::release_index(release).expect("DateFormat release");
     DATE_SYMBOLS[index].get_or_init(|| {
@@ -799,6 +834,15 @@ fn locales(release: i32) -> &'static Locales {
             include_str!("../../runtime_data/date-styles-21.tsv"),
             include_str!("../../runtime_data/date-styles-25.tsv"),
         ][index];
+        let mut periods = if release >= 17 {
+            grouped_labels(
+                include_str!("../../runtime_data/day-period.tsv"),
+                release,
+                |data| std::sync::Arc::new(DayPeriods::new(data)),
+            )
+        } else {
+            HashMap::new()
+        };
         let mut by_tag = HashMap::new();
         for row in styles.lines() {
             let mut columns = row.split('\t');
@@ -882,7 +926,8 @@ fn locales(release: i32) -> &'static Locales {
             .filter_map(|line| line.split_once('\t'))
             .collect::<HashMap<_, _>>();
         data.lines()
-            .map(|line| {
+            .enumerate()
+            .map(|(row, line)| {
                 let mut fields = line.split('\t');
                 let mut next = || fields.next().expect("OpenJDK date symbols field");
                 let tag = next();
@@ -895,6 +940,8 @@ fn locales(release: i32) -> &'static Locales {
                         calendar: next(),
                         pattern: next(),
                         time_text: time_text[tag].clone(),
+                        periods: periods.remove(tag),
+                        calendar_eras: CalendarLabels::for_locale(index, row),
                         time_names: time_names.remove(tag),
                         time_styles: overrides.get(tag).unwrap_or(&by_tag[tag]).clone(),
                         styles: by_tag[tag].clone(),

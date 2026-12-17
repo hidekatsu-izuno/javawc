@@ -18,6 +18,13 @@ fn metadata(wasm: &[u8]) -> Result<Vec<u8>> {
     Ok(records.finish())
 }
 
+fn needs_command_host(system: bool, imports: &HashSet<(&str, &str)>) -> bool {
+    system
+        || [Import::SystemInputRead, Import::NioSocketInherited]
+            .iter()
+            .any(|import| imports.contains(&(MODULE, import.name())))
+}
+
 fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
     let engine = module.engine();
     let imports: HashSet<_> = module.imports().map(|i| (i.module(), i.name())).collect();
@@ -26,10 +33,13 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
     plan[SYSTEM] = imports
         .iter()
         .any(|(m, _)| !matches!(*m, MODULE | foreign_upcalls::MODULE)) as u8;
+    plan[COMMAND_HOST] = (!servlet && needs_command_host(plan[SYSTEM] != 0, &imports)) as u8;
     plan[PROCESS_EXIT] = javawc::wasm::uses_core_process_exit(wasm) as u8;
 
     // No guest code is executed. Use the actual registrations, including ABI
     // aliases, to discover which groups implement the application's imports.
+    // Reuse the CLI's Host specialization for both command plans. The
+    // selected services expose the same Wasm ABI for either store type.
     let probe = core_host::host(
         Path::new(""),
         &[],
@@ -52,7 +62,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
             .iter(&mut store)
             .any(|(m, n, _)| imports.contains(&(m, n))) as u8;
     }
-    // Check the exact target host before invoking the native linker.
+    // Check the selected imports before invoking the native linker.
     if servlet {
         let mut linker = Linker::new(engine);
         archive::link_base(&mut linker, binary_servlet::runtime)?;
@@ -76,7 +86,7 @@ fn select(module: &Module, servlet: bool, wasm: &[u8]) -> Result<Vec<u8>> {
                 register(
                     &mut linker,
                     core_host::runtime,
-                    Some(core_host::wasi),
+                    (plan[COMMAND_HOST] != 0).then_some(core_host::wasi),
                     |_| None,
                 )?;
             }
@@ -254,11 +264,40 @@ pub(crate) fn build(wasm: &[u8], servlet: bool, output: &Path) -> Result<()> {
     fs::copy(&executable, &staged).context("copying native executable")?;
     fs::rename(&staged, output).with_context(|| format!("publishing {}", output.display()))?;
     eprintln!(
-        "{}: {} bytes, {} of {} archive service groups",
+        "{}: {} bytes, {} of {} archive service groups, {} host",
         output.display(),
         fs::metadata(output)?.len(),
         plan[SERVICES..].iter().filter(|v| **v != 0).count(),
-        archive::SERVICE_COUNT
+        archive::SERVICE_COUNT,
+        if servlet {
+            "servlet"
+        } else if plan[COMMAND_HOST] != 0 {
+            "system"
+        } else {
+            "archive"
+        }
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_host_dependencies() {
+        let mut imports = HashSet::from([
+            (MODULE, Import::PrintText.name()),
+            (MODULE, Import::ReadArgument.name()),
+            (MODULE, Import::Exit.name()),
+        ]);
+        assert!(!needs_command_host(false, &imports));
+        assert!(needs_command_host(true, &imports));
+        for input in [Import::SystemInputRead, Import::NioSocketInherited] {
+            let key = (MODULE, input.name());
+            imports.insert(key);
+            assert!(needs_command_host(false, &imports));
+            imports.remove(&key);
+        }
+    }
 }

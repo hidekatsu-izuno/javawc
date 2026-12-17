@@ -41,6 +41,32 @@ pub(super) fn runtime(builtin: Builtin) -> &'static [Field] {
         Class, GENERATOR_PRETTY_PRINTING, JSON_KEY_STRATEGY, JSON_PROVIDER_PROPERTY,
     };
 
+    if builtin.name() == "jakarta/websocket/HandshakeResponse" {
+        static ACCEPT: OnceLock<[Field; 1]> = OnceLock::new();
+        return ACCEPT.get_or_init(|| [Field {
+            name: "SEC_WEBSOCKET_ACCEPT",
+            descriptor: "Ljava/lang/String;",
+            access: PUBLIC | STATIC | FINAL,
+            value: Literal::String("Sec-WebSocket-Accept".encode_utf16().collect()),
+        }]);
+    }
+    if builtin.name() == "jakarta/websocket/server/HandshakeRequest" {
+        static HEADERS: OnceLock<[Field; 4]> = OnceLock::new();
+        return HEADERS.get_or_init(|| {
+            [
+                ("SEC_WEBSOCKET_KEY", "Sec-WebSocket-Key"),
+                ("SEC_WEBSOCKET_PROTOCOL", "Sec-WebSocket-Protocol"),
+                ("SEC_WEBSOCKET_VERSION", "Sec-WebSocket-Version"),
+                ("SEC_WEBSOCKET_EXTENSIONS", "Sec-WebSocket-Extensions"),
+            ]
+            .map(|(name, text)| Field {
+                name,
+                descriptor: "Ljava/lang/String;",
+                access: PUBLIC | STATIC | FINAL,
+                value: Literal::String(text.encode_utf16().collect()),
+            })
+        });
+    }
     static GENERATOR: OnceLock<[Field; 1]> = OnceLock::new();
     static JSON_CONFIG: OnceLock<[Field; 1]> = OnceLock::new();
     static JSON_PROVIDER: OnceLock<[Field; 1]> = OnceLock::new();

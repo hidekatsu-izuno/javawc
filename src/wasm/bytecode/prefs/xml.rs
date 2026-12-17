@@ -204,6 +204,7 @@ fn load<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::LocalGet(0),
         W::I32Const(0),
+        W::RefNull(NULL_REF),
         W::StructNew(context),
         W::RefFunc(read),
         W::I32Const(4096),

@@ -3,6 +3,7 @@
 mod api;
 mod arguments;
 mod dynamic;
+mod handles;
 mod signatures;
 use super::{
     Body, class_file, concat, crypto,
@@ -29,7 +30,7 @@ fn contract(name: &str) -> Builtin {
 }
 impl Class {
     pub(super) fn since(self) -> u16 {
-        if self.name().starts_with("java/lang/constant/") {
+        if self==HandleSymbol || self.name().starts_with("java/lang/constant/") {
             17
         } else {
             24
@@ -49,6 +50,7 @@ impl Class {
                 &[PAYLOAD]
             }
             DynamicCallSiteDesc => &[PAYLOAD; 4],
+            HandleSymbol => &[PAYLOAD; 5],
             BoundArg => &[PAYLOAD, PAYLOAD],
             _ => &[],
         }
@@ -95,6 +97,8 @@ impl Method {
         let locals = if self.flags & 1024 != 0 {
             c.push(W::Unreachable);
             vec![]
+        } else if matches!(self.owner, MethodHandleDesc|HandleSymbol) {
+            handles::emit(self, class,l,c)?
         } else if self.owner == DynamicCallSiteDesc {
             dynamic::emit(self, class, l, c)?
         } else if matches!(self.owner, TypeArg | BoundArg)

@@ -1,5 +1,6 @@
 pub(super) mod bits;
 mod decode;
+pub(super) mod extra;
 pub(super) mod exact;
 mod property;
 mod sequence_parse;
@@ -183,6 +184,7 @@ impl Primitive {
 }
 
 pub(super) enum Method {
+    Extra(extra::Method),
     Constructor(Primitive),
     Factory(Primitive),
     Value {
@@ -382,6 +384,9 @@ impl Method {
             return None;
         };
         source.value()?;
+        if let Some(extra) = extra::Method::operation(source, name, descriptor) {
+            return Some(Self::Extra(extra));
+        }
         if let Some(typed) = source.constant_resolution() {
             match (name, descriptor) {
                 ("describeConstable", "()Ljava/util/Optional;") => {
@@ -584,6 +589,7 @@ impl Method {
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::Extra(method) => method.since(),
             Self::DescribeConstable | Self::ResolveConstant(_) => 12,
             Self::ParseSequence(_) => 9,
             Self::Unsigned(method) => method.since(),
@@ -595,6 +601,7 @@ impl Method {
         use crate::java::classfile::{ABSTRACT, BRIDGE, PUBLIC, STATIC, SYNTHETIC};
         PUBLIC
             | match self {
+                Self::Extra(method) => method.flags(),
                 Self::Factory(_)
                 | Self::Compare(_)
                 | Self::Signum(_)
@@ -629,6 +636,7 @@ impl Method {
     ) -> Result<Body> {
         let heap = HeapType::Concrete(class);
         let locals = match self {
+            Self::Extra(method) => method.emit(class, linker, &mut code)?,
             Self::ResolveConstant(_) => {
                 code.push(W::LocalGet(0));
                 vec![]
@@ -829,7 +837,7 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
-            Self::ParseSequence(wide) => sequence_parse::emit(wide, class, linker, &mut code)?,
+            Self::ParseSequence(wide) => sequence_parse::emit(wide, false, class, linker, &mut code)?,
             Self::FloatingBits(primitive, operation) => {
                 operation.emit(primitive, &mut code);
                 Vec::new()

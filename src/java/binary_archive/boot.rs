@@ -311,10 +311,13 @@ struct Command {
 fn add_profile_defaults(system: &mut HashMap<String, String>, release: u16) {
     use crate::java::properties::{PROFILE_KEYS, profile_value};
 
+    crate::java::properties::normalize_encodings(system, i32::from(release));
     for &key in PROFILE_KEYS {
-        system.entry(key.to_owned()).or_insert_with(|| {
-            profile_value(key, i32::from(release)).expect("known Java profile property")
-        });
+        if !system.contains_key(key)
+            && let Some(value) = profile_value(key, i32::from(release))
+        {
+            system.insert(key.to_owned(), value);
+        }
     }
 }
 
@@ -660,7 +663,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     else {
                         continue;
                     };
-                    class_path::extend(&mut pending, &candidate, &unit.manifest);
+                    if class_path::extend(&mut pending, &candidate, &unit.manifest, target).is_err()
+                    {
+                        continue;
+                    }
                     unit.jar_fragment = jar_fragment;
                     unit.path = origin;
                     additions.push((priority, unit, dependency));

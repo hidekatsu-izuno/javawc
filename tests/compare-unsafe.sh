@@ -9,12 +9,13 @@ release=$("$java" -XX:-UsePerfData -XshowSettings:properties -version 2>&1 |
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes"
-if (($# == 0)); then set -- Arrays Fields Allocate Native Runtime; fi
+if (($# == 0)); then set -- Arrays Fields Allocate Initialize Native Runtime; fi
 for test in "$@"; do
     case "$test" in
-        Arrays|Fields|Allocate|AllocatePages|Native|Runtime) ;;
+        Arrays|Fields|Allocate|AllocatePages|Initialize|Native|Runtime) ;;
         *) echo "Unknown comparison probe $test" >&2; exit 2 ;;
     esac
+    if [[ $test == Initialize ]] && ((release >= 22)); then continue; fi
     probe="Unsafe${test}Probe"
     sources=("tests/fixtures/$probe.java")
     if [[ $test == AllocatePages ]]; then
@@ -41,11 +42,12 @@ for test in "$@"; do
         if ((release < 11)); then continue; fi
         flags=(--release 11)
     fi
-    javac -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "${sources[@]}" \
+    "${JAVAWC_REFERENCE_JAVAC:-javac}" -J-XX:-UsePerfData "${flags[@]}" -d "$work/classes/$probe" "${sources[@]}" \
         2>"$work/javac.log" || { cat "$work/javac.log" >&2; exit 1; }
     jar -J-XX:-UsePerfData cfe "$work/probe.jar" "$probe" -C "$work/classes/$probe" .
     "$java" -XX:-UsePerfData -jar "$work/probe.jar" >"$work/expected"
     for target in ${JAVAWC_TEST_RELEASES:-$release}; do
+        if [[ $test == Initialize ]] && ((target >= 22)); then continue; fi
         if [[ $test == Runtime ]] && ((target < 11)); then continue; fi
         "$cli" compile --java-version "$target" "$work/probe.jar" -o "$work/probe.wasm"
         mv "$work/probe.jar" "$work/original.jar"

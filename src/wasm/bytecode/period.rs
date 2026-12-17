@@ -36,6 +36,7 @@ const OF: &str = "(III)Ljava/time/Period;";
 const SCALAR: &str = "(I)Ljava/time/Period;";
 const SHIFT: &str = "(J)Ljava/time/Period;";
 const RESULT: &str = "()Ljava/time/Period;";
+use super::chrono::local::{HIJRAH, JAPANESE, MINGUO, THAI};
 const YEAR: Builtin = Builtin::LocalDate(local_date::Class::Year);
 const YEAR_MONTH: Builtin = Builtin::LocalDate(local_date::Class::YearMonth);
 const DATE: Builtin = Builtin::LocalDate(local_date::Class::Date);
@@ -114,6 +115,11 @@ impl Method {
         (CHRONO, "isZero" | "isNegative", "()Z") => Self::ChronoSign(name=="isNegative"),
         (CHRONO, "negated", "()Ljava/time/chrono/ChronoPeriod;") => Self::ChronoNegate,
         (DATE, "until", "(Ljava/time/chrono/ChronoLocalDate;)Ljava/time/Period;" | CHRONO_UNTIL) => Self::Until(descriptor==CHRONO_UNTIL),
+        (MINGUO | THAI | JAPANESE | HIJRAH, "plus" | "minus", CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",true),
+        (MINGUO, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/MinguoDate;") => Self::Adjust(name=="minus",false),
+        (HIJRAH, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/HijrahDate;") => Self::Adjust(name=="minus",false),
+        (JAPANESE, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/JapaneseDate;") => Self::Adjust(name=="minus",false),
+        (THAI, "plus" | "minus", "(Ljava/time/temporal/TemporalAmount;)Ljava/time/chrono/ThaiBuddhistDate;") => Self::Adjust(name=="minus",false),
         (CHRONO_DATE, "plus" | "minus", CHRONO_DATE_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
         (Builtin::ChronoLocalDateTime, "plus" | "minus", CHRONO_TIME_AMOUNT | TEMPORAL_AMOUNT) => Self::Adjust(name=="minus",descriptor==TEMPORAL_AMOUNT),
         (YEAR | YEAR_MONTH, "plus" | "minus", TEMPORAL_AMOUNT) => Self::Adjust(name=="minus", true),

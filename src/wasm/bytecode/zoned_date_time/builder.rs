@@ -3,7 +3,7 @@
 use super::*;
 use wasm_encoder::{AbstractHeapType, RefType};
 
-pub(super) const FIELDS: &[ValType] = &[ValType::Ref(RefType::EXTERNREF)];
+pub(super) const FIELDS: &[ValType] = &[ValType::Ref(RefType::EXTERNREF), PAYLOAD];
 const STATE: u32 = 0;
 const BUILDER: &str = "()Ljava/time/format/DateTimeFormatterBuilder;";
 const PATTERN: &str = "(Ljava/lang/String;)Ljava/time/format/DateTimeFormatterBuilder;";
@@ -27,6 +27,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Compose(bool),
     Optional(bool),
     Number(Number),
+    Instant(bool),
     Offset,
     Formatter(bool),
 }
@@ -35,6 +36,7 @@ pub(in crate::wasm::bytecode) enum Method {
 pub(in crate::wasm::bytecode) enum Number {
     Value,
     Fixed,
+    Signed,
     Fraction,
     Text(bool),
     Lookup,
@@ -52,8 +54,10 @@ impl Method {
         (FormatterBuilder, "optionalStart" | "optionalEnd", BUILDER) => Self::Optional(name=="optionalStart"),
         (FormatterBuilder, "appendText", "(Ljava/time/temporal/TemporalField;Ljava/util/Map;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Number(Number::Lookup),
         (FormatterBuilder, "appendText", VALUE | "(Ljava/time/temporal/TemporalField;Ljava/time/format/TextStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Number(Number::Text(descriptor != VALUE)),
+        (FormatterBuilder, "appendValue", "(Ljava/time/temporal/TemporalField;IILjava/time/format/SignStyle;)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Number(Number::Signed),
         (FormatterBuilder, "appendValue", VALUE | FIXED) => Self::Number(if descriptor == VALUE { Number::Value } else { Number::Fixed }),
         (FormatterBuilder, "appendFraction", FRACTION) => Self::Number(Number::Fraction),
+        (FormatterBuilder, "appendInstant", BUILDER | "(I)Ljava/time/format/DateTimeFormatterBuilder;") => Self::Instant(descriptor != BUILDER),
         (FormatterBuilder, "appendOffsetId", BUILDER) => Self::Offset,
         (FormatterBuilder, "toFormatter", FORMATTED | LOCALIZED) => Self::Formatter(descriptor == LOCALIZED),
     }
@@ -102,9 +106,30 @@ impl Method {
                 if optional_child {
                     optional(class, false, linker, code);
                 }
+                fields::record(class, 2, true, linker, code)?;
                 code.push(W::LocalGet(0));
+                return Ok(vec![PAYLOAD]);
             }
             Self::Number(operation) => return number(class, operation, linker, code),
+            Self::Instant(explicit) => {
+                state(class, code);
+                let chars = linker.classes.load("[C")?;
+                code.extend([
+                    W::I32Const(i32::from(explicit)),
+                    if explicit {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
+                    W::ArrayNewFixed {
+                        array_type_index: chars,
+                        array_size: 0,
+                    },
+                    W::Call(linker.import(Import::ZonedBuilderInstant)),
+                ]);
+                append_result(1 + u32::from(explicit), chars, linker, code);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Offset => {
                 state(class, code);
                 code.extend([
@@ -173,7 +198,11 @@ fn append<R: Read + Seek>(
         code.extend(super::super::standard::text(1, string, chars));
     }
     code.extend([
-        W::I32Const(i32::from(pattern)),
+        W::I32Const(if pattern {
+            i32::from(linker.classes.target_release())
+        } else {
+            0
+        }),
         W::Call(linker.import(Import::ZonedBuilderAppend)),
     ]);
     append_result(2, chars, linker, code);
@@ -188,21 +217,21 @@ fn number<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     require_nonnull(1, "field", linker, code);
     let chrono_field = linker.builtin_instance(Builtin::ChronoField);
-    code.push(W::LocalGet(1));
-    linker.type_test(chrono_field, code);
-    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    let message = concat::word("Formatter builder requires a ChronoField", linker);
-    exceptions::throw_new_with_message(
-        linker.exception(Builtin::UnsupportedOperationException),
-        W::Call(message),
-        code,
-    );
-    code.push(W::End);
+    if matches!(operation, Number::Fraction) {
+        code.extend([
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(chrono_field)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        custom_fraction(class, linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
     if matches!(operation, Number::Lookup) {
         return lookup(class, chrono_field, linker, code);
     }
     state(class, code);
-    field(chrono_field, 1, 1, code);
+    fields::selector(chrono_field, code);
     let error = match operation {
         Number::Lookup => unreachable!(),
         Number::Value => {
@@ -219,6 +248,17 @@ fn number<R: Read + Seek>(
             }
             code.push(W::I32Const(0));
             if explicit { 3 } else { 2 }
+        }
+        Number::Signed => {
+            require_nonnull(4, "signStyle", linker, code);
+            field(linker.classes.load_builtin(SignStyle.builtin()), 1, 4, code);
+            code.extend([
+                W::I32Const(abi::SIGNED_VALUE),
+                W::I32Add,
+                W::LocalGet(2),
+                W::LocalGet(3),
+            ]);
+            5
         }
         Number::Fixed => {
             code.extend([W::I32Const(1), W::LocalGet(2), W::I32Const(0)]);
@@ -247,7 +287,61 @@ fn number<R: Read + Seek>(
         W::Call(linker.import(Import::ZonedBuilderNumber)),
     ]);
     append_result(error, chars, linker, code);
+    fields::record(class, error, false, linker, code)?;
     Ok(vec![PAYLOAD])
+}
+
+fn custom_fraction<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let chars = linker.classes.load("[C")?;
+    let range = Builtin::ValueRange;
+    code.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Temporal(temporal::Class::Field),
+            "range",
+            "()Ljava/time/temporal/ValueRange;",
+            linker,
+        )?),
+        W::LocalTee(5),
+        W::Call(virtual_call(range, "isFixed", "()Z", linker)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(concat::word(
+            "Field must have a fixed set of values: ",
+            linker,
+        )),
+        W::LocalGet(1),
+        W::Call(linker.object_to_string()?),
+        W::Call(linker.concatenate_strings(2)),
+        W::LocalSet(5),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::LocalGet(5),
+        code,
+    );
+    code.push(W::End);
+    state(class, code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::LocalGet(4),
+        W::LocalGet(5),
+        W::Call(virtual_call(range, "getMinimum", "()J", linker)?),
+        W::LocalGet(5),
+        W::Call(virtual_call(range, "getMaximum", "()J", linker)?),
+        W::ArrayNewFixed {
+            array_type_index: chars,
+            array_size: 0,
+        },
+        W::Call(linker.import(Import::ZonedBuilderCustomFraction)),
+    ]);
+    append_result(5, chars, linker, code);
+    fields::record(class, 5, false, linker, code)
 }
 
 // Copy entries via the guest interfaces. Do not change the builder until
@@ -347,7 +441,7 @@ fn lookup<R: Read + Seek>(
         W::End,
     ]);
     state(class, code);
-    field(chrono_field, 1, 1, code);
+    fields::selector(chrono_field, code);
     code.extend([
         W::LocalGet(table),
         W::RefAsNonNull,
@@ -371,6 +465,7 @@ fn lookup<R: Read + Seek>(
         );
     }
     code.extend([W::End, W::LocalGet(0)]);
+    fields::record(class, label, false, linker, code)?;
     Ok(vec![
         ValType::Ref(RefType::EXTERNREF),
         PAYLOAD,
@@ -434,6 +529,8 @@ fn finish<R: Read + Seek>(
         W::RefNull(NULL_REF),
     ]);
     super::formatters::push_resolver("SMART", linker, code);
+    fields::snapshot(class, linker, code)?;
+    decimal::standard(linker, code);
     code.extend([W::StructNew(linker.builtin_instance(Formatter.builtin()))]);
     Ok(locals)
 }

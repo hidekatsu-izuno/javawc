@@ -14,6 +14,7 @@ pub(in crate::wasm::bytecode) enum Terminal {
     ToArray,
     TypedArray,
     ToList,
+    Extreme(bool),
     Reduce(bool),
     ReduceWithCombiner,
     Collect(bool),
@@ -27,6 +28,7 @@ impl Terminal {
     ) -> Result<Body> {
         let stream = instance(Pipeline, linker);
         match self {
+            Self::Extreme(max) => extreme_operator(max, 1, linker, &mut code)?,
             Self::Match(_, _) | Self::ForEach | Self::Reduce(false) => {
                 nonnull(1, linker, &mut code);
             }
@@ -170,15 +172,16 @@ impl Terminal {
                 }
             }
             Self::TypedArray => typed_array::emit(&traversal, linker, &mut code)?,
-            Self::Reduce(_) | Self::ReduceWithCombiner => {
+            Self::Extreme(_) | Self::Reduce(_) | Self::ReduceWithCombiner => {
                 // Sequential reduction validates the combiner but never calls it.
                 let direct = match self {
+                    Self::Extreme(_) => DirectTerminal::Reduce(false),
                     Self::Reduce(identity) => DirectTerminal::Reduce(identity),
                     _ => DirectTerminal::ReduceWithCombiner,
                 };
                 let scratch = direct.emit(Stream, linker, &mut code)?;
                 let mut locals = reduce(
-                    !matches!(self, Self::Reduce(false)),
+                    !matches!(self, Self::Reduce(false) | Self::Extreme(_)),
                     traversal,
                     linker,
                     &mut code,

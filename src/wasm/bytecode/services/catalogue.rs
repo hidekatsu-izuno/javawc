@@ -269,9 +269,7 @@ impl Catalogue {
                 .clone();
             for (service_name, implementations) in declarations {
                 for implementation in implementations {
-                    if !linker.classes.runtime_class(&implementation)
-                        .is_some_and(|builtin| builtin.available(release))
-                    {
+                    if linker.classes.runtime_class(&implementation).is_none() {
                         continue;
                     }
                     let Ok(service) = linker.classes.load(&service_name) else {

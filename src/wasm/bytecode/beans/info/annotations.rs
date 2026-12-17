@@ -154,20 +154,24 @@ pub(super) fn default_index<R: Read + Seek>(
     Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
 }
 
-pub(super) fn property<R: Read + Seek>(
+// The attribute pass runs after both accessor pairs have been selected.
+// These discovery scratch slots are no longer needed by the group loop.
+const INDEXED_ANNOTATION: u32 = READ_TYPE;
+const INDEXED_METHOD: u32 = KEY;
+const ANNOTATED_TYPE: u32 = DEFAULT_ITEMS;
+
+fn find_property<R: Read + Seek>(
+    accessors: [u32; 2],
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    if linker.classes.target_release() < 9 {
-        return Ok(());
-    }
     // Reader metadata wins as a whole. Only try the writer when it is absent.
     code.extend([
         W::RefNull(NULL_REF),
         W::LocalSet(SCRATCH),
         W::Block(BlockType::Empty),
     ]);
-    for accessor in [READER, WRITER] {
+    for accessor in accessors {
         code.extend([
             W::LocalGet(accessor),
             W::RefIsNull,
@@ -185,17 +189,69 @@ pub(super) fn property<R: Read + Seek>(
             W::End,
         ]);
     }
+    code.push(W::End);
+    Ok(())
+}
+
+fn flag<R: Read + Seek>(
+    key: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let getter = virtual_call(PROP, key, "()Z", linker)?;
+    for annotation in [INDEXED_ANNOTATION, SCRATCH] {
+        code.extend([
+            W::LocalGet(annotation),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(i32::from(key == "bound")),
+            W::Else,
+            W::LocalGet(annotation),
+            W::Call(getter),
+            W::End,
+        ]);
+    }
+    code.push(if key == "bound" { W::I32And } else { W::I32Or });
+    Ok(())
+}
+
+pub(super) fn property<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() < 9 {
+        return Ok(());
+    }
+    let indexed = linker.builtin_instance(Builtin::Beans(IndexedPropertyDescriptor));
     code.extend([
-        W::End,
-        W::LocalGet(SCRATCH),
-        W::RefIsNull,
-        W::I32Eqz,
+        W::RefNull(NULL_REF),
+        W::LocalSet(INDEXED_ANNOTATION),
+        W::LocalGet(DESCRIPTOR),
+        W::RefTestNonNull(HeapType::Concrete(indexed)),
         W::If(BlockType::Empty),
     ]);
-    description(PROP, DESCRIPTOR, SCRATCH, NAME, linker, code)?;
+    find_property([INDEXED_READER, INDEXED_WRITER], linker, code)?;
     code.extend([
         W::LocalGet(SCRATCH),
-        W::Call(virtual_call(PROP, "bound", "()Z", linker)?),
+        W::LocalSet(INDEXED_ANNOTATION),
+        W::LocalGet(METHOD),
+        W::LocalSet(INDEXED_METHOD),
+        W::End,
+    ]);
+    find_property([READER, WRITER], linker, code)?;
+    // The bulk description, when nonempty, supersedes the indexed description.
+    for annotation in [INDEXED_ANNOTATION, SCRATCH] {
+        code.extend([
+            W::LocalGet(annotation),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        description(PROP, DESCRIPTOR, annotation, NAME, linker, code)?;
+        code.push(W::End);
+    }
+    flag("bound", linker, code)?;
+    code.extend([
         W::I32Eqz,
         W::If(BlockType::Empty),
         W::LocalGet(DESCRIPTOR),
@@ -203,37 +259,54 @@ pub(super) fn property<R: Read + Seek>(
         W::Call(virtual_call(PROPERTY, "setBound", "(Z)V", linker)?),
         W::End,
     ]);
-    for (element, setter) in [
-        ("expert", "setExpert"),
-        ("preferred", "setPreferred"),
-        ("hidden", "setHidden"),
-    ] {
-        code.extend([
-            W::LocalGet(DESCRIPTOR),
-            W::LocalGet(SCRATCH),
-            W::Call(virtual_call(PROP, element, "()Z", linker)?),
-            W::Call(virtual_call(FEATURE, setter, "(Z)V", linker)?),
-        ]);
-    }
-    code.push(W::End);
     let set_value = virtual_call(FEATURE, "setValue", SET_VALUE, linker)?;
     let boxed = linker.wrapper_factory(Primitive::Boolean);
-    for key in ["expert", "hidden", "required", "visualUpdate"] {
-        code.extend([
-            W::LocalGet(DESCRIPTOR),
-            W::Call(word(key, linker)),
-            W::LocalGet(SCRATCH),
-            W::RefIsNull,
-            W::If(BlockType::Result(ValType::I32)),
-            W::I32Const(0),
-            W::Else,
-            W::LocalGet(SCRATCH),
-            W::Call(virtual_call(PROP, key, "()Z", linker)?),
-            W::End,
-            W::Call(boxed),
-            W::Call(set_value),
-        ]);
+    for (key, setter) in [
+        ("expert", Some("setExpert")),
+        ("preferred", Some("setPreferred")),
+        ("hidden", Some("setHidden")),
+        ("required", None),
+        ("visualUpdate", None),
+    ] {
+        flag(key, linker, code)?;
+        code.push(W::LocalSet(BOOLEAN_READER));
+        if let Some(setter) = setter {
+            code.extend([
+                W::LocalGet(DESCRIPTOR),
+                W::LocalGet(BOOLEAN_READER),
+                W::Call(virtual_call(FEATURE, setter, "(Z)V", linker)?),
+            ]);
+        }
+        if key != "preferred" {
+            code.extend([
+                W::LocalGet(DESCRIPTOR),
+                W::Call(word(key, linker)),
+                W::LocalGet(BOOLEAN_READER),
+                W::Call(boxed),
+                W::Call(set_value),
+            ]);
+        }
     }
+    code.extend([
+        W::LocalGet(SCRATCH),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(INDEXED_ANNOTATION),
+        W::LocalSet(SCRATCH),
+        W::LocalGet(INDEXED_METHOD),
+        W::LocalSet(METHOD),
+        W::LocalGet(ELEMENT_TYPE),
+        W::Else,
+        W::LocalGet(DESCRIPTOR),
+        W::Call(virtual_call(
+            PROPERTY,
+            "getPropertyType",
+            GET_CLASS,
+            linker,
+        )?),
+        W::End,
+        W::LocalSet(ANNOTATED_TYPE),
+    ]);
     enumeration_values(set_value, linker, code)
 }
 
@@ -273,6 +346,15 @@ fn enumeration_values<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::Block(BlockType::Empty),
     ]);
+    let declaring = virtual_call(Builtin::Method, "getDeclaringClass", GET_CLASS, linker)?;
+    let last = virtual_call(Builtin::String, "lastIndexOf", "(I)I", linker)?;
+    let substring = virtual_call(
+        Builtin::String,
+        "substring",
+        "(II)Ljava/lang/String;",
+        linker,
+    )?;
+    const OWNER: u32 = READ_TYPE;
     exceptions::open_catch(code);
     code.extend([
         W::LocalGet(COUNT),
@@ -290,12 +372,7 @@ fn enumeration_values<R: Read + Seek>(
         W::LocalTee(EXPR),
         W::LocalTee(NAME),
         W::I32Const(46),
-        W::Call(virtual_call(
-            Builtin::String,
-            "lastIndexOf",
-            "(I)I",
-            linker,
-        )?),
+        W::Call(last),
         W::LocalTee(PREFIX),
         W::I32Const(0),
         W::I32GtS,
@@ -314,27 +391,61 @@ fn enumeration_values<R: Read + Seek>(
         W::LocalGet(EXPR),
         W::I32Const(0),
         W::LocalGet(PREFIX),
+        W::Call(substring),
+        // An unqualified owner is a sibling of the declaring class, even
+        // when the accessor is inherited or the declaring class is nested.
+        W::LocalTee(FIELD),
+        W::I32Const(46),
+        W::Call(last),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(METHOD),
+        W::Call(declaring),
+        W::Call(virtual_call(Builtin::Class, "getName", GET_STRING, linker)?),
+        W::LocalTee(OWNER),
+        W::I32Const(46),
+        W::Call(last),
+        W::LocalSet(PREFIX),
+        W::LocalGet(OWNER),
+        W::I32Const(36),
+        W::Call(last),
+        W::LocalSet(ARITY),
+        W::LocalGet(OWNER),
+        W::I32Const(0),
+        W::LocalGet(PREFIX),
+        W::LocalGet(ARITY),
+        W::LocalGet(PREFIX),
+        W::LocalGet(ARITY),
+        W::I32GtS,
+        W::Select,
+        W::I32Const(1),
+        W::I32Add,
+        W::Call(substring),
+        W::LocalGet(FIELD),
+        W::Call(linker.concatenate_strings(2)),
+        W::Else,
+        W::LocalGet(FIELD),
+        W::End,
+        W::I32Const(1),
+        W::LocalGet(METHOD),
+        W::Call(declaring),
         W::Call(virtual_call(
-            Builtin::String,
-            "substring",
-            "(II)Ljava/lang/String;",
+            Builtin::Class,
+            "getClassLoader",
+            "()Ljava/lang/ClassLoader;",
             linker,
         )?),
         W::Call(call(
             OBJECT,
             Builtin::Class,
             "forName",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
+            "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
             linker,
         )?),
         W::Else,
         W::LocalGet(METHOD),
-        W::Call(virtual_call(
-            Builtin::Method,
-            "getDeclaringClass",
-            GET_CLASS,
-            linker,
-        )?),
+        W::Call(declaring),
         W::End,
         W::LocalGet(NAME),
         W::Call(virtual_call(
@@ -348,13 +459,7 @@ fn enumeration_values<R: Read + Seek>(
         W::I32Const(i32::from(STATIC)),
         W::I32And,
         W::I32Eqz,
-        W::LocalGet(DESCRIPTOR),
-        W::Call(virtual_call(
-            PROPERTY,
-            "getPropertyType",
-            GET_CLASS,
-            linker,
-        )?),
+        W::LocalGet(ANNOTATED_TYPE),
         W::LocalGet(FIELD),
         W::Call(virtual_call(Builtin::Field, "getType", GET_CLASS, linker)?),
         W::Call(virtual_call(

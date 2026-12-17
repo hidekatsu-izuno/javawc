@@ -123,6 +123,36 @@ pub(super) struct Symbols {
 }
 
 impl Symbols {
+    // Resolve Unicode "nu" against the same release and fallback locale
+    // selected for currency, text and the default number patterns.
+    pub(super) fn numbering_characters(&self, numbering: Option<&str>) -> [u16; 10] {
+        use std::{collections::HashMap, sync::LazyLock};
+        type Key = (i32, &'static str, &'static str);
+        static DATA: LazyLock<HashMap<Key, [u16; 9]>> = LazyLock::new(|| {
+            include_str!("../../../runtime_data/decimal-numbering.tsv")
+                .lines()
+                .map(|row| {
+                    let mut cols = row.split('\t');
+                    let release = cols.next().unwrap().parse().unwrap();
+                    let key = (release, cols.next().unwrap(), cols.next().unwrap());
+                    let values = cols.next().unwrap().encode_utf16().collect::<Vec<_>>();
+                    (key, values.try_into().expect("decimal symbol row"))
+                })
+                .collect()
+        });
+        let mut chars = self.characters();
+        if let Some(nu) = numbering
+            && let Some(values) = DATA.get(&(self.locale.0, nu, self.locale.1))
+                .or_else(|| DATA.get(&(self.locale.0, nu, "und")))
+        {
+            if chars[9] == chars[1] {
+                chars[9] = values[1];
+            }
+            chars[..9].copy_from_slice(values);
+        }
+        chars
+    }
+
     pub(super) fn characters(&self) -> [u16; 10] {
         [
             self.zero as u16,

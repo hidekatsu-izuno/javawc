@@ -22,7 +22,32 @@ pub(super) fn emit<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let base = linker.classes.builtin(class) == Some(Builtin::Process(Class::Process));
     match operation {
-        Method::Stream(member) => field(class, member, 0, code),
+        Method::Stream(member) => field(class, CHILD_HANDLE + member, 0, code),
+        Method::DurationWait => {
+            let unit = Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimeUnit);
+            let nanos = linker.object_constant(unit, "NANOSECONDS");
+            nonnull(1, linker, code);
+            code.extend([
+                W::Call(linker.initialize(nanos.owner)),
+                W::LocalGet(0),
+                W::GlobalGet(nanos.index),
+                W::LocalGet(1),
+                W::Call(virtual_call(
+                    unit,
+                    "convert",
+                    "(Ljava/time/Duration;)J",
+                    linker,
+                )?),
+                W::GlobalGet(nanos.index),
+                W::Call(virtual_call(
+                    Builtin::Process(Class::Process),
+                    "waitFor",
+                    "(JLjava/util/concurrent/TimeUnit;)Z",
+                    linker,
+                )?),
+            ]);
+        }
+        Method::TimedWait => return timed_wait(class, linker, code),
         Method::Wait => {
             let sleep = sleep(linker, class)?;
             code.push(W::Loop(BlockType::Empty));
@@ -107,7 +132,7 @@ pub(super) fn emit<R: Read + Seek>(
                     virtual_call(Builtin::Process(Class::Process), "destroy", VOID, linker)?;
                 code.extend([W::LocalGet(0), W::Call(destroy)]);
             } else {
-                field(class, 0, 0, code);
+                field(class, CHILD_HANDLE, 0, code);
                 code.extend([
                     W::RefAsNonNull,
                     W::I32Const(if force {
@@ -151,8 +176,91 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(vec![])
 }
 
+// Poll exitValue so the default implementation also works for application
+// subclasses. Elapsed time avoids overflowing an absolute deadline when
+// TimeUnit saturates a large timeout to Long.MAX_VALUE.
+fn timed_wait<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let unit = Builtin::Concurrent(crate::wasm::bytecode::concurrent::Class::TimeUnit);
+    let process = Builtin::Process(Class::Process);
+    let clock = linker.import(Import::SystemTime);
+    let pending = linker
+        .classes
+        .load_builtin(Builtin::IllegalThreadStateException);
+    let (start, remaining, error) = (3, 4, 5);
+    nonnull(2, linker, code);
+    code.extend([
+        W::LocalGet(2),
+        W::LocalGet(1),
+        W::Call(virtual_call(unit, "toNanos", "(J)J", linker)?),
+        W::LocalSet(1),
+        W::I32Const(1),
+        W::Call(clock),
+        W::LocalSet(start),
+        W::Loop(BlockType::Empty),
+    ]);
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(process, "exitValue", INT, linker)?),
+        W::Drop,
+        W::I32Const(1),
+        W::Return,
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(error),
+        W::RefTestNonNull(HeapType::Concrete(pending)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(error),
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(1),
+        W::I64Const(0),
+        W::I64LeS,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(1),
+        W::I32Const(1),
+        W::Call(clock),
+        W::LocalGet(start),
+        W::I64Sub,
+        W::I64Sub,
+        W::LocalTee(remaining),
+        W::I64Const(0),
+        W::I64LeS,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+        W::LocalGet(remaining),
+        W::I64Const(100_000_000),
+        W::I64GeS,
+        W::If(BlockType::Result(ValType::I64)),
+        W::I64Const(100),
+        W::Else,
+        W::LocalGet(remaining),
+        W::I64Const(1_000_000),
+        W::I64DivU,
+        W::I64Const(1),
+        W::I64Add,
+        W::End,
+        W::Call(sleep(linker, class)?),
+        W::Br(0),
+        W::End,
+        W::Unreachable,
+    ]);
+    Ok(vec![ValType::I64, ValType::I64, PAYLOAD])
+}
+
 fn poll_status<R: Read + Seek>(class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
-    field(class, 0, 0, code);
+    field(class, CHILD_HANDLE, 0, code);
     code.extend([
         W::RefAsNonNull,
         W::Call(linker.import(Import::ProcessStatus)),

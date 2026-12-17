@@ -149,7 +149,7 @@ impl Support {
             code.push(W::End);
             return Ok((Signature { params, result }, Body::new(locals, code)));
         }
-        const CAPACITY: i32 = 16 * 1024;
+
         let upload = linker.builtin_instance(Builtin::Http(Class::Upload));
         let bytes = linker.classes.load("[B")?;
         let stream = Builtin::InputStream.name();
@@ -207,13 +207,9 @@ impl Support {
                 code.extend(exceptions::throw_new(
                     linker.exception(Builtin::ClassCastException),
                 ));
-                code.extend([
-                    W::End,
-                    W::LocalGet(1),
-                    W::I32Const(CAPACITY),
-                    W::ArrayNewDefault(bytes),
-                    W::StructNew(upload),
-                ]);
+                code.extend([W::End, W::LocalGet(1)]);
+                code.extend(super::emit::buffer_size(linker));
+                code.extend([W::ArrayNewDefault(bytes), W::StructNew(upload)]);
                 locals.push(PAYLOAD);
                 Some(Value::Ref(upload))
             }
@@ -222,9 +218,11 @@ impl Support {
                 let read_byte = virtual_call(linker, stream, "read", "()I", false)?;
                 code.extend(field(upload, 0));
                 code.extend(field(upload, 1));
+                code.extend([W::I32Const(0)]);
+                code.extend(field(upload, 1));
                 code.extend([
-                    W::I32Const(0),
-                    W::I32Const(CAPACITY),
+                    W::RefCastNonNull(HeapType::Concrete(bytes)),
+                    W::ArrayLen,
                     W::Call(read),
                     W::LocalTee(1),
                     W::I32Eqz,

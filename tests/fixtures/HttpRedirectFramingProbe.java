@@ -26,7 +26,7 @@ public class HttpRedirectFramingProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        String base = args[0];
+        String base = args[0].contains("://") ? args[0] : "http://127.0.0.1:" + args[0];
         HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.ALWAYS)
                 .version(args.length > 1 ? HttpClient.Version.HTTP_2 : HttpClient.Version.HTTP_1_1)
@@ -36,6 +36,8 @@ public class HttpRedirectFramingProbe {
         for (int status : new int[] { 301, 302, 303, 307, 308 }) {
             send(client, base, "/first/" + status + "/post", "POST", status % 2 == 0, true);
         }
+        send(client, base, "/first/303/get", "GET", true, true);
+        send(client, base, "/first/307/get", "GET", false, true);
         send(client, base, "/first/303/put", "PUT", false, true);
         send(client, base, "/first/302/put", "PUT", true, true);
     }

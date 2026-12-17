@@ -611,6 +611,39 @@ pub(super) fn language<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result
     Ok(String::from_utf16_lossy(&component(caller, locale, 0)?))
 }
 
+// Preserve Unicode fw/rg extensions when a formatter uses localized weeks.
+pub(super) fn pattern_names<T>(
+    caller: &mut Caller<'_, T>,
+    locale: &Object,
+    release: i32,
+    week_fields: bool,
+) -> Result<javawc::wasm::archive_runtime::zoned_date_time::pattern::Names<'static>> {
+    let locale = read_locale(caller, locale)?;
+    let week = week_fields.then(|| week::first_week(&locale, release));
+    let location = locale.fields().map(|part| String::from_utf16_lossy(&part));
+    let mut names = super::date_format::symbols(release, &location).time_names();
+    if let Some((first, min)) = week {
+        names.week = javawc::wasm::archive_runtime::chrono::week::Rule::new(first, min)
+            .expect("valid week profile");
+    }
+    Ok(names)
+}
+
+pub(super) fn decimal_symbols_locale<T>(
+    caller: &mut Caller<'_, T>,
+    object: &Object,
+    release: i32,
+) -> Result<([String; 4], Option<String>)> {
+    let locale = read_locale(caller, object)?;
+    let numbering = unicode_value(locale.extensions.as_deref(), "nu").map(str::to_owned);
+    let region = region_override(&locale, release);
+    let mut parts = locale.fields().map(|part| String::from_utf16_lossy(&part));
+    if let Some(region) = region {
+        parts[2] = region;
+    }
+    Ok((parts, numbering))
+}
+
 pub(super) fn decimal_locale<T>(
     caller: &mut Caller<'_, T>,
     locale: &Object,

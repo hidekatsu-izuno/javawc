@@ -66,10 +66,21 @@ struct Constructor {
     access: u16,
 }
 
+fn ssl_detail_exception(class: Builtin) -> bool {
+    use super::super::crypto::Class::*;
+    matches!(
+        class,
+        Builtin::Crypto(HandshakeException | PeerUnverifiedException | SslProtocolException | SslKeyException)
+    )
+}
+
 impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if ssl_detail_exception(class) && !matches!(descriptor, MESSAGE | MESSAGE_CAUSE) {
+            return None;
+        }
         if let Annotation(kind) = class {
             // Annotation-specific exceptions have their own payload constructors.
             if kind != super::super::annotation::Class::FormatError
@@ -84,8 +95,12 @@ impl Constructor {
         if class == Servlet(super::super::servlet::Class::Unavailable) && descriptor != MESSAGE {
             return None;
         }
-        if matches!(class, Desktop(super::super::desktop::Class::AwtError)
-            | ZipReader(super::super::zip_reader::Class::ZipError)) && descriptor != MESSAGE {
+        if matches!(
+            class,
+            Desktop(super::super::desktop::Class::AwtError)
+                | ZipReader(super::super::zip_reader::Class::ZipError)
+        ) && descriptor != MESSAGE
+        {
             return None;
         }
 
@@ -100,7 +115,10 @@ impl Constructor {
             });
         }
 
-        if matches!(class, Language(LanguageClass::Management(ManagementClass::Rmi(_)))) {
+        if matches!(
+            class,
+            Language(LanguageClass::Management(ManagementClass::Rmi(_)))
+        ) {
             return None;
         }
         if matches!(class, Language(LanguageClass::Management(ManagementClass::Jmx(class)))
@@ -185,6 +203,7 @@ impl Constructor {
         ) || matches!(
             class,
             DateTimeException
+                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField)
                 | Document(
                     super::super::documents::Class::JsonError
                         | super::super::documents::Class::JsonGenerationError
@@ -202,7 +221,18 @@ impl Constructor {
             class,
             Http(super::super::http::Class::Timeout | super::super::http::Class::ConnectTimeout)
         );
-        let servlet_exception = matches!(class, Servlet(super::super::servlet::Class::Exception));
+        let servlet_exception = matches!(
+            class,
+            Servlet(
+                super::super::servlet::Class::Exception
+                    | super::super::servlet::Class::JspException
+                    | super::super::servlet::Class::JspTagException
+                    | super::super::servlet::Class::ElException
+                    | super::super::servlet::Class::ElMethodNotFoundException
+                    | super::super::servlet::Class::ElPropertyNotFoundException
+                    | super::super::servlet::Class::ElPropertyNotWritableException
+            )
+        );
         let cause_message = matches!(
             class,
             Throwable
@@ -212,6 +242,7 @@ impl Constructor {
                 | Exception
                 | RuntimeException
                 | DateTimeException
+                | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField)
                 | Error
                 | BootstrapMethodError
                 | LambdaConversionException
@@ -220,6 +251,9 @@ impl Constructor {
                 | IOException
                 | IllegalArgumentException
                 | IllegalStateException
+                | SecurityException
+                | IllegalCallerException
+                | WrongThread
                 | CreationException
                 | ResolutionException
                 | UnsatisfiedResolutionException
@@ -247,6 +281,9 @@ impl Constructor {
                         | super::super::crypto::Class::NoAlgorithm
                         | super::super::crypto::Class::SecurityException
                         | super::super::crypto::Class::SslException
+                        | super::super::crypto::Class::XmlUriError
+                        | super::super::crypto::Class::NoMechanism
+                        | super::super::crypto::Class::XmlTransformError
                         | super::super::crypto::Class::XmlMarshalError
                         | super::super::crypto::Class::XmlSignatureError
                         | super::super::crypto::Class::XmlKeySelectorError
@@ -309,7 +346,7 @@ impl Constructor {
                 (Message::Absent, Some(1))
             }
             MESSAGE_CAUSE
-                if cause_message
+                if cause_message || ssl_detail_exception(class)
                     || matches!(
                         class,
                         LinkageError | ClassNotFoundException | AssertionError
@@ -504,13 +541,14 @@ impl Constructor {
 pub(in crate::wasm::bytecode) struct ThrowableMethod(Operation);
 
 enum Operation {
-    Constructor(Constructor),
+    Constructor(Constructor, u16),
     MissingTypeConstructor(Constructor),
     CharsetConstructor(Builtin, Constructor),
     CharsetName(Builtin),
     ResourceConstructor(Constructor),
     ResourceField(u32),
     Message,
+    NullPointerMessage,
     LocalizedMessage,
     Cause,
     SynchronizedCause,
@@ -521,6 +559,7 @@ enum Operation {
     AddSuppressed,
     GetSuppressed,
     FillTrace,
+    NullPointerFillTrace,
     GetTrace,
     SetTrace,
     PrintTrace(Option<stack_trace::Sink>),
@@ -604,7 +643,12 @@ impl ThrowableMethod {
                 GET_MESSAGE,
             ) => Operation::CharsetName(class),
             (_, "<init>", descriptor) => {
-                Operation::Constructor(Constructor::find(class, descriptor)?)
+                let since = if descriptor == MESSAGE_CAUSE && ssl_detail_exception(class) {
+                    19
+                } else {
+                    8
+                };
+                Operation::Constructor(Constructor::find(class, descriptor)?, since)
             }
             (MissingResourceException, "getClassName", GET_MESSAGE) => {
                 Operation::ResourceField(RESOURCE_CLASS)
@@ -612,21 +656,31 @@ impl ThrowableMethod {
             (MissingResourceException, "getKey", GET_MESSAGE) => {
                 Operation::ResourceField(RESOURCE_KEY)
             }
-            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", EMPTY) => Operation::PrintTrace(None),
-            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", descriptor)
-                if descriptor == stack_trace::Sink::Stream.print_descriptor() =>
-            {
+            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", EMPTY) => {
+                Operation::PrintTrace(None)
+            }
+            (
+                Throwable | Xpath(super::super::xpath::Class::Error),
+                "printStackTrace",
+                descriptor,
+            ) if descriptor == stack_trace::Sink::Stream.print_descriptor() => {
                 Operation::PrintTrace(Some(stack_trace::Sink::Stream))
             }
-            (Throwable | Xpath(super::super::xpath::Class::Error), "printStackTrace", descriptor)
-                if descriptor == stack_trace::Sink::Writer.print_descriptor() =>
-            {
+            (
+                Throwable | Xpath(super::super::xpath::Class::Error),
+                "printStackTrace",
+                descriptor,
+            ) if descriptor == stack_trace::Sink::Writer.print_descriptor() => {
                 Operation::PrintTrace(Some(stack_trace::Sink::Writer))
             }
             (Throwable, "fillInStackTrace", GET_CAUSE) => Operation::FillTrace,
+            (NullPointerException, "fillInStackTrace", GET_CAUSE) => {
+                Operation::NullPointerFillTrace
+            }
             (Throwable, "getStackTrace", TRACE_ARRAY) => Operation::GetTrace,
             (Throwable, "setStackTrace", SET_TRACE) => Operation::SetTrace,
             (Throwable, "getMessage", GET_MESSAGE) => Operation::Message,
+            (NullPointerException, "getMessage", GET_MESSAGE) => Operation::NullPointerMessage,
             (Throwable, "getLocalizedMessage", GET_MESSAGE) => Operation::LocalizedMessage,
             (Xpath(super::super::xpath::Class::Error), "getCause", GET_CAUSE) => Operation::Cause,
             (Throwable, "getCause", GET_CAUSE) => Operation::SynchronizedCause,
@@ -651,19 +705,28 @@ impl ThrowableMethod {
         }))
     }
 
+    pub fn since(&self) -> u16 {
+        match self.0 {
+            Operation::Constructor(_, since) => since,
+            Operation::NullPointerFillTrace | Operation::NullPointerMessage => 14,
+            _ => 8,
+        }
+    }
+
     pub fn legacy_cause(&self) -> bool {
         matches!(self.0, Operation::LegacyCause)
     }
 
     pub fn access(&self) -> u16 {
         match self.0 {
-            Operation::Constructor(ctor)
+            Operation::Constructor(ctor, _)
             | Operation::MissingTypeConstructor(ctor)
             | Operation::CharsetConstructor(_, ctor)
             | Operation::ResourceConstructor(ctor) => ctor.access,
-            Operation::FillTrace | Operation::InitCause | Operation::SynchronizedCause => {
-                PUBLIC | SYNCHRONIZED
-            }
+            Operation::FillTrace
+            | Operation::NullPointerFillTrace
+            | Operation::InitCause
+            | Operation::SynchronizedCause => PUBLIC | SYNCHRONIZED,
             Operation::AddSuppressed | Operation::GetSuppressed => PUBLIC | FINAL | SYNCHRONIZED,
             _ => PUBLIC,
         }
@@ -677,7 +740,7 @@ impl ThrowableMethod {
         let throwable = linker.classes.load_builtin(Builtin::Throwable);
         let mut locals = Vec::new();
         match self.0 {
-            Operation::Constructor(ctor) => {
+            Operation::Constructor(ctor, _) => {
                 ctor.emit(throwable, linker, &mut code)?;
                 if matches!(ctor.message, Message::AssertionDetail(Argument::Object)) {
                     locals.push(PAYLOAD);
@@ -728,7 +791,7 @@ impl ThrowableMethod {
                 receiver(resource, &mut code);
                 code.push(field(resource, index));
             }
-            Operation::Message => {
+            Operation::Message | Operation::NullPointerMessage => {
                 receiver(throwable, &mut code);
                 code.push(field(throwable, DETAIL_FIELD));
             }
@@ -772,7 +835,7 @@ impl ThrowableMethod {
                 to_string(throwable, linker, &mut code)?;
                 locals.extend([PAYLOAD; 2]);
             }
-            Operation::FillTrace => {
+            Operation::FillTrace | Operation::NullPointerFillTrace => {
                 code.extend([
                     W::LocalGet(0),
                     W::Call(linker.stack_capture(stack_trace::Capture::Fill)),

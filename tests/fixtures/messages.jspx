@@ -1,0 +1,9 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <fmt:setLocale value="fr_FR"/>
+  <fmt:setBundle basename="JspMessages" var="labels"/>
+  <fmt:message bundle="${labels}" var="msg" key="hello"><fmt:param value="A"/><fmt:param>B</fmt:param></fmt:message>
+  <jsp:text>${msg}|</jsp:text>
+  <fmt:bundle basename="NoSuchJspBundle"><fmt:message key="missing"/></fmt:bundle>
+  <fmt:message key="absent"/>
+</jsp:root>

@@ -14,6 +14,26 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     linker.func_wrap(
         MODULE,
+        Import::WeekYearDays.name(),
+        |first, minimum, weekday, length, week, dow| {
+            javawc::wasm::archive_runtime::chrono::week::year_days(
+                first, minimum, weekday, length, week, dow,
+            )
+            .ok_or_else(|| wasmtime::Error::msg("invalid week definition"))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::WeekProviderOp.name(),
+        |operation, field, first, minimum, weekday, year, day, low, high| {
+            javawc::wasm::archive_runtime::chrono::week::provider_step(
+                operation, field, first, minimum, weekday, year, day, low, high,
+            )
+            .ok_or_else(|| wasmtime::Error::msg("invalid provider week field"))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::WeekFieldOp.name(),
         |operation, field, day, first, minimum, value| {
             javawc::wasm::archive_runtime::chrono::week::execute(

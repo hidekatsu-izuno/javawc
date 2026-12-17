@@ -65,6 +65,7 @@ pub(super) fn link<T: 'static>(
                 &arguments[1..],
                 environment,
                 None,
+                Redirects::default(),
             ) {
                 Ok(child) => Ok((Some(ExternRef::new(&mut caller, child)?), None)),
                 Err(error) => {
@@ -80,43 +81,178 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         MODULE,
         Import::ProcessStartWithDirectory.name(),
-        move |mut caller: Caller<'_, T>,
+        move |caller: Caller<'_, T>,
               argv: GuestArray,
               env: Option<GuestArray>,
               directory: Option<GuestArray>,
               chars: GuestArray,
               release: i32| {
-            let arguments = strings(&mut caller, &argv)?;
-            let environment = env.map(|env| strings(&mut caller, &env)).transpose()?;
-            let directory = directory.map(|dir| string(&mut caller, &dir)).transpose()?;
-            let name = arguments
-                .first()
-                .context("process command has no program")?;
-            if arguments.iter().any(|argument| argument.contains('\0')) {
-                let message = "invalid null character in command".encode_utf16();
-                return Ok((None, Some(char_array(&mut caller, &chars, message)?), None));
+            launch(
+                caller,
+                runtime,
+                argv,
+                env,
+                directory,
+                chars,
+                release,
+                Redirects::default(),
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ProcessStartRedirected.name(),
+        move |mut caller: Caller<'_, T>,
+              argv: GuestArray,
+              env: Option<GuestArray>,
+              directory: Option<GuestArray>,
+              chars: GuestArray,
+              release: i32,
+              input: i32,
+              source: Option<GuestArray>,
+              output: i32,
+              destination: Option<GuestArray>,
+              error: i32,
+              errors: Option<GuestArray>,
+              merge: i32| {
+            let redirects = Redirects::new(
+                &mut caller,
+                input,
+                source,
+                output,
+                destination,
+                error,
+                errors,
+                merge,
+            )?;
+            launch(
+                caller, runtime, argv, env, directory, chars, release, redirects,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ProcessStartStage.name(),
+        move |mut caller: Caller<'_, T>,
+              argv: GuestArray,
+              env: Option<GuestArray>,
+              directory: Option<GuestArray>,
+              chars: GuestArray,
+              release: i32,
+              input: i32,
+              source: Option<GuestArray>,
+              output: i32,
+              destination: Option<GuestArray>,
+              error: i32,
+              errors: Option<GuestArray>,
+              merge: i32,
+              previous: Option<Handle>,
+              more: i32| {
+            let mut redirects = Redirects::new(
+                &mut caller,
+                input,
+                source,
+                output,
+                destination,
+                error,
+                errors,
+                merge,
+            )?;
+            if let Some(previous) = previous {
+                // A stage's unread stdout belongs to the child until transferred.
+                // No guest buffer, reader thread or numeric descriptor is involved.
+                redirects.upstream = Some(
+                    process(&caller, &previous)?
+                        .child
+                        .lock()
+                        .unwrap()
+                        .stdout
+                        .take()
+                        .context("pipeline source is not available")?,
+                );
             }
-            match spawn(
-                runtime(caller.data_mut()),
-                name,
-                &arguments[1..],
-                environment,
-                directory.as_deref(),
-            ) {
-                Ok(child) => Ok((Some(ExternRef::new(&mut caller, child)?), None, None)),
-                Err(error) => {
-                    let cause = exec_options::launch_error(error, release);
-                    let location = directory.map_or_else(String::new, |directory| {
-                        format!(" (in directory \"{directory}\")")
-                    });
-                    let message = format!("Cannot run program \"{name}\"{location}: {cause}");
-                    Ok((
-                        None,
-                        Some(char_array(&mut caller, &chars, message.encode_utf16())?),
-                        Some(char_array(&mut caller, &chars, cause.encode_utf16())?),
-                    ))
+            redirects.intermediate = more != 0;
+            launch(
+                caller, runtime, argv, env, directory, chars, release, redirects,
+            )
+        },
+    )?;
+    // Lookup is restricted to children of this Runtime. Never turn a guest
+    // supplied numeric PID into an OS handle or signal an arbitrary process.
+    linker.func_wrap(
+        MODULE,
+        Import::ProcessFind.name(),
+        move |mut caller: Caller<'_, T>, pid: i64, next: i32| -> Result<Option<Handle>> {
+            let found = runtime(caller.data_mut())
+                .process_children
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .filter_map(|p| {
+                    let mut child = p.child.lock().unwrap();
+                    let id = i64::from(child.id());
+                    if (if next != 0 { id > pid } else { id == pid })
+                        && matches!(child.try_wait(), Ok(None))
+                    {
+                        drop(child);
+                        Some((id, p))
+                    } else {
+                        None
+                    }
+                })
+                .min_by_key(|(id, _)| *id);
+            found
+                .map(|(_, p)| ExternRef::new(&mut caller, p))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ProcessIdentity.name(),
+        |caller: Caller<'_, T>, handle: Option<Handle>, op: i32| -> Result<i64> {
+            let Some(handle) = handle else {
+                return Ok(match op {
+                    0 => std::process::id().into(),
+                    1 => 1,
+                    _ => -1,
+                });
+            };
+            let p = process(&caller, &handle)?;
+            let mut child = p.child.lock().unwrap();
+            Ok(match op {
+                0 => child.id().into(),
+                1 => i64::from(matches!(child.try_wait(), Ok(None))),
+                2 => p.args.len() as i64,
+                3 => p.started,
+                4 | 5 if matches!(child.try_wait(), Ok(None)) => {
+                    i64::from(terminate(&mut child, op == 5))
                 }
-            }
+                _ => 0,
+            })
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ProcessArgument.name(),
+        |mut caller: Caller<'_, T>,
+         handle: Handle,
+         index: i32,
+         chars: GuestArray|
+         -> Result<GuestArray> {
+            let p = process(&caller, &handle)?;
+            let text = match index {
+                -2 => std::iter::once(&p.command)
+                    .chain(&p.args)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                -1 => p.command.clone(),
+                i => p
+                    .args
+                    .get(i as usize)
+                    .context("invalid subprocess argument index")?
+                    .clone(),
+            };
+            char_array(&mut caller, &chars, text.encode_utf16())
         },
     )?;
     linker.func_wrap(
@@ -143,10 +279,14 @@ pub(super) fn link<T: 'static>(
                 }
                 abi::STDOUT => process.stdout.close(),
                 abi::STDERR => process.stderr.close(),
-                abi::DESTROY | abi::DESTROY_FORCIBLY => {
+                abi::DESTROY | abi::DESTROY_FORCIBLY | abi::ABORT_STAGE => {
                     process.stdin.lock().unwrap().take();
                     let mut child = process.child.lock().unwrap();
-                    terminate(&mut child, action == abi::DESTROY_FORCIBLY);
+                    terminate(&mut child, action != abi::DESTROY);
+                    if action == abi::ABORT_STAGE {
+                        child.stdout.take();
+                        let _ = child.wait();
+                    }
                     process.stdout.close();
                     process.stderr.close();
                 }
@@ -237,6 +377,101 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+fn launch<T: 'static>(
+    mut caller: Caller<'_, T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    argv: GuestArray,
+    env: Option<GuestArray>,
+    directory: Option<GuestArray>,
+    chars: GuestArray,
+    release: i32,
+    redirects: Redirects,
+) -> Result<(Option<Handle>, Option<GuestArray>, Option<GuestArray>)> {
+    let arguments = strings(&mut caller, &argv)?;
+    let environment = env.map(|env| strings(&mut caller, &env)).transpose()?;
+    let directory = directory.map(|dir| string(&mut caller, &dir)).transpose()?;
+    let name = arguments
+        .first()
+        .context("process command has no program")?;
+    if arguments.iter().any(|argument| argument.contains('\0')) {
+        let message = "invalid null character in command".encode_utf16();
+        return Ok((None, Some(char_array(&mut caller, &chars, message)?), None));
+    }
+    match spawn(
+        runtime(caller.data_mut()),
+        name,
+        &arguments[1..],
+        environment,
+        directory.as_deref(),
+        redirects,
+    ) {
+        Ok(child) => Ok((Some(ExternRef::new(&mut caller, child)?), None, None)),
+        Err(error) => {
+            let cause = exec_options::launch_error(error, release);
+            let location = directory.map_or_else(String::new, |directory| {
+                format!(" (in directory \"{directory}\")")
+            });
+            let message = format!("Cannot run program \"{name}\"{location}: {cause}");
+            Ok((
+                None,
+                Some(char_array(&mut caller, &chars, message.encode_utf16())?),
+                Some(char_array(&mut caller, &chars, cause.encode_utf16())?),
+            ))
+        }
+    }
+}
+
+#[derive(Default)]
+struct Redirects {
+    input: (i32, Option<String>),
+    output: (i32, Option<String>),
+    error: (i32, Option<String>),
+    merge: bool,
+    upstream: Option<std::process::ChildStdout>,
+    intermediate: bool,
+}
+
+impl Redirects {
+    fn new<T>(
+        caller: &mut Caller<'_, T>,
+        input: i32,
+        source: Option<GuestArray>,
+        output: i32,
+        destination: Option<GuestArray>,
+        error: i32,
+        errors: Option<GuestArray>,
+        merge: i32,
+    ) -> Result<Self> {
+        let mut path = |a: Option<GuestArray>| a.map(|a| string(&mut *caller, &a)).transpose();
+        Ok(Self {
+            input: (input, path(source)?),
+            output: (output, path(destination)?),
+            error: (error, path(errors)?),
+            merge: merge != 0,
+            ..Self::default()
+        })
+    }
+}
+
+fn redirect(
+    runtime: &Runtime,
+    (tag, path): (i32, Option<String>),
+    input: bool,
+) -> std::io::Result<Stdio> {
+    use std::io::{Error, ErrorKind};
+    let invalid = || Error::new(ErrorKind::InvalidInput, "invalid process redirect");
+    match tag {
+        0 => Ok(Stdio::piped()),
+        1 => Ok(Stdio::inherit()),
+        5 if !input => Ok(Stdio::null()),
+        2..=4 if input == (tag == 2) => {
+            let path = path.ok_or_else(invalid)?;
+            exec_options::redirect_file(runtime, &path, tag)
+        }
+        _ => Err(invalid()),
+    }
+}
+
 fn strings(caller: &mut impl AsContextMut, input: &GuestArray) -> Result<Vec<String>> {
     let entries = input.elems(caller.as_context_mut())?.collect::<Vec<_>>();
     entries
@@ -265,12 +500,13 @@ fn child_environment(runtime: &Runtime) -> HashMap<String, String> {
 }
 
 fn spawn(
-    runtime: &Runtime,
+    runtime: &mut Runtime,
     name: &str,
     argv: &[String],
     env: Option<Vec<String>>,
     directory: Option<&str>,
-) -> std::io::Result<HostProcess> {
+    redirects: Redirects,
+) -> std::io::Result<Arc<HostProcess>> {
     use std::io::{Error, ErrorKind};
     let program = runtime.processes.programs.get(name).ok_or_else(|| {
         Error::new(
@@ -298,29 +534,69 @@ fn spawn(
         authorized
     };
     let mut command = Command::new(program);
-    command
-        .args(argv)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.args(argv).env_clear().envs(env);
     exec_options::directory(&mut command, runtime, directory)?;
+    let input = match redirects.upstream {
+        Some(pipe) => Stdio::from(pipe),
+        None => redirect(runtime, redirects.input, true)?,
+    };
+    command
+        .stdin(input)
+        .stdout(redirect(runtime, redirects.output, false)?);
+    if redirects.merge {
+        command.stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // dup2 is async-signal-safe. Both streams share the exact same
+            // pipe or file description, preserving interleaved writes.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::dup2(1, 2) < 0 {
+                        return Err(Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "merged output unavailable",
+        ));
+    } else {
+        command.stderr(redirect(runtime, redirects.error, false)?);
+    }
     let mut child = command.spawn()?;
-    if let Err(error) = configure_stdin(child.stdin.as_ref().expect("piped stdin")) {
+    if let Some(pipe) = child.stdin.as_ref()
+        && let Err(error) = configure_stdin(pipe)
+    {
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
     }
     let stdin = Arc::new(Mutex::new(child.stdin.take()));
-    let stdout = Pipe::new(child.stdout.take().expect("piped stdout"));
-    let stderr = Pipe::new(child.stderr.take().expect("piped stderr"));
-    Ok(HostProcess {
+    let stdout = if redirects.intermediate {
+        Pipe::eof()
+    } else {
+        child.stdout.take().map(Pipe::new).unwrap_or_else(Pipe::eof)
+    };
+    let stderr = child.stderr.take().map(Pipe::new).unwrap_or_else(Pipe::eof);
+    let process = Arc::new(HostProcess {
+        command: name.to_owned(),
+        args: argv.to_vec(),
+        started: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64,
         child: Mutex::new(child),
         stdin,
         stdout,
         stderr,
-    })
+    });
+    runtime.process_children.retain(|p| p.strong_count() != 0);
+    runtime.process_children.push(Arc::downgrade(&process));
+    Ok(process)
 }
 
 #[cfg(unix)]
@@ -340,24 +616,25 @@ fn configure_stdin(_: &ChildStdin) -> std::io::Result<()> {
     Ok(())
 }
 
-fn terminate(child: &mut Child, force: bool) {
+fn terminate(child: &mut Child, force: bool) -> bool {
     #[cfg(unix)]
     if !force {
         if matches!(child.try_wait(), Ok(None)) {
             // The child remains owned and unreaped while the process mutex is held.
-            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+            return unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) == 0 };
         }
-        return;
+        return false;
     }
     #[cfg(not(unix))]
     let _ = force;
-    let _ = child.kill();
+    child.kill().is_ok()
 }
 
 fn process<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a HostProcess> {
     handle
         .data(caller)?
-        .and_then(|data| data.downcast_ref())
+        .and_then(|data| data.downcast_ref::<Arc<HostProcess>>())
+        .map(Arc::as_ref)
         .context("invalid subprocess handle")
 }
 
@@ -373,7 +650,10 @@ fn status(exit: ExitStatus) -> i32 {
     exit.code().unwrap_or(-1)
 }
 
-struct HostProcess {
+pub(super) struct HostProcess {
+    command: String,
+    args: Vec<String>,
+    started: i64,
     child: Mutex<Child>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     stdout: Pipe,
@@ -416,6 +696,12 @@ struct PipeBuffer {
 struct Pipe(Arc<(Mutex<PipeBuffer>, Condvar)>);
 
 impl Pipe {
+    fn eof() -> Self {
+        let pipe = Self::default();
+        pipe.0.0.lock().unwrap().end = Some(abi::EOF);
+        pipe
+    }
+
     fn new(mut source: impl Read + Send + 'static) -> Self {
         let pipe = Self::default();
         let Self(state) = pipe.clone();

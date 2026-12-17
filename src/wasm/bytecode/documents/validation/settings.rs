@@ -1,8 +1,8 @@
-//! JAXP feature and property dispatch. A zero-initialized factory uses
+//! JAXP feature and property dispatch. A new factory uses
 //! secure processing and a closed set of explicitly supplied grammars.
 use super::*;
 
-pub(super) const FACTORY_INSECURE: u32 = 2;
+const FACTORY_INSECURE: u32 = 2;
 pub(super) const ALLOW_HINTS: u32 = 3;
 const VALIDATOR_INSECURE: u32 = 4;
 const SECURE: &str = "http://javax.xml.XMLConstants/feature/secure-processing";
@@ -38,7 +38,10 @@ pub(super) fn emit<R: Read + Seek>(
     nonnull(1, l, c);
     let unknown = Builtin::Document(SaxNotRecognized);
     let unsupported = Builtin::Document(SaxNotSupported);
-    if owner != SchemaFactoryImpl && owner != ValidatorImpl {
+    if !matches!(
+        owner,
+        SchemaFactoryImpl | ValidatorImpl | ValidatorHandlerImpl
+    ) {
         throw(unknown, l, c);
         return;
     }
@@ -78,7 +81,7 @@ pub(super) fn emit<R: Read + Seek>(
             }
             c.push(W::End);
         }
-        if !factory && !set {
+        if owner == ValidatorImpl && !set {
             key_test(
                 "http://apache.org/xml/properties/dom/current-element-node",
                 l,
@@ -89,12 +92,30 @@ pub(super) fn emit<R: Read + Seek>(
         throw(unknown, l, c);
         return;
     }
+    if owner == ValidatorHandlerImpl {
+        key_test("http://xml.org/sax/features/namespace-prefixes", l, c);
+        if set {
+            c.extend([W::LocalGet(0), cast(class), W::LocalGet(2), store(class, 9)]);
+        } else {
+            field(class, 9, 0, c);
+        }
+        c.extend([W::Return, W::End]);
+    }
     for (key, slot) in [(SECURE, insecure), (POOL, ALLOW_HINTS)] {
         if factory && key == POOL && l.classes.target_release() == 8 {
             continue;
         }
         key_test(key, l, c);
-        if set {
+        if key == SECURE && owner != ValidatorImpl {
+            field(class, slot, 0, c);
+            let options = instance(SchemaOptions, l);
+            if set {
+                c.extend([cast(options), W::LocalGet(2), W::I32Eqz, store(options, 0)]);
+            } else {
+                self::insecure(l, c);
+                c.push(W::I32Eqz);
+            }
+        } else if set {
             if !factory && key == POOL {
                 field(class, slot, 0, c);
                 c.extend([W::LocalGet(2), W::I32Eq]);
@@ -169,12 +190,8 @@ pub(super) fn named_factory<R: Read + Seek>(
     c.push(W::Block(BlockType::Empty));
     let standard = "com.sun.org.apache.xerces.internal.jaxp.validation.XMLSchemaFactory";
     key_test(standard, l, c);
-    c.extend([
-        W::StructNewDefault(instance(SchemaFactoryImpl, l)),
-        W::LocalSet(3),
-        W::Br(1),
-        W::End,
-    ]);
+    factory(l, c);
+    c.extend([W::LocalSet(3), W::Br(1), W::End]);
     while let Some(name) = pending.pop() {
         if !seen.insert(name.clone()) {
             continue;
@@ -227,4 +244,45 @@ pub(super) fn named_factory<R: Read + Seek>(
     reject(ARGUMENT, l, c);
     c.push(W::LocalGet(3));
     Ok(vec![PAYLOAD])
+}
+
+// Share only the mutable secure-processing flag. Keeping the factory alive
+// here would also retain its application resolver and error handler.
+pub(super) fn factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    c.extend([
+        NONE,
+        NONE,
+        W::StructNewDefault(instance(SchemaOptions, l)),
+        W::I32Const(0),
+        NONE,
+        NONE,
+        W::StructNew(instance(SchemaFactoryImpl, l)),
+    ]);
+}
+fn insecure<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let options = instance(SchemaOptions, l);
+    c.extend([
+        cast(options),
+        W::StructGet {
+            struct_type_index: options,
+            field_index: 0,
+        },
+    ]);
+}
+
+// ValidatorHandler shares the factory setting. A Java 8 Validator instead
+// starts with the value captured when this schema was compiled.
+pub(super) fn finish_schema<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    field(class, FACTORY_INSECURE, 0, c);
+    if l.classes.target_release() == 8 {
+        field(class, FACTORY_INSECURE, 0, c);
+        insecure(l, c);
+    } else {
+        c.push(W::I32Const(0));
+    }
+    c.push(W::StructNew(instance(SchemaImpl, l)));
 }

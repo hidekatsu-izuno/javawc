@@ -79,6 +79,54 @@ pub(super) fn parameter<R: Read + Seek>(
     nonnull(1, linker, code);
     if write {
         super::super::nonnull_with(2, ARGUMENT, linker, code);
+        if !factory {
+            field(class, SHEET, 0, code);
+            code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+            let send = linker.import(Import::XmlStylesheetParameter);
+            let boolean = Builtin::Wrapper(crate::wasm::bytecode::boxing::Primitive::Boolean);
+            for (kind, ty) in [(1, Builtin::Number), (2, boolean)] {
+                let id = linker.classes.load_builtin(ty);
+                code.extend([
+                    W::LocalGet(2),
+                    W::RefTestNonNull(HeapType::Concrete(id)),
+                    W::If(BlockType::Empty),
+                ]);
+                field(class, SHEET, 0, code);
+                code.push(W::RefAsNonNull);
+                chars(1, false, linker, code)?;
+                code.extend([
+                    W::I32Const(kind),
+                    W::RefNull(crate::wasm::bytecode::arrays::ARRAY_HEAP),
+                    W::LocalGet(2),
+                ]);
+                if kind == 1 {
+                    code.push(W::Call(virtual_call(ty, "doubleValue", "()D", linker)?));
+                } else {
+                    code.extend([
+                        W::Call(virtual_call(ty, "booleanValue", "()Z", linker)?),
+                        W::F64ConvertI32S,
+                    ]);
+                }
+                code.extend([W::Call(send), W::Else]);
+            }
+            field(class, SHEET, 0, code);
+            code.push(W::RefAsNonNull);
+            chars(1, false, linker, code)?;
+            code.extend([
+                W::I32Const(0),
+                W::LocalGet(2),
+                W::Call(linker.object_to_string()?),
+                W::LocalSet(3),
+            ]);
+            chars(3, false, linker, code)?;
+            code.extend([
+                W::F64Const(0.0.into()),
+                W::Call(send),
+                W::End,
+                W::End,
+                W::End,
+            ]);
+        }
         remember(class, 3, PARAMETERS, linker, code)?;
     } else {
         field(class, PARAMETERS, 0, code);
@@ -115,17 +163,21 @@ pub(super) fn output<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     if write {
         code.extend([
+            W::LocalGet(1),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
             W::LocalGet(0),
             cast(class),
-            W::Call(linker.import(Import::XmlOptionsNew)),
+        ]);
+        field(class, SHEET, 0, code);
+        code.extend([
+            W::I32Const(0),
+            W::Call(linker.import(Import::XmlStylesheetOptions)),
             store(class, OPTIONS),
             W::LocalGet(0),
             cast(class),
             NONE,
             store(class, EXPLICIT),
-            W::LocalGet(1),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
             W::Return,
             W::End,
             W::LocalGet(1),
@@ -147,7 +199,7 @@ pub(super) fn output<R: Read + Seek>(
             )?),
             W::I32Eqz,
             W::BrIf(1),
-            W::LocalGet(0),
+            W::LocalGet(1),
             W::LocalGet(2),
             W::Call(virtual_call(
                 Builtin::Collections(C::Enumeration),
@@ -156,6 +208,18 @@ pub(super) fn output<R: Read + Seek>(
                 linker,
             )?),
             W::LocalTee(3),
+            // propertyNames includes inherited defaults. Only explicit
+            // entries override settings on the current Transformer.
+            W::Call(virtual_call(
+                MAP,
+                "containsKey",
+                "(Ljava/lang/Object;)Z",
+                linker,
+            )?),
+            W::I32Eqz,
+            W::BrIf(0),
+            W::LocalGet(0),
+            W::LocalGet(3),
             W::LocalGet(1),
             W::LocalGet(3),
             W::Call(virtual_call(PROPERTIES, "getProperty", GET, linker)?),
@@ -172,7 +236,20 @@ pub(super) fn output<R: Read + Seek>(
     } else {
         properties(class, 1, false, linker, code)?;
         let put = virtual_call(PROPERTIES, "setProperty", SET, linker)?;
-        for (k, v) in [
+        let get = virtual_call(
+            Builtin::Document(Transformer),
+            "getOutputProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            linker,
+        )?;
+        field(class, SHEET, 0, code);
+        code.extend([
+            W::Call(linker.import(Import::XmlStylesheetOutputMask)),
+            W::LocalSet(3),
+        ]);
+        // Defaults stay visible when a caller removes an explicit entry
+        // from the detached Properties returned by getOutputProperties.
+        for (key, value) in [
             ("method", "xml"),
             ("encoding", "UTF-8"),
             ("version", "1.0"),
@@ -181,15 +258,45 @@ pub(super) fn output<R: Read + Seek>(
             ("omit-xml-declaration", "no"),
             ("media-type", "text/xml"),
         ] {
-            code.extend([
-                W::LocalGet(1),
-                literal(k, linker),
-                literal(v, linker),
-                W::Call(put),
-                W::Drop,
-            ]);
+            code.extend([W::LocalGet(1), literal(key, linker)]);
+            if matches!(key, "method" | "media-type") {
+                code.extend([
+                    literal(
+                        if key == "method" {
+                            "text"
+                        } else {
+                            "text/plain"
+                        },
+                        linker,
+                    ),
+                    literal(value, linker),
+                    W::LocalGet(3),
+                    W::I32Const(tr::TEXT_DEFAULTS),
+                    W::I32And,
+                    W::TypedSelect(PAYLOAD),
+                ]);
+            } else {
+                code.push(literal(value, linker));
+            }
+            code.extend([W::Call(put), W::Drop]);
         }
         properties(class, 2, true, linker, code)?;
+        for (i, key) in tr::OUTPUT_KEYS.into_iter().enumerate() {
+            code.extend([
+                W::LocalGet(3),
+                W::I32Const(1 << i),
+                W::I32And,
+                W::If(BlockType::Empty),
+                W::LocalGet(2),
+                literal(key, linker),
+                W::LocalGet(0),
+                literal(key, linker),
+                W::Call(get),
+                W::Call(put),
+                W::Drop,
+                W::End,
+            ]);
+        }
         field(class, EXPLICIT, 0, code);
         code.extend([
             W::LocalTee(1),
@@ -203,5 +310,9 @@ pub(super) fn output<R: Read + Seek>(
             W::LocalGet(2),
         ]);
     }
-    Ok(vec![PAYLOAD; 2])
+    if write {
+        Ok(vec![PAYLOAD; 2])
+    } else {
+        Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+    }
 }

@@ -68,6 +68,17 @@ struct Row {
     cases: Vec<(i32, usize)>,
 }
 impl Row {
+    fn set_number(&mut self, number: Number) {
+        let (tag, bits) = match number {
+            Number::Int(v) => (1, v as i64),
+            Number::Long(v) => (2, v),
+            Number::Float(v) => (3, v as i64),
+            Number::Double(v) => (4, v as i64),
+        };
+        self.args[0] = tag;
+        self.args[1] = bits as i32;
+        self.args[2] = (bits >> 32) as i32;
+    }
     fn new(kind: Kind, opcode: i32) -> Self {
         Self {
             kind,
@@ -85,6 +96,24 @@ impl Row {
 }
 pub struct Table(Vec<Row>);
 impl Table {
+    /// A field ConstantValue uses exactly the operands of an ldc at the
+    /// same pool index, including the unmangled UTF-16 contents.
+    pub fn field_constant(class: &ClassFile, field: usize) -> Option<Self> {
+        use crate::java::classfile::Literal;
+        let index = class.fields.get(field)?.constant?;
+        let mut row = Row::new(Kind::LoadConstantInstruction, 0);
+        row.args[3] = i32::from(index);
+        match class.literal(index).ok()? {
+            Literal::Number(n) => row.set_number(n),
+            Literal::String(text) => {
+                row.args[0] = 5;
+                row.text.push(text);
+            }
+            Literal::Class(_) => return None,
+        }
+        Some(Self(vec![row]))
+    }
+
     pub fn read(
         class: &ClassFile,
         method: usize,
@@ -242,17 +271,7 @@ impl Table {
                     a[0] = dimensions.into()
                 }
                 Op::NewArray(_) => a[0] = code.bytes[pc + 1].into(),
-                Op::Constant(number) => {
-                    let (tag, bits) = match number {
-                        Number::Int(v) => (1, v as i64),
-                        Number::Long(v) => (2, v),
-                        Number::Float(v) => (3, v as i64),
-                        Number::Double(v) => (4, v as i64),
-                    };
-                    a[0] = tag;
-                    a[1] = bits as i32;
-                    a[2] = (bits >> 32) as i32;
-                }
+                Op::Constant(number) => row.set_number(number),
                 Op::String(text) => {
                     a[0] = 5;
                     row.text.push(text)
@@ -264,7 +283,7 @@ impl Table {
                 _ => {}
             }
             if kind == LoadConstantInstruction {
-                a[3] = if byte == 18 {
+                row.args[3] = if byte == 18 {
                     i32::from(code.bytes[pc + 1])
                 } else {
                     i32::from(u16::from_be_bytes([code.bytes[pc + 1], code.bytes[pc + 2]]))

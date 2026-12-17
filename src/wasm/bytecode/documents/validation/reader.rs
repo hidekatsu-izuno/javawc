@@ -16,22 +16,8 @@ pub(super) fn parse<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let sink = instance(SchemaEventSink, l);
     let reader = Builtin::Document(SaxReader);
-    let event = l.import(Import::XmlSchemaEvent);
-    c.extend([
-        W::RefNull(RefType::EXTERNREF.heap_type),
-        W::I32Const(START_DOCUMENT),
-        NONE,
-        NONE,
-        NONE,
-        NONE,
-        W::Call(event),
-        NONE,
-        W::I32Const(i32::from(validating)),
-        W::StructNew(sink),
-        W::LocalSet(SINK),
-    ]);
+    start(SINK, validating, l, c);
     // Both the factory and validator store their error handler in field 0.
     // Without one, recoverable parser errors also terminate validation.
     c.push(W::LocalGet(READER));
@@ -66,19 +52,65 @@ pub(super) fn parse<R: Read + Seek>(
             )?),
         ]);
     }
+    finish(READER, 1, SINK, 14, ERROR, l, c)
+}
+
+fn start<R: Read + Seek>(local: u32, validating: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let sink = instance(SchemaEventSink, l);
+    let event = l.import(Import::XmlSchemaEvent);
+    c.extend([
+        W::RefNull(RefType::EXTERNREF.heap_type),
+        W::I32Const(START_DOCUMENT),
+        NONE,
+        NONE,
+        NONE,
+        NONE,
+        W::Call(event),
+        NONE,
+        W::I32Const(i32::from(validating)),
+        W::StructNew(sink),
+        W::LocalSet(local),
+    ]);
+}
+
+// The application reader owns parsing and may filter or synthesize events.
+// Return the completed DOM handle, without parsing the input a second time.
+pub(in crate::wasm::bytecode::documents) fn transform<R: Read + Seek>(
+    reader: u32,
+    input: u32,
+    sink: u32,
+    result: u32,
+    error: Builtin,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    start(sink, false, l, c);
+    finish(reader, input, sink, result, error, l, c)
+}
+
+fn finish<R: Read + Seek>(
+    reader_local: u32,
+    input: u32,
+    local: u32,
+    result: u32,
+    error: Builtin,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let reader = Builtin::Document(SaxReader);
     for (method, desc) in [
         ("setContentHandler", "(Lorg/xml/sax/ContentHandler;)V"),
         ("setDTDHandler", "(Lorg/xml/sax/DTDHandler;)V"),
     ] {
         c.extend([
-            W::LocalGet(READER),
-            W::LocalGet(SINK),
+            W::LocalGet(reader_local),
+            W::LocalGet(local),
             W::Call(virtual_call(reader, method, desc, l)?),
         ]);
     }
     c.extend([
-        W::LocalGet(READER),
-        W::LocalGet(1),
+        W::LocalGet(reader_local),
+        W::LocalGet(input),
         W::Call(virtual_call(
             reader,
             "parse",
@@ -86,19 +118,19 @@ pub(super) fn parse<R: Read + Seek>(
             l,
         )?),
     ]);
-    field(sink, 0, SINK, c);
+    field(instance(SchemaEventSink, l), 0, local, c);
     c.extend([
         W::I32Const(END_DOCUMENT),
         NONE,
         NONE,
         NONE,
         NONE,
-        W::Call(event),
-        W::LocalTee(14),
+        W::Call(l.import(Import::XmlSchemaEvent)),
+        W::LocalTee(result),
         W::RefIsNull,
     ]);
-    reject(ERROR, l, c);
-    c.push(W::LocalGet(14));
+    reject(error, l, c);
+    c.push(W::LocalGet(result));
     Ok(())
 }
 

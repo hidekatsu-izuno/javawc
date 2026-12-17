@@ -1,4 +1,4 @@
-//! Java 25 SoundClip in a runtime with no playback device.
+//! AudioClip and Java 25 SoundClip in a runtime with no playback device.
 use super::{
     Body, concat,
     documents::virtual_call,
@@ -6,7 +6,7 @@ use super::{
     filesystem::path,
     link::Linker,
 };
-use crate::java::classfile::{FINAL, MethodRef, PUBLIC, STATIC};
+use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC};
 use anyhow::{Context, Result};
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
@@ -14,23 +14,48 @@ use wasm_encoder::{BlockType, Instruction as W, ValType};
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
     Clip,
+    AudioClip,
+    LegacyClip,
+    JavaSoundClip,
 }
 impl Class {
-    pub(super) const ALL: &[Self] = &[Self::Clip];
+    pub(super) const ALL: &[Self] = &[
+        Self::Clip,
+        Self::AudioClip,
+        Self::LegacyClip,
+        Self::JavaSoundClip,
+    ];
     pub(super) fn name(self) -> &'static str {
-        "javax/sound/SoundClip"
+        match self {
+            Self::Clip => "javax/sound/SoundClip",
+            Self::AudioClip => "java/applet/AudioClip",
+            Self::LegacyClip => "sun/applet/AppletAudioClip",
+            Self::JavaSoundClip => "com/sun/media/sound/JavaSoundAudioClip",
+        }
     }
     pub(super) fn since(self) -> u16 {
-        25
+        if self == Self::Clip { 25 } else { 8 }
     }
     pub(super) fn access(self) -> u16 {
-        PUBLIC | FINAL
+        if self == Self::AudioClip {
+            PUBLIC | ABSTRACT | INTERFACE
+        } else {
+            PUBLIC | FINAL
+        }
     }
     pub(super) fn parent(self) -> Builtin {
         Builtin::Object
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
-        vec![]
+        match self {
+            Self::Clip | Self::AudioClip => vec![],
+            Self::LegacyClip => vec![Builtin::SoundClip(Self::AudioClip)],
+            Self::JavaSoundClip => vec![
+                Builtin::SoundClip(Self::AudioClip),
+                Builtin::by_name("javax/sound/midi/MetaEventListener").unwrap(),
+                Builtin::by_name("javax/sound/sampled/LineListener").unwrap(),
+            ],
+        }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         &[]
@@ -40,33 +65,51 @@ impl Class {
 pub(super) enum Method {
     Create,
     Status,
-    Playback,
+    Playback(Class),
 }
 impl Method {
-    pub(super) fn signatures(_: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
-        [
+    pub(super) fn signatures(k: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let sound_clip = [
             ("createSoundClip", "(Ljava/io/File;)Ljavax/sound/SoundClip;"),
             ("canPlay", "()Z"),
             ("isPlaying", "()Z"),
-            ("play", "()V"),
-            ("loop", "()V"),
-            ("stop", "()V"),
-        ]
-        .into_iter()
+        ];
+        let playback = [("play", "()V"), ("loop", "()V"), ("stop", "()V")];
+        let listeners = [
+            ("meta", "(Ljavax/sound/midi/MetaMessage;)V"),
+            ("update", "(Ljavax/sound/sampled/LineEvent;)V"),
+        ];
+        (k == Class::Clip)
+            .then_some(sound_clip)
+            .into_iter()
+            .flatten()
+            .chain(playback)
+            .chain(
+                (k == Class::JavaSoundClip)
+                    .then_some(listeners)
+                    .into_iter()
+                    .flatten(),
+            )
     }
     pub(super) fn find(k: Class, n: &str, d: &str) -> Option<Self> {
         Self::signatures(k).find(|&s| s == (n, d))?;
         Some(match n {
             "createSoundClip" => Self::Create,
             "canPlay" | "isPlaying" => Self::Status,
-            _ => Self::Playback,
+            _ => Self::Playback(k),
         })
     }
     pub(super) fn since(self) -> u16 {
-        25
+        if let Self::Playback(k) = self {
+            k.since()
+        } else {
+            25
+        }
     }
     pub(super) fn access(self) -> u16 {
-        if matches!(self, Self::Create) {
+        if matches!(self, Self::Playback(Class::AudioClip)) {
+            PUBLIC | ABSTRACT
+        } else if matches!(self, Self::Create) {
             PUBLIC | STATIC
         } else {
             PUBLIC
@@ -113,7 +156,7 @@ impl Method {
                 locals.push(PAYLOAD);
             }
             Self::Status => c.push(W::I32Const(0)),
-            Self::Playback => {}
+            Self::Playback(_) => {}
         }
         c.push(W::End);
         Ok(Body::new(locals, c))

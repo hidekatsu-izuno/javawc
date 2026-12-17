@@ -147,10 +147,12 @@ pub(super) fn directory(class: u32, set: bool, code: &mut Vec<W<'static>>) {
 
 pub(super) fn start<R: Read + Seek>(
     class: u32,
+    stage: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
-    let (
+    let receiver = if stage { BUILDER } else { 0 };
+    let [
         command,
         argv,
         length,
@@ -164,7 +166,17 @@ pub(super) fn start<R: Read + Seek>(
         handle,
         cwd,
         cause,
-    ) = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    ] = std::array::from_fn(|i| 1 + i as u32 + if stage { PIPE_LOCALS.len() as u32 } else { 0 });
+    if stage {
+        // The launch body runs once per builder. Never carry an explicit
+        // environment or the argument cursor over to the next stage.
+        code.extend([
+            W::I32Const(0),
+            W::LocalSet(index),
+            W::RefNull(NULL_REF),
+            W::LocalSet(pairs),
+        ]);
+    }
     let objects = linker.classes.load(OBJECTS)?;
     let strings = linker.classes.load(STRINGS)?;
     let storage = linker.classes.reference_array().expect("reference arrays");
@@ -176,7 +188,7 @@ pub(super) fn start<R: Read + Seek>(
         "([Ljava/lang/Object;)[Ljava/lang/Object;",
         linker,
     )?;
-    field(class, COMMAND, 0, code);
+    field(class, COMMAND, receiver, code);
     code.extend([
         W::ArrayNewFixed {
             array_type_index: strings,
@@ -235,7 +247,7 @@ pub(super) fn start<R: Read + Seek>(
         W::End,
         W::End,
     ]);
-    field(class, ENVIRONMENT, 0, code);
+    field(class, ENVIRONMENT, receiver, code);
     code.extend([
         W::LocalTee(env),
         W::RefIsNull,
@@ -318,7 +330,7 @@ pub(super) fn start<R: Read + Seek>(
         W::LocalGet(pairs),
         W::RefCastNullable(ARRAY_HEAP),
     ]);
-    field(class, DIRECTORY, 0, code);
+    field(class, DIRECTORY, receiver, code);
     code.extend([
         W::LocalTee(cwd),
         W::RefIsNull,
@@ -345,7 +357,57 @@ pub(super) fn start<R: Read + Seek>(
             array_size: 0,
         },
         W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::ProcessStartWithDirectory)),
+    ]);
+    let redirect = linker
+        .classes
+        .load_builtin(Builtin::Process(Class::Redirect));
+    for slot in 3..6 {
+        field(class, slot, receiver, code);
+        code.extend([
+            W::LocalTee(part),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+        ]);
+        field(redirect, 0, part, code);
+        code.extend([
+            W::End,
+            W::LocalGet(part),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        field(redirect, 1, part, code);
+        code.extend([
+            W::LocalTee(part),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(part),
+            W::Call(virtual_call(
+                Builtin::File,
+                "toString",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::LocalSet(part),
+            W::End,
+            W::End,
+        ]);
+        super::super::resource::optional_chars(part, string, chars, code);
+    }
+    field(class, 6, receiver, code);
+    if stage {
+        code.extend([
+            W::LocalGet(PREVIOUS),
+            W::LocalGet(MORE),
+            W::Call(linker.import(Import::ProcessStartStage)),
+        ]);
+    } else {
+        code.push(W::Call(linker.import(Import::ProcessStartRedirected)));
+    }
+    code.extend([
         W::LocalSet(cause),
         W::LocalSet(message),
         W::LocalTee(handle),
@@ -382,6 +444,7 @@ pub(super) fn start<R: Read + Seek>(
     let child = linker.builtin_instance(Builtin::Process(Class::Child));
     let input = linker.builtin_instance(Builtin::Process(Class::Input));
     let output = linker.builtin_instance(Builtin::Process(Class::Output));
+    code.extend((0..CHILD_HANDLE).map(|_| W::RefNull(NULL_REF)));
     code.extend([
         W::LocalGet(handle),
         W::LocalGet(handle),
@@ -411,7 +474,7 @@ pub(super) fn start<R: Read + Seek>(
     ])
 }
 
-fn constructor<R: Read + Seek>(
+pub(super) fn constructor<R: Read + Seek>(
     class: u32,
     builtin: Builtin,
     descriptor: &str,
@@ -447,4 +510,205 @@ fn put(
         struct_type_index: class,
         field_index: member,
     });
+}
+
+const PROCESSES: u32 = 1;
+const COUNT: u32 = 2;
+const POS: u32 = 3;
+const BUILDER: u32 = 4;
+const PREVIOUS: u32 = 5;
+const FAILURE: u32 = 6;
+const MORE: u32 = 7;
+const CONNECTOR: u32 = 8;
+const PIPE_LOCALS: [ValType; 8] = [
+    PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+    HANDLE,
+    PAYLOAD,
+    ValType::I32,
+    PAYLOAD,
+];
+
+/// Validate redirections in launch order. Keep the same PIPE-typed marker
+/// on both builders, without exposing the native endpoint to guest code.
+fn connect<R: Read + Seek>(
+    class: u32,
+    input: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::concat::word;
+    let (slot, method, detail) = if input {
+        (
+            3,
+            "redirectInput",
+            "builder redirectInput() must be PIPE except for the first builder: ",
+        )
+    } else {
+        (
+            4,
+            "redirectOutput",
+            "builder redirectOutput() must be PIPE except for the last builder: ",
+        )
+    };
+    let pipe = l.object_constant(Builtin::Process(Class::Redirect), "PIPE");
+    let getter = virtual_call(
+        Builtin::Process(Class::Builder),
+        method,
+        "()Ljava/lang/ProcessBuilder$Redirect;",
+        l,
+    )?;
+    c.extend([
+        W::LocalGet(if input { POS } else { MORE }),
+        W::If(BlockType::Empty),
+        W::Call(l.initialize(pipe.owner)),
+        W::LocalGet(BUILDER),
+        W::Call(getter),
+        W::GlobalGet(pipe.index),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_detail(
+        l.exception(Builtin::IllegalArgumentException),
+        [
+            W::Call(word(detail, l)),
+            W::LocalGet(BUILDER),
+            W::Call(getter),
+            W::Call(virtual_call(
+                Builtin::Object,
+                "toString",
+                "()Ljava/lang/String;",
+                l,
+            )?),
+            W::Call(l.concatenate_strings(2)),
+        ],
+        c,
+    );
+    c.push(W::End);
+    if !input {
+        c.extend([
+            W::I32Const(0),
+            W::RefNull(NULL_REF),
+            W::StructNew(l.builtin_instance(Builtin::Process(Class::Target))),
+            W::LocalSet(CONNECTOR),
+        ]);
+    }
+    c.extend([
+        W::LocalGet(BUILDER),
+        cast(class),
+        W::LocalGet(CONNECTOR),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: slot,
+        },
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn pipeline<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let list = l.builtin_instance(LIST_IMPL);
+    let init = constructor(list, LIST_IMPL, "(I)V", l)?;
+    let child = l.builtin_instance(Builtin::Process(Class::Child));
+    let get = virtual_call(LIST_CLASS, "get", "(I)Ljava/lang/Object;", l)?;
+    nonnull(0, l, c);
+    c.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(LIST_CLASS, "size", INT, l)?),
+        W::LocalSet(COUNT),
+        l.new_object(list),
+        W::LocalTee(PROCESSES),
+        W::LocalGet(COUNT),
+        W::Call(init),
+    ]);
+    exceptions::open_catch(c);
+    c.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(POS),
+        W::LocalGet(COUNT),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(0),
+        W::LocalGet(POS),
+        W::Call(get),
+        W::LocalSet(BUILDER),
+    ]);
+    nonnull(BUILDER, l, c);
+    c.extend([
+        W::LocalGet(BUILDER),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::ClassCastException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalGet(COUNT),
+        W::I32LtU,
+        W::LocalSet(MORE),
+    ]);
+    connect(class, true, l, c)?;
+    connect(class, false, l, c)?;
+    let mut locals = PIPE_LOCALS.to_vec();
+    locals.extend(start(class, true, l, c)?);
+    c.push(W::LocalSet(FAILURE));
+    field(child, CHILD_HANDLE, FAILURE, c);
+    c.extend([
+        W::LocalSet(PREVIOUS),
+        W::LocalGet(PROCESSES),
+        W::LocalGet(FAILURE),
+        W::Call(virtual_call(LIST_IMPL, "add", "(Ljava/lang/Object;)Z", l)?),
+        W::Drop,
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(POS),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(PROCESSES),
+        W::Return,
+    ]);
+    exceptions::close_catch(c);
+    // Kill and reap all stages started by this call before rethrowing.
+    c.extend([
+        W::LocalSet(FAILURE),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(POS),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(PROCESSES),
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(POS),
+        W::Call(get),
+        W::LocalSet(BUILDER),
+    ]);
+    field(child, CHILD_HANDLE, BUILDER, c);
+    c.extend([
+        W::RefAsNonNull,
+        W::I32Const(abi::ABORT_STAGE),
+        W::Call(l.import(Import::ProcessAction)),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(FAILURE),
+        W::Throw(TAG),
+    ]);
+    Ok(locals)
 }

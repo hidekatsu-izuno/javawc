@@ -1,0 +1,8 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:fmt="http://java.sun.com/jsp/jstl/fmt" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page session="false" contentType="text/plain;charset=UTF-8"/>
+  <fmt:setTimeZone value="${param.zone}" var="chosen" scope="request"/>
+  <fmt:setTimeZone value="${null}" var="fallback"/>
+  <jsp:text>${chosen.ID}:${chosen.rawOffset}:${fallback.ID}</jsp:text>
+  <c:catch var="failure"><c:set target="${chosen}" property="rawOffset" value="${3600000}"/></c:catch>
+  <jsp:text>|${not empty failure}:${requestScope.chosen.rawOffset}</jsp:text>
+</jsp:root>

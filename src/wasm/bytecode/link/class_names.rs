@@ -26,6 +26,17 @@ pub(super) fn finalize<R: Read + Seek>(linker: &mut Linker<R>, definitions: &mut
     // Only a genuine lookup miss goes through findClass. A present but
     // unloadable class has its own definition frames and loader exception.
     let mut absent = Vec::new();
+    if let Some(&find) = linker.indices.get(&Task::AgentClassLookup) {
+        absent.extend([
+            W::Block(BlockType::Empty),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::Call(find),
+            W::BrOnNull(0),
+            W::Return,
+            W::End,
+        ]);
+    }
     for scope in resource::delegation::archive_scopes(linker) {
         let function =
             linker.indices[&Task::LoaderStep(resource::delegation::Step::NotFound(scope))];

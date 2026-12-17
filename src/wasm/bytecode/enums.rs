@@ -165,7 +165,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
             Some(super::language::management::telemetry::attributes::TYPES),
         super::language::management::telemetry::signals::SEVERITY =>
             Some(super::language::management::telemetry::signals::LEVELS),
+        super::class_file::handles::KIND => Some(super::class_file::handles::NAMES),
         Builtin::CdiSpi(class) => super::cdi::spi::object_constants(class),
+        Builtin::WebSocket(super::websocket::Class::CloseReasonCloseCodes) => Some(super::websocket::CODES),
         Builtin::CdiEvent(super::cdievent::Class::Reception)=>Some(&["IF_EXISTS","ALWAYS"]),
         Builtin::CdiEvent(super::cdievent::Class::TransactionPhase)=>Some(&["IN_PROGRESS","BEFORE_COMPLETION","AFTER_COMPLETION","AFTER_FAILURE","AFTER_SUCCESS"]),
         Builtin::Opcodes(kind) => Some(super::opcodes::constants(kind)),
@@ -204,10 +206,18 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::ZonedDateTime(super::zoned_date_time::Class::FormatStyle) => {
             Some(crate::wasm::archive_runtime::zoned_date_time::FORMAT_STYLES)
         }
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::SignStyle) => {
+            Some(crate::wasm::archive_runtime::zoned_date_time::SIGN_STYLES)
+        }
+        Builtin::ZonedDateTime(super::zoned_date_time::Class::TimeDefinition) => {
+            Some(super::zoned_date_time::TIME_DEFINITIONS)
+        }
         Builtin::ZonedDateTime(super::zoned_date_time::Class::ResolverStyle) => {
             Some(crate::wasm::archive_runtime::zoned_date_time::RESOLVERS)
         }
         Builtin::ChronoUnit => Some(crate::wasm::archive_runtime::chrono::Unit::NAMES),
+        Builtin::IsoField => Some(super::chrono::iso_field::CONSTANTS),
+        Builtin::JulianField => Some(super::chrono::julian::CONSTANTS),
         Builtin::IsoDateUnit => Some(super::chrono::week_unit::CONSTANTS),
         Builtin::SystemLogging(super::logging::system::Class::Level) => {
             Some(super::logging::system::LEVELS)
@@ -256,7 +266,13 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Concurrent(concurrent::Class::FutureState) if release >= 19 => {
             Some(&concurrent::future_state::NAMES)
         }
+        Builtin::Process(super::process::Class::Kind) => Some(&["PIPE", "INHERIT", "READ", "WRITE", "APPEND"]),
         Builtin::Concurrent(concurrent::Class::TimeUnit) => Some(&concurrent::time_unit::NAMES),
+        Builtin::Language(super::language::Class::WalkerOption) if release >= 22 => Some(&["RETAIN_CLASS_REFERENCE", "DROP_METHOD_INFO", "SHOW_REFLECT_FRAMES", "SHOW_HIDDEN_FRAMES"]),
+        Builtin::Language(super::language::Class::WalkerOption) if release >= 9 => Some(&["RETAIN_CLASS_REFERENCE", "SHOW_REFLECT_FRAMES", "SHOW_HIDDEN_FRAMES"]),
+        Builtin::Language(super::language::Class::UnicodeScript) => {
+            Some(crate::java::identifier::script::names(release))
+        }
         Builtin::ThreadState => Some(&super::threads::STATES),
         Builtin::Streams(super::streams::Class::Characteristics) => {
             Some(super::streams::CHARACTERISTICS)

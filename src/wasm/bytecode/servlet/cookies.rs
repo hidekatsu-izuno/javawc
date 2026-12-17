@@ -219,6 +219,11 @@ fn get_attribute<R: Read + Seek>(
         exceptions::check_nonnull(code, 1, linker.exception(Builtin::NullPointerException));
         code.push(W::Drop);
     }
+    if matches!(attribute, Some(Attribute::Secure | Attribute::HttpOnly)) {
+        // A missing attribute returns null. Use the non-null empty string
+        // as the receiver of equals, matching Cookie's flag semantics.
+        code.push(W::Call(word("", linker)));
+    }
     code.extend([W::LocalGet(0), cast(class)]);
     code.push(attribute.map_or(W::LocalGet(1), |attribute| {
         W::Call(word(attribute.name(), linker))
@@ -249,7 +254,7 @@ fn get_attribute<R: Read + Seek>(
             ]);
         }
         Some(Attribute::Secure | Attribute::HttpOnly) => {
-            code.extend([W::Call(word("", linker)), W::Call(linker.string_equals())]);
+            code.push(W::Call(linker.string_equals()));
         }
         _ => {}
     }

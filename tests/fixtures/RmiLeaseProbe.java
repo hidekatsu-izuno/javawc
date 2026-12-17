@@ -8,11 +8,18 @@ public class RmiLeaseProbe {
             java.io.Serializable {
         private static final long serialVersionUID = 1L;
         static boolean connected;
+        static boolean capture;
+        static java.net.Socket initial;
 
         public java.net.Socket createSocket(String host, int port) throws java.io.IOException {
             if (!"127.0.0.2".equals(host)) throw new java.io.IOException("wrong advertised host");
             connected = true;
-            return new java.net.Socket("127.0.0.1", port);
+            java.net.Socket socket = new java.net.Socket("127.0.0.1", port);
+            if (capture) {
+                capture = false;
+                initial = socket;
+            }
+            return socket;
         }
         public boolean equals(Object other) { return other instanceof Route; }
         public int hashCode() { return 42; }
@@ -41,8 +48,24 @@ public class RmiLeaseProbe {
     }
 
     private static void useReferences(Registry registry, String mode, boolean routed) throws Exception {
+        Route.capture = "reconnect".equals(mode);
         Service first = (Service) registry.lookup("service");
         if (routed && !Route.connected) throw new AssertionError("no DGC connection during lookup");
+        if ("reconnect".equals(mode)) {
+            // Interrupt the initial dirty connection. Call the same stub after
+            // the failed half-life renewal, before the original lease expires.
+            Route.initial.close();
+            Thread.sleep(2800);
+            if (first.released()) throw new AssertionError("released before retry");
+            Service[] children = first.children();
+            // Both the initial 4 s lease and a single replacement would
+            // expire during this interval without continued renewals.
+            Thread.sleep(5500);
+            if (first.released() || children[0].released())
+                throw new AssertionError("lease lost after disconnect");
+            System.out.println("reconnected");
+            return;
+        }
         Service second = (Service) registry.lookup("service");
         if (!first.equals(second)) throw new AssertionError("different endpoints");
         System.out.println("initial=" + first.released());

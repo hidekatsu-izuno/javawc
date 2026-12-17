@@ -1,6 +1,9 @@
 //! Release-specific Unicode properties from OpenJDK's Character tables.
 
 mod loop_table;
+mod emoji;
+pub mod block;
+pub mod script;
 pub use loop_table::compile as compile_loop_table;
 
 #[derive(Clone, Copy)]
@@ -25,6 +28,22 @@ pub enum CharacterProperty {
     Directionality,
     NumericValue,
     DigitValue,
+    UnicodeScript,
+    UnicodeBlock,
+    Emoji,
+    EmojiPresentation,
+    EmojiModifier,
+    EmojiModifierBase,
+    EmojiComponent,
+    ExtendedPictographic,
+}
+
+// tools/regex-blocks.py and tools/RegexEmoji.java use 24-bit range
+// starts followed by the corresponding one-byte property.
+fn lookup_property(table: &[u8], point: u32) -> u8 {
+    let records = table.as_chunks::<4>().0;
+    let i = records.partition_point(|r| u32::from_be_bytes(*r) >> 8 <= point);
+    records[i - 1][3]
 }
 
 /// Returns a bit mask for identifier start (1) and part (2).
@@ -42,6 +61,11 @@ pub fn character_property(code_point: i32, release: i32, property: i32, radix: i
     let (flags, numeric) = character_data(code_point, release);
     match property {
         0..=14 => ((flags >> property) & 1) as i32,
+        p if (CharacterProperty::Emoji as i32..=CharacterProperty::ExtendedPictographic as i32).contains(&p) => {
+            (emoji::flags(code_point, release) >> (p - CharacterProperty::Emoji as i32)) & 1
+        }
+        p if p == CharacterProperty::UnicodeBlock as i32 => block::of(code_point, release),
+        p if p == CharacterProperty::UnicodeScript as i32 => script::of(code_point, release),
         p if p == CharacterProperty::Type as i32 => ((flags >> 15) & 31) as i32,
         p if p == CharacterProperty::Directionality as i32 => ((flags >> 20) & 31) as i32 - 1,
         p if p == CharacterProperty::NumericValue as i32 => numeric,

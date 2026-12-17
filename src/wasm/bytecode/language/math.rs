@@ -333,3 +333,95 @@ pub(super) fn multiply_high(signed: bool, code: &mut Vec<W<'static>>) -> [ValTyp
     }
     [ValType::I64; 3]
 }
+
+pub(super) fn clamp<R: std::io::Read + std::io::Seek>(
+    ty: super::Primitive,
+    class: u32,
+    linker: &mut super::Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> anyhow::Result<()> {
+    use super::{Builtin, MethodRef, Primitive::*, exceptions};
+    use crate::wasm::bytecode::concat;
+    let error = linker.exception(Builtin::IllegalArgumentException);
+    let float = matches!(ty, Float | Double);
+    let wrapper = ty.wrapper();
+    if float {
+        for (slot, message) in [(1, "min is NaN"), (2, "max is NaN")] {
+            code.extend([
+                W::LocalGet(slot),
+                W::LocalGet(slot),
+                if ty == Double { W::F64Ne } else { W::F32Ne },
+                W::If(BlockType::Empty),
+            ]);
+            exceptions::throw_new_with_message(error, W::Call(concat::word(message, linker)), code);
+            code.push(W::End);
+        }
+    }
+    code.extend([W::LocalGet(1), W::LocalGet(2)]);
+    if float {
+        // Wrapper.compare also orders negative zero before positive zero.
+        let compare = linker.call(
+            class,
+            &MethodRef {
+                class: wrapper.into(),
+                name: "compare".into(),
+                descriptor: format!("({0}{0})I", ty.descriptor()),
+            },
+            false,
+        )?;
+        code.extend([W::Call(compare), W::I32Const(0), W::I32GtS]);
+    } else {
+        code.push(if ty == Long { W::I64GtS } else { W::I32GtS });
+    }
+    code.push(W::If(BlockType::Empty));
+    let text = linker.call(
+        class,
+        &MethodRef {
+            class: wrapper.into(),
+            name: "toString".into(),
+            descriptor: format!("({})Ljava/lang/String;", ty.descriptor()),
+        },
+        false,
+    )?;
+    exceptions::throw_new_with_detail(
+        error,
+        [
+            W::LocalGet(1),
+            W::Call(text),
+            W::Call(concat::word(" > ", linker)),
+            W::LocalGet(2),
+            W::Call(text),
+            W::Call(linker.concatenate_strings(3)),
+        ],
+        code,
+    );
+    code.push(W::End);
+    if float {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            if ty == Double { W::F64Max } else { W::F32Max },
+            W::LocalGet(2),
+            if ty == Double { W::F64Min } else { W::F32Min },
+        ]);
+    } else {
+        for (slot, op) in [(1, W::I64LtS), (2, W::I64GtS)] {
+            code.extend([W::LocalGet(0), W::LocalGet(slot)]);
+            if ty == Int {
+                code.push(W::I64ExtendI32S);
+            }
+            code.extend([
+                op,
+                W::If(BlockType::Empty),
+                W::LocalGet(slot),
+                W::Return,
+                W::End,
+            ]);
+        }
+        code.push(W::LocalGet(0));
+        if ty == Int {
+            code.push(W::I32WrapI64);
+        }
+    }
+    Ok(())
+}

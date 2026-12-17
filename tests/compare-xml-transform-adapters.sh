@@ -4,7 +4,10 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-probes=(XmlTransformAdaptersProbe XmlTransformStaxProbe)
+probes=(OpenJdkXsltIssues XmlLiteralStylesheetProbe XmlTransformAdaptersProbe XmlTransformStaxProbe XmlStylesheetProbe)
+javac --release 8 -Xlint:-options -d "$work/OpenJdkXsltIssues" tests/fixtures/OpenJdkXsltIssues.java
+javac --release 8 -Xlint:-options -d "$work/XmlLiteralStylesheetProbe" tests/fixtures/XmlLiteralStylesheetProbe.java
+javac --release 8 -Xlint:-options -d "$work/XmlStylesheetProbe" tests/fixtures/XmlStylesheetProbe.java
 javac --release 11 -d "$work/XmlTransformAdaptersProbe" tests/fixtures/XmlTransformAdaptersProbe.java
 javac --release 8 -Xlint:-options -d "$work/XmlTransformStaxProbe" tests/fixtures/XmlTransformStaxProbe.java
 for probe in "${probes[@]}"; do

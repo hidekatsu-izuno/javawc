@@ -1293,6 +1293,14 @@ impl ClassFile {
         self.pool.unlinked_class(index)
     }
 
+    /// Class constants used to bound explicit management interface lookup.
+    pub(crate) fn referenced_classes(&self) -> impl Iterator<Item = String> + '_ {
+        self.pool.entries.iter().filter_map(|entry| match entry {
+            Constant::Class(index) => self.pool.text_ref(*index).ok().map(Cow::into_owned),
+            _ => None,
+        })
+    }
+
     /// Conservative check for directly referenced classes and reflective
     /// construction through Class.newInstance, which needs no Constructor.
     pub(crate) fn may_instantiate_any(&self, targets: &[&str]) -> bool {

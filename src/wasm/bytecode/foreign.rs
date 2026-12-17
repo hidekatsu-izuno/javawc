@@ -7,6 +7,7 @@ mod arena;
 mod array_copy;
 mod cleanup;
 mod descriptor;
+mod linkage;
 mod descriptor_text;
 mod descriptor_type;
 mod diagnostics;
@@ -82,10 +83,18 @@ pub(super) enum Class {
     AutoCleanup,
     LiveEntry,
     SegmentSplit,
+    NativeLinker, NativeLinkerImpl, LinkOption, OptionImpl, Lookup, LookupChain, EmptyLookup,
 }
 impl Class {
     pub(super) fn name(self) -> &'static str {
         match self {
+            NativeLinker => "java/lang/foreign/Linker",
+            LinkOption => "java/lang/foreign/Linker$Option",
+            Lookup => "java/lang/foreign/SymbolLookup",
+            NativeLinkerImpl => "javawc/internal/GuestLinker",
+            OptionImpl => "javawc/internal/LinkOption",
+            LookupChain => "javawc/internal/LookupChain",
+            EmptyLookup => "javawc/internal/EmptyLookup",
             Arena => "java/lang/foreign/Arena",
             Allocator => "java/lang/foreign/SegmentAllocator",
             ArenaImpl => "javawc/internal/Arena",
@@ -122,15 +131,19 @@ impl Class {
     }
     pub(super) fn access(self) -> u16 {
         match self {
-            Segment | Layout | Value | Of(_) | Scope | Arena | Allocator | Padding | Sequence
+            NativeLinker | LinkOption | Lookup | Segment | Layout | Value | Of(_) | Scope | Arena | Allocator | Padding | Sequence
             | Struct | Union | Group | Path | Descriptor | Address => PUBLIC | INTERFACE | ABSTRACT,
             Heap | Impl(_) | HeapScope | ArenaImpl | SliceAllocator | PaddingImpl
             | SequenceImpl | StructImpl | UnionImpl | PathImpl | DescriptorImpl | AddressImpl
-            | AddressEntry | CleanupEntry | AutoCleanup | LiveEntry | SegmentSplit => FINAL,
+            | AddressEntry | CleanupEntry | AutoCleanup | LiveEntry | SegmentSplit | NativeLinkerImpl | OptionImpl | LookupChain | EmptyLookup => FINAL,
         }
     }
     pub(super) fn interfaces(self) -> &'static [Builtin] {
         match self {
+            NativeLinker | LinkOption | Lookup => &[],
+            NativeLinkerImpl => &[Builtin::Foreign(NativeLinker)],
+            OptionImpl => &[Builtin::Foreign(LinkOption)],
+            LookupChain | EmptyLookup => &[Builtin::Foreign(Lookup)],
             Segment | Layout | Scope | Allocator | Path | Descriptor | AddressEntry
             | CleanupEntry | LiveEntry => &[],
             AutoCleanup => &[Builtin::Sam(super::sam::RUNNABLE)],
@@ -180,6 +193,8 @@ impl Class {
             PaddingImpl => &[ValType::I64, ValType::I64, PAYLOAD],
             AddressImpl => &[ValType::I64, ValType::I32, PAYLOAD, PAYLOAD],
             CleanupEntry => &[PAYLOAD; 3],
+            OptionImpl => &[ValType::I32; 2],
+            LookupChain => &[PAYLOAD; 2],
             SegmentSplit => elements::FIELDS,
             LiveEntry | AddressEntry => &[PAYLOAD, PAYLOAD],
             DescriptorImpl => &[PAYLOAD, PAYLOAD],
@@ -249,6 +264,7 @@ pub(super) enum Method {
     AddressIoOp(address_io::Op),
     AddressLayoutOp(address_layout::Op),
     DescriptorOp(descriptor::Op),
+    Linkage(linkage::Op),
 }
 impl Method {
     runtime_methods! {
@@ -313,11 +329,13 @@ impl Method {
             .chain(address_io::Op::operation_signatures(class))
             .chain(address_layout::Op::operation_signatures(class))
             .chain(descriptor::Op::operation_signatures(class))
+            .chain(linkage::Op::operation_signatures(class))
             .chain(sequence::Op::operation_signatures(class))
             .chain(strings::Op::operation_signatures(class))
             .chain(allocate_from::entries(class).map(|(n, d, _)| (n, d)))
     }
     pub(super) fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
+        if let Some(op) = linkage::Op::operation(class, name, descriptor) { return Some(Self::Linkage(op)); }
         if let Some((_, _, op)) =
             group::entries(class).find(|(n, d, _)| *n == name && *d == descriptor)
         {
@@ -417,6 +435,7 @@ impl Method {
             Self::AddressIoOp(op) => op.access(),
             Self::AddressLayoutOp(op) => op.access(),
             Self::DescriptorOp(op) => op.access(),
+            Self::Linkage(op) => op.access(),
             Self::GroupOp(op) => op.access(),
             Self::AllocateFrom(op) => op.access(),
             Self::Abstract => PUBLIC | ABSTRACT,
@@ -462,6 +481,7 @@ impl Method {
             Self::ReinterpretOp(op) => locals = op.emit(class, linker, c)?,
             Self::AddressIoOp(op) => locals = op.emit(class, linker, c)?,
             Self::AddressLayoutOp(op) => locals = op.emit(class, linker, c)?,
+            Self::Linkage(op) => locals = op.emit(class, linker, c)?,
             Self::DescriptorOp(op) => locals = op.emit(class, linker, c)?,
             Self::GroupOp(op) => locals = op.emit(class, linker, c)?,
             Self::Prefix => locals = slicing::prefix(linker, c)?,

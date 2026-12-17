@@ -96,9 +96,17 @@ pub(super) fn add<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     if dynamic {
-        // Finish with an empty grammar for an unresolved root. The normal
-        // validation path reports a recoverable undeclared-element error.
-        c.push(W::Br(2));
+        // The host distinguishes a required schema from a lax wildcard.
+        // Resume the request loop without parsing a null LSInput.
+        c.extend([
+            W::I32Const(7),
+            W::LocalSet(pending),
+            W::RefNull(RefType::EXTERNREF.heap_type),
+            W::LocalSet(source),
+            NONE,
+            W::LocalSet(system),
+            W::Br(1),
+        ]);
     } else {
         report(class, 0, None, l, c)?;
     }

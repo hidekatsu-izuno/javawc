@@ -1,0 +1,10 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:x="http://java.sun.com/jsp/jstl/xml" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <c:set var="style"><jsp:text><![CDATA[<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+    <xsl:output method="text"/><xsl:param name="prefix"/>
+    <xsl:template match="/"><xsl:for-each select="r/a">
+      <xsl:value-of select="concat($prefix, position(), ':', .)"/>
+    </xsl:for-each></xsl:template></xsl:stylesheet>]]></jsp:text></c:set>
+  <c:set var="input"><jsp:text><![CDATA[<r><a>A &amp; B</a><a>2</a></r>]]></jsp:text></c:set>
+  <x:transform doc="${input}" xslt="${style}"><x:param name="prefix"><jsp:text> # </jsp:text></x:param></x:transform>
+</jsp:root>

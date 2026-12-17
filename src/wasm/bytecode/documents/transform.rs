@@ -47,6 +47,7 @@ pub(super) const SYSTEM_ID: u32 = 2;
 pub(super) const PUBLIC_ID: u32 = 3;
 pub(super) const ENCODING: u32 = 4;
 
+const SHEET: u32 = 5;
 const OPTIONS: u32 = 0;
 const RESOLVER: u32 = 1;
 const LISTENER: u32 = 2;
@@ -72,6 +73,8 @@ pub(super) enum Op {
     ImmutableId,
     Factory(u8),
     NewTransformer,
+    CompileSheet(bool),
+    Instantiate(bool),
     Stylesheet,
     Get(u32),
     Set(u32, bool),
@@ -172,6 +175,8 @@ impl Op {
         (XmlStreamWriter, "setNamespaceContext", "(Ljavax/xml/namespace/NamespaceContext;)V") => Self::Abstract,
         (XmlStreamWriter, "getNamespaceContext", "()Ljavax/xml/namespace/NamespaceContext;") => Self::Abstract,
         (XmlStreamWriter, "getProperty", "(Ljava/lang/String;)Ljava/lang/Object;") => Self::Abstract,
+        (TemplatesImpl,"newTransformer","()Ljavax/xml/transform/Transformer;")=>Self::Instantiate(false),
+        (TemplatesImpl,"getOutputProperties","()Ljava/util/Properties;")=>Self::Instantiate(true),
         (Templates, "newTransformer", "()Ljavax/xml/transform/Transformer;") => Self::Abstract,
         (Templates, "getOutputProperties", "()Ljava/util/Properties;") => Self::Abstract,
         (SaxTransformFactory, "newTransformerHandler", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/sax/TransformerHandler;") => Self::Stylesheet,
@@ -209,8 +214,8 @@ impl Op {
         (TransformFactory, "newDefaultInstance", "()Ljavax/xml/transform/TransformerFactory;") => Self::Factory(1),
         (TransformFactory, "newInstance", "(Ljava/lang/String;Ljava/lang/ClassLoader;)Ljavax/xml/transform/TransformerFactory;") => Self::Factory(2),
         (TransformFactory, "newTransformer", "()Ljavax/xml/transform/Transformer;") => Self::NewTransformer,
-        (TransformFactory, "newTransformer", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Transformer;") => Self::Stylesheet,
-        (TransformFactory, "newTemplates", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Templates;") => Self::Stylesheet,
+        (TransformFactory, "newTransformer", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Transformer;") => Self::CompileSheet(false),
+        (TransformFactory, "newTemplates", "(Ljavax/xml/transform/Source;)Ljavax/xml/transform/Templates;") => Self::CompileSheet(true),
         (TransformFactory, "getFeature", "(Ljava/lang/String;)Z") => Self::Feature(false),
         (TransformFactory, "setFeature", "(Ljava/lang/String;Z)V") => Self::Feature(true),
         (Transformer, "transform", "(Ljavax/xml/transform/Source;Ljavax/xml/transform/Result;)V") => Self::Run,
@@ -314,12 +319,16 @@ impl Op {
                 return settings::parameter(class, owner == TransformFactory, write, linker, code);
             }
             Self::Output(write) => return settings::output(class, write, linker, code),
-            Self::Clear => code.extend([
-                W::LocalGet(0),
-                cast(class),
-                NONE,
-                store(class, settings::PARAMETERS),
-            ]),
+            Self::Clear => {
+                field(class, SHEET, 0, code);
+                code.extend([
+                    W::Call(linker.import(Import::XmlStylesheetClear)),
+                    W::LocalGet(0),
+                    cast(class),
+                    NONE,
+                    store(class, settings::PARAMETERS),
+                ]);
+            }
             Self::Located(cause) => {
                 set(class, exceptions::DETAIL_FIELD, 0, 1, code);
                 set(class, errors::LOCATOR, 0, 2, code);
@@ -375,7 +384,31 @@ impl Op {
                 code.push(W::Call(linker.import(Import::XmlOptionsNew)));
                 field(class, 0, 0, code);
                 field(class, 1, 0, code);
-                code.extend([NONE, NONE, W::StructNew(instance(TransformerImpl, linker))]);
+                code.extend([
+                    NONE,
+                    NONE,
+                    NO_HANDLE,
+                    W::StructNew(instance(TransformerImpl, linker)),
+                ]);
+            }
+            Self::CompileSheet(templates) => return stylesheet(class, templates, linker, code),
+            Self::Instantiate(properties) => {
+                field(class, 0, 0, code);
+                code.extend([
+                    W::RefAsNonNull,
+                    W::Call(linker.import(Import::XmlStylesheetInstance)),
+                    W::LocalSet(1),
+                ]);
+                transformer(class, 1, 1, linker, code);
+                if properties {
+                    code.push(W::Call(virtual_call(
+                        Builtin::Document(Transformer),
+                        "getOutputProperties",
+                        "()Ljava/util/Properties;",
+                        linker,
+                    )?));
+                }
+                return Ok(vec![EXTERN]);
             }
             Self::Stylesheet => throw(CONFIGURATION, linker, code),
             Self::Get(index) => field(class, index, 0, code),
@@ -459,10 +492,11 @@ impl Op {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Reset => {
+                code.extend([W::LocalGet(0), cast(class)]);
+                field(class, SHEET, 0, code);
                 code.extend([
-                    W::LocalGet(0),
-                    cast(class),
-                    W::Call(linker.import(Import::XmlOptionsNew)),
+                    W::I32Const(1),
+                    W::Call(linker.import(Import::XmlStylesheetOptions)),
                     store(class, OPTIONS),
                 ]);
                 for index in [RESOLVER, LISTENER, settings::EXPLICIT, settings::PARAMETERS] {
@@ -798,7 +832,13 @@ pub(super) fn parse_input<R: Read + Seek>(
         code.extend([W::LocalGet(buffer), W::RefAsNonNull]);
         field(class, 0, 0, code);
         field(class, 2, 0, code);
-        code.extend([W::RefIsNull, W::I32Eqz, W::I32Const(doc::PARSE_SCHEMA_LOCATIONS), W::I32Mul, W::I32Or]);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32Const(doc::PARSE_SCHEMA_LOCATIONS),
+            W::I32Mul,
+            W::I32Or,
+        ]);
         chars(encoding, true, linker, code)?;
         chars(uri, true, linker, code)?;
         if supplied {
@@ -828,14 +868,33 @@ pub(super) fn parse_input<R: Read + Seek>(
     }
     code.push(W::End);
     field(class, 2, 0, code);
-    code.extend([W::LocalTee(resolver), W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty),
-        W::LocalGet(buffer), W::RefAsNonNull]);
+    code.extend([
+        W::LocalTee(resolver),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(buffer),
+        W::RefAsNonNull,
+    ]);
     field(instance(SchemaImpl, linker), 0, resolver, code);
     code.push(W::RefAsNonNull);
     // Reuse the encoding local once the input has been decoded.
-    if input_source { field(source, PUBLIC_ID, 1, code); } else { code.push(NONE); }
+    if input_source {
+        field(source, PUBLIC_ID, 1, code);
+    } else {
+        code.push(NONE);
+    }
     code.push(W::LocalSet(encoding));
-    super::validation::check(class, true, input + 2, input + 3, input + 9, (encoding, uri), linker, code)?;
+    super::validation::check(
+        class,
+        true,
+        input + 2,
+        input + 3,
+        input + 9,
+        (encoding, uri),
+        linker,
+        code,
+    )?;
     code.extend([W::End, W::LocalGet(buffer)]);
     dom::new_document(linker, code)?;
     Ok(vec![
@@ -946,28 +1005,20 @@ pub(super) fn resolve_entity<R: Read + Seek>(
     Ok(vec![PAYLOAD, PAYLOAD])
 }
 
-fn transform<R: Read + Seek>(
-    class: u32,
+// Source and scratch locals have the same layout in transform and newTransformer.
+fn source_tree<R: Read + Seek>(
+    error: Builtin,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
+) -> Result<()> {
     const SOURCE: u32 = 3;
     const MODE: u32 = 4;
     const OBJECT: u32 = 5;
     const INPUT: u32 = 6;
     const SCRATCH: u32 = 7;
-    const TARGET: u32 = 10;
-    const OUTPUT: u32 = 11;
-    const FAILURE: u32 = 12;
-    const CREATED: u32 = 13;
-
-    system::check_http_result(false, TARGET, linker, code)?;
-    exceptions::open_catch(code);
     let dom_source = instance(DomSource, linker);
     let stream_source = instance(StreamSource, linker);
     nonnull(1, linker, code);
-    nonnull(2, linker, code);
-    stax_copy::emit(class, linker, code)?;
     code.extend([
         W::LocalGet(1),
         W::RefTestNonNull(HeapType::Concrete(dom_source)),
@@ -984,6 +1035,18 @@ fn transform<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(sax_source)),
         W::If(BlockType::Result(EXTERN)),
     ]);
+    field(sax_source, 0, 1, code);
+    code.extend([
+        W::LocalTee(INPUT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    field(sax_source, 1, 1, code);
+    code.push(W::LocalSet(OBJECT));
+    super::validation::reader::transform(INPUT, OBJECT, SCRATCH, SOURCE, error, linker, code)?;
+    // Complete the outer DOM/stream choice directly with the reader's tree.
+    code.extend([W::Br(2), W::End]);
     field(sax_source, 1, 1, code);
     code.extend([
         W::LocalTee(OBJECT),
@@ -998,7 +1061,7 @@ fn transform<R: Read + Seek>(
         INPUT,
         SCRATCH,
         false,
-        TRANSFORM,
+        error,
         linker,
         code,
     )?;
@@ -1008,17 +1071,8 @@ fn transform<R: Read + Seek>(
         W::RefTestNonNull(HeapType::Concrete(stream_source)),
         W::I32Eqz,
     ]);
-    reject(TRANSFORM, linker, code);
-    read_source(
-        1,
-        stream_source,
-        INPUT,
-        SCRATCH,
-        false,
-        TRANSFORM,
-        linker,
-        code,
-    )?;
+    reject(error, linker, code);
+    read_source(1, stream_source, INPUT, SCRATCH, false, error, linker, code)?;
     code.push(W::End);
     code.extend([
         W::LocalTee(SOURCE),
@@ -1047,15 +1101,140 @@ fn transform<R: Read + Seek>(
         W::LocalSet(SOURCE),
         W::I32Eqz,
     ]);
-    reject(TRANSFORM, linker, code);
+    reject(error, linker, code);
     code.extend([W::LocalGet(SOURCE), W::End, W::End, W::LocalSet(SOURCE)]);
+    Ok(())
+}
+
+fn transformer<R: Read + Seek>(
+    class: u32,
+    local: u32,
+    offset: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([
+        W::LocalGet(local),
+        W::I32Const(0),
+        W::Call(linker.import(Import::XmlStylesheetOptions)),
+    ]);
+    field(class, offset, 0, code);
+    field(class, offset + 1, 0, code);
+    code.extend([
+        NONE,
+        NONE,
+        W::LocalGet(local),
+        W::StructNew(instance(TransformerImpl, linker)),
+    ]);
+}
+
+fn stylesheet<R: Read + Seek>(
+    class: u32,
+    templates: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 3;
+    source_tree(CONFIGURATION, linker, code)?;
+    code.extend([W::LocalGet(SOURCE), W::RefIsNull]);
+    reject(CONFIGURATION, linker, code);
+    code.extend([
+        W::LocalGet(SOURCE),
+        W::RefAsNonNull,
+        W::Call(linker.import(Import::XmlStylesheetCompile)),
+        W::LocalTee(SOURCE),
+        W::RefIsNull,
+    ]);
+    reject(CONFIGURATION, linker, code);
+    if templates {
+        code.push(W::LocalGet(SOURCE));
+        field(class, 0, 0, code);
+        field(class, 1, 0, code);
+        code.push(W::StructNew(instance(TemplatesImpl, linker)));
+    } else {
+        transformer(class, SOURCE, 0, linker, code);
+    }
+    Ok(vec![
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+    ])
+}
+
+fn transform<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 3;
+    const MODE: u32 = 4;
+    const OBJECT: u32 = 5;
+    const TARGET: u32 = 10;
+    const OUTPUT: u32 = 11;
+    const FAILURE: u32 = 12;
+    const CREATED: u32 = 13;
+
+    system::check_http_result(false, TARGET, linker, code)?;
+    exceptions::open_catch(code);
+    nonnull(1, linker, code);
+    nonnull(2, linker, code);
+    field(class, SHEET, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+    stax_copy::emit(class, linker, code)?;
+    code.push(W::End);
+    source_tree(TRANSFORM, linker, code)?;
+    field(class, SHEET, 0, code);
+    code.extend([
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(SOURCE),
+        W::RefIsNull,
+    ]);
+    reject(TRANSFORM, linker, code);
+    field(class, SHEET, 0, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::LocalGet(SOURCE),
+        W::RefAsNonNull,
+        W::Call(crate::wasm::bytecode::instant::static_call(
+            class,
+            Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale),
+            "getDefault",
+            "()Ljava/util/Locale;",
+            linker,
+        )?),
+        cast(linker.classes.load_builtin(Builtin::Collections(
+            crate::wasm::bytecode::collections::Class::Locale,
+        ))),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::XmlStylesheetApplyLocalized)),
+        W::LocalTee(SOURCE),
+        W::RefIsNull,
+    ]);
+    reject(TRANSFORM, linker, code);
+    code.extend([W::I32Const(0), W::LocalSet(MODE), W::End]);
     let sax_result = instance(SaxResult, linker);
     code.extend([
         W::LocalGet(2),
         W::RefTestNonNull(HeapType::Concrete(sax_result)),
         W::If(BlockType::Empty),
     ]);
-    sax_output(class, Some(MODE), SOURCE, TARGET, OBJECT, OUTPUT, linker, code)?;
+    sax_output(
+        class,
+        Some(MODE),
+        SOURCE,
+        TARGET,
+        OBJECT,
+        OUTPUT,
+        linker,
+        code,
+    )?;
     code.extend([W::Return, W::End]);
     let dom_result = instance(DomResult, linker);
     let stream_result = instance(StreamResult, linker);
@@ -1199,9 +1378,17 @@ pub(super) fn stax_output<R: Read + Seek>(
     // StAXResult. Reader and writer styles are independent.
     code.extend([
         W::Call(linker.import(Import::XmlOptionsNew)),
-        NONE, NONE, NONE, NONE,
+        NONE,
+        NONE,
+        NONE,
+        NONE,
+        NO_HANDLE,
         W::StructNew(instance(TransformerImpl, linker)),
-        NONE, W::LocalGet(object), NONE, NONE, NONE,
+        NONE,
+        W::LocalGet(object),
+        NONE,
+        NONE,
+        NONE,
         W::StructNew(instance(StreamSource, linker)),
         W::LocalGet(2),
         W::Call(virtual_call(
@@ -1358,11 +1545,22 @@ fn emit_output<R: Read + Seek>(
         W::LocalTee(output),
         W::RefIsNull,
     ]);
-    let error = if class.is_some() { TRANSFORM } else { Builtin::Document(SaxError) };
+    let error = if class.is_some() {
+        TRANSFORM
+    } else {
+        Builtin::Document(SaxError)
+    };
     reject(error, linker, code);
     if !characters {
         code.extend([W::LocalGet(target), W::RefIsNull, W::If(BlockType::Empty)]);
-        system::write(instance(StreamResult, linker), target, output, error, linker, code)?;
+        system::write(
+            instance(StreamResult, linker),
+            target,
+            output,
+            error,
+            linker,
+            code,
+        )?;
         code.push(W::Else);
     }
     code.extend([W::LocalGet(target), W::LocalGet(output)]);

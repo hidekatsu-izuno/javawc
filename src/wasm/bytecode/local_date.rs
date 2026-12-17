@@ -1,8 +1,10 @@
 //! Immutable guest storage and bytecode entry points for java.time.LocalDate.
 
+mod calendar_enum;
 mod chrono_stamp;
 mod era;
 mod ranges;
+mod shifted;
 
 use std::io::{Read, Seek};
 
@@ -34,10 +36,22 @@ pub(super) enum Class {
     DayOfWeek,
     Era,
     IsoEra,
+    JapaneseEra,
+    MinguoEra,
+    ThaiBuddhistEra,
+    HijrahEra,
+    MinguoDate,
+    HijrahDate,
+    JapaneseDate,
+    ThaiBuddhistDate,
+    MinguoChronology,
+    HijrahChronology,
+    JapaneseChronology,
+    ThaiBuddhistChronology,
 }
 
 impl Class {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 22] = [
         Self::Year,
         Self::MonthDay,
         Self::Date,
@@ -48,6 +62,18 @@ impl Class {
         Self::DayOfWeek,
         Self::Era,
         Self::IsoEra,
+        Self::JapaneseEra,
+        Self::MinguoEra,
+        Self::ThaiBuddhistEra,
+        Self::MinguoDate,
+        Self::HijrahDate,
+        Self::JapaneseDate,
+        Self::ThaiBuddhistDate,
+        Self::MinguoChronology,
+        Self::HijrahChronology,
+        Self::JapaneseChronology,
+        Self::ThaiBuddhistChronology,
+        Self::HijrahEra,
     ];
 
     pub fn name(self) -> &'static str {
@@ -61,6 +87,18 @@ impl Class {
             Self::Month => "java/time/Month",
             Self::DayOfWeek => "java/time/DayOfWeek",
             Self::Era => "java/time/chrono/Era",
+            Self::JapaneseEra => "java/time/chrono/JapaneseEra",
+            Self::MinguoEra => "java/time/chrono/MinguoEra",
+            Self::ThaiBuddhistEra => "java/time/chrono/ThaiBuddhistEra",
+            Self::HijrahEra => "java/time/chrono/HijrahEra",
+            Self::MinguoDate => "java/time/chrono/MinguoDate",
+            Self::HijrahDate => "java/time/chrono/HijrahDate",
+            Self::JapaneseDate => "java/time/chrono/JapaneseDate",
+            Self::ThaiBuddhistDate => "java/time/chrono/ThaiBuddhistDate",
+            Self::MinguoChronology => "java/time/chrono/MinguoChronology",
+            Self::HijrahChronology => "java/time/chrono/HijrahChronology",
+            Self::JapaneseChronology => "java/time/chrono/JapaneseChronology",
+            Self::ThaiBuddhistChronology => "java/time/chrono/ThaiBuddhistChronology",
             Self::IsoEra => "java/time/chrono/IsoEra",
         }
     }
@@ -71,27 +109,61 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::Month | Self::DayOfWeek | Self::IsoEra => Builtin::Enum,
+            Self::Month
+            | Self::DayOfWeek
+            | Self::IsoEra
+            | Self::MinguoEra
+            | Self::ThaiBuddhistEra
+            | Self::HijrahEra => Builtin::Enum,
+            Self::MinguoChronology
+            | Self::ThaiBuddhistChronology
+            | Self::JapaneseChronology
+            | Self::HijrahChronology => super::zoned_date_time::Class::AbstractChronology.builtin(),
             _ => Builtin::Object,
         }
     }
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Date | Self::Year | Self::MonthDay | Self::YearMonth => PUBLIC | FINAL,
+            Self::Date | Self::Year | Self::MonthDay | Self::YearMonth | Self::JapaneseEra => {
+                PUBLIC | FINAL
+            }
+            Self::MinguoChronology
+            | Self::ThaiBuddhistChronology
+            | Self::JapaneseChronology
+            | Self::HijrahChronology
+            | Self::MinguoDate
+            | Self::ThaiBuddhistDate
+            | Self::JapaneseDate
+            | Self::HijrahDate => PUBLIC | FINAL,
             Self::ChronoStamp => FINAL,
             Self::Chrono | Self::Era => PUBLIC | ABSTRACT | INTERFACE,
-            Self::Month | Self::DayOfWeek | Self::IsoEra => PUBLIC | FINAL | ENUM,
+            Self::Month
+            | Self::DayOfWeek
+            | Self::IsoEra
+            | Self::MinguoEra
+            | Self::ThaiBuddhistEra
+            | Self::HijrahEra => PUBLIC | FINAL | ENUM,
         }
     }
 
     pub fn fields(self) -> &'static [ValType] {
+        if self == Self::JapaneseEra {
+            return &[ValType::I32, PAYLOAD];
+        }
         if self == Self::ChronoStamp {
             return &[PAYLOAD, PAYLOAD];
         }
         if matches!(
             self,
-            Self::Date | Self::YearMonth | Self::Year | Self::MonthDay
+            Self::Date
+                | Self::YearMonth
+                | Self::Year
+                | Self::MonthDay
+                | Self::MinguoDate
+                | Self::ThaiBuddhistDate
+                | Self::JapaneseDate
+                | Self::HijrahDate
         ) {
             &[ValType::I64]
         } else {
@@ -114,6 +186,15 @@ impl Class {
                 Builtin::Sam(super::sam::COMPARABLE),
                 Builtin::Serializable,
             ],
+            Self::MinguoChronology
+            | Self::ThaiBuddhistChronology
+            | Self::JapaneseChronology
+            | Self::HijrahChronology => {
+                vec![Builtin::Serializable]
+            }
+            Self::MinguoDate | Self::ThaiBuddhistDate | Self::JapaneseDate | Self::HijrahDate => {
+                vec![Self::Chrono.builtin(), Builtin::Serializable]
+            }
             Self::Date => vec![
                 Builtin::Temporal(Temporal),
                 Builtin::Temporal(Adjuster),
@@ -131,7 +212,10 @@ impl Class {
                 Builtin::Temporal(Adjuster),
                 Builtin::Sam(super::sam::COMPARABLE),
             ],
-            Self::IsoEra => vec![Self::Era.builtin()],
+            Self::JapaneseEra => vec![Self::Era.builtin(), Builtin::Serializable],
+            Self::IsoEra | Self::MinguoEra | Self::ThaiBuddhistEra | Self::HijrahEra => {
+                vec![Self::Era.builtin()]
+            }
             Self::Month | Self::DayOfWeek | Self::Era => {
                 vec![Builtin::Temporal(Accessor), Builtin::Temporal(Adjuster)]
             }
@@ -141,6 +225,9 @@ impl Class {
     pub fn enum_names(self) -> Option<&'static [&'static str]> {
         match self {
             Self::IsoEra => Some(&["BCE", "CE"]),
+            Self::MinguoEra => Some(&["BEFORE_ROC", "ROC"]),
+            Self::ThaiBuddhistEra => Some(&["BEFORE_BE", "BE"]),
+            Self::HijrahEra => Some(&["AH"]),
             Self::Month => Some(&abi::MONTH_NAMES),
             Self::DayOfWeek => Some(&abi::WEEKDAY_NAMES),
             _ => None,
@@ -149,13 +236,27 @@ impl Class {
 
     pub fn constants(self, release: u16) -> Option<&'static [&'static str]> {
         match self {
+            Self::MinguoChronology
+            | Self::ThaiBuddhistChronology
+            | Self::JapaneseChronology
+            | Self::HijrahChronology => Some(&["INSTANCE"]),
             Self::Date if release >= 9 => Some(&["MIN", "MAX", "EPOCH"]),
             Self::Date => Some(&["MIN", "MAX"]),
+            Self::JapaneseEra => Some(&["MEIJI", "TAISHO", "SHOWA", "HEISEI", "REIWA"]),
             _ => self.enum_names(),
         }
     }
 
-    fn methods(self) -> &'static [(&'static str, &'static str, Method)] {
+    fn methods(self) -> impl Iterator<Item = &'static (&'static str, &'static str, Method)> {
+        let common = if matches!(self, Self::Month | Self::DayOfWeek | Self::Era) {
+            era::TEMPORAL
+        } else {
+            &[]
+        };
+        self.own_methods().iter().chain(common)
+    }
+
+    fn own_methods(self) -> &'static [(&'static str, &'static str, Method)] {
         match self {
             Self::Year => Method::YEAR,
             Self::MonthDay => Method::MONTH_DAY,
@@ -164,12 +265,26 @@ impl Class {
             Self::Chrono => Method::CHRONO,
             Self::ChronoStamp => chrono_stamp::METHODS,
             Self::Era => era::API,
+            Self::MinguoDate => shifted::MINGUODATE,
+            Self::HijrahDate => shifted::HIJRAHDATE,
+            Self::JapaneseDate => shifted::JAPANESEDATE,
+            Self::ThaiBuddhistDate => shifted::THAIBUDDHISTDATE,
+            Self::MinguoChronology => shifted::MINGUOCHRONOLOGY,
+            Self::HijrahChronology => shifted::HIJRAHCHRONOLOGY,
+            Self::JapaneseChronology => shifted::JAPANESECHRONOLOGY,
+            Self::ThaiBuddhistChronology => shifted::THAIBUDDHISTCHRONOLOGY,
             Self::IsoEra => era::ISO,
+            Self::JapaneseEra => era::JAPANESE,
+            Self::MinguoEra => era::MINGUO,
+            Self::ThaiBuddhistEra => era::THAI,
+            Self::HijrahEra => era::HIJRAH,
             Self::Month => Method::MONTH,
             Self::DayOfWeek => Method::WEEKDAY,
         }
     }
 }
+
+pub(super) use crate::wasm::archive_runtime::chrono::japanese::NAMES as JAPANESE_NAMES;
 
 pub(super) fn emit_constant(class: u32, name: &str, code: &mut Vec<W<'static>>) {
     let date = match name {
@@ -201,9 +316,12 @@ pub(super) enum Method {
     Integer(i32),
     GetEnum(Class, i32),
     Era(era::Operation),
+    Shifted(shifted::Op),
     Stamp(chrono_stamp::Op),
     Display,
     EnumOf,
+    Cycle(bool),
+    MonthInfo(calendar_enum::Info),
     EnumValue,
     EnumValues,
     EnumValueOf,
@@ -768,6 +886,9 @@ impl Method {
         ),
     ];
     const CHRONO: &[(&str, &str, Self)] = &[
+        ("equals", "(Ljava/lang/Object;)Z", Self::Abstract),
+        ("hashCode", "()I", Self::Abstract),
+        ("toString", "()Ljava/lang/String;", Self::Abstract),
         ("timeLineOrder", "()Ljava/util/Comparator;", Self::Timeline),
         (
             "from",
@@ -841,6 +962,38 @@ impl Method {
             Self::Display,
         ),
         ("of", "(I)Ljava/time/Month;", Self::EnumOf),
+        (
+            "from",
+            "(Ljava/time/temporal/TemporalAccessor;)Ljava/time/Month;",
+            Self::From,
+        ),
+        ("plus", "(J)Ljava/time/Month;", Self::Cycle(false)),
+        ("minus", "(J)Ljava/time/Month;", Self::Cycle(true)),
+        (
+            "length",
+            "(Z)I",
+            Self::MonthInfo(calendar_enum::Info::Length),
+        ),
+        (
+            "minLength",
+            "()I",
+            Self::MonthInfo(calendar_enum::Info::Min),
+        ),
+        (
+            "maxLength",
+            "()I",
+            Self::MonthInfo(calendar_enum::Info::Max),
+        ),
+        (
+            "firstDayOfYear",
+            "(Z)I",
+            Self::MonthInfo(calendar_enum::Info::FirstDay),
+        ),
+        (
+            "firstMonthOfQuarter",
+            "()Ljava/time/Month;",
+            Self::MonthInfo(calendar_enum::Info::Quarter),
+        ),
         ("getValue", "()I", Self::EnumValue),
         ("values", "()[Ljava/time/Month;", Self::EnumValues),
         (
@@ -856,6 +1009,13 @@ impl Method {
             Self::Display,
         ),
         ("of", "(I)Ljava/time/DayOfWeek;", Self::EnumOf),
+        ("plus", "(J)Ljava/time/DayOfWeek;", Self::Cycle(false)),
+        ("minus", "(J)Ljava/time/DayOfWeek;", Self::Cycle(true)),
+        (
+            "adjustInto",
+            "(Ljava/time/temporal/Temporal;)Ljava/time/temporal/Temporal;",
+            Self::Era(era::Operation::Adjust),
+        ),
         ("getValue", "()I", Self::EnumValue),
         ("values", "()[Ljava/time/DayOfWeek;", Self::EnumValues),
         (
@@ -868,20 +1028,27 @@ impl Method {
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         class
             .methods()
-            .iter()
             .find_map(|&(n, d, method)| ((name, descriptor) == (n, d)).then_some(method))
     }
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         class
             .methods()
-            .iter()
             .map(|&(name, descriptor, _)| (name, descriptor))
     }
 
     pub fn since(self, kind: Class) -> u16 {
         match self {
+            Self::Display
+                if matches!(
+                    kind,
+                    Class::MinguoEra | Class::ThaiBuddhistEra | Class::HijrahEra
+                ) =>
+            {
+                9
+            }
             Self::Era(era::Operation::Date) if kind == Class::Date => 9,
+            Self::Shifted(shifted::Op::IsoBased) => 19,
             Self::OfInstant | Self::EpochSecond | Self::DatesUntil(_) => 9,
             _ => 8,
         }
@@ -904,6 +1071,7 @@ impl Method {
                 | Self::EnumValues
                 | Self::YearLeap
                 | Self::EnumValueOf => STATIC,
+                Self::Shifted(op) => op.flags(),
                 Self::Era(era::Operation::Of) => STATIC,
                 Self::Era(era::Operation::Bridge) if release == 8 => 0,
                 Self::Era(era::Operation::Bridge) | Self::Iso(true) => BRIDGE | SYNTHETIC,
@@ -1328,6 +1496,7 @@ impl Method {
             }
             Self::BindZone => locals = super::zoned_date_time::custom::bind(linker, &mut code)?,
             Self::Stamp(op) => chrono_stamp::emit(op, class, linker, &mut code)?,
+            Self::Shifted(op) => shifted::emit(op, kind, class, linker, &mut locals, &mut code)?,
             Self::Era(op) => return era::emit(op, kind, class, linker, code),
             Self::Display => {
                 super::zoned_date_time::display_name(kind.builtin(), linker, &mut code)?
@@ -1336,10 +1505,28 @@ impl Method {
                 field(class, 1, 0, &mut code);
                 code.extend([W::I32Const(1), W::I32Add]);
             }
+            Self::Cycle(subtract) => {
+                calendar_enum::cycle(kind, class, subtract, linker, &mut code);
+                locals.push(ValType::I32);
+            }
+            Self::MonthInfo(info) => calendar_enum::month(info, class, linker, &mut code),
             Self::EnumOf => enum_at(kind, 0, linker, &mut code),
+            Self::EnumValues | Self::EnumValueOf if kind == Class::JapaneseEra => {
+                era::japanese_constants(
+                    matches!(self, Self::EnumValueOf),
+                    class,
+                    linker,
+                    &mut code,
+                )?;
+            }
             Self::EnumValues => super::enums::values(kind.builtin(), linker, &mut code)?,
             Self::EnumValueOf => super::enums::value_of(kind.builtin(), linker, &mut code),
-            Self::From if matches!(kind, Class::Year | Class::YearMonth | Class::MonthDay) => {
+            Self::From
+                if matches!(
+                    kind,
+                    Class::Year | Class::YearMonth | Class::MonthDay | Class::Month
+                ) =>
+            {
                 super::zoned_date_time::partial_from(kind.builtin(), class, linker, &mut code)?;
                 locals.extend([PAYLOAD; 2]);
             }
@@ -1439,6 +1626,31 @@ fn checked_date<R: Read + Seek>(
     locals: &mut Vec<ValType>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    checked_value(op, arguments, params, linker, locals, code)?;
+    let result = params + 4;
+    if reuse {
+        code.extend([
+            W::LocalGet(params),
+            W::LocalGet(result),
+            W::I64Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(result), W::StructNew(class)]);
+    Ok(())
+}
+
+fn checked_value<R: Read + Seek>(
+    op: i32,
+    arguments: [Vec<W<'static>>; 3],
+    params: u32,
+    linker: &mut Linker<R>,
+    locals: &mut Vec<ValType>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let state = params + 3;
     let result = params + 4;
     let message = params + 5;
@@ -1474,24 +1686,26 @@ fn checked_date<R: Read + Seek>(
         code,
     );
     code.push(W::End);
+    if matches!(op, abi::HIJRAH_OF | abi::HIJRAH_YEAR_DAY) {
+        code.extend([
+            W::LocalGet(state),
+            W::I32Const(abi::HIJRAH_BOUNDS),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+            W::LocalGet(message),
+            code,
+        );
+        code.push(W::End);
+    }
     exceptions::throw_new_with_message(
         linker.exception(Builtin::DateTimeException),
         W::LocalGet(message),
         code,
     );
     code.push(W::End);
-    if reuse {
-        code.extend([
-            W::LocalGet(params),
-            W::LocalGet(result),
-            W::I64Eq,
-            W::If(BlockType::Empty),
-            W::LocalGet(0),
-            W::Return,
-            W::End,
-        ]);
-    }
-    code.extend([W::LocalGet(result), W::StructNew(class)]);
     Ok(())
 }
 

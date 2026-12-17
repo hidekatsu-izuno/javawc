@@ -4,6 +4,7 @@ mod dom;
 mod dtd_values;
 mod json;
 mod output;
+pub(super) use output::{StreamEncoder, decode_chars, encode_array};
 mod property_xml;
 mod rowset;
 pub(super) use property_xml::preferences::{read_map, write_map};

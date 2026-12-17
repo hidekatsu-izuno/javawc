@@ -26,6 +26,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Rules(bool),
     FixedRules,
     Fixed,
+    Normalize,
+    DisplayName,
     SystemDefault,
     Offset(bool),
     StandardOffset,
@@ -46,6 +48,8 @@ impl Method {
         (ZoneRegion | ZoneOffset, "getRules", GET_RULES) => Self::Rules(class == ZoneRegion),
         (ZoneRules, "of", "(Ljava/time/ZoneOffset;)Ljava/time/zone/ZoneRules;") => Self::FixedRules,
         (ZoneRules, "isFixedOffset", "()Z") => Self::Fixed,
+        (ZoneId, "getDisplayName", DISPLAY_NAME) => Self::DisplayName,
+        (ZoneId | ZoneOffset, "normalized", GET_ZONE) => Self::Normalize,
         (ZoneId, "systemDefault", GET_ZONE) => Self::SystemDefault,
         (ZoneRules, "getOffset", "(Ljava/time/Instant;)Ljava/time/ZoneOffset;" | "(Ljava/time/LocalDateTime;)Ljava/time/ZoneOffset;") =>
             Self::Offset(descriptor.contains(LOCAL_DATE_TIME)),
@@ -121,6 +125,50 @@ impl Method {
                 zone_text(linker, code)?;
                 code.push(W::Call(linker.import(Import::ZonedRulesFixed)));
                 Ok(Vec::new())
+            }
+            Self::DisplayName => {
+                require_nonnull(1, "textStyle", linker, code);
+                require_nonnull(2, "locale", linker, code);
+                let locale = linker
+                    .classes
+                    .load_builtin(Builtin::Collections(collections::Class::Locale));
+                code.extend([W::LocalGet(2), cast(locale), W::LocalGet(0)]);
+                zone_text(linker, code)?;
+                code.push(W::I32Const(i32::from(linker.classes.target_release())));
+                field(linker.classes.load_builtin(TextStyle.builtin()), 1, 1, code);
+                code.extend([
+                    W::Call(linker.import(Import::ZoneDisplayName)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+                Ok(Vec::new())
+            }
+            Self::Normalize => {
+                let epoch = linker.object_constant(Builtin::Instant, "EPOCH");
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        ZoneId.builtin(),
+                        "getRules",
+                        GET_RULES,
+                        linker,
+                    )?),
+                    W::LocalTee(1),
+                    W::Call(virtual_call(RULES_CLASS, "isFixedOffset", "()Z", linker)?),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(1),
+                    W::Call(linker.initialize(epoch.owner)),
+                    W::GlobalGet(epoch.index),
+                    W::Call(virtual_call(
+                        RULES_CLASS,
+                        "getOffset",
+                        "(Ljava/time/Instant;)Ljava/time/ZoneOffset;",
+                        linker,
+                    )?),
+                    W::Else,
+                    W::LocalGet(0),
+                    W::End,
+                ]);
+                Ok(vec![PAYLOAD])
             }
             Self::SystemDefault => {
                 let default = legacy_time_zone::default_zone(class, linker)?;

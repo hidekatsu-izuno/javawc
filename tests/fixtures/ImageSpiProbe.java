@@ -22,7 +22,66 @@ public class ImageSpiProbe {
     static class Other extends Provider {
         Other() { super("other"); }
     }
+    static class Third extends Provider {
+        Third() { super("third"); }
+    }
+    static void ordering() {
+        Class<ImageInputStreamSpi> type = ImageInputStreamSpi.class;
+        ServiceRegistry r = new ServiceRegistry(Collections.<Class<?>>singletonList(type).iterator());
+        Provider a = new Provider("a"), b = new Other(), c = new Third();
+        for (Provider p : new Provider[]{c, b, a}) r.registerServiceProvider(p, type);
+        System.out.println(r.setOrdering(type, a, b));
+        System.out.println(r.setOrdering(type, b, c));
+        System.out.println(r.setOrdering(type, a, c));
+        System.out.println(r.setOrdering(type, a, b));
+        Iterator<ImageInputStreamSpi> all = r.getServiceProviders(type, true);
+        while (all.hasNext()) System.out.println(all.next().getVendorName());
+        Iterator<ImageInputStreamSpi> filtered = r.getServiceProviders(type, p -> p != b, true);
+        while (filtered.hasNext()) System.out.println(filtered.next().getVendorName());
+        System.out.println(r.setOrdering(type, c, a));
+        System.out.println(r.getServiceProviders(type, true).hasNext());
+        int count = 0;
+        Iterator<ImageInputStreamSpi> unordered = r.getServiceProviders(type, false);
+        while (unordered.hasNext()) { unordered.next(); count++; }
+        System.out.println(count);
+        System.out.println(r.unsetOrdering(type, a, c));
+        System.out.println(r.unsetOrdering(type, c, a));
+        r.deregisterServiceProvider(b, type);
+        r.registerServiceProvider(b, type);
+        System.out.println(r.unsetOrdering(type, a, b));
+        System.out.println(r.unsetOrdering(type, b, c));
+        r.deregisterServiceProvider(a, type);
+        r.deregisterServiceProvider(b, type);
+        r.deregisterServiceProvider(c, type);
+    }
+    static class CustomInput extends ImageInputStreamSpi {
+        CustomInput() { super("custom", "1", InputStream.class); }
+        public String getDescription(Locale locale) { return "custom"; }
+        public ImageInputStream createInputStreamInstance(Object value, boolean cache, File dir) {
+            return new MemoryCacheImageInputStream(new ByteArrayInputStream(new byte[]{42}));
+        }
+    }
+    static void inputOrder() throws IOException {
+        IIORegistry r = IIORegistry.getDefaultInstance();
+        Class<ImageInputStreamSpi> type = ImageInputStreamSpi.class;
+        ImageInputStreamSpi builtin = r.getServiceProviders(type,
+            p -> ((ImageInputStreamSpi)p).getInputClass() == InputStream.class, true).next();
+        CustomInput custom = new CustomInput();
+        r.registerServiceProvider(custom, type);
+        try {
+            for (boolean preferCustom : new boolean[]{true, false, true}) {
+                System.out.println(r.setOrdering(type, preferCustom ? custom : builtin,
+                    preferCustom ? builtin : custom));
+                try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(new byte[]{7}))) {
+                    System.out.println(in.read());
+                }
+            }
+        } finally {
+            r.deregisterServiceProvider(custom, type);
+        }
+    }
     public static void main(String[] args) throws Exception {
+        ordering();
         Class<ImageInputStreamSpi> type = ImageInputStreamSpi.class;
         ServiceRegistry reg = new ServiceRegistry(Collections.<Class<?>>singletonList(type).iterator());
         Provider one = new Provider("first");
@@ -50,6 +109,7 @@ public class ImageSpiProbe {
         System.out.println(ImageWriterSpi.STANDARD_OUTPUT_TYPE[0] == ImageOutputStream.class);
         System.out.println(IIORegistry.getDefaultInstance() == IIORegistry.getDefaultInstance());
         ImageIO.setUseCache(false);
+        inputOrder();
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         try (ImageOutputStream out = ImageIO.createImageOutputStream(bytes)) {
             out.writeInt(123456);

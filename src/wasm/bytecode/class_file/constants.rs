@@ -285,6 +285,258 @@ fn bootstrap<R: Read + Seek>(name: &str, l: &mut Linker<R>, c: &mut Vec<W<'stati
     Ok(())
 }
 
+// DynamicConstantDesc's last field distinguishes null (-1), booleans
+// (0 and 1) and disjoint ranges for explicit casts of an integer argument.
+const CHAR_BASE: i32 = 2;
+const SHORT_BASE: i32 = CHAR_BASE + 65536;
+const BYTE_BASE: i32 = SHORT_BASE + 65536;
+
+pub(in crate::wasm::bytecode) fn character<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let owner = l.classes.load_builtin(OWNER);
+    use super::super::boxing::Primitive;
+    c.push(W::Call(l.initialize(owner)));
+    let (ty, suffix, bias) = match l.classes.builtin(class) {
+        Some(Builtin::Wrapper(Primitive::Boolean)) => {
+            field(class, 0, 0, c);
+            c.extend([
+                W::If(BlockType::Result(PAYLOAD)),
+                W::GlobalGet(l.object_constant(OWNER, "TRUE").index),
+                W::Else,
+                W::GlobalGet(l.object_constant(OWNER, "FALSE").index),
+                W::End,
+                W::Call(static_call(
+                    class,
+                    Builtin::Http(http::Class::Optional),
+                    "of",
+                    "(Ljava/lang/Object;)Ljava/util/Optional;",
+                    l,
+                )?),
+            ]);
+            return Ok(());
+        }
+        Some(Builtin::Wrapper(Primitive::Byte)) => ("CD_byte", ")byte]", BYTE_BASE + 128),
+        Some(Builtin::Wrapper(Primitive::Short)) => ("CD_short", ")short]", SHORT_BASE + 32768),
+        _ => ("CD_char", ")char]", CHAR_BASE),
+    };
+    c.extend([
+        W::Call(word("_", l)),
+        W::GlobalGet(l.object_constant(OWNER, ty).index),
+        W::GlobalGet(l.object_constant(OWNER, "BSM_EXPLICIT_CAST").index),
+        W::Call(word(
+            "DynamicConstantDesc[ConstantBootstraps::explicitCast(",
+            l,
+        )),
+    ]);
+    field(class, 0, 0, c);
+    c.extend([
+        W::Call(static_call(
+            class,
+            Builtin::Wrapper(super::super::boxing::Primitive::Int),
+            "toString",
+            "(I)Ljava/lang/String;",
+            l,
+        )?),
+        W::Call(word(suffix, l)),
+        W::Call(l.concatenate_strings(3)),
+    ]);
+    field(class, 0, 0, c);
+    c.extend([
+        W::I32Const(bias),
+        W::I32Add,
+        W::StructNew(l.builtin_instance(AnonymousDescriptor.builtin())),
+        W::Call(static_call(
+            class,
+            Builtin::Http(http::Class::Optional),
+            "of",
+            "(Ljava/lang/Object;)Ljava/util/Optional;",
+            l,
+        )?),
+    ]);
+    Ok(())
+}
+
+fn character_argument<R: Read + Seek>(
+    name: &str,
+    receiver: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::super::boxing::Primitive;
+    for (start, bias, kind) in [
+        (BYTE_BASE, BYTE_BASE + 128, Primitive::Byte),
+        (SHORT_BASE, SHORT_BASE + 32768, Primitive::Short),
+        (CHAR_BASE, CHAR_BASE, Primitive::Char),
+    ] {
+        field(receiver, 4, 0, c);
+        c.extend([W::I32Const(start), W::I32GeS, W::If(BlockType::Empty)]);
+        field(receiver, 4, 0, c);
+        c.extend([W::I32Const(bias), W::I32Sub]);
+        let ty = if name == "resolve" {
+            kind
+        } else {
+            Primitive::Int
+        };
+        c.push(W::Call(l.wrapper_factory(ty)));
+        match name {
+            "bootstrapArgs" => c.push(W::ArrayNewFixed {
+                array_type_index: l.classes.load("[Ljava/lang/constant/ConstantDesc;")?,
+                array_size: 1,
+            }),
+            "bootstrapArgsList" => c.push(W::Call(static_call(
+                receiver,
+                Builtin::Collections(Collection::List),
+                "of",
+                "(Ljava/lang/Object;)Ljava/util/List;",
+                l,
+            )?)),
+            _ => {}
+        }
+        c.extend([W::Return, W::End]);
+    }
+    Ok(())
+}
+
+const ENUM_FACTORY: &str =
+    "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;";
+const ENUM_RESOLVE: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;";
+
+pub(in crate::wasm::bytecode) fn describe_enum<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let optional = Builtin::Http(http::Class::Optional);
+    // Constants with a class body have a distinct run-time class.
+    c.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Enum,
+            "getDeclaringClass",
+            "()Ljava/lang/Class;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "describeConstable",
+            OPTIONAL,
+            l,
+        )?),
+        W::Call(virtual_call(optional, "get", "()Ljava/lang/Object;", l)?),
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::Enum, "name", TEXT, l)?),
+        W::Call(static_call(
+            class,
+            EnumDesc.builtin(),
+            "of",
+            ENUM_FACTORY,
+            l,
+        )?),
+        W::Call(static_call(
+            class,
+            optional,
+            "of",
+            "(Ljava/lang/Object;)Ljava/util/Optional;",
+            l,
+        )?),
+    ]);
+    Ok(())
+}
+
+fn enum_factory<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    nonnull(0, l, c);
+    nonnull(1, l, c);
+    let eq = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
+    let index = virtual_call(Builtin::String, "indexOf", "(I)I", l)?;
+    c.push(W::Block(BlockType::Empty));
+    for special in ["<init>", "<clinit>"] {
+        c.extend([
+            W::LocalGet(1),
+            W::Call(word(special, l)),
+            W::Call(eq),
+            W::BrIf(0),
+        ]);
+    }
+    c.extend([
+        W::LocalGet(1),
+        W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+    ]);
+    for b in b".;[/<>" {
+        c.extend([
+            W::LocalGet(1),
+            W::I32Const(i32::from(*b)),
+            W::Call(index),
+            W::I32Const(0),
+            W::I32GeS,
+            W::I32Or,
+        ]);
+    }
+    c.push(W::If(BlockType::Empty));
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::IllegalArgumentException),
+    ));
+    let owner = l.classes.load_builtin(OWNER);
+    c.extend([
+        W::End,
+        W::End,
+        W::Call(l.initialize(owner)),
+        W::LocalGet(1),
+        W::LocalGet(0),
+        W::GlobalGet(l.object_constant(OWNER, "BSM_ENUM_CONSTANT").index),
+        W::Call(word("EnumDesc[", l)),
+        W::LocalGet(0),
+        W::Call(virtual_call(ClassDesc.builtin(), "displayName", TEXT, l)?),
+        W::Call(word(".", l)),
+        W::LocalGet(1),
+        W::Call(word("]", l)),
+        W::Call(l.concatenate_strings(5)),
+        // No static bootstrap arguments.
+        W::I32Const(-1),
+        W::StructNew(l.builtin_instance(EnumDesc.builtin())),
+    ]);
+    Ok(())
+}
+
+// The represented bootstrap arguments are encoded by the final i32 field.
+// Compare the class descriptor itself since displayName omits the package.
+fn descriptor_equals<R: Read + Seek>(
+    receiver: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(receiver)),
+        W::If(BlockType::Result(ValType::I32)),
+    ]);
+    for i in [0, 1, 2, 4] {
+        field(receiver, i, 0, c);
+        field(receiver, i, 1, c);
+        c.push(match i {
+            0 | 1 => W::Call(virtual_call(
+                if i == 0 {
+                    Builtin::String
+                } else {
+                    ClassDesc.builtin()
+                },
+                "equals",
+                "(Ljava/lang/Object;)Z",
+                l,
+            )?),
+            2 => W::RefEq,
+            _ => W::I32Eq,
+        });
+        if i != 0 {
+            c.push(W::I32And);
+        }
+    }
+    c.extend([W::Else, W::I32Const(0), W::End]);
+    Ok(())
+}
+
 pub(super) fn value<R: Read + Seek>(
     name: &str,
     receiver: u32,
@@ -292,6 +544,47 @@ pub(super) fn value<R: Read + Seek>(
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     match name {
+        "enumOf" => enum_factory(l, c)?,
+        "enumResolve" => {
+            field(receiver, 1, 0, c);
+            c.extend([
+                W::LocalGet(1),
+                W::Call(virtual_call(
+                    ConstantDesc.builtin(),
+                    "resolveConstantDesc",
+                    "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",
+                    l,
+                )?),
+            ]);
+            field(receiver, 0, 0, c);
+            c.push(W::Call(static_call(
+                receiver,
+                Builtin::Enum,
+                "valueOf",
+                "(Ljava/lang/Class;Ljava/lang/String;)Ljava/lang/Enum;",
+                l,
+            )?));
+        }
+        "enumBridge" => c.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::Call(virtual_call(
+                EnumDesc.builtin(),
+                "resolveConstantDesc",
+                ENUM_RESOLVE,
+                l,
+            )?),
+        ]),
+        "descriptorEquals" => descriptor_equals(receiver, l, c)?,
+        "descriptorHash" => {
+            field(receiver, 3, 0, c);
+            c.push(W::Call(virtual_call(
+                Builtin::String,
+                "hashCode",
+                "()I",
+                l,
+            )?));
+        }
         "constantName" | "methodName" => field(receiver, 0, 0, c),
         "constantType" | "owner" => field(receiver, 1, 0, c),
         "bootstrapMethod" | "lookupDescriptor" => field(receiver, 2, 0, c),
@@ -322,6 +615,7 @@ pub(super) fn value<R: Read + Seek>(
                 ));
                 c.extend([W::Throw(exceptions::TAG), W::End]);
             }
+            character_argument(name, receiver, l, c)?;
             // -1 denotes NULL. Boolean descriptors carry their declaring class
             // as the only static argument to getStaticFinal.
             field(receiver, 4, 0, c);

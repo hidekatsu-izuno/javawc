@@ -32,6 +32,9 @@ pub(in crate::wasm::bytecode) const CALLER_DESCRIPTOR: &str =
 pub(in crate::wasm::bytecode) const LOADER_DESCRIPTOR: &str =
     "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;";
 
+pub(in crate::wasm::bytecode) const MODULE_DESCRIPTOR: &str =
+    "(Ljava/lang/Module;Ljava/lang/String;)Ljava/lang/Class;";
+
 pub(in crate::wasm::bytecode) const COMPONENT: u32 = dynamic_class::MIRROR_COMPONENT;
 pub(in crate::wasm::bytecode) const ARRAY_CACHE: u32 = 9;
 pub(in crate::wasm::bytecode) const RANK: u32 = 10;
@@ -154,7 +157,7 @@ pub(in crate::wasm::bytecode) fn for_name_literal<R: Read + Seek>(
     const RESULT: u32 = 1;
     const LOADER: u32 = 2;
     let string = linker.runtime_string();
-    let (class, mirror) = linker.class_mirror(target);
+    let (class, mirror) = linker.lookup_mirror(target);
     let mut code = Vec::new();
     nonnull(NAME, linker, &mut code);
     let locals = if scope == 0 {
@@ -365,7 +368,8 @@ fn with_loader<R: Read + Seek>(
     nonnull(0, linker, code);
     code.extend(standard::text(0, string, chars));
     code.extend([
-        W::Call(linker.import(Import::ClassNameParts)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::ClassLookupParts)),
         W::LocalSet(component_name),
         W::LocalSet(primitive),
         W::LocalTee(rank),
@@ -373,6 +377,19 @@ fn with_loader<R: Read + Seek>(
         W::I32LtS,
         W::If(BlockType::Empty),
     ]);
+    // Newer JDKs supply a bounded diagnostic for oversized VM symbols.
+    code.extend([
+        W::LocalGet(component_name),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(component_name),
+        W::RefCastNonNull(HeapType::Concrete(chars)),
+        W::StructNew(string),
+        W::LocalSet(0),
+    ]);
+    missing(0, linker, code);
+    code.push(W::End);
     // A slash in the original spelling is rejected before dot conversion.
     let index = virtual_call(Builtin::String, "indexOf", "(I)I", linker)?;
     code.extend([
@@ -459,29 +476,123 @@ fn with_module<R: Read + Seek>(
         linker,
     )?;
     let loader_class = linker.classes.load_builtin(Builtin::ClassLoader);
-    let mirror = linker.builtin_instance(Builtin::Class);
-
+    let load = super::loader_method(linker, loader_class, "loadClass", MODULE_DESCRIPTOR)?;
     nonnull(0, linker, code);
     nonnull(1, linker, code);
     remap_name(1, false, linker, code)?;
     code.extend([
         W::LocalGet(0),
         W::Call(class_loader),
-        W::LocalSet(loader),
-        W::Block(BlockType::Empty),
+        W::LocalTee(loader),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(loader),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(load),
+        W::Return,
+        W::End,
     ]);
+    resolve_module_member(1, W::I32Const(0), result, linker, code);
+    check_module(0, result, linker, code);
+    code.push(W::LocalGet(result));
+    Ok(vec![PAYLOAD; 2])
+}
+
+// ClassLoader.loadClass(Module, String) runs under the per-name monitor.
+// No parent delegation or class initialization takes place on this path.
+pub(super) fn load_module_class<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let (loader, module, name, result, scope) = (0, 1, 2, 3, 4);
+    let module_name = virtual_call(
+        Builtin::Language(language::Class::Module),
+        "getName",
+        "()Ljava/lang/String;",
+        linker,
+    )?;
+    let find = super::loader_method(
+        linker,
+        class,
+        "findClass",
+        "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/Class;",
+    )?;
+    code.extend([
+        W::LocalGet(loader),
+        W::LocalGet(name),
+        W::Call(linker.find_loaded_class()),
+        W::LocalTee(result),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    field(class, LOADER_SCOPE, loader, code);
+    code.extend([W::LocalTee(scope), W::If(BlockType::Empty)]);
+    // Built-in loaders search the linked module table. User loaders dispatch
+    // the protected overload, which may also define the class on demand.
+    resolve_module_member(name, W::LocalGet(scope), result, linker, code);
+    check_module(module, result, linker, code);
+    record_initiation(name, loader, result, linker, code);
+    code.extend([
+        W::LocalGet(result),
+        W::Return,
+        W::Else,
+        W::LocalGet(loader),
+        W::LocalGet(module),
+        W::Call(module_name),
+        W::LocalGet(name),
+        W::Call(find),
+        W::LocalTee(result),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    check_module(module, result, linker, code);
+    code.push(W::LocalGet(result));
+    Ok(vec![PAYLOAD, ValType::I32])
+}
+
+fn check_module<R: Read + Seek>(
+    module: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(
+        linker.builtin_instance(Builtin::Class),
+        MODULE,
+        result,
+        code,
+    );
+    code.extend([
+        W::LocalGet(module),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::Return,
+        W::End,
+    ]);
+}
+
+fn resolve_module_member<R: Read + Seek>(
+    name: u32,
+    scope: W<'static>,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
     code.extend([
-        W::LocalGet(1),
-        W::LocalGet(loader),
-        W::RefIsNull,
-        W::If(BlockType::Result(ValType::I32)),
-        W::I32Const(0),
-        W::Else,
-    ]);
-    field(loader_class, LOADER_SCOPE, loader, code);
-    code.extend([
-        W::End,
+        W::LocalGet(name),
+        scope,
         W::Call(linker.resolve_class()),
         W::LocalSet(result),
         W::Br(2),
@@ -499,11 +610,6 @@ fn with_module<R: Read + Seek>(
         W::Throw(TAG),
         W::End,
     ]);
-    field(mirror, MODULE, result, code);
-    code.extend([W::LocalGet(0), W::RefEq, W::If(BlockType::Result(PAYLOAD))]);
-    record_initiation(1, loader, result, linker, code);
-    code.extend([W::LocalGet(result), W::Else, W::RefNull(NULL_REF), W::End]);
-    Ok(vec![PAYLOAD; 2])
 }
 
 // Native lookup failures report the original request in internal notation,
@@ -566,14 +672,9 @@ fn load_for_name<R: Read + Seek>(
         W::I32Const(1),
         W::Else,
     ]);
-    field(linker.builtin_instance(Builtin::Class), NAME, result, code);
-    code.extend([
-        W::LocalGet(name),
-        W::Call(linker.string_equals()),
-        W::I32Eqz,
-        W::End,
-        W::If(BlockType::Empty),
-    ]);
+    let mirror = linker.builtin_instance(Builtin::Class);
+    invalid_loader_result(mirror, name, result, linker, code);
+    code.extend([W::End, W::If(BlockType::Empty)]);
     native_missing(linker, code)?;
     code.push(W::End);
     record_initiation(name, LOADER, result, linker, code);
@@ -635,6 +736,26 @@ pub(in crate::wasm::bytecode) fn load_named<R: Read + Seek>(
     Ok(())
 }
 
+// ClassLoader.loadClass must return a reference class with the requested
+// binary name. A primitive mirror can share that spelling (e.g. "int").
+fn invalid_loader_result<R: Read + Seek>(
+    mirror: u32,
+    name: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    field(mirror, CLASS_ID, result, code);
+    code.extend([W::I32Const(0), W::I32LtS]);
+    field(mirror, NAME, result, code);
+    code.extend([
+        W::LocalGet(name),
+        W::Call(linker.string_equals()),
+        W::I32Eqz,
+        W::I32Or,
+    ]);
+}
+
 fn verify_and_record_name<R: Read + Seek>(
     name: u32,
     loader: u32,
@@ -643,13 +764,8 @@ fn verify_and_record_name<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let mirror = linker.builtin_instance(Builtin::Class);
-    field(mirror, NAME, result, code);
-    code.extend([
-        W::LocalGet(name),
-        W::Call(linker.string_equals()),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
+    invalid_loader_result(mirror, name, result, linker, code);
+    code.push(W::If(BlockType::Empty));
     missing(name, linker, code);
     code.push(W::End);
     record_initiation(name, loader, result, linker, code);
@@ -734,7 +850,10 @@ impl ArrayClass {
         }
     }
 
-    pub fn emit(self, compiled: impl Iterator<Item = (Component, u32, Option<u32>)>) -> Body {
+    pub fn emit(
+        self,
+        compiled: impl Iterator<Item = (Component, u32, Option<(i32, u32)>)>,
+    ) -> Body {
         let (id, name, array) = (1, 2, 3);
         let mut code = Vec::new();
         field(self.mirror, CLASS_ID, 0, &mut code);
@@ -746,11 +865,24 @@ impl ArrayClass {
                     W::I32Const(Primitive::of(ty).expect("primitive").mirror_id()),
                     W::I32Eq,
                 ]),
-                Component::Reference(_) => code.extend([
-                    W::LocalGet(0),
-                    W::Call(mirror.expect("component mirror")),
-                    W::RefEq,
-                ]),
+                Component::Reference(_) => {
+                    // Calling every candidate factory would initiate unrelated
+                    // archive classes, including the leaves of nested arrays.
+                    // IDs filter candidates. Only mirror identity proves a match.
+                    let (expected, read) = mirror.expect("component mirror");
+                    code.extend([
+                        W::LocalGet(id),
+                        W::I32Const(expected),
+                        W::I32Eq,
+                        W::If(BlockType::Result(ValType::I32)),
+                        W::LocalGet(0),
+                        W::Call(read),
+                        W::RefEq,
+                        W::Else,
+                        W::I32Const(0),
+                        W::End,
+                    ]);
+                }
             }
             code.extend([W::If(BlockType::Empty), W::Call(factory), W::Return, W::End]);
         }

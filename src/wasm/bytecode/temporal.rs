@@ -141,6 +141,10 @@ impl Class {
                 ("toString", "()Ljava/lang/String;"),
             ],
             Self::Field => &[
+                (
+                    "resolve",
+                    "(Ljava/util/Map;Ljava/time/temporal/TemporalAccessor;Ljava/time/format/ResolverStyle;)Ljava/time/temporal/TemporalAccessor;",
+                ),
                 ("getDisplayName", "(Ljava/util/Locale;)Ljava/lang/String;"),
                 ("toString", "()Ljava/lang/String;"),
                 ("getBaseUnit", "()Ljava/time/temporal/TemporalUnit;"),

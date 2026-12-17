@@ -48,6 +48,7 @@ pub(super) enum Class {
     Security,
     SunProvider,
     SunJsse,
+    SunJce,
     LegacySunJsse,
     SunSha1Prng,
     SunNativePrng,
@@ -57,7 +58,12 @@ pub(super) enum Class {
     RuntimePermission,
     SerializablePermission,
     NetPermission,
+    SslPermission,
     LinkPermission,
+    MBeanTrustPermission,
+    MBeanServerPermission,
+    MBeanPermission,
+    MBeanServerPermissionCollection,
     PermissionCollection,
     BasicPermissionCollection,
     AccessContext,
@@ -86,7 +92,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 48] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -94,6 +100,7 @@ impl Class {
         Self::Security,
         Self::SunProvider,
         Self::SunJsse,
+        Self::SunJce,
         Self::LegacySunJsse,
         Self::SunSha1Prng,
         Self::SunNativePrng,
@@ -103,7 +110,12 @@ impl Class {
         Self::RuntimePermission,
         Self::SerializablePermission,
         Self::NetPermission,
+        Self::SslPermission,
         Self::LinkPermission,
+        Self::MBeanTrustPermission,
+        Self::MBeanServerPermission,
+        Self::MBeanPermission,
+        Self::MBeanServerPermissionCollection,
         Self::PermissionCollection,
         Self::BasicPermissionCollection,
         Self::AccessContext,
@@ -139,6 +151,7 @@ impl Class {
             Self::Timestamp => "java/security/Timestamp",
             Self::Security => "java/security/Security",
             Self::SunProvider => "sun/security/provider/Sun",
+            Self::SunJce => "com/sun/crypto/provider/SunJCE",
             Self::SunJsse => "sun/security/ssl/SunJSSE",
             Self::LegacySunJsse => "com/sun/net/ssl/internal/ssl/Provider",
             Self::SunSha1Prng => "sun/security/provider/SecureRandom",
@@ -146,8 +159,13 @@ impl Class {
             Self::Guard => "java/security/Guard",
             Self::Permission => "java/security/Permission",
             Self::BasicPermission => "java/security/BasicPermission",
+            Self::SslPermission => "javax/net/ssl/SSLPermission",
             Self::NetPermission => "java/net/NetPermission",
             Self::LinkPermission => "java/nio/file/LinkPermission",
+            Self::MBeanTrustPermission => "javax/management/MBeanTrustPermission",
+            Self::MBeanServerPermission => "javax/management/MBeanServerPermission",
+            Self::MBeanPermission => "javax/management/MBeanPermission",
+            Self::MBeanServerPermissionCollection => "javax/management/MBeanServerPermissionCollection",
             Self::SerializablePermission => "java/io/SerializablePermission",
             Self::RuntimePermission => "java/lang/RuntimePermission",
             Self::PermissionCollection => "java/security/PermissionCollection",
@@ -187,6 +205,10 @@ impl Class {
             Self::ProtectionDomain => context::DOMAIN_FIELDS,
             Self::CodeSource => &[PAYLOAD; 3],
             Self::CodeSigner | Self::Timestamp => signer::FIELDS,
+            Self::MBeanTrustPermission => &[],
+            Self::MBeanServerPermission => &[ValType::I32],
+            Self::MBeanPermission => &[PAYLOAD, ValType::I32],
+            Self::MBeanServerPermissionCollection => &[PAYLOAD],
             Self::Permission => permission::PERMISSION_FIELDS,
             Self::BasicPermission => permission::BASIC_FIELDS,
             Self::PermissionCollection => permission::COLLECTION_FIELDS,
@@ -211,11 +233,12 @@ impl Class {
             Self::Guard
             | Self::Security
             | Self::SunProvider
+            | Self::SunJce
             | Self::SunJsse
             | Self::LegacySunJsse
             | Self::DomainCombiner
             | Self::RuntimePermission
-            | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission
+            | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::SerializablePermission
             | Self::SecurityManager
             | Self::Policy
             | Self::DefaultPolicy
@@ -230,13 +253,15 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::BasicPermission
+            Self::MBeanPermission
+            | Self::BasicPermission
             | Self::FilePermission
             | Self::SocketPermission
             | Self::UrlPermission
             | Self::AllPermission => Self::Permission.builtin(),
-            Self::RuntimePermission | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
-            Self::BasicPermissionCollection
+            Self::MBeanTrustPermission | Self::MBeanServerPermission | Self::RuntimePermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
+            Self::MBeanServerPermissionCollection
+            | Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
             | Self::FilePermissionCollection
             | Self::Permissions
@@ -245,7 +270,7 @@ impl Class {
             | Self::EmptyPolicyPermissions => Self::PermissionCollection.builtin(),
             Self::DefaultPolicy => Self::Policy.builtin(),
             Self::Provider => Builtin::Collections(super::collections::Class::Properties),
-            Self::SunProvider | Self::SunJsse => Self::Provider.builtin(),
+            Self::SunProvider | Self::SunJce | Self::SunJsse => Self::Provider.builtin(),
             Self::LegacySunJsse => Self::SunJsse.builtin(),
             Self::SunSha1Prng | Self::SunNativePrng => {
                 Builtin::Crypto(super::crypto::Class::SecureRandomSpi)
@@ -271,11 +296,12 @@ impl Class {
                 crate::java::classfile::PRIVATE
             }
             Self::RuntimePermission
-            | Self::NetPermission | Self::LinkPermission | Self::SerializablePermission
+            | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::SerializablePermission
             | Self::CodeSigner
             | Self::Timestamp
             | Self::Security
             | Self::SunProvider
+            | Self::SunJce
             | Self::LegacySunJsse
             | Self::SunSha1Prng
             | Self::SunNativePrng
@@ -286,7 +312,8 @@ impl Class {
             | Self::Permissions
             | Self::AllPermission
             | Self::AccessContext => PUBLIC | FINAL,
-            Self::BasicPermissionCollection
+            Self::MBeanServerPermissionCollection
+            | Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
             | Self::FilePermissionCollection
             | Self::PermissionsHash
@@ -418,6 +445,9 @@ impl Method {
         }
         if let Self::Source(method) = self {
             return method.access();
+        }
+        if matches!(self, Self::Manager(manager::Method::ClassContext)) {
+            return crate::java::classfile::PROTECTED;
         }
         if matches!(
             self,

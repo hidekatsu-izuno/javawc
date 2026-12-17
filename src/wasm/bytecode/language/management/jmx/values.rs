@@ -1,5 +1,7 @@
 //! The values used by the dynamic MBean contract.
 
+mod metadata;
+
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Result};
@@ -41,13 +43,15 @@ pub(in crate::wasm::bytecode) enum Method {
     OperationInfoInit(bool),
     ReflectInfo(bool),
     FeatureClone,
+    MetadataEquals(Class),
+    MetadataHash(Class),
+    MetadataText(Class),
     OperationSignature,
     ParameterInfoInit,
     Get(u32),
     InfoArray(u32, &'static str),
     ListInit(bool),
-    TypedList(&'static str, &'static str, u32),
-    AsList,
+    ListOp(super::attribute_list::Op),
     AttributeText,
     InstanceText,
     PairEquals,
@@ -78,6 +82,9 @@ impl Method {
         (ConstructorInfo,"<init>","(Ljava/lang/String;Ljava/lang/String;[Ljavax/management/MBeanParameterInfo;)V") => Self::OperationInfoInit(false),
         (ConstructorInfo, "<init>", "(Ljava/lang/String;Ljava/lang/reflect/Constructor;)V") => Self::ReflectInfo(false),
         (OperationInfo, "<init>", "(Ljava/lang/String;Ljava/lang/reflect/Method;)V") => Self::ReflectInfo(true),
+        (Info | Feature | AttributeInfo | ConstructorInfo | NotificationInfo | OperationInfo | ParameterInfo, "equals", EQUALS) => Self::MetadataEquals(class),
+        (Info | Feature | AttributeInfo | ConstructorInfo | NotificationInfo | OperationInfo | ParameterInfo, "hashCode", "()I") => Self::MetadataHash(class),
+        (Info | AttributeInfo | ConstructorInfo | NotificationInfo | OperationInfo | ParameterInfo, "toString", STRING) => Self::MetadataText(class),
         (Info | AttributeInfo | ConstructorInfo | OperationInfo | ParameterInfo,"clone",OBJECT) => Self::FeatureClone,
         (OperationInfo | ConstructorInfo, "getSignature", GET_SIGNATURE) => Self::OperationSignature,
         (OperationInfo, "getReturnType", STRING) => Self::Get(operation_info::RETURN_TYPE),
@@ -93,10 +100,14 @@ impl Method {
         (Attribute, "getName", STRING) => Self::Get(0),
         (Attribute, "getValue", OBJECT) => Self::Get(1),
         (AttributeList, "<init>", "()V" | "(I)V") => Self::ListInit(descriptor == "(I)V"),
-        (AttributeList, "add", "(Ljavax/management/Attribute;)V") => Self::TypedList("add", "(Ljava/lang/Object;)Z", 1),
-        (AttributeList, "add", "(ILjavax/management/Attribute;)V") => Self::TypedList("add", "(ILjava/lang/Object;)V", 2),
-        (AttributeList, "set", "(ILjavax/management/Attribute;)V") => Self::TypedList("set", "(ILjava/lang/Object;)Ljava/lang/Object;", 2),
-        (AttributeList, "asList", "()Ljava/util/List;") => Self::AsList,
+        (AttributeList, "<init>", "(Ljava/util/List;)V") => Self::ListOp(super::attribute_list::Op::Copy(false)),
+        (AttributeList, "<init>", "(Ljavax/management/AttributeList;)V") => Self::ListOp(super::attribute_list::Op::Copy(true)),
+        (AttributeList, "add", "(Ljavax/management/Attribute;)V" | "(Ljava/lang/Object;)Z") => Self::ListOp(super::attribute_list::Op::Add(false, descriptor.ends_with('V'))),
+        (AttributeList, "add", "(ILjavax/management/Attribute;)V" | "(ILjava/lang/Object;)V") => Self::ListOp(super::attribute_list::Op::Add(true, descriptor.contains("Attribute"))),
+        (AttributeList, "set", "(ILjavax/management/Attribute;)V" | "(ILjava/lang/Object;)Ljava/lang/Object;") => Self::ListOp(super::attribute_list::Op::Set(descriptor.ends_with('V'))),
+        (AttributeList, "addAll", "(Ljavax/management/AttributeList;)Z" | "(Ljava/util/Collection;)Z") => Self::ListOp(super::attribute_list::Op::Bulk(false, descriptor.contains("Attribute"))),
+        (AttributeList, "addAll", "(ILjavax/management/AttributeList;)Z" | "(ILjava/util/Collection;)Z") => Self::ListOp(super::attribute_list::Op::Bulk(true, descriptor.contains("Attribute"))),
+        (AttributeList, "asList", "()Ljava/util/List;") => Self::ListOp(super::attribute_list::Op::View),
     }
 
     pub(super) fn emit<R: Read + Seek>(
@@ -141,6 +152,9 @@ impl Method {
             Self::OperationInfoInit(operation) => {
                 return operation_info::initialize(class, operation, linker, code);
             }
+            Self::MetadataEquals(kind) => metadata::equals(kind, class, linker, code)?,
+            Self::MetadataHash(kind) => return metadata::hash(kind, class, linker, code),
+            Self::MetadataText(kind) => return metadata::text(kind, class, linker, code),
             Self::FeatureClone => code.extend([W::LocalGet(0), W::Call(linker.object_clone())]),
             Self::OperationSignature => return operation_info::signature(class, linker, code),
             Self::ParameterInfoInit => {
@@ -184,19 +198,7 @@ impl Method {
                         .context("AttributeList base constructor")?,
                 ));
             }
-            Self::TypedList(name, descriptor, arguments) => {
-                let method = MethodRef {
-                    class: LIST.name().into(),
-                    name: name.into(),
-                    descriptor: descriptor.into(),
-                };
-                code.extend((0..=arguments).map(W::LocalGet));
-                code.push(W::Call(linker.special_call(class, &method, false)?.0));
-                if !descriptor.ends_with('V') {
-                    code.push(W::Drop);
-                }
-            }
-            Self::AsList => code.push(W::LocalGet(0)),
+            Self::ListOp(op) => return op.emit(class, linker, code),
             Self::AttributeText => {
                 code.extend([
                     W::LocalGet(0),

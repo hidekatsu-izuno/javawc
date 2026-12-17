@@ -1,0 +1,11 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3" xmlns:x="http://java.sun.com/jsp/jstl/xml" xmlns:c="jakarta.tags.core">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <c:set var="data"><jsp:text><![CDATA[<r><a><b>11</b><b>12</b></a><a><b>21</b></a></r>]]></jsp:text></c:set>
+  <x:parse var="doc" doc="${data}" scope="request"/>
+  <x:forEach select="$requestScope:doc/r/a">
+    <x:forEach select="b"><x:out select="."/></x:forEach>
+    <jsp:text>/</jsp:text><x:out select="count(b)"/>
+  </x:forEach>
+  <x:set var="value" select="string($doc/r/a[2]/b)"/>
+  <jsp:text>|${value}</jsp:text>
+</jsp:root>

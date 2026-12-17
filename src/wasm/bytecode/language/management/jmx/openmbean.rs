@@ -4,6 +4,7 @@ mod array;
 mod composite;
 mod data;
 mod info;
+mod handler;
 mod table;
 mod tabular;
 pub(in crate::wasm::bytecode) mod wire;
@@ -27,6 +28,7 @@ pub(in crate::wasm::bytecode) enum Class {
     CompositeData,
     CompositeDataSupport,
     CompositeDataView,
+    CompositeHandler,
     CompositeType,
     TabularData,
     TabularDataSupport,
@@ -67,6 +69,7 @@ impl Class {
         CompositeData,
         CompositeDataSupport,
         CompositeDataView,
+        CompositeHandler,
         CompositeType,
         TabularData,
         TabularDataSupport,
@@ -92,6 +95,7 @@ impl Class {
             OpenType => "javax/management/openmbean/OpenType",
             CompositeDataSupport => "javax/management/openmbean/CompositeDataSupport",
             CompositeData => "javax/management/openmbean/CompositeData",
+            CompositeHandler => "javax/management/openmbean/CompositeDataInvocationHandler",
             CompositeDataView => "javax/management/openmbean/CompositeDataView",
             OpenMBeanInfoSupport => "javax/management/openmbean/OpenMBeanInfoSupport",
             OpenMBeanInfo => "javax/management/openmbean/OpenMBeanInfo",
@@ -140,7 +144,7 @@ impl Class {
             | TabularDataSupport
             | CompositeData
             | CompositeDataView
-            | CompositeDataSupport => Builtin::Object,
+            | CompositeHandler | CompositeDataSupport => Builtin::Object,
             SimpleType | CompositeType | TabularType | ArrayType => builtin(OpenType),
             OpenDataException => super::builtin(super::Class::Exception),
             _ => Builtin::IllegalArgumentException,
@@ -184,6 +188,8 @@ impl Class {
                     Builtin::Serializable,
                 ]
             }
+        } else if self == CompositeHandler {
+            &[Builtin::Sam(crate::wasm::bytecode::sam::INVOCATION_HANDLER)]
         } else if self == CompositeDataSupport {
             const { &[builtin(CompositeData), Builtin::Serializable] }
         } else if self == OpenType {
@@ -196,7 +202,7 @@ impl Class {
         match self {
             OpenType => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             OpenMBeanAttributeInfoSupport | OpenMBeanParameterInfoSupport => &[PAYLOAD; 5],
-            SimpleType | OpenMBeanOperationInfoSupport => &[PAYLOAD],
+            CompositeHandler | SimpleType | OpenMBeanOperationInfoSupport => &[PAYLOAD],
             ArrayType => &[ValType::I32, PAYLOAD, ValType::I32],
             CompositeType | TabularDataSupport => &[PAYLOAD; 3],
             CompositeDataSupport | TabularType => &[PAYLOAD; 2],
@@ -291,6 +297,7 @@ pub(in crate::wasm::bytecode) fn constant<R: Read + Seek>(
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init,
+    Handler(bool),
     Exception(bool),
     Get(u32),
     Abstract,
@@ -341,6 +348,9 @@ impl Method {
     (CompositeDataSupport,"equals",TEST)=>Self::Data(data::Op::Equal),
     (CompositeDataSupport,"hashCode","()I")=>Self::Data(data::Op::Hash),
     (CompositeDataSupport,"toString",TEXT)=>Self::Data(data::Op::Text),
+    (CompositeHandler,"<init>","(Ljavax/management/openmbean/CompositeData;)V")=>Self::Handler(false),
+    (CompositeHandler,"getCompositeData","()Ljavax/management/openmbean/CompositeData;")=>Self::Get(0),
+    (CompositeHandler,"invoke","(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;")=>Self::Handler(true),
     (CompositeDataView,"toCompositeData","(Ljavax/management/openmbean/CompositeType;)Ljavax/management/openmbean/CompositeData;")=>Self::Abstract,
     (CompositeData,"getCompositeType","()Ljavax/management/openmbean/CompositeType;")=>Self::Abstract,
     (CompositeData,"get","(Ljava/lang/String;)Ljava/lang/Object;")=>Self::Abstract,
@@ -431,6 +441,8 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Handler(false) => handler::init(class, l, c),
+            Self::Handler(true) => return handler::invoke(class, l, c),
             Self::Abstract => c.push(W::Unreachable),
             Self::Init => return initialize(class, l, c),
             Self::ArrayWire(write) => return array::wire(write, class, l, c),

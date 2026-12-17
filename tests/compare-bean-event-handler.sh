@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/BeanEventHandlerProbe.java
+jar cfe "$work/app.jar" BeanEventHandlerProbe -C "$work/classes" .
+java -Djava.awt.headless=true -jar "$work/app.jar" > "$work/ref"
+if (( $# == 0 )); then set -- 25; fi
+for release in "$@"; do
+    target/debug/javawc-cli compile --java-version "$release" "$work/app.jar" -o "$work/app.wasm"
+    target/debug/javawc-cli run "$work/app.wasm" > "$work/out" || { cat "$work/out"; exit 1; }
+    diff -u "$work/ref" "$work/out"
+    echo "PASS JavaBeans EventHandler proxy dispatch (Java $release)"
+done

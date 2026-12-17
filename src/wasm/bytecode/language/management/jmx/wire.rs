@@ -1,3 +1,9 @@
+mod runtime;
+use super::super::rmi;
+use super::PAYLOAD;
+const fn wire(k: Class) -> Builtin {
+    jmx(Jmx::Wire(k))
+}
 use super::{Class as Jmx, builtin as jmx};
 use crate::{
     java::classfile::{ABSTRACT, INTERFACE, PUBLIC},
@@ -11,14 +17,41 @@ pub(in crate::wasm::bytecode) enum Class {
     RMIServer,
     RMIConnection,
     RMIConnector,
+    RMIServerImpl,
+    RMIJRMPServerImpl,
+    RMIConnectionImpl,
+    RMIConnectorServer,
+    ServerStub,
+    ConnectionStub,
+    ClientView,
+    NotificationSink,
 }
 use Class::*;
 
 impl Class {
-    pub(in crate::wasm::bytecode) const ALL: &'static [Self] =
-        &[RMIServer, RMIConnection, RMIConnector];
+    pub(in crate::wasm::bytecode) const ALL: &'static [Self] = &[
+        RMIServer,
+        RMIConnection,
+        RMIConnector,
+        RMIServerImpl,
+        RMIJRMPServerImpl,
+        RMIConnectionImpl,
+        RMIConnectorServer,
+        ServerStub,
+        ConnectionStub,
+        ClientView,
+        NotificationSink,
+    ];
     pub(in crate::wasm::bytecode) fn name(self) -> &'static str {
         match self {
+            RMIServerImpl => "javax/management/remote/rmi/RMIServerImpl",
+            RMIJRMPServerImpl => "javax/management/remote/rmi/RMIJRMPServerImpl",
+            RMIConnectionImpl => "javax/management/remote/rmi/RMIConnectionImpl",
+            RMIConnectorServer => "javax/management/remote/rmi/RMIConnectorServer",
+            ServerStub => "javax/management/remote/rmi/RMIServerImpl_Stub",
+            NotificationSink => "javawc/internal/JmxNotificationSink",
+            ClientView => "javax/management/remote/rmi/RMIConnector$RemoteMBeanServerConnection",
+            ConnectionStub => "javax/management/remote/rmi/RMIConnectionImpl_Stub",
             RMIServer => "javax/management/remote/rmi/RMIServer",
             RMIConnection => "javax/management/remote/rmi/RMIConnection",
             RMIConnector => "javax/management/remote/rmi/RMIConnector",
@@ -27,18 +60,33 @@ impl Class {
     pub(in crate::wasm::bytecode) fn flags(self) -> u16 {
         match self {
             RMIServer | RMIConnection => PUBLIC | INTERFACE | ABSTRACT,
+            RMIServerImpl => PUBLIC | ABSTRACT,
+            ServerStub | ConnectionStub => PUBLIC | crate::java::classfile::FINAL,
             _ => PUBLIC,
         }
     }
     pub(in crate::wasm::bytecode) fn parent(self) -> Builtin {
-        Builtin::Object
+        match self {
+            RMIJRMPServerImpl => wire(RMIServerImpl),
+            RMIConnectorServer => jmx(Jmx::ConnectorServer),
+            ServerStub | ConnectionStub => rmi::builtin(rmi::Class::RemoteStub),
+            _ => Builtin::Object,
+        }
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> &'static [Builtin] {
-        use super::super::rmi;
         const REMOTE: Builtin = rmi::builtin(rmi::Class::Remote);
         match self {
+            RMIServerImpl => const { &[Builtin::Closeable, wire(RMIServer)] },
+            RMIConnectionImpl => {
+                const { &[wire(RMIConnection), rmi::builtin(rmi::Class::Unreferenced)] }
+            }
+            ServerStub => const { &[wire(RMIServer)] },
+            ConnectionStub => const { &[wire(RMIConnection)] },
+            RMIJRMPServerImpl | RMIConnectorServer => &[],
             RMIServer => &[REMOTE],
             RMIConnection => &[Builtin::Closeable, REMOTE],
+            NotificationSink => const { &[jmx(Jmx::NotificationListener)] },
+            ClientView => const { &[jmx(Jmx::ServerConnection)] },
             RMIConnector => {
                 const {
                     &[
@@ -51,10 +99,34 @@ impl Class {
         }
     }
     pub(in crate::wasm::bytecode) fn fields(self) -> &'static [ValType] {
-        if self == RMIConnector {
-            &[super::PAYLOAD; 3]
-        } else {
-            &[]
+        match self {
+            ClientView => &[PAYLOAD],
+            RMIConnector => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+            ],
+            RMIServerImpl => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
+            RMIJRMPServerImpl => &[ValType::I32, PAYLOAD, PAYLOAD],
+            NotificationSink => &[PAYLOAD, PAYLOAD],
+            RMIConnectionImpl => &[
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                ValType::I64,
+                ValType::I64,
+                ValType::I32,
+            ],
+            RMIConnectorServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            _ => &[],
         }
     }
 }
@@ -339,6 +411,46 @@ const METHODS: &[Signature] = &[
     ),
 ];
 pub(super) fn checked(owner: &str, name: &str, desc: &str) -> Option<&'static [&'static str]> {
+    let owner = match owner {
+        "javax/management/remote/rmi/RMIConnector"
+            if matches!(
+                name,
+                "connect" | "getConnectionId" | "getMBeanServerConnection" | "close"
+            ) =>
+        {
+            return Some(&["java/io/IOException"]);
+        }
+        "javax/management/remote/rmi/RMIConnector"
+            if name == "removeConnectionNotificationListener" =>
+        {
+            return Some(&["javax/management/ListenerNotFoundException"]);
+        }
+        "javax/management/remote/rmi/RMIConnectionImpl_Stub"
+        | "javax/management/remote/rmi/RMIConnectionImpl" => RMIConnection.name(),
+        "javax/management/remote/rmi/RMIServerImpl_Stub" => RMIServer.name(),
+        "javax/management/remote/rmi/RMIServerImpl"
+        | "javax/management/remote/rmi/RMIJRMPServerImpl"
+            if matches!(
+                name,
+                "export"
+                    | "toStub"
+                    | "makeClient"
+                    | "closeClient"
+                    | "closeServer"
+                    | "clientClosed"
+                    | "close"
+                    | "newClient"
+            ) || (name == "<init>" && owner == RMIJRMPServerImpl.name()) =>
+        {
+            return Some(&["java/io/IOException"]);
+        }
+        "javax/management/remote/rmi/RMIConnectorServer"
+            if matches!(name, "<init>" | "start" | "stop" | "toJMXConnector") =>
+        {
+            return Some(&["java/io/IOException"]);
+        }
+        _ => owner,
+    };
     METHODS
         .iter()
         .find(|(k, n, d, _)| k.name() == owner && *n == name && *d == desc)
@@ -347,11 +459,30 @@ pub(super) fn checked(owner: &str, name: &str, desc: &str) -> Option<&'static [&
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
+    Runtime(runtime::Op),
     Init(&'static str),
     Address,
 }
+fn client_methods() -> impl Iterator<Item = (&'static str, &'static str)> {
+    super::registry::Method::operation_signatures(Jmx::ServerConnection)
+}
 impl Method {
     pub(in crate::wasm::bytecode) fn find(k: Class, n: &str, d: &str) -> Option<Self> {
+        if k == ClientView {
+            let (name, desc) = client_methods().find(|&(a, b)| a == n && b == d)?;
+            return Some(Self::Runtime(runtime::Op::Forward(name, desc)));
+        }
+        if let Some(op) = runtime::Op::operation(k, n, d) {
+            return Some(Self::Runtime(op));
+        }
+        if let Some((owner, name, desc)) = runtime::forwards(k).find(|(_, a, b)| *a == n && *b == d)
+        {
+            return Some(Self::Runtime(if k == RMIConnectionImpl {
+                runtime::Op::Dispatch(name, desc)
+            } else {
+                runtime::Op::Stub(owner, name, desc)
+            }));
+        }
         let row = METHODS.iter().find(|s| s.0 == k && s.1 == n && s.2 == d)?;
         Some(if k.flags() & INTERFACE != 0 {
             Self::Abstract
@@ -364,9 +495,18 @@ impl Method {
     pub(in crate::wasm::bytecode) fn signatures(
         k: Class,
     ) -> impl Iterator<Item = (&'static str, &'static str)> {
-        METHODS.iter().filter(move |s| s.0 == k).map(|s| (s.1, s.2))
+        METHODS
+            .iter()
+            .filter(move |s| s.0 == k)
+            .map(|s| (s.1, s.2))
+            .chain((k == ClientView).then(client_methods).into_iter().flatten())
+            .chain(runtime::Op::operation_signatures(k))
+            .chain(runtime::forwards(k).map(|(_, a, b)| (a, b)))
     }
     pub(in crate::wasm::bytecode) fn flags(self) -> u16 {
+        if let Self::Runtime(op) = self {
+            return op.flags();
+        }
         if matches!(self, Self::Abstract) {
             PUBLIC | ABSTRACT
         } else {
@@ -380,11 +520,11 @@ impl Method {
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         use crate::wasm::bytecode::{
-            collections::{self, Class as Coll},
             documents::{cast, field},
             exceptions,
         };
         match self {
+            Self::Runtime(op) => return op.emit(class, l, c),
             Self::Abstract => c.push(W::Unreachable),
             Self::Address => field(class, 0, 0, c),
             Self::Init(desc) => {
@@ -404,32 +544,26 @@ impl Method {
                         field_index: if desc.contains("JMXServiceURL") { 0 } else { 1 },
                     },
                 ]);
-                // Construction is local. Retain a private copy without opening any transport.
-                let (map, copy) = collections::constructor(
-                    class,
-                    Builtin::Collections(Coll::HashMap),
-                    "(Ljava/util/Map;)V",
-                    l,
-                )?;
+                // The environment is read-only here, but callers can change the
+                // underlying map until connect() takes its credentials.
                 c.extend([
                     W::LocalGet(2),
                     W::RefIsNull,
                     W::I32Eqz,
                     W::If(BlockType::Empty),
-                    W::StructNewDefault(map),
-                    W::LocalTee(3),
-                    W::LocalGet(2),
-                    W::Call(copy),
+                ]);
+                super::remote::check_keys(2, 3, 4, l, c)?;
+                c.extend([
                     W::LocalGet(0),
                     cast(class),
-                    W::LocalGet(3),
+                    W::LocalGet(2),
                     W::StructSet {
                         struct_type_index: class,
                         field_index: 2,
                     },
                     W::End,
                 ]);
-                return Ok(vec![super::PAYLOAD]);
+                return Ok(vec![super::PAYLOAD; 2]);
             }
         }
         Ok(vec![])

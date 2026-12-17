@@ -11,14 +11,20 @@ use std::collections::HashMap;
 
 // Resolve prefixes against the Java NamespaceContext at compile time. Once
 // published, the expression no longer refers to that mutable Java object.
-struct Compiled {
-    expr: Expr,
+pub(super) struct Compiled {
+    pub(super) expr: Expr,
     dynamic: bool,
     names: Vec<String>,
     bindings: Mutex<Vec<String>>,
 }
 impl Compiled {
-    fn parse(s: &str, op_limit: i32, group_limit: i32) -> Option<Self> {
+    // XSLT match patterns cannot depend on run-time variable bindings.
+    pub(super) fn into_static(self) -> Option<(Expr, Vec<String>)> {
+        (!self.dynamic).then_some((self.expr, self.names))
+    }
+
+
+    pub(super) fn parse(s: &str, op_limit: i32, group_limit: i32) -> Option<Self> {
         let mut names = Vec::new();
         let (mut ops, mut groups) = (0, 0);
         let tokens = Lexer::new(s).tokenize().ok()?;
@@ -99,25 +105,7 @@ fn evaluate(root: &Xml, compiled: &Compiled, mode: i32) -> Option<(XPathValue, V
                     _ => 0,
                 };
                 if list.iter().take(limit).any(|n| !ids.contains_key(&n.id())) {
-                    let attrs = parse_xpath("@*").ok()?;
-                    let mut extra = Vec::new();
-                    for (&key, &id) in &ids {
-                        let original = tree.nodes[id].attributes();
-                        if original.is_empty() {
-                            continue;
-                        }
-                        let selected = evaluator
-                            .evaluate_expr_from(&attrs, &document.get_node(key)?)
-                            .ok()?
-                            .into_nodes();
-                        extra.extend(
-                            selected
-                                .into_iter()
-                                .zip(original)
-                                .map(|(n, &i)| (n.id(), i)),
-                        );
-                    }
-                    ids.extend(extra);
+                    index_attributes(&mut ids, tree, &evaluator, &document)?;
                 }
                 for node in list.iter().take(limit) {
                     nodes.push(tree.handle(&at.tree, *ids.get(&node.id())?));
@@ -237,9 +225,17 @@ fn output<T: 'static>(
         if infer { (mode << 1) | status } else { status },
     ))
 }
-fn snapshot(
+pub(super) fn snapshot(
     at: &Location,
     tree: &Tree,
+) -> Option<(fastxml::XmlDocument, HashMap<usize, Id>, usize, Id)> {
+    snapshot_excluding(at, tree, None)
+}
+
+pub(super) fn snapshot_excluding(
+    at: &Location,
+    tree: &Tree,
+    omitted: Option<&std::collections::HashSet<Id>>,
 ) -> Option<(fastxml::XmlDocument, HashMap<usize, Id>, usize, Id)> {
     let context_element = tree.nodes[at.id]
         .attribute()
@@ -310,9 +306,40 @@ fn snapshot(
         ids.insert(key, id);
         let mut last = entry.last;
         while let Some(child) = last {
-            stack.push((child, false));
+            if omitted.is_none_or(|excluded| !excluded.contains(&child)) {
+                stack.push((child, false));
+            }
             last = tree.nodes[child].previous;
         }
     }
     Some((builder.build(), ids, context_key?, context_element))
+}
+
+// Attribute IDs are allocated lazily by the XPath engine.
+pub(super) fn index_attributes(
+    ids: &mut HashMap<usize, Id>,
+    tree: &Tree,
+    evaluator: &XPathEvaluator<'_>,
+    document: &fastxml::XmlDocument,
+) -> Option<()> {
+    let attrs = parse_xpath("@*").ok()?;
+    let mut extra = Vec::new();
+    for (&key, &id) in ids.iter() {
+        let original = tree.nodes[id].attributes();
+        if original.is_empty() {
+            continue;
+        }
+        let selected = evaluator
+            .evaluate_expr_from(&attrs, &document.get_node(key)?)
+            .ok()?
+            .into_nodes();
+        extra.extend(
+            selected
+                .into_iter()
+                .zip(original)
+                .map(|(n, &i)| (n.id(), i)),
+        );
+    }
+    ids.extend(extra);
+    Some(())
 }

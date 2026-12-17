@@ -52,6 +52,7 @@ impl ArchiveClasses {
                     javawc::wasm::archive_runtime::resources::SECTION => {
                         self.resources.register(section.data())?
                     }
+                    #[cfg(feature = "compiler")]
                     dynamic_class::ARCHIVE_CLASSES_SECTION => self
                         .archives
                         .push(zip::ZipArchive::new(Cursor::new(section.data().to_vec()))?),
@@ -376,6 +377,21 @@ pub(super) fn link<T: 'static>(
                 .payload_field(&mut caller, dynamic_class::MIRROR_ID as usize)?
                 .unwrap_i32();
             Ok(mirror_id(&mut caller, state, mirror, local)?.unwrap_or(0))
+        },
+    )?;
+    // Only the compiled linkage store contains executable class bodies.
+    // ClassLoader resource requests continue to receive interface stubs.
+    linker.func_wrap(
+        MODULE,
+        Import::ReadArchiveDefinition.name(),
+        move |mut caller: Caller<'_, T>, key: GuestArray, template: GuestArray| {
+            let key = parse_key(&units(&mut caller, &key)?)?;
+            let bytes = state(caller.data_mut())
+                .defined_classes
+                .archive_classes
+                .class_file(&key)
+                .map_err(|error| wasmtime::format_err!("{error:#}"))?;
+            crate::runtime_cli::http_io::bytes_array(&mut caller, &template, &bytes)
         },
     )?;
     linker.func_wrap(

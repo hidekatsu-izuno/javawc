@@ -27,6 +27,7 @@ const ADDRESS_TTL: &str = "(Ljava/net/InetAddress;B)V";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Init,
+    ClassContext,
     GetContext,
     GetThreadGroup,
     CheckPermission(bool),
@@ -40,6 +41,7 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::SecurityManager, "<init>", "()V") => Self::Init,
+        (Class::SecurityManager, "getClassContext", "()[Ljava/lang/Class;") => Self::ClassContext,
         (Class::SecurityManager, "getSecurityContext", "()Ljava/lang/Object;") => Self::GetContext,
         (Class::SecurityManager, "getThreadGroup", GET_GROUP) => Self::GetThreadGroup,
         (Class::SecurityManager, "checkPermission", CHECK | PERMISSION_OBJECT) => Self::CheckPermission(descriptor == PERMISSION_OBJECT),
@@ -75,6 +77,70 @@ impl Method {
         let modern = linker.classes.target_release() >= 24;
         match self {
             Self::Init => {}
+            Self::ClassContext => {
+                use crate::wasm::bytecode::{documents::cast, instant::static_call};
+                let trace = linker.enable_stack_traces()?;
+                let classes = linker.classes.load("[Ljava/lang/Class;")?;
+                let name = virtual_call(
+                    Builtin::StackTraceElement,
+                    "getClassName",
+                    "()Ljava/lang/String;",
+                    linker,
+                )?;
+                let loader = static_call(
+                    class,
+                    Builtin::ClassLoader,
+                    "getSystemClassLoader",
+                    "()Ljava/lang/ClassLoader;",
+                    linker,
+                )?;
+                let lookup = static_call(
+                    class,
+                    Builtin::Class,
+                    "forName",
+                    "(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;",
+                    linker,
+                )?;
+                // Host calls are absent from the guest stack. The first frame
+                // is already the caller of getClassContext.
+                trace.capture(code);
+                code.extend([
+                    W::LocalTee(1),
+                    cast(trace.array),
+                    W::ArrayLen,
+                    W::ArrayNewDefault(classes),
+                    W::LocalSet(2),
+                    W::Block(BlockType::Empty),
+                    W::Loop(BlockType::Empty),
+                    W::LocalGet(3),
+                    W::LocalGet(1),
+                    cast(trace.array),
+                    W::ArrayLen,
+                    W::I32GeU,
+                    W::BrIf(1),
+                    W::LocalGet(2),
+                    cast(classes),
+                    W::LocalGet(3),
+                    W::LocalGet(1),
+                    cast(trace.array),
+                    W::LocalGet(3),
+                    W::ArrayGet(trace.array),
+                    W::Call(name),
+                    W::I32Const(0),
+                    W::Call(loader),
+                    W::Call(lookup),
+                    W::ArraySet(classes),
+                    W::LocalGet(3),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(3),
+                    W::Br(0),
+                    W::End,
+                    W::End,
+                    W::LocalGet(2),
+                ]);
+                return Ok(vec![PAYLOAD, PAYLOAD, ValType::I32]);
+            }
             Self::GetContext => {
                 let get = controller_call(class, "getContext", CONTEXT, linker)?;
                 code.push(W::Call(get));

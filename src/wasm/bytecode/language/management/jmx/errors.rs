@@ -9,7 +9,9 @@ use crate::{
     java::classfile::{MethodRef, PUBLIC},
     wasm::bytecode::{
         documents::{cast, field},
-        exceptions::THROWABLE_FIELDS,
+        concat::word,
+        exceptions::{Builtin, THROWABLE_FIELDS},
+        instant::static_call,
         link::Linker,
     },
 };
@@ -34,6 +36,8 @@ pub(in crate::wasm::bytecode) enum Method {
     RemoteCause,
     Wrap(Class, bool),
     Target,
+    Expression(Class),
+    Text(&'static str),
 }
 
 impl Method {
@@ -42,6 +46,13 @@ impl Method {
         (Exception | OperationsException | MalformedName | InstanceNotFound | AlreadyExists
             | NotCompliant | AttributeNotFound | InvalidAttribute | Introspection | ServiceNotFound
             | ListenerNotFound | ProviderException | RuntimeBase, "<init>", EMPTY | MESSAGE) => Self::Plain(descriptor == MESSAGE),
+        (BadBinaryOperation, "<init>", "(Ljavax/management/ValueExp;)V") => Self::Expression(class),
+        (BadBinaryOperation, "getExp", "()Ljavax/management/ValueExp;") => Self::Target,
+        (BadBinaryOperation, "toString", "()Ljava/lang/String;") => Self::Text("BadBinaryOpValueExpException: "),
+        (BadStringOperation, "<init>", MESSAGE) => Self::Expression(class),
+        (BadStringOperation, "toString", "()Ljava/lang/String;") => Self::Text("BadStringOperationException: "),
+        (BadAttributeValue | InvalidApplication, "<init>", "(Ljava/lang/Object;)V") => Self::Expression(class),
+        (BadAttributeValue, "toString", "()Ljava/lang/String;") => Self::Text("BadAttributeValueException: "),
         (ProviderException,"<init>", MESSAGE_CAUSE) => Self::RemoteCause,
         (ServerErrorException,"<init>","(Ljava/lang/String;Ljava/lang/Error;)V") => Self::RemoteCause,
         (RuntimeBase, "<init>", MESSAGE_CAUSE) => Self::MessageCause,
@@ -78,6 +89,15 @@ impl Method {
             field(class, TARGET, 0, code);
             return Ok(());
         }
+        if let Self::Text(prefix) = self {
+            code.push(W::Call(word(prefix, linker)));
+            field(class, TARGET, 0, code);
+            code.extend([
+                W::Call(static_call(class, Builtin::String, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;", linker)?),
+                W::Call(linker.concatenate_strings(2)),
+            ]);
+            return Ok(());
+        }
         let parent = linker
             .classes
             .parent(class)
@@ -85,11 +105,11 @@ impl Method {
         let (descriptor, args) = match self {
             Self::Wrap(RegistrationException, false) => (EXCEPTION, &[1][..]),
             Self::Wrap(RegistrationException, true) => (EXCEPTION_MESSAGE, &[1, 2][..]),
-            Self::Plain(false) | Self::Wrap(_, false) => (EMPTY, &[][..]),
+            Self::Plain(false) | Self::Expression(_) | Self::Wrap(_, false) => (EMPTY, &[][..]),
             Self::Plain(true) | Self::RemoteCause => (MESSAGE, &[1][..]),
             Self::MessageCause => (MESSAGE_CAUSE, &[1, 2][..]),
             Self::Wrap(_, true) => (MESSAGE, &[2][..]),
-            Self::Target => unreachable!(),
+            Self::Target | Self::Text(_) => unreachable!(),
         };
         let reference = MethodRef {
             class: linker.classes.name(parent).to_owned(),
@@ -102,7 +122,15 @@ impl Method {
         code.push(W::LocalGet(0));
         code.extend(args.iter().copied().map(W::LocalGet));
         code.push(W::Call(ctor));
-        if matches!(self, Self::RemoteCause)
+        // BadAttributeValueExpException snapshots text at construction. The
+        // binary-operation exception instead retains the original ValueExp.
+        if matches!(self, Self::Expression(BadAttributeValue)) {
+            code.extend([
+                W::LocalGet(1), W::RefIsNull, W::I32Eqz, W::If(wasm_encoder::BlockType::Empty),
+                W::LocalGet(1), W::Call(linker.object_to_string()?), W::LocalSet(1), W::End,
+            ]);
+        }
+        if matches!(self, Self::RemoteCause | Self::Expression(_))
             || matches!(self, Self::Wrap(owner, _) if owner != RegistrationException)
         {
             code.extend([

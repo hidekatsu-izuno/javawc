@@ -22,8 +22,9 @@ Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--k
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] <deployment.wasm>
 
+Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
 Use --keep-assertions to preserve Java assertions during archive conversion.
@@ -74,6 +75,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut binary_entry = None;
     let mut module_path = None;
     let mut extension_dirs = None;
+    let mut launch_properties = std::collections::HashMap::new();
     let mut module_options = ModuleOptions::default();
     let mut path = None;
     let mut servlet = None;
@@ -146,6 +148,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         .ok_or("--servlet requires a Java class name")?,
                 );
             }
+            (true, Some(option)) if option.starts_with("-Djava.system.class.loader=") => {
+                let (_, value) = option.split_once('=').unwrap();
+                launch_properties.insert("java.system.class.loader".to_string(), value.to_string());
+            }
             (true, Some(option)) if option.starts_with("-Djava.ext.dirs=") => {
                 extension_dirs = option.strip_prefix("-Djava.ext.dirs=").map(str::to_owned);
             }
@@ -204,7 +210,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         input,
         version,
         war,
-        Default::default(),
+        launch_properties,
         &Default::default(),
         module_path.is_none().then_some(path.as_path()),
     )

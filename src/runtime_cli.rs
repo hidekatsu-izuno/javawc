@@ -64,7 +64,7 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 Use --config FILE to load command options from jwc.config.json.
 
 Use --keep-assertions to retain Java assertions when running a JAR or WAR.
@@ -98,6 +98,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     let mut realm = None;
     let mut context_path = None;
     let mut https_redirect = None;
+    let mut max_locales = None;
     let mut tls_cert = None;
     let mut tls_key = None;
     let mut directories = Vec::new();
@@ -236,6 +237,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 }
                 context_path = Some(path);
             }
+            Some("--max-locales") if action == "serve" && max_locales.is_none() => {
+                max_locales = Some(parse_max_locales(args.next())?);
+            }
             Some("--realm") if action == "serve" && realm.is_none() => {
                 realm = Some(PathBuf::from(args.next().ok_or("--realm requires a path")?));
             }
@@ -303,7 +307,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             let war = module
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("war"));
-            let properties = archive::launch_properties(&environment);
+            let mut properties = archive::launch_properties(&environment);
+            properties.extend(archive::command_properties(&module, &trailing));
             let extensions = properties.get("java.ext.dirs").cloned();
             let mut archive = BinaryArchive::open_deployment(
                 input,
@@ -401,6 +406,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         return Err("--tls-cert and --tls-key must be specified together".into());
     }
     let tls_paths = tls_cert.as_deref().zip(tls_key.as_deref());
+    if handler.is_some() && max_locales.is_some() {
+        return Err("--max-locales requires a binary Servlet deployment".into());
+    }
     if handler.is_some() && context_path.is_some() {
         return Err("--context-path requires a binary Servlet deployment".into());
     }
@@ -430,6 +438,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 Default::default(),
                 addr.as_deref(),
                 context_path.as_deref().unwrap_or_default(),
+                max_locales,
                 &directories,
                 &environment,
                 None,
@@ -456,6 +465,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
             &mut environment,
         );
         let binary = core.is_some() || binary_servlet::routes(&bytes).is_some();
+        if !binary && max_locales.is_some() {
+            return Err("--max-locales requires a binary Servlet deployment".into());
+        }
         if !binary && context_path.is_some() {
             return Err("--context-path requires a binary Servlet deployment".into());
         }
@@ -471,6 +483,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 libraries,
                 addr.as_deref(),
                 context_path.as_deref().unwrap_or_default(),
+                max_locales,
                 &directories,
                 &environment,
                 realm.as_deref(),
@@ -489,6 +502,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                 Default::default(),
                 addr.as_deref(),
                 context_path.as_deref().unwrap_or_default(),
+                max_locales,
                 &directories,
                 &environment,
                 None,
@@ -650,11 +664,18 @@ fn archive_engine(scheduler: bool, java_traces: bool) -> anyhow::Result<wasmtime
     wasmtime::Engine::new(&config).map_err(Into::into)
 }
 
+fn parse_max_locales(value: Option<std::ffi::OsString>) -> Result<i32, String> {
+    value.and_then(|count| count.into_string().ok()?.parse::<i32>().ok())
+        .filter(|&count| count >= -1)
+        .ok_or_else(|| "--max-locales requires a non-negative integer or -1".into())
+}
+
 fn serve_embedded(
     bytes: &[u8],
     libraries: split::Libraries,
     addr: Option<&OsStr>,
     context_path: &str,
+    max_locales: Option<i32>,
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     realm: Option<&Path>,
@@ -678,6 +699,7 @@ fn serve_embedded(
         libraries,
         addr,
         context_path,
+        max_locales,
         directories,
         environment,
         realm,

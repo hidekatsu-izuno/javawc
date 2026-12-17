@@ -30,6 +30,14 @@ pub mod collation_cursor {
     pub const MAX: i32 = 5;
 }
 pub mod filesystem;
+/// Operations sharing the JndiLdap import with the distinguished-name codec.
+pub mod ldap_control {
+    pub const PAGE: i32 = 30;
+    pub const PAGE_RESPONSE: i32 = 31;
+    pub const SORT_KEY: i32 = 32;
+    pub const SORT: i32 = 33;
+    pub const SORT_RESPONSE: i32 = 34;
+}
 pub mod form_url;
 pub(crate) mod gregorian;
 // Internal BufferedImage storage codes. GRAY2 and GRAY4 expose TYPE_BYTE_BINARY.
@@ -278,8 +286,11 @@ pub fn platform_class_exists(name: &[u16], release: u16) -> bool {
 pub fn valid_binary_class_name(name: &[u16]) -> bool {
     !name.is_empty()
         && name[0] != u16::from(b'.')
-        && !name.windows(2).any(|pair| pair == [46, 46])
-        && !name.iter().any(|&unit| matches!(unit, 0 | 47 | 59 | 91))
+        // Modified UTF-8 can represent embedded NULs. HotSpot rejects
+        // a NUL immediately before a separator or the end of the name.
+        && name.last() != Some(&0)
+        && !name.windows(2).any(|pair| matches!(pair, [0 | 46, 46]))
+        && !name.iter().any(|&unit| matches!(unit, 47 | 59 | 91))
 }
 
 pub mod compiler_files {
@@ -365,6 +376,13 @@ pub const HTTP_RESPONSE_FAIL: &str = "javawc-http-response-fail";
 pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "javawc-http-response-invalid-request";
 
 pub mod transform {
+    // Bit positions for explicitly declared xsl:output properties.
+    pub const OUTPUT_KEYS: [&str; 10] = [
+        "method", "encoding", "version", "indent", "standalone", "omit-xml-declaration",
+        "media-type", "doctype-public", "doctype-system", "cdata-section-elements",
+    ];
+    pub const TEXT_DEFAULTS: i32 = 1 << 10;
+
     pub const VERSION: i32 = 0;
     pub const ENCODING: i32 = 1;
     pub const INPUT_ENCODING: i32 = 2;
@@ -852,6 +870,9 @@ pub mod big_decimal {
 }
 
 pub mod xml_signature {
+    pub const CANONICAL_BYTES: i32 = 100;
+    pub const DIGEST_BYTES: i32 = 101;
+
     pub const OK: i32 = 0;
     pub const UNSUPPORTED: i32 = 1;
     pub const INVALID: i32 = 2;
@@ -1045,6 +1066,9 @@ pub mod crypto {
     pub const PARAMETERS_CIPHER_ORDER: usize = 7;
     pub const PARAMETERS_PACKET_SIZE: usize = 8;
     pub const PARAMETERS_RETRANSMISSIONS: usize = 9;
+    pub const PARAMETERS_CONSTRAINTS: usize = 10;
+    pub const PARAMETERS_SCHEMES: usize = 11;
+    pub const PARAMETERS_GROUPS: usize = 12;
     pub const CIPHERS_CONTEXT_DEFAULT: i32 = 0;
     pub const CIPHERS_CONTEXT_SUPPORTED: i32 = 1;
     pub const CIPHERS_ENGINE_ENABLED: i32 = 2;
@@ -1513,6 +1537,7 @@ pub mod process {
     pub const STDERR: i32 = 2;
     pub const DESTROY: i32 = 3;
     pub const DESTROY_FORCIBLY: i32 = 4;
+    pub const ABORT_STAGE: i32 = 5;
 
     pub const DONE: i32 = 0;
     pub const EOF: i32 = -1;
@@ -1531,6 +1556,11 @@ pub enum Import {
     ProcessEnvironment,
     ProcessStart,
     ProcessStartWithDirectory,
+    ProcessStartRedirected,
+    ProcessStartStage,
+    ProcessIdentity,
+    ProcessFind,
+    ProcessArgument,
     ProcessStatus,
     ProcessAction,
     ProcessAvailable,
@@ -1557,6 +1587,8 @@ pub enum Import {
     Idn,
     NormalizeString,
     StringEscapes,
+    StringTranslateEscapes,
+    StringJavaLiteral,
     StringLines,
     StringOffset,
     StringIntern,
@@ -1602,6 +1634,8 @@ pub enum Import {
     PrintLong,
     FormatFloating,
     FormatLegacyFloating,
+    FormatHexFloating,
+    ConvertHalf,
     ParseFloating,
     ParseSignedInteger,
     ParseUnsignedInteger,
@@ -1620,6 +1654,7 @@ pub enum Import {
     DateCentury,
     LegacyDateParse,
     DateDescribe,
+    ZoneDisplayName,
     TimeDisplayName,
     DateSymbolsLoad,
     SqlDateTimeCompose,
@@ -1628,6 +1663,7 @@ pub enum Import {
     SqlDateTimeParse,
     JakartaAlias,
     ClassNameParts,
+    ClassLookupParts,
     PlatformClassExists,
     PrepareDefinedClass,
     BeginDefinedClass,
@@ -1643,6 +1679,7 @@ pub enum Import {
     ReadHiddenClassDataElement,
     RecordDefinedSupertype,
     ReadDefinedClassMirror,
+    ReadArchiveDefinition,
     RegisterArchiveClass,
     RecordLoaderInitiation,
     ImposeLoadingConstraint,
@@ -1746,6 +1783,7 @@ pub enum Import {
     CalendarCopyZone,
     CalendarSetZone,
     CalendarCopy,
+    LegacyZoneIds,
     LegacyZoneNew,
     LegacyZoneCopy,
     LegacyZoneSetDefault,
@@ -1777,6 +1815,8 @@ pub enum Import {
     ZonedFormat,
     ZonedLocalized,
     ZonedLocalizedPattern,
+    ZonedResumeParse,
+    ZonedPatternDecimal,
     ZonedPatternLocale,
     ZonedPatternCompile,
     ZonedPatternPreset,
@@ -1790,6 +1830,8 @@ pub enum Import {
     ZonedLookupPut,
     ZonedBuilderLookup,
     ZonedBuilderNumber,
+    ZonedBuilderInstant,
+    ZonedParsedInfo,
     ZonedBuilderOffset,
     ZonedBuilderFinish,
     ZonedPatternFormat,
@@ -1797,6 +1839,7 @@ pub enum Import {
     ZonedTemporalParse,
     ZonedTemporalField,
     ZonedTemporalFieldValue,
+    ZonedTemporalParts,
     ZonedField,
     ZonedZone,
     ZonedOffsetAt,
@@ -1825,6 +1868,7 @@ pub enum Import {
     BreakChecksum,
     BreakDescription,
     BreakEqual,
+    JstlFormattingLocale,
     TextFormatLocales,
     TextSpiEnabled,
     TextSpiCandidates,
@@ -1895,11 +1939,24 @@ pub enum Import {
     MessageParse,
     IdentifierFlags,
     CharacterProperty,
+    CharacterName,
+    CharacterCodePoint,
+    UnicodeBlockName,
+    UnicodeScriptName,
     MathSin,
     MathCos,
     MathPow,
     MathAtan2,
     MathHypot,
+    MathScaleDouble,
+    MathScaleFloat,
+    MathRemainder,
+    StrictUnary,
+    StrictSin,
+    StrictCos,
+    StrictAtan2,
+    StrictHypot,
+    StrictPow,
     MathUnary,
     MathFmaDouble,
     MathFmaFloat,
@@ -1912,6 +1969,7 @@ pub enum Import {
     FormatIntegerRadix,
     SourceNameCheck,
     ParseRuntimeVersion,
+    CompareRuntimeVersions,
     ReadModuleDescriptor,
     ModuleDescriptorText,
     ModuleDescriptorNames,
@@ -1963,6 +2021,7 @@ pub enum Import {
     InputReaderBuffered,
     FormUrlDecode,
     FormUrlEncode,
+    JstlUrl,
     StreamTokenizerNew,
     StreamTokenizerSet,
     StreamTokenizerNext,
@@ -2077,6 +2136,12 @@ pub enum Import {
     RmiName,
     RmiEndpoint,
     RmiRegistryList,
+    RmiListenWritable,
+    RmiChange,
+    RmiMutate,
+    RmiListen,
+    RmiStop,
+    RmiPublish,
     RmiRegistryCall,
     RmiRegistryBind,
     RmiLookup,
@@ -2087,6 +2152,7 @@ pub enum Import {
     RmiDgcRegister,
     RmiDgcTls,
     RmiDgcStream,
+    RmiDgcActive,
     RmiRefParts,
     RmiRefToken,
     UriCheck,
@@ -2136,6 +2202,8 @@ pub enum Import {
     CurrencyCodeInfo,
     CurrencyRegion,
     LocaleWeek,
+    WeekYearDays,
+    WeekProviderOp,
     WeekFieldOp,
     CurrencyText,
     CurrencyCodes,
@@ -2256,6 +2324,8 @@ pub enum Import {
     CheckHttpDownloadDirectory,
     HttpDownloadFilename,
     HttpFileLength,
+    HttpBufferSize,
+    ReadHttpFileInto,
     OpenHttpFile,
     RequestHttpFile,
     ReadHttpFile,
@@ -2264,7 +2334,10 @@ pub enum Import {
     HttpResponseCharsetForRelease,
     TextCharsetName,
     JavaCharsetName,
+    ProcessCharset,
     TextDefaultCharset,
+    ConfigureConsole,
+    ConsoleCharset,
     TextDecodeKnown,
     TextDecode,
     TextEncode,
@@ -2280,6 +2353,14 @@ pub enum Import {
     StreamBufferBytes,
     StreamBufferText,
     XmlFilterOmit,
+    XmlStylesheetInstance,
+    XmlStylesheetCompile,
+    XmlStylesheetApply,
+    XmlStylesheetApplyLocalized,
+    XmlStylesheetOptions,
+    XmlStylesheetOutputMask,
+    XmlStylesheetParameter,
+    XmlStylesheetClear,
     XmlOptionsNew,
     XmlOptionsSet,
     XmlOptionsGet,
@@ -2659,6 +2740,7 @@ pub enum Import {
     UrlParse,
     BootUrlParse,
     JarUrlResolve,
+    MountedJarResource,
     JarLoaderResource,
     DirectoryLoaderResource,
     DirectoryLookupName,
@@ -2737,6 +2819,7 @@ pub enum Import {
     RestResourceIndex,
     ServletRequestHeaders,
     ServletRequestLocales,
+    ServletRequestLocalePreferences,
     ServletContentLength,
     ServletParseHeaderDate,
     ServletRequestPort,
@@ -2867,6 +2950,7 @@ pub enum Import {
     RuntimeManagementMetric,
     RuntimeManagementName,
     RuntimeInputArguments,
+    JmxPermission,
     JmxServiceUrl,
     JmxNameParse,
     JmxNameText,
@@ -2963,6 +3047,16 @@ pub enum Import {
     BaggageEncode,
     BaggageDecode,
     DateParse,
+    ZonedStartFields,
+    ZonedStartFieldsFrom,
+    ZonedPatternFormatFrom,
+    ZonedBuilderCustomFraction,
+    ZonedStepFields,
+    ZonedCustomValue,
+    ZonedTemporalAttach,
+    ZonedRemainingFields,
+    ZonedResolveChanges,
+    ShiftedDateFormat,
 }
 
 impl Import {
@@ -3019,7 +3113,12 @@ impl Import {
         match self {
             Self::ProcessEnvironment => "process-environment",
             Self::ProcessStart => "process-start",
+            Self::ProcessStartRedirected => "process-start-redirected",
+            Self::ProcessStartStage => "process-start-stage",
             Self::ProcessStartWithDirectory => "process-start-with-directory",
+            Self::ProcessIdentity => "process-identity",
+            Self::ProcessFind => "process-find",
+            Self::ProcessArgument => "process-argument",
             Self::ProcessStatus => "process-status",
             Self::ProcessAction => "process-action",
             Self::ProcessAvailable => "process-available",
@@ -3063,6 +3162,8 @@ impl Import {
             Self::PrintError => "print-error",
             Self::PrintInt => "print-int",
             Self::PrintLong => "print-long",
+            Self::ConvertHalf => "convert-half",
+            Self::FormatHexFloating => "format-hex-floating",
             Self::FormatFloating => "format-floating",
             Self::FormatLegacyFloating => "format-legacy-floating",
             Self::ParseFloating => "parse-floating",
@@ -3084,6 +3185,7 @@ impl Import {
             Self::LegacyDateParse => "legacy-date-parse",
             Self::DateDescribe => "date-describe",
             Self::DateParse => "date-parse",
+            Self::ZoneDisplayName => "zone-display-name",
             Self::TimeDisplayName => "time-display-name",
             Self::DateSymbolsLoad => "date-symbols-load",
             Self::SqlDateTimeCompose => "sql-date-time-compose",
@@ -3092,6 +3194,7 @@ impl Import {
             Self::SqlDateTimeParse => "sql-date-time-parse",
             Self::JakartaAlias => "jakarta-alias",
             Self::ClassNameParts => "class-name-parts",
+            Self::ClassLookupParts => "class-lookup-parts",
             Self::PlatformClassExists => "platform-class-exists",
             Self::PrepareDefinedClass => "prepare-defined-class",
             Self::BeginDefinedClass => "begin-defined-class",
@@ -3107,6 +3210,7 @@ impl Import {
             Self::ReadHiddenClassDataElement => "read-hidden-class-data-element",
             Self::RecordDefinedSupertype => "record-defined-supertype",
             Self::ReadDefinedClassMirror => "read-defined-class-mirror",
+            Self::ReadArchiveDefinition => "read-archive-definition",
             Self::RegisterArchiveClass => "register-archive-class",
             Self::RecordLoaderInitiation => "record-loader-initiation",
             Self::ImposeLoadingConstraint => "impose-loading-constraint",
@@ -3212,6 +3316,7 @@ impl Import {
             Self::CalendarCopyZone => "calendar-copy-zone",
             Self::CalendarSetZone => "calendar-set-zone",
             Self::CalendarCopy => "calendar-copy",
+            Self::LegacyZoneIds => "legacy-zone-ids",
             Self::LegacyZoneNew => "legacy-zone-new",
             Self::LegacyZoneCopy => "legacy-zone-copy",
             Self::LegacyZoneSetDefault => "legacy-zone-set-default",
@@ -3243,6 +3348,8 @@ impl Import {
             Self::ZonedFormat => "zoned-format",
             Self::ZonedLocalized => "zoned-localized",
             Self::ZonedLocalizedPattern => "zoned-localized-pattern",
+            Self::ZonedResumeParse => "zoned-resume-parse",
+            Self::ZonedPatternDecimal => "zoned-pattern-decimal",
             Self::ZonedPatternLocale => "zoned-pattern-locale",
             Self::ZonedPatternCompile => "zoned-pattern-compile",
             Self::ZonedPatternPreset => "zoned-pattern-preset",
@@ -3256,13 +3363,26 @@ impl Import {
             Self::ZonedLookupPut => "zoned-lookup-put",
             Self::ZonedBuilderLookup => "zoned-builder-lookup",
             Self::ZonedBuilderNumber => "zoned-builder-number",
+            Self::ZonedBuilderInstant => "zoned-builder-instant",
+            Self::ZonedParsedInfo => "zoned-parsed-info",
             Self::ZonedBuilderOffset => "zoned-builder-offset",
             Self::ZonedBuilderFinish => "zoned-builder-finish",
             Self::ZonedPatternFormat => "zoned-pattern-format",
+            Self::ZonedStartFields => "zoned-start-fields",
+            Self::ZonedStartFieldsFrom => "zoned-start-fields-from",
+            Self::ZonedPatternFormatFrom => "zoned-pattern-format-from",
+            Self::ZonedBuilderCustomFraction => "zoned-builder-custom-fraction",
+            Self::ZonedStepFields => "zoned-step-fields",
+            Self::ZonedCustomValue => "zoned-custom-value",
+            Self::ZonedTemporalAttach => "zoned-temporal-attach",
+            Self::ZonedRemainingFields => "zoned-remaining-fields",
+            Self::ZonedResolveChanges => "zoned-resolve-changes",
+            Self::ShiftedDateFormat => "shifted-date-format",
             Self::ZonedPatternParse => "zoned-pattern-parse",
             Self::ZonedTemporalParse => "zoned-temporal-parse",
             Self::ZonedTemporalField => "zoned-temporal-field",
             Self::ZonedTemporalFieldValue => "zoned-temporal-field-value",
+            Self::ZonedTemporalParts => "zoned-temporal-parts",
             Self::ZonedField => "zoned-field",
             Self::ZonedZone => "zoned-zone",
             Self::ZonedOffsetAt => "zoned-offset-at",
@@ -3304,6 +3424,7 @@ impl Import {
             Self::BreakChecksum => "break-checksum",
             Self::BreakDescription => "break-description",
             Self::BreakEqual => "break-equal",
+            Self::JstlFormattingLocale => "jstl-formatting-locale",
             Self::TextFormatLocales => "text-format-locales",
             Self::TextSpiEnabled => "text-spi-enabled",
             Self::TextSpiCandidates => "text-spi-candidates",
@@ -3374,11 +3495,24 @@ impl Import {
             Self::MessageParse => "message-parse",
             Self::IdentifierFlags => "identifier-flags",
             Self::CharacterProperty => "character-property",
+            Self::CharacterName => "character-name",
+            Self::CharacterCodePoint => "character-code-point",
+            Self::UnicodeBlockName => "unicode-block-name",
+            Self::UnicodeScriptName => "unicode-script-name",
             Self::MathSin => "math-sin",
             Self::MathCos => "math-cos",
             Self::MathPow => "math-pow",
             Self::MathAtan2 => "math-atan2",
             Self::MathHypot => "math-hypot",
+            Self::MathScaleDouble => "math-scale-double",
+            Self::MathScaleFloat => "math-scale-float",
+            Self::MathRemainder => "math-remainder",
+            Self::StrictUnary => "strict-unary",
+            Self::StrictSin => "strict-sin",
+            Self::StrictCos => "strict-cos",
+            Self::StrictAtan2 => "strict-atan2",
+            Self::StrictHypot => "strict-hypot",
+            Self::StrictPow => "strict-pow",
             Self::MathUnary => "math-unary",
             Self::MathFmaDouble => "math-fma-double",
             Self::MathFmaFloat => "math-fma-float",
@@ -3391,6 +3525,7 @@ impl Import {
             Self::FormatIntegerRadix => "format-integer-radix",
             Self::SourceNameCheck => "source-name-check",
             Self::ParseRuntimeVersion => "parse-runtime-version",
+            Self::CompareRuntimeVersions => "compare-runtime-versions",
             Self::ReadModuleDescriptor => "read-module-descriptor",
             Self::ModuleDescriptorText => "module-descriptor-text",
             Self::ModuleDescriptorNames => "module-descriptor-names",
@@ -3442,6 +3577,7 @@ impl Import {
             Self::InputReaderBuffered => "input-reader-buffered",
             Self::FormUrlDecode => "form-url-decode",
             Self::FormUrlEncode => "form-url-encode",
+            Self::JstlUrl => "jstl-url",
             Self::StreamTokenizerNew => "stream-tokenizer-new",
             Self::StreamTokenizerSet => "stream-tokenizer-set",
             Self::StreamTokenizerNext => "stream-tokenizer-next",
@@ -3567,6 +3703,12 @@ impl Import {
             Self::RmiName => "rmi-name",
             Self::RmiEndpoint => "rmi-endpoint",
             Self::RmiRegistryList => "rmi-registry-list",
+            Self::RmiListenWritable => "rmi-listen-writable",
+            Self::RmiChange => "rmi-change",
+            Self::RmiMutate => "rmi-mutate",
+            Self::RmiListen => "rmi-listen",
+            Self::RmiStop => "rmi-stop",
+            Self::RmiPublish => "rmi-publish",
             Self::RmiRegistryCall => "rmi-registry-call",
             Self::RmiRegistryBind => "rmi-registry-bind",
             Self::RmiLookup => "rmi-lookup",
@@ -3577,6 +3719,7 @@ impl Import {
             Self::RmiDgcRegister => "rmi-dgc-register",
             Self::RmiDgcTls => "rmi-dgc-tls",
             Self::RmiDgcStream => "rmi-dgc-stream",
+            Self::RmiDgcActive => "rmi-dgc-active",
             Self::RmiRefParts => "rmi-ref-parts",
             Self::RmiRefToken => "rmi-ref-token",
             Self::UriCheck => "uri-check",
@@ -3626,6 +3769,8 @@ impl Import {
             Self::CurrencyCodeInfo => "currency-code-info",
             Self::CurrencyRegion => "currency-region",
             Self::LocaleWeek => "locale-week",
+            Self::WeekYearDays => "week-year-days",
+            Self::WeekProviderOp => "week-provider-op",
             Self::WeekFieldOp => "week-field-op",
             Self::CurrencyText => "currency-text",
             Self::CurrencyCodes => "currency-codes",
@@ -3746,6 +3891,8 @@ impl Import {
             Self::CheckHttpDownloadDirectory => "check-http-download-directory",
             Self::HttpDownloadFilename => "http-download-filename",
             Self::HttpFileLength => "http-file-length",
+            Self::HttpBufferSize => "http-buffer-size",
+            Self::ReadHttpFileInto => "read-http-file-into",
             Self::OpenHttpFile => "open-http-file",
             Self::RequestHttpFile => "request-http-file",
             Self::ReadHttpFile => "read-http-file",
@@ -3754,7 +3901,10 @@ impl Import {
             Self::HttpResponseCharsetForRelease => "http-response-charset-for-release",
             Self::TextCharsetName => "text-charset-name",
             Self::JavaCharsetName => "java-charset-name",
+            Self::ProcessCharset => "process-charset",
             Self::TextDefaultCharset => "text-default-charset",
+            Self::ConfigureConsole => "configure-console",
+            Self::ConsoleCharset => "console-charset",
             Self::TextDecodeKnown => "text-decode-known",
             Self::TextDecode => "text-decode",
             Self::TextEncode => "text-encode",
@@ -3769,6 +3919,8 @@ impl Import {
             Self::Idn => "idn",
             Self::NormalizeString => "normalize-string",
             Self::StringEscapes => "string-escapes",
+            Self::StringTranslateEscapes => "string-translate-escapes",
+            Self::StringJavaLiteral => "string-java-literal",
             Self::StringLines => "string-lines",
             Self::StringOffset => "string-offset",
             Self::StringIntern => "string-intern",
@@ -3785,6 +3937,14 @@ impl Import {
             Self::StreamBufferBytes => "stream-buffer-bytes",
             Self::StreamBufferText => "stream-buffer-text",
             Self::XmlFilterOmit => "xml-filter-omit",
+            Self::XmlStylesheetInstance => "xml-stylesheet-instance",
+            Self::XmlStylesheetCompile => "xml-stylesheet-compile",
+            Self::XmlStylesheetApply => "xml-stylesheet-apply",
+            Self::XmlStylesheetApplyLocalized => "xml-stylesheet-apply-localized",
+            Self::XmlStylesheetOptions => "xml-stylesheet-options",
+            Self::XmlStylesheetOutputMask => "xml-stylesheet-output-mask",
+            Self::XmlStylesheetParameter => "xml-stylesheet-parameter",
+            Self::XmlStylesheetClear => "xml-stylesheet-clear",
             Self::XmlOptionsNew => "xml-options-new",
             Self::XmlOptionsSet => "xml-options-set",
             Self::XmlOptionsGet => "xml-options-get",
@@ -4164,6 +4324,7 @@ impl Import {
             Self::UrlParse => "url-parse",
             Self::BootUrlParse => "boot-url-parse",
             Self::JarUrlResolve => "jar-url-resolve",
+            Self::MountedJarResource => "mounted-jar-resource",
             Self::JarLoaderResource => "jar-loader-resource",
             Self::DirectoryLoaderResource => "directory-loader-resource",
             Self::DirectoryLookupName => "directory-lookup-name",
@@ -4242,6 +4403,7 @@ impl Import {
             Self::RestResourceIndex => "rest-resource-index",
             Self::ServletRequestHeaders => "servlet-request-headers",
             Self::ServletRequestLocales => "servlet-request-locales",
+            Self::ServletRequestLocalePreferences => "servlet-request-locale-preferences",
             Self::ServletContentLength => "servlet-content-length",
             Self::ServletParseHeaderDate => "servlet-parse-header-date",
             Self::ServletRequestPort => "servlet-request-port",
@@ -4372,6 +4534,7 @@ impl Import {
             Self::RuntimeManagementMetric => "runtime-management-metric",
             Self::RuntimeManagementName => "runtime-management-name",
             Self::RuntimeInputArguments => "runtime-input-arguments",
+            Self::JmxPermission => "jmx-permission",
             Self::JmxServiceUrl => "jmx-service-url",
             Self::JmxNameParse => "jmx-name-parse",
             Self::JmxNameText => "jmx-name-text",
@@ -4510,10 +4673,21 @@ impl Import {
                 &[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF],
                 &[EXTERN, NULLABLE_ARRAY],
             ),
+            Self::ProcessStartStage => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF, I32, I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, I32, EXTERN, I32],
+                &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ProcessStartRedirected => (
+                &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF, I32, I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, I32],
+                &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
             Self::ProcessStartWithDirectory => (
                 &[ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY, ARRAY_REF, I32],
                 &[EXTERN, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
+            Self::ProcessIdentity => (&[EXTERN, I32], &[I64]),
+            Self::ProcessFind => (&[I64, I32], &[EXTERN]),
+            Self::ProcessArgument => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::ProcessStatus => (&[EXTERN_REF], &[I32, I32]),
             Self::ProcessAction => (&[EXTERN_REF, I32], &[]),
             Self::ProcessAvailable => (&[EXTERN_REF, I32], &[I32]),
@@ -4575,7 +4749,8 @@ impl Import {
             Self::PrintError => (&[I32], &[I32]),
             Self::PrintInt => (&[I32, I32, I32, I32], &[]),
             Self::PrintLong => (&[I32, I64, I32], &[]),
-            Self::FormatFloating | Self::FormatLegacyFloating => {
+            Self::ConvertHalf => (&[I32, I32], &[I32]),
+            Self::FormatFloating | Self::FormatLegacyFloating | Self::FormatHexFloating => {
                 (&[ARRAY_REF, I64, I32], &[ARRAY_REF])
             }
             Self::ParseFloating => (&[ARRAY_REF, I32, I32], &[I64, NULLABLE_ARRAY]),
@@ -4618,6 +4793,7 @@ impl Import {
             ),
             Self::DateDescribe => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
             Self::DateParse => (&[ARRAY_REF], &[I64, I32]),
+            Self::ZoneDisplayName => (&[STRUCT_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
             Self::TimeDisplayName => (&[STRUCT_REF, ARRAY_REF, I32, I32, I32, I32], &[ARRAY_REF]),
             Self::DateSymbolsLoad => (
                 &[
@@ -4631,6 +4807,7 @@ impl Import {
             Self::SqlDateTimeParse => (&[ARRAY_REF, I32, I32], &[I64, I32, I32, NULLABLE_ARRAY]),
             Self::JakartaAlias => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::ClassNameParts => (&[ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
+            Self::ClassLookupParts => (&[ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::PlatformClassExists => (&[ARRAY_REF, I32], &[I32]),
             Self::PrepareDefinedClass => (
                 &[
@@ -4665,6 +4842,7 @@ impl Import {
             Self::ReadHiddenClassDataElement => (&[I32, EQ, I32], &[EQ]),
             Self::RecordDefinedSupertype => (&[EXTERN_REF, STRUCT_REF], &[]),
             Self::ReadDefinedClassMirror => (&[I32], &[STRUCT_REF]),
+            Self::ReadArchiveDefinition => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::RegisterArchiveClass => (
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32, I32, I32],
                 &[],
@@ -4942,6 +5120,10 @@ impl Import {
             Self::CalendarCopyZone => (&[EXTERN_REF, EXTERN_REF], &[EXTERN_REF]),
             Self::CalendarSetZone => (&[EXTERN_REF, EXTERN_REF], &[]),
             Self::CalendarCopy => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::LegacyZoneIds => (
+                &[I32, I32, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF],
+                &[ARRAY_REF],
+            ),
             Self::LegacyZoneNew => (&[ARRAY_REF, I32], &[ARRAY_REF, EXTERN_REF]),
             Self::LegacyZoneCopy => (&[EXTERN_REF], &[EXTERN_REF]),
             Self::LegacyZoneSetDefault => (&[EXTERN, I32], &[]),
@@ -4992,6 +5174,11 @@ impl Import {
             ),
             Self::ZonedLocalized => (&[STRUCT_REF, I32, I32], &[EXTERN_REF]),
             Self::ZonedLocalizedPattern => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
+            Self::ZonedResumeParse => (
+                &[ARRAY_REF, EXTERN_REF, EXTERN_REF, I32],
+                &[EXTERN, NULLABLE_ARRAY, I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
+            ),
+            Self::ZonedPatternDecimal => (&[EXTERN, I32, STRUCT_REF, I32, I32, I32, I32, I32], &[EXTERN_REF]),
             Self::ZonedPatternLocale => (&[EXTERN, STRUCT_REF], &[EXTERN]),
             Self::ZonedPatternPreset => (&[I32, STRUCT_REF, I32], &[EXTERN_REF]),
             Self::ZonedPatternLayout => (&[I64, I64, I64, STRUCT_REF, I32], &[EXTERN_REF]),
@@ -5008,8 +5195,34 @@ impl Import {
                 &[EXTERN_REF, I32, I32, I32, I32, I32, ARRAY_REF],
                 &[NULLABLE_ARRAY],
             ),
+            Self::ZonedBuilderInstant => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ZonedParsedInfo => (&[EXTERN_REF, I32], &[I32]),
             Self::ZonedBuilderOffset => (&[EXTERN_REF], &[]),
             Self::ZonedBuilderFinish => (&[EXTERN_REF, STRUCT_REF, I32], &[EXTERN_REF]),
+            Self::ZonedStepFields => (
+                &[ARRAY_REF, EXTERN_REF, EXTERN_REF, I32, I64],
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32],
+            ),
+            Self::ZonedCustomValue => (&[EXTERN_REF, I32], &[I64, I32]),
+            Self::ZonedTemporalAttach => (&[EXTERN_REF, I64, I64, NULLABLE_ARRAY, I32], &[EXTERN]),
+            Self::ZonedRemainingFields => (&[EXTERN_REF, ARRAY_REF], &[]),
+            Self::ZonedResolveChanges => (&[EXTERN_REF, ARRAY_REF, I32, I32], &[EXTERN]),
+            Self::ShiftedDateFormat => (&[I32, I64, ARRAY_REF], &[ARRAY_REF]),
+            Self::ZonedBuilderCustomFraction => (
+                &[EXTERN_REF, I32, I32, I32, I64, I64, ARRAY_REF], &[NULLABLE_ARRAY],
+            ),
+            Self::ZonedStartFieldsFrom => (
+                &[I64, I32, I32, NULLABLE_ARRAY, I32, EXTERN],
+                &[EXTERN_REF],
+            ),
+            Self::ZonedPatternFormatFrom => (
+                &[ARRAY_REF, I32, EXTERN, I64, I32, I32, NULLABLE_ARRAY, I32, EXTERN],
+                &[ARRAY_REF, I32],
+            ),
+            Self::ZonedStartFields => (
+                &[I64, I32, I32, NULLABLE_ARRAY, I32],
+                &[EXTERN_REF],
+            ),
             Self::ZonedPatternFormat => (
                 &[ARRAY_REF, I32, EXTERN, I64, I32, I32, NULLABLE_ARRAY, I32],
                 &[ARRAY_REF, I32],
@@ -5032,6 +5245,7 @@ impl Import {
             ),
             Self::ZonedTemporalField => (&[EXTERN_REF, I32, I32], &[I64]),
             Self::ZonedTemporalFieldValue => (&[EXTERN_REF, I32, I32], &[I64, I32]),
+            Self::ZonedTemporalParts => (&[EXTERN_REF], &[I64, I32, I32, I32]),
             Self::ZonedField => (&[I32, I64, I32, I32], &[I64]),
             Self::ZonedZone => (&[ARRAY_REF, I32], &[I32, I32, ARRAY_REF]),
             Self::ZonedOffsetAt => (&[ARRAY_REF, I64], &[I32]),
@@ -5085,6 +5299,10 @@ impl Import {
             Self::BreakChecksum => (&[EXTERN_REF], &[I64]),
             Self::BreakDescription => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::BreakEqual => (&[EXTERN_REF, EXTERN_REF], &[I32]),
+            Self::JstlFormattingLocale => (
+                &[STRUCT_REF, STRUCT_REF, ARRAY_REF, NULLABLE_ARRAY, I32],
+                &[NULLABLE_STRUCT],
+            ),
             Self::TextSpiEnabled => (&[], &[I32]),
             Self::TextSpiCandidates => (
                 &[STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF, I32, I32],
@@ -5227,10 +5445,15 @@ impl Import {
                 &[NULLABLE_ARRAY, I32, I32],
             ),
             Self::IdentifierFlags => (&[I32, I32], &[I32]),
+            Self::CharacterName => (&[I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CharacterCodePoint | Self::UnicodeBlockName => (&[ARRAY_REF, I32], &[I32]),
+            Self::UnicodeScriptName => (&[ARRAY_REF, I32], &[I32]),
             Self::CharacterProperty => (&[I32, I32, I32, I32], &[I32]),
-            Self::MathSin | Self::MathCos => (&[F64], &[F64]),
-            Self::MathPow | Self::MathAtan2 | Self::MathHypot => (&[F64, F64], &[F64]),
-            Self::MathUnary => (&[F64, I32], &[F64]),
+            Self::StrictSin | Self::StrictCos | Self::MathSin | Self::MathCos => (&[F64], &[F64]),
+            Self::StrictPow | Self::StrictAtan2 | Self::StrictHypot | Self::MathRemainder
+            | Self::MathPow | Self::MathAtan2 | Self::MathHypot => (&[F64, F64], &[F64]),
+            Self::MathUnary | Self::StrictUnary | Self::MathScaleDouble => (&[F64, I32], &[F64]),
+            Self::MathScaleFloat => (&[F32, I32], &[F32]),
             Self::MathFmaDouble => (&[F64, F64, F64], &[F64]),
             Self::MathFmaFloat => (&[F32, F32, F32], &[F32]),
             Self::FloatRemainder => (&[F32, F32], &[F32]),
@@ -5241,6 +5464,7 @@ impl Import {
             Self::RandomGaussianScale => (&[F64], &[F64]),
             Self::FormatIntegerRadix => (&[I64, I32, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::SourceNameCheck => (&[ARRAY_REF, I32, I32, I32], &[I32]),
+            Self::CompareRuntimeVersions => (&[ARRAY_REF, ARRAY_REF, I32], &[I32]),
             Self::ParseRuntimeVersion => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::ReadModuleDescriptor => (
                 &[ARRAY_REF, ARRAY_REF, I32, I32],
@@ -5321,6 +5545,8 @@ impl Import {
             Self::CurrencyCodeInfo => (&[ARRAY_REF, I32], &[I32, I32, NULLABLE_ARRAY]),
             Self::CurrencyRegion => (&[STRUCT_REF, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY]),
             Self::LocaleWeek => (&[STRUCT_REF, I32], &[I32, I32]),
+            Self::WeekYearDays => (&[I32; 6], &[I64]),
+            Self::WeekProviderOp => (&[I32; 9], &[I64, I64, I32]),
             Self::WeekFieldOp => (&[I32, I32, I64, I32, I32, I64], &[I64, I64]),
             Self::CurrencyText => (&[ARRAY_REF, STRUCT_REF, I32, I32], &[ARRAY_REF]),
             Self::CurrencyCodes => (&[ARRAY_REF, I32], &[ARRAY_REF]),
@@ -5536,6 +5762,10 @@ impl Import {
                 &[I32, I32, F64, NULLABLE_ARRAY],
             ),
             Self::StreamTokenizerInfo => (&[EXTERN_REF, I32], &[I32, I32]),
+            Self::JstlUrl => (
+                &[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY, I32],
+                &[I32, NULLABLE_ARRAY],
+            ),
             Self::FormUrlDecode | Self::FormUrlEncode => (
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY],
@@ -5692,11 +5922,17 @@ impl Import {
             Self::RmiDgcRegister => (&[ARRAY_REF], &[EXTERN]),
             Self::RmiDgcTls => (&[ARRAY_REF, EXTERN], &[EXTERN]),
             Self::RmiDgcStream => (&[ARRAY_REF, EXTERN], &[EXTERN]),
+            Self::RmiDgcActive => (&[EXTERN], &[I32]),
             Self::RmiInvokeTracked => (&[ARRAY_REF, I64, EXTERN, ARRAY_REF], &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY]),
             Self::RmiDgcAck => (&[ARRAY_REF, EXTERN, ARRAY_REF], &[]),
             Self::RmiRegistryAck => (&[ARRAY_REF, I32, EXTERN, ARRAY_REF], &[]),
             Self::RmiInvoke => (&[ARRAY_REF, I64, EXTERN, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
             Self::RmiRegistryBind => (&[ARRAY_REF, I32, EXTERN, I32, ARRAY_REF], &[I32]),
+            Self::RmiChange => (&[I32, ARRAY_REF], &[NULLABLE_ARRAY, NULLABLE_ARRAY, I32, I32]),
+            Self::RmiMutate => (&[I32, ARRAY_REF, NULLABLE_ARRAY, I32, I32, I32], &[I32]),
+            Self::RmiListenWritable | Self::RmiListen => (&[I32], &[I32]),
+            Self::RmiStop => (&[I32], &[]),
+            Self::RmiPublish => (&[I32, ARRAY_REF, NULLABLE_ARRAY, I32, I32], &[]),
             Self::RmiRegistryCall => (
                 &[ARRAY_REF, I32, EXTERN, I32, ARRAY_REF, NULLABLE_ARRAY, I32],
                 &[I32, NULLABLE_ARRAY, I32],
@@ -5990,6 +6226,8 @@ impl Import {
                 &[NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
             Self::HttpFileLength => (&[ARRAY_REF], &[I64]),
+            Self::HttpBufferSize => (&[I32], &[I32]),
+            Self::ReadHttpFileInto => (&[EXTERN_REF, ARRAY_REF], &[I32, I32]),
             Self::OpenHttpFile => (&[ARRAY_REF], &[EXTERN_REF, I32]),
             Self::RequestHttpFile => (&[EXTERN_REF, I64, I32], &[I32]),
             Self::ReadHttpFile => (&[EXTERN_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
@@ -6000,7 +6238,9 @@ impl Import {
             }
             Self::TextCharsetName => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::JavaCharsetName => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
-            Self::TextDefaultCharset => (&[ARRAY_REF], &[ARRAY_REF]),
+            Self::ConfigureConsole => (&[I32], &[]),
+            Self::ConsoleCharset => (&[I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::ProcessCharset | Self::TextDefaultCharset => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::TextDecodeKnown => (&[ARRAY_REF, I32, I32, I32, ARRAY_REF], &[ARRAY_REF]),
             Self::TextDecode => (
                 &[ARRAY_REF, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
@@ -6018,6 +6258,8 @@ impl Import {
             Self::Idn => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY]),
             Self::NormalizeString => (&[ARRAY_REF, I32, I32, I32], &[NULLABLE_ARRAY]),
             Self::StringEscapes => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::StringTranslateEscapes => (&[ARRAY_REF], &[I32, ARRAY_REF]),
+            Self::StringJavaLiteral => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::StringLines => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::StringOffset => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::StringIntern => (&[STRUCT_REF, ARRAY_REF], &[STRUCT_REF]),
@@ -6055,6 +6297,16 @@ impl Import {
             Self::StreamBufferBytes => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::StreamBufferText => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::XmlFilterOmit => (&[EXTERN_REF, EXTERN_REF], &[]),
+            Self::XmlStylesheetInstance => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::XmlStylesheetCompile => (&[EXTERN_REF], &[EXTERN]),
+            Self::XmlStylesheetApply => (&[EXTERN_REF, EXTERN_REF], &[EXTERN]),
+            Self::XmlStylesheetApplyLocalized => {
+                (&[EXTERN_REF, EXTERN_REF, STRUCT_REF, I32], &[EXTERN])
+            }
+            Self::XmlStylesheetOptions => (&[EXTERN, I32], &[EXTERN_REF]),
+            Self::XmlStylesheetOutputMask => (&[EXTERN], &[I32]),
+            Self::XmlStylesheetParameter => (&[EXTERN_REF, ARRAY_REF, I32, NULLABLE_ARRAY, F64], &[]),
+            Self::XmlStylesheetClear => (&[EXTERN], &[]),
             Self::XmlOptionsNew => (&[], &[EXTERN_REF]),
             Self::XmlOptionsSet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32]),
             Self::XmlOptionsGet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
@@ -6798,6 +7050,7 @@ impl Import {
                 (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY])
             }
             Self::JarUrlResolve => (&[ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::MountedJarResource => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::JarLoaderResource | Self::DirectoryLoaderResource => {
                 (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY, NULLABLE_ARRAY])
             }
@@ -7073,6 +7326,10 @@ impl Import {
                 &[I64, I32, NULLABLE_ARRAY, ARRAY_REF, STRUCT_REF, ARRAY_REF],
                 &[ARRAY_REF],
             ),
+            Self::ServletRequestLocalePreferences => (
+                &[I64, I32, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF],
+                &[ARRAY_REF, NULLABLE_ARRAY],
+            ),
             Self::ServletRequestLocales => (
                 &[I64, I32, STRUCT_REF, STRUCT_REF, ARRAY_REF, ARRAY_REF],
                 &[ARRAY_REF],
@@ -7264,6 +7521,7 @@ impl Import {
             Self::RuntimeManagementMetric => (&[I32], &[I64]),
             Self::RuntimeManagementName => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::RuntimeInputArguments => (&[ARRAY_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
+            Self::JmxPermission => (&[I32, ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF, I32]),
             Self::JmxServiceUrl => (
                 &[ARRAY_REF, NULLABLE_ARRAY, I32, NULLABLE_ARRAY],
                 &[ARRAY_REF, ARRAY_REF, ARRAY_REF, ARRAY_REF, I32],

@@ -39,15 +39,14 @@ impl<R: Read + Seek> BinaryArchive<R> {
     }
 
     fn verify_signature(&self, library: Option<usize>, name: &str, bytes: &[u8]) -> Result<()> {
-        if let Some(Some(plan)) = self.signing.get(&library) {
-            plan.verify(name, bytes).map_err(|error| {
-                anyhow::anyhow!("JAR signature verification failed for {name}: {error:?}",)
-            })?;
-        }
-        Ok(())
+        verify_member_bytes(
+            self.signing.get(&library).and_then(Option::as_ref),
+            name,
+            bytes,
+        )
     }
 
-    fn load_signatures(&mut self, library: Option<usize>) -> Result<()> {
+    pub(super) fn load_signatures(&mut self, library: Option<usize>) -> Result<()> {
         if self.signing.contains_key(&library) {
             return Ok(());
         }
@@ -72,4 +71,13 @@ impl<R: Read + Seek> BinaryArchive<R> {
         self.signing.insert(library, plan);
         Ok(())
     }
+}
+
+pub(super) fn verify_member_bytes(plan: Option<&Plan>, name: &str, bytes: &[u8]) -> Result<()> {
+    if let Some(plan) = plan {
+        plan.verify(name, bytes).map_err(|error| {
+            anyhow::anyhow!("JAR signature verification failed for {name}: {error:?}",)
+        })?;
+    }
+    Ok(())
 }

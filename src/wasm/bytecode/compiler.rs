@@ -1,6 +1,7 @@
 //! Rust implementations of the Java compiler API.
 
 mod diagnostic;
+mod processing;
 mod file_objects;
 mod manager;
 mod task;
@@ -146,6 +147,13 @@ pub(super) enum Class {
     ElementKind,
     TypeKind,
     DiagnosticKind,
+    AbstractProcessor,
+    Processor,
+    RoundEnvironment,
+    ProcessingEnvironment,
+    Filer,
+    FilerException,
+    Messager,
     Completion,
     Completions,
     SimpleCompletion,
@@ -260,7 +268,7 @@ const TYPE_KINDS: &[&str] = &[
 const DIAGNOSTIC_KINDS: &[&str] = &["ERROR", "WARNING", "MANDATORY_WARNING", "NOTE", "OTHER"];
 
 impl Class {
-    pub const ALL: [Self; 137] = [
+    pub const ALL: [Self; 144] = [
         SourceVersion,
         ElementFilter,
         ElementKindVisitor14,
@@ -369,6 +377,13 @@ impl Class {
         ElementKind,
         TypeKind,
         DiagnosticKind,
+        AbstractProcessor,
+        Processor,
+        RoundEnvironment,
+        ProcessingEnvironment,
+        Filer,
+        FilerException,
+        Messager,
         Completion,
         Completions,
         SimpleCompletion,
@@ -528,6 +543,13 @@ impl Class {
             ElementKind => "javax/lang/model/element/ElementKind",
             TypeKind => "javax/lang/model/type/TypeKind",
             DiagnosticKind => "javax/tools/Diagnostic$Kind",
+            AbstractProcessor => "javax/annotation/processing/AbstractProcessor",
+            Processor => "javax/annotation/processing/Processor",
+            RoundEnvironment => "javax/annotation/processing/RoundEnvironment",
+            ProcessingEnvironment => "javax/annotation/processing/ProcessingEnvironment",
+            Filer => "javax/annotation/processing/Filer",
+            FilerException => "javax/annotation/processing/FilerException",
+            Messager => "javax/annotation/processing/Messager",
             Completion => "javax/annotation/processing/Completion",
             Completions => "javax/annotation/processing/Completions",
             SimpleCompletion => "javax/annotation/processing/Completions$SimpleCompletion",
@@ -566,6 +588,7 @@ impl Class {
             Builtin::Enum
         } else {
             match self {
+                FilerException => Builtin::IOException,
                 SourceFileObject | PathFileObject | ArchiveFileObject => {
                     Builtin::Compiler(SimpleJavaFileObject)
                 }
@@ -799,6 +822,9 @@ impl Class {
                 PUBLIC | FINAL | ENUM
             }
             Modifier => PUBLIC | ENUM,
+            AbstractProcessor => PUBLIC | ABSTRACT,
+            FilerException => PUBLIC,
+            Processor | Filer | RoundEnvironment | Messager | ProcessingEnvironment |
             Completion
             | FileObject
             | JavaFileObject
@@ -852,6 +878,7 @@ impl Class {
                 &[Builtin::Compiler(ReferenceType)]
             }
             ErrorType => &[Builtin::Compiler(DeclaredType)],
+            AbstractProcessor => &[Builtin::Compiler(Processor)],
             SimpleCompletion => &[Builtin::Compiler(Completion)],
             JavaFileObject => &[Builtin::Compiler(FileObject)],
             SimpleJavaFileObject => &[Builtin::Compiler(JavaFileObject)],
@@ -885,6 +912,7 @@ impl Class {
             | UnknownAnnotationValueException
             | UnknownDirectiveException
             | UnknownTypeException => &[PAYLOAD; 2],
+            AbstractProcessor => &[PAYLOAD, ValType::I32],
             SimpleCompletion | SimpleJavaFileObject => &[PAYLOAD; 2],
             JavaFileKind | SourceFileObject => &[PAYLOAD],
             TaskImpl => task::FIELDS,
@@ -905,6 +933,7 @@ impl Class {
             | SimpleTypeVisitor6
             | SimpleElementVisitor6
             | ElementScanner6 => &[(0, PROTECTED | FINAL, "DEFAULT_VALUE", "Ljava/lang/Object;")],
+            AbstractProcessor => &[(0, PROTECTED, "processingEnv", "Ljavax/annotation/processing/ProcessingEnvironment;")],
             SimpleJavaFileObject => &[
                 (JAVA_FILE_URI, PROTECTED | FINAL, "uri", "Ljava/net/URI;"),
                 (JAVA_FILE_KIND, PROTECTED | FINAL, "kind", FILE_KIND),
@@ -950,6 +979,7 @@ pub(super) use file_objects::file_extension;
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    Processing(processing::Method),
     Values,
     ValueOf,
     Latest,
@@ -1161,15 +1191,18 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| processing::Method::operation(class, name, descriptor).map(Self::Processing))
             .or_else(|| util::Method::operation(class, name, descriptor).map(Self::Util))
             .or_else(|| visitors::Method::operation(class, name, descriptor).map(Self::Visitor))
     }
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(processing::Method::operation_signatures(class))
             .chain(util::Method::operation_signatures(class))
             .chain(visitors::Method::operation_signatures(class))
     }
     pub fn access(self, class: Class, release: u16) -> u16 {
+        if let Self::Processing(method) = self { return method.access(); }
         if let Self::Util(method) = self {
             return method.access();
         }
@@ -1211,6 +1244,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::Processing(method) => method.since(),
             Self::Util(method) => method.since(),
             Self::Visitor(method) => method.since(),
             Self::Query(_, true) => 9,
@@ -1368,6 +1402,7 @@ impl Method {
             Self::Task(method) => method.emit(class, linker, &mut code)?,
             Self::Diagnostic(method) => method.emit(class, linker, &mut code)?,
             Self::Manager(method) => method.emit(class, linker, &mut code)?,
+            Self::Processing(method) => method.emit(linker, &mut code)?,
             Self::Util(method) => method.emit(linker, &mut code)?,
             Self::Visitor(method) => method.emit(class, linker, &mut code)?,
         };

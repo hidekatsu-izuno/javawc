@@ -112,6 +112,11 @@ impl Method {
     pub fn access(&self) -> u16 {
         self.1.2
     }
+    pub fn available(&self, release: u16) -> bool {
+        release < 22
+            || self.0 != Unsafe
+            || !matches!(self.1.0, "ensureClassInitialized" | "shouldBeInitialized")
+    }
     pub fn since(&self) -> u16 {
         if self.0 == Factory {
             factory::since(self.1.0)

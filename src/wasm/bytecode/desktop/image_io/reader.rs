@@ -209,6 +209,7 @@ fn check_result<R: Read + Seek>(local: u32, l: &mut Linker<R>, b: &mut Vec<W<'st
         (-1, IO_ERROR),
         (-2, Builtin::IllegalArgumentException),
         (-4, Builtin::ArrayIndexOutOfBoundsException),
+        (-5, Builtin::Desktop(RasterFormatException)),
         (
             -3,
             Builtin::by_name("java/lang/IndexOutOfBoundsException").unwrap(),

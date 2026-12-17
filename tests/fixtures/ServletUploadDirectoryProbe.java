@@ -28,12 +28,17 @@ public final class ServletUploadDirectoryProbe extends HttpServlet {
             throws IOException, ServletException {
         var out = response.getWriter();
         Part file;
+        request.setCharacterEncoding("UTF-8");
         try {
             file = request.getPart("upload");
         } catch (IOException e) {
             out.println("unavailable");
             return;
         }
+        String note = request.getParameter("note");
+        out.println("note=" + note.length() + ":" + (int) note.charAt(0) + ":"
+                + (int) note.charAt(1) + ":" + (int) note.charAt(2)
+                + " raw=" + firstByte(request.getPart("note")));
         out.println("size=" + file.getSize() + " name=" + file.getSubmittedFileName());
         File target = new File(directory(), getServletName() + ".bin");
         var first = file.getInputStream();

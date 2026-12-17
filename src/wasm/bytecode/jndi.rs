@@ -1,4 +1,6 @@
 //! JNDI context delegation and application-supplied service providers.
+mod ldap;
+mod providers;
 use super::{
     Body,
     concat::word,
@@ -47,6 +49,23 @@ pub(super) enum Class {
     DirState,
     DirResult,
     ReferralControl,
+    ControlFactory,
+    ExtendedRequest,
+    ExtendedResponse,
+    HasControls,
+    InitialLdapContext,
+    LdapContext,
+    PagedResultsControl,
+    PagedResultsResponseControl,
+    SortControl,
+    SortKey,
+    SortResponseControl,
+    StartTlsRequest,
+    StartTlsResponse,
+    UnsolicitedNotification,
+    UnsolicitedNotificationEvent,
+    UnsolicitedNotificationListener,
+    DirectoryManager,
 }
 impl Class {
     pub(super) const ALL: &[Self] = &[
@@ -63,6 +82,23 @@ impl Class {
         DirState,
         DirResult,
         ReferralControl,
+        ControlFactory,
+        ExtendedRequest,
+        ExtendedResponse,
+        HasControls,
+        InitialLdapContext,
+        LdapContext,
+        PagedResultsControl,
+        PagedResultsResponseControl,
+        SortControl,
+        SortKey,
+        SortResponseControl,
+        StartTlsRequest,
+        StartTlsResponse,
+        UnsolicitedNotification,
+        UnsolicitedNotificationEvent,
+        UnsolicitedNotificationListener,
+        DirectoryManager,
     ];
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -79,6 +115,24 @@ impl Class {
             DirState => "javax/naming/spi/DirStateFactory",
             DirResult => "javax/naming/spi/DirStateFactory$Result",
             ReferralControl => "javax/naming/ldap/ManageReferralControl",
+            ControlFactory => "javax/naming/ldap/ControlFactory",
+            ExtendedRequest => "javax/naming/ldap/ExtendedRequest",
+            ExtendedResponse => "javax/naming/ldap/ExtendedResponse",
+            HasControls => "javax/naming/ldap/HasControls",
+            InitialLdapContext => "javax/naming/ldap/InitialLdapContext",
+            LdapContext => "javax/naming/ldap/LdapContext",
+            PagedResultsControl => "javax/naming/ldap/PagedResultsControl",
+            PagedResultsResponseControl => "javax/naming/ldap/PagedResultsResponseControl",
+            SortControl => "javax/naming/ldap/SortControl",
+            SortKey => "javax/naming/ldap/SortKey",
+            SortResponseControl => "javax/naming/ldap/SortResponseControl",
+            StartTlsRequest => "javax/naming/ldap/StartTlsRequest",
+            StartTlsResponse => "javax/naming/ldap/StartTlsResponse",
+            UnsolicitedNotification => "javax/naming/ldap/UnsolicitedNotification",
+            UnsolicitedNotificationEvent => "javax/naming/ldap/UnsolicitedNotificationEvent",
+            UnsolicitedNotificationListener => "javax/naming/ldap/UnsolicitedNotificationListener",
+            DirectoryManager => "javax/naming/spi/DirectoryManager",
+
         }
     }
     pub(super) fn since(self) -> u16 {
@@ -86,22 +140,33 @@ impl Class {
     }
     pub(super) fn access(self) -> u16 {
         match self {
-            Initial | Manager | Basic | DirResult => PUBLIC,
+            Initial | Manager | DirectoryManager | Basic | DirResult | SortKey | StartTlsRequest
+            | InitialLdapContext | UnsolicitedNotificationEvent => PUBLIC,
+            ControlFactory | StartTlsResponse => PUBLIC | ABSTRACT,
+            PagedResultsControl | PagedResultsResponseControl | SortControl | SortResponseControl => PUBLIC | crate::java::classfile::FINAL,
             ReferralControl => PUBLIC | crate::java::classfile::FINAL,
             _ => PUBLIC | INTERFACE | ABSTRACT,
         }
     }
     pub(super) fn parent(self) -> Builtin {
-        if self == ReferralControl {
-            B(Basic)
-        } else {
-            Builtin::Object
+        match self {
+            ReferralControl | PagedResultsControl | PagedResultsResponseControl | SortControl | SortResponseControl => B(Basic),
+            UnsolicitedNotificationEvent => Builtin::Beans(super::beans::Class::EventObject),
+            DirectoryManager => B(Manager),
+            InitialLdapContext => Builtin::JndiDir(super::jndidir::Class::InitialDirContext),
+            _ => Builtin::Object,
         }
     }
     pub(super) fn interfaces(self) -> Vec<Builtin> {
         match self {
             Initial => vec![CTX],
-            Control => vec![Builtin::Serializable],
+            Control | ExtendedRequest | ExtendedResponse => vec![Builtin::Serializable],
+            LdapContext => vec![Builtin::JndiDir(super::jndidir::Class::DirContext)],
+            InitialLdapContext => vec![B(LdapContext)],
+            StartTlsRequest => vec![B(ExtendedRequest)],
+            StartTlsResponse => vec![B(ExtendedResponse)],
+            UnsolicitedNotification => vec![B(ExtendedResponse), B(HasControls)],
+            UnsolicitedNotificationListener => vec![Builtin::JndiEvent(super::jndievent::Class::NamingListener)],
             Basic => vec![B(Control)],
             DirFactory => vec![Builtin::Naming(super::naming::Class::ObjectFactory)],
             DirState => vec![B(StateFactory)],
@@ -111,7 +176,9 @@ impl Class {
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
             Initial => &[PAYLOAD, PAYLOAD, ValType::I32],
-            Basic => &[PAYLOAD, ValType::I32, PAYLOAD],
+            Basic | SortKey => &[PAYLOAD, ValType::I32, PAYLOAD],
+            PagedResultsResponseControl | SortResponseControl => &[ValType::I32, PAYLOAD],
+            UnsolicitedNotificationEvent => &[PAYLOAD],
             DirResult => &[PAYLOAD, PAYLOAD],
             _ => &[],
         }
@@ -372,6 +439,11 @@ impl Class {
                 ),
             ],
             Manager => &[
+                ("setObjectFactoryBuilder","(Ljavax/naming/spi/ObjectFactoryBuilder;)V",9,&["javax/naming/NamingException"]),
+                ("setInitialContextFactoryBuilder","(Ljavax/naming/spi/InitialContextFactoryBuilder;)V",41,&["javax/naming/NamingException"]),
+                ("hasInitialContextFactoryBuilder","()Z",9,&[]),
+                ("getContinuationContext","(Ljavax/naming/CannotProceedException;)Ljavax/naming/Context;",9,&["javax/naming/NamingException"]),
+                ("getURLContext","(Ljava/lang/String;Ljava/util/Hashtable;)Ljavax/naming/Context;",9,&["javax/naming/NamingException"]),
                 (
                     "getObjectInstance",
                     "(Ljava/lang/Object;Ljavax/naming/Name;Ljavax/naming/Context;Ljava/util/Hashtable;)Ljava/lang/Object;",
@@ -431,6 +503,7 @@ impl Class {
                 ),
             ],
             ReferralControl => &[("<init>", "()V", 1, &[]), ("<init>", "(Z)V", 1, &[])],
+            _ => ldap::api(self),
         }
     }
 }
@@ -634,6 +707,12 @@ impl Method {
                 ]);
             }
             (Initial, _) => {
+                if name == "lookup" && d.starts_with("(Ljava/lang/String;") {
+                    field(class, 2, 0, c);
+                    c.extend([W::I32Eqz, W::If(E)]);
+                    super::transaction::lookup(l, c)?;
+                    c.push(W::End);
+                }
                 c.push(W::LocalGet(0));
                 if matches!(
                     name,
@@ -661,6 +740,7 @@ impl Method {
                 c.push(W::Call(call(CTX, name, d, l)?));
             }
             (Manager, "getInitialContext") => {
+                providers::builder(class, true, l, c)?;
                 locals.extend([PAYLOAD, PAYLOAD]);
                 c.extend([W::LocalGet(0), W::RefIsNull, W::If(E)]);
                 missing(l, c);
@@ -681,6 +761,7 @@ impl Method {
             }
             (Manager, "getObjectInstance" | "getStateToBind") => {
                 let object = name == "getObjectInstance";
+                if object { providers::builder(class, false, l, c)?; }
                 let service = if object {
                     Builtin::Naming(super::naming::Class::ObjectFactory)
                 } else {
@@ -795,7 +876,8 @@ impl Method {
                     W::LocalGet(0),
                 ]);
             }
-            _ => unreachable!(),
+            (Manager | DirectoryManager | ControlFactory, _) => locals = providers::emit(owner, name, d, class, l, c)?,
+            _ => locals = ldap::emit(owner, name, d, class, l, c)?,
         }
         code.push(W::End);
         Ok(Body::new(locals, code))
@@ -855,6 +937,14 @@ fn dispatch<R: Read + Seek>(
     // Only providers packaged in this deployment can be constructed.
     let graph = l.classes.bean_subtypes(|_| {});
     let mut queue = vec![service.name().to_owned()];
+    let ordinary = match service {
+        B(DirFactory) => Some(Builtin::Naming(super::naming::Class::ObjectFactory)),
+        B(DirState) => Some(B(StateFactory)),
+        _ => None,
+    };
+    if let Some(base) = ordinary {
+        queue.push(base.name().to_owned());
+    }
     let mut seen = std::collections::HashSet::new();
     while let Some(provider) = queue.pop() {
         if !seen.insert(provider.clone()) {
@@ -888,10 +978,22 @@ fn dispatch<R: Read + Seek>(
             W::Call(constructor(ty, &provider, l)?),
             W::LocalGet(instance),
         ]);
-        for arg in args {
+        // DirectoryManager interleaves ordinary and directory-aware providers
+        // in property order. A declined directory result must not trigger the
+        // same provider a second time through its four-argument method.
+        let base = ordinary.filter(|_| {
+            let requested = l.classes.load_builtin(service);
+            !l.assignable(super::Value::Ref(ty), super::Value::Ref(requested))
+        });
+        let (selected, desc, params) = if let Some(base) = base {
+            (base, providers::OBJECT_METHOD, &args[..4])
+        } else {
+            (service, descriptor, args)
+        };
+        for arg in params {
             c.push(W::LocalGet(*arg));
         }
-        c.push(W::Call(call(service, operation, descriptor, l)?));
+        c.push(W::Call(call(selected, operation, desc, l)?));
         if operation == "getInitialContext" || args[0] != 0 {
             c.push(W::Return);
         } else {
@@ -901,9 +1003,11 @@ fn dispatch<R: Read + Seek>(
                 W::I32Eqz,
                 W::If(E),
                 W::LocalGet(instance),
-                W::Return,
-                W::End,
             ]);
+            if base.is_some() && service == B(DirState) {
+                c.extend([W::LocalGet(4), W::StructNew(l.builtin_instance(B(DirResult)))]);
+            }
+            c.extend([W::Return, W::End]);
         }
         c.push(W::End);
     }

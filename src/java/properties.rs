@@ -7,6 +7,7 @@ const BACKSLASH: u16 = 92;
 // deployment and when the application reads System.getProperties().
 pub const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 pub const PROFILE_KEYS: &[&str] = &[
+    "java.version",
     "java.specification.version",
     "java.vm.specification.version",
     "java.vm.specification.name",
@@ -15,6 +16,11 @@ pub const PROFILE_KEYS: &[&str] = &[
     "java.vm.name",
     "java.vm.vendor",
     "java.vm.version",
+    "file.encoding",
+    "native.encoding",
+    "sun.jnu.encoding",
+    "stdout.encoding",
+    "stderr.encoding",
     "file.separator",
     "path.separator",
     "line.separator",
@@ -22,21 +28,38 @@ pub const PROFILE_KEYS: &[&str] = &[
 
 pub fn profile_value(name: &str, release: i32) -> Option<String> {
     Some(match name {
-        "java.specification.version" | "java.vm.specification.version" if release == 8 => {
+        "java.version" | "java.specification.version" | "java.vm.specification.version" if release == 8 => {
             "1.8".into()
         }
-        "java.specification.version" | "java.vm.specification.version" => release.to_string(),
+        "java.version" | "java.specification.version" | "java.vm.specification.version" => release.to_string(),
         "java.class.version" => format!("{}.0", release + 44),
         "java.vm.name" => "JavaWC".into(),
         "java.vm.vendor" => "JavaWC".into(),
         "java.vm.version" => env!("CARGO_PKG_VERSION").into(),
         "java.vm.specification.name" => "Java Virtual Machine Specification".into(),
         "java.vm.specification.vendor" => "Oracle Corporation".into(),
+        "file.encoding" | "sun.jnu.encoding" => "UTF-8".into(),
+        "native.encoding" if release >= 17 => "UTF-8".into(),
+        "stdout.encoding" | "stderr.encoding" if release >= 19 => "UTF-8".into(),
         "file.separator" => "/".into(),
         "path.separator" => ":".into(),
         "line.separator" => PLATFORM_LINE_SEPARATOR.into(),
         _ => return None,
     })
+}
+
+/// The guest filesystem and process pipes use UTF-8. Apply launcher rules
+/// only to startup options, leaving subsequent System.setProperty calls alone.
+pub fn normalize_encodings(options: &mut std::collections::HashMap<String, String>, release: i32) {
+    if release >= 9 {
+        options.remove("sun.jnu.encoding");
+    }
+    if release >= 17 {
+        options.remove("native.encoding");
+    }
+    if release >= 18 && options.get("file.encoding").is_some_and(|s| s == "COMPAT") {
+        options.remove("file.encoding");
+    }
 }
 
 pub struct Lines {

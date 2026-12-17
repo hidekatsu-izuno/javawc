@@ -10,7 +10,7 @@ use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 fn instance<R: Read + Seek>(classes: &Classes<R>, class: u32) -> i64 {
-    let mut layout = Layout::new();
+    let mut layout = Layout::new(classes.target_release());
     let chain: Vec<_> = classes.ancestors(class).collect();
     for owner in chain.into_iter().rev() {
         if owner == OBJECT {
@@ -119,7 +119,10 @@ pub(in crate::wasm::bytecode) fn emit<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.extend([W::I64Const(Layout::new().size()), W::End]);
+    code.extend([
+        W::I64Const(crate::wasm::object_layout::aligned_header_size()),
+        W::End,
+    ]);
     (
         Signature {
             params: vec![Value::Ref(OBJECT)],

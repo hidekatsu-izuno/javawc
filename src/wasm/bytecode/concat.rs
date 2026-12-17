@@ -47,6 +47,51 @@ pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
     Ok(())
 }
 
+// The classfile can be valid even when the factory will reject its
+// arguments. Keep these sites on the per-instruction bootstrap cache path.
+pub(super) fn wrong_arity(site: &DynamicCall<'_>) -> bool {
+    (site.bootstrap.name == "makeConcat") != site.arguments.is_empty()
+}
+
+pub(super) fn type_error<R: Read + Seek>(
+    site: &DynamicCall<'_>,
+    signature: &Signature,
+    linker: &mut Linker<R>,
+) -> Option<String> {
+    let string = linker.runtime_string();
+    let incompatible = match signature.result {
+        Some(Value::Ref(class)) if linker.classes.is_assignable(string, class) => None,
+        Some(Value::Ref(class)) => {
+            let kind = if linker.classes.is_interface(class) {
+                "interface"
+            } else {
+                "class"
+            };
+            Some(format!("{kind} {}", linker.classes.binary_name(class)))
+        }
+        _ => {
+            let result = site.descriptor.rsplit_once(')').unwrap().1;
+            Some(
+                Primitive::of(result.as_bytes()[0])
+                    .unwrap()
+                    .name()
+                    .to_owned(),
+            )
+        }
+    };
+    if let Some(name) = incompatible {
+        return Some(format!(
+            "The return type should be compatible with String, but it is {name}"
+        ));
+    }
+    let slots = signature
+        .params
+        .iter()
+        .map(|value| value.slots())
+        .sum::<usize>();
+    (slots > 200).then(|| format!("Too many concat argument slots: {slots}, can only accept 200"))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Argument {
     String,
@@ -115,16 +160,13 @@ pub(super) fn compile<R: Read + Seek>(
     check_bootstrap(site)?;
     let signature = linker.signature(&site.descriptor)?;
     let string = linker.runtime_string();
-    ensure!(
-        matches!(signature.result, Some(Value::Ref(result)) if linker.classes.is_assignable(string, result))
-            && signature
-                .params
-                .iter()
-                .map(|value| value.slots())
-                .sum::<usize>()
-                <= 200,
-        "invalid string concatenation method type"
-    );
+    if wrong_arity(site) || type_error(site, &signature, linker).is_some() {
+        let resolve = resolve.context("missing failing string concatenation bootstrap")?;
+        return Ok((
+            signature,
+            Body::new([], vec![W::Call(resolve), W::Unreachable, W::End]),
+        ));
+    }
 
     let (mut descriptors, _) = site.descriptor[1..].split_once(')').unwrap();
     let mut arguments = signature

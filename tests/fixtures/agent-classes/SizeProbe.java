@@ -19,6 +19,22 @@ final class SizeProbe {
         Object second;
     }
 
+    static class NarrowBase {
+        byte first;
+    }
+
+    static final class NarrowChild extends NarrowBase {
+        byte second;
+    }
+
+    static class WordBase {
+        int first, second;
+    }
+
+    static final class WordChild extends WordBase {
+        int third;
+    }
+
     static void check(Instrumentation inst) {
         Pair pair = new Pair();
         long empty = inst.getObjectSize(pair);
@@ -27,6 +43,7 @@ final class SizeProbe {
         System.out.println("shallow " + empty + " " + inst.getObjectSize(pair));
         Object[] values = {
             new Object(), new Base(), new Child(), "", "longer string",
+            new NarrowBase(), new NarrowChild(), new WordBase(), new WordChild(),
             Boolean.TRUE, Integer.valueOf(1), Long.valueOf(1), Double.valueOf(2),
             new IllegalArgumentException(), new java.io.IOException(),
             new java.util.ArrayList<>(), new java.util.HashMap<>(),

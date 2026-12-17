@@ -1,0 +1,16 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><%@ taglib prefix="fn" uri="jakarta.tags.functions" %><c:set var="Aa" value="alpha"/><c:set var="BB" value="beta"/><c:set var="名前" value="名前の値"/>
+key=<c:out value="${pageScope[param.key]}" default="missing"/>:${pageScope['A' += 'a']}:${pageScope[fn:toUpperCase('bb')]}:${pageScope['名' += '前']}
+<c:set var="selected" value="${param.key}"/><c:set var="saved" value="${paramValues.x}"/>array=${fn:length(pageScope['sa' += 'ved'])}:${pageScope['sa' += 'ved'][1]}
+branch=${empty param.key ? 'empty' : pageScope[pageScope.selected]}:${not empty selected and pageScope[selected] eq 'alpha'}
+<c:set var="Aa" scope="request" value="request"/><c:remove var="Aa" scope="page"/>removed=${pageScope[param.key]}:${Aa}:${pageScope.Aa}
+<c:set var="Aa"> new </c:set>updated=${pageScope[param.key]}:${Aa}
+loop=<c:forEach var="i" begin="1" end="2" varStatus="s">${s.first ? pageScope['i' += ''] : i}</c:forEach>:${empty pageScope['i' += '']}
+<c:catch var="error"><c:forEach var="j" begin="1" end="2">${pageScope['j' += '']}${1%0}</c:forEach></c:catch>caught=${not empty pageScope['err' += 'or']}:${empty pageScope['j' += '']}
+<c:catch var="error"/>cleared=${empty pageScope['err' += 'or']}
+headers=${fn:length(headerValues['X-Test'])}:${fn:join(headerValues['x-test'], '|')}:${headerValues['X-' += 'Test'][1]}:${headerValues['X-Missing'] == null}:${fn:length(headerValues['X-Missing'])}:${headerValues['X-Missing'][0] == null}
+<c:set var="params" value="${param}"/><c:set var="count" value="${0}"/><c:forEach var="entry" items="${params}"><c:if test="${entry.value == param[entry.key]}"><c:set var="count" value="${count+1}"/></c:if></c:forEach>params=${empty param}:${fn:length(params)}:${count}:${params.x}:${params.key}:${params.missing == null}
+<c:set var="contextParams" value="${initParam}"/>init=${empty initParam}:${fn:length(contextParams)}:${contextParams.missing == null}:${contextParams['site.name']}
+<c:set var="arrays" value="${paramValues}"/><c:set var="matches" value="${0}"/><c:forEach var="item" items="${arrays}"><c:if test="${fn:join(item.value, '|') == fn:join(paramValues[item.key], '|')}"><c:set var="matches" value="${matches+1}"/></c:if></c:forEach>arrays=${empty arrays}:${fn:length(arrays)}:${matches}:${arrays.x == arrays.x}:${arrays.x == paramValues.x}:${arrays.x[1]}:${arrays.missing == null}
+<c:set var="headers" value="${header}"/><c:set var="multi" value="${headerValues}"/>savedHeaders=${headers['x-test']}:${headers['X-Missing'] == null}:${fn:join(multi['X-TEST'], '|')}:${multi['X-Test'] == multi['X-Test']}:${fn:length(multi['X-Missing'])}:${fn:length(headers) == fn:length(multi)}:${empty multi}
+<c:set var="noSession" value="${sessionScope}"/>sessionless=${empty noSession}:${fn:length(noSession)}:${noSession.probe == null}<c:set target="${noSession}" property="probe" value="written"/>:${noSession.probe == null}:${empty sessionScope}<c:set target="${noSession}" property="probe" value="${null}"/>
+direct=${pageContext.request.method}:${pageContext.request.scheme}:${pageContext.request.secure}:${pageContext.response.status}:${empty param.key ? pageContext.response.status : pageContext.request.contentLengthLong}:${pageContext.session.id == null}

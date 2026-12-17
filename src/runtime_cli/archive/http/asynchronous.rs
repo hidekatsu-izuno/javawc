@@ -32,7 +32,7 @@ use super::{
     client_release, client_version, cookies, decode_policy, finish_transfer, handshake,
     incoming::{IncomingBody, IncomingTransport},
     interim,
-    local_address::LocalAddress,
+    local_address::SocketOptions,
     redirect, request_headers,
     response::Publisher,
     tls_settings, transfer, upload,
@@ -672,13 +672,14 @@ fn start<T>(
         receive_settings: Some(super::h2_receive_settings(
             runtime(caller.data_mut()),
             release,
+            pushes.is_some(),
         )),
         interim_limit: (features & abi::HTTP_ENFORCE_INTERIM_LIMIT != 0)
             .then(|| interim::limit(runtime(caller.data_mut()), release))
             .unwrap_or_default(),
         version: client_version(&mut caller, Some(&client))?,
         tls: tls_settings(&mut caller, Some(&client))?,
-        local_address: LocalAddress::read(&mut caller, Some(&client))?,
+        socket_options: SocketOptions::read(&mut caller, Some(&client), Some(runtime), release)?,
         user_agent: Some(request_headers::user_agent(
             runtime(caller.data_mut()),
             release,

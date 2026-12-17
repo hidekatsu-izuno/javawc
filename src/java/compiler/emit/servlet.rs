@@ -38,19 +38,34 @@ pub(super) fn literal(pool: &mut Pool, code: &mut Code, value: &str) -> Result<(
 }
 
 pub(super) fn constructor(pool: &mut Pool) -> Result<Member> {
+    subclass_constructor(pool, HTTP)
+}
+
+pub(super) fn subclass_constructor(pool: &mut Pool, parent: &str) -> Result<Member> {
     let mut init = Code::default();
     init.op(&[0x2a], 0, 1)?;
-    init.indexed(0xb7, pool.member(10, HTTP, "<init>", "()V")?, 1, 0)?;
+    init.indexed(0xb7, pool.member(10, parent, "<init>", "()V")?, 1, 0)?;
     init.op(&[0xb1], 0, 0)?;
     method("<init>", init, 1)
 }
 
 pub(super) fn finish(pool: Pool, name: &str, release: u16, methods: &[Member]) -> Result<Vec<u8>> {
+    finish_class(pool, name, HTTP, release, &[], methods)
+}
+
+pub(super) fn finish_class(
+    pool: Pool,
+    name: &str,
+    superclass: &str,
+    release: u16,
+    fields: &[Member],
+    methods: &[Member],
+) -> Result<Vec<u8>> {
     write(
         pool,
         ClassHeader {
             name,
-            superclass: Some(HTTP),
+            superclass: Some(superclass),
             interfaces: &[],
             signature: None,
             record: None,
@@ -68,7 +83,7 @@ pub(super) fn finish(pool: Pool, name: &str, release: u16, methods: &[Member]) -
             annotation_defaults: None,
             type_annotations: None,
         },
-        &[],
+        fields,
         methods,
     )
 }

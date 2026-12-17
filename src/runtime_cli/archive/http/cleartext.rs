@@ -125,7 +125,7 @@ async fn exchange(
     let expect = expect::Settings::for_request(&request);
     let temporary = keep_alive::Pool::default();
     let http1 = pool.map_or(&temporary, |pool| pool.http1.as_ref());
-    let local = super::local_address::LocalAddress::for_request(&request);
+    let local = super::local_address::SocketOptions::for_request(&request);
     let mut socket = http1.acquire(&origin.0, local, options, &expect).await?;
     let method = request.method().clone();
     prepare_http1(&mut request, false)?;
@@ -145,7 +145,12 @@ async fn exchange(
             .or_insert(HeaderValue::from_static("h2c"));
         // The settings in the upgrade request must agree with the binary preface.
         let fields = [
-            (2u16, Some(u32::from(origin.1))),
+            (
+                1u16,
+                receive_settings.map(|settings| settings.header_table_size),
+            ),
+            (2, Some(u32::from(origin.1))),
+            (3, receive_settings.map(|settings| settings.max_streams)),
             (4, receive_settings.map(|settings| settings.stream_window)),
             (5, receive_settings.map(|settings| settings.frame_size)),
             (6, header_limit.as_ref().map(|limit| limit.maximum())),

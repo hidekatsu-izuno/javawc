@@ -35,7 +35,12 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         "--keep-class" if action == "native" => Append,
         "--cdi-xml-alternatives" if compiling => Flag,
         "--java-version" if action != "serve" => Single("java-version"),
-        s if compiling && s.starts_with("-Djava.ext.dirs=") => Flag,
+        s if compiling
+            && (s.starts_with("-Djava.ext.dirs=")
+                || s.starts_with("-Djava.system.class.loader=")) =>
+        {
+            Flag
+        }
         "--module-path" if launcher => Single("module-path"),
         "--enable-opentelemetry" | "--disable-opentelemetry" if launcher => Flag,
         "--enable-preview"
@@ -70,6 +75,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         s if runtime && (s.starts_with("-D") || crate::runtime_cli::is_assertion_switch(s)) => Flag,
         "--addr" if action == "serve" => Single("addr"),
         "--handler" if action == "serve" => Single("handler"),
+        "--max-locales" if action == "serve" => Single("max-locales"),
         "--context-path" if action == "serve" => Single("context-path"),
         "--realm" if action == "serve" => Single("realm"),
         "--https-redirect-origin" if action == "serve" => Single("https-redirect-origin"),
@@ -97,7 +103,9 @@ impl Kind {
                 )
             }
             Self::Named(group) => (*group, value?.split_once('=')?.0),
-            Self::Flag if matches!(option, "--enable-opentelemetry" | "--disable-opentelemetry") => {
+            Self::Flag
+                if matches!(option, "--enable-opentelemetry" | "--disable-opentelemetry") =>
+            {
                 ("opentelemetry", "")
             }
             Self::Flag if option.starts_with("-D") => ("property", option[2..].split('=').next()?),

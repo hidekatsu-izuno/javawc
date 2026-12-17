@@ -18,9 +18,16 @@ public class ImageJpegBandsProbe {
         return i;
     }
     static byte[] encode(int kind, int[] bands) throws Exception {
+        return encode(kind, bands, -1);
+    }
+    static byte[] encode(int kind, int[] bands, int green) throws Exception {
         BufferedImage parent = new BufferedImage(17, 14, kind);
         BufferedImage src = parent.getSubimage(3, 2, 12, 10);
         for (int y=0; y<10; y++) for (int x=0; x<12; x++) src.setRGB(x,y,0x913880d0);
+        if (green >= 0) {
+            for (int y=0; y<10; y++) for (int x=0; x<12; x++)
+                src.getRaster().setSample(x,y,1,green);
+        }
         ImageWriter w=ImageIO.getImageWritersByFormatName("jpeg").next();
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(ImageOutputStream out=ImageIO.createImageOutputStream(bytes)){
@@ -59,6 +66,27 @@ public class ImageJpegBandsProbe {
     }
     public static void main(String[] args) throws Exception {
         ImageIO.setUseCache(false);
+        if (args.length != 0 && args[0].equals("two-band-diagnostic")) {
+            String phase = "write";
+            try {
+                byte[] bytes = encode(BufferedImage.TYPE_INT_RGB, GB);
+                phase = "read";
+                BufferedImage result = ImageIO.read(new ByteArrayInputStream(bytes));
+                System.out.println("JPEG two bands read " + (result != null));
+            } catch (IOException | RuntimeException e) {
+                System.out.println("JPEG two bands " + phase + " " + e.getClass().getName());
+            }
+            return;
+        }
+        for (int kind : new int[]{8,9}) {
+            for (int g : new int[]{0,1,15,23,31}) {
+                for (int[] bands : new int[][]{null, G, RGB, BGR, {1,0,2}, {1,2,0}, {2,0,1}, {0,2,1}}) {
+                    System.out.print("packed " + kind + " " + g + " " + Arrays.toString(bands) + " ");
+                    show(ImageIO.read(new ByteArrayInputStream(encode(kind, bands, g))), 0, 0);
+                    System.out.println();
+                }
+            }
+        }
         boolean check=args.length!=0 && args[0].equals("check");
         File gray=new File("gray.jpg");
         if(!check) {

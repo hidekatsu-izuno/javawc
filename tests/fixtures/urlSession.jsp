@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><c:url value="/next?old=1"><c:param name="q" value="a b"/></c:url>|<c:url value="https://example.org/skip"/>

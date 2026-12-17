@@ -28,8 +28,23 @@ public final class SslRmiHandshakeProbe {
 
     private static void exchange(SSLSocket socket, boolean server) throws Exception {
         socket.setSoTimeout(15000);
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+        HandshakeCompletedEvent[] completed = new HandshakeCompletedEvent[1];
+        HandshakeCompletedListener listener = event -> {
+            completed[0] = event;
+            ready.countDown();
+        };
+        socket.addHandshakeCompletedListener(listener);
         socket.startHandshake();
         SSLSession session = socket.getSession();
+        if (!ready.await(10, java.util.concurrent.TimeUnit.SECONDS))
+            throw new AssertionError("missing handshake callback");
+        socket.removeHandshakeCompletedListener(listener);
+        HandshakeCompletedEvent event = completed[0];
+        if (event.getSocket() != socket || event.getSession() != session
+                || !event.getCipherSuite().equals(session.getCipherSuite())
+                || !event.getPeerPrincipal().equals(session.getPeerPrincipal()))
+            throw new AssertionError("wrong handshake metadata");
         if (server) {
             if (socket.getInputStream().read() != 42) throw new AssertionError("request");
             socket.getOutputStream().write(73);

@@ -1,13 +1,132 @@
 //! Discovery of ordinary bean properties from the guest class's public methods.
 
+mod additional;
 mod annotations;
 mod event_sets;
+mod explicit;
 use super::*;
 use crate::wasm::bytecode::{
     boxing::Primitive, collections, concat::word, documents::nonnull, link::NULL_REF,
     threads::group::BEAN_INFO_CACHE,
 };
+use event_sets::{EXPLICIT, EXPLICIT_GET, NAMED, NAMED_GET, SHORT, WITH_DESCRIPTORS};
 use wasm_encoder::BlockType;
+
+pub(super) fn append_method_text<R: Read + Seek>(
+    builder: &crate::wasm::bytecode::builder::TextBuilder,
+    stringify: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let class = linker
+        .classes
+        .load_builtin(Builtin::Beans(MethodDescriptor));
+    let array = linker.classes.load("[Ljava/beans/ParameterDescriptor;")?;
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+    ]);
+    feature::append_field(
+        builder,
+        class,
+        "; method=",
+        METHOD_REF,
+        2,
+        stringify,
+        linker,
+        code,
+    );
+    code.extend(get(class, PARAMETER_DESCRIPTORS, 0));
+    code.extend([
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    // The JDK trims the last two characters even for an empty array,
+    // which removes the opening "={" in that case.
+    builder.append([W::Call(word("; parameterDescriptors", linker))], code);
+    code.extend([
+        W::I32Const(0),
+        W::LocalSet(5),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(5),
+        W::LocalGet(2),
+        cast(array),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+    ]);
+    builder.append(
+        [
+            W::LocalGet(5),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word(", ", linker)),
+            W::Else,
+            W::Call(word("={", linker)),
+            W::End,
+        ],
+        code,
+    );
+    builder.append(
+        [
+            W::LocalGet(2),
+            cast(array),
+            W::LocalGet(5),
+            W::ArrayGet(array),
+            W::Call(stringify),
+        ],
+        code,
+    );
+    code.extend([
+        W::LocalGet(5),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(5),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    builder.append([W::Call(word("}", linker))], code);
+    code.extend([W::End, W::End]);
+    Ok(())
+}
+
+pub(super) fn append_event_text<R: Read + Seek>(
+    builder: &crate::wasm::bytecode::builder::TextBuilder,
+    stringify: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let class = linker
+        .classes
+        .load_builtin(Builtin::Beans(EventSetDescriptor));
+    code.extend([
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::If(BlockType::Empty),
+    ]);
+    for (label, field) in [
+        ("; unicast", event_sets::UNICAST),
+        ("; inDefaultEventSet", event_sets::DEFAULT),
+    ] {
+        code.extend(get(class, field, 0));
+        code.push(W::If(BlockType::Empty));
+        builder.append([W::Call(word(label, linker))], code);
+        code.push(W::End);
+    }
+    for (label, field) in [
+        ("; listenerType=", event_sets::LISTENER),
+        ("; getListenerMethod=", event_sets::GET),
+        ("; addListenerMethod=", event_sets::ADD),
+        ("; removeListenerMethod=", event_sets::REMOVE),
+    ] {
+        feature::append_field(builder, class, label, field, 2, stringify, linker, code);
+    }
+    code.push(W::End);
+}
 
 pub(super) const BEAN_INIT: &str = "(Ljava/lang/Class;)V";
 pub(super) const CUSTOM_INIT: &str = "(Ljava/lang/Class;Ljava/lang/Class;)V";
@@ -65,6 +184,16 @@ const INFO: u32 = 26;
 const CLASS_CURSOR: u32 = 27;
 const INTERFACES: u32 = 28;
 const INTERFACE_INDEX: u32 = 29;
+const INHERITED: u32 = 30;
+const EXPLICIT_PROPERTIES: u32 = 31;
+const BASE: u32 = 32;
+const DEFAULT_SOURCE: u32 = 33;
+const DEFAULT_ITEMS: u32 = 34;
+const INDEXED_READER: u32 = 35;
+const INDEXED_WRITER: u32 = 36;
+const ELEMENT_TYPE: u32 = 37;
+const ADD_OWNER: u32 = 38;
+const REMOVE_OWNER: u32 = 39;
 const USE_ALL_BEANINFO: i32 = 1;
 
 #[derive(Clone, Copy)]
@@ -79,9 +208,11 @@ pub(in crate::wasm::bytecode) enum Method {
     Empty,
     DefaultIndex,
     AnnotatedIndex(bool),
+    Methods,
     LoadImage,
     Events,
     Listeners(bool),
+    EventInit(&'static str),
     SetFlag(u32),
     NoDescriptor,
     MethodInit(bool),
@@ -110,7 +241,14 @@ impl Method {
         (SimpleBeanInfo,"getPropertyDescriptors","()[Ljava/beans/PropertyDescriptor;")=>Self::NoDescriptor,
         (BeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::Abstract,
         (SimpleBeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::NoDescriptor,
+        (GenericBeanInfo,"getMethodDescriptors","()[Ljava/beans/MethodDescriptor;")=>Self::Methods,
         (GenericBeanInfo,"getEventSetDescriptors","()[Ljava/beans/EventSetDescriptor;")=>Self::Events,
+        (EventSetDescriptor,"<init>",SHORT)=>Self::EventInit(SHORT),
+        (EventSetDescriptor,"<init>",NAMED)=>Self::EventInit(NAMED),
+        (EventSetDescriptor,"<init>",NAMED_GET)=>Self::EventInit(NAMED_GET),
+        (EventSetDescriptor,"<init>",EXPLICIT)=>Self::EventInit(EXPLICIT),
+        (EventSetDescriptor,"<init>",EXPLICIT_GET)=>Self::EventInit(EXPLICIT_GET),
+        (EventSetDescriptor,"<init>",WITH_DESCRIPTORS)=>Self::EventInit(WITH_DESCRIPTORS),
         (EventSetDescriptor,"getListenerType",GET_CLASS)=>Self::BeanField(event_sets::LISTENER),
         (EventSetDescriptor,"getAddListenerMethod",GET_METHOD)=>Self::BeanField(event_sets::ADD),
         (EventSetDescriptor,"getRemoveListenerMethod",GET_METHOD)=>Self::BeanField(event_sets::REMOVE),
@@ -176,6 +314,7 @@ impl Method {
                 Ok(Vec::new())
             }
             Self::Events => event_sets::discover_events(class, linker, code),
+            Self::EventInit(desc) => event_sets::init(class, desc, linker, code),
             Self::Listeners(descriptors) => event_sets::listeners(class, descriptors, linker, code),
             Self::SetFlag(field) => {
                 code.extend(set(class, field, W::LocalGet(1)));
@@ -295,7 +434,17 @@ impl Method {
                 code.push(W::RefNull(NULL_REF));
                 Ok(Vec::new())
             }
-            Self::AnnotatedIndex(event) => annotations::default_index(class, event, linker, code),
+            Self::Methods => discover_methods(class, linker, code),
+            Self::AnnotatedIndex(event) => {
+                let name = if event {
+                    "getDefaultEventIndex"
+                } else {
+                    "getDefaultPropertyIndex"
+                };
+                additional::default_index(class, event, code);
+                explicit::delegate(class, name, "()I", linker, code)?;
+                annotations::default_index(class, event, linker, code)
+            }
             Self::DefaultIndex => {
                 code.push(W::I32Const(-1));
                 Ok(Vec::new())
@@ -375,6 +524,11 @@ fn discover<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    let candidates = explicit::candidates(linker)?;
+    let generic = linker.builtin_instance(Builtin::Beans(GenericBeanInfo));
+    if !candidates.is_empty() {
+        explicit::inherit(class, generic, linker, code)?;
+    }
     bound(class, linker, code)?;
     collect(class, linker, code)?;
 
@@ -413,8 +567,23 @@ fn discover<R: Read + Seek>(
         W::Call(size_of_group),
         W::LocalSet(COUNT),
     ]);
-    reader(linker, code)?;
-    writer(linker, code)?;
+    reader(true, linker, code)?;
+    writer(true, linker, code)?;
+    code.extend([
+        W::LocalGet(READER),
+        W::LocalSet(INDEXED_READER),
+        W::LocalGet(WRITER),
+        W::LocalSet(INDEXED_WRITER),
+        W::LocalGet(READ_TYPE),
+        W::LocalGet(WRITE_TYPE),
+        W::LocalGet(READER),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::TypedSelect(PAYLOAD),
+        W::LocalSet(ELEMENT_TYPE),
+    ]);
+    reader(false, linker, code)?;
+    writer(false, linker, code)?;
     publish(linker, code)?;
     code.extend([
         W::LocalGet(RESULT),
@@ -440,18 +609,56 @@ fn discover<R: Read + Seek>(
         W::LocalTee(DESCRIPTOR),
         W::LocalGet(0),
         W::Call(init),
+    ]);
+    let providers = explicit::apply(class, candidates, linker, code)?;
+    code.extend([
         W::LocalGet(RESULT),
         W::LocalGet(DESCRIPTOR),
         W::LocalGet(STOP),
+        W::LocalGet(INFO),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
         W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(Builtin::Beans(GenericBeanInfo))),
+        W::Else,
+        W::LocalGet(INFO),
+        W::Call(virtual_call(
+            Builtin::Beans(BeanInfo),
+            "getEventSetDescriptors",
+            "()[Ljava/beans/EventSetDescriptor;",
+            linker,
+        )?),
+        W::End,
+        W::LocalGet(INFO),
+        W::LocalGet(INFO),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(INFO),
+        W::Call(virtual_call(
+            Builtin::Beans(BeanInfo),
+            "getMethodDescriptors",
+            explicit::METHOD_DESCS,
+            linker,
+        )?),
+        W::End,
+        W::I32Const(additional::UNMERGED),
+        W::I32Const(additional::UNMERGED),
+        W::StructNew(generic),
         W::LocalSet(INFO),
+    ]);
+    if providers {
+        additional::merge(generic, linker, code)?;
+    }
+    code.extend([
         W::LocalGet(THREAD_GROUP),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    code.extend([W::LocalGet(CACHE), W::RefIsNull, W::If(BlockType::Empty)]);
+    // Recursive parent discovery may have initialized the group cache.
+    code.extend(get(group, BEAN_INFO_CACHE, THREAD_GROUP));
+    code.extend([W::LocalTee(CACHE), W::RefIsNull, W::If(BlockType::Empty)]);
     construct(WEAK_MAP, CACHE, linker, code)?;
     code.extend([
         W::LocalGet(THREAD_GROUP),
@@ -467,7 +674,9 @@ fn discover<R: Read + Seek>(
         W::End,
         W::LocalGet(INFO),
     ]);
-    Ok(discovery_locals(GROUPS))
+    let mut locals = discovery_locals(GROUPS);
+    locals.extend([PAYLOAD; (REMOVE_OWNER - INTERFACE_INDEX) as usize]);
+    Ok(locals)
 }
 
 fn discovery_locals(first: u32) -> Vec<ValType> {
@@ -671,8 +880,145 @@ fn construct<R: Read + Seek>(
     Ok(())
 }
 
-fn collect<R: Read + Seek>(
+fn finish<R: Read + Seek>(
+    array: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let ty = linker.classes.load(array)?;
+    code.extend([
+        W::LocalGet(RESULT),
+        W::I32Const(0),
+        W::ArrayNewDefault(ty),
+        W::Call(virtual_call(
+            LIST,
+            "toArray",
+            "([Ljava/lang/Object;)[Ljava/lang/Object;",
+            linker,
+        )?),
+    ]);
+    Ok(())
+}
+
+fn append<R: Read + Seek>(
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend([
+        W::LocalGet(RESULT),
+        W::LocalGet(local),
+        W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
+        W::Drop,
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+const METHOD_CACHE: u32 = 5;
+
+fn begin_descriptors<R: Read + Seek>(
     class: u32,
+    slot: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    code.extend(get(class, slot, 0));
+    code.extend([
+        W::LocalTee(RESULT),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(RESULT),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::LocalSet(INFO),
+    ]);
+    code.extend(get(class, 2, 0));
+    code.push(W::LocalSet(STOP));
+    code.extend(get(class, 1, 0));
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::Beans(BeanDescriptor),
+            "getBeanClass",
+            GET_CLASS,
+            linker,
+        )?),
+        W::LocalSet(0),
+    ]);
+    Ok(())
+}
+
+fn end_descriptors<R: Read + Seek>(
+    class: u32,
+    slot: u32,
+    array: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    code.extend([W::LocalGet(INFO), cast(class)]);
+    finish(array, linker, code)?;
+    code.extend([
+        W::LocalTee(RESULT),
+        W::StructSet {
+            struct_type_index: class,
+            field_index: slot,
+        },
+        W::LocalGet(RESULT),
+    ]);
+    Ok(discovery_locals(1))
+}
+
+fn method_descriptor<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let owner = Builtin::Beans(MethodDescriptor);
+    let ty = linker.builtin_instance(owner);
+    let init = linker
+        .construct(
+            class,
+            &reference(owner, "<init>", "(Ljava/lang/reflect/Method;)V"),
+            ty,
+            ty,
+        )?
+        .expect("MethodDescriptor constructor");
+    code.extend([
+        W::StructNewDefault(ty),
+        W::LocalTee(DESCRIPTOR),
+        W::LocalGet(METHOD),
+        W::Call(init),
+    ]);
+    Ok(())
+}
+
+fn discover_methods<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    begin_descriptors(class, METHOD_CACHE, linker, code)?;
+    construct(LIST, RESULT, linker, code)?;
+    public_methods(false, linker, code)?;
+    method_descriptor(class, linker, code)?;
+    append(DESCRIPTOR, linker, code)?;
+    end_descriptors(
+        class,
+        METHOD_CACHE,
+        "[Ljava/beans/MethodDescriptor;",
+        linker,
+        code,
+    )
+}
+
+// Open the public method loop for both property and method discovery.
+// The caller consumes METHOD and closes the loop.
+fn public_methods<R: Read + Seek>(
+    properties: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -682,6 +1028,75 @@ fn collect<R: Read + Seek>(
     let bridge = virtual_call(Builtin::Method, "isBridge", "()Z", linker)?;
     let owner = virtual_call(Builtin::Method, "getDeclaringClass", GET_CLASS, linker)?;
     let is_interface = virtual_call(Builtin::Class, "isInterface", "()Z", linker)?;
+    code.extend([
+        W::LocalGet(0),
+        W::Call(get_methods),
+        W::LocalTee(CANDIDATES),
+        cast(methods),
+        W::ArrayLen,
+        W::LocalSet(COUNT),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(COUNT),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(CANDIDATES),
+        cast(methods),
+        W::LocalGet(INDEX),
+        W::ArrayGet(methods),
+        W::LocalSet(METHOD),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+    ]);
+    if properties {
+        code.extend([
+            W::LocalGet(METHOD),
+            W::Call(modifier),
+            W::I32Const(i32::from(STATIC)),
+            W::I32And,
+            W::BrIf(0),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(METHOD),
+        W::Call(bridge),
+        W::BrIf(0),
+        W::LocalGet(METHOD),
+        W::Call(owner),
+        W::LocalTee(SCRATCH),
+        W::LocalGet(0),
+        W::RefEq,
+        W::I32Eqz,
+        W::LocalGet(SCRATCH),
+        W::Call(is_interface),
+        W::I32And,
+    ]);
+    if linker.classes.target_release() >= 17 {
+        // Inherited interface methods are discovered through default implementations.
+        code.extend([
+            W::LocalGet(METHOD),
+            W::Call(modifier),
+            W::I32Const(i32::from(ABSTRACT)),
+            W::I32And,
+            W::I32Eqz,
+            W::I32Eqz,
+            W::I32And,
+        ]);
+    }
+    code.push(W::BrIf(0));
+    included(linker, code)?;
+    code.extend([W::I32Eqz, W::BrIf(0)]);
+    Ok(())
+}
+
+fn collect<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let get_name = virtual_call(Builtin::Method, "getName", GET_STRING, linker)?;
     let get_arity = virtual_call(Builtin::Method, "getParameterCount", "()I", linker)?;
     let returns = virtual_call(Builtin::Method, "getReturnType", GET_CLASS, linker)?;
@@ -706,63 +1121,8 @@ fn collect<R: Read + Seek>(
     let put = virtual_call(TREE_MAP, "put", MAP_PUT, linker)?;
     let append = virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?;
     construct(TREE_MAP, GROUPS, linker, code)?;
+    public_methods(true, linker, code)?;
     code.extend([
-        W::LocalGet(0),
-        W::Call(get_methods),
-        W::LocalTee(CANDIDATES),
-        cast(methods),
-        W::ArrayLen,
-        W::LocalSet(COUNT),
-        W::Block(BlockType::Empty),
-        W::Loop(BlockType::Empty),
-        W::LocalGet(INDEX),
-        W::LocalGet(COUNT),
-        W::I32GeU,
-        W::BrIf(1),
-        W::LocalGet(CANDIDATES),
-        cast(methods),
-        W::LocalGet(INDEX),
-        W::ArrayGet(methods),
-        W::LocalSet(METHOD),
-        W::LocalGet(INDEX),
-        W::I32Const(1),
-        W::I32Add,
-        W::LocalSet(INDEX),
-        W::LocalGet(METHOD),
-        W::Call(modifier),
-        W::I32Const(i32::from(STATIC)),
-        W::I32And,
-        W::BrIf(0),
-        W::LocalGet(METHOD),
-        W::Call(bridge),
-        W::BrIf(0),
-        W::LocalGet(METHOD),
-        W::Call(owner),
-        W::LocalTee(SCRATCH),
-        W::LocalGet(0),
-        W::RefEq,
-        W::I32Eqz,
-        W::LocalGet(SCRATCH),
-        W::Call(is_interface),
-        W::I32And,
-    ]);
-    if linker.classes.target_release() >= 17 {
-        // Inherited interface property methods are discovered through default implementations.
-        code.extend([
-            W::LocalGet(METHOD),
-            W::Call(modifier),
-            W::I32Const(i32::from(ABSTRACT)),
-            W::I32And,
-            W::I32Eqz,
-            W::I32Eqz,
-            W::I32And,
-        ]);
-    }
-    code.push(W::BrIf(0));
-    included(linker, code)?;
-    code.extend([
-        W::I32Eqz,
-        W::BrIf(0),
         W::LocalGet(METHOD),
         W::Call(get_name),
         W::LocalSet(NAME),
@@ -774,10 +1134,15 @@ fn collect<R: Read + Seek>(
         W::LocalSet(TYPE),
         W::Block(BlockType::Result(ValType::I32)),
     ]);
-    for (prefix, arity, return_type, equal) in [
-        ("is", 0, boolean, true),
-        ("get", 0, void, false),
-        ("set", 1, void, true),
+    let parameters = virtual_call(Builtin::Method, "getParameterTypes", PARAMETERS, linker)?;
+    let types = linker.classes.load("[Ljava/lang/Class;")?;
+    let int = linker.primitive_mirror(Primitive::Int).1;
+    for (prefix, arity, return_type, equal, indexed) in [
+        ("is", 0, boolean, true, false),
+        ("get", 0, void, false, false),
+        ("set", 1, void, true, false),
+        ("get", 1, void, false, true),
+        ("set", 2, void, true, true),
     ] {
         code.extend([
             W::LocalGet(ARITY),
@@ -794,13 +1159,21 @@ fn collect<R: Read + Seek>(
         if !equal {
             code.push(W::I32Eqz);
         }
-        code.extend([
-            W::I32And,
-            W::If(BlockType::Empty),
-            W::I32Const(prefix.len() as i32),
-            W::Br(1),
-            W::End,
-        ]);
+        code.extend([W::I32And, W::If(BlockType::Empty)]);
+        if indexed {
+            code.extend([
+                W::LocalGet(METHOD),
+                W::Call(parameters),
+                cast(types),
+                W::I32Const(0),
+                W::ArrayGet(types),
+                W::Call(int),
+                W::RefEq,
+                W::I32Eqz,
+                W::BrIf(2),
+            ]);
+        }
+        code.extend([W::I32Const(prefix.len() as i32), W::Br(1), W::End]);
     }
     code.extend([
         W::I32Const(0),
@@ -878,7 +1251,11 @@ fn group_loop<R: Read + Seek>(
     Ok(())
 }
 
-fn reader<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+fn reader<R: Read + Seek>(
+    indexed: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let name = virtual_call(Builtin::Method, "getName", GET_STRING, linker)?;
     let returns = virtual_call(Builtin::Method, "getReturnType", GET_CLASS, linker)?;
     let starts = virtual_call(Builtin::String, "startsWith", STARTS, linker)?;
@@ -892,7 +1269,17 @@ fn reader<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
         W::I32Const(0),
         W::LocalSet(BOOLEAN_READER),
     ]);
-    group_loop(0, linker, code)?;
+    group_loop(i32::from(indexed), linker, code)?;
+    if indexed {
+        // A one-argument void method is an ordinary setter.
+        code.extend([
+            W::LocalGet(METHOD),
+            W::Call(returns),
+            W::Call(linker.primitive_mirror(Primitive::Void).1),
+            W::RefEq,
+            W::BrIf(0),
+        ]);
+    }
     code.extend([
         W::LocalGet(METHOD),
         W::Call(name),
@@ -945,7 +1332,11 @@ fn reader<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
     Ok(())
 }
 
-fn writer<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
+fn writer<R: Read + Seek>(
+    indexed: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let array = linker.classes.load("[Ljava/lang/Class;")?;
     let parameters = virtual_call(Builtin::Method, "getParameterTypes", PARAMETERS, linker)?;
     let assignable = virtual_call(Builtin::Class, "isAssignableFrom", ASSIGNABLE, linker)?;
@@ -963,12 +1354,27 @@ fn writer<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) ->
         W::RefNull(NULL_REF),
         W::LocalSet(WRITE_TYPE),
     ]);
-    group_loop(1, linker, code)?;
+    group_loop(1 + i32::from(indexed), linker, code)?;
+    if !indexed {
+        code.extend([
+            W::LocalGet(METHOD),
+            W::Call(virtual_call(
+                Builtin::Method,
+                "getReturnType",
+                GET_CLASS,
+                linker,
+            )?),
+            W::Call(linker.primitive_mirror(Primitive::Void).1),
+            W::RefEq,
+            W::I32Eqz,
+            W::BrIf(0),
+        ]);
+    }
     code.extend([
         W::LocalGet(METHOD),
         W::Call(parameters),
         cast(array),
-        W::I32Const(0),
+        W::I32Const(i32::from(indexed)),
         W::ArrayGet(array),
         W::LocalSet(TYPE),
         W::LocalGet(READ_TYPE),
@@ -1043,7 +1449,10 @@ fn bound<R: Read + Seek>(
     let result = virtual_call(Builtin::Method, "getReturnType", GET_CLASS, linker)?;
     let owner = virtual_call(Builtin::Method, "getDeclaringClass", GET_CLASS, linker)?;
     let void = linker.primitive_mirror(Primitive::Void).1;
-    for name in ["addPropertyChangeListener", "removePropertyChangeListener"] {
+    for (name, slot) in [
+        ("addPropertyChangeListener", ADD_OWNER),
+        ("removePropertyChangeListener", REMOVE_OWNER),
+    ] {
         code.extend([
             W::LocalGet(0),
             W::Call(word(name, linker)),
@@ -1071,6 +1480,7 @@ fn bound<R: Read + Seek>(
             W::I32And,
             W::LocalGet(METHOD),
             W::Call(owner),
+            W::LocalTee(slot),
             W::LocalSet(SCRATCH),
         ]);
         included(linker, code)?;
@@ -1091,24 +1501,41 @@ fn publish<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -
         )?
         .expect("PropertyDescriptor constructor");
     let owner = virtual_call(Builtin::Method, "getDeclaringClass", GET_CLASS, linker)?;
-    let object = linker.class_mirror(OBJECT).1;
+    // Listener registration added only by a subclass does not retroactively
+    // make the superclass's own properties bound.
+    let assignable = virtual_call(Builtin::Class, "isAssignableFrom", ASSIGNABLE, linker)?;
+    let interface = virtual_call(Builtin::Class, "isInterface", "()Z", linker)?;
     let mut bound = vec![
+        W::Block(BlockType::Result(ValType::I32)),
         W::LocalGet(BOUND),
-        W::LocalGet(READER),
-        W::RefIsNull,
-        W::If(BlockType::Result(ValType::I32)),
+        W::If(BlockType::Empty),
     ];
-    bound.extend([
-        W::I32Const(1),
-        W::Else,
-        W::LocalGet(READER),
-        W::Call(owner),
-        W::Call(object),
-        W::RefEq,
-        W::I32Eqz,
-        W::End,
-        W::I32And,
-    ]);
+    for accessor in [READER, WRITER, INDEXED_READER, INDEXED_WRITER] {
+        bound.extend([
+            W::LocalGet(accessor),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(accessor),
+            W::Call(owner),
+            W::LocalTee(SCRATCH),
+            W::Call(interface),
+            W::LocalGet(ADD_OWNER),
+            W::LocalGet(SCRATCH),
+            W::Call(assignable),
+            W::LocalGet(REMOVE_OWNER),
+            W::LocalGet(SCRATCH),
+            W::Call(assignable),
+            W::I32And,
+            W::I32Or,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::Br(3),
+            W::End,
+            W::End,
+        ]);
+    }
+    bound.extend([W::End, W::I32Const(0), W::End]);
     code.extend([
         W::StructNewDefault(class),
         W::LocalTee(DESCRIPTOR),
@@ -1150,6 +1577,57 @@ fn publish<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -
     for accessor in [READER, WRITER] {
         property::set_transient(DESCRIPTOR, accessor, SCRATCH, linker, code)?;
     }
+    let indexed = linker.builtin_instance(Builtin::Beans(IndexedPropertyDescriptor));
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(ELEMENT_TYPE),
+        W::RefIsNull,
+        W::BrIf(0),
+    ]);
+    code.extend(get(class, property::TYPE, DESCRIPTOR));
+    code.extend([
+        W::LocalTee(SCRATCH),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(SCRATCH),
+        W::Call(virtual_call(
+            Builtin::Class,
+            "getComponentType",
+            GET_CLASS,
+            linker,
+        )?),
+        W::LocalGet(ELEMENT_TYPE),
+        W::RefEq,
+        W::I32Eqz,
+        W::BrIf(1),
+        W::End,
+    ]);
+    for field in 0..=property::CONSTRAINED {
+        code.extend(get(class, field, DESCRIPTOR));
+    }
+    // Either the bulk writer or the selected indexed writer can veto a change.
+    code.extend([
+        W::LocalGet(WRITER),
+        W::LocalSet(WRITE_TYPE),
+        W::LocalGet(INDEXED_WRITER),
+        W::LocalSet(WRITER),
+    ]);
+    declares(Builtin::Beans(PropertyVetoException), linker, code)?;
+    code.extend([
+        W::I32Or,
+        W::LocalGet(INDEXED_READER),
+        W::LocalGet(INDEXED_WRITER),
+        W::LocalGet(ELEMENT_TYPE),
+        W::StructNew(indexed),
+        W::LocalSet(DESCRIPTOR),
+        W::LocalGet(WRITE_TYPE),
+        W::LocalSet(WRITER),
+    ]);
+    for accessor in [INDEXED_READER, INDEXED_WRITER] {
+        property::set_transient(DESCRIPTOR, accessor, SCRATCH, linker, code)?;
+    }
+    code.push(W::End);
     annotations::property(linker, code)
 }
 

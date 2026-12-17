@@ -29,6 +29,15 @@ public class ChronologyEpochProbe {
             check(chronology, 2024, 1, 1, 0, 0, 60, ZoneOffset.UTC);
             check(chronology, 2024, 1, 1, 0, 0, 0, null);
             check(chronology, 2024, 1, 0, 0, 0, 0, null);
+            for (Era era : new Era[] {IsoEra.CE, IsoEra.BCE, null}) {
+                for (ZoneOffset offset : new ZoneOffset[] {ZoneOffset.MIN, null}) {
+                    try {
+                        System.out.println(chronology.epochSecond(era, 24, 3, 1, 1, 2, 3, offset));
+                    } catch (NullPointerException ex) {
+                        System.out.println(ex);
+                    }
+                }
+            }
         }
     }
 }

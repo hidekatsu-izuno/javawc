@@ -1,6 +1,11 @@
-//! Build a branch tree while processing the translation unit in source order.
+//! Build a tag tree while processing the translation unit in source order.
 //! Static includes share the enclosing tag stack.
-use super::{Page, Part, Value};
+mod xml_tags;
+use super::{Capture, Iteration, Library, Page, Part, Scope, Url, Value, variable};
+use crate::java::compiler::emit::jsp::{
+    DispatchValue, Element, ElementAttribute, FormatKind, FormatSpec, Import, NumberOptions,
+    XmlParse, XmlTransform,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, mem};
 
@@ -12,8 +17,45 @@ pub(super) struct Open {
     action: Action,
 }
 
+struct Dispatch {
+    page: Option<DispatchValue>,
+    params: Vec<(String, Value)>,
+    explicit_body: bool,
+    forward: bool,
+    flush: bool,
+}
+
 enum Action {
-    If(Value),
+    Transaction(Option<Value>, Option<Value>),
+    SqlUpdate(Box<crate::java::compiler::emit::jsp::Update>),
+    SqlParam(Option<Value>),
+    XmlParse(Box<XmlParse>),
+    XmlTransform(Box<XmlTransform>),
+    XmlParam(Value, Option<Value>),
+    Bundle(Value, Option<Value>),
+    Message(Option<Value>, Option<Value>, Option<(String, Scope)>),
+    MessageParam(Option<Value>),
+    TimeZone(Value),
+    Formatting(Box<FormatSpec>),
+    Dispatch(Dispatch),
+    DispatchBody(Vec<(String, Value)>),
+    DispatchParam(String, Value),
+    Element(Box<Element>),
+    Attribute(String, Option<Value>, bool, bool),
+    Body,
+    Catch(Option<String>),
+    Property(Value, Value),
+    Url(Box<Url>),
+    Param(Value, Option<Value>),
+    Loop(Box<Iteration>),
+    Empty(Part, &'static str),
+    Set(String, Option<Scope>),
+    Out {
+        value: Option<Value>,
+        default: Option<Value>,
+        escape: Value,
+    },
+    If(Value, Option<(String, Option<Scope>)>),
     Choose {
         branches: Vec<(Vec<Part>, Value, Vec<Part>)>,
         otherwise: Option<(Vec<Part>, Vec<Part>)>,
@@ -23,8 +65,174 @@ enum Action {
 }
 
 impl Page<'_> {
-    pub(super) fn conditional(
+    pub(super) fn in_dispatch(&self) -> bool {
+        matches!(
+            self.open.last().map(|o| &o.action),
+            Some(Action::Dispatch(_) | Action::DispatchBody(_) | Action::DispatchParam(..))
+        )
+    }
+
+    pub(super) fn open_action(
         &mut self,
+        tag: String,
+        kind: &str,
+        mut attrs: indexmap::IndexMap<&str, &str>,
+        path: &str,
+        line: usize,
+        xml: bool,
+    ) -> Result<()> {
+        ensure!(self.open.len() < 64, "JSP tag nesting limit exceeded");
+        let parent = self.open.last().map(|o| &o.action);
+        let action = if matches!(kind, "include" | "forward") {
+            let forward = kind == "forward";
+            let flush = !forward
+                && attrs
+                    .shift_remove("flush")
+                    .unwrap_or("false")
+                    .parse::<bool>()?;
+            let page = attrs
+                .shift_remove("page")
+                .map(|s| self.attribute(s).map(DispatchValue::Direct))
+                .transpose()?;
+            ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
+            Action::Dispatch(Dispatch {
+                page,
+                params: vec![],
+                explicit_body: false,
+                forward,
+                flush,
+            })
+        } else if kind == "param" {
+            match parent {
+                Some(Action::Dispatch(d)) => ensure!(
+                    !d.explicit_body && !matches!(d.page, Some(DispatchValue::Body(_))),
+                    "expected jsp:body around jsp:param"
+                ),
+                Some(Action::DispatchBody(_)) => (),
+                _ => bail!("unsupported JSP action param"),
+            }
+            let name = attrs
+                .shift_remove("name")
+                .context("missing jsp:param name")?;
+            ensure!(
+                !name.contains("${") && !name.contains("#{"),
+                "expected static jsp:param name"
+            );
+            let value = self.attribute(
+                attrs
+                    .shift_remove("value")
+                    .context("missing jsp:param value")?,
+            )?;
+            ensure!(attrs.is_empty(), "unsupported jsp:param attribute");
+            Action::DispatchParam(name.into(), value)
+        } else if kind == "body"
+            && let Some(Action::Dispatch(d)) = parent
+        {
+            ensure!(
+                !d.explicit_body && d.params.is_empty(),
+                "unexpected jsp:body in {tag}"
+            );
+            ensure!(attrs.is_empty(), "unexpected jsp:body attribute");
+            Action::DispatchBody(vec![])
+        } else if kind == "attribute"
+            && let Some(Action::Dispatch(d)) = parent
+        {
+            ensure!(
+                d.params.is_empty() && !d.explicit_body,
+                "jsp:attribute must precede jsp:body"
+            );
+            ensure!(
+                attrs.shift_remove("name") == Some("page"),
+                "expected jsp:attribute name page"
+            );
+            ensure!(d.page.is_none(), "duplicate jsp:attribute page");
+            let trim = attrs
+                .shift_remove("trim")
+                .unwrap_or("true")
+                .parse::<bool>()?;
+            ensure!(attrs.is_empty(), "unsupported jsp:attribute attribute");
+            Action::Attribute("page".into(), None, trim, xml)
+        } else if kind == "element" {
+            let name = self.attribute(
+                attrs
+                    .shift_remove("name")
+                    .context("missing jsp:element name")?,
+            )?;
+            let mut direct = vec![];
+            for (key, text) in attrs {
+                direct.push(ElementAttribute {
+                    name: key.into(),
+                    value: Some(self.attribute(text)?),
+                    body: vec![],
+                    omit: None,
+                });
+            }
+            Action::Element(Box::new(Element {
+                name,
+                attrs: direct,
+                body: None,
+            }))
+        } else {
+            ensure!(
+                matches!(kind, "attribute" | "body"),
+                "unsupported JSP action {kind}"
+            );
+            let Some(Action::Element(parent)) = self.open.last().map(|o| &o.action) else {
+                bail!("{tag} requires an enclosing jsp:element");
+            };
+            ensure!(parent.body.is_none(), "unexpected {tag} after jsp:body");
+            self.check_element_spacing()?;
+            self.parts.clear();
+            if kind == "body" {
+                ensure!(attrs.is_empty(), "unexpected jsp:body attribute");
+                Action::Body
+            } else {
+                let name = attrs
+                    .shift_remove("name")
+                    .context("missing jsp:attribute name")?;
+                ensure!(
+                    !name.is_empty() && !name.contains("${") && !name.contains("#{"),
+                    "expected static jsp:attribute name"
+                );
+                ensure!(
+                    !parent.attrs.iter().any(|a| a.name == name),
+                    "duplicate jsp:attribute {name}"
+                );
+                let omit = attrs
+                    .shift_remove("omit")
+                    .map(|s| self.attribute(s))
+                    .transpose()?;
+                let trim = attrs
+                    .shift_remove("trim")
+                    .unwrap_or("true")
+                    .parse::<bool>()?;
+                ensure!(attrs.is_empty(), "unsupported jsp:attribute attribute");
+                Action::Attribute(name.into(), omit, trim, xml)
+            }
+        };
+        self.open.push(Open {
+            tag,
+            path: path.into(),
+            line,
+            action,
+            parent: mem::take(&mut self.parts),
+        });
+        Ok(())
+    }
+
+    fn check_element_spacing(&self) -> Result<()> {
+        ensure!(
+            self.parts
+                .iter()
+                .all(|p| matches!(p, Part::Text(s) if s.trim().is_empty())),
+            "unexpected content alongside jsp:attribute or jsp:body"
+        );
+        Ok(())
+    }
+
+    pub(super) fn open_tag(
+        &mut self,
+        library: Library,
         tag: String,
         kind: &str,
         mut attrs: BTreeMap<&str, &str>,
@@ -32,24 +240,377 @@ impl Page<'_> {
         line: usize,
     ) -> Result<()> {
         ensure!(self.open.len() < 64, "JSTL tag nesting limit exceeded");
-        let action = match kind {
-            "if" | "when" => {
-                let test = attrs
-                    .remove("test")
-                    .with_context(|| format!("missing {tag} test"))?;
-                let test = self.attribute(test)?;
-                if kind == "if" {
-                    Action::If(test)
-                } else {
-                    Action::When(test)
+        let action = if library == Library::Sql {
+            match kind {
+                "setDataSource" => {
+                    let value = if let Some(source) = attrs.remove("dataSource") {
+                        ensure!(
+                            !["url", "driver", "user", "password"]
+                                .iter()
+                                .any(|key| attrs.contains_key(*key)),
+                            "dataSource cannot be combined with JDBC connection attributes"
+                        );
+                        Value::SqlLookup(Box::new(self.attribute(source)?))
+                    } else {
+                        let url = self.attribute(
+                            attrs.remove("url").context("expected url or dataSource")?,
+                        )?;
+                        let mut optional =
+                            |name: &str| attrs.remove(name).map(|s| self.attribute(s)).transpose();
+                        Value::SqlSource(Box::new([
+                            Some(url),
+                            optional("driver")?,
+                            optional("user")?,
+                            optional("password")?,
+                        ]))
+                    };
+                    let (key, scope) = if attrs.contains_key("var") {
+                        variable(&mut attrs)?
+                    } else {
+                        let scope = attrs.remove("scope");
+                        (
+                            format!(
+                                "jakarta.servlet.jsp.jstl.sql.dataSource.{}",
+                                scope.unwrap_or("page")
+                            ),
+                            super::scope(scope)?,
+                        )
+                    };
+                    Action::Empty(
+                        Part::Variable {
+                            key,
+                            scope: Some(scope.unwrap_or(Scope::Page)),
+                            value: Some(value),
+                        },
+                        "unexpected setDataSource body",
+                    )
                 }
+                "transaction" => {
+                    let source = attrs
+                        .remove("dataSource")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    let level = attrs
+                        .remove("isolation")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    Action::Transaction(source, level)
+                }
+                "query" | "update" => {
+                    ensure!(
+                        !attrs.contains_key("dataSource")
+                            || !self
+                                .open
+                                .iter()
+                                .any(|o| matches!(o.action, Action::Transaction(..))),
+                        "SQL statement inside transaction must use the enclosing connection"
+                    );
+                    let bounds = if kind == "query" {
+                        ensure!(attrs.contains_key("var"), "missing sql:query var");
+                        Some((
+                            self.attribute(attrs.remove("startRow").unwrap_or("0"))?,
+                            attrs
+                                .remove("maxRows")
+                                .map(|s| self.attribute(s))
+                                .transpose()?,
+                        ))
+                    } else {
+                        None
+                    };
+                    let var = if attrs.contains_key("var") {
+                        let (key, scope) = variable(&mut attrs)?;
+                        Some((key, scope.unwrap_or(Scope::Page)))
+                    } else {
+                        None
+                    };
+                    let source = attrs
+                        .remove("dataSource")
+                        .map(|v| self.attribute(v))
+                        .transpose()?;
+                    let sql = attrs.remove("sql").map(|v| self.attribute(v)).transpose()?;
+                    Action::SqlUpdate(Box::new(crate::java::compiler::emit::jsp::Update {
+                        bounds,
+                        source,
+                        sql,
+                        var,
+                    }))
+                }
+                "dateParam" => {
+                    ensure!(
+                        self.open
+                            .iter()
+                            .any(|o| matches!(o.action, Action::SqlUpdate(_))),
+                        "sql:dateParam outside SQL statement"
+                    );
+                    let date = self.attribute(
+                        attrs
+                            .remove("value")
+                            .context("missing sql:dateParam value")?,
+                    )?;
+                    let kind = self.attribute(attrs.remove("type").unwrap_or("timestamp"))?;
+                    Action::Empty(Part::SqlDate(date, kind), "unexpected dateParam body")
+                }
+                "param" => {
+                    ensure!(
+                        self.open
+                            .iter()
+                            .any(|o| matches!(o.action, Action::SqlUpdate(_))),
+                        "sql:param outside SQL statement"
+                    );
+                    Action::SqlParam(
+                        attrs
+                            .remove("value")
+                            .map(|v| self.attribute(v))
+                            .transpose()?,
+                    )
+                }
+                _ => bail!("unsupported JSTL action {tag}"),
             }
-            "choose" => Action::Choose {
-                branches: Vec::new(),
-                otherwise: None,
-            },
-            "otherwise" => Action::Otherwise,
-            _ => bail!("unsupported JSTL action {tag}"),
+        } else if library == Library::Xml {
+            self.xml_action(&tag, kind, &mut attrs)?
+        } else if library == Library::Formatting {
+            match kind {
+                "bundle" | "setBundle" => {
+                    let base = self.attribute(
+                        attrs
+                            .remove("basename")
+                            .context("missing bundle basename")?,
+                    )?;
+                    if kind == "bundle" {
+                        let prefix = attrs
+                            .remove("prefix")
+                            .map(|s| self.attribute(s))
+                            .transpose()?;
+                        Action::Bundle(base, prefix)
+                    } else {
+                        let (key, scope) = if attrs.contains_key("var") {
+                            variable(&mut attrs)?
+                        } else {
+                            let scope = attrs.remove("scope");
+                            (
+                                format!(
+                                    "jakarta.servlet.jsp.jstl.fmt.localizationContext.{}",
+                                    scope.unwrap_or("page")
+                                ),
+                                super::scope(scope)?,
+                            )
+                        };
+                        Action::Empty(
+                            Part::SetBundle(base, key, scope.unwrap_or(Scope::Page)),
+                            "unexpected setBundle body",
+                        )
+                    }
+                }
+                "message" => {
+                    let key = attrs.remove("key").map(|s| self.attribute(s)).transpose()?;
+                    let bundle = attrs
+                        .remove("bundle")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    let var = if attrs.contains_key("var") {
+                        let (key, scope) = variable(&mut attrs)?;
+                        Some((key, scope.unwrap_or(Scope::Page)))
+                    } else {
+                        None
+                    };
+                    Action::Message(key, bundle, var)
+                }
+                "param" => {
+                    ensure!(
+                        self.open
+                            .iter()
+                            .any(|o| matches!(o.action, Action::Message(..))),
+                        "fmt:param outside fmt:message"
+                    );
+                    Action::MessageParam(
+                        attrs
+                            .remove("value")
+                            .map(|s| self.attribute(s))
+                            .transpose()?,
+                    )
+                }
+                "requestEncoding" => {
+                    let encoding = attrs
+                        .remove("value")
+                        .map(|text| self.attribute(text))
+                        .transpose()?;
+                    Action::Empty(
+                        Part::RequestEncoding(encoding),
+                        "unexpected requestEncoding body",
+                    )
+                }
+                "setLocale" => {
+                    let value =
+                        self.attribute(attrs.remove("value").context("missing setLocale value")?)?;
+                    let variant = attrs
+                        .remove("variant")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    let scope = attrs.remove("scope");
+                    let key = format!(
+                        "jakarta.servlet.jsp.jstl.fmt.locale.{}",
+                        scope.unwrap_or("page")
+                    );
+                    Action::Empty(
+                        Part::SetLocale {
+                            key,
+                            scope: super::scope(scope)?.unwrap_or(Scope::Page),
+                            value,
+                            variant,
+                        },
+                        "unexpected setLocale body",
+                    )
+                }
+                "timeZone" => Action::TimeZone(
+                    self.attribute(attrs.remove("value").context("missing timeZone value")?)?,
+                ),
+                "formatDate" | "parseDate" | "formatNumber" | "parseNumber" => {
+                    let parse = kind.starts_with("parse");
+                    let value = attrs
+                        .remove("value")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    ensure!(
+                        kind != "formatDate" || value.is_some(),
+                        "missing formatDate value"
+                    );
+                    let parse_locale = if parse {
+                        attrs
+                            .remove("parseLocale")
+                            .map(|s| self.attribute(s))
+                            .transpose()?
+                    } else {
+                        None
+                    };
+                    let pattern = attrs
+                        .remove("pattern")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    let var = if attrs.contains_key("var") {
+                        let (key, scope) = variable(&mut attrs)?;
+                        Some((key, scope.unwrap_or(Scope::Page)))
+                    } else {
+                        None
+                    };
+                    let options = if kind.ends_with("Date") {
+                        let ty = self.attribute(attrs.remove("type").unwrap_or("date"))?;
+                        let mut date =
+                            self.attribute(attrs.remove("dateStyle").unwrap_or("default"))?;
+                        let mut time =
+                            self.attribute(attrs.remove("timeStyle").unwrap_or("default"))?;
+                        let zone = attrs
+                            .remove("timeZone")
+                            .map(|s| self.attribute(s))
+                            .transpose()?;
+                        if let Value::Literal(text) = &ty {
+                            let (with_date, with_time) = match text.to_ascii_lowercase().as_str() {
+                                "date" => (true, false),
+                                "time" => (false, true),
+                                "both" => (true, true),
+                                _ => bail!("invalid {kind} type"),
+                            };
+                            if with_date {
+                                date = style(date)?;
+                            }
+                            if with_time {
+                                time = style(time)?;
+                            }
+                            FormatKind::Date {
+                                ty: None,
+                                date: with_date.then_some(date),
+                                time: with_time.then_some(time),
+                                zone,
+                            }
+                        } else {
+                            FormatKind::Date {
+                                ty: Some(ty),
+                                date: Some(date),
+                                time: Some(time),
+                                zone,
+                            }
+                        }
+                    } else {
+                        let ty = self.attribute(attrs.remove("type").unwrap_or("number"))?;
+                        let (factory, dynamic) = match ty {
+                            Value::Literal(s) => (
+                                match s.to_ascii_lowercase().as_str() {
+                                    "number" => "getNumberInstance",
+                                    "percent" => "getPercentInstance",
+                                    "currency" => "getCurrencyInstance",
+                                    _ => bail!("invalid {kind} type"),
+                                },
+                                None,
+                            ),
+                            value => ("", Some(value)),
+                        };
+                        let mut settings = vec![];
+                        for (key, setter) in [
+                            ("integerOnly", "setParseIntegerOnly"),
+                            ("groupingUsed", "setGroupingUsed"),
+                            ("maxIntegerDigits", "setMaximumIntegerDigits"),
+                            ("minIntegerDigits", "setMinimumIntegerDigits"),
+                            ("maxFractionDigits", "setMaximumFractionDigits"),
+                            ("minFractionDigits", "setMinimumFractionDigits"),
+                        ] {
+                            if (key == "integerOnly") == parse
+                                && let Some(text) = attrs.remove(key)
+                            {
+                                settings.push((setter, self.attribute(text)?));
+                            }
+                        }
+                        let mut currency = |key: &str| -> Result<Option<Value>> {
+                            if parse {
+                                return Ok(None);
+                            }
+                            attrs.remove(key).map(|s| self.attribute(s)).transpose()
+                        };
+                        FormatKind::Number(Box::new(NumberOptions {
+                            factory,
+                            dynamic,
+                            settings,
+                            code: currency("currencyCode")?,
+                            symbol: currency("currencySymbol")?,
+                        }))
+                    };
+                    let spec = Box::new(FormatSpec {
+                        parse,
+                        parse_locale,
+                        value,
+                        pattern,
+                        var,
+                        options,
+                    });
+                    if kind == "formatDate" {
+                        Action::Empty(Part::FormatSpec(spec, vec![]), "unexpected formatDate body")
+                    } else {
+                        Action::Formatting(spec)
+                    }
+                }
+                "setTimeZone" => {
+                    let value = self
+                        .attribute(attrs.remove("value").context("missing setTimeZone value")?)?;
+                    // Config.set appends the scope to the standard key. An
+                    // explicit variable instead uses the supplied name as is.
+                    let (key, scope) = if attrs.contains_key("var") {
+                        variable(&mut attrs)?
+                    } else {
+                        let scope = attrs.get("scope").copied().unwrap_or("page");
+                        let key = format!("jakarta.servlet.jsp.jstl.fmt.timeZone.{scope}");
+                        (key, super::scope(attrs.remove("scope"))?)
+                    };
+                    Action::Empty(
+                        Part::Variable {
+                            key,
+                            scope: Some(scope.unwrap_or(Scope::Page)),
+                            value: Some(Value::TimeZone(Box::new(value))),
+                        },
+                        "unexpected setTimeZone body",
+                    )
+                }
+                _ => bail!("unsupported JSTL action {tag}"),
+            }
+        } else {
+            self.core_action(&tag, kind, &mut attrs)?
         };
         ensure!(attrs.is_empty(), "unsupported {tag} attribute");
         let branch = matches!(action, Action::When(_) | Action::Otherwise);
@@ -82,6 +643,249 @@ impl Page<'_> {
         Ok(())
     }
 
+    fn core_action(
+        &self,
+        tag: &str,
+        kind: &str,
+        attrs: &mut BTreeMap<&str, &str>,
+    ) -> Result<Action> {
+        Ok(match kind {
+            "catch" => {
+                let var = attrs.remove("var");
+                if let Some(name) = var {
+                    ensure!(
+                        !name.is_empty() && !name.contains("${") && !name.contains("#{"),
+                        "expected static JSTL var"
+                    );
+                }
+                Action::Catch(var.map(str::to_owned))
+            }
+            "set" if attrs.contains_key("target") || attrs.contains_key("property") => {
+                ensure!(
+                    !attrs.contains_key("var") && !attrs.contains_key("scope"),
+                    "unexpected var or scope with target"
+                );
+                let target =
+                    self.attribute(attrs.remove("target").context("missing JSTL set target")?)?;
+                let key = self.attribute(
+                    attrs
+                        .remove("property")
+                        .context("missing JSTL set property")?,
+                )?;
+                if let Some(text) = attrs.remove("value") {
+                    let value = self.nullable_attribute(text)?;
+                    Action::Empty(
+                        Part::Property {
+                            target,
+                            key,
+                            value,
+                            body: vec![],
+                        },
+                        "unexpected set body with value",
+                    )
+                } else {
+                    Action::Property(target, key)
+                }
+            }
+            "url" | "redirect" | "import" => {
+                let redirect = kind == "redirect";
+                let attr = if kind == "url" { "value" } else { "url" };
+                let value = self.attribute(
+                    attrs
+                        .remove(attr)
+                        .with_context(|| format!("missing {tag} {attr}"))?,
+                )?;
+                let context = attrs
+                    .remove("context")
+                    .map(|s| self.attribute(s))
+                    .transpose()?;
+                let import = if kind == "import" {
+                    let encoding = attrs
+                        .remove("charEncoding")
+                        .map(|s| self.attribute(s))
+                        .transpose()?;
+                    Some(Import {
+                        encoding,
+                        reader: attrs.contains_key("varReader"),
+                    })
+                } else {
+                    None
+                };
+                let var = if import.as_ref().is_some_and(|i| i.reader) {
+                    ensure!(
+                        !attrs.contains_key("scope") && !attrs.contains_key("var"),
+                        "varReader cannot be combined with var or scope"
+                    );
+                    let name = attrs.remove("varReader").unwrap();
+                    ensure!(
+                        !name.is_empty() && !name.contains("${") && !name.contains("#{"),
+                        "expected static varReader"
+                    );
+                    Some((name.into(), Some(Scope::Page)))
+                } else if !redirect && attrs.contains_key("var") {
+                    Some(variable(attrs)?)
+                } else {
+                    None
+                };
+                Action::Url(Box::new(Url {
+                    value,
+                    context,
+                    var,
+                    redirect,
+                    import,
+                }))
+            }
+            "param" => {
+                let parent = self
+                    .open
+                    .iter()
+                    .rev()
+                    .find_map(|o| match &o.action {
+                        Action::Url(url) => Some(url),
+                        _ => None,
+                    })
+                    .with_context(|| format!("{tag} requires a URL or redirect or import"))?;
+                ensure!(
+                    !parent.import.as_ref().is_some_and(|i| i.reader),
+                    "param inside varReader import"
+                );
+                let name =
+                    self.attribute(attrs.remove("name").context("missing JSTL param name")?)?;
+                let value = attrs
+                    .remove("value")
+                    .map(|s| self.attribute(s))
+                    .transpose()?;
+                Action::Param(name, value)
+            }
+            "forEach" | "forTokens" => {
+                let items = attrs
+                    .remove("items")
+                    .map(|text| self.attribute(text))
+                    .transpose()?;
+                self.iteration(kind, attrs, items)?
+            }
+            "set" | "remove" => {
+                let (key, scope) = variable(attrs)?;
+                if kind == "remove" {
+                    Action::Empty(
+                        Part::Variable {
+                            key,
+                            scope,
+                            value: None,
+                        },
+                        "unexpected remove body",
+                    )
+                } else if let Some(text) = attrs.remove("value") {
+                    let value = self.nullable_attribute(text)?;
+                    Action::Empty(
+                        Part::Variable { key, scope, value },
+                        "unexpected set body with value",
+                    )
+                } else {
+                    Action::Set(key, scope)
+                }
+            }
+            "out" => {
+                ensure!(!attrs.is_empty(), "missing JSTL action attributes");
+                let value = self
+                    .nullable_attribute(attrs.remove("value").context("missing JSTL out value")?)?;
+                let escape = match attrs.remove("escapeXml") {
+                    None => Value::Boolean(true),
+                    Some(text) => match self.attribute(text)? {
+                        Value::Literal(s) => Value::Boolean(s.eq_ignore_ascii_case("true")),
+                        value => value,
+                    },
+                };
+                let default = attrs
+                    .remove("default")
+                    .map(|s| self.attribute(s))
+                    .transpose()?;
+                ensure!(attrs.is_empty(), "unsupported JSTL out attribute");
+                Action::Out {
+                    value,
+                    default,
+                    escape,
+                }
+            }
+            "if" | "when" => {
+                let test = attrs
+                    .remove("test")
+                    .with_context(|| format!("missing {tag} test"))?;
+                let test = self.attribute(test)?;
+                if kind == "if" {
+                    let var = if attrs.contains_key("var") {
+                        Some(variable(attrs)?)
+                    } else {
+                        None
+                    };
+                    Action::If(test, var)
+                } else {
+                    Action::When(test)
+                }
+            }
+            "choose" => Action::Choose {
+                branches: Vec::new(),
+                otherwise: None,
+            },
+            "otherwise" => Action::Otherwise,
+            _ => bail!("unsupported JSTL action {tag}"),
+        })
+    }
+
+    fn iteration(
+        &self,
+        kind: &str,
+        attrs: &mut BTreeMap<&str, &str>,
+        items: Option<Value>,
+    ) -> Result<Action> {
+        let var = attrs.remove("var").map(str::to_owned);
+        let status = attrs.remove("varStatus").map(str::to_owned);
+        for name in var.iter().chain(&status) {
+            ensure!(
+                !name.is_empty() && !name.contains("${") && !name.contains("#{"),
+                "expected static loop variable"
+            );
+        }
+        let delimiters = if kind == "forTokens" {
+            ensure!(items.is_some(), "missing forTokens items");
+            Some(self.attribute(attrs.remove("delims").context("missing forTokens delims")?)?)
+        } else {
+            None
+        };
+        let mut bound = |key: &str| -> Result<Option<Value>> {
+            let Some(text) = attrs.remove(key) else {
+                return Ok(None);
+            };
+            let value = match self.attribute(text)? {
+                Value::Integer(n) => Value::Literal(n.to_string()),
+                other => other,
+            };
+            if let Value::Literal(n) = &value {
+                ensure!(
+                    n.parse::<i32>()
+                        .is_ok_and(|n| n >= i32::from(key == "step")),
+                    "invalid {kind} {key}"
+                );
+            }
+            Ok(Some(value))
+        };
+        let begin = bound("begin")?;
+        let end = bound("end")?;
+        let step = bound("step")?;
+        ensure!(
+            items.is_some() || (begin.is_some() && end.is_some()),
+            "numeric forEach requires begin and end"
+        );
+        Ok(Action::Loop(Box::new(Iteration {
+            var,
+            status,
+            items,
+            delimiters,
+            begin,
+            end,
+            step,
+        })))
+    }
     fn check_spacing(&self) -> Result<()> {
         ensure!(
             self.parts
@@ -102,15 +906,243 @@ impl Page<'_> {
             "expected closing tag {}, found {tag}",
             open.tag
         );
+        if let Action::Element(element) = &open.action
+            && (element.body.is_some() || element.attrs.iter().any(|a| a.value.is_none()))
+        {
+            self.check_element_spacing()?;
+            self.parts.clear();
+        }
         if matches!(open.action, Action::Choose { .. }) {
             self.check_spacing()?;
         }
         let body = mem::replace(&mut self.parts, open.parent);
         match open.action {
-            Action::If(test) => self.parts.push(Part::Choose {
-                branches: vec![(vec![], test, body)],
-                otherwise: None,
-            }),
+            Action::Dispatch(d) => {
+                ensure!(spacing(&body), "expected jsp:param or closing tag {tag}");
+                self.parts.push(Part::Dispatch {
+                    page: d.page.context("missing JSP action page")?,
+                    params: d.params,
+                    forward: d.forward,
+                    flush: d.flush,
+                });
+            }
+            Action::DispatchBody(params) => {
+                ensure!(spacing(&body), "expected jsp:param in jsp:body");
+                let Some(Action::Dispatch(d)) = self.open.last_mut().map(|o| &mut o.action) else {
+                    bail!("missing parent dispatch action");
+                };
+                d.explicit_body = true;
+                d.params = params;
+            }
+            Action::DispatchParam(name, value) => {
+                ensure!(spacing(&body), "expected empty jsp:param");
+                let params = match self.open.last_mut().map(|o| &mut o.action) {
+                    Some(Action::Dispatch(d)) => &mut d.params,
+                    Some(Action::DispatchBody(params)) => params,
+                    _ => bail!("missing parent dispatch action"),
+                };
+                params.push((name, value));
+            }
+            Action::Element(mut element) => {
+                if !body.is_empty() {
+                    element.body = Some(body);
+                }
+                if let Value::Literal(name) = &element.name
+                    && let Some(attrs) = element.static_attributes()
+                {
+                    if let Some(body) = element.body {
+                        self.literal(&format!("<{name}{attrs}>"));
+                        self.parts.extend(body);
+                        self.literal(&format!("</{name}>"));
+                    } else {
+                        self.literal(&format!("<{name}{attrs}/>"));
+                    }
+                } else {
+                    self.parts.push(Part::Element(element));
+                }
+            }
+            Action::Attribute(name, omit, trim, xml) => {
+                let mut body = body;
+                if trim {
+                    if let Some(Part::Text(text)) = body.first_mut() {
+                        *text = text.trim_start().into();
+                    }
+                    if (!xml || body.len() > 1)
+                        && let Some(Part::Text(text)) = body.last_mut()
+                    {
+                        text.truncate(text.trim_end().len());
+                    }
+                }
+                if let Some(Action::Dispatch(d)) = self.open.last_mut().map(|o| &mut o.action) {
+                    d.page = Some(DispatchValue::Body(body));
+                    return Ok(());
+                }
+                let Some(Action::Element(parent)) = self.open.last_mut().map(|o| &mut o.action)
+                else {
+                    bail!("missing parent jsp:element");
+                };
+                parent.attrs.push(ElementAttribute {
+                    name,
+                    value: None,
+                    body,
+                    omit,
+                });
+            }
+            Action::Body => {
+                let Some(Action::Element(parent)) = self.open.last_mut().map(|o| &mut o.action)
+                else {
+                    bail!("missing parent jsp:element");
+                };
+                parent.body = Some(body);
+            }
+            Action::Transaction(source, level) => {
+                self.parts.push(Part::Transaction(source, level, body))
+            }
+            Action::SqlUpdate(mut spec) => {
+                let (sql, body) = fold_input(spec.sql.take(), body);
+                spec.sql = sql;
+                self.parts.push(Part::SqlUpdate(spec, body));
+            }
+            Action::SqlParam(value) => {
+                self.parts.push(Part::SqlParam(value, body));
+            }
+            Action::XmlTransform(mut spec) => {
+                let (doc, body) = fold_input(spec.doc.take(), body);
+                spec.doc = doc;
+                self.parts.push(Part::XmlTransform(spec, body));
+            }
+            Action::XmlParam(name, value) => {
+                let (value, body) = fold_input(value, body);
+                self.parts.push(Part::XmlParam(name, value, body));
+            }
+            Action::XmlParse(mut spec) => {
+                let (doc, body) = fold_input(spec.doc.take(), body);
+                spec.doc = doc;
+                self.parts.push(Part::XmlParse(spec, body));
+            }
+            Action::Bundle(base, prefix) => self.parts.push(Part::Bundle(base, prefix, body)),
+            Action::Message(key, bundle, var) => {
+                let (key, body) = fold_input(key, body);
+                self.parts.push(Part::Message(key, bundle, var, body))
+            }
+            Action::MessageParam(value) => {
+                let (value, body) = fold_input(value, body);
+                self.parts.push(Part::MessageParam(value, body));
+            }
+            Action::Formatting(mut spec) => {
+                let (value, body) = fold_input(spec.value.take(), body);
+                spec.value = value;
+                self.parts.push(Part::FormatSpec(spec, body));
+            }
+            Action::TimeZone(zone) => self.parts.push(Part::TimeZone(zone, body)),
+            Action::Catch(var) => self.parts.push(Part::Catch(var, body)),
+            Action::Property(target, key) => {
+                let value = constant_body(&body);
+                self.parts.push(Part::Property {
+                    target,
+                    key,
+                    value,
+                    body,
+                });
+            }
+            Action::Url(url) => {
+                if url.import.as_ref().is_some_and(|import| !import.reader) {
+                    ensure!(
+                        body.iter().all(|part| matches!(part, Part::Param { .. })
+                            || matches!(part,Part::Text(text) if text.trim().is_empty())),
+                        "only c:param is allowed inside c:import without varReader"
+                    );
+                }
+                self.parts.push(Part::Url(url, body));
+            }
+            Action::Param(name, value) => {
+                ensure!(
+                    value.is_none()
+                        || body
+                            .iter()
+                            .all(|p| matches!(p, Part::Text(s) if s.trim().is_empty())),
+                    "unexpected param body with value"
+                );
+                let value = value.or_else(|| constant_body(&body));
+                self.parts.push(Part::Param { name, value, body });
+            }
+            Action::Loop(spec) => self.parts.push(Part::Loop(spec, body)),
+            Action::Empty(part, reason) => {
+                ensure!(
+                    body.iter()
+                        .all(|p| matches!(p, Part::Text(s) if s.trim().is_empty())),
+                    "{reason}"
+                );
+                self.parts.push(part);
+            }
+            Action::Set(key, scope) => {
+                if let Some(value) = constant_body(&body) {
+                    self.parts.push(Part::Variable {
+                        key,
+                        scope,
+                        value: Some(value),
+                    });
+                } else {
+                    self.parts.push(Part::Capture {
+                        target: Capture::Set(key, scope),
+                        body,
+                    });
+                }
+            }
+            Action::Out {
+                value,
+                default,
+                escape,
+            } => {
+                ensure!(
+                    default.is_none()
+                        || body
+                            .iter()
+                            .all(|p| matches!(p, Part::Text(s) if s.trim().is_empty())),
+                    "unexpected out body with default"
+                );
+                if !body.is_empty() && default.is_none() && constant_body(&body).is_none() {
+                    self.parts.push(Part::Capture {
+                        target: Capture::Output(value, escape),
+                        body,
+                    });
+                } else {
+                    let mut default = default.or_else(|| {
+                        if body.is_empty() {
+                            None
+                        } else {
+                            constant_body(&body)
+                        }
+                    });
+                    let value = value.unwrap_or_else(|| {
+                        default
+                            .take()
+                            .unwrap_or_else(|| Value::Literal(String::new()))
+                    });
+                    self.write_expression(Value::Output {
+                        value: Box::new(value),
+                        default: default.map(Box::new),
+                        escape: Box::new(escape),
+                    });
+                }
+            }
+            Action::If(test, var) => {
+                let mut body = body;
+                // Bind before rendering the body and evaluate the test only once.
+                let otherwise = var.map(|(key, scope)| {
+                    let bind = |flag| Part::Variable {
+                        key: key.clone(),
+                        scope,
+                        value: Some(Value::Boolean(flag)),
+                    };
+                    body.insert(0, bind(true));
+                    (vec![], vec![bind(false)])
+                });
+                self.parts.push(Part::Choose {
+                    branches: vec![(vec![], test, body)],
+                    otherwise,
+                });
+            }
             Action::Choose {
                 branches,
                 otherwise,
@@ -143,4 +1175,43 @@ impl Page<'_> {
         }
         Ok(())
     }
+}
+
+// Match String.trim(), preserving non-ASCII spaces and avoiding a runtime buffer.
+fn spacing(body: &[Part]) -> bool {
+    body.iter()
+        .all(|p| matches!(p, Part::Text(text) if text.trim().is_empty()))
+}
+
+// Only erase a body when it has no expressions, actions or side effects.
+// Explicit attributes always take precedence over the rendered text.
+fn fold_input(value: Option<Value>, body: Vec<Part>) -> (Option<Value>, Vec<Part>) {
+    match constant_body(&body) {
+        Some(text) => (value.or(Some(text)), vec![]),
+        None => (value, body),
+    }
+}
+
+fn constant_body(parts: &[Part]) -> Option<Value> {
+    match parts {
+        [] => Some(Value::Literal(String::new())),
+        [Part::Text(text)] if text.len() <= 30000 => {
+            Some(Value::Literal(text.trim_matches(|c: char| c <= ' ').into()))
+        }
+        _ => None,
+    }
+}
+
+// java.text.DateFormat style constants are stable across target releases.
+fn style(value: Value) -> Result<Value> {
+    let Value::Literal(text) = value else {
+        return Ok(value);
+    };
+    Ok(Value::Integer(match text.to_ascii_lowercase().as_str() {
+        "full" => 0,
+        "long" => 1,
+        "default" | "medium" => 2,
+        "short" => 3,
+        _ => bail!("invalid formatDate style"),
+    }))
 }

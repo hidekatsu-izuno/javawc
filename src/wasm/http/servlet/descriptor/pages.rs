@@ -1,13 +1,20 @@
 //! Translate the effective WAR resource tree before servlet linkage.
 use super::{BinaryArchive, Deployment, JspConfig, Registration, archive_runtime, web};
-use crate::java::compiler::emit::jsp::{Part, Value, servlet};
+use crate::java::compiler::emit::jsp::{
+    Arithmetic, Beans, Capture, Collection, Comparison, Iteration, PageSettings, Part, RequestMap,
+    Scope, Url, Value, servlet,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::BTreeMap,
     io::{Read, Seek},
 };
 
+mod assignment;
+mod collections;
 mod conditional;
+mod lambda;
+mod xml;
 
 pub(super) fn translate<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
@@ -56,6 +63,7 @@ pub(super) fn translate<R: Read + Seek>(
             pages.entry(path.clone()).or_default().push(index);
         }
     }
+    let mut beans = None;
     for (id, (path, indices)) in pages.into_iter().enumerate() {
         web.files
             .get_mut(&path)
@@ -71,8 +79,17 @@ pub(super) fn translate<R: Read + Seek>(
             parts: vec![],
             stack: vec![],
             content_type: None,
+            info: None,
+            error_page: None,
+            is_error_page: None,
+            error_context: Default::default(),
             encoding: None,
+            xml_output: Default::default(),
             session: true,
+            parameters: Default::default(),
+            invocation: Default::default(),
+            dynamic_page: Default::default(),
+            page_map: Default::default(),
             ignore_el: false,
             trim: false,
             total: 0,
@@ -108,17 +125,30 @@ pub(super) fn translate<R: Read + Seek>(
             content.push_str(";charset=");
             content.push_str(page.encoding.as_deref().unwrap_or("ISO-8859-1"));
         }
-        classes.insert(
-            name.clone(),
-            servlet(
-                &name,
-                archive.target_release(),
-                &content,
-                page.session,
-                &page.parts,
-            )
-            .with_context(|| format!("generating {path}"))?,
-        );
+        if let Some(header) = page.xml_output.header(&content) {
+            page.parts.insert(0, Part::Text(header));
+        }
+        let bytecode = servlet(
+            &name,
+            archive.target_release(),
+            PageSettings {
+                content_type: &content,
+                info: page.info.as_deref(),
+                error_page: page.error_page.as_deref(),
+                is_error_page: page.is_error_page.unwrap_or(false),
+                error_context: page.error_context.get(),
+                session: page.session,
+                dynamic_page: page.dynamic_page.get(),
+                page_map: page.page_map.get(),
+                invocation: page.invocation.get(),
+            },
+            &page.parts,
+            classes,
+            &mut beans,
+            || bean_accessors(archive),
+        )
+        .with_context(|| format!("generating {path}"))?;
+        classes.insert(name.clone(), bytecode);
         for i in indices {
             deployment.servlets[i].class = name.replace('/', ".");
         }
@@ -140,7 +170,25 @@ fn groups<'a>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Library {
     Core,
+    Formatting,
+    Xml,
+    Sql,
     Functions,
+}
+
+impl Library {
+    fn from_uri(uri: &str) -> Option<Self> {
+        match uri {
+            "jakarta.tags.core" | "http://java.sun.com/jsp/jstl/core" => Some(Self::Core),
+            "jakarta.tags.sql" | "http://java.sun.com/jsp/jstl/sql" => Some(Self::Sql),
+            "jakarta.tags.xml" | "http://java.sun.com/jsp/jstl/xml" => Some(Self::Xml),
+            "jakarta.tags.fmt" | "http://java.sun.com/jsp/jstl/fmt" => Some(Self::Formatting),
+            "jakarta.tags.functions" | "http://java.sun.com/jsp/jstl/functions" => {
+                Some(Self::Functions)
+            }
+            _ => None,
+        }
+    }
 }
 
 struct Page<'a> {
@@ -152,8 +200,17 @@ struct Page<'a> {
     parts: Vec<Part>,
     stack: Vec<String>,
     content_type: Option<String>,
+    info: Option<String>,
+    error_page: Option<String>,
+    is_error_page: Option<bool>,
+    error_context: std::cell::Cell<bool>,
     encoding: Option<String>,
+    xml_output: xml::Output,
     session: bool,
+    parameters: std::cell::RefCell<Vec<String>>,
+    invocation: std::cell::Cell<bool>,
+    dynamic_page: std::cell::Cell<bool>,
+    page_map: std::cell::Cell<bool>,
     ignore_el: bool,
     trim: bool,
     total: usize,
@@ -252,7 +309,7 @@ impl Page<'_> {
         }
         self.stack.push(path.clone());
         if xml {
-            self.xml(&text, &path)?;
+            self.xml(&text, &path, primary)?;
         } else {
             self.parse(&text, &path)?;
         }
@@ -267,6 +324,7 @@ impl Page<'_> {
             let original = rest;
             let parsed = (|| -> Result<&str> {
                 if let Some(body) = rest.strip_prefix("<%--") {
+                    ensure!(!self.in_dispatch(), "expected jsp:param");
                     return Ok(body.split_once("--%>").context("unclosed JSP comment")?.1);
                 }
                 if let Some(body) = rest.strip_prefix("<%@") {
@@ -278,19 +336,35 @@ impl Page<'_> {
                     self.directive(kind, attributes(attrs)?)?;
                     return Ok(tail);
                 }
+                if let Some(body) = rest.strip_prefix("</jsp:") {
+                    let (kind, tail) = split_tag(body).context("unclosed JSP end tag")?;
+                    self.close_tag(&format!("jsp:{}", kind.trim_end()))?;
+                    return Ok(tail);
+                }
                 if let Some(body) = rest.strip_prefix("<jsp:") {
-                    let (tag, tail) = body
-                        .split_once("/>")
-                        .context("expected a self-closing JSP action")?;
+                    let (tag, tail) = split_tag(body).context("unclosed JSP action")?;
+                    let tag = tag.trim_end();
                     let (kind, attrs) = tag
-                        .trim()
+                        .strip_suffix('/')
+                        .unwrap_or(tag)
                         .split_once(char::is_whitespace)
-                        .context("missing JSP action attributes")?;
-                    self.action(kind, attributes(attrs)?)?;
+                        .unwrap_or((tag.trim_end_matches('/'), ""));
+                    let name = format!("jsp:{kind}");
+                    self.open_action(
+                        name.clone(),
+                        kind,
+                        ordered_attributes(attrs)?,
+                        path,
+                        line,
+                        false,
+                    )?;
+                    if tag.ends_with('/') {
+                        self.close_tag(&name)?;
+                    }
                     return Ok(tail);
                 }
                 if let Some((prefix, body)) = self.tag(rest) {
-                    return self.core_tag(prefix, body, rest.starts_with("</"), path, line);
+                    return self.library_tag(prefix, body, rest.starts_with("</"), path, line);
                 }
                 if rest.starts_with("<%") {
                     bail!("unsupported JSP scripting or action");
@@ -300,6 +374,7 @@ impl Page<'_> {
                     .find(|(at, _)| {
                         rest[*at..].starts_with("<%")
                             || rest[*at..].starts_with("<jsp:")
+                            || rest[*at..].starts_with("</jsp:")
                             || self.tag(&rest[*at..]).is_some()
                     })
                     .map_or(rest.len(), |(at, _)| at);
@@ -315,97 +390,6 @@ impl Page<'_> {
         Ok(())
     }
 
-    fn xml(&mut self, text: &str, path: &str) -> Result<()> {
-        let doc = crate::wasm::deployment_xml::Document::parse(text)
-            .with_context(|| format!("{path}: invalid JSP document"))?;
-        let root = doc.root_element();
-        ensure!(
-            root.view().get_name() == "root"
-                && matches!(
-                    root.view().get_namespace_uri().as_deref(),
-                    Some(
-                        "http://java.sun.com/JSP/Page"
-                            | "jakarta.tags.jsp"
-                            | "https://jakarta.ee/xml/ns/jakartaee"
-                    )
-                ),
-            "{path}:1: expected jsp:root"
-        );
-        for node in root
-            .children()
-            .filter(|n| n.view().get_type() != fastxml::NodeType::Comment)
-        {
-            if node.is_text()
-                && node
-                    .view()
-                    .get_content()
-                    .unwrap_or_default()
-                    .trim()
-                    .is_empty()
-            {
-                continue;
-            }
-            let line = node.view().line().unwrap_or(1);
-            let name = node.view().get_name();
-            let name = name.as_str();
-            let attributes = node.view().get_attributes();
-            ensure!(
-                node.view().get_namespace_uri() == root.view().get_namespace_uri(),
-                "{path}:{line}: unsupported JSP element"
-            );
-            if let Some(kind) = name.strip_prefix("directive.") {
-                self.directive(
-                    kind,
-                    attributes
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect(),
-                )
-                .with_context(|| format!("{path}:{line}"))?;
-            } else if matches!(name, "include" | "forward") && node.view().first_child().is_none() {
-                self.action(
-                    name,
-                    attributes
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), v.as_str()))
-                        .collect(),
-                )
-                .with_context(|| format!("{path}:{line}"))?;
-            } else if name == "text" && node.children().all(|n| n.is_text()) {
-                for child in node.children() {
-                    let mut line = child.view().line().unwrap_or(line);
-                    self.text(&child.view().get_content().unwrap_or_default(), &mut line)
-                        .with_context(|| format!("{path}:{line}"))?;
-                }
-            } else {
-                bail!("{path}:{line}: unsupported JSP element {name}");
-            }
-        }
-        Ok(())
-    }
-
-    fn action(&mut self, kind: &str, mut attrs: BTreeMap<&str, &str>) -> Result<()> {
-        ensure!(
-            matches!(kind, "include" | "forward"),
-            "unsupported JSP action {kind}"
-        );
-        let page = attrs.remove("page").context("missing JSP action page")?;
-        let forward = kind == "forward";
-        let flush = if forward {
-            false
-        } else {
-            attrs.remove("flush").unwrap_or("false").parse()?
-        };
-        ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
-        let page = self.attribute(page)?;
-        self.parts.push(Part::Dispatch {
-            page,
-            forward,
-            flush,
-        });
-        Ok(())
-    }
-
     fn taglib(&mut self, attrs: BTreeMap<&str, &str>) -> Result<()> {
         let prefix = *attrs.get("prefix").context("missing taglib prefix")?;
         let uri = *attrs.get("uri").context("missing taglib URI")?;
@@ -418,13 +402,8 @@ impl Page<'_> {
                 ),
             "invalid taglib prefix or attributes"
         );
-        let library = match uri {
-            "jakarta.tags.core" | "http://java.sun.com/jsp/jstl/core" => Library::Core,
-            "jakarta.tags.functions" | "http://java.sun.com/jsp/jstl/functions" => {
-                Library::Functions
-            }
-            _ => bail!("unsupported taglib URI {uri}"),
-        };
+        let library =
+            Library::from_uri(uri).with_context(|| format!("unsupported taglib URI {uri}"))?;
         ensure!(
             self.libraries
                 .insert(prefix.into(), library)
@@ -450,34 +429,175 @@ impl Page<'_> {
     }
 
     fn expression(&self, text: &str) -> Result<Value> {
-        if let Some((left, right, negate)) = equality(text) {
-            let operand = |arg: &str| -> Result<Option<Box<Value>>> {
-                let arg = arg.trim();
-                if arg == "null" {
-                    return Ok(None);
-                }
-                ensure!(
-                    arg.parse::<i64>().is_err() && !matches!(arg, "true" | "false"),
-                    "unsupported non-string EL comparison"
-                );
-                let value = self.argument(arg, 0)?;
-                ensure!(!value.tokens(), "JSTL split requires join or length");
-                Ok(Some(Box::new(value)))
-            };
-            return Ok(Value::Equal {
-                left: operand(left)?,
-                right: operand(right)?,
-                negate,
-            });
-        }
-        let value = self.argument(text, 0)?;
-        ensure!(!value.tokens(), "JSTL split requires join or length");
-        Ok(value)
+        self.argument(text, 0)
     }
 
     fn argument(&self, text: &str, depth: usize) -> Result<Value> {
         ensure!(depth < 64, "JSTL function nesting limit exceeded");
         let expr = text.trim();
+        ensure!(!expr.is_empty(), "missing EL operand");
+        if let Some(value) = self.parameter(expr) {
+            return Ok(value);
+        }
+        if let Some(value) = self.assignment(expr, depth)? {
+            return Ok(value);
+        }
+        if let Some(value) = self.stored_lambda(expr, depth)? {
+            return Ok(value);
+        }
+        let operand = |s: &str| -> Result<Box<Value>> { self.argument(s, depth + 1).map(Box::new) };
+        // Parse both branches for diagnostics but never emit the unreachable
+        // branch of a constant condition. Leave runtime coercions intact.
+        let select = |test: Box<Value>, yes: Box<Value>, no: Box<Value>| match *test {
+            Value::Boolean(true) => *yes,
+            Value::Boolean(false) | Value::Null => *no,
+            Value::Literal(ref s) if s.eq_ignore_ascii_case("true") => *yes,
+            Value::Literal(_) => *no,
+            _ => Value::Select(test, yes, no),
+        };
+        let suffix = match self.split_operator(expr)? {
+            Some(Split::Select(test, yes, no)) => {
+                return Ok(select(operand(test)?, operand(yes)?, operand(no)?));
+            }
+            Some(Split::Binary(left, op, right)) => {
+                if let Operator::Math(op) = op {
+                    return Ok(op.binary(*operand(left)?, *operand(right)?));
+                }
+                if let Operator::Compare(comparison) = op {
+                    return Ok(comparison.binary(operand(left)?, operand(right)?));
+                }
+                let test = operand(left)?;
+                let rhs = Box::new(Value::Truth(operand(right)?, false));
+                return Ok(if op == Operator::And {
+                    select(test, rhs, Box::new(Value::Boolean(false)))
+                } else {
+                    select(test, Box::new(Value::Boolean(true)), rhs)
+                });
+            }
+            Some(Split::Suffix(base, key)) => Some((base, key)),
+            None => None,
+        };
+        if let Some(call) = self.lambda_call(expr, depth)? {
+            return Ok(call);
+        }
+        if let Some(inner) = expr.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            return self.argument(inner, depth + 1);
+        }
+        let unary = |word: &str| {
+            expr.strip_prefix(word)
+                .filter(|s| s.starts_with(char::is_whitespace) || s.starts_with(['(', '[', '{']))
+        };
+        if let Some(arg) = expr.strip_prefix('-')
+            && expr.parse::<i64>().is_err()
+        {
+            return Ok(match *operand(arg)? {
+                Value::Integer(n) => Value::Integer(n.wrapping_neg()),
+                Value::Double(n) => Value::Double(-n),
+                Value::Null => Value::Integer(0),
+                value => Value::Negate(Box::new(value)),
+            });
+        }
+        if let Some(arg) = expr.strip_prefix('!').or_else(|| unary("not")) {
+            return Ok(match *operand(arg)? {
+                Value::Boolean(b) => Value::Boolean(!b),
+                Value::Null => Value::Boolean(true),
+                Value::Literal(text) => Value::Boolean(!text.eq_ignore_ascii_case("true")),
+                Value::Empty { value, negate } => Value::Empty {
+                    value,
+                    negate: !negate,
+                },
+                value => Value::Truth(Box::new(value), true),
+            });
+        }
+        if let Some(arg) = unary("empty") {
+            return Ok(match *operand(arg)? {
+                Value::Null => Value::Boolean(true),
+                Value::Boolean(_) | Value::Integer(_) | Value::Double(_) => Value::Boolean(false),
+                Value::Literal(text) => Value::Boolean(text.is_empty()),
+                Value::Collection(literal) => match literal.constant_len() {
+                    Some(len) => Value::Boolean(len == 0),
+                    None => Value::Empty {
+                        value: Box::new(Value::Collection(literal)),
+                        negate: false,
+                    },
+                },
+                value => Value::Empty {
+                    value: Box::new(value),
+                    negate: false,
+                },
+            });
+        }
+        if let Some((base, suffix)) = suffix
+            && expr.parse::<f64>().is_err()
+        {
+            let base = base.trim_end();
+            let key = if let Some(key) = suffix.strip_prefix('.') {
+                let key = key.trim_start();
+                ensure!(
+                    super::super::java_identifier(key),
+                    "unsupported EL property {key}"
+                );
+                Value::Literal(key.to_owned())
+            } else {
+                let key = suffix
+                    .strip_prefix('[')
+                    .and_then(|s| s.strip_suffix(']'))
+                    .context("invalid EL index")?;
+                *operand(key)?
+            };
+            if let Some(parameter) = self.parameter(base) {
+                return Ok(match key {
+                    Value::Literal(name) if name.parse::<i32>().is_err() => {
+                        Value::ScopedMember(Box::new(parameter), name)
+                    }
+                    other => Value::Index(Box::new(parameter), Box::new(other)),
+                });
+            }
+            if let Value::Literal(name) = &key
+                && let Some(value) = Value::servlet_property(base, name)?
+            {
+                return Ok(value);
+            }
+            return Ok(match base {
+                "param" => Value::Parameter(Box::new(key)),
+                "paramValues" => Value::ParameterValues(Box::new(key)),
+                "cookie" => Value::Cookie(Box::new(key)),
+                "header" => Value::Header(Box::new(key)),
+                "headerValues" => Value::HeaderValues(Box::new(key)),
+                "requestScope" => Value::Attribute(Box::new(key)),
+                "applicationScope" => Value::ApplicationAttribute(Box::new(key)),
+                "sessionScope" => Value::SessionAttribute(Box::new(key)),
+                "initParam" => Value::InitParameter(Box::new(key)),
+                "pageScope" => {
+                    if matches!(&key,Value::Literal(name) if name.starts_with("jakarta.servlet.jsp.jsp"))
+                    {
+                        self.page_map.set(true);
+                    } else if !matches!(key, Value::Literal(_)) {
+                        self.dynamic_page.set(true);
+                    }
+                    Value::PageAttribute(Box::new(key))
+                }
+                _ => {
+                    let base = self.argument(base, depth + 1)?;
+                    if let Value::Collection(literal) = base {
+                        return Ok(literal.indexed(key));
+                    }
+                    match key {
+                        Value::Literal(name) if name.parse::<i32>().is_err() => match base {
+                            Value::Lookup(root) => Value::Member(root, name),
+                            _ => Value::ScopedMember(Box::new(base), name),
+                        },
+                        key => Value::Index(Box::new(base), Box::new(key)),
+                    }
+                }
+            });
+        }
+        if let Some(body) = expr.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            return self.collection(body, true, depth + 1);
+        }
+        if let Some(body) = expr.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            return self.collection(body, false, depth + 1);
+        }
         if let Some((prefix, call)) = expr.split_once(':')
             && self.libraries.get(prefix) == Some(&Library::Functions)
         {
@@ -485,11 +605,24 @@ impl Page<'_> {
                 .strip_suffix(')')
                 .and_then(|s| s.split_once('('))
                 .context("invalid JSTL function call")?;
-            let args = arguments(body)?
+            let fields = self.fields(body, false)?;
+            ensure!(fields.len() <= 3, "too many JSTL function arguments");
+            let args = fields
                 .into_iter()
-                .map(|arg| self.argument(arg, depth + 1))
+                .map(|(_, arg)| self.argument(arg, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
             return Value::function(name.trim_end(), args);
+        }
+        if expr == "pageContext" {
+            // Fixed pageContext getters have already been lowered. A saved
+            // context or a computed key can also expose the error properties.
+            self.error_context.set(true);
+            self.page_map.set(true);
+            return Ok(Value::PageContext);
+        }
+        if expr == "pageScope" {
+            self.page_map.set(true);
+            return Ok(Value::PageMap);
         }
         expression(expr)
     }
@@ -498,15 +631,51 @@ impl Page<'_> {
         if self.ignore_el || !text.contains("${") {
             return Ok(Value::Literal(text.into()));
         }
-        let (expr, tail) = text
-            .strip_prefix("${")
-            .and_then(split_expression)
-            .context("expected a single EL expression")?;
-        ensure!(tail.is_empty(), "expected a single EL expression");
-        self.expression(expr)
+        // Only an expression occupying the entire attribute retains its
+        // Java type. Even a null next to another expression forces string
+        // conversion, including when all other fragments fold to empty.
+        let mut rest = text;
+        let mut parts = vec![];
+        let mut pending = String::new();
+        while let Some((before, tail)) = rest.split_once("${") {
+            if let Some(escaped) = before.strip_suffix('\\') {
+                pending.push_str(escaped);
+                pending.push_str("${");
+                rest = tail;
+                continue;
+            }
+            let (expr, after) =
+                split_expression(tail).context("unclosed EL expression in attribute")?;
+            let value = self.expression(expr)?;
+            if before.is_empty() && after.is_empty() && rest.len() == text.len() {
+                return Ok(value);
+            }
+            pending.push_str(before);
+            match value {
+                Value::Literal(text) => pending.push_str(&text),
+                Value::Integer(n) => pending.push_str(&n.to_string()),
+                Value::Boolean(b) => pending.push_str(if b { "true" } else { "false" }),
+                Value::Null => (),
+                other => {
+                    if !pending.is_empty() {
+                        parts.push(Value::Literal(std::mem::take(&mut pending)));
+                    }
+                    parts.push(other);
+                }
+            }
+            rest = after;
+        }
+        pending.push_str(rest);
+        if parts.is_empty() {
+            return Ok(Value::Literal(pending));
+        }
+        if !pending.is_empty() {
+            parts.push(Value::Literal(pending));
+        }
+        Ok(Value::Composite(parts))
     }
 
-    fn core_tag<'s>(
+    fn library_tag<'s>(
         &mut self,
         prefix: &str,
         body: &'s str,
@@ -523,7 +692,7 @@ impl Page<'_> {
             .unwrap_or((tag.trim_end_matches('/'), ""));
         let name = format!("{prefix}:{kind}");
         ensure!(
-            self.libraries[prefix] == Library::Core,
+            self.libraries[prefix] != Library::Functions,
             "unsupported JSTL action {name}"
         );
         if closing {
@@ -534,61 +703,25 @@ impl Page<'_> {
             self.close_tag(&name)?;
             return Ok(rest);
         }
-        let mut attrs = attributes(attrs)?;
-        if kind != "out" {
-            self.conditional(name.clone(), kind, attrs, path, line)?;
-            if tag.ends_with('/') {
-                self.close_tag(&name)?;
-            }
-            return Ok(rest);
+        self.open_tag(
+            self.libraries[prefix],
+            name.clone(),
+            kind,
+            attributes(attrs)?,
+            path,
+            line,
+        )?;
+        if tag.ends_with('/') {
+            self.close_tag(&name)?;
         }
-        ensure!(!attrs.is_empty(), "missing JSTL action attributes");
-        let value = attrs.remove("value").context("missing JSTL out value")?;
-        let escape = attrs
-            .remove("escapeXml")
-            .unwrap_or("true")
-            .to_ascii_lowercase()
-            .parse()?;
-        let mut default = attrs
-            .remove("default")
-            .map(|s| self.attribute(s))
-            .transpose()?;
-        ensure!(attrs.is_empty(), "unsupported JSTL out attribute");
-        let tail = if tag.ends_with('/') {
-            rest
-        } else {
-            let (fallback, tail) = rest
-                .split_once(&format!("</{prefix}:out>"))
-                .context("missing JSTL out closing tag")?;
-            let fallback = fallback.trim();
-            if !fallback.is_empty() {
-                ensure!(
-                    default.is_none() && !fallback.contains('<'),
-                    "unsupported JSTL out body"
-                );
-                default = Some(self.attribute(fallback)?);
-            }
-            tail
-        };
-        // EL null differs from both an empty string and the literal "null".
-        let value = if !self.ignore_el
-            && value
-                .strip_prefix("${")
-                .and_then(|s| s.strip_suffix('}'))
-                .is_some_and(|s| s.trim() == "null")
-        {
-            default
-                .take()
-                .unwrap_or_else(|| Value::Literal(String::new()))
-        } else {
-            self.attribute(value)?
-        };
-        self.parts.push(Part::Expression(Value::Output {
-            value: Box::new(value),
-            default: default.map(Box::new),
-            escape,
-        }));
-        Ok(tail)
+        Ok(rest)
+    }
+
+    fn nullable_attribute(&self, text: &str) -> Result<Option<Value>> {
+        Ok(match self.attribute(text)? {
+            Value::Null => None,
+            value => Some(value),
+        })
     }
 
     fn directive(&mut self, kind: &str, attrs: BTreeMap<&str, &str>) -> Result<()> {
@@ -602,6 +735,32 @@ impl Page<'_> {
         ensure!(kind == "page", "unsupported JSP directive {kind}");
         for (name, value) in attrs {
             match name {
+                "errorPage" => {
+                    ensure!(
+                        !value.is_empty() && !value.contains("${"),
+                        "expected static errorPage"
+                    );
+                    ensure!(
+                        self.error_page.as_deref().is_none_or(|old| old == value),
+                        "conflicting errorPage"
+                    );
+                    self.error_page = Some(value.into());
+                }
+                "isErrorPage" => {
+                    let flag = value.parse::<bool>().context("invalid isErrorPage")?;
+                    ensure!(
+                        self.is_error_page.is_none_or(|old| old == flag),
+                        "conflicting isErrorPage"
+                    );
+                    self.is_error_page = Some(flag);
+                }
+                "info" => {
+                    ensure!(
+                        self.info.as_deref().is_none_or(|old| old == value),
+                        "conflicting page info"
+                    );
+                    self.info = Some(value.into());
+                }
                 "session" => self.session = value.parse()?,
                 "contentType" => self.content_type = Some(value.into()),
                 "pageEncoding" => {}
@@ -628,21 +787,38 @@ impl Page<'_> {
         }
     }
 
-    fn text(&mut self, mut text: &str, line: &mut usize) -> Result<()> {
-        let source = text;
+    fn write_expression(&mut self, value: Value) {
+        if let Some(text) = value.rendered_constant() {
+            self.literal(&text);
+        } else {
+            self.parts.push(Part::Expression(value));
+        }
+    }
+
+    fn text(&mut self, text: &str, line: &mut usize) -> Result<()> {
         if self.trim && text.trim().is_empty() {
             return Ok(());
         }
+        self.template(text, line, Self::literal)
+    }
+
+    fn template(
+        &mut self,
+        mut text: &str,
+        line: &mut usize,
+        write: fn(&mut Self, &str),
+    ) -> Result<()> {
+        let source = text;
         while !self.ignore_el
             && let Some((before, tail)) = text.split_once("${")
         {
             if let Some(literal) = before.strip_suffix('\\') {
-                self.literal(literal);
+                write(self, literal);
                 self.literal("${");
                 text = tail;
                 continue;
             }
-            self.literal(before);
+            write(self, before);
             let (value, rest) = split_expression(tail)
                 .context("unclosed EL expression")
                 .and_then(|(expr, rest)| Ok((self.expression(expr)?, rest)))
@@ -651,79 +827,181 @@ impl Page<'_> {
                 })?;
             match value {
                 Value::Literal(text) => self.literal(&text),
-                other => self.parts.push(Part::Expression(other)),
+                Value::Integer(n) => self.literal(&n.to_string()),
+                Value::Boolean(b) => self.literal(if b { "true" } else { "false" }),
+                Value::Null => (),
+                other => self.write_expression(other),
             }
             text = rest;
         }
-        self.literal(text);
+        write(self, text);
         Ok(())
     }
 }
 
-// Recognize equality only at the outer expression level, outside quoted keys.
-fn equality(text: &str) -> Option<(&str, &str, bool)> {
-    let mut quote = None;
-    let mut nesting = 0usize;
-    let mut chars = text.char_indices();
-    while let Some((i, ch)) = chars.next() {
-        match quote {
-            Some(_) if ch == '\\' => {
-                chars.next()?;
-            }
-            Some(q) if q == ch => quote = None,
-            None if matches!(ch, '\'' | '"') => quote = Some(ch),
-            None if ch == '(' => nesting += 1,
-            None if ch == ')' => nesting = nesting.checked_sub(1)?,
-            None if nesting == 0 && matches!(ch, '=' | '!' | 'e' | 'n') => {
-                let (left, rest) = text.split_at(i);
-                let op = rest.get(..2)?;
-                if matches!(op, "==" | "!=")
-                    || (matches!(op, "eq" | "ne")
-                        && left.ends_with(char::is_whitespace)
-                        && rest[2..].starts_with(char::is_whitespace))
-                {
-                    return Some((left, &rest[2..], matches!(op, "!=" | "ne")));
-                }
-            }
-            _ => {}
-        }
-    }
-    None
+#[derive(Clone, Copy, PartialEq)]
+enum Operator {
+    Or,
+    And,
+    Compare(Comparison),
+    Math(Arithmetic),
 }
 
-// Commas inside quoted keys, literals and nested calls are part of the argument.
-fn arguments(body: &str) -> Result<Vec<&str>> {
-    let mut result = Vec::new();
-    let mut start = 0;
-    let mut nesting = 0usize;
-    let mut quote = None;
-    let mut chars = body.char_indices();
-    while let Some((offset, ch)) = chars.next() {
-        match quote {
-            Some(_) if ch == '\\' => {
-                chars.next().context("invalid EL escape")?;
-            }
-            Some(end) if end == ch => quote = None,
-            None if matches!(ch, '\'' | '"') => quote = Some(ch),
-            None if ch == '(' => nesting += 1,
-            None if ch == ')' => {
-                nesting = nesting
-                    .checked_sub(1)
-                    .context("unexpected ')' in JSTL call")?
-            }
-            None if ch == ',' && nesting == 0 => {
-                ensure!(result.len() < 2, "too many JSTL function arguments");
-                result.push(&body[start..offset]);
-                start = offset + 1;
-            }
-            _ => {}
+impl Operator {
+    fn precedence(self) -> u8 {
+        match self {
+            Self::Or => 1,
+            Self::And => 2,
+            Self::Compare(Comparison::Equal | Comparison::Unequal) => 3,
+            Self::Compare(_) => 4,
+            Self::Math(Arithmetic::Concat) => 5,
+            Self::Math(Arithmetic::Add | Arithmetic::Subtract) => 6,
+            Self::Math(_) => 7,
         }
     }
-    ensure!(nesting == 0 && quote.is_none(), "unclosed JSTL argument");
-    if start != 0 || !body.trim().is_empty() {
-        result.push(&body[start..]);
+}
+
+enum Split<'a> {
+    Binary(&'a str, Operator, &'a str),
+    Suffix(&'a str, &'a str),
+    Select(&'a str, &'a str, &'a str),
+}
+
+// Find the lowest-precedence operator outside literals, keys and calls.
+// Match conditional separators right-associatively, skipping taglib prefixes.
+impl Page<'_> {
+    fn split_operator<'s>(&self, text: &'s str) -> Result<Option<Split<'s>>> {
+        use Comparison::*;
+        use Operator::*;
+        let mut quote = None;
+        let mut nesting = 0usize;
+        let mut chars = text.char_indices();
+        let mut binary: Option<(&str, Operator, &str)> = None;
+        let mut operand_start = 0;
+        let mut suffix = None;
+        let mut question = None;
+        let mut nested = 0;
+        while let Some((i, ch)) = chars.next() {
+            if let Some(q) = quote {
+                if ch == '\\' {
+                    chars.next();
+                } else if q == ch {
+                    quote = None;
+                }
+                continue;
+            }
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '[' if nesting == 0 && i != 0 => {
+                    suffix = Some(i);
+                    nesting += 1;
+                }
+                '.' if nesting == 0
+                    && !text[i + 1..].starts_with(|c: char| c.is_ascii_digit())
+                    && i != 0 =>
+                {
+                    suffix = Some(i);
+                }
+                '(' | '[' | '{' => nesting += 1,
+                ')' | ']' | '}' => {
+                    nesting = nesting.checked_sub(1).context("unbalanced EL expression")?
+                }
+                _ if nesting != 0 => (),
+                '?' => {
+                    if question.is_some() {
+                        nested += 1;
+                    } else {
+                        question = Some(i);
+                    }
+                }
+                ':' if question.is_some() => {
+                    if self.function_colon(text, i) {
+                        continue;
+                    }
+                    if nested == 0 {
+                        let start = question.unwrap();
+                        return Ok(Some(Split::Select(
+                            &text[..start],
+                            &text[start + 1..i],
+                            &text[i + 1..],
+                        )));
+                    }
+                    nested -= 1;
+                }
+                _ if question.is_none() => {
+                    let (left, rest) = text.split_at(i);
+                    if i < operand_start {
+                        continue;
+                    }
+                    if matches!(ch, '+' | '-') {
+                        let part = text[operand_start..i].trim_start();
+                        // Signs on a unary operand or exponent do not split a sum.
+                        if part.is_empty()
+                            || matches!(part.trim_end(), "empty" | "not" | "!")
+                            || (part
+                                .strip_suffix(['e', 'E'])
+                                .is_some_and(|n| n.parse::<f64>().is_ok())
+                                && rest[1..].starts_with(|c: char| c.is_ascii_digit()))
+                        {
+                            if ch == '-' && part.is_empty() {
+                                operand_start = i + 1;
+                            }
+                            continue;
+                        }
+                    }
+                    let Some((token, op)) = [
+                        ("+=", Math(Arithmetic::Concat)),
+                        ("+", Math(Arithmetic::Add)),
+                        ("-", Math(Arithmetic::Subtract)),
+                        ("*", Math(Arithmetic::Multiply)),
+                        ("/", Math(Arithmetic::Divide)),
+                        ("%", Math(Arithmetic::Remainder)),
+                        ("div", Math(Arithmetic::Divide)),
+                        ("mod", Math(Arithmetic::Remainder)),
+                        ("||", Or),
+                        ("&&", And),
+                        ("==", Compare(Equal)),
+                        ("!=", Compare(Unequal)),
+                        ("<=", Compare(LessEqual)),
+                        (">=", Compare(GreaterEqual)),
+                        ("<", Compare(Less)),
+                        (">", Compare(Greater)),
+                        ("or", Or),
+                        ("and", And),
+                        ("eq", Compare(Equal)),
+                        ("ne", Compare(Unequal)),
+                        ("le", Compare(LessEqual)),
+                        ("ge", Compare(GreaterEqual)),
+                        ("lt", Compare(Less)),
+                        ("gt", Compare(Greater)),
+                    ]
+                    .into_iter()
+                    .find(|(token, _)| {
+                        rest.strip_prefix(token).is_some_and(|tail| {
+                            !token.as_bytes()[0].is_ascii_alphabetic()
+                                || ((left.ends_with(char::is_whitespace)
+                                    || left.ends_with([')', ']', '}', '\'', '"']))
+                                    && (tail.starts_with(char::is_whitespace)
+                                        || tail.starts_with(['(', '[', '{', '\'', '"'])))
+                        })
+                    }) else {
+                        continue;
+                    };
+                    let len = token.len();
+                    operand_start = i + len;
+                    if binary.is_none_or(|(_, prev, _)| op.precedence() <= prev.precedence()) {
+                        binary = Some((left, op, &rest[len..]));
+                    }
+                }
+                _ => (),
+            }
+        }
+        ensure!(question.is_none(), "missing ':' in EL conditional");
+        ensure!(nesting == 0, "unbalanced EL expression");
+        Ok(binary
+            .map(|(l, op, r)| Split::Binary(l, op, r))
+            .or_else(|| suffix.map(|i| Split::Suffix(&text[..i], &text[i..]))))
     }
-    Ok(result)
 }
 
 fn split_tag(text: &str) -> Option<(&str, &str)> {
@@ -742,6 +1020,7 @@ fn split_tag(text: &str) -> Option<(&str, &str)> {
 // A closing brace inside a quoted EL literal or map key belongs to the
 // string. Keep the common unquoted path allocation free.
 fn split_expression(tail: &str) -> Option<(&str, &str)> {
+    let mut braces = 0usize;
     let mut quote = None;
     let mut chars = tail.char_indices();
     while let Some((offset, ch)) = chars.next() {
@@ -751,6 +1030,8 @@ fn split_expression(tail: &str) -> Option<(&str, &str)> {
             }
             Some(delimiter) if ch == delimiter => quote = None,
             None if matches!(ch, '\'' | '"') => quote = Some(ch),
+            None if ch == '{' => braces += 1,
+            None if ch == '}' && braces > 0 => braces -= 1,
             None if ch == '}' => return Some((&tail[..offset], &tail[offset + 1..])),
             _ => {}
         }
@@ -780,8 +1061,12 @@ fn quoted(text: &str) -> Result<String> {
     Ok(result)
 }
 
-fn attributes(mut text: &str) -> Result<BTreeMap<&str, &str>> {
-    let mut result = BTreeMap::new();
+fn attributes(text: &str) -> Result<BTreeMap<&str, &str>> {
+    Ok(ordered_attributes(text)?.into_iter().collect())
+}
+
+fn ordered_attributes(mut text: &str) -> Result<indexmap::IndexMap<&str, &str>> {
+    let mut result = indexmap::IndexMap::new();
     while !text.trim().is_empty() {
         let (name, value) = text
             .trim_start()
@@ -800,11 +1085,31 @@ fn attributes(mut text: &str) -> Result<BTreeMap<&str, &str>> {
     Ok(result)
 }
 
+fn variable(attrs: &mut BTreeMap<&str, &str>) -> Result<(String, Option<Scope>)> {
+    let key = attrs.remove("var").context("missing JSTL var")?;
+    ensure!(
+        !key.is_empty() && !key.contains("${") && !key.contains("#{"),
+        "expected static JSTL var"
+    );
+    Ok((key.into(), scope(attrs.remove("scope"))?))
+}
+
+fn scope(name: Option<&str>) -> Result<Option<Scope>> {
+    Ok(match name {
+        None => None,
+        Some("page") => Some(Scope::Page),
+        Some("request") => Some(Scope::Request),
+        Some("session") => Some(Scope::Session),
+        Some("application") => Some(Scope::Application),
+        Some(scope) => bail!("invalid JSTL scope {scope}"),
+    })
+}
+
 fn expression(text: &str) -> Result<Value> {
     let expr = text.trim();
     match expr {
-        "null" => return Ok(Value::Literal(String::new())),
-        "true" | "false" => return Ok(Value::Literal(expr.into())),
+        "null" => return Ok(Value::Null),
+        "true" | "false" => return Ok(Value::Boolean(expr == "true")),
         _ => {}
     }
     if expr.starts_with(['\'', '"']) {
@@ -813,70 +1118,75 @@ fn expression(text: &str) -> Result<Value> {
     if let Ok(number) = expr.parse::<i64>()
         && !expr.starts_with('+')
     {
-        return Ok(Value::Literal(number.to_string()));
+        return Ok(Value::Integer(number));
     }
-    let negated = expr
-        .strip_prefix('!')
-        .or_else(|| expr.strip_prefix("not")?.strip_prefix(char::is_whitespace));
-    let negate = negated.is_some();
-    if let Some(operand) = negated
-        .unwrap_or(expr)
-        .trim_start()
-        .strip_prefix("empty")
-        .and_then(|s| s.strip_prefix(char::is_whitespace))
+    if expr.contains(['.', 'e', 'E'])
+        && !expr.starts_with('+')
+        && expr.bytes().any(|c| c.is_ascii_digit())
+        && let Ok(n) = expr.parse::<f64>()
     {
-        let operand = operand.trim();
-        if matches!(operand, "null" | "true" | "false")
-            || operand.starts_with(['\'', '"'])
-            || operand.parse::<i64>().is_ok()
-        {
-            let Value::Literal(text) = expression(operand)? else {
-                bail!("unsupported EL empty operand {operand}");
-            };
-            return Ok(Value::Literal((text.is_empty() ^ negate).to_string()));
-        }
-        let value = property(operand)?;
-        return Ok(Value::Empty {
-            value: Box::new(value),
-            negate,
-        });
+        return Ok(Value::Double(n));
     }
     property(expr)
 }
 
 fn property(expr: &str) -> Result<Value> {
-    if let Some(property) = expr.strip_prefix("pageContext.request.") {
-        let getter = match property {
-            "method" => "getMethod",
-            "contextPath" => "getContextPath",
-            "requestURI" => "getRequestURI",
-            "servletPath" => "getServletPath",
-            "pathInfo" => "getPathInfo",
-            "queryString" => "getQueryString",
-            _ => bail!("unsupported EL expression {expr}"),
-        };
-        return Ok(Value::RequestProperty(getter));
+    match expr {
+        "cookie" => return Ok(Value::Cookies),
+        "requestScope" => return Ok(Value::RequestMap(RequestMap::Request)),
+        "sessionScope" => return Ok(Value::RequestMap(RequestMap::Session)),
+        "applicationScope" => return Ok(Value::RequestMap(RequestMap::Application)),
+        "param" => return Ok(Value::RequestMap(RequestMap::Parameter)),
+        "paramValues" => return Ok(Value::RequestMap(RequestMap::ParameterValues)),
+        "initParam" => return Ok(Value::RequestMap(RequestMap::InitParameter)),
+        "header" => return Ok(Value::RequestMap(RequestMap::Header)),
+        "headerValues" => return Ok(Value::RequestMap(RequestMap::HeaderValues)),
+        _ => {}
     }
-    let (scope, key) = if let Some((scope, key)) = expr.split_once('[') {
-        let key = key.strip_suffix(']').context("invalid EL index")?.trim();
-        (scope.trim(), quoted(key)?)
-    } else {
-        let (scope, key) = expr
-            .split_once('.')
-            .context("expected a scoped EL property")?;
+    if super::super::java_identifier(expr) {
         ensure!(
-            super::super::java_identifier(key),
-            "unsupported EL property {key}"
+            !matches!(expr, "pageScope" | "pageContext"),
+            "unsupported EL implicit object {expr}"
         );
-        (scope, key.to_owned())
-    };
-    Ok(match scope {
-        "param" => Value::Parameter(key),
-        "paramValues" => Value::ParameterValues(key),
-        "header" => Value::Header(key),
-        "requestScope" => Value::Attribute(key),
-        "applicationScope" => Value::ApplicationAttribute(key),
-        "initParam" => Value::InitParameter(key),
-        _ => bail!("unsupported EL expression {expr}"),
-    })
+        return Ok(Value::Lookup(expr.into()));
+    }
+    bail!("unsupported EL expression {expr}")
+}
+
+// A single lazy scan per deployment, only for pages with bean properties.
+// Do not load, initialize or include shadowed application definitions.
+fn bean_accessors<R: Read + Seek>(archive: &mut BinaryArchive<R>) -> Result<Beans> {
+    use crate::java::classfile::ClassFile;
+    let mut beans = Beans::default();
+    let mut seen = std::collections::HashSet::new();
+    for unit in archive.class_unit_order() {
+        for entry in 0..archive.units()[unit].entries.len() {
+            let item = &archive.units()[unit].entries[entry];
+            if !item.is_class() || item.name.starts_with("META-INF/") {
+                continue;
+            }
+            let name = item.name.strip_suffix(".class").expect("class entry");
+            if name.starts_with("java/")
+                || crate::wasm::bytecode::declarations::runtime_class_exists(
+                    archive.target_release(),
+                    archive.opentelemetry,
+                    name,
+                )
+                || !seen.insert(name.to_owned())
+            {
+                continue;
+            }
+            let bytes = archive.read_entry(unit, entry)?;
+            if let Ok((class, _)) = ClassFile::read_model(&bytes)
+                && class.version.major <= archive.target_release() + 44
+                && archive.units()[unit].entries[entry]
+                    .name
+                    .strip_suffix(".class")
+                    == Some(class.name.as_str())
+            {
+                beans.add(class);
+            }
+        }
+    }
+    Ok(beans)
 }

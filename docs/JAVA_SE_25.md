@@ -8,7 +8,7 @@ The reference covers unqualified exports of the modules required by `java.se`.
 The counts and missing-declaration TSV omit preview types and members,
 including nested types of preview classes. Final APIs such as `java.lang.foreign`
 and `ScopedValue` are included for Java 25.
-Other exclusions include `java.applet`, `javax.swing`,
+Other exclusions include `javax.swing`,
 `java.awt.datatransfer`, `java.awt.desktop`, `java.awt.dnd`, `java.awt.event`,
 `java.awt.im` and their subpackages. Within `java.awt`, the inventory selects
 server-side types and their nested types. It also omits `java.awt.image.BufferStrategy`.
@@ -27,14 +27,14 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Module | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.base | 1352/1622 | 11707/15164 | 1355/2268 |
-| java.compiler | 119/137 | 567/672 | 127/134 |
-| java.desktop | 417/548 | 3166/4973 | 1402/2168 |
+| java.base | 1446/1622 | 12702/15164 | 2066/2268 |
+| java.compiler | 130/137 | 617/672 | 128/134 |
+| java.desktop | 432/553 | 3283/5021 | 1413/2168 |
 | java.instrument | 6/6 | 28/28 | 0/0 |
 | java.logging | 10/17 | 122/184 | 10/18 |
-| java.management | 168/191 | 1239/1460 | 76/113 |
-| java.management.rmi | 3/9 | 32/137 | 0/5 |
-| java.naming | 85/102 | 548/617 | 66/73 |
+| java.management | 187/191 | 1436/1460 | 98/113 |
+| java.management.rmi | 9/9 | 137/137 | 5/5 |
+| java.naming | 102/102 | 617/617 | 73/73 |
 | java.net.http | 22/22 | 162/162 | 7/7 |
 | java.prefs | 9/9 | 104/104 | 5/5 |
 | java.rmi | 55/55 | 193/193 | 14/14 |
@@ -43,33 +43,33 @@ exception declarations, annotations or compatibility with headless execution.
 | java.security.sasl | 10/10 | 43/43 | 14/14 |
 | java.sql | 67/74 | 1210/1253 | 176/189 |
 | java.sql.rowset | 30/30 | 443/443 | 33/33 |
-| java.transaction.xa | 2/3 | 13/16 | 13/39 |
+| java.transaction.xa | 3/3 | 16/16 | 39/39 |
 | java.xml | 194/194 | 1456/1494 | 218/220 |
-| java.xml.crypto | 36/58 | 106/253 | 64/72 |
-| Total | 2613/3115 | 21464/27521 | 3637/5429 |
+| java.xml.crypto | 48/58 | 209/253 | 67/72 |
+| Total | 2788/3120 | 23103/27569 | 4423/5429 |
 
 ## java.base
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.io | 86/86 | 803/833 | 69/89 |
-| java.lang | 117/128 | 1246/1538 | 144/666 |
+| java.io | 86/86 | 803/833 | 73/89 |
+| java.lang | 128/128 | 1538/1538 | 666/666 |
 | java.lang.annotation | 12/12 | 20/20 | 15/15 |
-| java.lang.classfile | 54/102 | 165/674 | 252/429 |
-| java.lang.classfile.attribute | 38/55 | 19/246 | 0/16 |
-| java.lang.classfile.constantpool | 14/26 | 35/111 | 0/17 |
+| java.lang.classfile | 54/102 | 165/674 | 351/429 |
+| java.lang.classfile.attribute | 38/55 | 50/246 | 0/16 |
+| java.lang.classfile.constantpool | 20/26 | 48/111 | 17/17 |
 | java.lang.classfile.instruction | 37/37 | 125/125 | 9/9 |
-| java.lang.constant | 9/12 | 60/91 | 64/77 |
-| java.lang.foreign | 22/25 | 228/244 | 17/17 |
+| java.lang.constant | 10/12 | 71/91 | 77/77 |
+| java.lang.foreign | 25/25 | 244/244 | 17/17 |
 | java.lang.invoke | 21/25 | 255/279 | 49/52 |
-| java.lang.module | 16/19 | 86/136 | 12/12 |
+| java.lang.module | 17/19 | 91/136 | 12/12 |
 | java.lang.ref | 7/7 | 22/22 | 0/0 |
 | java.lang.reflect | 33/34 | 234/273 | 73/73 |
 | java.lang.runtime | 1/3 | 21/24 | 0/0 |
 | java.math | 4/4 | 121/147 | 28/28 |
 | java.net | 66/66 | 580/667 | 84/98 |
 | java.net.spi | 5/5 | 10/10 | 4/4 |
-| java.nio | 14/14 | 359/362 | 2/2 |
+| java.nio | 14/14 | 362/362 | 2/2 |
 | java.nio.channels | 49/56 | 207/269 | 3/7 |
 | java.nio.channels.spi | 4/6 | 14/47 | 0/0 |
 | java.nio.charset | 12/12 | 85/92 | 14/14 |
@@ -77,33 +77,33 @@ exception declarations, annotations or compatibility with headless execution.
 | java.nio.file | 47/47 | 226/226 | 26/26 |
 | java.nio.file.attribute | 19/25 | 61/86 | 9/34 |
 | java.nio.file.spi | 2/2 | 33/33 | 0/0 |
-| java.security | 65/94 | 327/615 | 8/27 |
+| java.security | 66/94 | 334/615 | 8/27 |
 | java.security.cert | 44/54 | 242/390 | 26/30 |
 | java.security.interfaces | 19/19 | 44/44 | 8/8 |
 | java.security.spec | 19/35 | 57/146 | 18/26 |
 | java.text | 35/35 | 399/471 | 87/88 |
 | java.text.spi | 6/6 | 21/21 | 0/0 |
-| java.time | 19/19 | 719/748 | 37/43 |
-| java.time.chrono | 9/21 | 160/375 | 3/17 |
-| java.time.format | 6/8 | 49/107 | 24/34 |
-| java.time.temporal | 15/16 | 111/115 | 51/58 |
-| java.time.zone | 3/6 | 28/62 | 0/3 |
-| java.util | 125/134 | 1863/2108 | 113/126 |
-| java.util.concurrent | 68/73 | 905/1157 | 12/12 |
+| java.time | 19/19 | 748/748 | 43/43 |
+| java.time.chrono | 21/21 | 375/375 | 17/17 |
+| java.time.format | 8/8 | 73/107 | 34/34 |
+| java.time.temporal | 16/16 | 115/115 | 58/58 |
+| java.time.zone | 5/6 | 45/62 | 3/3 |
+| java.util | 127/134 | 1884/2108 | 113/126 |
+| java.util.concurrent | 71/73 | 922/1157 | 12/12 |
 | java.util.concurrent.atomic | 16/16 | 319/319 | 0/0 |
-| java.util.concurrent.locks | 11/14 | 114/201 | 0/0 |
+| java.util.concurrent.locks | 13/14 | 171/201 | 0/0 |
 | java.util.function | 43/43 | 79/79 | 0/0 |
 | java.util.jar | 8/8 | 73/73 | 20/20 |
 | java.util.random | 7/7 | 90/90 | 0/0 |
 | java.util.regex | 4/4 | 72/73 | 9/9 |
-| java.util.spi | 4/10 | 9/33 | 0/0 |
-| java.util.stream | 16/21 | 269/297 | 3/3 |
+| java.util.spi | 10/10 | 33/33 | 0/0 |
+| java.util.stream | 21/21 | 297/297 | 3/3 |
 | java.util.zip | 21/21 | 210/210 | 30/30 |
-| javax.crypto | 9/35 | 59/253 | 8/9 |
+| javax.crypto | 21/35 | 109/253 | 8/9 |
 | javax.crypto.interfaces | 4/4 | 8/8 | 3/3 |
-| javax.crypto.spec | 11/22 | 50/97 | 0/4 |
+| javax.crypto.spec | 22/22 | 97/97 | 4/4 |
 | javax.net | 2/2 | 6/13 | 0/0 |
-| javax.net.ssl | 30/43 | 218/313 | 0/12 |
+| javax.net.ssl | 43/43 | 302/313 | 12/12 |
 | javax.security.auth | 8/8 | 41/41 | 0/0 |
 | javax.security.auth.callback | 10/10 | 47/47 | 14/14 |
 | javax.security.auth.login | 15/15 | 45/45 | 4/4 |
@@ -115,7 +115,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.annotation.processing | 2/13 | 4/54 | 0/1 |
+| javax.annotation.processing | 13/13 | 54/54 | 1/1 |
 | javax.lang.model | 3/3 | 15/15 | 26/26 |
 | javax.lang.model.element | 29/29 | 143/143 | 44/44 |
 | javax.lang.model.type | 18/18 | 48/48 | 22/22 |
@@ -126,14 +126,15 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| java.awt | 18/54 | 180/586 | 99/385 |
+| java.applet | 4/5 | 45/48 | 0/0 |
+| java.awt | 19/54 | 180/586 | 99/385 |
 | java.awt.color | 2/7 | 9/45 | 0/152 |
 | java.awt.font | 5/20 | 43/216 | 64/199 |
 | java.awt.geom | 10/36 | 129/602 | 14/106 |
 | java.awt.image | 15/54 | 141/774 | 31/86 |
 | java.awt.image.renderable | 7/7 | 98/98 | 3/3 |
 | java.awt.print | 10/10 | 68/68 | 6/6 |
-| java.beans | 36/41 | 227/274 | 8/8 |
+| java.beans | 41/41 | 274/274 | 8/8 |
 | java.beans.beancontext | 23/23 | 168/168 | 20/20 |
 | javax.accessibility | 28/28 | 186/186 | 163/163 |
 | javax.imageio | 11/11 | 259/273 | 26/61 |
@@ -144,9 +145,9 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.imageio.plugins.tiff | 12/12 | 84/84 | 392/392 |
 | javax.imageio.spi | 11/11 | 81/81 | 24/24 |
 | javax.imageio.stream | 11/11 | 205/205 | 4/4 |
-| javax.print | 23/25 | 85/90 | 67/78 |
+| javax.print | 25/25 | 90/90 | 78/78 |
 | javax.print.attribute | 26/26 | 139/139 | 4/4 |
-| javax.print.attribute.standard | 74/77 | 318/338 | 339/339 |
+| javax.print.attribute.standard | 77/77 | 338/338 | 339/339 |
 | javax.print.event | 8/8 | 26/26 | 6/6 |
 | javax.sound | 1/1 | 6/6 | 0/0 |
 | javax.sound.midi | 28/28 | 223/223 | 48/48 |
@@ -171,11 +172,11 @@ exception declarations, annotations or compatibility with headless execution.
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
 | java.lang.management | 16/20 | 135/159 | 9/13 |
-| javax.management | 55/73 | 283/477 | 9/31 |
+| javax.management | 73/73 | 477/477 | 31/31 |
 | javax.management.loading | 3/3 | 6/6 | 0/0 |
 | javax.management.modelmbean | 12/12 | 125/125 | 0/0 |
 | javax.management.monitor | 10/10 | 129/129 | 10/21 |
-| javax.management.openmbean | 24/25 | 209/212 | 16/16 |
+| javax.management.openmbean | 25/25 | 212/212 | 16/16 |
 | javax.management.relation | 27/27 | 223/223 | 14/14 |
 | javax.management.remote | 18/18 | 75/75 | 13/13 |
 | javax.management.timer | 3/3 | 54/54 | 5/5 |
@@ -184,7 +185,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.management.remote.rmi | 3/9 | 32/137 | 0/5 |
+| javax.management.remote.rmi | 9/9 | 137/137 | 5/5 |
 
 ## java.naming
 
@@ -193,9 +194,9 @@ exception declarations, annotations or compatibility with headless execution.
 | javax.naming | 41/41 | 273/273 | 36/36 |
 | javax.naming.directory | 18/18 | 165/165 | 10/10 |
 | javax.naming.event | 7/7 | 24/24 | 11/11 |
-| javax.naming.ldap | 6/22 | 57/118 | 6/13 |
+| javax.naming.ldap | 22/22 | 118/118 | 13/13 |
 | javax.naming.ldap.spi | 2/2 | 5/5 | 0/0 |
-| javax.naming.spi | 11/12 | 24/32 | 3/3 |
+| javax.naming.spi | 12/12 | 32/32 | 3/3 |
 
 ## java.net.http
 
@@ -257,7 +258,7 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.transaction.xa | 2/3 | 13/16 | 13/39 |
+| javax.transaction.xa | 3/3 | 16/16 | 39/39 |
 
 ## java.xml
 
@@ -293,9 +294,9 @@ exception declarations, annotations or compatibility with headless execution.
 
 | Package | Types | Methods and constructors | Fields |
 |---|---:|---:|---:|
-| javax.xml.crypto | 10/15 | 24/65 | 4/4 |
-| javax.xml.crypto.dom | 2/3 | 8/22 | 0/0 |
-| javax.xml.crypto.dsig | 12/18 | 44/98 | 55/58 |
+| javax.xml.crypto | 15/15 | 65/65 | 4/4 |
+| javax.xml.crypto.dom | 3/3 | 22/22 | 0/0 |
+| javax.xml.crypto.dsig | 18/18 | 92/98 | 58/58 |
 | javax.xml.crypto.dsig.dom | 2/2 | 12/12 | 0/0 |
 | javax.xml.crypto.dsig.keyinfo | 6/8 | 18/35 | 5/6 |
 | javax.xml.crypto.dsig.spec | 4/12 | 0/21 | 0/4 |

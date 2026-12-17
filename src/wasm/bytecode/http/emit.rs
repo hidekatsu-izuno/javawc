@@ -23,6 +23,13 @@ use http_layout::{
     REQUEST_VERSION,
 };
 
+pub(super) fn buffer_size<R: Read + Seek>(linker: &mut Linker<R>) -> [W<'static>; 2] {
+    [
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::HttpBufferSize)),
+    ]
+}
+
 const CLIENT_BUILDER_VERSION: u32 = 4;
 const CLIENT_BUILDER_COOKIE_HANDLER: u32 = 5;
 const CLIENT_BUILDER_PROXY: u32 = 6;
@@ -269,6 +276,8 @@ impl Method {
                 linker,
             ))),
             Op::ClientBuild => {
+                code.extend(buffer_size(linker));
+                code.push(W::Drop);
                 code.push(W::Call(linker.import(Import::InitializeHttpHeaders)));
                 let default_client = self.flags & crate::java::classfile::STATIC != 0;
                 if default_client {
@@ -465,14 +474,20 @@ impl Method {
                 locals.push(PAYLOAD);
                 code.extend(standard::text(0, string, chars));
                 code.extend([
-                    if flags { W::LocalGet(1) } else { W::I32Const(0) },
+                    if flags {
+                        W::LocalGet(1)
+                    } else {
+                        W::I32Const(0)
+                    },
                     W::I32Const(i32::from(ascii)),
                     W::Call(linker.import(Import::Idn)),
                     W::LocalTee(output),
                     W::RefIsNull,
                     W::If(BlockType::Empty),
                 ]);
-                code.extend(exceptions::throw_new(linker.exception(Builtin::IllegalArgumentException)));
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::IllegalArgumentException),
+                ));
                 code.extend([
                     W::End,
                     W::LocalGet(output),
@@ -916,6 +931,11 @@ impl Method {
                     Op::PublisherString { .. } => Class::StringPublisher,
                     _ => Class::BytePublisher,
                 };
+                // Snapshot the property before subscribers can change it.
+                if publisher != Class::EmptyPublisher {
+                    code.extend(buffer_size(linker));
+                    code.push(W::Drop);
+                }
                 code.push(W::StructNew(instance(publisher, linker)));
             }
             Op::PublisherLength => {
@@ -1096,8 +1116,9 @@ fn copy_ssl_parameters<R: Read + Seek>(
     let legacy_client_auth = linker.classes.target_release() < 25;
     // The parameter object's arrays are private. Setters replace them, and getters copy them.
     for field in 0..layout.fields().len() {
-        if field == jca::PARAMETERS_APPLICATION_PROTOCOLS {
-            // HttpClient selects application protocols from the requested HTTP version.
+        if matches!(field, jca::PARAMETERS_APPLICATION_PROTOCOLS | jca::PARAMETERS_SCHEMES | jca::PARAMETERS_GROUPS) {
+            // OpenJDK HttpClient's SSLParameters copy omits these provider
+            // settings. ALPN is selected from the requested HTTP version.
             code.push(W::RefNull(NULL_REF));
             continue;
         }

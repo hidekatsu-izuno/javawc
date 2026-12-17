@@ -1,6 +1,7 @@
 //! NIO buffers and file traversal options for compiled classfiles.
 
 mod access;
+mod alignment;
 pub(super) mod char_buffer;
 pub(super) mod charset_decoder;
 pub(super) mod charset_encoder;
@@ -552,6 +553,8 @@ pub(super) enum Order {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Abstract(u16),
+    AlignmentOffset,
+    AlignedSlice,
     AsCharBuffer,
     Allocate(bool),
     Wrap(bool),
@@ -605,6 +608,8 @@ impl Method {
         (ByteBuffer, "rewind", BUFFER | BYTE_BUFFER) => Self::State(State::Rewind, 9),
         (ByteBuffer, "allocate" | "allocateDirect", BYTE_BUFFER_INT) => Self::Allocate(name == "allocateDirect"),
         (ByteBuffer, "wrap", "([B)Ljava/nio/ByteBuffer;" | "([BII)Ljava/nio/ByteBuffer;") => Self::Wrap(descriptor.starts_with("([BII")),
+        (ByteBuffer, "alignmentOffset", "(II)I") => Self::AlignmentOffset,
+        (ByteBuffer, "alignedSlice", BYTE_BUFFER_INT) => Self::AlignedSlice,
         (ByteBuffer, "isDirect", "()Z") => Self::Flags(DIRECT, false),
         (ByteBuffer, "isReadOnly", "()Z") => Self::Flags(READ_ONLY, false),
         (ByteBuffer, "hasArray", "()Z") => Self::Flags(DIRECT | READ_ONLY, true),
@@ -791,6 +796,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::AlignmentOffset | Self::AlignedSlice => 9,
             Self::Abstract(release)
             | Self::State(_, release)
             | Self::View(_, release)
@@ -807,7 +813,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract(_) => ABSTRACT,
-                Self::Mapped(_) => FINAL,
+                Self::AlignmentOffset | Self::AlignedSlice | Self::Mapped(_) => FINAL,
                 Self::ByteValue(ByteValue::Compare { bridge: true }) => {
                     crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC
                 }
@@ -883,6 +889,8 @@ impl Method {
                 layout.get(0, if offset { OFFSET } else { CONTENT }, &mut code);
                 Vec::new()
             }
+            Self::AlignmentOffset => alignment::offset(layout, linker, &mut code)?,
+            Self::AlignedSlice => alignment::slice(layout, linker, &mut code)?,
             Self::View(view, _) => layout.view(view, linker, &mut code),
             Self::Access(operation, _) => operation.emit(layout, linker, &mut code)?,
             Self::Primitive(operation) => operation.emit(layout, linker, &mut code),

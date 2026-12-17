@@ -1,0 +1,6 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:forward page="/WEB-INF/${param.target}.jsp">
+    <jsp:param name="x" value="[${param.x}]&amp;${param.y}"/>
+  </jsp:forward>
+</jsp:root>

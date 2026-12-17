@@ -786,6 +786,16 @@ fn linked_value<R: Read + Seek>(
             }
             return Ok(code);
         }
+        if matches!(
+            linker.classes.name(ty),
+            "jakarta/transaction/UserTransaction"
+                | "jakarta/transaction/TransactionManager"
+                | "jakarta/transaction/TransactionSynchronizationRegistry"
+        ) {
+            let mut code = vec![W::Drop];
+            crate::wasm::bytecode::transaction::manager_reference(linker, &mut code);
+            return Ok(code);
+        }
         let builtin = match linker.classes.name(ty) {
             "jakarta/enterprise/context/control/RequestContextController" => {
                 Some(CdiClass::Controller)

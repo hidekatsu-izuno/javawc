@@ -223,6 +223,11 @@ fn candidate_classes<R: Read + Seek>(
                 } else {
                     name.to_owned()
                 };
+                if crate::wasm::bytecode::declarations::runtime_class_exists(
+                    archive.target_release(), archive.opentelemetry, &name,
+                ) {
+                    continue;
+                }
                 candidates.entry(name).or_insert(Candidate {
                     unit,
                     entry,

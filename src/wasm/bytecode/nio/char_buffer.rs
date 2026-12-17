@@ -256,6 +256,7 @@ pub(in crate::wasm::bytecode) enum Method {
     WrapSequence(bool),
     IsEmpty,
     CharAt,
+    Chars,
     ToString,
     PutString(bool),
     AppendChar(bool),
@@ -274,6 +275,7 @@ impl Method {
         (CharBuffer, "wrap", "(Ljava/lang/CharSequence;)Ljava/nio/CharBuffer;" | "(Ljava/lang/CharSequence;II)Ljava/nio/CharBuffer;") =>
             Self::WrapSequence(descriptor.contains(";II)")),
         (CharBuffer, "isEmpty", "()Z") => Self::IsEmpty,
+        (CharBuffer, "chars", "()Ljava/util/stream/IntStream;") => Self::Chars,
         (CharBuffer, "charAt", "(I)C") => Self::CharAt,
         (CharBuffer, "toString", TO_STRING) => Self::ToString,
         (CharBuffer, "put", PUT_STRING | "(Ljava/lang/String;II)Ljava/nio/CharBuffer;") =>
@@ -324,6 +326,11 @@ impl Method {
             Self::IsEmpty => {
                 layout.remaining(0, code);
                 code.push(W::I32Eqz);
+                vec![]
+            }
+            Self::Chars => {
+                use crate::wasm::bytecode::streams;
+                streams::int_source(streams::Class::BufferChars, linker, code)?;
                 vec![]
             }
             Self::CharAt => {

@@ -214,19 +214,50 @@ pub(crate) fn function(index: u32, unit: Option<usize>, literal: bool) {
     });
 }
 
+impl Plan {
+    fn path_owner(&self, name: &str) -> Option<usize> {
+        // ServletContext uses absolute paths, ZIP entries use relative paths.
+        self.paths
+            .get(name.trim_start_matches('/'))
+            .copied()
+            .or_else(|| {
+                let (prefix, _) = name.split_once("!/")?;
+                self.paths.get(&name[..prefix.len() + 2]).copied()
+            })
+    }
+
+    fn digest_owner(&self, digest: &[u8; 32]) -> usize {
+        self.resources.get(digest).copied().unwrap_or(0)
+    }
+}
+
 pub(crate) fn resource_owner(name: &str, bytes: &[u8]) -> usize {
     ACTIVE.with_borrow(|slot| {
         let Some(plan) = slot else { return 0 };
-        // ServletContext uses absolute paths, ZIP entries use relative paths.
-        if let Some(&owner) = plan.paths.get(name.trim_start_matches('/')) {
-            return owner;
+        plan.path_owner(name)
+            .unwrap_or_else(|| plan.digest_owner(&sha256(bytes)))
+    })
+}
+
+// A rewritten nested JAR can be much larger than the resident ZIP buffer.
+// Only read its contents when neither the path nor the URL identifies it.
+pub(crate) fn archive_owner(name: &str, mut reader: impl Read) -> Result<usize> {
+    ACTIVE.with_borrow(|slot| {
+        let Some(plan) = slot else { return Ok(0) };
+        if let Some(owner) = plan.path_owner(name) {
+            return Ok(owner);
         }
-        if let Some((prefix, _)) = name.split_once("!/")
-            && let Some(&owner) = plan.paths.get(&name[..prefix.len() + 2])
-        {
-            return owner;
+        let mut digest = openssl::sha::Sha256::new();
+        let mut block = vec![0; 64 * 1024];
+        loop {
+            match reader.read(&mut block) {
+                Ok(0) => break,
+                Ok(n) => digest.update(&block[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
         }
-        plan.resources.get(&sha256(bytes)).copied().unwrap_or(0)
+        Ok(plan.digest_owner(&digest.finish()))
     })
 }
 

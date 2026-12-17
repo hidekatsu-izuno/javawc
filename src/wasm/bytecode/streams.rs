@@ -3,7 +3,9 @@
 mod collector;
 mod double;
 mod double_statistics;
+mod gatherer;
 mod int;
+mod int_sources;
 mod long;
 mod long_split;
 mod long_statistics;
@@ -32,6 +34,7 @@ use super::{
 };
 
 pub(super) use collector::{CHARACTERISTICS, function_chain};
+pub(super) use int_sources::int_source;
 pub(super) use int::{sequence_stream, string_stream};
 pub(super) use pipeline::{Helper, collection_stream, iterator_stream};
 pub(super) use string_lines::string_lines;
@@ -55,6 +58,35 @@ const ITER: &str = "java/util/Iterator";
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    GatherConcurrent,
+    GatherQueue,
+    GatherWork,
+    GatherCleanup,
+    BitSource,
+    CharSource,
+    BitIndices,
+    BufferChars,
+    GatherComposite,
+    GatherPlan,
+    GatherPair,
+    GatherBridge,
+    GatherStep,
+    GatherGreedyStep,
+    Gatherers,
+    GatherFold,
+    GatherScan,
+    GatherFixed,
+    GatherSliding,
+    GatherState,
+    Gatherer,
+    Integrator,
+    Greedy,
+    Downstream,
+    GathererImpl,
+    GatherDefault,
+    GatherStateless,
+    GatherSink,
+    GatherNode,
     Base,
     Stream,
     LongStream,
@@ -208,6 +240,35 @@ pub(in crate::wasm::bytecode) enum Class {
 
 impl Class {
     pub const ALL: &[Self] = &[
+        Self::GatherConcurrent,
+        Self::GatherQueue,
+        Self::GatherWork,
+        Self::GatherCleanup,
+        Self::BitSource,
+        Self::CharSource,
+        Self::BitIndices,
+        Self::BufferChars,
+        Self::GatherComposite,
+        Self::GatherPlan,
+        Self::GatherPair,
+        Self::GatherBridge,
+        Self::GatherStep,
+        Self::GatherGreedyStep,
+        Self::Gatherers,
+        Self::GatherFold,
+        Self::GatherScan,
+        Self::GatherFixed,
+        Self::GatherSliding,
+        Self::GatherState,
+        Self::Gatherer,
+        Self::Integrator,
+        Self::Greedy,
+        Self::Downstream,
+        Self::GathererImpl,
+        Self::GatherDefault,
+        Self::GatherStateless,
+        Self::GatherSink,
+        Self::GatherNode,
         Self::Base,
         Self::Stream,
         Self::LongStream,
@@ -361,6 +422,35 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::GatherConcurrent => "javawc/internal/GatherConcurrent",
+            Self::GatherQueue => "javawc/internal/GatherQueue",
+            Self::GatherWork => "javawc/internal/GatherWork",
+            Self::GatherCleanup => "javawc/internal/GatherCleanup",
+            Self::BitSource => "javawc/internal/BitSource",
+            Self::CharSource => "javawc/internal/CharSource",
+            Self::BitIndices => "javawc/internal/BitIndices",
+            Self::BufferChars => "javawc/internal/BufferChars",
+            Self::GatherComposite => "javawc/internal/GatherComposite",
+            Self::GatherPlan => "javawc/internal/GatherPlan",
+            Self::GatherPair => "javawc/internal/GatherPair",
+            Self::GatherBridge => "javawc/internal/GatherBridge",
+            Self::GatherStep => "javawc/internal/GatherStep",
+            Self::GatherGreedyStep => "javawc/internal/GatherGreedyStep",
+            Self::Gatherers => "java/util/stream/Gatherers",
+            Self::GatherFold => "javawc/internal/GatherFold",
+            Self::GatherScan => "javawc/internal/GatherScan",
+            Self::GatherFixed => "javawc/internal/GatherFixed",
+            Self::GatherSliding => "javawc/internal/GatherSliding",
+            Self::GatherState => "javawc/internal/GatherState",
+            Self::Gatherer => "java/util/stream/Gatherer",
+            Self::Integrator => "java/util/stream/Gatherer$Integrator",
+            Self::Greedy => "java/util/stream/Gatherer$Integrator$Greedy",
+            Self::Downstream => "java/util/stream/Gatherer$Downstream",
+            Self::GathererImpl => "javawc/internal/GathererImpl",
+            Self::GatherDefault => "javawc/internal/GatherDefault",
+            Self::GatherStateless => "javawc/internal/GatherStateless",
+            Self::GatherSink => "javawc/internal/GatherSink",
+            Self::GatherNode => "javawc/internal/GatherNode",
             Self::Base => "java/util/stream/BaseStream",
             Self::Stream => "java/util/stream/Stream",
             Self::LongStream => "java/util/stream/LongStream",
@@ -523,10 +613,41 @@ impl Class {
         }
     }
 
+    pub fn is_gatherer(self) -> bool {
+        matches!(
+            self,
+            Self::Gatherers
+                | Self::GatherConcurrent
+                | Self::GatherQueue
+                | Self::GatherWork
+                | Self::GatherCleanup
+                | Self::GatherComposite
+                | Self::GatherPlan
+                | Self::GatherPair
+                | Self::GatherBridge
+                | Self::GatherStep
+                | Self::GatherGreedyStep
+                | Self::GatherFold
+                | Self::GatherScan
+                | Self::GatherFixed
+                | Self::GatherSliding
+                | Self::GatherState
+                | Self::Gatherer
+                | Self::Integrator
+                | Self::Greedy
+                | Self::Downstream
+                | Self::GathererImpl
+                | Self::GatherDefault
+                | Self::GatherStateless
+                | Self::GatherSink
+                | Self::GatherNode
+        )
+    }
+
     pub fn is_interface(self) -> bool {
         matches!(
             self,
-            Self::Base
+            Self::GatherCleanup | Self::Gatherer | Self::Integrator | Self::Greedy | Self::Downstream | Self::Base
                 | Self::Stream
                 | Self::LongStream
                 | Self::IntStream
@@ -550,7 +671,7 @@ impl Class {
 
     pub fn access(self) -> u16 {
         match self {
-            Self::Base
+            Self::GatherCleanup | Self::Gatherer | Self::Integrator | Self::Greedy | Self::Downstream | Self::Base
             | Self::Stream
             | Self::LongStream
             | Self::IntStream
@@ -575,7 +696,8 @@ impl Class {
             | Self::LongSummaryStatistics
             | Self::DoubleSummaryStatistics => PUBLIC,
             Self::Characteristics => PUBLIC | FINAL | crate::java::classfile::ENUM,
-            Self::JsonCollectors
+            Self::Gatherers
+            | Self::JsonCollectors
             | Self::StreamSupport
             | Self::OptionalInt
             | Self::OptionalLong
@@ -593,6 +715,33 @@ impl Class {
 
     pub fn interfaces(self) -> Vec<Builtin> {
         let target = match self {
+            Self::GatherWork => Builtin::Sam(super::sam::RUNNABLE),
+            Self::GatherPair | Self::GatherQueue => Builtin::Streams(Self::GatherCleanup),
+            Self::GatherConcurrent | Self::GatherFold | Self::GatherScan | Self::GatherFixed | Self::GatherSliding => {
+                return vec![
+                    Builtin::Sam(super::sam::SUPPLIER),
+                    Builtin::Streams(Self::Greedy),
+                    Builtin::Sam(super::sam::BI_CONSUMER),
+                ];
+            }
+            Self::GatherPlan => {
+                return vec![
+                    Builtin::Sam(super::sam::SUPPLIER),
+                    Builtin::Sam(super::sam::BI_CONSUMER),
+                    Builtin::Sam(super::sam::Sam::by_name("java/util/function/BinaryOperator").unwrap()),
+                ];
+            }
+            Self::GatherGreedyStep => Builtin::Streams(Self::Greedy),
+            Self::GatherStep | Self::Greedy => Builtin::Streams(Self::Integrator),
+            Self::GatherComposite | Self::GathererImpl => Builtin::Streams(Self::Gatherer),
+            Self::GatherBridge | Self::GatherSink => Builtin::Streams(Self::Downstream),
+            Self::GatherDefault | Self::GatherStateless => {
+                let binary = Builtin::Sam(super::sam::Sam::by_name("java/util/function/BinaryOperator").unwrap());
+                if self == Self::GatherDefault {
+                    return vec![binary, Builtin::Sam(super::sam::SUPPLIER), Builtin::Sam(super::sam::BI_CONSUMER)];
+                }
+                binary
+            }
             Self::Base => Builtin::AutoCloseable,
             Self::Stream => Builtin::Streams(Self::Base),
             Self::LongStream => Builtin::Streams(Self::Base),
@@ -624,7 +773,8 @@ impl Class {
             Self::LongSplit | Self::LongConcatSplit | Self::DeferredLongSplit => {
                 Builtin::Streams(Self::LongSpliterator)
             }
-            Self::IntSplit | Self::IntConcatSplit | Self::DeferredIntSplit => {
+            Self::BitSource | Self::CharSource => Builtin::Sam(super::sam::SUPPLIER),
+            Self::BitIndices | Self::BufferChars | Self::IntSplit | Self::IntConcatSplit | Self::DeferredIntSplit => {
                 Builtin::Collections(collections::Class::IntSpliterator)
             }
             Self::IntSplitCapture => Builtin::Sam(super::sam::INT_CONSUMER),
@@ -757,6 +907,21 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            Self::BitSource | Self::CharSource => &[PAYLOAD],
+            Self::BitIndices | Self::BufferChars => int_sources::FIELDS,
+            Self::GatherConcurrent => &[ValType::I32, PAYLOAD],
+            Self::GatherWork => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::GatherQueue => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::GatherFold | Self::GatherScan => &[PAYLOAD; 2],
+            Self::GatherFixed | Self::GatherSliding => &[ValType::I32],
+            Self::GatherState => &[PAYLOAD, ValType::I32, ValType::I32],
+            Self::GatherComposite | Self::GatherBridge => &[PAYLOAD; 3],
+            Self::GatherPair => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::GatherPlan => gatherer::PLAN_FIELDS,
+            Self::GatherStep | Self::GatherGreedyStep => &[PAYLOAD],
+            Self::GathererImpl => &[PAYLOAD; 4],
+            Self::GatherSink => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::GatherNode => &[PAYLOAD; 2],
             Self::DateMapper => &[PAYLOAD, ValType::I64, ValType::I64],
             Self::Pipeline => pipeline::FIELDS,
             Self::StringLinesSplit => &[PAYLOAD, ValType::I32, ValType::I32],
@@ -890,6 +1055,8 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
+    IntSource(Class, int_sources::Method),
+    Gather(gatherer::Method),
     Abstract(u16),
     ArrayList,
     ArraySource(bool),
@@ -978,7 +1145,7 @@ impl Method {
         (DeferredReferenceSplit, "forEachRemaining", "(Ljava/util/function/Consumer;)V") => Self::Spliterator(spliterator::Method::Delegate("forEachRemaining", "(Ljava/util/function/Consumer;)V")),
         (DeferredReferenceSplit, "trySplit", "()Ljava/util/Spliterator;") => Self::Spliterator(spliterator::Method::Delegate("trySplit", "()Ljava/util/Spliterator;")),
         (DeferredReferenceSplit, "getExactSizeIfKnown", "()J") => Self::Spliterator(spliterator::Method::Delegate("getExactSizeIfKnown", "()J")),
-        (DeferredReferenceSplit | DeferredLongSplit, "toString", "()Ljava/lang/String;") => Self::Spliterator(spliterator::Method::DelegateText(class)),
+        (DeferredReferenceSplit | DeferredIntSplit | DeferredDoubleSplit | DeferredLongSplit, "toString", "()Ljava/lang/String;") => Self::Spliterator(spliterator::Method::DelegateText(class)),
         (DeferredReferenceSplit, "estimateSize", "()J") => Self::Spliterator(spliterator::Method::Delegate("estimateSize", "()J")),
         (DeferredReferenceSplit, "characteristics", "()I") => Self::Spliterator(spliterator::Method::Delegate("characteristics", "()I")),
         (DeferredReferenceSplit, "getComparator", "()Ljava/util/Comparator;") => Self::Spliterator(spliterator::Method::Delegate("getComparator", "()Ljava/util/Comparator;")),
@@ -1037,6 +1204,7 @@ impl Method {
         (Stream | Pipeline, "toArray", ARRAY) => Self::Terminal(Terminal::ToArray),
         (Stream | Pipeline, "toArray", "(Ljava/util/function/IntFunction;)[Ljava/lang/Object;") => Self::Terminal(Terminal::TypedArray),
         (Stream | Pipeline, "toList", "()Ljava/util/List;") => Self::Terminal(Terminal::ToList),
+        (Stream | Pipeline, "min" | "max", "(Ljava/util/Comparator;)Ljava/util/Optional;") => Self::Terminal(Terminal::Extreme(name == "max")),
         (Stream | Pipeline, "reduce", "(Ljava/lang/Object;Ljava/util/function/BiFunction;Ljava/util/function/BinaryOperator;)Ljava/lang/Object;") => Self::Terminal(Terminal::ReduceWithCombiner),
         (Stream | Pipeline, "reduce", "(Ljava/util/function/BinaryOperator;)Ljava/util/Optional;") => Self::Terminal(Terminal::Reduce(false)),
         (Stream | Pipeline, "reduce", "(Ljava/lang/Object;Ljava/util/function/BinaryOperator;)Ljava/lang/Object;") => Self::Terminal(Terminal::Reduce(true)),
@@ -1057,6 +1225,8 @@ impl Method {
                     None
                 }
             })
+            .or_else(|| int_sources::Method::operation(class, name, descriptor).map(|m| Self::IntSource(class, m)))
+            .or_else(|| gatherer::Method::operation(class, name, descriptor).map(Self::Gather))
             .or_else(|| collector::Method::find(class, name, descriptor).map(Self::Collector))
             .or_else(|| long::Method::find(class, name, descriptor).map(Self::Long))
             .or_else(|| int::Method::operation(class, name, descriptor).map(Self::Int))
@@ -1089,6 +1259,8 @@ impl Method {
 
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
+            .chain(int_sources::Method::operation_signatures(class))
+            .chain(gatherer::Method::operation_signatures(class))
             .chain(collector::Method::operation_signatures(class))
             .chain(long::Method::operation_signatures(class))
             .chain(int::Method::operation_signatures(class))
@@ -1115,6 +1287,7 @@ impl Method {
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
+                Self::Gather(method) => method.flags(),
                 Self::Abstract(_) => ABSTRACT,
                 Self::ArrayList => STATIC | VARARGS,
                 Self::ArraySource(_)
@@ -1147,6 +1320,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::Gather(_) => 24,
             Self::Abstract(release) => release,
             Self::One(true)
             | Self::Iterate(true)
@@ -1250,6 +1424,8 @@ impl Method {
                 );
                 Vec::new()
             }
+            Self::IntSource(kind, method) => method.emit(kind, linker, &mut code)?,
+            Self::Gather(method) => method.emit(linker, &mut code)?,
             Self::Stage(stage) => pipeline::append(stage, linker, &mut code),
             Self::Convert(source, stage, target) => {
                 code.extend(field(instance(source, linker), 0, 0));
@@ -1309,6 +1485,27 @@ impl Method {
         code.push(W::End);
         Ok(Body::new(locals, code))
     }
+}
+
+// Collectors and terminal reductions share the null check and the
+// left-biased tie handling of BinaryOperator.minBy/maxBy.
+fn extreme_operator<R: Read + Seek>(
+    max: bool,
+    local: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let target = linker.call(
+        0,
+        &MethodRef {
+            class: "java/util/function/BinaryOperator".into(),
+            name: if max { "maxBy" } else { "minBy" }.into(),
+            descriptor: "(Ljava/util/Comparator;)Ljava/util/function/BinaryOperator;".into(),
+        },
+        true,
+    )?;
+    code.extend([W::LocalGet(local), W::Call(target), W::LocalSet(local)]);
+    Ok(())
 }
 
 fn instance<R: Read + Seek>(class: Class, linker: &mut Linker<R>) -> u32 {

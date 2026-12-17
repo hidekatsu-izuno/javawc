@@ -101,7 +101,7 @@ pub(in crate::wasm::bytecode) enum Method {
     CategoryValueOf,
     Part(u32),
     Text(bool),
-    Available,
+    Available(bool),
     ParseTag,
     FoldTag,
     BuilderNew,
@@ -182,7 +182,8 @@ impl Method {
         (Locale, "getCountry", STRING) => Self::Part(2),
         (Locale, "getVariant", STRING) => Self::Part(3),
         (Locale, "toString" | "toLanguageTag", STRING) => Self::Text(name == "toLanguageTag"),
-        (Locale, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available,
+        (Locale, "getAvailableLocales", "()[Ljava/util/Locale;") => Self::Available(false),
+        (Locale, "availableLocales", "()Ljava/util/stream/Stream;") => Self::Available(true),
         (Locale, "forLanguageTag", "(Ljava/lang/String;)Ljava/util/Locale;") => Self::ParseTag,
         (Locale, "caseFoldLanguageTag", "(Ljava/lang/String;)Ljava/lang/String;") => Self::FoldTag,
         (IllformedLocaleException, "<init>", "()V") => Self::ErrorConstructor(0),
@@ -225,7 +226,7 @@ impl Method {
                 | Self::IsoSet
                 | Self::CategoryValues
                 | Self::CategoryValueOf
-                | Self::Available
+                | Self::Available(_)
                 | Self::ParseTag
                 | Self::FoldTag
         ) {
@@ -239,7 +240,7 @@ impl Method {
         match self {
             Self::IsoValues | Self::IsoValueOf | Self::IsoSet | Self::RangeText => 9,
             Self::Factory(_) => 19,
-            Self::FoldTag => 21,
+            Self::FoldTag | Self::Available(true) => 21,
             _ => 8,
         }
     }
@@ -408,8 +409,18 @@ impl Method {
                 ]);
                 Vec::new()
             }
-            Self::Available => {
-                super::super::text::spi::available(None, linker, &mut code)?
+            Self::Available(stream) => {
+                let locals = super::super::text::spi::available(None, linker, &mut code)?;
+                if stream {
+                    code.push(W::Call(super::super::instant::static_call(
+                        class,
+                        Builtin::Streams(super::super::streams::Class::Arrays),
+                        "stream",
+                        "([Ljava/lang/Object;)Ljava/util/stream/Stream;",
+                        linker,
+                    )?));
+                }
+                locals
             }
             Self::ErrorConstructor(arity) => {
                 error_constructor(class, arity, linker, &mut code)?;

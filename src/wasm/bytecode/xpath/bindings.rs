@@ -42,12 +42,17 @@ pub(super) fn evaluate<R: Read + Seek>(
     c.push(W::Call(l.import(Import::XPathEvaluate)));
     c.extend(store.clone());
     c.extend([W::Else, W::LocalGet(frame)]);
-    for slot in if owner == Compiled {
-        [1, 2, 3]
+    if owner == JstlPath {
+        // The compiler supplies typed variables only. No extension functions.
+        c.extend([W::LocalGet(0), NIL, W::I32Const(1)]);
     } else {
-        [0, 1, 7]
-    } {
-        field(class, slot, 0, c);
+        for slot in if owner == Compiled {
+            [1, 2, 3]
+        } else {
+            [0, 1, 7]
+        } {
+            field(class, slot, 0, c);
+        }
     }
     c.extend([
         W::LocalGet(context),
@@ -71,6 +76,10 @@ pub(super) fn evaluate<R: Read + Seek>(
         W::Call(l.import(Import::XPathBound)),
     ]);
     c.extend(store);
+    // A variable such as $doc can supply the whole document even when
+    // evaluate() received a null context. Preserve its node wrapper cache.
+    field(compiled, 4, receiver, c);
+    c.push(W::LocalSet(context));
     field(compiled, 5, receiver, c);
     c.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
     field(compiled, 5, receiver, c);
@@ -397,6 +406,16 @@ fn response<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static
         W::If(BlockType::Empty),
     ]);
     start(c);
+    field(class, 4, 0, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(OBJECT),
+        set(class, 4),
+        W::End,
+    ]);
     field(node, 0, OBJECT, c);
     c.extend([
         NIL,
@@ -437,6 +456,16 @@ fn response<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static
     throw(Builtin::Xpath(ExpressionError), l, c);
     c.push(W::End);
     start(c);
+    field(class, 4, 0, c);
+    c.extend([
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(ITEM),
+        set(class, 4),
+        W::End,
+    ]);
     field(node, 0, ITEM, c);
     c.extend([
         NIL,

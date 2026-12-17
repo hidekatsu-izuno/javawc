@@ -8,26 +8,6 @@ pub(super) const GET: u32 = REMOVE + 1;
 pub(super) const UNICAST: u32 = GET + 1;
 pub(super) const DEFAULT: u32 = UNICAST + 1;
 
-fn finish<R: Read + Seek>(
-    array: &str,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    let ty = linker.classes.load(array)?;
-    code.extend([
-        W::LocalGet(RESULT),
-        W::I32Const(0),
-        W::ArrayNewDefault(ty),
-        W::Call(virtual_call(
-            LIST,
-            "toArray",
-            "([Ljava/lang/Object;)[Ljava/lang/Object;",
-            linker,
-        )?),
-    ]);
-    Ok(())
-}
-
 // Iterate public instance methods with one parameter assignable to the required base.
 fn candidates<R: Read + Seek>(
     base: Class,
@@ -104,49 +84,41 @@ fn candidates<R: Read + Seek>(
     Ok(())
 }
 
-fn append<R: Read + Seek>(
-    local: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<()> {
-    code.extend([
-        W::LocalGet(RESULT),
-        W::LocalGet(local),
-        W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
-        W::Drop,
-        W::Br(0),
-        W::End,
-        W::End,
-    ]);
-    Ok(())
-}
-
 pub(super) fn listeners<R: Read + Seek>(
     class: u32,
     descriptors: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    code.extend(get(class, CONSTRUCTED, 0));
+    code.push(W::If(BlockType::Empty));
+    code.extend(get(
+        class,
+        if descriptors {
+            EXPLICIT_DESCS
+        } else {
+            EXPLICIT_METHODS
+        },
+        0,
+    ));
+    if descriptors {
+        code.extend([
+            W::LocalTee(METHOD),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+            W::LocalGet(METHOD),
+            W::Call(linker.object_clone()),
+            W::End,
+        ]);
+    }
+    code.extend([W::Return, W::End]);
     code.extend(get(class, LISTENER, 0));
     code.push(W::LocalSet(0));
     candidates(EventObject, linker, code)?;
     if descriptors {
-        let owner = Builtin::Beans(MethodDescriptor);
-        let ty = linker.builtin_instance(owner);
-        let init = linker
-            .construct(
-                class,
-                &reference(owner, "<init>", "(Ljava/lang/reflect/Method;)V"),
-                ty,
-                ty,
-            )?
-            .expect("MethodDescriptor constructor");
-        code.extend([
-            W::StructNewDefault(ty),
-            W::LocalTee(DESCRIPTOR),
-            W::LocalGet(METHOD),
-            W::Call(init),
-        ]);
+        method_descriptor(class, linker, code)?;
         append(DESCRIPTOR, linker, code)?;
         finish("[Ljava/beans/MethodDescriptor;", linker, code)?;
     } else {
@@ -176,30 +148,7 @@ pub(super) fn discover_events<R: Read + Seek>(
     let returns = virtual_call(Builtin::Method, "getReturnType", GET_CLASS, linker)?;
     let flags = virtual_call(Builtin::Method, "getModifiers", "()I", linker)?;
     let void = linker.primitive_mirror(Primitive::Void).1;
-    code.extend(get(class, 3, 0));
-    code.extend([
-        W::LocalTee(RESULT),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(RESULT),
-        W::Return,
-        W::End,
-        W::LocalGet(0),
-        W::LocalSet(INFO),
-    ]);
-    code.extend(get(class, 2, 0));
-    code.push(W::LocalSet(STOP));
-    code.extend(get(class, 1, 0));
-    code.extend([
-        W::Call(virtual_call(
-            Builtin::Beans(BeanDescriptor),
-            "getBeanClass",
-            GET_CLASS,
-            linker,
-        )?),
-        W::LocalSet(0),
-    ]);
+    begin_descriptors(class, 3, linker, code)?;
     candidates(EventListener, linker, code)?;
     code.extend([
         W::LocalGet(METHOD),
@@ -389,15 +338,385 @@ pub(super) fn discover_events<R: Read + Seek>(
         W::End,
     ]);
     append(DESCRIPTOR, linker, code)?;
-    code.extend([W::LocalGet(INFO), cast(class)]);
-    finish("[Ljava/beans/EventSetDescriptor;", linker, code)?;
-    code.extend([
-        W::LocalTee(RESULT),
-        W::StructSet {
-            struct_type_index: class,
-            field_index: 3,
-        },
-        W::LocalGet(RESULT),
+    end_descriptors(class, 3, "[Ljava/beans/EventSetDescriptor;", linker, code)
+}
+
+pub(super) const EXPLICIT_METHODS: u32 = DEFAULT + 1;
+pub(super) const EXPLICIT_DESCS: u32 = DEFAULT + 2;
+pub(super) const CONSTRUCTED: u32 = DEFAULT + 3;
+
+pub(super) const SHORT: &str =
+    "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;Ljava/lang/String;)V";
+pub(super) const NAMED: &str = "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+pub(super) const NAMED_GET: &str = "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Class;[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
+pub(super) const EXPLICIT: &str = "(Ljava/lang/String;Ljava/lang/Class;[Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V";
+pub(super) const EXPLICIT_GET: &str = "(Ljava/lang/String;Ljava/lang/Class;[Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V";
+pub(super) const WITH_DESCRIPTORS: &str = "(Ljava/lang/String;Ljava/lang/Class;[Ljava/beans/MethodDescriptor;Ljava/lang/reflect/Method;Ljava/lang/reflect/Method;)V";
+
+fn delegate<R: Read + Seek>(class: u32, desc: &str, l: &mut Linker<R>) -> Result<W<'static>> {
+    let target = reference(Builtin::Beans(EventSetDescriptor), "<init>", desc);
+    Ok(W::Call(
+        l.construct(class, &target, class, class)?
+            .expect("EventSetDescriptor overload"),
+    ))
+}
+
+pub(super) fn init<R: Read + Seek>(
+    class: u32,
+    desc: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    match desc {
+        NAMED | EXPLICIT => {
+            let n = if desc == NAMED { 7 } else { 6 };
+            c.extend((0..n).map(W::LocalGet));
+            c.extend([
+                W::RefNull(NULL_REF),
+                delegate(
+                    class,
+                    if desc == NAMED {
+                        NAMED_GET
+                    } else {
+                        EXPLICIT_GET
+                    },
+                    l,
+                )?,
+            ]);
+            Ok(vec![])
+        }
+        SHORT => short(class, l, c),
+        NAMED_GET => named(class, l, c),
+        _ => explicit(class, desc == WITH_DESCRIPTORS, l, c),
+    }
+}
+
+fn short<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(3, l, c);
+    let get_name = virtual_call(Builtin::Class, "getName", GET_STRING, l)?;
+    c.extend([
+        W::LocalGet(3),
+        W::Call(get_name),
+        W::LocalTee(5),
+        W::LocalGet(5),
+        W::I32Const(46),
+        W::Call(virtual_call(Builtin::String, "lastIndexOf", "(I)I", l)?),
+        W::I32Const(1),
+        W::I32Add,
+        W::Call(virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalSet(5),
     ]);
-    Ok(discovery_locals(1))
+    c.extend((0..5).map(W::LocalGet));
+    c.push(W::ArrayNewFixed {
+        array_type_index: l.classes.load("[Ljava/lang/String;")?,
+        array_size: 1,
+    });
+    for prefix in ["add", "remove", "get"] {
+        c.extend([
+            W::Call(word(prefix, l)),
+            W::LocalGet(5),
+            W::Call(l.concatenate_strings(2)),
+        ]);
+    }
+    c.extend([
+        W::Call(word("s", l)),
+        W::Call(l.concatenate_strings(2)),
+        delegate(class, NAMED_GET, l)?,
+        W::LocalGet(2),
+        W::Call(word("vetoableChange", l)),
+        W::Call(virtual_call(Builtin::String, "equals", EQUALS, l)?),
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
+    c.extend([
+        W::LocalGet(2),
+        W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(2),
+        W::Else,
+    ]);
+    lookup::prefixed_name("", 2, l, c)?;
+    c.extend([
+        W::End,
+        W::Call(word("Event", l)),
+        W::Call(l.concatenate_strings(2)),
+        W::LocalSet(5),
+    ]);
+    c.extend(get(class, EXPLICIT_METHODS, 0));
+    let methods = l.classes.load("[Ljava/lang/reflect/Method;")?;
+    let types = l.classes.load("[Ljava/lang/Class;")?;
+    c.extend([
+        cast(methods),
+        W::I32Const(0),
+        W::ArrayGet(methods),
+        W::Call(virtual_call(
+            Builtin::Method,
+            "getParameterTypes",
+            PARAMETERS,
+            l,
+        )?),
+        cast(types),
+        W::I32Const(0),
+        W::ArrayGet(types),
+        W::Call(get_name),
+        W::LocalGet(5),
+        W::Call(virtual_call(Builtin::String, "endsWith", STARTS, l)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::Call(word("Method \"", l)),
+        W::LocalGet(4),
+        W::Call(word("\" should have argument \"", l)),
+        W::LocalGet(5),
+        W::Call(word("\"", l)),
+        W::Call(l.concatenate_strings(5)),
+        W::LocalSet(5),
+    ]);
+    crate::wasm::bytecode::exceptions::throw_new_with_message(
+        l.exception(Builtin::Beans(IntrospectionException)),
+        W::LocalGet(5),
+        c,
+    );
+    c.push(W::End);
+    Ok(vec![PAYLOAD])
+}
+
+fn named<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    for i in 1..=4 {
+        nonnull(i, l, c);
+    }
+    let methods = l.classes.load("[Ljava/lang/reflect/Method;")?;
+    let strings = l.classes.load("[Ljava/lang/String;")?;
+    let find = call(class, INTROSPECTOR, "findMethod", lookup::FIND, l)?;
+    c.extend([
+        W::LocalGet(4),
+        cast(strings),
+        W::ArrayLen,
+        W::ArrayNewDefault(methods),
+        W::LocalSet(8),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(9),
+        W::LocalGet(4),
+        cast(strings),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(4),
+        cast(strings),
+        W::LocalGet(9),
+        W::ArrayGet(strings),
+        W::LocalSet(10),
+    ]);
+    nonnull(10, l, c);
+    c.extend([W::LocalGet(8), cast(methods), W::LocalGet(9)]);
+    required(find, 3, 10, l, c)?;
+    c.extend([
+        W::ArraySet(methods),
+        W::LocalGet(9),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(9),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(0),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::LocalGet(8),
+    ]);
+    for local in [5, 6] {
+        c.extend([
+            W::LocalGet(local),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::RefNull(NULL_REF),
+            W::Else,
+        ]);
+        required(find, 1, local, l, c)?;
+        c.push(W::End);
+    }
+    c.extend([
+        W::LocalGet(7),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::Else,
+        W::LocalGet(1),
+        W::LocalGet(7),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+        W::Call(find),
+        W::End,
+        delegate(class, EXPLICIT_GET, l)?,
+    ]);
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}
+
+fn required<R: Read + Seek>(
+    find: u32,
+    owner: u32,
+    name: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(owner),
+        W::LocalGet(name),
+        W::I32Const(1),
+        W::RefNull(NULL_REF),
+        W::Call(find),
+        W::LocalTee(11),
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(11),
+        W::Call(virtual_call(Builtin::Method, "getModifiers", "()I", l)?),
+        W::I32Const(i32::from(STATIC)),
+        W::I32And,
+        W::End,
+        W::If(BlockType::Empty),
+        W::Call(word("Method not found: ", l)),
+        W::LocalGet(name),
+        W::Call(word(" on class ", l)),
+        W::LocalGet(owner),
+        W::Call(virtual_call(Builtin::Class, "getName", GET_STRING, l)?),
+        W::Call(l.concatenate_strings(4)),
+        W::LocalSet(11),
+    ]);
+    crate::wasm::bytecode::exceptions::throw_new_with_message(
+        l.exception(Builtin::Beans(IntrospectionException)),
+        W::LocalGet(11),
+        c,
+    );
+    c.extend([W::End, W::LocalGet(11)]);
+    Ok(())
+}
+
+// Method[] is retained by identity. MethodDescriptor[] is shallow-cloned
+// on entry and on each read, preserving custom descriptor metadata.
+fn explicit<R: Read + Seek>(
+    class: u32,
+    descriptors: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    c.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(
+            Builtin::Beans(FeatureDescriptor),
+            "setName",
+            SET_STRING,
+            l,
+        )?),
+    ]);
+    for (field, local) in [(LISTENER, 2), (ADD, 4), (REMOVE, 5)] {
+        c.extend(set(class, field, W::LocalGet(local)));
+    }
+    if !descriptors {
+        c.extend(set(class, GET, W::LocalGet(6)));
+    }
+    for field in [DEFAULT, CONSTRUCTED] {
+        c.extend(set(class, field, W::I32Const(1)));
+    }
+    c.extend([
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::Return,
+        W::End,
+    ]);
+    let methods = l.classes.load("[Ljava/lang/reflect/Method;")?;
+    let descs = l.classes.load("[Ljava/beans/MethodDescriptor;")?;
+    let (src, dst, source, target) = if descriptors {
+        (descs, methods, EXPLICIT_DESCS, EXPLICIT_METHODS)
+    } else {
+        (methods, descs, EXPLICIT_METHODS, EXPLICIT_DESCS)
+    };
+    if descriptors {
+        c.extend([W::LocalGet(3), W::Call(l.object_clone()), W::LocalSet(3)]);
+    }
+    c.extend(set(class, source, W::LocalGet(3)));
+    c.extend([
+        W::LocalGet(3),
+        cast(src),
+        W::ArrayLen,
+        W::ArrayNewDefault(dst),
+        W::LocalSet(7),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(8),
+        W::LocalGet(3),
+        cast(src),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(7),
+        cast(dst),
+        W::LocalGet(8),
+    ]);
+    let owner = Builtin::Beans(MethodDescriptor);
+    if descriptors {
+        c.extend([
+            W::LocalGet(3),
+            cast(src),
+            W::LocalGet(8),
+            W::ArrayGet(src),
+            W::LocalSet(9),
+        ]);
+        nonnull(9, l, c);
+        c.extend([
+            W::LocalGet(9),
+            W::Call(virtual_call(owner, "getMethod", GET_METHOD, l)?),
+        ]);
+    } else {
+        let ty = l.builtin_instance(owner);
+        let init = l
+            .construct(
+                class,
+                &reference(owner, "<init>", "(Ljava/lang/reflect/Method;)V"),
+                ty,
+                ty,
+            )?
+            .expect("MethodDescriptor constructor");
+        c.extend([
+            W::StructNewDefault(ty),
+            W::LocalTee(9),
+            W::LocalGet(3),
+            cast(src),
+            W::LocalGet(8),
+            W::ArrayGet(src),
+            W::Call(init),
+            W::LocalGet(9),
+        ]);
+    }
+    c.extend([
+        W::ArraySet(dst),
+        W::LocalGet(8),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(8),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    c.extend(set(class, target, W::LocalGet(7)));
+    let mut locals = vec![PAYLOAD; 1 + usize::from(descriptors)];
+    locals.extend([ValType::I32, PAYLOAD]);
+    Ok(locals)
 }

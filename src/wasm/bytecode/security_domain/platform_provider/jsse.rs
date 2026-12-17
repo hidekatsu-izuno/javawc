@@ -1,4 +1,4 @@
-//! The provider identity shared by the built-in TLS manager factories.
+//! The provider identity shared by the built-in TLS and key-generation factories.
 
 use super::*;
 
@@ -6,18 +6,30 @@ const LEGACY_INFO: &str = "Sun JSSE provider(PKCS12, SunX509/PKIX key/trust fact
 const INFO: &str = "Sun JSSE provider(PKCS12, SunX509/PKIX key/trust factories, SSLv3/TLSv1/TLSv1.1/TLSv1.2/TLSv1.3/DTLSv1.0/DTLSv1.2)";
 
 pub(super) fn instance<R: Read + Seek>(
+    jce: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     const INSTANCE: u32 = 1;
     let release = linker.classes.target_release();
-    let owner = if release <= 11 {
+    let owner = if jce {
+        Class::SunJce
+    } else if release <= 11 {
         Class::LegacySunJsse
     } else {
         Class::SunJsse
     };
     let provider = linker.builtin_instance(owner.builtin());
-    let cache = linker.object_constant(LOOKUP, "sunJsseProvider").index;
+    let cache = linker
+        .object_constant(
+            LOOKUP,
+            if jce {
+                "sunJceProvider"
+            } else {
+                "sunJsseProvider"
+            },
+        )
+        .index;
     let base = linker.classes.load_builtin(PROVIDER);
     let descriptor = if release == 8 {
         "(Ljava/lang/String;DLjava/lang/String;)V"
@@ -42,7 +54,7 @@ pub(super) fn instance<R: Read + Seek>(
         W::If(BlockType::Empty),
         W::StructNewDefault(provider),
         W::LocalTee(INSTANCE),
-        W::Call(word("SunJSSE", linker)),
+        W::Call(word(if jce { "SunJCE" } else { "SunJSSE" }, linker)),
     ]);
     code.push(if release == 8 {
         W::F64Const(1.8.into())
@@ -50,7 +62,16 @@ pub(super) fn instance<R: Read + Seek>(
         W::Call(word(&release.to_string(), linker))
     });
     code.extend([
-        W::Call(word(if release == 8 { LEGACY_INFO } else { INFO }, linker)),
+        W::Call(word(
+            if jce {
+                "SunJCE Provider (OpenSSL key generation)"
+            } else if release == 8 {
+                LEGACY_INFO
+            } else {
+                INFO
+            },
+            linker,
+        )),
         W::Call(init),
         W::LocalGet(INSTANCE),
         W::GlobalSet(cache),

@@ -108,6 +108,14 @@ pub(in crate::wasm::bytecode) fn emit_constant<R: Read + Seek>(
             format!("SHA-{}", name[3..].replace('_', "/"))
         };
         code.push(literal(&digest, linker));
+    } else if kind == PSpecified {
+        let bytes = linker.classes.load("[B").expect("byte array");
+        code.extend([literal("PSpecified", linker), W::I32Const(0), W::ArrayNewDefault(bytes)]);
+    } else if kind == OaepSpec {
+        code.extend([literal("SHA-1", linker), literal("MGF1", linker)]);
+        code.extend(default_mask(linker));
+        let source = linker.object_constant(Builtin::Crypto(PSpecified), "DEFAULT");
+        code.extend([W::Call(linker.initialize(source.owner)), W::GlobalGet(source.index)]);
     } else if kind == PssParameterSpec {
         code.extend([literal("SHA-1", linker), literal("MGF1", linker)]);
         code.extend(default_mask(linker));

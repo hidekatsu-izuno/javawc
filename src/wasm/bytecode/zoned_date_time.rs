@@ -4,20 +4,26 @@ mod adjust;
 mod arithmetic;
 pub(super) use arithmetic::validate_chronology;
 mod builder;
-mod chronology;
+mod decimal;
+pub(super) mod chronology;
 pub(super) use chronology::from_temporal as chrono_from;
 mod clock;
 pub(super) mod custom;
+mod fields;
 mod formatters;
 pub(super) use formatters::{message_temporal, preset};
 mod offset_factory;
 mod offset_values;
 pub(super) mod ordering;
 mod parsed;
-pub(super) use parsed::{chrono_local_query, default_query, instant_from};
+pub(super) use parsed::{
+    CALENDAR as PARSED_CALENDAR, PROVIDER_DATE, chrono_local_query, default_query, instant_from,
+};
+pub(super) mod resolve_date;
 mod rules;
 mod short_ids;
 mod transitions;
+mod transition_rule;
 
 use std::io::{Read, Seek};
 
@@ -40,6 +46,7 @@ use super::{
     local_date, local_date_time, local_time, temporal,
 };
 
+pub(super) const TIME_DEFINITIONS: &[&str] = &["UTC", "WALL", "STANDARD"];
 const SECONDS: u32 = 0;
 const NANOS: u32 = 1;
 const OFFSET: u32 = 2;
@@ -72,6 +79,8 @@ pub(super) enum Class {
     ZoneOffset,
     ZoneRules,
     ZoneOffsetTransition,
+    TransitionRule,
+    TimeDefinition,
     Clock,
     SystemClock,
     FixedClock,
@@ -85,6 +94,8 @@ pub(super) enum Class {
     IsoChronology,
     TextStyle,
     FormatStyle,
+    DecimalStyle,
+    SignStyle,
     ResolverStyle,
     Formatter,
     FormatterBuilder,
@@ -100,7 +111,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 40] = [
         Self::Zoned,
         Self::OffsetDateTime,
         Self::OffsetTime,
@@ -112,6 +123,8 @@ impl Class {
         Self::ZoneOffset,
         Self::ZoneRules,
         Self::ZoneOffsetTransition,
+        Self::TransitionRule,
+        Self::TimeDefinition,
         Self::Clock,
         Self::SystemClock,
         Self::FixedClock,
@@ -125,6 +138,8 @@ impl Class {
         Self::IsoChronology,
         Self::TextStyle,
         Self::FormatStyle,
+        Self::DecimalStyle,
+        Self::SignStyle,
         Self::ResolverStyle,
         Self::Formatter,
         Self::FormatterBuilder,
@@ -155,6 +170,8 @@ impl Class {
             Self::ZoneRegion => "java/time/ZoneRegion",
             Self::ZoneOffset => "java/time/ZoneOffset",
             Self::ZoneRules => "java/time/zone/ZoneRules",
+            Self::TransitionRule => "java/time/zone/ZoneOffsetTransitionRule",
+            Self::TimeDefinition => "java/time/zone/ZoneOffsetTransitionRule$TimeDefinition",
             Self::ZoneOffsetTransition => "java/time/zone/ZoneOffsetTransition",
             Self::Clock => "java/time/Clock",
             Self::SystemClock => "java/time/Clock$SystemClock",
@@ -169,6 +186,8 @@ impl Class {
             Self::IsoChronology => "java/time/chrono/IsoChronology",
             Self::TextStyle => "java/time/format/TextStyle",
             Self::FormatStyle => "java/time/format/FormatStyle",
+            Self::DecimalStyle => "java/time/format/DecimalStyle",
+            Self::SignStyle => "java/time/format/SignStyle",
             Self::ResolverStyle => "java/time/format/ResolverStyle",
             Self::Formatter => "java/time/format/DateTimeFormatter",
             Self::FormatterBuilder => "java/time/format/DateTimeFormatterBuilder",
@@ -186,7 +205,7 @@ impl Class {
 
     pub fn parent(self) -> Builtin {
         match self {
-            Self::TextStyle | Self::FormatStyle | Self::ResolverStyle => Builtin::Enum,
+            Self::TextStyle | Self::FormatStyle | Self::SignStyle | Self::ResolverStyle | Self::TimeDefinition => Builtin::Enum,
             Self::IsoChronology => Self::AbstractChronology.builtin(),
             Self::ZoneRegion | Self::ZoneOffset => Self::ZoneId.builtin(),
             Self::SystemClock
@@ -202,7 +221,7 @@ impl Class {
     pub fn access(self) -> u16 {
         match self {
             Self::Chrono | Self::Chronology | Self::InstantSource => PUBLIC | ABSTRACT | INTERFACE,
-            Self::TextStyle | Self::FormatStyle | Self::ResolverStyle => {
+            Self::TextStyle | Self::FormatStyle | Self::SignStyle | Self::ResolverStyle | Self::TimeDefinition => {
                 PUBLIC | FINAL | crate::java::classfile::ENUM
             }
             Self::ZoneId | Self::AbstractChronology | Self::Clock => PUBLIC | ABSTRACT,
@@ -243,10 +262,12 @@ impl Class {
             Self::ZoneRegion => &[PAYLOAD, PAYLOAD],
             Self::ZoneRules => &[PAYLOAD],
             Self::ZoneOffsetTransition => transitions::FIELDS,
+            Self::TransitionRule => transition_rule::FIELDS,
             Self::ZoneOffset => &[ValType::I32],
             Self::SystemClock => &[PAYLOAD],
             Self::TickClock => &[ValType::I64, PAYLOAD],
             Self::FixedClock | Self::OffsetClock | Self::SourceClock => &[PAYLOAD; 2],
+            Self::DecimalStyle => &[ValType::I32; 4],
             Self::Formatter => formatters::FIELDS,
             Self::FormatterBuilder => builder::FIELDS,
             Self::Parsed => parsed::FIELDS,
@@ -290,7 +311,7 @@ impl Class {
                 vec![Builtin::Serializable]
             }
             Self::SystemInstantSource => vec![Self::InstantSource.builtin(), Builtin::Serializable],
-            Self::ZoneRules => vec![Builtin::Serializable],
+            Self::ZoneRules | Self::TransitionRule => vec![Builtin::Serializable],
             Self::ZoneOffsetTransition => {
                 vec![Builtin::Sam(super::sam::COMPARABLE), Builtin::Serializable]
             }
@@ -314,7 +335,10 @@ impl Class {
         match self {
             Self::TextStyle => Some(abi::TEXT_STYLES),
             Self::FormatStyle => Some(abi::FORMAT_STYLES),
+            Self::DecimalStyle => Some(&["STANDARD"]),
+            Self::SignStyle => Some(abi::SIGN_STYLES),
             Self::ResolverStyle => Some(abi::RESOLVERS),
+            Self::TimeDefinition => Some(TIME_DEFINITIONS),
             Self::IsoChronology => Some(&["INSTANCE"]),
             Self::Formatter => Some(&[
                 "RFC_1123_DATE_TIME",
@@ -328,8 +352,13 @@ impl Class {
                 "ISO_LOCAL_DATE_TIME",
                 "ISO_LOCAL_DATE",
                 "ISO_LOCAL_TIME",
+                "BASIC_ISO_DATE",
+                "ISO_ORDINAL_DATE",
+                "ISO_WEEK_DATE",
+                "ISO_INSTANT",
             ]),
             Self::ZoneOffset => Some(&["UTC", "MIN", "MAX"]),
+            Self::OffsetTime | Self::OffsetDateTime => Some(&["MIN", "MAX"]),
             Self::ZoneId => Some(&["SHORT_IDS"]),
             _ => None,
         }
@@ -375,12 +404,41 @@ pub(super) fn emit_constant<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if kind == Class::DecimalStyle {
+        code.extend([48, 43, 45, 46].map(W::I32Const));
+        code.push(W::StructNew(class));
+        return Ok(());
+    }
     if kind == Class::IsoChronology {
         code.push(W::StructNewDefault(class));
         return Ok(());
     }
     if kind == Class::ZoneId {
         return short_ids::constant(class, linker, code);
+    }
+    if matches!(kind, Class::OffsetTime | Class::OffsetDateTime) {
+        let (local, factory) = if kind == Class::OffsetTime {
+            (Builtin::LocalTime, offset_values::TIME_FACTORY)
+        } else {
+            (Builtin::LocalDateTime, offset_values::DATE_FACTORY)
+        };
+        // The largest positive offset gives the earliest instant.
+        let offset = if name == "MIN" { "MAX" } else { "MIN" };
+        for (owner, key) in [(local, name), (Class::ZoneOffset.builtin(), offset)] {
+            let value = linker.object_constant(owner, key);
+            code.extend([
+                W::Call(linker.initialize(value.owner)),
+                W::GlobalGet(value.index),
+            ]);
+        }
+        code.push(W::Call(instant::static_call(
+            class,
+            kind.builtin(),
+            "of",
+            factory,
+            linker,
+        )?));
+        return Ok(());
     }
     let value = match kind {
         Class::Formatter => match name {
@@ -395,6 +453,10 @@ pub(super) fn emit_constant<R: Read + Seek>(
             "ISO_LOCAL_DATE_TIME" => abi::ISO_LOCAL,
             "ISO_LOCAL_DATE" => abi::ISO_DATE,
             "ISO_LOCAL_TIME" => abi::ISO_TIME,
+            "BASIC_ISO_DATE" => abi::BASIC_ISO_DATE,
+            "ISO_ORDINAL_DATE" => abi::ISO_ORDINAL_DATE,
+            "ISO_WEEK_DATE" => abi::ISO_WEEK_DATE,
+            "ISO_INSTANT" => abi::ISO_INSTANT,
             _ => unreachable!("unknown date-time formatter constant"),
         },
         Class::ZoneOffset => match name {
@@ -421,6 +483,7 @@ pub(super) enum Method {
     NowClock,
     AtInstant(bool),
     Format,
+    FormatTo,
     Pattern(bool),
     FormatZone(bool),
     Localized(formatters::Localized),
@@ -441,11 +504,13 @@ pub(super) enum Method {
     Adjust(adjust::Method),
     Arithmetic(arithmetic::Method),
     Parsed(parsed::Method),
+    Decimal(decimal::Method),
     Builder(builder::Method),
     FormatWith,
     Text,
     ZoneOf(bool),
     ZoneOfAlias,
+    AvailableZones,
     OffsetOfSeconds,
     OffsetOfParts(u32),
     Id(Class),
@@ -467,6 +532,7 @@ pub(super) enum Method {
     Custom(custom::Op),
     Rules(rules::Method),
     Transition(transitions::Method),
+    Rule(transition_rule::Method),
     OffsetValue(offset_values::Method),
     Clock(clock::Method),
 }
@@ -529,6 +595,7 @@ impl Method {
         (Chrono, "isBefore", CHRONO_COMPARE) => Self::Timeline(-1),
         (Chrono, "isAfter", CHRONO_COMPARE) => Self::Timeline(1),
         (Formatter, "format", FORMAT) => Self::Format,
+        (Formatter, "formatTo", "(Ljava/time/temporal/TemporalAccessor;Ljava/lang/Appendable;)V") => Self::FormatTo,
         (Formatter, "ofPattern", "(Ljava/lang/String;)Ljava/time/format/DateTimeFormatter;") => Self::Pattern(false),
         (Formatter, "ofPattern", "(Ljava/lang/String;Ljava/util/Locale;)Ljava/time/format/DateTimeFormatter;") => Self::Pattern(true),
         (Chronology, "getId" | "getCalendarType", GET_ID) => Self::Abstract,
@@ -549,7 +616,11 @@ impl Method {
         (Formatter, "ofLocalizedDateTime", LOCALIZED_FACTORY) => Self::Localized(formatters::Localized::Both),
         (Formatter, "ofLocalizedDateTime", "(Ljava/time/format/FormatStyle;Ljava/time/format/FormatStyle;)Ljava/time/format/DateTimeFormatter;") => Self::Localized(formatters::Localized::Pair),
         (FormatterBuilder,"getLocalizedDateTimePattern","(Ljava/time/format/FormatStyle;Ljava/time/format/FormatStyle;Ljava/time/chrono/Chronology;Ljava/util/Locale;)Ljava/lang/String;") => Self::Localized(formatters::Localized::Pattern),
+        (SignStyle, "values", "()[Ljava/time/format/SignStyle;") => Self::EnumValues,
+        (TimeDefinition, "values", "()[Ljava/time/zone/ZoneOffsetTransitionRule$TimeDefinition;") => Self::EnumValues,
+        (TimeDefinition, "valueOf", "(Ljava/lang/String;)Ljava/time/zone/ZoneOffsetTransitionRule$TimeDefinition;") => Self::EnumValueOf,
         (ResolverStyle, "values", "()[Ljava/time/format/ResolverStyle;") => Self::EnumValues,
+        (SignStyle, "valueOf", "(Ljava/lang/String;)Ljava/time/format/SignStyle;") => Self::EnumValueOf,
         (ResolverStyle, "valueOf", "(Ljava/lang/String;)Ljava/time/format/ResolverStyle;") => Self::EnumValueOf,
         (Formatter, "withResolverStyle", "(Ljava/time/format/ResolverStyle;)Ljava/time/format/DateTimeFormatter;") => Self::Resolver(true),
         (Formatter, "getResolverStyle", "()Ljava/time/format/ResolverStyle;") => Self::Resolver(false),
@@ -566,6 +637,7 @@ impl Method {
         (ZoneOffset, "ofHours", OFFSET_TOTAL) => Self::OffsetOfParts(1),
         (ZoneOffset, "ofHoursMinutes", OFFSET_HM) => Self::OffsetOfParts(2),
         (ZoneOffset, "ofHoursMinutesSeconds", OFFSET_HMS) => Self::OffsetOfParts(3),
+        (ZoneId, "getAvailableZoneIds", "()Ljava/util/Set;") => Self::AvailableZones,
         (ZoneId, "getId", GET_ID) => Self::Abstract,
         (ZoneId, "getRules", GET_RULES) => Self::Abstract,
         (ZoneRegion | ZoneOffset, "getId", GET_ID) => Self::Id(kind),
@@ -585,6 +657,7 @@ impl Method {
             .or_else(|| {
                 arithmetic::Method::operation(class, name, descriptor).map(Self::Arithmetic)
             })
+            .or_else(|| transition_rule::Method::operation(class, name, descriptor).map(Self::Rule))
             .or_else(|| rules::Method::operation(class, name, descriptor).map(Self::Rules))
             .or_else(|| {
                 transitions::Method::operation(class, name, descriptor).map(Self::Transition)
@@ -594,6 +667,7 @@ impl Method {
             })
             .or_else(|| clock::Method::operation(class, name, descriptor).map(Self::Clock))
             .or_else(|| parsed::Method::operation(class, name, descriptor).map(Self::Parsed))
+            .or_else(|| decimal::Method::operation(class, name, descriptor).map(Self::Decimal))
             .or_else(|| builder::Method::operation(class, name, descriptor).map(Self::Builder))
     }
 
@@ -605,9 +679,11 @@ impl Method {
             .chain(arithmetic::Method::operation_signatures(class))
             .chain(rules::Method::operation_signatures(class))
             .chain(transitions::Method::operation_signatures(class))
+            .chain(transition_rule::Method::operation_signatures(class))
             .chain(offset_values::Method::operation_signatures(class))
             .chain(clock::Method::operation_signatures(class))
             .chain(parsed::Method::operation_signatures(class))
+            .chain(decimal::Method::operation_signatures(class))
             .chain(builder::Method::operation_signatures(class))
     }
 
@@ -627,6 +703,7 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if let Self::Decimal(method) = self { return method.access(); }
         if let Self::Calendar(method) = self {
             return method.access();
         }
@@ -642,6 +719,7 @@ impl Method {
         if let Self::Rules(method) = self {
             return method.access();
         }
+        if let Self::Rule(method) = self { return method.access(); }
         if let Self::Transition(method) = self {
             return method.access();
         }
@@ -666,6 +744,7 @@ impl Method {
                 | Self::Pattern(_)
                 | Self::ZoneOf(_)
                 | Self::ZoneOfAlias
+                | Self::AvailableZones
                 | Self::OffsetOfSeconds
                 | Self::OffsetOfParts(_) => STATIC,
                 Self::Abstract => ABSTRACT,
@@ -691,10 +770,12 @@ impl Method {
             Self::Adjust(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Arithmetic(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Rules(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Rule(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Transition(method) => locals = method.emit(class, linker, &mut code)?,
             Self::OffsetValue(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Clock(method) => locals = method.emit(kind, class, linker, &mut code)?,
             Self::Parsed(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Decimal(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Builder(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Abstract => code.push(W::Unreachable),
             Self::Parse(formatter) => {
@@ -746,6 +827,10 @@ impl Method {
                 )?;
             }
             Self::Format => format(class, linker, &mut locals, &mut code)?,
+            Self::FormatTo => {
+                locals.extend([PAYLOAD; 2]);
+                format_to(class, linker, &mut code)?;
+            }
             Self::Pattern(locale) => {
                 formatters::of_pattern(locale, linker, &mut locals, &mut code)?
             }
@@ -754,18 +839,10 @@ impl Method {
             }
             Self::Localized(style) => locals = style.emit(linker, &mut code)?,
             Self::Display => {
-                code.extend([
-                    W::LocalGet(0),
-                    W::RefTestNonNull(HeapType::Concrete(
-                        linker.classes.load_builtin(IsoChronology.builtin()),
-                    )),
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    W::LocalGet(0),
-                    W::Call(virtual_call(Chronology.builtin(), "getId", GET_ID, linker)?),
-                    W::Return,
-                    W::End,
-                ]);
+                locals.extend([ValType::I32, PAYLOAD]);
+                require_nonnull(1, "textStyle", linker, &mut code);
+                require_nonnull(2, "locale", linker, &mut code);
+                chronology::display_label(linker, &mut code)?;
                 display_name(Chronology.builtin(), linker, &mut code)?;
             }
             Self::Standalone => {
@@ -824,6 +901,40 @@ impl Method {
                 render(1, 2, linker, &mut locals, &mut code);
             }
             Self::ZoneOf(offset_only) => zone_of(offset_only, linker, &mut locals, &mut code)?,
+            Self::AvailableZones => {
+                let set = Builtin::Collections(super::collections::Class::HashSet);
+                let ty = linker.builtin_instance(set);
+                let init = linker
+                    .construct(
+                        class,
+                        &crate::java::classfile::MethodRef {
+                            class: set.name().into(),
+                            name: "<init>".into(),
+                            descriptor: "(Ljava/util/Collection;)V".into(),
+                        },
+                        ty,
+                        ty,
+                    )?
+                    .expect("HashSet copy constructor");
+                locals.push(PAYLOAD);
+                code.extend([W::StructNewDefault(ty), W::LocalTee(0)]);
+                super::legacy_time_zone::available_ids(
+                    crate::wasm::archive_runtime::legacy_time_zone::REGION_IDS,
+                    linker,
+                    &mut code,
+                )?;
+                code.extend([
+                    W::Call(instant::static_call(
+                        class,
+                        Builtin::Streams(super::streams::Class::Arrays),
+                        "asList",
+                        "([Ljava/lang/Object;)Ljava/util/List;",
+                        linker,
+                    )?),
+                    W::Call(init),
+                    W::LocalGet(0),
+                ]);
+            }
             Self::ZoneOfAlias => {
                 short_ids::resolve(class, linker, &mut code)?;
                 locals.push(PAYLOAD);
@@ -937,21 +1048,29 @@ pub(super) fn display_name<R: Read + Seek>(
 ) -> Result<()> {
     let kind = match owner {
         Builtin::LocalDate(local_date::Class::Era) => abi::TEXT_ERA,
+        Builtin::LocalDate(local_date::Class::JapaneseEra) => abi::TEXT_JAPANESE,
+        Builtin::LocalDate(local_date::Class::MinguoEra) => abi::TEXT_MINGUO,
+        Builtin::LocalDate(local_date::Class::ThaiBuddhistEra) => abi::TEXT_THAI,
+        Builtin::LocalDate(local_date::Class::HijrahEra) => abi::TEXT_HIJRAH,
         Builtin::LocalDate(local_date::Class::Month) => abi::TEXT_MONTH,
         Builtin::LocalDate(local_date::Class::DayOfWeek) => abi::TEXT_DAY,
         _ => abi::TEXT_ISO,
     };
-    require_nonnull(1, "textStyle", linker, code);
-    require_nonnull(2, "locale", linker, code);
+    if owner != Chronology.builtin() {
+        require_nonnull(1, "textStyle", linker, code);
+        require_nonnull(2, "locale", linker, code);
+    }
     let locale = linker
         .classes
         .load_builtin(Builtin::Collections(super::collections::Class::Locale));
     code.extend([W::LocalGet(2), cast(locale)]);
     empty_chars(linker, code)?;
-    code.extend([
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::I32Const(kind),
-    ]);
+    code.push(W::I32Const(i32::from(linker.classes.target_release())));
+    code.push(if owner == Chronology.builtin() {
+        W::LocalGet(3)
+    } else {
+        W::I32Const(kind)
+    });
     field(linker.classes.load_builtin(TextStyle.builtin()), 1, 1, code);
     if kind == abi::TEXT_ISO {
         code.push(W::I32Const(0));
@@ -968,7 +1087,7 @@ pub(super) fn display_name<R: Read + Seek>(
     Ok(())
 }
 
-fn require_nonnull<R: Read + Seek>(
+pub(super) fn require_nonnull<R: Read + Seek>(
     local: u32,
     label: &str,
     linker: &mut Linker<R>,
@@ -1162,7 +1281,7 @@ pub(super) fn partial_from<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    use local_date::Class::{MonthDay, Year, YearMonth};
+    use local_date::Class::{Month, MonthDay, Year, YearMonth};
     require_nonnull(0, "temporal", linker, code);
     code.extend([
         W::LocalGet(0),
@@ -1202,6 +1321,7 @@ pub(super) fn partial_from<R: Read + Seek>(
         W::LocalSet(1),
     ]);
     let fields: &[&str] = match target {
+        Builtin::LocalDate(Month) => &["MONTH_OF_YEAR"],
         Builtin::LocalDate(Year) => &["YEAR"],
         Builtin::LocalDate(YearMonth) => &["YEAR", "MONTH_OF_YEAR"],
         Builtin::LocalDate(MonthDay) => &["MONTH_OF_YEAR", "DAY_OF_MONTH"],
@@ -1344,7 +1464,7 @@ fn parse<R: Read + Seek>(
     field(string, 0, text, code);
     code.push(W::RefCastNonNull(ARRAY_HEAP));
     if with_formatter {
-        formatters::parse_input(1, linker, code)?;
+        formatters::parse_input(1, None, linker, code)?;
     } else {
         code.push(W::I32Const(abi::ISO_ZONED));
     }
@@ -1640,6 +1760,56 @@ fn formatter_input<R: Read + Seek>(
         W::End,
         W::RefCastNullable(ARRAY_HEAP),
     ]);
+    Ok(())
+}
+
+fn format_to<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const BUFFER: u32 = 3;
+    const ERROR: u32 = 4;
+    require_nonnull(1, "temporal", linker, code);
+    require_nonnull(2, "appendable", linker, code);
+    // The destination can observe the type and number of append calls.
+    // Finish rendering before calling application code.
+    exceptions::open_catch(code);
+    code.push(W::LocalGet(2));
+    super::formatter::new_builder(class, BUFFER, linker, code)?;
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(virtual_call(Formatter.builtin(), "format", FORMAT, linker)?),
+        W::Call(virtual_call(
+            Builtin::StringBuilder, "append",
+            "(Ljava/lang/String;)Ljava/lang/StringBuilder;", linker,
+        )?),
+        W::Call(virtual_call(
+            super::formatter::APPENDABLE, "append",
+            "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;", linker,
+        )?),
+        W::Drop,
+        W::Return,
+    ]);
+    exceptions::close_catch(code);
+    code.extend([
+        W::LocalTee(ERROR),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::IOException))),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(ERROR),
+        W::Throw(TAG),
+        W::End,
+        W::LocalGet(ERROR),
+        W::Call(virtual_call(Builtin::Throwable, "getMessage", GET_ID, linker)?),
+        W::LocalSet(BUFFER),
+    ]);
+    code.extend(exceptions::new_throwable(
+        linker.exception(Builtin::DateTimeException),
+        W::LocalGet(ERROR), W::LocalGet(BUFFER), true,
+    ));
+    code.push(W::Throw(TAG));
     Ok(())
 }
 

@@ -27,6 +27,8 @@ pub(super) struct Rules {
     id: Vec<u16>,
     pub(super) zone: TimeZone,
     pub(super) adjustment: i32,
+    // The profile and host may use different releases of the IANA database.
+    profile_raw: Option<i32>,
 }
 
 impl Rules {
@@ -39,6 +41,7 @@ impl Rules {
             id: id.encode_utf16().collect(),
             zone,
             adjustment: 0,
+            profile_raw: None,
         }
     }
 
@@ -86,7 +89,9 @@ impl Rules {
     }
 
     pub(super) fn raw_offset(&self) -> i32 {
-        (self.offset_info(Timestamp::now()).0 as i32).wrapping_add(self.adjustment)
+        self.profile_raw
+            .unwrap_or_else(|| self.offset_info(Timestamp::now()).0 as i32)
+            .wrapping_add(self.adjustment)
     }
 
     pub(super) fn offsets(&self, time: i64) -> [i64; 2] {
@@ -248,10 +253,79 @@ fn get_default(runtime: &mut Runtime) -> Rules {
     rules
 }
 
+// tools/zone-ids.py records the legacy raw offset separately from the
+// region's offset at a particular instant. The latter can include DST.
+struct ZoneEntry {
+    id: &'static str,
+    alias: bool,
+    raw: i32,
+}
+
+fn profile(release: i32) -> &'static [ZoneEntry] {
+    use std::sync::OnceLock;
+    static PROFILES: [OnceLock<Vec<ZoneEntry>>; 5] = [const { OnceLock::new() }; 5];
+    let Some(index) = [8, 11, 17, 21, 25].iter().position(|v| *v == release) else {
+        return &[];
+    };
+    PROFILES[index].get_or_init(|| {
+        let release = release.to_string();
+        let mut entries = Vec::new();
+        for row in include_str!("../../runtime_data/zone-ids.txt").lines() {
+            let mut fields = row.split_ascii_whitespace();
+            let alias = fields.next() == Some("alias");
+            let raw = fields.next().unwrap().parse().expect("zone offset");
+            if fields.next().unwrap().split(',').any(|v| v == release) {
+                entries.extend(fields.map(|id| ZoneEntry { id, alias, raw }));
+            }
+        }
+        entries.sort_unstable_by_key(|entry| entry.id);
+        entries
+    })
+}
+
+fn available_ids(release: i32, mode: i32, offset: i32) -> Vec<Vec<u16>> {
+    let entries = profile(release);
+    let mut ids: Vec<_> = entries
+        .iter()
+        .filter(|entry| match mode {
+            abi::REGION_IDS => !entry.alias,
+            abi::BY_RAW_OFFSET => entry.raw == offset,
+            _ => !entry.alias,
+        })
+        .collect();
+    // The unfiltered legacy array appends short IDs after the regions.
+    // Offset queries instead sort aliases and regions together.
+    if mode == abi::ALL_IDS {
+        ids.extend(entries.iter().filter(|entry| entry.alias));
+    }
+    ids.into_iter()
+        .map(|entry| entry.id.encode_utf16().collect())
+        .collect()
+}
+
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::LegacyZoneIds.name(),
+        |mut caller: Caller<'_, T>,
+         release: i32,
+         mode: i32,
+         offset: i32,
+         chars: GuestArray,
+         array: GuestArray,
+         string: Rooted<wasmtime::StructRef>| {
+            super::command_line::strings(
+                &mut caller,
+                chars,
+                array,
+                string,
+                available_ids(release, mode, offset),
+            )
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::LegacyZoneNew.name(),
@@ -259,7 +333,9 @@ pub(super) fn link<T: 'static>(
               input: GuestArray,
               mode: i32|
               -> Result<(GuestArray, Handle)> {
-            let value = if mode == abi::DEFAULT {
+            let entries = profile(mode >> abi::RELEASE_SHIFT);
+            let mode = mode & 0xff;
+            let mut value = if mode == abi::DEFAULT {
                 get_default(runtime(caller.data_mut()))
             } else {
                 let mut text = String::from_utf16_lossy(&units(&mut caller, &input)?);
@@ -272,6 +348,12 @@ pub(super) fn link<T: 'static>(
                 }
                 lookup(&text)
             };
+            if value.profile_raw.is_none() && !entries.is_empty() {
+                let id = String::from_utf16_lossy(&value.id);
+                if let Ok(i) = entries.binary_search_by_key(&id.as_str(), |e| e.id) {
+                    value.profile_raw = Some(entries[i].raw);
+                }
+            }
             let id = char_array(&mut caller, &input, value.id.iter().copied())?;
             let handle = ExternRef::new(&mut caller, Arc::new(Mutex::new(value)))?;
             Ok((id, handle))

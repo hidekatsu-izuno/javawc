@@ -17,7 +17,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     fmt, fs,
-    io::{Cursor, Read, Seek, SeekFrom, Write},
+    io::{Cursor, Read, Seek, Write},
     sync::Arc,
 };
 
@@ -130,9 +130,10 @@ impl UnitIndex {
         boot_nested: bool,
     ) -> Result<Arc<Self>> {
         let manifest = manifest(root, target.release())?;
-        let (entries, version_resources) = index(
+        let (entries, version_resources) = index_for_loader(
             root,
             u32::from(target.release()),
+            boot_nested,
             // Boot ManifestInfo tests for the presence of the attribute.
             // The standard JDK loader requires its value to be true.
             if boot_nested {
@@ -190,6 +191,8 @@ enum Dependency {
 pub struct BinaryArchive<R> {
     /// Preserve Java assertion bytecode for runtime selection.
     pub keep_assertions: bool,
+    /// Class selected by the launcher before application initialization.
+    pub(crate) system_loader: Option<String>,
     /// Additional roots for closed-world linking. None keeps the open-world ABI.
     pub(crate) native_classes: Option<Vec<String>>,
     /// Prefer the bundled OpenTelemetry API over identically named application classes.
@@ -211,6 +214,9 @@ pub struct BinaryArchive<R> {
     pub(crate) manifest_links: BTreeMap<String, Vec<String>>,
     automatic_module_name: Option<String>,
     outer_resources: Vec<Entry>,
+    // Key by physical index. Duplicate member names and launcher aliases
+    // must never substitute a different dependency's contents.
+    root_libraries: HashMap<usize, Bytes>,
     named_modules: BTreeMap<usize, ModuleDescriptor>,
     module_reads: HashMap<String, HashSet<String>>,
     resolved_system_modules: Option<HashSet<&'static str>>,
@@ -255,9 +261,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
             manifest_links: BTreeMap::new(),
             automatic_module_name,
             outer_resources: Vec::new(),
+            root_libraries: HashMap::new(),
             named_modules: BTreeMap::new(),
             module_reads: HashMap::new(),
             resolved_system_modules: None,
+            system_loader: None,
             keep_assertions: false,
             native_classes: None,
             opentelemetry: false,
@@ -351,6 +359,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         } else {
             Vec::new()
         };
+        let system_loader = system.get("java.system.class.loader").cloned();
         let launch = match main_class.as_deref() {
             Some(
                 "org.springframework.boot.loader.launch.PropertiesLauncher"
@@ -399,6 +408,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
             library: None,
             jar_fragment: false,
         }];
+        let mut root_libraries = HashMap::new();
         let mut dependencies = Vec::with_capacity(libraries.len());
         for (index_in_root, path) in libraries {
             if path == prefix {
@@ -446,6 +456,9 @@ impl<R: Read + Seek> BinaryArchive<R> {
             let (mut unit, dependency) = library
                 .into_loader_unit(target, boot)
                 .with_context(|| format!("indexing nested JAR {path}"))?;
+            if let Dependency::Jar(jar) = &dependency {
+                root_libraries.insert(index_in_root, jar.clone().into_inner().into_inner());
+            }
             if path.starts_with(provided) {
                 unit.scope = Scope::Provided;
             }
@@ -495,9 +508,11 @@ impl<R: Read + Seek> BinaryArchive<R> {
             manifest_links: BTreeMap::new(),
             automatic_module_name,
             outer_resources,
+            root_libraries,
             named_modules: BTreeMap::new(),
             module_reads: HashMap::new(),
             resolved_system_modules: None,
+            system_loader,
             keep_assertions: false,
             native_classes: None,
             opentelemetry: false,
@@ -810,6 +825,33 @@ impl<R: Read + Seek> BinaryArchive<R> {
         resources
     }
 
+    pub(crate) fn root_library_resource(
+        &mut self,
+        entry: ResourceEntry,
+    ) -> Result<Option<(Bytes, bool, String)>> {
+        if entry.library.is_some() || entry.directory_alias {
+            return Ok(None);
+        }
+        let Some(bytes) = self.root_libraries.get(&entry.index).cloned() else {
+            return Ok(None);
+        };
+        let (stored, name) = {
+            let file = self
+                .root
+                .as_mut()
+                .expect("root archive")
+                .by_index(entry.index)?;
+            (
+                file.compression() == zip::CompressionMethod::Stored,
+                file.name()?.into_owned(),
+            )
+        };
+        // The indexer read through EOF and checked the ZIP CRC. The outer
+        // manifest authenticates the original bytes before virtualization.
+        self.verify_member(None, &name, &bytes)?;
+        Ok(Some((bytes, stored, name)))
+    }
+
     pub(crate) fn read_resource(
         &mut self,
         entry: ResourceEntry,
@@ -892,28 +934,37 @@ impl<R: Read + Seek> BinaryArchive<R> {
                     continue;
                 }
                 let (body, _, _) = self.read_raw_resource(entry)?;
-                let digest = openssl::sha::sha256(&body);
-                if let Some(library) = entry.library {
-                    crate::wasm::split::mark_unit(library + 1, digest);
-                }
-                if included.insert(digest)
-                    && let Err(error) = pack.link(&digest, &body, true)
-                {
-                    // No class can bind a header-only resource. Keep image encoder
-                    // failures visible for all complete declarations.
-                    if super::classfile::bound_declaration_stub(&body)?.len() > 8 {
-                        return Err(error);
-                    }
-                }
+                link_body(pack, &mut included, entry.library, &body)?;
+            }
+        }
+        // Name lookup above picks the last copy. JarFile.entries() can also
+        // expose earlier declarations, each with its own implementation digest.
+        let root = self.root.as_ref().expect("root archive");
+        if root.has_duplicate_names() {
+            let selected = selected_classes(root)?;
+            self.load_signatures(None)?;
+            let plan = self.signing.get(&None).and_then(Option::as_ref);
+            with_archive_reader(&mut self.root, |input| {
+                pack_shadowed_classes(input, &selected, None, plan, pack, &mut included)
+            })?;
+        }
+        for index in 0..self.dependencies.len() {
+            if let Dependency::Jar(jar) = &self.dependencies[index]
+                && jar.has_duplicate_names()
+            {
+                let selected = selected_classes(jar)?;
+                let input = jar.clone().into_inner();
+                self.load_signatures(Some(index))?;
+                let plan = self.signing.get(&Some(index)).and_then(Option::as_ref);
+                pack_shadowed_classes(input, &selected, Some(index), plan, pack, &mut included)?;
             }
         }
         Ok(())
     }
 
     pub(crate) fn linkage_namespace(&mut self) -> Result<[u8; 32]> {
-        let mut input = self.root.take().expect("root archive").into_inner();
-        let digest = (|| -> std::io::Result<_> {
-            input.seek(SeekFrom::Start(0))?;
+        with_archive_reader(&mut self.root, |input| {
+            input.rewind()?;
             let mut digest = openssl::sha::Sha256::new();
             let mut buffer = [0; 16384];
             loop {
@@ -923,9 +974,8 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 }
                 digest.update(&buffer[..count]);
             }
-        })();
-        self.root = Some(ZipArchive::new(input).context("reopening the application archive")?);
-        Ok(digest.context("hashing the application archive for Wasm class linkage")?)
+        })
+        .context("hashing the application archive for Wasm class linkage")
     }
 
     pub(crate) fn resource_is_multi_release(&self, entry: ResourceEntry) -> bool {
@@ -1002,12 +1052,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
     ) -> Result<Vec<(Option<String>, i64)>> {
         // Pack each view immediately so the root and all generated directory
         // ZIPs never have to coexist in memory.
-        let bytes = crate::wasm::archive_runtime::resources::virtualize_root(
-            self.root.as_mut().expect("root archive"),
-        )
-        .context("building the root JAR resource view")?;
-        let mut archives = vec![(None, pack.virtual_jar(&bytes)?)];
-        drop(bytes);
+        let key = pack
+            .root_jar(&mut self.root)
+            .context("building the root JAR resource view")?;
+        let mut archives = vec![(None, key)];
         for unit in &self.units {
             if !matches!(self.kind, Kind::SpringBootJar | Kind::SpringBootWar) {
                 break;
@@ -1324,12 +1372,25 @@ fn library_candidate(name: &str, prefix: &str, kind: Kind) -> bool {
     }
 }
 
+use crate::wasm::archive_runtime::jar_manifest::VersionedDirectories;
+
 fn index<R: Read + Seek>(
     archive: &ZipArchive<R>,
     target: u32,
     mr: bool,
     select: impl for<'a> Fn(&'a str) -> Option<&'a str>,
 ) -> Result<(Vec<Entry>, Vec<Entry>)> {
+    index_for_loader(archive, target, false, mr, select)
+}
+
+fn index_for_loader<R: Read + Seek>(
+    archive: &ZipArchive<R>,
+    target: u32,
+    boot_nested: bool,
+    mr: bool,
+    select: impl for<'a> Fn(&'a str) -> Option<&'a str>,
+) -> Result<(Vec<Entry>, Vec<Entry>)> {
+    let directories = VersionedDirectories::for_loader(target, boot_nested);
     let mut versions = Vec::new();
     let mut selected = Vec::new();
     let mut file_versions = HashSet::new();
@@ -1341,7 +1402,7 @@ fn index<R: Read + Seek>(
         // Explicit version paths bypass release selection, including on Java 8.
         let entries = if let Some(rest) = path.strip_prefix("META-INF/versions/") {
             if mr
-                && matches!(target, 17 | 21)
+                && directories == VersionedDirectories::WithFiles
                 && !path.ends_with('/')
                 && let Some((number, _)) = rest.split_once('/')
                 && !file_versions.contains(number)
@@ -1360,12 +1421,14 @@ fn index<R: Read + Seek>(
         });
     }
     sort_entries(&mut versions);
-    // OpenJDK 17 and 21 only consider releases containing at least one file.
+    // Boot and OpenJDK 17/21 discover releases from files, not directories.
     // Select after reading the central directory so member order is irrelevant.
     if mr && target >= 9 {
         let mut overrides = HashMap::new();
         for entry in &versions {
-            let Some((name, release)) = effective_path(&entry.name, target, &file_versions) else {
+            let Some((name, release)) =
+                effective_path(&entry.name, target, directories, &file_versions)
+            else {
                 continue;
             };
             let current = overrides.entry(name).or_insert((release, entry));
@@ -1401,6 +1464,7 @@ fn sort_entries(entries: &mut Vec<Entry>) {
 fn effective_path<'a>(
     path: &'a str,
     target: u32,
+    directories: VersionedDirectories,
     file_versions: &HashSet<String>,
 ) -> Option<(&'a str, u32)> {
     let (number, name) = path.strip_prefix("META-INF/versions/")?.split_once('/')?;
@@ -1410,11 +1474,86 @@ fn effective_path<'a>(
         || !number.bytes().all(|byte| byte.is_ascii_digit())
         || name.is_empty()
         || name.starts_with("META-INF/")
-        || (name.ends_with('/') && (target >= 25 || target > 11 && !file_versions.contains(number)))
+        || (name.ends_with('/')
+            && match directories {
+                VersionedDirectories::All => false,
+                VersionedDirectories::WithFiles => !file_versions.contains(number),
+                VersionedDirectories::None => true,
+            })
     {
         return None;
     }
     Some((name, release))
+}
+
+// ZipArchive owns its reader. Restore the name index even when processing
+// the physical records fails so the caller can still use the deployment.
+pub(crate) fn with_archive_reader<R: Read + Seek, T>(
+    root: &mut Option<ZipArchive<R>>,
+    visit: impl FnOnce(&mut R) -> Result<T>,
+) -> Result<T> {
+    let mut input = root.take().expect("root archive").into_inner();
+    let result = visit(&mut input);
+    *root = Some(ZipArchive::new(input).context("reopening the application archive")?);
+    result
+}
+
+fn selected_classes<R: Read + Seek>(jar: &ZipArchive<R>) -> Result<HashSet<u64>> {
+    let mut offsets = HashSet::new();
+    for (index, name) in jar.file_names_raw().enumerate() {
+        if name.ends_with(b".class") {
+            offsets.insert(jar.by_index_data(index)?.central_header_start());
+        }
+    }
+    Ok(offsets)
+}
+
+fn pack_shadowed_classes<R: Read + Seek>(
+    input: R,
+    selected: &HashSet<u64>,
+    library: Option<usize>,
+    plan: Option<&super::jar_signing::Plan>,
+    pack: &mut crate::wasm::archive_runtime::resources::Builder,
+    included: &mut HashSet<[u8; 32]>,
+) -> Result<()> {
+    let mut archive = zip::unstable::read::ZipIterable::try_new(input, Default::default())?;
+    let files = archive.files()?;
+    while let Some(entry) = files.next() {
+        let entry = entry?;
+        if !entry.name_raw().ends_with(b".class")
+            || selected.contains(&entry.central_header_start())
+        {
+            continue;
+        }
+        let name = entry.name()?.into_owned();
+        let mut file = entry.with_reader(files.reader_mut(), zip::ZipReadOptions::new())?;
+        let body = read_all(&mut file)?;
+        signatures::verify_member_bytes(plan, &name, &body)?;
+        link_body(pack, included, library, &body)?;
+    }
+    Ok(())
+}
+
+fn link_body(
+    pack: &mut crate::wasm::archive_runtime::resources::Builder,
+    included: &mut HashSet<[u8; 32]>,
+    library: Option<usize>,
+    body: &[u8],
+) -> Result<()> {
+    let digest = openssl::sha::sha256(body);
+    if let Some(library) = library {
+        crate::wasm::split::mark_unit(library + 1, digest);
+    }
+    if included.insert(digest)
+        && let Err(error) = pack.link(&digest, body, true)
+    {
+        // No class can bind a header-only resource. Keep image encoder
+        // failures visible for all complete declarations.
+        if super::classfile::bound_declaration_stub(body)?.len() > 8 {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 fn read<R: Read + Seek>(archive: &mut ZipArchive<R>, index: usize) -> Result<Vec<u8>> {
@@ -1437,7 +1576,7 @@ pub(crate) fn resource_bytes(name: &str, bytes: Vec<u8>) -> Result<Vec<u8>> {
         super::classfile::bound_declaration_stub(&bytes)
             .with_context(|| format!("building a virtual class for {name}"))
     } else if crate::wasm::archive_runtime::resources::is_archive(name, &bytes) {
-        crate::wasm::archive_runtime::resources::virtualize(&bytes, false)
+        crate::wasm::archive_runtime::resources::virtualize(bytes)
     } else {
         Ok(bytes)
     }

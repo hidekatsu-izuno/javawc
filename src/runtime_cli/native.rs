@@ -17,12 +17,15 @@ pub(super) mod launch;
 #[cfg(not(feature = "compiler"))]
 pub use launch::Application;
 
-// The first three bytes describe the entry point and optional core services.
+// The first four bytes describe the entry point and optional core services.
 // Each remaining byte selects one element of archive::services.
 const SERVLET: usize = 0;
 const SYSTEM: usize = 1;
 const PROCESS_EXIT: usize = 2;
-const SERVICES: usize = 3;
+// Some archive imports need the command's inherited streams even if
+// the module never imports a WASI function directly.
+const COMMAND_HOST: usize = 3;
+const SERVICES: usize = 4;
 
 enum Helper<'a> {
     Registry,

@@ -171,6 +171,10 @@ impl Tree {
         }
     }
 
+    pub(super) fn copy_subtree_from(&mut self, source: &Tree, id: Id) -> Id {
+        self.restore(source.snapshot(id, true, true), false, false)
+    }
+
     pub(super) fn range_copy(&mut self, id: Id, deep: bool) -> Id {
         let records = self.snapshot(id, deep, true);
         self.restore(records, false, false)
@@ -181,6 +185,30 @@ impl Tree {
     }
 
     fn snapshot_inner(&self, root: Id, deep: bool, retain_ids: bool, validated: bool) -> Vec<Record> {
+        self.snapshot_excluding(root, deep, retain_ids, validated, None)
+    }
+
+    pub(super) fn copy_subtree_excluding(
+        &mut self,
+        source: &Tree,
+        root: Id,
+        omitted: &std::collections::HashSet<Id>,
+    ) -> Id {
+        if omitted.is_empty() {
+            return self.copy_subtree_from(source, root);
+        }
+        let records = source.snapshot_excluding(root, true, true, false, Some(omitted));
+        self.restore(records, false, false)
+    }
+
+    fn snapshot_excluding(
+        &self,
+        root: Id,
+        deep: bool,
+        retain_ids: bool,
+        validated: bool,
+        omitted: Option<&std::collections::HashSet<Id>>,
+    ) -> Vec<Record> {
         let mut records = Vec::new();
         let mut pending = vec![(root, Link::Root)];
         while let Some((id, link)) = pending.pop() {
@@ -198,7 +226,9 @@ impl Tree {
             if deep || entry.code() == doc::XML_ATTRIBUTE {
                 let mut child = entry.last;
                 while let Some(id) = child {
-                    pending.push((id, Link::Child(index)));
+                    if omitted.is_none_or(|excluded| !excluded.contains(&id)) {
+                        pending.push((id, Link::Child(index)));
+                    }
                     child = self.nodes[id].previous;
                 }
             }

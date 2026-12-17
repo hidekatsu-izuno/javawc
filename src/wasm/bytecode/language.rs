@@ -23,10 +23,12 @@ pub(super) mod module;
 pub(super) mod module_metadata;
 pub(super) mod module_reader;
 mod native_library;
+mod runtime_version;
 mod objects;
 pub(super) mod package;
 pub(super) mod predicate;
 pub(super) mod scoped;
+mod walker;
 pub(super) mod template;
 pub(super) mod var_handle;
 
@@ -55,6 +57,9 @@ pub(super) enum Class {
     ArchiveInstrumentation,
     ClassDefinition,
     CharacterSubset,
+    UnicodeBlock,
+    UnicodeScript,
+    Walker, WalkerOption, StackFrame, FrameImpl,
     ClassValue,
     FormatProcessor,
     Template,
@@ -72,6 +77,8 @@ pub(super) enum Class {
     Package,
     Module,
     ModuleLayer,
+    LayerController,
+    EmptyModuleFinder,
     Configuration,
     ResolvedModule,
     ModuleReference,
@@ -148,6 +155,9 @@ impl Class {
         Self::ArchiveInstrumentation,
         Self::ClassDefinition,
         Self::CharacterSubset,
+        Self::UnicodeBlock,
+        Self::UnicodeScript,
+        Self::Walker, Self::WalkerOption, Self::StackFrame, Self::FrameImpl,
         Self::ClassValue,
         Self::FormatProcessor,
         Self::Template,
@@ -165,6 +175,8 @@ impl Class {
         Self::Package,
         Self::Module,
         Self::ModuleLayer,
+        Self::LayerController,
+        Self::EmptyModuleFinder,
         Self::Configuration,
         Self::ResolvedModule,
         Self::ModuleReference,
@@ -633,6 +645,12 @@ impl Class {
             }
             Self::ScopedValue => "java/lang/ScopedValue",
             Self::ScopedCarrier => "java/lang/ScopedValue$Carrier",
+            Self::UnicodeBlock => "java/lang/Character$UnicodeBlock",
+            Self::Walker => "java/lang/StackWalker",
+            Self::WalkerOption => "java/lang/StackWalker$Option",
+            Self::StackFrame => "java/lang/StackWalker$StackFrame",
+            Self::FrameImpl => "javawc/internal/StackFrame",
+            Self::UnicodeScript => "java/lang/Character$UnicodeScript",
             Self::CharacterSubset => "java/lang/Character$Subset",
             Self::ClassValue => "java/lang/ClassValue",
             Self::ClassDefinition => "java/lang/instrument/ClassDefinition",
@@ -642,6 +660,8 @@ impl Class {
             Self::ExactConversionsSupport => "java/lang/runtime/ExactConversionsSupport",
             Self::Package => "java/lang/Package",
             Self::Module => "java/lang/Module",
+            Self::LayerController => "java/lang/ModuleLayer$Controller",
+            Self::EmptyModuleFinder => "javawc/internal/EmptyModuleFinder",
             Self::ModuleLayer => "java/lang/ModuleLayer",
             Self::Configuration => "java/lang/module/Configuration",
             Self::ResolvedModule => "java/lang/module/ResolvedModule",
@@ -714,6 +734,7 @@ pub(super) enum Method {
     },
     SequenceIsEmpty,
     SequenceStream(bool),
+    SequenceCompare,
     SequenceGetChars,
     CharCount,
     CodePointRange {
@@ -741,6 +762,8 @@ pub(super) enum Method {
     IntegerAbs {
         long: bool,
     },
+    Clamp(Primitive),
+    MultiplyFull,
     FloatingAbs {
         double: bool,
     },
@@ -777,6 +800,20 @@ pub(super) enum Method {
     },
     Template(template::Method),
     Scoped(scoped::Method),
+    Walker(walker::Method),
+    CharacterPoint { array: bool, before: bool, limited: bool },
+    CharacterWalk { array: bool, count: bool },
+    CharacterSpace,
+    CharacterReverse,
+    CharacterString,
+    CharacterName,
+    EnumDescriptor,
+    CharacterDescriptor,
+    CharacterCodePoint,
+    ScriptValues,
+    ScriptValueOf,
+    BlockLookup(bool),
+    ScriptLookup(bool),
     SubsetInit,
     SubsetName,
     SubsetEquals,
@@ -839,6 +876,7 @@ pub(super) enum Method {
     VersionComponent(u32),
     VersionParse,
     VersionToString,
+    VersionDetail(runtime_version::Action),
     GetProperty {
         default: bool,
     },
@@ -866,6 +904,21 @@ runtime_methods! {
     (Class::Math, "max", "(JJ)J") => Method::Max(Primitive::Long),
     (Class::Math, "max", "(FF)F") => Method::Max(Primitive::Float),
     (Class::Math, "max", "(DD)D") => Method::Max(Primitive::Double),
+    (Class::Math, "multiplyFull", "(II)J") => Method::MultiplyFull,
+    (Class::Math, "clamp", "(JII)I") => Method::Clamp(Primitive::Int),
+    (Class::Math, "clamp", "(JJJ)J") => Method::Clamp(Primitive::Long),
+    (Class::Math, "clamp", "(FFF)F") => Method::Clamp(Primitive::Float),
+    (Class::Math, "clamp", "(DDD)D") => Method::Clamp(Primitive::Double),
+    (Class::Math, "sin", "(D)D") => Method::Trigonometric(Import::MathSin),
+    (Class::Math, "cos", "(D)D") => Method::Trigonometric(Import::MathCos),
+    (Class::Math, "toDegrees", "(D)D") => Method::Angles(true),
+    (Class::Math, "toRadians", "(D)D") => Method::Angles(false),
+    (Class::Math, "pow", "(DD)D") => Method::FloatingBinary(Import::MathPow),
+    (Class::Math, "atan2", "(DD)D") => Method::FloatingBinary(Import::MathAtan2),
+    (Class::Math, "hypot", "(DD)D") => Method::FloatingBinary(Import::MathHypot),
+    (Class::Math, "IEEEremainder", "(DD)D") => Method::FloatingBinary(Import::MathRemainder),
+    (Class::Math, "scalb", "(DI)D") => Method::FloatingBinary(Import::MathScaleDouble),
+    (Class::Math, "scalb", "(FI)F") => Method::FloatingBinary(Import::MathScaleFloat),
     (Class::Math, "abs", "(I)I" | "(J)J") => Method::IntegerAbs { long: descriptor == "(J)J" },
     (Class::Math, "abs", "(F)F" | "(D)D") => Method::FloatingAbs { double: descriptor == "(D)D" },
     (Class::Math, "random", "()D") => Method::Random,
@@ -892,6 +945,14 @@ impl Method {
     const CHARACTER_QUERIES: &[(&str, &[&str], crate::java::identifier::CharacterProperty)] = {
         use crate::java::identifier::CharacterProperty::*;
         &[
+            ("isJavaLetter", &["(C)Z"], IsJavaIdentifierStart),
+            ("isJavaLetterOrDigit", &["(C)Z"], IsJavaIdentifierPart),
+            ("isEmoji", &["(I)Z"], Emoji),
+            ("isEmojiPresentation", &["(I)Z"], EmojiPresentation),
+            ("isEmojiModifier", &["(I)Z"], EmojiModifier),
+            ("isEmojiModifierBase", &["(I)Z"], EmojiModifierBase),
+            ("isEmojiComponent", &["(I)Z"], EmojiComponent),
+            ("isExtendedPictographic", &["(I)Z"], ExtendedPictographic),
             ("isDigit", &["(C)Z", "(I)Z"], IsDigit),
             ("isDefined", &["(C)Z", "(I)Z"], IsDefined),
             ("isLetter", &["(C)Z", "(I)Z"], IsLetter),
@@ -924,6 +985,26 @@ impl Method {
         ]
     };
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
+        (Builtin::Language(Class::UnicodeScript), "values", "()[Ljava/lang/Character$UnicodeScript;", Self::ScriptValues),
+        (Builtin::Language(Class::UnicodeScript), "valueOf", "(Ljava/lang/String;)Ljava/lang/Character$UnicodeScript;", Self::ScriptValueOf),
+        (Builtin::Wrapper(Primitive::Char), "describeConstable", "()Ljava/util/Optional;", Self::CharacterDescriptor),
+        (Builtin::Wrapper(Primitive::Char), "getName", "(I)Ljava/lang/String;", Self::CharacterName),
+        (Builtin::Wrapper(Primitive::Char), "codePointOf", "(Ljava/lang/String;)I", Self::CharacterCodePoint),
+        (Builtin::Wrapper(Primitive::Char), "codePointAt", "(Ljava/lang/CharSequence;I)I", Self::CharacterPoint {array:false,before:false,limited:false}),
+        (Builtin::Wrapper(Primitive::Char), "codePointBefore", "(Ljava/lang/CharSequence;I)I", Self::CharacterPoint {array:false,before:true,limited:false}),
+        (Builtin::Wrapper(Primitive::Char), "codePointBefore", "([CI)I", Self::CharacterPoint {array:true,before:true,limited:false}),
+        (Builtin::Wrapper(Primitive::Char), "codePointBefore", "([CII)I", Self::CharacterPoint {array:true,before:true,limited:true}),
+        (Builtin::Wrapper(Primitive::Char), "codePointCount", "(Ljava/lang/CharSequence;II)I", Self::CharacterWalk {array:false,count:true}),
+        (Builtin::Wrapper(Primitive::Char), "offsetByCodePoints", "(Ljava/lang/CharSequence;II)I", Self::CharacterWalk {array:false,count:false}),
+        (Builtin::Wrapper(Primitive::Char), "offsetByCodePoints", "([CIIII)I", Self::CharacterWalk {array:true,count:false}),
+        (Builtin::Wrapper(Primitive::Char), "reverseBytes", "(C)C", Self::CharacterReverse),
+        (Builtin::Wrapper(Primitive::Char), "isSpace", "(C)Z", Self::CharacterSpace),
+        (Builtin::Wrapper(Primitive::Char), "toString", "(I)Ljava/lang/String;", Self::CharacterString),
+        (Builtin::Language(Class::UnicodeBlock), "forName", "(Ljava/lang/String;)Ljava/lang/Character$UnicodeBlock;", Self::BlockLookup(true)),
+        (Builtin::Language(Class::UnicodeScript), "forName", "(Ljava/lang/String;)Ljava/lang/Character$UnicodeScript;", Self::ScriptLookup(true)),
+        (Builtin::Language(Class::UnicodeBlock), "of", "(I)Ljava/lang/Character$UnicodeBlock;", Self::BlockLookup(false)),
+        (Builtin::Language(Class::UnicodeBlock), "of", "(C)Ljava/lang/Character$UnicodeBlock;", Self::BlockLookup(false)),
+        (Builtin::Language(Class::UnicodeScript), "of", "(I)Ljava/lang/Character$UnicodeScript;", Self::ScriptLookup(false)),
         (
             Builtin::Language(Class::CharacterSubset),
             "<init>",
@@ -1001,48 +1082,6 @@ impl Method {
             "transform",
             TRANSFORM_MODULE_CLASS,
             Self::TransformClass { module: true },
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "sin",
-            "(D)D",
-            Self::Trigonometric(Import::MathSin),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "cos",
-            "(D)D",
-            Self::Trigonometric(Import::MathCos),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "pow",
-            "(DD)D",
-            Self::FloatingBinary(Import::MathPow),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "atan2",
-            "(DD)D",
-            Self::FloatingBinary(Import::MathAtan2),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "hypot",
-            "(DD)D",
-            Self::FloatingBinary(Import::MathHypot),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "toDegrees",
-            "(D)D",
-            Self::Angles(true),
-        ),
-        (
-            Builtin::Language(Class::Math),
-            "toRadians",
-            "(D)D",
-            Self::Angles(false),
         ),
         (
             Builtin::Wrapper(Primitive::Char),
@@ -1123,6 +1162,22 @@ impl Method {
             "()Ljava/lang/ModuleLayer;",
             Self::ModuleLayer(layer::Method::GetLayer),
         ),
+        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/function/Function;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:true})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Define{associated:false,mapping:false})),
+        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(false))),
+        (Builtin::Language(Class::ModuleLayer), "defineModules", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/util/function/Function;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:true})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithOneLoader", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false})),
+        (Builtin::Language(Class::ModuleLayer), "defineModulesWithManyLoaders", "(Ljava/lang/module/Configuration;Ljava/util/List;Ljava/lang/ClassLoader;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Define{associated:true,mapping:false})),
+        (Builtin::Language(Class::Configuration), "resolve", "(Ljava/lang/module/ModuleFinder;Ljava/util/List;Ljava/lang/module/ModuleFinder;Ljava/util/Collection;)Ljava/lang/module/Configuration;", Self::ModuleLayer(layer::Method::Resolve(true))),
+        (Builtin::Language(Class::LayerController), "layer", "()Ljava/lang/ModuleLayer;", Self::ModuleLayer(layer::Method::Controlled)),
+        (Builtin::Language(Class::LayerController), "addReads", "(Ljava/lang/Module;Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Change(module::Update::Read))),
+        (Builtin::Language(Class::LayerController), "addOpens", "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Change(module::Update::Open))),
+        (Builtin::Language(Class::LayerController), "addExports", "(Ljava/lang/Module;Ljava/lang/String;Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::Change(module::Update::Export))),
+        (Builtin::Language(Class::LayerController), "enableNativeAccess", "(Ljava/lang/Module;)Ljava/lang/ModuleLayer$Controller;", Self::ModuleLayer(layer::Method::EnableNative)),
+        (Builtin::Language(Class::ModuleFinder), "of", "([Ljava/nio/file/Path;)Ljava/lang/module/ModuleFinder;", Self::ModuleLayer(layer::Method::Finder)),
+        (Builtin::Language(Class::EmptyModuleFinder), "find", "(Ljava/lang/String;)Ljava/util/Optional;", Self::ModuleLayer(layer::Method::FindEmpty)),
+        (Builtin::Language(Class::EmptyModuleFinder), "findAll", "()Ljava/util/Set;", Self::ModuleLayer(layer::Method::AllEmpty)),
         (
             Builtin::Language(Class::ModuleLayer),
             "boot",
@@ -1723,6 +1778,12 @@ impl Method {
         ),
         (
             Builtin::Language(Class::CharSequence),
+            "compare",
+            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)I",
+            Self::SequenceCompare,
+        ),
+        (
+            Builtin::Language(Class::CharSequence),
             "getChars",
             "(II[CI)V",
             Self::SequenceGetChars,
@@ -2001,6 +2062,16 @@ impl Method {
             "()V",
             Self::RunFinalization { system: false },
         ),
+        (Builtin::Language(Class::RuntimeVersion), "version", "()Ljava/util/List;", Self::VersionDetail(runtime_version::Action::Numbers)),
+        (Builtin::Language(Class::RuntimeVersion), "pre", "()Ljava/util/Optional;", Self::VersionDetail(runtime_version::Action::Pre)),
+        (Builtin::Language(Class::RuntimeVersion), "build", "()Ljava/util/Optional;", Self::VersionDetail(runtime_version::Action::Build)),
+        (Builtin::Language(Class::RuntimeVersion), "optional", "()Ljava/util/Optional;", Self::VersionDetail(runtime_version::Action::Optional)),
+        (Builtin::Language(Class::RuntimeVersion), "compareTo", "(Ljava/lang/Runtime$Version;)I", Self::VersionDetail(runtime_version::Action::Compare)),
+        (Builtin::Language(Class::RuntimeVersion), "compareTo", "(Ljava/lang/Object;)I", Self::VersionDetail(runtime_version::Action::Bridge)),
+        (Builtin::Language(Class::RuntimeVersion), "compareToIgnoreOptional", "(Ljava/lang/Runtime$Version;)I", Self::VersionDetail(runtime_version::Action::Ignore)),
+        (Builtin::Language(Class::RuntimeVersion), "equals", "(Ljava/lang/Object;)Z", Self::VersionDetail(runtime_version::Action::Equal)),
+        (Builtin::Language(Class::RuntimeVersion), "equalsIgnoreOptional", "(Ljava/lang/Object;)Z", Self::VersionDetail(runtime_version::Action::EqualIgnore)),
+        (Builtin::Language(Class::RuntimeVersion), "hashCode", "()I", Self::VersionDetail(runtime_version::Action::Hash)),
         (
             Builtin::Language(Class::RuntimeVersion),
             "feature",
@@ -2084,6 +2155,9 @@ impl Method {
             && let Some(method) = template::Method::operation(class, name, descriptor)
         {
             return Some(Self::Template(method));
+        }
+        if let Builtin::Language(class @ (Class::Walker | Class::WalkerOption | Class::StackFrame | Class::FrameImpl)) = builtin {
+            return walker::Method::operation(class, name, descriptor).map(Self::Walker);
         }
         if let Builtin::Language(class @ (Class::ScopedValue | Class::ScopedCarrier)) = builtin {
             return scoped::Method::operation(class, name, descriptor).map(Self::Scoped);
@@ -2192,7 +2266,7 @@ impl Method {
         if builtin == Builtin::Language(Class::ExactConversionsSupport) {
             return exact::Conversion::find(name, descriptor).map(Self::ExactConversion);
         }
-        if builtin == Builtin::Language(Class::Math)
+        if matches!(builtin, Builtin::Language(Class::Math | Class::StrictMath))
             && descriptor == "(D)D"
             && let Some(&(_, operation)) = crate::wasm::archive_runtime::math::Unary::METHODS
                 .iter()
@@ -2265,6 +2339,7 @@ impl Method {
             .chain(predicate::Method::signatures(builtin))
             .chain(hex_format::Method::operation_signatures(builtin))
             .chain(scoped::Method::signatures(builtin))
+            .chain(walker::Method::signatures(builtin))
             .chain(template::Method::signatures(builtin))
             .chain(call_site::Method::signatures(builtin))
             .chain(method_handle::Method::signatures(builtin))
@@ -2360,7 +2435,7 @@ impl Method {
                 .flatten(),
             )
             .chain(
-                (builtin == Builtin::Language(Class::Math))
+                matches!(builtin, Builtin::Language(Class::Math | Class::StrictMath))
                     .then(|| {
                         crate::wasm::archive_runtime::math::Unary::METHODS
                             .into_iter()
@@ -2381,14 +2456,22 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::EnumDescriptor => 12,
+            Self::CharacterDescriptor => 15,
+            Self::CharacterString => 11,
+            Self::CharacterCodePoint => 9,
+            Self::CharacterQuery(property) if property as i32 >= crate::java::identifier::CharacterProperty::Emoji as i32 => 21,
             Self::Instrumentation { method, .. } => method.since(),
             Self::TransformClass { module: true } => 9,
             Self::ExactConversion(_) => 23,
             Self::HexFormat(_) => 17,
             Self::IntegerExact(method) => method.since(),
+            Self::Clamp(_) => 21,
+            Self::MultiplyFull => 9,
             Self::MultiplyHigh { signed: true } | Self::FusedMultiplyAdd { .. } => 9,
             Self::MultiplyHigh { signed: false } => 18,
             Self::SequenceIsEmpty => 15,
+            Self::SequenceCompare => 11,
             Self::SequenceGetChars => 24,
             Self::Lookup(method) => method.since(),
             Self::MethodType(method) => method.since(),
@@ -2400,12 +2483,15 @@ impl Method {
             Self::Management(method) => method.since(),
             Self::ModuleMetadata(module_metadata::Method::AccessFlags)
             | Self::ModuleDirective(module_metadata::DirectiveMethod::AccessFlags(_)) => 20,
+            Self::ModuleLayer(layer::Method::EnableNative) => 22,
             Self::Template(_) | Self::ModuleNativeAccess => 21,
             Self::Scoped(method) => method.since(),
+            Self::Walker(method) => method.since(),
             Self::Objects(method) => method.since(),
             Self::Functional(_) => 8,
             Self::Predicate(method) => method.since(),
             Self::Version
+            | Self::VersionDetail(_)
             | Self::VersionParse
             | Self::VersionComponent(_)
             | Self::VersionToString
@@ -2433,6 +2519,9 @@ impl Method {
         } = self
         {
             return method.access(abstract_method);
+        }
+        if matches!(self, Self::ScriptLookup(true) | Self::BlockLookup(true)) {
+            return PUBLIC | STATIC | crate::java::classfile::FINAL;
         }
         if matches!(self, Self::SubsetInit) {
             return crate::java::classfile::PROTECTED;
@@ -2467,7 +2556,7 @@ impl Method {
                 Self::Predicate(method) => method.flags(),
                 Self::HexFormat(method) => method.flags(),
                 Self::ModuleLayer(layer::Method::Abstract) => ABSTRACT,
-                Self::ModuleLayer(layer::Method::Instance(_) | layer::Method::SystemFinder) => {
+                Self::ModuleLayer(layer::Method::Instance(_) | layer::Method::SystemFinder | layer::Method::Finder | layer::Method::Define { associated:true,.. } | layer::Method::Resolve(true)) => {
                     STATIC
                 }
                 Self::ModuleLayer(_) => 0,
@@ -2480,6 +2569,7 @@ impl Method {
                 Self::MethodType(method) => method.flags(),
                 Self::Template(method) => method.flags(),
                 Self::Scoped(method) => method.flags(),
+                Self::Walker(method) => method.flags(),
                 Self::CallSite(method) => method.flags(),
                 Self::MethodHandle(method) => method.flags(),
                 Self::Bootstrap(bootstraps::Method::Invoke) => {
@@ -2509,8 +2599,12 @@ impl Method {
                         0
                     }
                 }
+                Self::VersionDetail(runtime_version::Action::Bridge) => crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC,
+                Self::VersionDetail(_) => 0,
                 Self::Package(package::Method::Caller(_)) => STATIC,
-                Self::SequenceIsEmpty
+                Self::EnumDescriptor => crate::java::classfile::FINAL,
+                Self::CharacterDescriptor
+                | Self::SequenceIsEmpty
                 | Self::SequenceStream(_)
                 | Self::SequenceGetChars
                 | Self::VersionComponent(_)
@@ -2575,6 +2669,8 @@ impl Method {
                     W::Call(draw),
                 ]);
             }
+            Self::MultiplyFull => code.extend([W::LocalGet(0), W::I64ExtendI32S, W::LocalGet(1), W::I64ExtendI32S, W::I64Mul]),
+            Self::Clamp(ty) => math::clamp(ty,class,linker,&mut code)?,
             Self::Sqrt => code.extend([W::LocalGet(0), W::F64Sqrt]),
             Self::Floor => code.extend([W::LocalGet(0), W::F64Floor]),
             Self::Ceil => code.extend([W::LocalGet(0), W::F64Ceil]),
@@ -2606,6 +2702,132 @@ impl Method {
                     ));
                 } else {
                     locals = method.emit(class, linker, &mut code)?;
+                }
+            }
+            Self::CharacterPoint { array, before, limited } => {
+                locals = character::traversal::point(array, before, limited, linker, &mut code)?;
+            }
+            Self::CharacterWalk { array, count } => {
+                locals = character::traversal::walk(array, count, linker, &mut code)?;
+            }
+            Self::EnumDescriptor => {
+                super::class_file::constants::describe_enum(class, linker, &mut code)?;
+            }
+            Self::CharacterDescriptor => {
+                super::class_file::constants::character(class, linker, &mut code)?;
+            }
+            Self::CharacterName => {
+                character::validate_code_point(class, 0, linker, &mut code)?;
+                let chars = linker.classes.load("[C")?;
+                locals.push(PAYLOAD);
+                code.extend([
+                    W::LocalGet(0),
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(chars),
+                    W::Call(linker.import(Import::CharacterName)),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::RefNull(super::link::NULL_REF),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::RefCastNonNull(HeapType::Concrete(chars)),
+                    W::StructNew(linker.runtime_string()),
+                    W::End,
+                ]);
+            }
+            Self::CharacterCodePoint => {
+                super::documents::nonnull(0, linker, &mut code);
+                let chars = linker.classes.load("[C")?;
+                code.extend(standard::text(0, linker.runtime_string(), chars));
+                locals.push(ValType::I32);
+                code.extend([
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::CharacterCodePoint)),
+                    W::LocalTee(1),
+                    W::I32Const(-1),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                ]);
+                code.extend(exceptions::throw_new(linker.exception(Builtin::IllegalArgumentException)));
+                code.extend([W::End, W::LocalGet(1)]);
+            }
+            Self::CharacterString => {
+                character::to_chars(class, false, linker, &mut code)?;
+                let chars = linker.classes.load("[C")?;
+                code.extend([W::RefCastNonNull(HeapType::Concrete(chars)), W::StructNew(linker.runtime_string())]);
+            }
+            Self::CharacterReverse => code.extend([
+                W::LocalGet(0), W::I32Const(255), W::I32And, W::I32Const(8), W::I32Shl,
+                W::LocalGet(0), W::I32Const(8), W::I32ShrU, W::I32Or,
+            ]),
+            Self::CharacterSpace => {
+                code_point_range(0, 9, 10, &mut code);
+                code_point_range(0, 12, 13, &mut code);
+                code.extend([W::I32Or, W::LocalGet(0), W::I32Const(32), W::I32Eq, W::I32Or]);
+            }
+            Self::ScriptValues => super::enums::values(Builtin::Language(Class::UnicodeScript), linker, &mut code)?,
+            Self::ScriptValueOf => super::enums::value_of(Builtin::Language(Class::UnicodeScript), linker, &mut code),
+            Self::ScriptLookup(by_name) | Self::BlockLookup(by_name) => {
+                use crate::java::identifier::{block, script, CharacterProperty};
+                let release = linker.classes.target_release();
+                let is_block = matches!(self, Self::BlockLookup(_));
+                let (owner, names, lookup, property) = if is_block {
+                    (Class::UnicodeBlock, block::names(release), Import::UnicodeBlockName, CharacterProperty::UnicodeBlock)
+                } else {
+                    (Class::UnicodeScript, script::names(release), Import::UnicodeScriptName, CharacterProperty::UnicodeScript)
+                };
+                let builtin = Builtin::Language(owner);
+                code.push(W::Call(linker.initialize(class)));
+                for _ in names {
+                    code.push(W::Block(BlockType::Empty));
+                }
+                if by_name {
+                    super::documents::nonnull(0, linker, &mut code);
+                    let chars = linker.classes.load("[C")?;
+                    code.extend(standard::text(0, linker.runtime_string(), chars));
+                    code.extend([
+                        W::I32Const(i32::from(release)),
+                        W::Call(linker.import(lookup)),
+                    ]);
+                } else {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::I32Const(i32::from(release)),
+                        W::I32Const(property as i32),
+                        W::I32Const(0),
+                        W::Call(linker.import(Import::CharacterProperty)),
+                    ]);
+                }
+                code.extend([
+                    W::LocalTee(1),
+                    W::I32Const(-1),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                ]);
+                locals.push(ValType::I32);
+                code.extend(exceptions::throw_new(linker.exception(Builtin::IllegalArgumentException)));
+                code.push(W::End);
+                if is_block && !by_name {
+                    code.extend([
+                        W::LocalGet(1), W::I32Const(-2), W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::RefNull(super::link::NULL_REF),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                code.extend([
+                    W::LocalGet(1),
+                    W::BrTable(std::borrow::Cow::Owned((0..names.len() as u32).collect()), 0),
+                ]);
+                for &name in names {
+                    code.extend([
+                        W::End,
+                        W::GlobalGet(linker.object_constant(builtin, name).index),
+                        W::Return,
+                    ]);
                 }
             }
             Self::SubsetInit => {
@@ -2676,9 +2898,20 @@ impl Method {
                 ]);
             }
             Self::Trigonometric(import) => {
+                let import = if linker.classes.builtin(class) == Some(Builtin::Language(Class::StrictMath)) {
+                    match import { Import::MathSin => Import::StrictSin, _ => Import::StrictCos }
+                } else { import };
                 code.extend([W::LocalGet(0), W::Call(linker.import(import))])
             }
             Self::FloatingBinary(operation) => {
+                let operation = if linker.classes.builtin(class) == Some(Builtin::Language(Class::StrictMath)) {
+                    match operation {
+                        Import::MathPow => Import::StrictPow,
+                        Import::MathAtan2 => Import::StrictAtan2,
+                        Import::MathHypot => Import::StrictHypot,
+                        other => other,
+                    }
+                } else { operation };
                 code.extend([
                     W::LocalGet(0),
                     W::LocalGet(1),
@@ -2686,10 +2919,13 @@ impl Method {
                 ]);
             }
             Self::FloatingUnary(operation) => {
+                let import = if linker.classes.builtin(class) == Some(Builtin::Language(Class::StrictMath)) {
+                    Import::StrictUnary
+                } else { Import::MathUnary };
                 code.extend([
                     W::LocalGet(0),
                     W::I32Const(operation as i32),
-                    W::Call(linker.import(Import::MathUnary)),
+                    W::Call(linker.import(import)),
                 ]);
             }
             Self::Angles(degrees) => {
@@ -2717,6 +2953,7 @@ impl Method {
             Self::Lookup(method) => locals = method.emit(class, linker, &mut code)?,
             Self::MethodType(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Template(method) => locals = method.emit(class, linker, &mut code)?,
+            Self::Walker(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Scoped(method) => locals = method.emit(linker, &mut code)?,
             Self::CallSite(method) => locals = method.emit(linker, &mut code)?,
             Self::MethodHandle(method) => locals = method.emit(class, linker, &mut code)?,
@@ -2767,6 +3004,7 @@ impl Method {
                 )?;
                 code.extend([W::LocalGet(0), W::Call(length), W::I32Eqz]);
             }
+            Self::SequenceCompare => locals = char_sequence::compare(linker, &mut code)?,
             Self::SequenceGetChars => char_sequence::get_chars(class, linker, &mut code)?,
             Self::CharCount => code.extend([
                 W::LocalGet(0),
@@ -2945,6 +3183,7 @@ impl Method {
             }
             Self::Management(method) => locals = method.emit(class, linker, &mut code)?,
             Self::Shutdown(method) => locals = method.emit(linker, &mut code)?,
+            Self::VersionDetail(method) => locals = method.emit(class, linker, &mut code)?,
             Self::VersionComponent(index) => {
                 let array = linker.classes.load("[I")?;
                 code.extend([

@@ -5,13 +5,27 @@ use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Rooted, StructRef,
 
 use super::{char_array, locale, symbols};
 use crate::runtime_cli::archive::{
-    http::GuestArray,
+    http::{GuestArray, units},
     object::{Payload, PayloadAllocator},
 };
 
 type Object = Rooted<StructRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::ZoneDisplayName.name(),
+        |mut caller: Caller<'_, T>,
+         location: Object,
+         chars: GuestArray,
+         release: i32,
+         style: i32| {
+            let id = String::from_utf16_lossy(&units(&mut caller, &chars)?);
+            let locale = locale::decimal_locale(&mut caller, &location)?;
+            let name = zone_name(release, &locale, &id, style as usize)?;
+            char_array(&mut caller, &chars, name.encode_utf16())
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::TimeDisplayName.name(),
@@ -23,6 +37,10 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          style: i32,
          value: i32| {
             let locale = locale::decimal_locale(&mut caller, &location)?;
+            if kind == abi::TEXT_CHRONO_FIELD {
+                let name = field_name(release, &locale, value)?;
+                return char_array(&mut caller, &chars, name.encode_utf16());
+            }
             let data = symbols(release, &locale);
             let text = display_name(data, kind, style, value);
             char_array(&mut caller, &chars, text.encode_utf16())
@@ -91,7 +109,29 @@ fn display_name(
     if !(0..6).contains(&style) {
         return fallback();
     }
+    let calendar = match kind {
+        abi::TEXT_JAPANESE_CALENDAR => Some(0),
+        abi::TEXT_MINGUO_CALENDAR => Some(1),
+        abi::TEXT_THAI_CALENDAR => Some(2),
+        abi::TEXT_HIJRAH_CALENDAR => Some(3),
+        _ => None,
+    };
+    if let Some(index) = calendar {
+        return Cow::Borrowed(data.calendar_eras.chronology(index));
+    }
     let style = style as usize;
+    // The calendar table has six TextStyles for each era, in values()
+    // order. JapaneseEra starts at -1 and HijrahEra starts at 1.
+    let era = match (kind, value) {
+        (abi::TEXT_JAPANESE, -1..=3) => Some(value + 1),
+        (abi::TEXT_MINGUO, 0..=1) => Some(5 + value),
+        (abi::TEXT_THAI, 0..=1) => Some(7 + value),
+        (abi::TEXT_HIJRAH, 1) => Some(9),
+        _ => None,
+    };
+    if let Some(index) = era {
+        return Cow::Borrowed(data.calendar_eras.era(index as usize * 6 + style));
+    }
     let text = &data.time_text.era_and_calendar;
     let names = data.time_names();
     let standalone = style % 2 == 1;
@@ -104,4 +144,109 @@ fn display_name(
         _ => return fallback(),
     };
     Cow::Borrowed(name)
+}
+
+// ZoneId has no instant, so its display text is the generic zone name.
+// Keep the six TextStyle columns distinct, including standalone forms.
+fn zone_name<'a>(release: i32, locale: &[String; 4], id: &'a str, style: usize) -> Result<&'a str> {
+    use std::{
+        collections::HashMap,
+        io::{Cursor, Read},
+        sync::OnceLock,
+    };
+    type Table = HashMap<&'static str, HashMap<&'static str, &'static str>>;
+    static TEXT: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
+    static NAMES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
+    if id.starts_with(['+', '-']) || id == "Z" {
+        return Ok(id);
+    }
+    let index = super::super::string_case::release_index(release)?;
+    let names = NAMES[index].get_or_init(|| {
+        let text = TEXT[index].get_or_init(|| {
+            let bytes = include_bytes!("../../../runtime_data/zone-names.zip");
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("embedded zone names");
+            let mut file = zip
+                .by_name(&release.to_string())
+                .expect("zone name profile");
+            let mut text = String::with_capacity(file.size() as usize);
+            file.read_to_string(&mut text).expect("zone name text");
+            text
+        });
+        let mut table = Table::new();
+        for row in text.lines() {
+            let (tag, rest) = row.split_once('\t').unwrap();
+            let (zone, styles) = rest.split_once('\t').unwrap();
+            table.entry(tag).or_default().insert(zone, styles);
+        }
+        table
+    });
+    let [language, script, country, _] = locale.each_ref().map(String::as_str);
+    let regional = format!("{language}-{country}");
+    let scripted = format!("{language}-{script}");
+    let fallback = if language.is_empty() { "und" } else { "en" };
+    let text = [scripted.as_str(), regional.as_str(), language, fallback]
+        .into_iter()
+        .find_map(|tag| names.get(tag)?.get(id))
+        .and_then(|styles| styles.split('\t').nth(style))
+        .filter(|value| !value.is_empty());
+    Ok(text.unwrap_or(id))
+}
+
+// The table groups locale tags that share the same ChronoField labels.
+// An empty column denotes the enum's standard toString spelling.
+fn field_name(release: i32, locale: &[String; 4], index: i32) -> Result<&'static str> {
+    use javawc::wasm::archive_runtime::chrono::Field;
+    use std::{collections::HashMap, sync::OnceLock};
+    type Table = HashMap<&'static str, &'static str>;
+    static TABLES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
+    let slot = super::super::string_case::release_index(release)?;
+    let table = TABLES[slot].get_or_init(|| {
+        let mut table = Table::new();
+        let version = release.to_string();
+        for row in include_str!("../../../runtime_data/chrono-field-names.tsv").lines() {
+            let (profile, row) = row.split_once('\t').unwrap();
+            if profile != version {
+                continue;
+            }
+            let (tags, names) = row.split_once('\t').unwrap();
+            table.extend(tags.split(',').map(|tag| (tag, names)));
+        }
+        table
+    });
+    let [language, script, country, _] = locale.each_ref().map(String::as_str);
+    let language = match language {
+        "iw" => "he",
+        "in" => "id",
+        "ji" => "yi",
+        "" => "und",
+        other => other,
+    };
+    let full = [language, script, country]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let scripted = format!("{language}-{script}");
+    let region = format!("{language}-{country}");
+    // The last column is the localized ISO week label.
+    let fallback = if index as usize == Field::NAMES.len() {
+        "WeekOfWeekBasedYear"
+    } else {
+        Field::at(index)
+            .ok_or_else(|| wasmtime::Error::msg("invalid ChronoField"))?
+            .label()
+    };
+    Ok([
+        full.as_str(),
+        scripted.as_str(),
+        region.as_str(),
+        language,
+        "en",
+        "und",
+    ]
+    .into_iter()
+    .find_map(|tag| table.get(tag))
+    .and_then(|row| row.split('\t').nth(index as usize))
+    .filter(|value| !value.is_empty())
+    .unwrap_or(fallback))
 }
