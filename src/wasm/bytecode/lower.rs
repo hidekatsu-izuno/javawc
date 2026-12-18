@@ -3,6 +3,7 @@ mod array_temporary;
 mod assertions;
 mod character_loop;
 mod decimal_sum;
+mod direct_lookup;
 mod empty_close;
 pub(super) mod fixed_properties;
 mod frequency;
@@ -11,6 +12,7 @@ mod internal;
 mod iterator_step;
 mod sequences;
 mod value_array;
+pub(super) use direct_lookup::Forward;
 pub(super) use internal::Reduction;
 mod legacy_frames;
 pub mod lifetime;
@@ -102,6 +104,11 @@ pub(super) fn compile<R: Read + Seek>(
     entry: MethodEntry,
 ) -> Result<Body> {
     let mut decoded = decode::instructions(class, &method.bytes)?;
+    if let MethodEntry::Internal(_, reduction) = entry
+        && let Some(id) = reduction.forwarded
+    {
+        link.forwarded_handles[id as usize].apply(&mut decoded);
+    }
     let mut allocations = BTreeMap::new();
     for (offset, operation) in &decoded {
         if let Op::New { name, .. } = operation {
@@ -174,6 +181,21 @@ pub(super) fn compile<R: Read + Seek>(
     {
         link.classes.stripped_assertions = true;
     }
+    let forwarded = if expanded.is_none()
+        && class.version.major >= 51
+        && method.handlers.is_empty()
+        && !crate::wasm::split::enabled()
+        && !link.verifies_references_at_runtime(owner)
+        && link.classes.defined_identity(owner).is_none()
+        && link.classes.name(owner) == class.name
+    {
+        direct_lookup::fold(
+            class, owner, link, &mut decoded, &frames, signature,
+            matches!(entry, MethodEntry::Instance) && current.name != CONSTRUCTOR,
+        )
+    } else {
+        HashMap::new()
+    };
     let mut omit_cleanup = false;
     let mut property_helper = None;
     if expanded.is_none()
@@ -460,7 +482,7 @@ pub(super) fn compile<R: Read + Seek>(
             && !loop_headers.contains(&0)
             && let MethodEntry::Internal(_, reduction) = entry
         {
-            reduction.enter(&mut frame.facts);
+            reduction.enter(&mut frame);
         }
         if offset == 0
             && !loop_headers.contains(&0)
@@ -570,6 +592,20 @@ pub(super) fn compile<R: Read + Seek>(
                     beneath: 0
                 }
             );
+            if let Some(&function) = forwarded.get(&origin)
+                && let Op::Call { method, .. } = operation
+            {
+                join = Join::default();
+                let call = link.signature(&method.descriptor)?;
+                for &param in call.params.iter().rev() {
+                    frame.pop_verified(owner, param, link)?;
+                }
+                if let Some(result) = call.result {
+                    frame.push(result)?;
+                }
+                code.push(W::Call(function));
+                continue;
+            }
             if let Some((pc, action)) = &property_helper
                 && *pc == origin
             {
@@ -1290,6 +1326,18 @@ fn emit_linkage_throw<R: Read + Seek>(
     result: Option<Value>,
     code: &mut Instructions,
 ) -> Result<()> {
+    emit_resolution_error(link, error, class_symbol, arguments, result, false, code)
+}
+
+pub(super) fn emit_resolution_error<R: Read + Seek>(
+    link: &mut Linker<R>,
+    error: anyhow::Error,
+    class_symbol: Option<(u32, &str)>,
+    arguments: usize,
+    result: Option<Value>,
+    bootstrap: bool,
+    code: &mut Instructions,
+) -> Result<()> {
     let Some(failure) = error.downcast_ref::<LinkageFailure>() else {
         return Err(error);
     };
@@ -1343,6 +1391,14 @@ fn emit_linkage_throw<R: Read + Seek>(
         }
         let locks_cause = matches!(cause, W::Call(_));
         let detail = concat::word(detail, link);
+        if bootstrap && locks_cause {
+            // The first bootstrap exposes the loader exception. Replaying
+            // the failed instruction constructs a fresh error without it.
+            let seen = link.global(Value::Int);
+            code.extend([W::GlobalGet(seen), W::If(BlockType::Empty)]);
+            exceptions::throw_new_with_message(class, W::Call(detail), code);
+            code.extend([W::End, W::I32Const(1), W::GlobalSet(seen)]);
+        }
         code.extend(exceptions::new_throwable(
             class,
             cause,
@@ -1612,8 +1668,11 @@ fn emit<'a, R: Read + Seek>(
             // Member class constants still go through the shared resolution
             // cache at execution time. For a known archive definition in the
             // same loader, keep the lookup bound for reflection reachability.
-            if link.classes.defined_identity(owner).is_none()
-                && let Ok(class) = link.cast_target(owner, name)
+            if link.classes.defined_identity(owner).is_some() {
+                if let Some(class) = link.classes.linked_archive_literal(owner, name) {
+                    link.class_mirror(class);
+                }
+            } else if let Ok(class) = link.cast_target(owner, name)
                 && link.classes.archive_key(class).is_some()
                 && link
                     .classes

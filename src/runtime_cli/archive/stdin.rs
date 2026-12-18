@@ -40,24 +40,10 @@ pub(super) fn link<T: 'static>(
             if count == 0 {
                 return Ok(0);
             }
-            let data = caller.data_mut();
-            if matches!(state(data).input, StandardInput::Unopened) {
-                let Some(wasi) = wasi else {
-                    return Ok(-1);
-                };
-                let mut cli = wasi(data).cli();
-                let resource = cli.get_stdin()?;
-                let input = cli.table.delete(resource)?;
-                state(data).input = StandardInput::Reading(input);
-            }
-            let StandardInput::Reading(input) = &mut state(data).input else {
-                return Ok(-1);
-            };
-            let bytes = match runtime::in_tokio(input.blocking_read(count)) {
-                Ok(bytes) => bytes,
-                Err(StreamError::Closed) => return Ok(-1),
-                Err(StreamError::LastOperationFailed(_)) => return Ok(-2),
-                Err(StreamError::Trap(error)) => return Err(error),
+            let bytes = match read(caller.data_mut(), state, wasi, count)? {
+                Some(bytes) if bytes.is_empty() => return Ok(-1),
+                Some(bytes) => bytes,
+                None => return Ok(-2),
             };
             let Some(buffer) = buffer else {
                 return Ok(bytes.first().copied().map_or(-1, i32::from));
@@ -80,4 +66,32 @@ pub(super) fn link<T: 'static>(
         },
     )?;
     Ok(())
+}
+
+/// Share the WASI stream and cursor with FileDescriptor.in. Empty data
+/// represents EOF and None represents a failed read.
+pub(super) fn read<T>(
+    data: &mut T,
+    state: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+    count: usize,
+) -> Result<Option<bytes::Bytes>> {
+    if matches!(state(data).input, StandardInput::Unopened) {
+        let Some(wasi) = wasi else {
+            return Ok(Some(bytes::Bytes::new()));
+        };
+        let mut cli = wasi(data).cli();
+        let resource = cli.get_stdin()?;
+        let input = cli.table.delete(resource)?;
+        state(data).input = StandardInput::Reading(input);
+    }
+    let StandardInput::Reading(input) = &mut state(data).input else {
+        return Ok(Some(bytes::Bytes::new()));
+    };
+    match runtime::in_tokio(input.blocking_read(count)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(StreamError::Closed) => Ok(Some(bytes::Bytes::new())),
+        Err(StreamError::LastOperationFailed(_)) => Ok(None),
+        Err(StreamError::Trap(error)) => Err(error),
+    }
 }

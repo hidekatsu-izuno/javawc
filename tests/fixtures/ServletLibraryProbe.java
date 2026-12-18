@@ -39,6 +39,13 @@ public final class ServletLibraryProbe extends HttpServlet {
         out.println("dependency class "
                 + Arrays.equals(library, read(jar.getInputStream())) + " "
                 + Arrays.equals(library, read(new URL(dependency, "./Direct.class").openStream())));
+        String asset = "/assets/Direct.class";
+        URL assetUrl = getServletContext().getResource(asset);
+        out.println("library class asset "
+                + getServletContext().getResourcePaths("/assets/").contains(asset) + " "
+                + (assetUrl != null && Arrays.equals(library, read(assetUrl.openStream()))) + " "
+                + (assetUrl != null && Arrays.equals(library, read(getServletContext().getResourceAsStream(asset)))) + " "
+                + Arrays.equals(library, read(loader.getResourceAsStream("META-INF/resources" + asset))));
     }
 
     @Override

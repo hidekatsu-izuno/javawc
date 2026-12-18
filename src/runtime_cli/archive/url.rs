@@ -82,6 +82,27 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::MountedDirectoryResource.name(),
+        move |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray, release: i32| {
+            let mut address = string(&mut caller, &base)?;
+            let name = string(&mut caller, &name)?;
+            // The base URL already contains escapes. The resource name is
+            // literal and must stay inside this root, even on a wider mount.
+            let Some(entry) = directory_entry("", &name) else {
+                return Ok(None);
+            };
+            javawc::wasm::archive_runtime::web::encode_jar_entry(&mut address, &entry);
+            let Some(path) = Url::parse(&address, release).ok().and_then(|url| url.local_path()) else {
+                return Ok(None);
+            };
+            if super::filesystem::compiler_file_type(runtime(caller.data_mut()), &path, release).is_err() {
+                return Ok(None);
+            }
+            Ok(Some(char_array(&mut caller, &base, address.encode_utf16())?))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::MountedJarResource.name(),
         |mut caller: Caller<'_, T>, base: GuestArray, name: GuestArray| {
             let mut address = format!("jar:{}!/", string(&mut caller, &base)?);
@@ -242,17 +263,7 @@ pub(super) fn link<T: 'static>(
                         String::new()
                     }
                 }),
-                abi::LOCAL_FILE => {
-                    if url.protocol == "file"
-                        && (url.host.is_empty()
-                            || url.host.eq_ignore_ascii_case("localhost")
-                            || url.host == "~")
-                    {
-                        decode_path(url.path)
-                    } else {
-                        None
-                    }
-                }
+                abi::LOCAL_FILE => url.local_path(),
                 _ => wasmtime::bail!("unknown URL component"),
             };
             text.map(|text| char_array(&mut caller, &input, text.encode_utf16()))
@@ -359,6 +370,16 @@ impl<'a> Url<'a> {
             query,
             fragment,
         })
+    }
+
+    fn local_path(&self) -> Option<String> {
+        if self.protocol == "file"
+            && (self.host.is_empty() || self.host.eq_ignore_ascii_case("localhost") || self.host == "~")
+        {
+            decode_path(self.path)
+        } else {
+            None
+        }
     }
 
     fn file(&self) -> String {

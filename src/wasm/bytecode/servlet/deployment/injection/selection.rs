@@ -299,6 +299,7 @@ pub(super) fn ranked<R: Read + Seek>(
             eligible.push((component.rank, (component.class, None, Some(index))));
         }
     }
+    validation::add_defaults(request, &mut eligible, linker)?;
     eligible.sort_by_key(|(rank, _)| std::cmp::Reverse(*rank));
     Ok(eligible)
 }

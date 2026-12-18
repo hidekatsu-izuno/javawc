@@ -1,0 +1,5 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:app="urn:javawc:mapped" xmlns:c="jakarta.tags.core" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <c:forEach var="i" begin="1" end="2"><app:repeat label="first" count="${i}"><jsp:text>${i}:${param.q}</jsp:text></app:repeat></c:forEach>
+</jsp:root>

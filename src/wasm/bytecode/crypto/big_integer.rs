@@ -1,5 +1,7 @@
 //! BigInteger entry points for compiled Java archives.
 
+mod prime;
+
 use std::io::Seek;
 
 use anyhow::Result;
@@ -36,12 +38,16 @@ pub(super) enum Read {
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Parse(bool),
+    Random(bool),
+    ProbablePrime,
+    TestPrime(bool),
     Bytes { signed: bool, range: bool },
     Value,
     String(bool),
     ToBytes,
     Read(Read),
     Binary(i32),
+    ParallelMultiply,
     Unary(i32, bool),
     Pair(bool),
     ModPow,
@@ -50,6 +56,11 @@ pub(super) enum Op {
 impl Op {
     runtime_methods! {
         class, name, descriptor => Self;
+        (BigInteger, "<init>", "(ILjava/util/Random;)V") => Self::Random(false),
+        (BigInteger, "<init>", "(IILjava/util/Random;)V") => Self::Random(true),
+        (BigInteger, "probablePrime", "(ILjava/util/Random;)Ljava/math/BigInteger;") => Self::ProbablePrime,
+        (BigInteger, "isProbablePrime", "(I)Z") => Self::TestPrime(false),
+        (BigInteger, "nextProbablePrime", RESULT) => Self::TestPrime(true),
         (BigInteger, "<init>", "(Ljava/lang/String;)V") => Self::Parse(false),
         (BigInteger, "<init>", "(Ljava/lang/String;I)V") => Self::Parse(true),
         (BigInteger, "<init>", "([B)V") => Self::Bytes { signed: false, range: false },
@@ -79,6 +90,7 @@ impl Op {
         (BigInteger, "longValueExact", "()J") => Self::Read(Read::Exact(63)),
         (BigInteger, "add", INTEGER) => Self::Binary(op::ADD),
         (BigInteger, "subtract", INTEGER) => Self::Binary(op::SUBTRACT),
+        (BigInteger, "parallelMultiply", INTEGER) => Self::ParallelMultiply,
         (BigInteger, "multiply", INTEGER) => Self::Binary(op::MULTIPLY),
         (BigInteger, "divide", INTEGER) => Self::Binary(op::DIVIDE),
         (BigInteger, "divideAndRemainder", "(Ljava/math/BigInteger;)[Ljava/math/BigInteger;") => Self::Pair(true),
@@ -114,7 +126,7 @@ impl Op {
         PUBLIC
             | if owner == Comparable {
                 ABSTRACT
-            } else if matches!(self, Self::Value) {
+            } else if matches!(self, Self::Value | Self::ProbablePrime) {
                 STATIC
             } else {
                 0
@@ -122,6 +134,7 @@ impl Op {
     }
 
     pub(super) fn since(self) -> u16 {
+        if matches!(self, Self::ParallelMultiply) { return 19; }
         if matches!(
             self,
             Self::Bytes { range: true, .. } | Self::Unary(op::SQRT, _) | Self::Pair(false)
@@ -144,6 +157,9 @@ impl Op {
             return Ok(Vec::new());
         }
         match self {
+            Self::Random(prime) => prime::generate(class, prime, false, linker, code),
+            Self::ProbablePrime => prime::generate(class, true, true, linker, code),
+            Self::TestPrime(next) => prime::test(class, next, linker, code),
             Self::Parse(radix) => {
                 nonnull(1, linker, code);
                 code.extend(standard::text(
@@ -196,7 +212,8 @@ impl Op {
                 Ok(vec![])
             }
             Self::Read(read) => emit_read(class, read, linker, code),
-            Self::Binary(operation) => {
+            Self::Binary(_) | Self::ParallelMultiply => {
+                let operation = if let Self::Binary(op) = self { op } else { op::MULTIPLY };
                 nonnull(1, linker, code);
                 native(class, code);
                 operand(class, 1, code);

@@ -206,11 +206,16 @@ impl Class {
             Annotation
             | AnnotatedElement
             | GenericDeclaration
-            | Jakarta(jakarta::Class::Provider) => PUBLIC | INTERFACE | ABSTRACT,
+            | Jakarta(
+                jakarta::Class::Provider
+                | jakarta::Class::ValidationApi(_)
+                | jakarta::Class::ValidationPayload
+                | jakarta::Class::ValidationDefault,
+            ) => PUBLIC | INTERFACE | ABSTRACT,
             class if class.is_enum() => PUBLIC | FINAL | ENUM,
             ExceptionProxy => PUBLIC | ABSTRACT,
-            EnumConstantProxy | EnumConstantMissing | TypeMismatch | Incomplete | AnnotationType
-            | FormatError => PUBLIC,
+            EnumConstantProxy | EnumConstantMissing | TypeMismatch | Incomplete
+            | AnnotationType | FormatError => PUBLIC,
             _ => PUBLIC | INTERFACE | ABSTRACT | ANNOTATION,
         }
     }
@@ -226,6 +231,8 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Element(u16),
+    PatternFlagValue,
+    ValidatorInitialize,
     Values,
     ValueOf,
     ProxyConstructor,
@@ -322,7 +329,25 @@ impl Method {
             Self::Element(_) | Self::ProxyException(true) => code.push(W::Unreachable),
             Self::Values => enums::values(builtin, linker, &mut code)?,
             Self::ValueOf => enums::value_of(builtin, linker, &mut code),
-            Self::ProxyConstructor => {}
+            Self::PatternFlagValue => {
+                // The validation API omits java.util.regex.Pattern.LITERAL (bit 4).
+                let ordinal =
+                    super::documents::virtual_call(Builtin::Enum, "ordinal", "()I", linker)?;
+                code.extend([
+                    W::I32Const(1),
+                    W::LocalGet(0),
+                    W::Call(ordinal),
+                    W::LocalTee(1),
+                    W::LocalGet(1),
+                    W::I32Const(4),
+                    W::I32GeU,
+                    W::I32Add,
+                    W::I32Shl,
+                    W::End,
+                ]);
+                return Ok(Body::new([ValType::I32], code));
+            }
+            Self::ProxyConstructor | Self::ValidatorInitialize => {}
             Self::Present => {
                 let call = super::documents::virtual_call(
                     builtin,

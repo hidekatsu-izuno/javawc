@@ -5,7 +5,7 @@ use super::*;
 const ARRAY_LIST: Builtin = Builtin::Collections(Collection::ArrayList);
 const VALIDATOR: Builtin = Builtin::Crypto(Class::CertPathValidatorSpi);
 
-pub(super) const NEEDS_BUILDER: i32 = 0;
+pub(in super::super) const NEEDS_BUILDER: i32 = 0;
 pub(super) const TRUSTED_LEAF: i32 = 1;
 const VALID_PATH: i32 = 2;
 

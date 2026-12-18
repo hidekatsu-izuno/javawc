@@ -47,29 +47,78 @@ pub(super) fn emit<Rd: Read + Seek>(
         }
         (KeyTab, "isBound") => field(class, 2, 0, c),
         (KeyTab, "getPrincipal") => field(class, 1, 0, c),
-        (KeyTab, "exists") => {
+        (KeyTab, "exists" | "getKeys") => {
+            let keys = m.name == "getKeys";
+            let array = l
+                .classes
+                .load("[Ljavax/security/auth/kerberos/KerberosKey;")?;
+            if keys {
+                nonnull(1, l, c);
+                field(class, 1, 0, c);
+                c.extend([
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(1),
+                ]);
+                field(class, 1, 0, c);
+                c.extend([
+                    W::Call(virtual_call(P, "equals", "(Ljava/lang/Object;)Z", l)?),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(array),
+                    W::Return,
+                    W::End,
+                    W::End,
+                ]);
+            }
+            // Explicit paths and Java properties come from this guest.
+            // Cache default resolution only on the runtime's first lookup.
+            field(class, 0, 0, c);
+            c.extend([W::RefIsNull, W::If(BlockType::Result(R)), NIL, W::Else]);
             field(class, 0, 0, c);
             c.extend([
-                W::RefIsNull,
-                W::If(BlockType::Result(I)),
-                W::I32Const(0),
-                W::Else,
-            ]);
-            field(class, 0, 0, c);
-            c.extend([
-                W::Call(virtual_call(Builtin::File, "isFile", "()Z", l)?),
+                W::Call(virtual_call(Builtin::File, "getPath", TEXT, l)?),
                 W::End,
             ]);
-        }
-        (KeyTab, "getKeys") => {
-            nonnull(1, l, c);
+            let property = static_call(
+                class,
+                Builtin::System,
+                "getProperty",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                l,
+            )?;
+            for key in [
+                "java.security.krb5.conf",
+                "user.home",
+                "user.dir",
+                "java.home",
+                "jdk.security.krb5.name.case.sensitive",
+            ] {
+                c.extend([lit(key, l), W::Call(property)]);
+            }
             c.extend([
+                W::ArrayNewFixed {
+                    array_type_index: l.classes.load("[Ljava/lang/String;")?,
+                    array_size: 6,
+                },
+                if keys { W::LocalGet(1) } else { NIL },
+                W::RefCastNullable(HeapType::Concrete(l.builtin_instance(P))),
                 W::I32Const(0),
-                W::ArrayNewDefault(
-                    l.classes
-                        .load("[Ljavax/security/auth/kerberos/KerberosKey;")?,
-                ),
-            ])
+                W::ArrayNewDefault(l.classes.load("[B")?),
+                W::StructNewDefault(l.builtin_instance(Builtin::Kerberos(KerberosKey))),
+                W::I32Const(0),
+                W::ArrayNewDefault(array),
+                W::I32Const(i32::from(l.classes.target_release())),
+                W::Call(l.import(Import::KerberosTab)),
+            ]);
+            if keys {
+                c.push(W::Drop);
+            } else {
+                c.extend([W::LocalSet(1), W::Drop, W::LocalGet(1)]);
+                return Ok(vec![I]);
+            }
         }
         (KeyTab, "toString") => {
             for (i, b, default) in [(0, Builtin::File, "Default keytab"), (1, P, "someone")] {

@@ -78,17 +78,7 @@ fn error_message<T>(
         FilenameError::Header(message) => message,
         FilenameError::Value(message) => return Ok(message.encode_utf16().collect()),
     };
-    let include_headers = release < 25
-        || runtime(caller.data_mut())
-            .properties
-            .get("jdk.includeInExceptions")
-            .is_none_or(|property| {
-                property.split(',').any(|value| {
-                    let value = value.trim();
-                    value.eq_ignore_ascii_case("hostInfo")
-                        || value.eq_ignore_ascii_case("hostInfoExclSocket")
-                })
-            });
+    let include_headers = release < 25 || runtime(caller.data_mut()).exception_details().non_socket;
     let mut text: Vec<u16> = format!("{message} in response [{status}")
         .encode_utf16()
         .collect();

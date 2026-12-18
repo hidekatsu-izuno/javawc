@@ -35,6 +35,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         "--keep-class" if action == "native" => Append,
         "--cdi-xml-alternatives" if compiling => Flag,
         "--java-version" if action != "serve" => Single("java-version"),
+        s if (compiling || action == "inspect") && crate::archive_property(s).is_some() => Flag,
         s if compiling
             && (s.starts_with("-Djava.ext.dirs=")
                 || s.starts_with("-Djava.system.class.loader=")) =>
@@ -60,6 +61,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         }
         "-o" | "--output" if compiling => Single("output"),
         "--servlet" if compiling => Single("entrypoint"),
+        s if action == "compile" && crate::runtime_cli::browser::selector(s).is_some() => Single("entrypoint"),
         "--entry" if action == "compile" => Single("entrypoint"),
         "--lifetime-report" if action == "compile" => Single("lifetime-report"),
         "--split-report" if action == "compile" => Single("split-report"),
@@ -73,7 +75,7 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
         "--dir" if runtime => Named("dir"),
         "--no-aot-cache" if runtime => Flag,
         s if runtime && (s.starts_with("-D") || crate::runtime_cli::is_assertion_switch(s)) => Flag,
-        "--addr" if action == "serve" => Single("addr"),
+        s if action == "serve" && crate::runtime_cli::is_listen_option(s) => Single("listen"),
         "--handler" if action == "serve" => Single("handler"),
         "--max-locales" if action == "serve" => Single("max-locales"),
         "--context-path" if action == "serve" => Single("context-path"),
@@ -88,8 +90,8 @@ fn kind(action: &str, name: &str) -> Option<Kind> {
 type Key = (&'static str, String);
 
 impl Kind {
-    fn takes_value(&self) -> bool {
-        !matches!(self, Self::Flag)
+    fn takes_value(&self, option: &str) -> bool {
+        !matches!(self, Self::Flag) && !option.contains('=')
     }
 
     fn key(&self, option: &str, value: Option<&str>) -> Option<Key> {
@@ -125,7 +127,7 @@ fn defaults(
     while let Some(option) = tokens.next() {
         let spec = kind(action, &option)
             .ok_or_else(|| format!("{action}: expected a supported option, got {option:?}"))?;
-        let value = if spec.takes_value() {
+        let value = if spec.takes_value(&option) {
             Some(
                 tokens
                     .next()
@@ -202,7 +204,7 @@ pub(super) fn expand(args: impl Iterator<Item = OsString>) -> Result<Vec<OsStrin
         if let Some(name) = arg.to_str()
             && let Some(spec) = kind(&action, name)
         {
-            let value = if spec.takes_value() {
+            let value = if spec.takes_value(name) {
                 args.next()
             } else {
                 None
@@ -278,7 +280,7 @@ mod tests {
     #[test]
     fn serve_overrides_match_guest_paths_and_module_names() {
         let tokens = [
-            "--addr",
+            "--listen",
             "localhost:8080",
             "--dir",
             "a::/data",
@@ -291,7 +293,7 @@ mod tests {
             "-ea",
         ];
         let overrides = HashSet::from([
-            ("addr", String::new()),
+            ("listen", String::new()),
             ("dir", "/data".into()),
             ("module", "lib".into()),
         ]);

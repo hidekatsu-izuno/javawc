@@ -3,13 +3,13 @@ use indexmap::IndexMap;
 
 use super::{Constant, Number, Pool, Reader, attributes};
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct RuntimeAnnotation {
     pub descriptor: String,
     pub elements: IndexMap<String, AnnotationValue>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) enum AnnotationValue {
     Integer(i32),
     Narrow(u8, i32),

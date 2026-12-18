@@ -49,7 +49,7 @@ pub(in crate::wasm::bytecode) fn enumerate<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    documents::field(class, CLASS_ID, OWNER, &mut code);
+    declaration_owner(class, LENGTH, linker, &mut code);
     code.extend([
         W::I32Const(i32::from(public) | dynamic_class::INCLUDE_THROWS),
         W::I32Const(0),

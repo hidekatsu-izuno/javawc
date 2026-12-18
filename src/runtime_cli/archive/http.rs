@@ -27,7 +27,7 @@ pub(super) mod response;
 pub(super) mod upload;
 mod url_connection;
 mod url_input;
-pub(super) mod websocket;
+pub(in crate::runtime_cli) mod websocket;
 pub(super) use url_connection::UrlAuthCache;
 
 use std::{borrow::Cow, sync::Arc, time::Duration};
@@ -94,6 +94,13 @@ pub(super) fn link<T: 'static>(
                     .filter(|&n| n > 0)
                     .unwrap_or(16 * 1024)
             })
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::IncludeHttpExceptionDetails.name(),
+        move |mut caller: Caller<'_, T>| {
+            i32::from(runtime(caller.data_mut()).exception_details().non_socket)
         },
     )?;
     linker.func_wrap(
@@ -292,6 +299,7 @@ fn send<T>(
             replay: Replay::Disabled,
             retry_connect: None,
             retry_unprocessed: false,
+            report_early_upgrade: false,
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
@@ -365,6 +373,7 @@ fn send_with_policy<T: 'static>(
             runtime_state.map(|runtime| runtime(caller.data_mut())),
         ),
         retry_unprocessed: release >= 25 && features & abi::HTTP_RETRY_UNPROCESSED != 0,
+        report_early_upgrade: features & abi::HTTP_REPORT_EARLY_UPGRADE != 0,
         replay: Replay::policy(
             features,
             runtime_state.map(|runtime| runtime(caller.data_mut())),
@@ -625,6 +634,7 @@ fn finish_transfer<T>(
                 | TransferError::Unprocessed { .. }
                 | TransferError::Refused { .. }
                 | TransferError::RetryLimitAfterNoHead
+                | TransferError::EarlyUpgrade
                 | TransferError::NoResponseHead(_) => None,
             };
             if let Some((status, message)) = detail {
@@ -827,7 +837,8 @@ fn decode_policy(encoded: i32) -> Result<(i32, i32)> {
             | abi::HTTP_REPLAY_EMPTY_HEAD
             | abi::HTTP_OBSERVE_CHUNK_CONTROL
             | abi::HTTP_RETRY_CONNECT
-            | abi::HTTP_RETRY_UNPROCESSED);
+            | abi::HTTP_RETRY_UNPROCESSED
+            | abi::HTTP_REPORT_EARLY_UPGRADE);
     let policy = encoded & !features;
     ensure!(
         matches!(
@@ -996,6 +1007,7 @@ enum TransferError {
     Refused { closed_channel: bool },
     NoResponseHead(expect::Closure),
     Protocol(String),
+    EarlyUpgrade,
 }
 
 impl From<redirect::Failure> for TransferError {
@@ -1196,6 +1208,7 @@ struct TransferOptions {
     replay: Replay,
     retry_connect: Option<bool>,
     retry_unprocessed: bool,
+    report_early_upgrade: bool,
     observe_chunk_control: bool,
     interim_limit: u32,
     header_limit: usize,
@@ -1226,6 +1239,7 @@ async fn transfer(
         replay,
         retry_connect,
         retry_unprocessed,
+        report_early_upgrade,
         observe_chunk_control,
         interim_limit,
         header_limit,
@@ -1408,11 +1422,29 @@ async fn transfer(
             }
             let transport = async {
                 let response = if let Some(legacy) = &mut legacy {
+                    // Keep proxy credentials out of origin requests, TLS
+                    // tunnels, cookie callbacks and redirect history.
+                    if legacy.proxy.is_some() && outgoing.uri().scheme_str() == Some("http")
+                        && let Some(value) = &legacy.proxy_header
+                    {
+                        outgoing.headers_mut().insert(header::PROXY_AUTHORIZATION, value.clone());
+                    }
                     let connection = match legacy.prepared.take() {
                         Some(connection) => connection,
                         None => {
-                            http_tls::legacy::Connection::connect(outgoing.uri(), legacy.timeouts)
-                                .await?
+                            match http_tls::legacy::Connection::connect(
+                                outgoing.uri(),
+                                legacy.timeouts,
+                                legacy.proxy.as_deref(),
+                                legacy.proxy_header.clone(),
+                            )
+                            .await?
+                            {
+                                http_tls::legacy::Attempt::Connected(connection) => connection,
+                                http_tls::legacy::Attempt::Challenge(_, _) | http_tls::legacy::Attempt::SocksPassword(_) => {
+                                    return Err(Error::HttpProtocolError);
+                                }
+                            }
                         }
                     };
                     read_timeout = connection.read_timeout();
@@ -1480,6 +1512,14 @@ async fn transfer(
                 return Err(TransferError::Protocol(message));
             }
             let (response, connection, session) = result.map_err(|error| {
+                if report_early_upgrade
+                    && matches!(&error, TransferError::Transport(Error::HttpUpgradeFailed))
+                    && continued
+                        .as_ref()
+                        .is_some_and(continue_upload::Permit::skip_if_waiting)
+                {
+                    return TransferError::EarlyUpgrade;
+                }
                 if let TransferError::Transport(Error::Hyper(failure)) = &error
                     && !failure.is_user()
                     && !failure.is_parse()
@@ -1489,8 +1529,19 @@ async fn transfer(
                 }
                 error
             })?;
-            if let Some(continued) = continued {
-                continued.skip_if_waiting();
+            let rejected_expectation = continued
+                .as_ref()
+                .is_some_and(continue_upload::Permit::skip_if_waiting);
+            // A negotiated h2c upgrade has already been consumed by the
+            // transport. WebSockets use a separate exchange. OpenJDK exposes
+            // an early 101 as the rejection of an outstanding Expect header.
+            if legacy.is_none()
+                && !rejected_expectation
+                && response.status() == hyper::StatusCode::SWITCHING_PROTOCOLS
+            {
+                return Err(TransferError::Protocol(
+                    "Unexpected 101 response, when not upgrading".into(),
+                ));
             }
             let connection = if response.version() == Version::HTTP_2 {
                 connection.map(|driver| {
@@ -1507,6 +1558,23 @@ async fn transfer(
             drop(upload);
             let connection = connection.map(runtime::spawn);
             let (mut parts, stream) = response.into_parts();
+            // Http1HeaderParser converts HT to SP before exposing fields to
+            // HttpClient. HTTP/2 and URLConnection use different parsers.
+            if legacy.is_none() && parts.version != Version::HTTP_2 {
+                for value in parts.headers.values_mut() {
+                    if value.as_bytes().contains(&b'\t') {
+                        let mut bytes = value.as_bytes().to_vec();
+                        for byte in &mut bytes {
+                            if *byte == b'\t' {
+                                *byte = b' ';
+                            }
+                        }
+                        let sensitive = value.is_sensitive();
+                        *value = HeaderValue::from_bytes(&bytes).expect("HT replaced with SP");
+                        value.set_sensitive(sensitive);
+                    }
+                }
+            }
             let header_text =
                 if release == 11 && parts.version != Version::HTTP_2 && legacy.is_none() {
                     HeaderText::SignedByte
@@ -1788,6 +1856,7 @@ fn error_status(error: TransferError, ssl_exception: bool) -> i32 {
         TransferError::RetryLimitAfterNoHead => abi::HTTP_NO_HEAD_RETRY_LIMIT,
         TransferError::NoResponseHead(_) => abi::HTTP_NO_RESPONSE_HEAD,
         TransferError::Protocol(_) => abi::HTTP_PROTOCOL_FAILURE,
+        TransferError::EarlyUpgrade => abi::HTTP_EARLY_UPGRADE,
         TransferError::Transport(Error::Tls(_)) if ssl_exception => abi::HTTP_TLS_FAILURE,
         TransferError::Transport(Error::ConnectionTimeout) => abi::HTTP_CONNECT_TIMEOUT,
         TransferError::Transport(Error::ConnectionReadTimeout | Error::HttpResponseTimeout) => {
@@ -2124,10 +2193,12 @@ fn response_charset_parameter(content_type: &str) -> Option<&str> {
                 start = index + 1;
             }
             b'"' if !quoted => {
+                // HeaderParser lookup stops at the first entry without a key.
+                key?;
                 quoted = true;
                 start = index + 1;
             }
-            b'"' | b' ' | b'\t' | b',' if !quoted || byte == b'"' => {
+            b'"' | b' ' | b',' if !quoted || byte == b'"' => {
                 let token = &fields[start..index];
                 if key.unwrap_or(token).eq_ignore_ascii_case("charset") {
                     return key.map(|_| token);

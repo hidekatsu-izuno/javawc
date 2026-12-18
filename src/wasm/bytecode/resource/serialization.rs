@@ -1,8 +1,11 @@
 //! Local Java serialization descriptors over the linked class archive.
 
 pub(super) mod array_block;
+mod composed_filter;
 mod field_metadata;
 mod filter;
+pub(in crate::wasm::bytecode) use filter::initialize_filters;
+pub(super) mod filter_factory;
 pub(in crate::wasm::bytecode) mod hooks;
 mod lambda;
 pub(in crate::wasm::bytecode) mod named;
@@ -88,6 +91,8 @@ const NAME: u32 = 1;
 const UID: u32 = 2;
 pub(in crate::wasm::bytecode) const MEMBERS: u32 = 3;
 const FLAGS: u32 = 4;
+// Separate from the runtime's unknown-field and unknown-UID markers.
+pub(super) const WIRE_FLAGS: u32 = 6;
 const UNKNOWN_UID: i32 = 1;
 const UNKNOWN_FIELDS: i32 = 2;
 pub(in crate::wasm::bytecode) const FIELD_ARRAY: &str = "[Ljava/io/ObjectStreamField;";
@@ -133,6 +138,10 @@ pub(in crate::wasm::bytecode) enum Class {
     Validation,
     ValidationNode,
     PatternFilter,
+    PredicateFilter,
+    MergeFilter,
+    StrictFilter,
+    ComponentInfo,
     FilterConfig,
     Filter,
     FilterInfo,
@@ -149,14 +158,19 @@ pub(in crate::wasm::bytecode) enum Class {
     EnumSetProxy,
     CdiClient,
     Lambda,
+    FilterFactory,
 }
 
 impl Class {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 25] = [
         Self::Constants,
         Self::Validation,
         Self::ValidationNode,
         Self::PatternFilter,
+        Self::PredicateFilter,
+        Self::MergeFilter,
+        Self::StrictFilter,
+        Self::ComponentInfo,
         Self::FilterConfig,
         Self::Filter,
         Self::FilterInfo,
@@ -173,6 +187,7 @@ impl Class {
         Self::EnumSetProxy,
         Self::CdiClient,
         Self::Lambda,
+        Self::FilterFactory,
     ];
 
     pub fn name(self) -> &'static str {
@@ -180,7 +195,12 @@ impl Class {
             Self::Constants => "java/io/ObjectStreamConstants",
             Self::Validation => "java/io/ObjectInputValidation",
             Self::ValidationNode => "javawc/internal/ObjectValidationNode",
+            Self::FilterFactory => "java/io/ObjectInputFilter$Config$BuiltinFilterFactory",
             Self::PatternFilter => "javawc/internal/PatternFilter",
+            Self::PredicateFilter => "javawc/internal/SerialPredicateFilter",
+            Self::MergeFilter => "javawc/internal/SerialMergeFilter",
+            Self::StrictFilter => "javawc/internal/SerialStrictFilter",
+            Self::ComponentInfo => "javawc/internal/SerialComponentInfo",
             Self::FilterConfig => "java/io/ObjectInputFilter$Config",
             Self::Filter => "java/io/ObjectInputFilter",
             Self::FilterInfo => "java/io/ObjectInputFilter$FilterInfo",
@@ -214,6 +234,11 @@ impl Class {
             Self::EnumSetProxy => 0,
             Self::GetField | Self::PutField => PUBLIC | ABSTRACT,
             Self::Wire | Self::WireValues | Self::UnsharedHandle | Self::PutValues => FINAL,
+            Self::PredicateFilter
+            | Self::MergeFilter
+            | Self::StrictFilter
+            | Self::ComponentInfo
+            | Self::FilterFactory => FINAL,
         }
     }
 
@@ -228,11 +253,15 @@ impl Class {
 
     pub fn interfaces(self) -> &'static [Builtin] {
         match self {
-            Self::PatternFilter => &[Builtin::Serialization(Self::Filter)],
-            Self::FilterValues => &[Builtin::Serialization(Self::FilterInfo)],
+            Self::PredicateFilter
+            | Self::MergeFilter
+            | Self::StrictFilter
+            | Self::PatternFilter => &[Builtin::Serialization(Self::Filter)],
+            Self::ComponentInfo | Self::FilterValues => &[Builtin::Serialization(Self::FilterInfo)],
             Self::Descriptor | Self::Lambda | Self::EnumSetProxy | Self::CdiClient => {
                 &[Builtin::Serializable]
             }
+            Self::FilterFactory => &[Builtin::Sam(sam::BINARY_OPERATOR)],
             Self::Field => &[Builtin::Sam(sam::COMPARABLE)],
             _ => &[],
         }
@@ -247,6 +276,10 @@ impl Class {
             | Self::FilterInfo
             | Self::FilterStatus => &[],
             Self::ValidationNode => &[PAYLOAD, ValType::I32, PAYLOAD],
+            Self::FilterFactory => &[],
+            Self::PredicateFilter => &[PAYLOAD; 3],
+            Self::MergeFilter | Self::ComponentInfo => &[PAYLOAD; 2],
+            Self::StrictFilter => &[PAYLOAD],
             Self::PatternFilter => &[PAYLOAD, filter::EXTERN],
             Self::FilterValues => &[
                 PAYLOAD,
@@ -262,6 +295,7 @@ impl Class {
                 PAYLOAD,
                 ValType::I32,
                 PAYLOAD,
+                ValType::I32,
             ],
             Self::Field => field_metadata::FIELDS,
             Self::Wire => super::object_input::graph::WIRE_FIELDS,
@@ -288,6 +322,14 @@ impl Class {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Compose(Class, bool),
+    ComposedCheck(Class),
+    ComposedText(Class),
+    ComponentInfo(&'static str),
+    GetFactory,
+    SetFactory,
+    ApplyFactory,
+    FactoryText,
     ParseFilter,
     CheckFilter,
     FilterText,
@@ -326,6 +368,21 @@ pub(super) fn get_serial_filter<R: Read + Seek>(
 impl Method {
     runtime_methods! {
         class, name, _descriptor => Self;
+        (Class::Filter, "allowFilter", "(Ljava/util/function/Predicate;Ljava/io/ObjectInputFilter$Status;)Ljava/io/ObjectInputFilter;") => Self::Compose(Class::PredicateFilter, true),
+        (Class::Filter, "rejectFilter", "(Ljava/util/function/Predicate;Ljava/io/ObjectInputFilter$Status;)Ljava/io/ObjectInputFilter;") => Self::Compose(Class::PredicateFilter, false),
+        (Class::Filter, "merge", "(Ljava/io/ObjectInputFilter;Ljava/io/ObjectInputFilter;)Ljava/io/ObjectInputFilter;") => Self::Compose(Class::MergeFilter, false),
+        (Class::Filter, "rejectUndecidedClass", "(Ljava/io/ObjectInputFilter;)Ljava/io/ObjectInputFilter;") => Self::Compose(Class::StrictFilter, false),
+        (Class::PredicateFilter | Class::MergeFilter | Class::StrictFilter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::ComposedCheck(class),
+        (Class::PredicateFilter | Class::MergeFilter | Class::StrictFilter, "toString", "()Ljava/lang/String;") => Self::ComposedText(class),
+        (Class::ComponentInfo, "serialClass", "()Ljava/lang/Class;") => Self::ComponentInfo("serialClass"),
+        (Class::ComponentInfo, "arrayLength", "()J") => Self::ComponentInfo("arrayLength"),
+        (Class::ComponentInfo, "depth", "()J") => Self::ComponentInfo("depth"),
+        (Class::ComponentInfo, "references", "()J") => Self::ComponentInfo("references"),
+        (Class::ComponentInfo, "streamBytes", "()J") => Self::ComponentInfo("streamBytes"),
+        (Class::FilterConfig, "getSerialFilterFactory", "()Ljava/util/function/BinaryOperator;") => Self::GetFactory,
+        (Class::FilterConfig, "setSerialFilterFactory", "(Ljava/util/function/BinaryOperator;)V") => Self::SetFactory,
+        (Class::FilterFactory, "apply", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;") => Self::ApplyFactory,
+        (Class::FilterFactory, "toString", "()Ljava/lang/String;") => Self::FactoryText,
         (Class::FilterConfig, "createFilter", "(Ljava/lang/String;)Ljava/io/ObjectInputFilter;") => Self::ParseFilter,
         (Class::PatternFilter, "checkInput", "(Ljava/io/ObjectInputFilter$FilterInfo;)Ljava/io/ObjectInputFilter$Status;") => Self::CheckFilter,
         (Class::PatternFilter, "toString", "()Ljava/lang/String;") => Self::FilterText,
@@ -374,7 +431,11 @@ impl Method {
     pub fn flags(self) -> u16 {
         match self {
             Self::Check | Self::Info(_, true) => PUBLIC | ABSTRACT,
-            Self::ParseFilter | Self::GetSerialFilter | Self::SetSerialFilter => PUBLIC | STATIC,
+            Self::GetFactory | Self::SetFactory => PUBLIC | STATIC,
+            Self::Compose(..)
+            | Self::ParseFilter
+            | Self::GetSerialFilter
+            | Self::SetSerialFilter => PUBLIC | STATIC,
             Self::StatusValues | Self::StatusValueOf | Self::Lookup(_) => PUBLIC | STATIC,
             Self::Member(method) => method.flags(),
             Self::Named(_, true) => PUBLIC | ABSTRACT,
@@ -390,9 +451,45 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if matches!(
+            self,
+            Self::ParseFilter
+                | Self::GetSerialFilter
+                | Self::SetSerialFilter
+                | Self::GetFactory
+                | Self::SetFactory
+        ) {
+            code.push(W::Call(linker.initialize_serial_filters()));
+        }
         let locals = match self {
             Self::Check | Self::Info(_, true) => {
                 code.push(W::Unreachable);
+                vec![]
+            }
+            Self::Compose(kind, allow) => composed_filter::create(kind, allow, linker, &mut code),
+            Self::ComposedCheck(kind) => composed_filter::check(class, kind, linker, &mut code)?,
+            Self::ComposedText(kind) => composed_filter::text(class, kind, linker, &mut code)?,
+            Self::ComponentInfo(name) => composed_filter::info(class, name, linker, &mut code)?,
+            Self::GetFactory => filter_factory::get(linker, &mut code)?,
+            Self::SetFactory => filter_factory::set(class, linker, &mut code)?,
+            Self::ApplyFactory => {
+                let filter = linker
+                    .classes
+                    .load_builtin(Builtin::Serialization(Class::Filter));
+                for local in [1, 2] {
+                    code.push(W::LocalGet(local));
+                    linker.checked_cast(filter, local, &mut code);
+                    if local == 1 {
+                        code.push(W::Drop);
+                    }
+                }
+                vec![]
+            }
+            Self::FactoryText => {
+                code.push(W::Call(concat::word(
+                    Class::FilterFactory.name().replace('/', ".").as_str(),
+                    linker,
+                )));
                 vec![]
             }
             Self::ParseFilter => filter::parse(linker, &mut code),
@@ -401,24 +498,8 @@ impl Method {
                 field(class, 0, 0, &mut code);
                 vec![]
             }
-            Self::GetSerialFilter => filter::get(linker, &mut code),
-            Self::SetSerialFilter => {
-                nonnull(0, linker, &mut code);
-                let filter = linker.serial_filter();
-                code.extend([
-                    W::Call(get_serial_filter(class, linker)?),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                exceptions::throw_new_with_message(
-                    linker.exception(Builtin::IllegalStateException),
-                    W::Call(concat::word("Serial filter can only be set once", linker)),
-                    &mut code,
-                );
-                code.push(W::End);
-                linker.publish_shared_object(0, &mut code);
-                code.extend([W::LocalGet(0), W::GlobalSet(filter)]);
+            Self::GetSerialFilter | Self::SetSerialFilter => {
+                filter::access(matches!(self, Self::SetSerialFilter), linker, &mut code);
                 vec![]
             }
             Self::Info(member, false) => {
@@ -678,6 +759,7 @@ pub(in crate::wasm::bytecode) fn proxy_descriptor<R: Read + Seek>(
         W::ArrayNewDefault(members),
         W::I32Const(0),
         null(),
+        W::I32Const(2),
         W::StructNew(class),
         W::LocalTee(1),
         W::Call(virtual_call(
@@ -817,6 +899,7 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         },
         W::I32Const(flags),
         null(),
+        W::I32Const(super::object_output::graph::wire_flags(target, linker)),
         W::StructNew(class),
     ]);
     let locals = if let Some((initialize, declaration)) = persistent_fields {
@@ -939,12 +1022,6 @@ fn clone_fields<R: Read + Seek>(
         cast(array),
         W::ArrayLen,
         W::LocalTee(size),
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(fields),
-        W::Return,
-        W::End,
-        W::LocalGet(size),
         W::ArrayNewDefault(array),
         W::LocalTee(copy),
         cast(array),

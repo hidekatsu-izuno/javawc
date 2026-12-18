@@ -1,3 +1,6 @@
+mod format_error;
+
+use crate::wasm::archive_runtime::formatter::Error as FormatKind;
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -54,6 +57,7 @@ enum Message {
     AssertionDetail(Argument),
     Index { prefix: &'static str, wide: bool },
     MissingType,
+    Format(FormatKind),
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +82,13 @@ impl Constructor {
     fn find(class: Builtin, descriptor: &str) -> Option<Self> {
         use Builtin::*;
 
+        if let FormatError(kind) = class {
+            return format_error::constructor(kind, descriptor);
+        }
         if ssl_detail_exception(class) && !matches!(descriptor, MESSAGE | MESSAGE_CAUSE) {
+            return None;
+        }
+        if class == BeanValidation(super::super::bean_validation::Class::ViolationException) {
             return None;
         }
         if let Annotation(kind) = class {
@@ -190,6 +200,7 @@ impl Constructor {
         ) || matches!(
             class,
             DateTimeParseException
+                | HttpRetryException
                 | Crypto(super::super::crypto::Class::CertPathValidatorError)
                 | Crypto(super::super::crypto::Class::CertificateRevoked)
                 | Document(
@@ -227,6 +238,7 @@ impl Constructor {
                 super::super::servlet::Class::Exception
                     | super::super::servlet::Class::JspException
                     | super::super::servlet::Class::JspTagException
+                    | super::super::servlet::Class::SkipPageException
                     | super::super::servlet::Class::ElException
                     | super::super::servlet::Class::ElMethodNotFoundException
                     | super::super::servlet::Class::ElPropertyNotFoundException
@@ -236,11 +248,15 @@ impl Constructor {
         let cause_message = matches!(
             class,
             Throwable
+                | Crypto(super::super::crypto::Class::SocketException)
                 | Annotation(super::super::annotation::Class::FormatError)
                 | Datatype(super::super::datatype::Class::ConfigException)
                 | Xpath(_)
+                | BeanValidation(_)
                 | Exception
                 | RuntimeException
+                | ConcurrentModificationException
+                | NoSuchElementException
                 | DateTimeException
                 | ZonedDateTime(super::super::zoned_date_time::Class::UnsupportedField)
                 | Error
@@ -332,6 +348,7 @@ impl Constructor {
             IO_CAUSE if class == UncheckedIOException => (Message::FromCause, Some(1)),
             MESSAGE_IO_CAUSE if class == UncheckedIOException => (Message::Explicit(1), Some(2)),
             _ if class == UncheckedIOException => return None,
+            EMPTY if class == ServiceConfigurationError => return None,
             EMPTY if !http_timeout => (Message::Absent, None),
             MESSAGE if class != InvocationTargetException => (Message::Explicit(1), None),
             CAUSE if cause_message => (Message::FromCause, Some(1)),
@@ -349,7 +366,7 @@ impl Constructor {
                 if cause_message || ssl_detail_exception(class)
                     || matches!(
                         class,
-                        LinkageError | ClassNotFoundException | AssertionError
+                        LinkageError | ClassNotFoundException | AssertionError | ServiceConfigurationError
                     ) =>
             {
                 (Message::Explicit(1), Some(2))
@@ -459,6 +476,7 @@ impl Constructor {
         if !matches!(self.message, Message::Absent) {
             receiver(throwable, code);
             match self.message {
+                Message::Format(kind) => format_error::initialize(kind, linker, code)?,
                 Message::Explicit(local) => code.push(W::LocalGet(local)),
                 Message::FromCause => cause_text(1, W::RefNull(NULL_REF), linker, code)?,
                 Message::AssertionDetail(argument) => {
@@ -554,6 +572,7 @@ enum Operation {
     SynchronizedCause,
     LegacyCause,
     RootCause,
+    JspRootCause,
     InitCause,
     ToString,
     AddSuppressed,
@@ -580,6 +599,8 @@ impl ThrowableMethod {
             RESOURCE,
             RESOURCE_CAUSE,
             OBJECT_MESSAGE,
+            format_error::CONVERSION,
+            format_error::MISMATCH,
             "(Z)V",
             "(C)V",
             "(I)V",
@@ -643,8 +664,12 @@ impl ThrowableMethod {
                 GET_MESSAGE,
             ) => Operation::CharsetName(class),
             (_, "<init>", descriptor) => {
-                let since = if descriptor == MESSAGE_CAUSE && ssl_detail_exception(class) {
+                let socket_cause = class == Builtin::Crypto(super::super::crypto::Class::SocketException)
+                    && matches!(descriptor, CAUSE | MESSAGE_CAUSE);
+                let since = if socket_cause || (descriptor == MESSAGE_CAUSE && ssl_detail_exception(class)) {
                     19
+                } else if class == NoSuchElementException && matches!(descriptor, CAUSE | MESSAGE_CAUSE) {
+                    15
                 } else {
                     8
                 };
@@ -679,6 +704,9 @@ impl ThrowableMethod {
             }
             (Throwable, "getStackTrace", TRACE_ARRAY) => Operation::GetTrace,
             (Throwable, "setStackTrace", SET_TRACE) => Operation::SetTrace,
+            (FormatError(kind), "getMessage", GET_MESSAGE) if kind != FormatKind::Format => {
+                Operation::Message
+            }
             (Throwable, "getMessage", GET_MESSAGE) => Operation::Message,
             (NullPointerException, "getMessage", GET_MESSAGE) => Operation::NullPointerMessage,
             (Throwable, "getLocalizedMessage", GET_MESSAGE) => Operation::LocalizedMessage,
@@ -696,6 +724,9 @@ impl ThrowableMethod {
             (UndeclaredThrowableException, "getUndeclaredThrowable", GET_CAUSE) => Operation::Cause,
             (Servlet(super::super::servlet::Class::Exception), "getRootCause", GET_CAUSE) => {
                 Operation::RootCause
+            }
+            (Servlet(super::super::servlet::Class::JspException), "getRootCause", GET_CAUSE) => {
+                Operation::JspRootCause
             }
             (Throwable, "initCause", INIT_CAUSE) => Operation::InitCause,
             (Throwable, "toString", GET_MESSAGE) => Operation::ToString,
@@ -803,6 +834,20 @@ impl ThrowableMethod {
                         Builtin::Throwable,
                         "getMessage",
                         GET_MESSAGE,
+                        linker,
+                    )?),
+                ]);
+            }
+            Operation::JspRootCause => {
+                // The legacy JSP accessor delegates to getCause(), including
+                // subclass overrides and causes assigned through initCause.
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_method(
+                        throwable,
+                        Builtin::Throwable,
+                        "getCause",
+                        GET_CAUSE,
                         linker,
                     )?),
                 ]);

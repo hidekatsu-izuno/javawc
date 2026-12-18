@@ -50,11 +50,12 @@ pub(super) fn from<R: Read + Seek>(
         W::LocalSet(ZONE),
     ]);
     initialize(None, ZONE, false, linker, code);
+    code.push(W::LocalGet(ZONE));
+    protected::new_instance(class, code);
     code.extend([
-        W::LocalGet(ZONE),
-        W::StructNew(class),
         W::LocalTee(VALUE),
         W::I64Const(i64::MIN),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(date),
         W::Call(cutover),
         W::LocalGet(VALUE),

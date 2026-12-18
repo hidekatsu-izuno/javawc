@@ -3,7 +3,7 @@ use std::io::{Read, Seek};
 use anyhow::{Result, bail};
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{ABSTRACT, MethodRef, PUBLIC};
+use crate::java::classfile::{ABSTRACT, MethodRef, PUBLIC, SYNCHRONIZED};
 use crate::wasm::archive_runtime::Import;
 
 use super::super::{
@@ -58,17 +58,7 @@ impl StreamMethod {
                 .find_map(|&(signature, method)| (signature == descriptor).then_some(method));
         }
         Self::find(name, descriptor).filter(|method| {
-            matches!(
-                method,
-                Self::Read
-                    | Self::ReadRange
-                    | Self::Skip
-                    | Self::Available
-                    | Self::Close
-                    | Self::Mark
-                    | Self::Reset
-                    | Self::MarkSupported
-            )
+            !matches!(method, Self::ReadArray | Self::ReadN | Self::SkipN)
         })
     }
 
@@ -104,6 +94,12 @@ impl StreamMethod {
     pub fn access(self, builtin: Builtin) -> u16 {
         if matches!(self, Self::NullFactory) {
             return PUBLIC | crate::java::classfile::STATIC;
+        }
+        if builtin == Builtin::ByteArrayInputStream
+            && matches!(self, Self::Read | Self::ReadRange | Self::ReadAll | Self::Skip
+                | Self::Available | Self::Reset | Self::TransferTo)
+        {
+            return PUBLIC | SYNCHRONIZED;
         }
         if matches!(builtin, Builtin::Closeable | Builtin::AutoCloseable)
             || builtin == Builtin::InputStream && matches!(self, Self::Read)

@@ -120,6 +120,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::Call(word("LogMsg: ", l)),
         W::LocalGet(1),
         W::Call(virtual_call(NOTIFY, "getTimeStamp", "()J", l)?),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(l.builtin_instance(Builtin::Date)),
         W::Call(virtual_call(Builtin::Date, "toString", TEXT, l)?),
         W::Call(word(" ", l)),

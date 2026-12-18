@@ -11,6 +11,7 @@ const MODEL_RESULT: &str = "()Ljava/awt/image/ColorModel;";
 
 #[derive(Clone, Copy, PartialEq)]
 struct Format {
+    cmyk: bool,
     class: Class,
     size: i32,
     transfer: i32,
@@ -28,6 +29,7 @@ impl Format {
         premultiplied: bool,
     ) -> Self {
         Self {
+            cmyk: false,
             class: DirectColorModel,
             size,
             transfer,
@@ -45,6 +47,7 @@ impl Format {
         premultiplied: bool,
     ) -> Self {
         Self {
+            cmyk: false,
             class,
             size,
             transfer,
@@ -59,7 +62,7 @@ impl Format {
     }
 
     fn has_alpha(self) -> bool {
-        matches!(self.sizes.len(), 2 | 4)
+        !self.cmyk && matches!(self.sizes.len(), 2 | 4)
     }
 }
 
@@ -68,7 +71,7 @@ const RGBA: &[i32] = &[8, 8, 8, 8];
 const RGB_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0];
 const RGBA_MASKS: [i32; 4] = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000u32 as i32];
 
-const FORMATS: [Format; 18] = [
+const FORMATS: [Format; 19] = [
     Format::direct(24, 3, RGB, RGB_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, false),
     Format::direct(32, 3, RGBA, RGBA_MASKS, true),
@@ -87,6 +90,10 @@ const FORMATS: [Format; 18] = [
     Format::other(ComponentColorModel, 16, 0, &[8, 8], false),
     Format::other(ComponentColorModel, 32, 1, &[16, 16], false),
     Format::other(IndexColorModel, 8, 0, RGB, false),
+    Format {
+        cmyk: true,
+        ..Format::other(ComponentColorModel, 32, 0, RGBA, false)
+    },
 ];
 
 #[derive(Clone, Copy)]
@@ -236,7 +243,16 @@ impl Method {
                     color_space::LOOKUP,
                     linker,
                 )?;
+                read(class, FORMAT, code);
                 code.extend([
+                    W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
+                    W::I32Eq,
+                    W::If(BlockType::Empty),
+                ]);
+                color_space::cmyk(linker, code);
+                code.extend([
+                    W::Return,
+                    W::End,
                     W::I32Const(color_space::GRAY),
                     W::I32Const(color_space::SRGB),
                 ]);

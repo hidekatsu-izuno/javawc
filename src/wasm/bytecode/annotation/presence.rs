@@ -309,6 +309,78 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
             use super::jakarta::Class::*;
             let runtime = retention("RUNTIME");
             match class {
+                Validation(_, _) | Valid | ConvertGroup | ConvertGroupList => {
+                    let targets = if matches!(class, Valid | ConvertGroup | ConvertGroupList) {
+                        target(&["METHOD", "FIELD", "CONSTRUCTOR", "PARAMETER", "TYPE_USE"])
+                    } else {
+                        target(&[
+                            "METHOD",
+                            "FIELD",
+                            "ANNOTATION_TYPE",
+                            "CONSTRUCTOR",
+                            "PARAMETER",
+                            "TYPE_USE",
+                        ])
+                    };
+                    let Some(container) = class.container() else {
+                        return Some(vec![targets, runtime, documented]);
+                    };
+                    let repeatable = RuntimeAnnotation {
+                        descriptor: "Ljava/lang/annotation/Repeatable;".into(),
+                        elements: [(
+                            "value".into(),
+                            AnnotationValue::Class(format!("L{};", container.name())),
+                        )]
+                        .into(),
+                    };
+                    if class == ConvertGroup {
+                        return Some(vec![targets, runtime, repeatable, documented]);
+                    }
+                    let constraint = RuntimeAnnotation {
+                        descriptor: "Ljakarta/validation/Constraint;".into(),
+                        elements: [("validatedBy".into(), AnnotationValue::Array(Vec::new()))]
+                            .into(),
+                    };
+                    return Some(if class.validation_documented_first() {
+                        vec![documented, constraint, targets, runtime, repeatable]
+                    } else {
+                        vec![targets, runtime, repeatable, documented, constraint]
+                    });
+                }
+                ValidationApi(_) | ValidationPayload | ValidationDefault => return None,
+                SupportedValidationTarget => {
+                    return Some(vec![documented, target(&["TYPE"]), runtime]);
+                }
+                ValidateOnExecution => {
+                    return Some(vec![
+                        target(&["CONSTRUCTOR", "METHOD", "TYPE", "PACKAGE"]),
+                        runtime,
+                        documented,
+                    ]);
+                }
+                ExtractedValue => return Some(vec![runtime, target(&["TYPE_USE"]), documented]),
+                UnwrapByDefault => return Some(vec![target(&["TYPE"]), runtime, documented]),
+                OverridesAttribute | OverridesAttributeList => {
+                    let mut meta = vec![documented, runtime, target(&["METHOD"])];
+                    if let Some(container) = class.container() {
+                        meta.push(RuntimeAnnotation {
+                            descriptor: "Ljava/lang/annotation/Repeatable;".into(),
+                            elements: [(
+                                "value".into(),
+                                AnnotationValue::Class(format!("L{};", container.name())),
+                            )]
+                            .into(),
+                        });
+                    }
+                    return Some(meta);
+                }
+                ValidationConstraint => {
+                    return Some(vec![documented, target(&["ANNOTATION_TYPE"]), runtime]);
+                }
+                GroupSequence => return Some(vec![target(&["TYPE"]), runtime, documented]),
+                ReportAsSingleViolation => {
+                    return Some(vec![target(&["ANNOTATION_TYPE"]), runtime, documented]);
+                }
                 RestGet | RestHead | RestPost | RestPut | RestPatch | RestDelete | RestOptions => {
                     let verb = class.name().rsplit('/').next()?;
                     return Some(vec![

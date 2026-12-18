@@ -70,6 +70,61 @@ pub(super) fn construct<R: Read + Seek>(
     Ok(vec![ValType::I32, ValType::I32, PAYLOAD])
 }
 
+pub(super) fn registered<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let starts_with = virtual_call(Builtin::String, "startsWith", "(Ljava/lang/String;)Z", linker)?;
+    for prefix in ["X-", "x-"] {
+        field(class, 0, 0, code);
+        code.extend([W::Call(word(prefix, linker)), W::Call(starts_with)]);
+    }
+    code.extend([W::I32Or, W::I32Eqz]);
+    Ok(())
+}
+
+pub(super) fn contains<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let chars = linker.classes.load("[C")?;
+    let string = linker.runtime_string();
+    let get_class = linker.object_class_function();
+    // All platform charsets share one runtime class. A user-defined
+    // Charset can have exactly the same canonical name as a platform one.
+    code.extend([W::LocalGet(1), W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(class, 0, 1, code);
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::LocalSet(2),
+        W::LocalGet(0),
+        W::Call(get_class),
+        W::LocalGet(1),
+        W::Call(get_class),
+        W::RefEq,
+        W::LocalSet(3),
+        W::End,
+    ]);
+    field(class, 0, 0, code);
+    code.extend(standard::backing(string, chars));
+    code.extend([
+        W::LocalGet(2),
+        W::RefCastNullable(HeapType::Concrete(chars)),
+        W::LocalGet(3),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::CharsetContains)),
+        W::LocalTee(3),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(linker.exception(Builtin::NullPointerException)));
+    code.extend([W::End, W::LocalGet(3)]);
+    Ok(vec![PAYLOAD, ValType::I32])
+}
+
 pub(super) fn aliases<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,

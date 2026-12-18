@@ -15,6 +15,7 @@ use anyhow::Result;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 mod build;
+pub(super) mod annotations;
 mod fields;
 mod union;
 mod value;

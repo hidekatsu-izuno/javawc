@@ -2,12 +2,15 @@
 
 mod class_loading;
 mod compilation;
+mod composite;
 pub(in crate::wasm::bytecode) mod jmx;
 mod lock_info;
 mod memory;
 pub(in crate::wasm::bytecode) mod memory_pool;
 pub(in crate::wasm::bytecode) mod object_name;
+pub(in crate::wasm::bytecode) mod open_data;
 mod platform_logging;
+mod platform_proxy;
 pub(in crate::wasm::bytecode) mod rmi;
 mod runtime;
 pub(in crate::wasm::bytecode) mod telemetry;
@@ -50,6 +53,7 @@ const NAME_INTERFACES: &[Builtin] = &[
     jmx::builtin(jmx::Class::Query),
     Builtin::Crypto(super::super::crypto::Class::Comparable),
 ];
+const EMITTER: Builtin = jmx::builtin(jmx::Class::NotificationEmitter);
 const GC_BEAN: Builtin = Builtin::Language(LanguageClass::Management(Class::CollectorBean));
 const GC_CONTRACT: Builtin = Builtin::Language(LanguageClass::Management(Class::Collector));
 const MANAGER: Builtin = Builtin::Language(LanguageClass::Management(Class::MemoryManager));
@@ -81,6 +85,7 @@ pub(in crate::wasm::bytecode) enum Class {
     MemoryContract,
     MemoryBean,
     MemoryUsage,
+    MemoryNotificationInfo,
     MemoryPoolContract,
     MemoryPoolBean,
     MemoryType,
@@ -119,6 +124,7 @@ impl Class {
             MemoryContract => "java/lang/management/MemoryMXBean",
             MemoryBean => "javawc/internal/MemoryMXBean",
             MemoryUsage => "java/lang/management/MemoryUsage",
+            MemoryNotificationInfo => "java/lang/management/MemoryNotificationInfo",
             MemoryPoolContract => "java/lang/management/MemoryPoolMXBean",
             MemoryPoolBean => "javawc/internal/MemoryPoolMXBean",
             MemoryType => "java/lang/management/MemoryType",
@@ -155,8 +161,9 @@ impl Class {
             | Collector => PUBLIC | ABSTRACT | INTERFACE,
             Bean | ThreadBean | RuntimeBean | ClassLoadingBean | CompilationBean
             | PlatformLoggingBean | MemoryBean | MemoryPoolBean | CollectorBean => FINAL,
-            MemoryType => PUBLIC | FINAL,
-            Factory | ObjectName | LockInfo | MonitorInfo | ThreadInfo | MemoryUsage => PUBLIC,
+            MemoryType => PUBLIC | FINAL | crate::java::classfile::ENUM,
+            Factory | ObjectName | LockInfo | MonitorInfo | ThreadInfo | MemoryUsage
+            | MemoryNotificationInfo => PUBLIC,
             Jmx(class) => class.flags(),
             Telemetry(class) => class.flags(),
             Rmi(class) => class.flags(),
@@ -164,6 +171,11 @@ impl Class {
     }
 
     pub fn interfaces(self) -> &'static [Builtin] {
+        const MEMORY_INTERFACES: &[Builtin] = &[
+            Builtin::Language(LanguageClass::Management(MemoryContract)),
+            EMITTER,
+        ];
+        const COLLECTOR_INTERFACES: &[Builtin] = &[GC_CONTRACT, EMITTER];
         match self {
             Standard
             | ThreadContract
@@ -189,12 +201,12 @@ impl Class {
             PlatformLoggingBean => &[Builtin::Language(LanguageClass::Management(
                 PlatformLoggingContract,
             ))],
-            MemoryBean => &[Builtin::Language(LanguageClass::Management(MemoryContract))],
+            MemoryBean => MEMORY_INTERFACES,
             MemoryPoolBean => &[Builtin::Language(LanguageClass::Management(
                 MemoryPoolContract,
             ))],
             Collector => &[MANAGER],
-            CollectorBean => &[GC_CONTRACT],
+            CollectorBean => COLLECTOR_INTERFACES,
             ObjectName => NAME_INTERFACES,
             Jmx(class) => class.interfaces(),
             Telemetry(class) => class.interfaces(),
@@ -223,6 +235,8 @@ impl Class {
             MonitorInfo => lock_info::MONITOR_FIELDS,
             ThreadInfo => thread_info::FIELDS,
             MemoryUsage => memory::FIELDS,
+            MemoryBean | CollectorBean => &[PAYLOAD],
+            MemoryNotificationInfo => &[PAYLOAD, PAYLOAD, ValType::I64],
             MemoryPoolBean => memory_pool::FIELDS,
             _ => &[],
         }
@@ -254,6 +268,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Telemetry(telemetry::Method),
     Rmi(rmi::Method),
     Name(object_name::Method),
+    FromData(Class),
     Lock(lock_info::Method),
     Threads(thread_info::Method),
     Runtime(runtime::Method),
@@ -267,6 +282,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (ThreadInfo, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/ThreadInfo;") => Self::FromData(ThreadInfo),
+        (MemoryUsage, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/MemoryUsage;") => Self::FromData(MemoryUsage),
+        (MemoryNotificationInfo, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/MemoryNotificationInfo;") => Self::FromData(MemoryNotificationInfo),
+        (MonitorInfo, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/MonitorInfo;") => Self::FromData(MonitorInfo),
+        (LockInfo, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/LockInfo;") => Self::FromData(LockInfo),
         (Factory, "getOperatingSystemMXBean", BEAN_TYPE) => Self::OperatingSystem,
         (Factory, "getGarbageCollectorMXBeans" | "getMemoryManagerMXBeans", BEANS) => Self::GarbageCollectors,
         (Collector, "getCollectionCount" | "getCollectionTime", "()J") => Self::Abstract,
@@ -408,7 +428,7 @@ impl Method {
         }
         PUBLIC
             | match self {
-                Self::OperatingSystem | Self::GarbageCollectors => STATIC,
+                Self::FromData(_) | Self::OperatingSystem | Self::GarbageCollectors => STATIC,
                 Self::Abstract | Self::Modern(None) => ABSTRACT,
                 Self::Historical { .. } if release < 14 => ABSTRACT,
                 _ => 0,
@@ -422,6 +442,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::FromData(kind) => return composite::read(class, kind, linker, code),
             Self::Lock(method) => return method.emit(class, linker, code),
             Self::Jmx(method) => return method.emit(class, linker, code),
             Self::Telemetry(method) => return method.emit(class, linker, code),

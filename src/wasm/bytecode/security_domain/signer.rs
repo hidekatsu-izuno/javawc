@@ -96,6 +96,7 @@ fn set(class: u32, field_index: u32) -> W<'static> {
 fn copy_date<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
     code.extend([
         W::Call(virtual_call(Builtin::Date, "getTime", "()J", linker)?),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(linker.builtin_instance(Builtin::Date)),
     ]);
     Ok(())

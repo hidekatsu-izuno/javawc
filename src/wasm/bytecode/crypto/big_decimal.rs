@@ -19,6 +19,8 @@ use crate::wasm::bytecode::{concat, documents::virtual_call, exceptions, link::N
 const DECIMAL: &str = "()Ljava/math/BigDecimal;";
 const CONTEXT: &str = "(Ljava/math/MathContext;)Ljava/math/BigDecimal;";
 const OPERAND: &str = "(Ljava/math/BigDecimal;)Ljava/math/BigDecimal;";
+const BINARY_CONTEXT: &str = "(Ljava/math/BigDecimal;Ljava/math/MathContext;)Ljava/math/BigDecimal;";
+const PAIR_CONTEXT: &str = "(Ljava/math/BigDecimal;Ljava/math/MathContext;)[Ljava/math/BigDecimal;";
 const ARRAY: &str = "[Ljava/math/BigDecimal;";
 const PAIR: &str = "(Ljava/math/BigDecimal;)[Ljava/math/BigDecimal;";
 const SCALE: &str = "(I)Ljava/math/BigDecimal;";
@@ -41,6 +43,11 @@ pub(super) enum Source {
 #[derive(Clone, Copy)]
 pub(super) enum Op {
     Init(Source),
+    InitContext(Source),
+    Context(i32),
+    SignedContext(bool),
+    Ulp,
+    ContextPair(bool),
     Value { scaled: bool },
     ValueDouble,
     Scale,
@@ -75,6 +82,25 @@ impl Op {
         (BigDecimal, "<init>", "(Ljava/lang/String;)V") => Self::Init(Source::String),
         (BigDecimal, "<init>", "([C)V") => Self::Init(Source::Chars { range: false }),
         (BigDecimal, "<init>", "([CII)V") => Self::Init(Source::Chars { range: true }),
+        (BigDecimal, "<init>", "(ILjava/math/MathContext;)V") => Self::InitContext(Source::Int),
+        (BigDecimal, "<init>", "(JLjava/math/MathContext;)V") => Self::InitContext(Source::Long),
+        (BigDecimal, "<init>", "(DLjava/math/MathContext;)V") => Self::InitContext(Source::ExactDouble),
+        (BigDecimal, "<init>", "(Ljava/math/BigInteger;Ljava/math/MathContext;)V") => Self::InitContext(Source::BigInt { scaled: false }),
+        (BigDecimal, "<init>", "(Ljava/math/BigInteger;ILjava/math/MathContext;)V") => Self::InitContext(Source::BigInt { scaled: true }),
+        (BigDecimal, "<init>", "(Ljava/lang/String;Ljava/math/MathContext;)V") => Self::InitContext(Source::String),
+        (BigDecimal, "<init>", "([CLjava/math/MathContext;)V") => Self::InitContext(Source::Chars { range: false }),
+        (BigDecimal, "<init>", "([CIILjava/math/MathContext;)V") => Self::InitContext(Source::Chars { range: true }),
+        (BigDecimal, "abs" | "negate", CONTEXT) => Self::SignedContext(name == "abs"),
+        (BigDecimal, "ulp", DECIMAL) => Self::Ulp,
+        (BigDecimal, "add", BINARY_CONTEXT) => Self::Context(op::ADD),
+        (BigDecimal, "subtract", BINARY_CONTEXT) => Self::Context(op::SUBTRACT),
+        (BigDecimal, "multiply", BINARY_CONTEXT) => Self::Context(op::MULTIPLY),
+        (BigDecimal, "divide", BINARY_CONTEXT) => Self::Context(op::DIVIDE_EXACT),
+        (BigDecimal, "divideToIntegralValue", BINARY_CONTEXT) => Self::Context(op::DIVIDE_INTEGRAL),
+        (BigDecimal, "remainder", BINARY_CONTEXT) => Self::ContextPair(false),
+        (BigDecimal, "divideAndRemainder", PAIR_CONTEXT) => Self::ContextPair(true),
+        (BigDecimal, "pow", "(ILjava/math/MathContext;)Ljava/math/BigDecimal;") => Self::Context(op::POWER),
+        (BigDecimal, "sqrt", CONTEXT) => Self::Context(op::SQRT),
         (BigDecimal, "valueOf", "(J)Ljava/math/BigDecimal;") => Self::Value { scaled: false },
         (BigDecimal, "valueOf", "(JI)Ljava/math/BigDecimal;") => Self::Value { scaled: true },
         (BigDecimal, "valueOf", "(D)Ljava/math/BigDecimal;") => Self::ValueDouble,
@@ -152,7 +178,20 @@ impl Op {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Init(source) => return init(source, class, linker, code),
+            Self::Init(source) => return init(source, false, class, linker, code),
+            Self::InitContext(source) => return init_context(source, class, linker, code),
+            Self::Context(operation) => return context(operation, class, linker, code),
+            Self::Ulp => {
+                code.extend([W::I64Const(1), W::Call(linker.import(Import::BigIntegerFromLong))]);
+                field(class, 1, 0, code);
+                code.push(W::StructNew(class));
+            }
+            Self::SignedContext(abs) => {
+                let decimal = Builtin::Crypto(BigDecimal);
+                let sign = virtual_call(decimal, if abs { "abs" } else { "negate" }, DECIMAL, linker)?;
+                let plus = virtual_call(decimal, "plus", CONTEXT, linker)?;
+                code.extend([W::LocalGet(0), W::Call(sign), W::LocalGet(1), W::Call(plus)]);
+            }
             Self::Value { scaled } => value(scaled, class, linker, code),
             Self::ValueDouble => return value_double(linker, code),
             Self::Scale => field(class, 1, 0, code),
@@ -247,7 +286,8 @@ impl Op {
                 ]);
                 return result(class, 2, linker, code);
             }
-            Self::DividePair(pair) => return divide_pair(pair, linker, code),
+            Self::DividePair(pair) => return divide_pair(pair, false, linker, code),
+            Self::ContextPair(pair) => return divide_pair(pair, true, linker, code),
             Self::RoundContext(delegate) => return round_context(delegate, class, linker, code),
             Self::Unary {
                 operation,
@@ -277,26 +317,30 @@ impl Op {
 
 fn divide_pair<R: Read + Seek>(
     pair: bool,
+    context: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     let decimal = Builtin::Crypto(BigDecimal);
     let array = linker.classes.load(ARRAY)?;
+    code.extend([W::LocalGet(0), W::LocalGet(1)]);
+    if context { code.push(W::LocalGet(2)); }
     if pair {
-        let divide = virtual_call(decimal, "divideToIntegralValue", OPERAND, linker)?;
+        let quotient = if context { 3 } else { 2 };
+        let divide = virtual_call(decimal, "divideToIntegralValue", if context { BINARY_CONTEXT } else { OPERAND }, linker)?;
         let multiply = virtual_call(decimal, "multiply", OPERAND, linker)?;
         let subtract = virtual_call(decimal, "subtract", OPERAND, linker)?;
         code.extend([
-            W::LocalGet(0), W::LocalGet(1), W::Call(divide), W::LocalTee(2),
-            W::LocalGet(0), W::LocalGet(2), W::LocalGet(1),
+            W::Call(divide), W::LocalTee(quotient),
+            W::LocalGet(0), W::LocalGet(quotient), W::LocalGet(1),
             W::Call(multiply), W::Call(subtract),
             W::ArrayNewFixed { array_type_index: array, array_size: 2 },
         ]);
         Ok(vec![PAYLOAD])
     } else {
-        let divide = virtual_call(decimal, "divideAndRemainder", PAIR, linker)?;
+        let divide = virtual_call(decimal, "divideAndRemainder", if context { PAIR_CONTEXT } else { PAIR }, linker)?;
         code.extend([
-            W::LocalGet(0), W::LocalGet(1), W::Call(divide),
+            W::Call(divide),
             cast(array), W::I32Const(1), W::ArrayGet(array),
         ]);
         Ok(vec![])
@@ -452,12 +496,68 @@ fn rounding_ordinal<R: Read + Seek>(
     }
 }
 
+fn init_context<R: Read + Seek>(
+    source: Source, class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let mc = match source {
+        Source::BigInt { scaled: true } => 3,
+        Source::Chars { range: true } => 4,
+        _ => 2,
+    };
+    let mut locals = init(source, true, class, linker, code)?;
+    let temp = mc + 1 + locals.len() as u32;
+    nonnull(mc, linker, code);
+    operand(class, 0, code);
+    let context = linker.classes.load_builtin(super::math_context::OWNER);
+    let rounding = linker.classes.load_builtin(ROUNDING);
+    field(context, super::math_context::ROUNDING, mc, code);
+    code.extend([
+        cast(rounding), W::StructGet { struct_type_index: rounding, field_index: 1 },
+        W::I32Const(op::ROUND_CONTEXT), W::I32Add,
+    ]);
+    field(context, super::math_context::PRECISION, mc, code);
+    code.push(W::Call(linker.import(Import::BigDecimalUnary)));
+    check_status(temp, linker, code);
+    code.extend([W::LocalSet(temp), W::LocalSet(temp + 1)]);
+    set_field(class, 0, [W::LocalGet(temp + 1)], code);
+    set_field(class, 1, [W::LocalGet(temp)], code);
+    locals.extend([ValType::I32, EXTERN]);
+    Ok(locals)
+}
+
+fn context<R: Read + Seek>(
+    operation: i32, class: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let mc = if operation == op::SQRT { 1 } else { 2 };
+    nonnull(mc, linker, code);
+    operand(class, 0, code);
+    if matches!(operation, op::POWER | op::SQRT) {
+        native(class, code);
+        code.push(if operation == op::POWER { W::LocalGet(1) } else { W::I32Const(0) });
+    } else {
+        nonnull(1, linker, code);
+        operand(class, 1, code);
+    }
+    code.push(W::I32Const(operation));
+    let context = linker.classes.load_builtin(super::math_context::OWNER);
+    let rounding = linker.classes.load_builtin(ROUNDING);
+    field(context, super::math_context::PRECISION, mc, code);
+    field(context, super::math_context::ROUNDING, mc, code);
+    code.extend([
+        cast(rounding), W::StructGet { struct_type_index: rounding, field_index: 1 },
+        W::Call(linker.import(Import::BigDecimalContext)),
+    ]);
+    result(class, mc + 1, linker, code)
+}
+
 fn init<R: Read + Seek>(
     source: Source,
+    context: bool,
     class: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let temp = 2 + u32::from(context);
     match source {
         Source::Int | Source::Long => {
             code.push(W::LocalGet(1));
@@ -466,14 +566,14 @@ fn init<R: Read + Seek>(
             }
             code.extend([
                 W::Call(linker.import(Import::BigIntegerFromLong)),
-                W::LocalSet(2),
+                W::LocalSet(temp),
             ]);
-            set_field(class, 0, [W::LocalGet(2)], code);
+            set_field(class, 0, [W::LocalGet(temp)], code);
             Ok(vec![EXTERN])
         }
         Source::BigInt { scaled } => {
             nonnull(1, linker, code);
-            let temporary = if scaled { 3 } else { 2 };
+            let temporary = temp + u32::from(scaled);
             super::big_integer::local_value(1, linker, code);
             code.push(W::LocalSet(temporary));
             set_field(class, 0, [W::LocalGet(temporary)], code);
@@ -487,22 +587,22 @@ fn init<R: Read + Seek>(
                 W::LocalGet(1),
                 W::I64ReinterpretF64,
                 W::Call(linker.import(Import::BigDecimalExactDouble)),
-                W::LocalSet(3),
-                W::LocalTee(2),
+                W::LocalSet(temp + 1),
+                W::LocalTee(temp),
                 W::RefIsNull,
                 W::If(BlockType::Empty),
             ]);
             raise(NUMBER_FORMAT, "Infinite or NaN", linker, code);
             code.push(W::End);
-            set_field(class, 0, [W::LocalGet(2)], code);
-            set_field(class, 1, [W::LocalGet(3)], code);
+            set_field(class, 0, [W::LocalGet(temp)], code);
+            set_field(class, 1, [W::LocalGet(temp + 1)], code);
             Ok(vec![EXTERN, ValType::I32])
         }
         Source::String | Source::Chars { .. } => {
             let chars = linker.classes.load("[C")?;
             nonnull(1, linker, code);
             let range = matches!(source, Source::Chars { range: true });
-            let output = if range { 4 } else { 2 };
+            let output = temp + 2 * u32::from(range);
             if matches!(source, Source::String) {
                 code.extend(standard::text(1, linker.runtime_string(), chars));
             } else {
@@ -859,6 +959,9 @@ fn check_status<R: Read + Seek>(local: u32, linker: &mut Linker<R>, code: &mut V
         (op::OVERFLOW, "Overflow"),
         (op::UNDERFLOW, "Underflow"),
         (op::INVALID_OPERATION, "Invalid operation"),
+        (op::DIVISION_IMPOSSIBLE, "Division impossible"),
+        (op::NEGATIVE_SQRT, "Attempted square root of negative BigDecimal"),
+        (op::INEXACT_SQRT, "Computed square root not exact."),
         (op::DIVIDE_BY_ZERO, "/ by zero"),
         (op::BIG_DIVIDE_BY_ZERO, "BigInteger divide by zero"),
         (op::EXACT_DIVIDE_BY_ZERO, "Division by zero"),

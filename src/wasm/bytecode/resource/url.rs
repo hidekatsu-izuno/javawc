@@ -116,6 +116,7 @@ impl Table {
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum UrlMethod {
     Constructor,
+    FromUri,
     ContextConstructor(bool),
     Handler(handler::Method),
     ComponentConstructor { port: bool, handler: bool },
@@ -125,6 +126,7 @@ pub(in crate::wasm::bytecode) enum UrlMethod {
     Retry(retry::Method),
     OpenStream,
     OpenConnection,
+    OpenProxy,
     Connect,
     GetUrl,
     Content(bool),
@@ -149,6 +151,11 @@ impl UrlMethod {
         ("getContent", content::ANY, Self::Content(false)),
         ("getContent", content::TYPED, Self::Content(true)),
         ("<init>", "(Ljava/lang/String;)V", Self::Constructor),
+        (
+            "of",
+            "(Ljava/net/URI;Ljava/net/URLStreamHandler;)Ljava/net/URL;",
+            Self::FromUri,
+        ),
         (
             "<init>",
             "(Ljava/net/URL;Ljava/lang/String;)V",
@@ -189,6 +196,11 @@ impl UrlMethod {
             Self::SetHandlerFactory,
         ),
         ("openStream", "()Ljava/io/InputStream;", Self::OpenStream),
+        (
+            "openConnection",
+            "(Ljava/net/Proxy;)Ljava/net/URLConnection;",
+            Self::OpenProxy,
+        ),
         (
             "openConnection",
             "()Ljava/net/URLConnection;",
@@ -282,6 +294,24 @@ impl UrlMethod {
     }
 
     pub fn connection(owner: Builtin, name: &str, descriptor: &str) -> Option<Self> {
+        // Application subclasses inherit the header-based accessors. The archive
+        // implementation below obtains metadata directly from the resource table.
+        if owner == Builtin::UrlConnection {
+            match (name, descriptor) {
+                ("getContentType", "()Ljava/lang/String;") => {
+                    return Some(Self::Connection(connection::Method::ContentHeader(
+                        "content-type",
+                    )));
+                }
+                ("getContentLength", "()I") => {
+                    return Some(Self::Connection(connection::Method::LengthHeader(false)));
+                }
+                ("getContentLengthLong", "()J") => {
+                    return Some(Self::Connection(connection::Method::LengthHeader(true)));
+                }
+                _ => {}
+            }
+        }
         if owner == Builtin::HttpRetryException {
             return retry::Method::find(name, descriptor).map(Self::Retry);
         }
@@ -335,6 +365,9 @@ impl UrlMethod {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
+        if matches!(self, Self::FromUri) {
+            return handler::from_uri(class, linker, code);
+        }
         if matches!(self, Self::Constructor) {
             let context = linker
                 .construct(
@@ -374,6 +407,9 @@ impl UrlMethod {
         }
         if let Self::ContextConstructor(explicit) = self {
             return handler::construct(class, explicit, linker, code);
+        }
+        if let Self::OpenProxy = self {
+            return connection::open_proxy(class, linker, code);
         }
         if let Self::Handler(method) = self {
             return method.emit(class, linker, code);
@@ -477,8 +513,10 @@ impl UrlMethod {
         };
         match self {
             Self::Constructor
+            | Self::FromUri
             | Self::Content(_)
             | Self::ContextConstructor(_)
+            | Self::OpenProxy
             | Self::Handler(_)
             | Self::ComponentConstructor { .. }
             | Self::SetHandlerFactory
@@ -928,4 +966,110 @@ fn connection_url(class: u32) -> [W<'static>; 2] {
             field_index: 0,
         },
     ]
+}
+
+impl Table {
+    pub(in crate::wasm::bytecode) fn jrt_length(self, entry: u32, code: &mut Vec<W<'static>>) {
+        self.int(self.entries, entry, 1, code);
+    }
+
+    // Test virtual directories without building or materializing a second index.
+    // Leave the lower bound in scratch for directory enumeration.
+    pub(in crate::wasm::bytecode) fn jrt_prefix<R: Read + Seek>(
+        self,
+        prefix: u32,
+        scratch: u32,
+        l: &mut Linker<R>,
+        c: &mut Vec<W<'static>>,
+    ) -> Result<()> {
+        self.entries.init(self.ints, c);
+        let (low, high, mid, slot, entry) =
+            (scratch, scratch + 1, scratch + 2, scratch + 3, scratch + 4);
+        let starts = virtual_call(Builtin::String, "startsWith", "(Ljava/lang/String;)Z", l)?;
+        let compare = virtual_call(Builtin::String, "compareTo", "(Ljava/lang/String;)I", l)?;
+        c.extend([
+            W::I32Const(0),
+            W::LocalSet(low),
+            W::I32Const(self.url_count),
+            W::LocalSet(high),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(low),
+            W::LocalGet(high),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(low),
+            W::LocalGet(high),
+            W::I32Add,
+            W::I32Const(1),
+            W::I32ShrU,
+            W::LocalTee(mid),
+            W::I32Const(self.url_index),
+            W::I32Add,
+            W::LocalSet(slot),
+        ]);
+        self.int(self.entries, slot, 0, c);
+        c.push(W::LocalSet(entry));
+        self.url_address(entry, true, c);
+        c.extend([
+            W::LocalGet(prefix),
+            W::Call(compare),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+            W::LocalGet(mid),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(low),
+            W::Else,
+            W::LocalGet(mid),
+            W::LocalSet(high),
+            W::End,
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(low),
+            W::I32Const(self.url_count),
+            W::I32LtU,
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(low),
+            W::I32Const(self.url_index),
+            W::I32Add,
+            W::LocalSet(slot),
+        ]);
+        self.int(self.entries, slot, 0, c);
+        c.push(W::LocalSet(entry));
+        self.url_address(entry, true, c);
+        c.extend([
+            W::LocalGet(prefix),
+            W::Call(starts),
+            W::Else,
+            W::I32Const(0),
+            W::End,
+        ]);
+        Ok(())
+    }
+
+    pub(in crate::wasm::bytecode) fn jrt_next(self, index: u32, c: &mut Vec<W<'static>>) {
+        // Used inside a block/loop pair. Stop before crossing the index end.
+        c.extend([
+            W::LocalGet(index),
+            W::I32Const(self.url_count),
+            W::I32GeU,
+            W::BrIf(1),
+            W::LocalGet(index),
+            W::I32Const(self.url_index),
+            W::I32Add,
+            W::LocalSet(index + 1),
+        ]);
+        self.int(self.entries, index + 1, 0, c);
+        c.push(W::LocalSet(index + 1));
+        self.url_address(index + 1, true, c);
+        c.extend([
+            W::LocalGet(index),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(index),
+        ]);
+    }
 }

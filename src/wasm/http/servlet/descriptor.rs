@@ -664,10 +664,10 @@ pub(in crate::wasm) fn binary_registrations<R: Read + Seek>(
     )
     .map_err(|error| invalid(format!("reading web resources: {error:#}")))?;
     let tomcat = tomcat::read(&web, &mut settings.context_params)?;
-    pages::translate(archive, &mut settings, &mut web, &mut generated)
+    pages::translate(archive, &libraries, &mut settings, &mut web, &mut generated)
         .map_err(|error| invalid(format!("translating JSP: {error:#}")))?;
     archive
-        .add_servlet_classes(generated)
+        .add_generated_classes("javawc-generated-pages.jar", generated)
         .map_err(|error| invalid(format!("adding generated servlets: {error:#}")))?;
     let descriptor_security = security_constraints::policies(
         &settings.security_constraints,

@@ -1,7 +1,7 @@
 //! Jakarta EL contracts used by applications and compiled pages.
 use super::emit::get;
 use crate::wasm::bytecode::{
-    documents::virtual_call, exceptions::Builtin, instant::static_call, link::Linker, streams,
+    boxing::Primitive, documents::virtual_call, exceptions::Builtin, instant::static_call, link::Linker, streams,
 };
 use anyhow::Result;
 use std::io::{Read, Seek};
@@ -136,6 +136,8 @@ pub(super) enum Operation {
     ConvertToType,
     ContextConversion,
     Coerce,
+    Factory(factory::Action),
+    NumericArgument(Primitive),
     Reference,
 }
 
@@ -156,7 +158,7 @@ fn collection<R: Read + Seek>(
     lazy_field(class, field, Builtin::Collections(kind), l, c)
 }
 
-fn lazy_field<R: Read + Seek>(
+pub(super) fn lazy_field<R: Read + Seek>(
     class: u32,
     field: u32,
     kind: Builtin,
@@ -188,7 +190,9 @@ impl Operation {
     ) -> Result<Vec<ValType>> {
         use Operation::*;
         match self {
+            Factory(action) => return action.emit(class, l, c),
             Coerce => return coercion::fallback(class, l, c),
+            NumericArgument(ty) => return coercion::numeric_argument(ty, class, l, c),
             ContextConversion => return coercion::emit(class, l, c),
             Import(action) => return action.emit(class, l, c),
             ReadOnlyBean => c.extend(exceptions::throw_new(
@@ -485,6 +489,7 @@ impl Operation {
 }
 
 mod coercion;
+mod factory;
 mod imports;
 mod lambda;
 mod resolver;
@@ -542,6 +547,13 @@ runtime_methods! {
         (ElResolver | ElMapResolver | ElListResolver | ElArrayResolver | ElBundleResolver | ElBeanResolver | ElStaticFieldResolver | ElRecordResolver | ElOptionalResolver | ElCompositeResolver, "<init>", "()V") => Op::Noop,
         (ElIndex, "findBeanMethod", "(Ljakarta/el/ELContext;Ljava/lang/Object;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/reflect/Method;") => Op::ElResolverMethod(Resolver(class)),
         (ElIndex, "findStaticMember", "(ZLjava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;") => Op::ElResolverMethod(Resolver(class)),
+        (ElIndex, "integerArgument", "(Ljava/lang/Object;)I") => Op::El(Operation::NumericArgument(Primitive::Int)),
+        (ElIndex, "byteArgument", "(Ljava/lang/Object;)B") => Op::El(Operation::NumericArgument(Primitive::Byte)),
+        (ElIndex, "shortArgument", "(Ljava/lang/Object;)S") => Op::El(Operation::NumericArgument(Primitive::Short)),
+        (ElIndex, "charArgument", "(Ljava/lang/Object;)C") => Op::El(Operation::NumericArgument(Primitive::Char)),
+        (ElIndex, "longArgument", "(Ljava/lang/Object;)J") => Op::El(Operation::NumericArgument(Primitive::Long)),
+        (ElIndex, "floatArgument", "(Ljava/lang/Object;)F") => Op::El(Operation::NumericArgument(Primitive::Float)),
+        (ElIndex, "doubleArgument", "(Ljava/lang/Object;)D") => Op::El(Operation::NumericArgument(Primitive::Double)),
         (ElIndex, "coerce", "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;") => Op::El(Operation::Coerce),
         (ElIndex, "tryAssign", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z") => Op::ElResolverMethod(Resolver(class)),
         (ElIndex, "position", "(Ljava/lang/Object;)I") => Op::ElResolverMethod(Resolver(class)),
@@ -572,6 +584,21 @@ runtime_methods! {
         (ElVariableMapper, "<init>", "()V") => Op::Noop,
         (ElVariableMapper, "resolveVariable", "(Ljava/lang/String;)Ljakarta/el/ValueExpression;") => Op::Abstract,
         (ElVariableMapper, "setVariable", "(Ljava/lang/String;Ljakarta/el/ValueExpression;)Ljakarta/el/ValueExpression;") => Op::Abstract,
+        (ElFactory | ElFactoryImpl, "<init>", "()V") => Op::Noop,
+        (ElFactory, "newInstance", "()Ljakarta/el/ExpressionFactory;" | "(Ljava/util/Properties;)Ljakarta/el/ExpressionFactory;") => Op::El(Operation::Factory(factory::Action::Create)),
+        (ElFactory, "getInitFunctionMap", "()Ljava/util/Map;") => Op::Null,
+        (ElFactory, "getStreamELResolver", "()Ljakarta/el/ELResolver;") => Op::Null,
+        (ElFactory | ElFactoryImpl, "coerceToType", "(Ljava/lang/Object;Ljava/lang/Class;)Ljava/lang/Object;") => if class == ElFactory { Op::Abstract } else { Op::El(Operation::Factory(factory::Action::Convert)) },
+        (ElFactory | ElFactoryImpl, "createValueExpression", "(Ljava/lang/Object;Ljava/lang/Class;)Ljakarta/el/ValueExpression;") => if class == ElFactory { Op::Abstract } else { Op::El(Operation::Factory(factory::Action::Literal)) },
+        (ElLiteral, "getExpressionString", "()Ljava/lang/String;") => Op::El(Operation::Factory(factory::Action::Text)),
+        (ElLiteral, "getExpectedType", "()Ljava/lang/Class;") => Op::Field(1),
+        (ElLiteral, "getValue", "(Ljakarta/el/ELContext;)Ljava/lang/Object;") => Op::El(Operation::Factory(factory::Action::Value)),
+        (ElLiteral, "getType", "(Ljakarta/el/ELContext;)Ljava/lang/Class;") => Op::El(Operation::Factory(factory::Action::Type)),
+        (ElLiteral, "isReadOnly", "(Ljakarta/el/ELContext;)Z") => Op::El(Operation::Factory(factory::Action::ReadOnly)),
+        (ElLiteral, "setValue", "(Ljakarta/el/ELContext;Ljava/lang/Object;)V") => Op::El(Operation::Factory(factory::Action::Write)),
+        (ElLiteral, "isLiteralText", "()Z") => Op::El(Operation::Factory(factory::Action::IsLiteral)),
+        (ElLiteral, "equals", "(Ljava/lang/Object;)Z") => Op::El(Operation::Factory(factory::Action::Equal)),
+        (ElLiteral, "hashCode", "()I") => Op::El(Operation::Factory(factory::Action::Hash)),
         (ElExpression, "<init>", "()V") => Op::Noop,
         (ElExpression, "getExpressionString", "()Ljava/lang/String;") => Op::Abstract,
         (ElExpression, "equals", "(Ljava/lang/Object;)Z") => Op::Abstract,

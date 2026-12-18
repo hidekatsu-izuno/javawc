@@ -1,8 +1,8 @@
 //! Crack a direct handle under the requesting Lookup's access policy.
 //! Keep the original handle to recheck access for each reflectAs request.
-use super::super::lookup::BUILTIN as LOOKUP;
+use super::super::{lookup::BUILTIN as LOOKUP, var_handle};
 use super::*;
-use crate::java::classfile::ABSTRACT;
+use crate::java::classfile::{ABSTRACT, PUBLIC, SYNTHETIC};
 use crate::wasm::bytecode::exceptions;
 
 const INFO: Builtin = Builtin::Language(Class::MethodHandleInfo);
@@ -232,7 +232,7 @@ fn reveal<R: Read + Seek>(
     use field_lookup::policy;
     let handle = linker.classes.load_builtin(HANDLE);
     let member = Builtin::ReflectMember;
-    let member_class = linker.classes.load_builtin(member);
+    linker.classes.load_builtin(member);
     // Locals 1 and 4..8 follow the same convention as Lookup.unreflect.
     let mut locals = vec![
         PAYLOAD,
@@ -247,21 +247,47 @@ fn reveal<R: Read + Seek>(
     code.extend([
         W::LocalGet(1),
         W::LocalSet(2),
-        W::Call(linker.class_mirror(member_class).1),
-        W::LocalGet(2),
-        W::Call(static_call(
-            lookup,
-            FACTORY,
-            "reflectAs",
-            "(Ljava/lang/Class;Ljava/lang/invoke/MethodHandle;)Ljava/lang/reflect/Member;",
-            linker,
-        )?),
-        W::LocalSet(4),
+        W::LocalGet(1),
+        W::LocalSet(8),
     ]);
+    // Invokers describe a synthetic public method at the requested type.
+    // They have no java.lang.reflect.Method with that descriptor. Keep the
+    // mirror null and run the common Lookup access check before publication.
+    let variable = linker.classes.target_release() >= 9;
+    let pair = linker.classes.load("[Ljava/lang/Object;")?;
+    field(handle, KIND, 2, code);
+    code.push(W::LocalSet(3));
+    for (owner, first, last) in [
+        (HANDLE, invoker::Mode::Exact, invoker::Mode::Generic),
+        (
+            var_handle::HANDLE,
+            invoker::Mode::VarExact,
+            invoker::Mode::VarGeneric,
+        ),
+    ] {
+        if owner == var_handle::HANDLE && !variable {
+            continue;
+        }
+        let class = linker.classes.load_builtin(owner);
+        code.extend([
+            W::LocalGet(3),
+            W::I32Const(first as i32),
+            W::I32Sub,
+            W::I32Const(last as i32 - first as i32),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+            W::Call(linker.class_mirror(class).1),
+            W::LocalSet(6),
+            W::I32Const(i32::from(PUBLIC | FINAL | NATIVE | SYNTHETIC)),
+            W::LocalSet(5),
+            W::End,
+        ]);
+    }
+    code.extend([W::LocalGet(6), W::RefIsNull, W::If(BlockType::Empty)]);
+    unreflect::exact_mirror(8, 3, 4, linker, code)?;
     special::is_conflict(handle, 2, code);
     code.push(W::If(BlockType::Result(PAYLOAD)));
     field(handle, TARGET, 2, code);
-    let pair = linker.classes.load("[Ljava/lang/Object;")?;
     code.extend([
         cast(pair),
         W::I32Const(1),
@@ -275,7 +301,40 @@ fn reveal<R: Read + Seek>(
         W::LocalGet(4),
         W::Call(virtual_call(member, "getDeclaringClass", CLASS, linker)?),
         W::End,
-        W::LocalTee(6),
+        W::LocalSet(6),
+    ]);
+    // A default method found through a class has a virtual entry on the
+    // symbolic receiver. Keep the interface mirror for reflectAs. A lookup
+    // through a subinterface still reports the declaring interface.
+    field(handle, KIND, 2, code);
+    code.extend([
+        W::I32Const(member::VIRTUAL_METHOD),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(6),
+        W::Call(virtual_call(Builtin::Class, "isInterface", "()Z", linker)?),
+        W::If(BlockType::Empty),
+    ]);
+    field(handle, TYPE, 2, code);
+    code.extend([
+        W::I32Const(0),
+        W::Call(virtual_call(
+            method_type::BUILTIN,
+            "parameterType",
+            "(I)Ljava/lang/Class;",
+            linker,
+        )?),
+        W::LocalTee(7),
+        W::Call(virtual_call(Builtin::Class, "isInterface", "()Z", linker)?),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(7),
+        W::LocalSet(6),
+        W::End,
+        W::End,
+        W::End,
+        W::End,
+        W::LocalGet(6),
         W::LocalTee(7),
         W::LocalSet(1),
         W::Block(BlockType::Empty),
@@ -302,6 +361,58 @@ fn reveal<R: Read + Seek>(
         true,
     ));
     code.extend([W::Throw(exceptions::TAG), W::End]);
+
+    code.extend([W::LocalGet(4), W::RefIsNull, W::If(BlockType::Empty)]);
+    if variable {
+        code.extend([
+            W::LocalGet(3),
+            W::I32Const(invoker::Mode::VarExact as i32),
+            W::I32GeU,
+            W::If(BlockType::Empty),
+        ]);
+        field(handle, TARGET, 2, code);
+        code.extend([
+            W::LocalTee(8),
+            cast(pair),
+            W::I32Const(0),
+            W::ArrayGet(pair),
+            W::Call(virtual_call(var_handle::MODE, "methodName", TEXT, linker)?),
+            W::LocalSet(4),
+            W::LocalGet(8),
+            cast(pair),
+            W::I32Const(1),
+            W::ArrayGet(pair),
+            W::LocalSet(8),
+            W::Else,
+        ]);
+    }
+    code.extend([
+        W::LocalGet(3),
+        W::I32Const(invoker::Mode::Exact as i32),
+        W::I32Eq,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word("invokeExact", linker)),
+        W::Else,
+        W::Call(concat::word("invoke", linker)),
+        W::End,
+        W::LocalSet(4),
+    ]);
+    field(handle, TARGET, 2, code);
+    code.push(W::LocalSet(8));
+    if variable {
+        code.push(W::End);
+    }
+    code.extend([
+        W::LocalGet(2),
+        W::I32Const(5), // REF_invokeVirtual
+        W::LocalGet(6),
+        W::LocalGet(4),
+        W::LocalGet(8),
+        W::LocalGet(5),
+        W::StructNew(linker.builtin_instance(IMPL)),
+        W::Return,
+        W::End,
+    ]);
 
     // Field, method and constructor handles made by Lookup have compact
     // internal tags. Constant-pool adapters retain their JVM reference kind.

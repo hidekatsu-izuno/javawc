@@ -157,3 +157,103 @@ pub(super) fn target(
         1,
     )
 }
+
+// The request and fully evaluated path are on the stack. A captured tag body
+// has its own destination, so even flush=true must leave the page untouched.
+pub(super) fn invoke(
+    pool: &mut Pool,
+    code: &mut Code,
+    forward: bool,
+    flush: bool,
+    sink: super::Sink,
+    locals: &[VerificationType],
+    max_locals: &mut u16,
+) -> Result<()> {
+    use super::Sink;
+    const INCLUDE: &str = "javawc/internal/PageIncludeResponse";
+    const PRINT: &str = "java/io/PrintWriter";
+    const CAPTURE: &str = "java/io/StringWriter";
+    let captured = !matches!(sink, Sink::Response);
+    let slot = u16::try_from(locals.len())?;
+    if !forward && flush && !captured {
+        code.op(&[0x2d], 0, 1)?;
+        code.indexed(
+            0xb6,
+            pool.member(10, "jakarta/servlet/jsp/JspWriter", "flush", "()V")?,
+            1,
+            0,
+        )?;
+    }
+    interface(
+        code,
+        pool.member(
+            11,
+            REQ,
+            "getRequestDispatcher",
+            "(Ljava/lang/String;)Ljakarta/servlet/RequestDispatcher;",
+        )?,
+        2,
+        1,
+    )?;
+    if forward {
+        // Discard the uncommitted page buffer.
+        code.op(&[0x2b, 0x2c], 0, 2)?;
+    } else {
+        code.op(&[0x2b], 0, 1)?;
+        code.indexed(0xbb, pool.class(INCLUDE)?, 0, 1)?;
+        code.op(&[0x59, 0x2c], 1, 3)?;
+        code.indexed(0xbb, pool.class(PRINT)?, 0, 1)?;
+        code.op(&[0x59], 1, 2)?;
+        if captured {
+            *max_locals = (*max_locals).max(u16::try_from(locals.len() + 1)?);
+            code.indexed(0xbb, pool.class(CAPTURE)?, 0, 1)?;
+            code.op(&[0x59], 1, 2)?;
+            code.indexed(0xb7, pool.member(10, CAPTURE, "<init>", "()V")?, 1, 0)?;
+            code.op(&[0x59], 1, 2)?;
+            code.local(0x3a, slot, 1, 0)?;
+        } else {
+            code.op(&[0x2d], 0, 1)?;
+        }
+        code.indexed(
+            0xb7,
+            pool.member(10, PRINT, "<init>", "(Ljava/io/Writer;)V")?,
+            2,
+            0,
+        )?;
+        code.indexed(
+            0xb7,
+            pool.member(
+                10,
+                INCLUDE,
+                "<init>",
+                "(Ljakarta/servlet/http/HttpServletResponse;Ljava/io/PrintWriter;)V",
+            )?,
+            3,
+            0,
+        )?;
+    }
+    let method = if forward { "forward" } else { "include" };
+    interface(
+        code,
+        pool.member(
+            11,
+            "jakarta/servlet/RequestDispatcher",
+            method,
+            "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)V",
+        )?,
+        3,
+        0,
+    )?;
+    if !forward && matches!(sink, Sink::Buffer(_)) {
+        sink.load(code)?;
+        code.local(0x19, slot, 0, 1)?;
+        code.indexed(
+            0xb6,
+            pool.member(10, CAPTURE, "toString", "()Ljava/lang/String;")?,
+            1,
+            1,
+        )?;
+        sink.write(pool, code)?;
+    }
+    Ok(())
+}

@@ -648,101 +648,25 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
     );
     code.push(W::End);
 
-    utf(linker, &mut code);
-    // Both the filter and the allocation dispatch use this descriptor.
-    // Only translate class names, never field names or TC_STRING values.
-    if linker.classes.servlet_namespace_remapped() {
-        code.push(W::LocalSet(store));
-        super::super::lookup::remap_name(store, false, linker, &mut code)?;
-        code.push(W::LocalGet(store));
-    }
-    code.push(W::LocalTee(store));
-    raw(stream, 8, linker, &mut code)?;
-    code.extend([
-        W::I32Const(0),
-        null(),
-        null(),
-        null(),
-        null(),
-        W::I32Const(0),
-        null(),
-        null(),
-        null(),
-        W::LocalGet(store),
-        W::StructNew(wire),
-        W::LocalSet(value),
-    ]);
+    // Reserve the handle before running the override. Field type strings
+    // and nested objects created by the hook share this handle sequence.
+    code.extend([W::StructNewDefault(wire), W::LocalSet(value)]);
     handles::save(stream, value, None, index, store, grown, linker, &mut code)?;
-
-    scalar(stream, 1, linker, &mut code)?;
-    code.extend([W::LocalTee(token), W::I32Eqz, W::I32Eqz]);
-    let external = serialization::SC_EXTERNALIZABLE;
-    let blocks = external | serialization::SC_BLOCK_DATA;
-    for allowed in [
-        wire_values::SERIALIZABLE,
-        wire_values::SERIALIZABLE | wire_values::WRITE_METHOD,
-        external,
-        blocks,
-        wire_values::ENUM | wire_values::SERIALIZABLE,
-        wire_values::ENUM | external,
-        wire_values::ENUM | blocks,
-    ] {
-        code.extend([
-            W::LocalGet(token),
-            W::I32Const(allowed),
-            W::I32Ne,
-            W::I32And,
-        ]);
-    }
-    code.push(W::If(BlockType::Empty));
-    fail(
-        Builtin::UnsupportedOperationException,
-        "Custom object stream data is not supported",
-        linker,
-        &mut code,
-    );
-    code.push(W::End);
-    put(
-        wire,
-        wire_values::FLAGS,
-        value,
-        [W::LocalGet(token)],
-        &mut code,
-    );
-    code.extend([
-        W::LocalGet(token),
-        W::I32Const(wire_values::ENUM),
-        W::I32And,
-        W::If(BlockType::Empty),
-    ]);
-    field(wire, UID, value, &mut code);
-    code.extend([W::I64Eqz, W::I32Eqz, W::If(BlockType::Empty)]);
-    wire_values::enum_header_error(stream, wire, value, None, grown, linker, &mut code)?;
-    code.extend([W::End, W::End]);
     code.extend([
         W::LocalGet(0),
-        W::LocalGet(value),
-        W::Call(linker.object_graph(Helper::Schema)),
-    ]);
-    // The default reader can resolve the wire name directly. A subclass
-    // sees the unbound descriptor and may consume annotation block data
-    // before the filter runs and the superclass descriptor is read.
-    let block = linker.classes.load_builtin(BLOCK);
-    code.extend([
-        W::LocalGet(0),
-        W::Call(virtual_call(
-            Builtin::Object,
-            "getClass",
-            "()Ljava/lang/Class;",
-            linker,
-        )?),
+        W::Call(linker.object_class_function()),
         W::Call(linker.class_mirror(stream).1),
         W::RefEq,
         W::If(BlockType::Empty),
     ]);
+    read_body(stream, wire, linker, &mut code)?;
+    // The default reader resolves the wire name directly. A subclass
+    // sees the returned descriptor before consuming class annotations.
     field(wire, NAME, value, &mut code);
     wire_values::resolve_name(store, linker, &mut code)?;
     code.extend([W::LocalSet(grown), W::Else]);
+    read_override(stream, wire, linker, &mut code)?;
+    let block = linker.classes.load_builtin(BLOCK);
     field(stream, FRAMING, 0, &mut code);
     code.push(W::LocalSet(store));
     block::resume(block, store, &mut code);
@@ -825,9 +749,230 @@ fn descriptor<R: Read + Seek>(stream: u32, wire: u32, linker: &mut Linker<R>) ->
             PAYLOAD,
             PAYLOAD,
             ValType::I32,
+            PAYLOAD,
+            PAYLOAD,
+            ValType::I32,
+            ValType::I32,
+            PAYLOAD,
         ],
         code,
     ))
+}
+
+// Slots 1 through 5 have the same types in both descriptor readers.
+fn read_body<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (token, value, store, grown) = (1, 2, 4, 5);
+    utf(linker, code);
+    // Both the filter and the allocation dispatch use this descriptor.
+    // Only translate class names, never field names or TC_STRING values.
+    if linker.classes.servlet_namespace_remapped() {
+        code.push(W::LocalSet(store));
+        super::super::lookup::remap_name(store, false, linker, code)?;
+        code.push(W::LocalGet(store));
+    }
+    code.push(W::LocalSet(store));
+    for slot in [NAME, STREAM_NAME] {
+        put(wire, slot, value, [W::LocalGet(store)], code);
+    }
+    let mut uid = Vec::new();
+    raw(stream, 8, linker, &mut uid)?;
+    put(wire, UID, value, uid, code);
+
+    scalar(stream, 1, linker, code)?;
+    code.extend([W::LocalTee(token), W::I32Eqz, W::I32Eqz]);
+    let external = serialization::SC_EXTERNALIZABLE;
+    let blocks = external | serialization::SC_BLOCK_DATA;
+    for allowed in [
+        wire_values::SERIALIZABLE,
+        wire_values::SERIALIZABLE | wire_values::WRITE_METHOD,
+        external,
+        blocks,
+        wire_values::ENUM | wire_values::SERIALIZABLE,
+        wire_values::ENUM | external,
+        wire_values::ENUM | blocks,
+    ] {
+        code.extend([
+            W::LocalGet(token),
+            W::I32Const(allowed),
+            W::I32Ne,
+            W::I32And,
+        ]);
+    }
+    code.push(W::If(BlockType::Empty));
+    fail(
+        Builtin::UnsupportedOperationException,
+        "Custom object stream data is not supported",
+        linker,
+        code,
+    );
+    code.push(W::End);
+    put(wire, wire_values::FLAGS, value, [W::LocalGet(token)], code);
+    code.extend([
+        W::LocalGet(token),
+        W::I32Const(wire_values::ENUM),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    field(wire, UID, value, code);
+    code.extend([W::I64Eqz, W::I32Eqz, W::If(BlockType::Empty)]);
+    wire_values::enum_header_error(stream, wire, value, None, grown, linker, code)?;
+    code.extend([W::End, W::End]);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(value),
+        W::Call(linker.object_graph(Helper::Schema)),
+    ]);
+    Ok(())
+}
+
+pub(super) fn read_descriptor<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let wire = linker.builtin_instance(WIRE_CLASS);
+    code.extend([W::StructNewDefault(wire), W::LocalSet(2)]);
+    read_body(stream, wire, linker, code)?;
+    code.extend([
+        W::LocalGet(2),
+        W::Call(linker.object_graph(Helper::DescriptorObject)),
+    ]);
+    Ok(vec![ValType::I32, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}
+
+// An override may return a local lookup result instead of calling super.
+// Copy its schema into this stream's reserved wire handle. Never bind or
+// otherwise mutate the ObjectStreamClass supplied by application code.
+fn read_override<R: Read + Seek>(
+    stream: u32,
+    wire: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (value, desc, members, count, index, item) = (2, 8, 9, 10, 11, 12);
+    let metadata = linker.builtin_instance(serialization::DESCRIPTOR);
+    let member = linker.builtin_instance(serialization::MEMBER);
+    let objects = linker.classes.load("[Ljava/lang/Object;")?;
+    let bytes = linker.classes.load("[B")?;
+    let array = linker.classes.load(serialization::FIELD_ARRAY)?;
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(protected(
+            stream,
+            "readClassDescriptor",
+            READ_DESCRIPTOR,
+            linker,
+        )?),
+        W::LocalSet(desc),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(code);
+    let missing = linker.classes.load_builtin(Builtin::ClassNotFoundException);
+    code.extend([
+        W::LocalTee(desc),
+        W::RefTestNonNull(HeapType::Concrete(missing)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(desc),
+        W::Throw(exceptions::TAG),
+        W::End,
+    ]);
+    exceptions::throw_with_field(
+        linker.exception(INVALID_CLASS),
+        W::LocalGet(desc),
+        W::Call(concat::word("failed to read class descriptor", linker)),
+        |c| c.push(null()),
+        code,
+    );
+    code.push(W::End);
+    nonnull(desc, linker, code);
+    put(wire, METADATA, value, [W::LocalGet(desc)], code);
+    let name = virtual_call(
+        serialization::DESCRIPTOR,
+        "getName",
+        "()Ljava/lang/String;",
+        linker,
+    )?;
+    for slot in [NAME, STREAM_NAME] {
+        put(wire, slot, value, [W::LocalGet(desc), W::Call(name)], code);
+    }
+    let uid = virtual_call(
+        serialization::DESCRIPTOR,
+        "getSerialVersionUID",
+        "()J",
+        linker,
+    )?;
+    put(wire, UID, value, [W::LocalGet(desc), W::Call(uid)], code);
+    let mut flags = Vec::new();
+    field(metadata, serialization::WIRE_FLAGS, desc, &mut flags);
+    put(wire, wire_values::FLAGS, value, flags, code);
+    field(metadata, serialization::MEMBERS, desc, code);
+    code.extend([
+        W::LocalTee(members),
+        cast(array),
+        W::ArrayLen,
+        W::LocalSet(count),
+    ]);
+    for (slot, ty) in [
+        (fields::NAMES, objects),
+        (fields::KINDS, bytes),
+        (SIGNATURES, objects),
+    ] {
+        put(
+            wire,
+            slot,
+            value,
+            [W::LocalGet(count), W::ArrayNewDefault(ty)],
+            code,
+        );
+    }
+    fields::loop_over(index, count, code);
+    let storage = linker
+        .classes
+        .reference_array()
+        .expect("descriptor array storage");
+    fields::array_get(members, storage, index, code);
+    code.push(W::LocalSet(item));
+    for (slot, ty, method) in [
+        (
+            fields::NAMES,
+            objects,
+            virtual_call(
+                serialization::MEMBER,
+                "getName",
+                "()Ljava/lang/String;",
+                linker,
+            )?,
+        ),
+        (
+            fields::KINDS,
+            bytes,
+            virtual_call(serialization::MEMBER, "getTypeCode", "()C", linker)?,
+        ),
+        (
+            SIGNATURES,
+            objects,
+            serialization::persistent::field_signature(member, linker)?,
+        ),
+    ] {
+        field(wire, slot, value, code);
+        code.extend([
+            cast(ty),
+            W::LocalGet(index),
+            W::LocalGet(item),
+            W::Call(method),
+            W::ArraySet(ty),
+        ]);
+    }
+    fields::next(index, code);
+    Ok(())
 }
 
 fn matches_token(token: u32, value: i32, code: &mut Vec<W<'static>>) {

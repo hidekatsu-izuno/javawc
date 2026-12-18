@@ -1,5 +1,6 @@
 //! Java AlgorithmParameters objects shared with the Cipher API.
 
+pub(in crate::wasm::bytecode::crypto) mod tls;
 use super::*;
 use crate::wasm::bytecode::crypto::literal;
 
@@ -102,6 +103,7 @@ impl Op {
                 field(class, IV, 0, code);
                 code.extend([W::LocalTee(output), W::RefIsNull]);
                 fail_if(Builtin::IOException, linker, code);
+                tls::encoded(class, bytes, code)?;
                 field(class, KIND, 0, code);
                 field(class, TAG_BITS, 0, code);
                 code.extend([
@@ -122,13 +124,14 @@ impl Op {
                 code.extend([W::LocalTee(2), W::RefIsNull]);
                 fail_if(SPEC_ERROR, linker, code);
                 nonnull(1, linker, code);
+                tls::spec(class, linker, code)?;
                 field(class, KIND, 0, code);
                 code.push(W::If(BlockType::Result(PAYLOAD)));
                 make_spec(class, GcmParameterSpec, linker, code);
                 code.push(W::Else);
                 make_spec(class, IvParameterSpec, linker, code);
                 code.push(W::End);
-                Ok(vec![PAYLOAD])
+                Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
             }
         }
     }
@@ -342,6 +345,9 @@ pub(super) fn for_cipher<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let class = instance(AlgorithmParameters, linker);
+    field(class, KIND, parameter, code);
+    code.extend([W::I32Const(jce::PARAM_GCM), W::I32GtS]);
+    fail_if(Builtin::Crypto(InvalidParameters), linker, code);
     field(class, IV, parameter, code);
     code.push(W::LocalSet(iv));
     nonnull_with(iv, Builtin::Crypto(InvalidParameters), linker, code);

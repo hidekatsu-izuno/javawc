@@ -1,6 +1,6 @@
 //! Ordered backtracking with a reversible trail for captures and repetitions.
 
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
 use javawc::{java::identifier::CharacterProperty as Query, wasm::archive_runtime::regex as abi};
 use memchr::memmem::Finder;
@@ -15,6 +15,7 @@ use super::{
 pub(super) struct Program {
     pub ascii: Option<std::sync::Arc<super::ascii::Key>>,
     code: Code,
+    minimum: usize,
     prefix: Option<Box<Finder<'static>>>,
     pub groups: usize,
     pub names: HashMap<String, usize>,
@@ -55,6 +56,7 @@ pub(super) struct Bounds {
     pub anchoring: bool,
     pub transparent: bool,
     pub previous: usize,
+    pub last: usize,
 }
 
 #[derive(Clone, Default)]
@@ -70,10 +72,12 @@ impl Program {
             message: "Unsupported Java release".to_owned(),
             index: -1,
         })?;
+        let minimum = parsed.node.minimum_length();
         let code = Code::compile(parsed.node);
         let prefix = code.literal_prefix();
         Ok(Self {
             code,
+            minimum,
             ascii: super::ascii::Key::new(source, flags, release),
             prefix,
             groups: parsed.groups,
@@ -109,7 +113,9 @@ impl Program {
         ends: &mut EndState,
     ) -> Option<Vec<i32>> {
         let anchored_end = require_end.then_some(bounds.to);
+        let grapheme_end = OnceCell::new();
         let context = Context {
+            grapheme_end: &grapheme_end,
             text,
             bounds,
             release: self.release,
@@ -131,6 +137,12 @@ impl Program {
                     return None;
                 };
                 start += offset;
+            }
+            // Pattern.Start stops before an impossible suffix. Running a
+            // zero-width boundary there could incorrectly set requireEnd.
+            if search && bounds.to.saturating_sub(start) < self.minimum {
+                ends.hit = true;
+                return None;
             }
             if let Some((end, mut groups)) =
                 context.run(&self.code, start, anchored_end, &initial, ends)
@@ -230,6 +242,7 @@ impl Code {
                 min,
                 max,
                 greedy,
+                ..
             } => {
                 let id = self.repetitions;
                 self.repetitions += 1;
@@ -331,6 +344,7 @@ impl State {
 
 #[derive(Clone, Copy)]
 struct Context<'a> {
+    grapheme_end: &'a OnceCell<usize>,
     text: &'a [u16],
     bounds: Bounds,
     release: i32,
@@ -644,7 +658,40 @@ impl Context<'_> {
                 }
             }
             Anchor::Word(wanted) => self.word_boundary(flags, position, ends) == wanted,
+            Anchor::Grapheme => self.grapheme_boundary(position, ends),
         }
+    }
+
+    fn grapheme_boundary(self, position: usize, ends: &mut EndState) -> bool {
+        let (begin, end) = if self.bounds.transparent {
+            (0, self.text.len())
+        } else {
+            (self.bounds.from, self.bounds.to)
+        };
+        if position == begin {
+            return true;
+        }
+        if position >= end {
+            ends.hit = true;
+            ends.required = true;
+            return true;
+        }
+        if (0xd800..=0xdbff).contains(&self.text[position - 1])
+            && (0xdc00..=0xdfff).contains(&self.text[position])
+        {
+            return false;
+        }
+        if self.release == 11 {
+            let (left, _) = previous(self.text, position, 0);
+            let (right, _) = point_at(self.text, position);
+            return Grapheme::new(self.release).pair_boundary(left, right);
+        }
+        // Matcher.last starts at zero even for a region or find(index).
+        // Reuse the same cluster end across search attempts and backtracking.
+        let last = self.bounds.last;
+        last < end && position >= *self.grapheme_end.get_or_init(|| {
+            Grapheme::new(self.release).next(&self.text[..end], last)
+        })
     }
 
     fn word_boundary(self, flags: i32, position: usize, ends: &mut EndState) -> bool {
@@ -666,8 +713,7 @@ impl Context<'_> {
         let left = if position > begin {
             let (point, offset) = previous(self.text, position, begin);
             word(point)
-                || self.release <= 17
-                    && !unicode
+                || !unicode
                     && classes::query(point, self.release, Query::Type) == 6
                     && base_character(self.text, offset, begin, self.release)
         } else {
@@ -676,8 +722,7 @@ impl Context<'_> {
         let right = if position < end {
             let (point, _) = point_at(&self.text[..end], position);
             word(point)
-                || self.release <= 17
-                    && !unicode
+                || !unicode
                     && classes::query(point, self.release, Query::Type) == 6
                     && base_character(self.text, position, begin, self.release)
         } else {

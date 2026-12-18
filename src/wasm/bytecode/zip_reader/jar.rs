@@ -32,6 +32,7 @@ pub(super) const ENTRY_OWNER: u32 = entry::FIELDS.len() as u32;
 pub(super) const LOGICAL_NAME: u32 = ENTRY_OWNER + 1;
 pub(super) const SIGNER_CHAINS: u32 = ENTRY_OWNER + 2;
 const CODE_SIGNERS: u32 = ENTRY_OWNER + 3;
+pub(super) const PHYSICAL_INDEX: u32 = ENTRY_OWNER + 4;
 pub(super) const SIGNING_HANDLE: u32 = CACHED_MANIFEST + 4;
 pub(in crate::wasm::bytecode) const URL_FILE: u32 = SIGNING_HANDLE + 1;
 pub(super) const FILE_FIELDS: &[ValType] = &[
@@ -42,7 +43,7 @@ pub(super) const FILE_FIELDS: &[ValType] = &[
     ValType::Ref(wasm_encoder::RefType::EXTERNREF),
     ValType::I32,
 ];
-pub(super) const ENTRY_FIELDS: &[ValType] = &[PAYLOAD; 4];
+pub(super) const ENTRY_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {

@@ -1,5 +1,6 @@
 //! JAXP sources, results, and identity transformations.
 
+mod access;
 mod errors;
 mod settings;
 mod sources;
@@ -378,7 +379,7 @@ impl Op {
                     ]);
                     reject(FACTORY_ERROR, linker, code);
                 }
-                code.push(W::StructNewDefault(instance(TransformFactoryImpl, linker)));
+                access::factory(class, linker, code)?;
             }
             Self::NewTransformer => {
                 code.push(W::Call(linker.import(Import::XmlOptionsNew)));
@@ -712,6 +713,7 @@ fn feature<R: Read + Seek>(
         code.push(W::I32Eqz);
         reject(CONFIGURATION, linker, code);
         set(class, 2, 0, 2, code);
+        access::secure(class, linker, code);
     } else {
         code.push(W::If(BlockType::Result(ValType::I32)));
         field(class, 2, 0, code);
@@ -1007,6 +1009,7 @@ pub(super) fn resolve_entity<R: Read + Seek>(
 
 // Source and scratch locals have the same layout in transform and newTransformer.
 fn source_tree<R: Read + Seek>(
+    transformer_class: Option<u32>,
     error: Builtin,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -1082,10 +1085,21 @@ fn source_tree<R: Read + Seek>(
         W::Else,
         W::LocalGet(SOURCE),
         W::RefAsNonNull,
-        W::I32Const(1),
-        NONE,
+        W::I32Const(doc::PARSE_NAMESPACES),
     ]);
+    if let Some(class) = transformer_class {
+        // Identity transforms and DOMSource retain DOM attribute order.
+        field(class, SHEET, 0, code);
+        code.extend([
+            W::RefIsNull,
+            W::I32Eqz,
+            W::I32Const(doc::PARSE_XSLT_STREAM),
+            W::I32Mul,
+            W::I32Or,
+        ]);
+    }
     code.extend([
+        NONE,
         W::LocalGet(1),
         W::Call(virtual_call(
             Builtin::Document(TransformSource),
@@ -1135,20 +1149,19 @@ fn stylesheet<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const SOURCE: u32 = 3;
-    source_tree(CONFIGURATION, linker, code)?;
+    source_tree(None, CONFIGURATION, linker, code)?;
     code.extend([W::LocalGet(SOURCE), W::RefIsNull]);
     reject(CONFIGURATION, linker, code);
-    code.extend([
-        W::LocalGet(SOURCE),
-        W::RefAsNonNull,
-        W::Call(linker.import(Import::XmlStylesheetCompile)),
-        W::LocalTee(SOURCE),
-        W::RefIsNull,
-    ]);
-    reject(CONFIGURATION, linker, code);
+    access::compile(class, linker, code)?;
     if templates {
         code.push(W::LocalGet(SOURCE));
-        field(class, 0, 0, code);
+        // OpenJDK 8 retains the factory resolver for compilation only
+        // when creating a reusable Templates object.
+        if linker.classes.target_release() == 8 {
+            code.push(NONE);
+        } else {
+            field(class, 0, 0, code);
+        }
         field(class, 1, 0, code);
         code.push(W::StructNew(instance(TemplatesImpl, linker)));
     } else {
@@ -1163,6 +1176,16 @@ fn stylesheet<R: Read + Seek>(
         PAYLOAD,
         EXTERN,
         ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        EXTERN,
+        PAYLOAD,
+        PAYLOAD,
     ])
 }
 
@@ -1187,7 +1210,7 @@ fn transform<R: Read + Seek>(
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     stax_copy::emit(class, linker, code)?;
     code.push(W::End);
-    source_tree(TRANSFORM, linker, code)?;
+    source_tree(Some(class), TRANSFORM, linker, code)?;
     field(class, SHEET, 0, code);
     code.extend([
         W::RefIsNull,
@@ -1197,26 +1220,7 @@ fn transform<R: Read + Seek>(
         W::RefIsNull,
     ]);
     reject(TRANSFORM, linker, code);
-    field(class, SHEET, 0, code);
-    code.extend([
-        W::RefAsNonNull,
-        W::LocalGet(SOURCE),
-        W::RefAsNonNull,
-        W::Call(crate::wasm::bytecode::instant::static_call(
-            class,
-            Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale),
-            "getDefault",
-            "()Ljava/util/Locale;",
-            linker,
-        )?),
-        cast(linker.classes.load_builtin(Builtin::Collections(
-            crate::wasm::bytecode::collections::Class::Locale,
-        ))),
-        W::I32Const(i32::from(linker.classes.target_release())),
-        W::Call(linker.import(Import::XmlStylesheetApplyLocalized)),
-        W::LocalTee(SOURCE),
-        W::RefIsNull,
-    ]);
+    access::evaluate(class, linker, code)?;
     reject(TRANSFORM, linker, code);
     code.extend([W::I32Const(0), W::LocalSet(MODE), W::End]);
     let sax_result = instance(SaxResult, linker);
@@ -1310,6 +1314,10 @@ fn transform<R: Read + Seek>(
         ValType::I32,
         ValType::I32,
         ValType::I32,
+        EXTERN,
+        PAYLOAD,
+        PAYLOAD,
+        EXTERN,
     ])
 }
 

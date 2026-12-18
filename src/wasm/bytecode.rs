@@ -98,6 +98,7 @@ pub(super) mod websocket;
 pub(super) mod websocket_server;
 pub(super) mod transaction;
 pub(super) mod cdiliteral;
+mod bean_validation;
 pub(super) mod cdi;
 pub(super) mod jndiname;
 pub(super) mod jndidir;
@@ -173,7 +174,7 @@ use body::Body;
 pub(super) use lower::verify_class;
 
 pub use link::{
-    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
+    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_command,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,
     compile_binary_web_archive,
 };
@@ -399,7 +400,11 @@ mod tests {
         let target = JavaVersion::Java21;
         let class = branch_class(1);
         let stub = crate::java::bound_declaration_stub(&class).unwrap();
-        let library = class_archive([("Probe.class", class.as_slice())]).into_inner();
+        let library = class_archive([
+            ("Probe.class", class.as_slice()),
+            ("META-INF/resources/assets/Probe.class", class.as_slice()),
+        ])
+        .into_inner();
         let war = class_archive([
             ("WEB-INF/classes/Probe.class", &class[..]),
             ("WEB-INF/lib/example.jar", &library[..]),
@@ -433,6 +438,8 @@ mod tests {
             file.range(store, 0..file.len()).unwrap()
         };
         assert_eq!(read("/WEB-INF/classes/Probe.class", &mut store), stub);
+        assert_eq!(read("/assets/Probe.class", &mut store), stub);
+        assert!(!files["/assets/Probe.class"].static_file);
         assert_eq!(&read("/public.txt", &mut store)[..], b"hello");
         let bytes = read("/WEB-INF/lib/example.jar", &mut store);
         let mut nested = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();

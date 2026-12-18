@@ -1,0 +1,703 @@
+//! Executable metadata is linked separately so ordinary bean queries never
+//! have to materialize every method's parameter and return type mirrors.
+use super::*;
+pub(in crate::wasm::bytecode::bean_validation) mod validation;
+use crate::java::classfile::{TypeAnnotationTarget as Target, signatures};
+
+#[derive(Clone, Copy)]
+pub enum Query {
+    Method,
+    Constructor,
+    Methods,
+    Constructors,
+    Field(u32),
+}
+
+#[derive(Clone, PartialEq)]
+struct Part {
+    ty: String,
+    name: String,
+    rules: Vec<RuntimeAnnotation>,
+    targets: Vec<container::TargetRules>,
+}
+impl Part {
+    fn constrained(&self) -> bool {
+        !self.rules.is_empty() || !self.targets.is_empty()
+    }
+}
+#[derive(PartialEq)]
+pub(in crate::wasm::bytecode::bean_validation) struct Executable {
+    mapped: Option<bool>,
+    owner: String,
+    access: u16,
+    aliases: Vec<Vec<String>>,
+    overrides: Vec<u32>,
+    name: String,
+    ctor: bool,
+    getter: bool,
+    params: Vec<Part>,
+    result: Part,
+    cross: Part,
+    defaults: Option<Vec<String>>,
+}
+
+pub(in crate::wasm::bytecode::bean_validation) fn plan<R: Read + Seek>(
+    l: &mut Linker<R>,
+) -> Result<(custom::Registry, Vec<Executable>, sequence::Sequences)> {
+    let (mut registry, sequences, candidates, hierarchy) = scan_classes(l)?;
+    let mappings = mappings::configured(&mut registry, l)?;
+    let methods = collect(
+        l,
+        &mut registry,
+        &sequences,
+        &candidates,
+        &hierarchy,
+        true,
+        &mappings,
+    )?;
+    registry.finish_catalog();
+    Ok((registry, methods, sequences))
+}
+
+pub(in crate::wasm::bytecode::bean_validation) use inheritance::Hierarchy;
+
+pub(in crate::wasm::bytecode::bean_validation) fn collect<R: Read + Seek>(
+    l: &mut Linker<R>,
+    registry: &mut custom::Registry,
+    sequences: &sequence::Sequences,
+    candidates: &[String],
+    hierarchy: &Hierarchy,
+    metadata: bool,
+    mappings: &std::collections::BTreeMap<String, mappings::Bound>,
+) -> Result<Vec<Executable>> {
+    let mut plain = collect_variant(
+        l,
+        registry,
+        sequences,
+        candidates,
+        hierarchy,
+        metadata,
+        &Default::default(),
+    )?;
+    if !registry.has_overrides()
+        && mappings.values().all(|b| {
+            !b.ignore
+                && !b.ignore_class
+                && b.sequence.is_none()
+                && b.getters.is_empty()
+                && b.methods.is_empty()
+        })
+    {
+        return Ok(plain);
+    }
+    // Resolve each hierarchy separately. Otherwise one factory could inherit
+    // constraints or declaration errors from a factory ignoring the XML.
+    let mut owners = candidates.to_vec();
+    owners.extend(mappings.keys().cloned());
+    owners.sort_unstable();
+    owners.dedup();
+    let invalid = std::mem::take(&mut registry.invalid);
+    registry.mapped = true;
+    let mut configured = collect_variant(
+        l, registry, sequences, &owners, hierarchy, metadata, mappings,
+    )?;
+    registry.mapped = false;
+    registry.xml_invalid = Some(std::mem::replace(&mut registry.invalid, invalid));
+    if metadata {
+        // Keep identical methods shared, even in deployments with many libraries.
+        let mut by_key = std::collections::HashMap::new();
+        for (i, m) in plain.iter().enumerate() {
+            by_key
+                .entry((&m.owner, &m.name, m.ctor))
+                .or_insert_with(Vec::new)
+                .push(i);
+        }
+        let mut shared = vec![false; plain.len()];
+        configured.retain(|method| {
+            if registry.has_overrides()
+                && method
+                    .params
+                    .iter()
+                    .chain([&method.result, &method.cross])
+                    .any(|part| registry.affected(&part.rules, &part.targets))
+            {
+                return true;
+            }
+            if let Some(indices) = by_key.get(&(&method.owner, &method.name, method.ctor))
+                && let Some(&i) = indices.iter().find(|&&i| plain[i] == *method)
+            {
+                shared[i] = true;
+                return false;
+            }
+            true
+        });
+        for (method, same) in plain.iter_mut().zip(shared) {
+            if !same {
+                method.mapped = Some(false);
+            }
+        }
+        for method in &mut configured {
+            method.mapped = Some(true);
+        }
+        plain.extend(configured);
+    }
+    Ok(plain)
+}
+
+fn collect_variant<R: Read + Seek>(
+    l: &mut Linker<R>,
+    registry: &mut custom::Registry,
+    sequences: &sequence::Sequences,
+    candidates: &[String],
+    hierarchy: &Hierarchy,
+    metadata: bool,
+    mappings: &std::collections::BTreeMap<String, mappings::Bound>,
+) -> Result<Vec<Executable>> {
+    let mut methods = Vec::new();
+    for owner in candidates {
+        let Some(file) = l.classes.bean_file(owner) else {
+            continue;
+        };
+        if file.access & crate::java::classfile::ANNOTATION != 0 {
+            continue;
+        }
+        for m in &file.methods {
+            if m.access & (STATIC | SYNTHETIC) != 0 {
+                continue;
+            }
+            let ctor = m.name == "<init>";
+            let bean = mappings.get(owner);
+            let getter = property(&m.name, &m.descriptor);
+            let method = bean.and_then(|b| {
+                let args = m.descriptor.split_once(')')?.0;
+                b.methods.get(&format!("{}{args})", m.name))
+            });
+            let site = bean
+                .and_then(|b| b.getters.get(getter.as_ref()?))
+                .or_else(|| method?.result.as_ref());
+            let ignored = method.map_or_else(|| bean.is_some_and(|b| b.ignore), |m| m.ignore);
+            let ignore_result = site.map_or(ignored, |s| s.ignore);
+            let cross_site = method.and_then(|m| m.cross.as_ref());
+            let ignore_cross = cross_site.map_or(ignored, |s| s.ignore);
+            let rules = if ignore_result && ignore_cross {
+                vec![]
+            } else {
+                flatten(
+                    registry,
+                    file.runtime_member_annotations(&m.name, &m.descriptor, false)?,
+                )
+            };
+            let mut parameters = file
+                .runtime_parameter_annotations(&m.name, &m.descriptor)?
+                .unwrap_or_default();
+            let visible = m.visible_type_annotations.as_deref();
+            if method.is_none()
+                && site.is_none()
+                && (ignored || (rules.is_empty() && parameters.is_empty() && visible.is_none()))
+            {
+                continue;
+            }
+            let Some(signature) = signatures::method(&m.descriptor) else {
+                continue;
+            };
+            let arity = signature.formals.len();
+            let names = file
+                .method_parameters(&m.name, &m.descriptor, arity)
+                .ok()
+                .flatten();
+            let offset = arity.saturating_sub(parameters.len());
+            let mut params = Vec::new();
+            for (n, ty) in signature.formals.iter().enumerate() {
+                let name = names
+                    .as_ref()
+                    .and_then(|v| v[n].name.as_deref())
+                    .map(String::from_utf16_lossy)
+                    .unwrap_or_else(|| format!("arg{n}"));
+                let annotations = n
+                    .checked_sub(offset)
+                    .and_then(|i| parameters.get_mut(i))
+                    .map(std::mem::take)
+                    .unwrap_or_default();
+                let declared = method.map(|m| &m.parameters[n]);
+                let skip = declared.map_or(ignored, |s| s.ignore);
+                let mut constraints = if skip {
+                    vec![]
+                } else {
+                    flatten(registry, annotations)
+                };
+                if let Some(extra) = declared {
+                    constraints.extend(flatten(registry, extra.rules.clone()));
+                }
+                let mut param = Part {
+                    ty: container::descriptor(ty),
+                    name,
+                    rules: constraints,
+                    targets: container::extract_at(
+                        &registry,
+                        &file,
+                        if skip { None } else { visible },
+                        m.signature.as_deref(),
+                        Target::Parameter(n as u8),
+                    )?,
+                };
+                if let Some(extra) = declared {
+                    extra.merge_targets(registry, &mut param.targets);
+                }
+                params.push(param);
+            }
+            let mut cross = Part {
+                ty: "[Ljava/lang/Object;".into(),
+                name: String::new(),
+                rules: Vec::new(),
+                targets: Vec::new(),
+            };
+            let mut direct = Vec::new();
+            for a in rules {
+                if registry.cross_parameter(
+                    &a,
+                    owner,
+                    arity,
+                    ctor || !m.descriptor.ends_with(")V"),
+                    l,
+                )? {
+                    if !ignore_cross {
+                        cross.rules.push(a);
+                    }
+                } else if !ignore_result {
+                    direct.push(a);
+                }
+            }
+            if let Some(extra) = site {
+                direct.extend(flatten(registry, extra.rules.clone()));
+            }
+            if let Some(extra) = cross_site {
+                cross.rules.extend(flatten(registry, extra.rules.clone()));
+            }
+            let mut result = Part {
+                ty: if ctor {
+                    format!("L{owner};")
+                } else {
+                    container::descriptor(&signature.result)
+                },
+                name: String::new(),
+                rules: direct,
+                targets: container::extract_at(
+                    &registry,
+                    &file,
+                    if ignore_result { None } else { visible },
+                    m.signature.as_deref(),
+                    Target::Return,
+                )?,
+            };
+            if let Some(extra) = site {
+                extra.merge_targets(registry, &mut result.targets);
+            }
+            if !result.constrained()
+                && !cross.constrained()
+                && !params.iter().any(Part::constrained)
+            {
+                continue;
+            }
+            if !metadata && ctor {
+                continue;
+            }
+            if metadata {
+                for part in params.iter().chain([&result, &cross]) {
+                    registry.register_member(&part.ty, &part.rules, &part.targets);
+                }
+            }
+            methods.push(Executable {
+                mapped: None,
+                owner: owner.clone(),
+                access: m.access,
+                aliases: Vec::new(),
+                overrides: Vec::new(),
+                name: if ctor {
+                    file.simple_name.clone()
+                } else {
+                    m.name.clone()
+                },
+                ctor,
+                getter: getter.is_some(),
+                params,
+                result,
+                cross,
+                defaults: sequences.mapped_defaults(owner, bean),
+            });
+        }
+    }
+    hierarchy.specialize(&mut methods, sequences);
+    hierarchy.check(&methods, l, registry)?;
+    if metadata {
+        inheritance::merge(&mut methods, l)?;
+    }
+    Ok(methods)
+}
+
+mod bridges;
+mod cdi;
+pub(in crate::wasm::bytecode) use cdi::MethodChecks;
+mod inheritance;
+
+// Locals through RULE are shared with info::attach.
+const OUT: u32 = 15;
+const LIST: u32 = 16;
+const FLAGS: u32 = 17;
+const POS: u32 = 18;
+const NAMES: u32 = 19;
+fn mirror<R: Read + Seek>(ty: &str, l: &mut Linker<R>) -> Result<u32> {
+    if let Some(p) = Primitive::of(ty.as_bytes()[0]) {
+        return Ok(l.primitive_mirror(p).1);
+    }
+    let ty = l.classes.load(
+        ty.strip_prefix('L')
+            .and_then(|s| s.strip_suffix(';'))
+            .unwrap_or(ty),
+    )?;
+    Ok(l.class_mirror(ty).1)
+}
+
+fn requested_methods<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let array = l
+        .classes
+        .load("[Ljakarta/validation/metadata/MethodType;")?;
+    let kind = Builtin::by_name("jakarta/validation/metadata/MethodType").unwrap();
+    let getter = l.object_constant(kind, "GETTER");
+    c.push(W::Call(l.initialize(getter.owner)));
+    // Process the mandatory argument first and then the varargs.
+    c.extend([
+        W::Loop(EMPTY),
+        W::LocalGet(FLAGS),
+        W::I32Const(1),
+        W::I32Const(2),
+        W::LocalGet(POS),
+        W::I32Eqz,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(1),
+        W::Else,
+        W::LocalGet(2),
+        cast(array),
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Sub,
+        W::ArrayGet(array),
+        W::End,
+        W::GlobalGet(getter.index),
+        W::RefEq,
+        W::Select,
+        W::I32Or,
+        W::LocalSet(FLAGS),
+        W::LocalGet(POS),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(POS),
+        W::LocalGet(2),
+        cast(array),
+        W::ArrayLen,
+        W::I32LeU,
+        W::BrIf(0),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode::bean_validation) fn emit<R: Read + Seek>(
+    query: Query,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<Vec<ValType>> {
+    if let Query::Field(slot) = query {
+        field(class, slot, 0, c);
+        return Ok(Vec::new());
+    }
+    let ctor = matches!(query, Query::Constructor | Query::Constructors);
+    let all = matches!(query, Query::Methods | Query::Constructors);
+    let args = if ctor { 1 } else { 2 };
+    let argc = if ctor && all { 1 } else { args + 1 };
+    for slot in 1..argc {
+        nonnull_with(slot, ILLEGAL, l, c);
+    }
+    if all {
+        collection(J(C::LinkedHashSet), OUT, l, c)?;
+    }
+    if matches!(query, Query::Methods) {
+        requested_methods(l, c)?;
+    }
+    let (mut registry, methods, _) = plan(l)?;
+    let lookup = static_call(
+        class,
+        B(DescriptorImpl),
+        "javawcExecutableDescriptor",
+        LOOKUP,
+        l,
+    )?;
+    let types = l.classes.load("[Ljava/lang/Class;")?;
+    for method in methods.iter().filter(|m| m.ctor == ctor) {
+        registry.mapped = method.mapped == Some(true);
+        let owner = l.classes.load(&method.owner)?;
+        c.extend([W::Block(EMPTY), W::Call(l.class_mirror(owner).1)]);
+        field(class, 0, 0, c);
+        if ctor {
+            c.push(W::RefEq);
+        } else {
+            c.push(W::Call(virtual_call(
+                Builtin::Class,
+                "isAssignableFrom",
+                "(Ljava/lang/Class;)Z",
+                l,
+            )?));
+        }
+        c.extend([W::I32Eqz, W::BrIf(0)]);
+        if let Some(mapped) = method.mapped {
+            field(class, 6, 0, c);
+            if mapped {
+                c.push(W::I32Eqz);
+            }
+            c.push(W::BrIf(0));
+        }
+        method.skip_overrides(l, c, |c| field(class, 0, 0, c))?;
+        if matches!(query, Query::Methods) {
+            c.extend([
+                W::LocalGet(FLAGS),
+                W::I32Const(if method.getter { 1 } else { 2 }),
+                W::I32And,
+                W::I32Eqz,
+                W::BrIf(0),
+            ]);
+        }
+        let name = concat::word(&method.name, l);
+        if !all {
+            if !ctor {
+                c.extend([
+                    W::LocalGet(1),
+                    W::Call(name),
+                    W::Call(l.string_equals()),
+                    W::I32Eqz,
+                    W::BrIf(0),
+                ]);
+            }
+            c.extend([
+                W::LocalGet(args),
+                cast(types),
+                W::ArrayLen,
+                W::I32Const(method.params.len() as i32),
+                W::I32Ne,
+                W::BrIf(0),
+            ]);
+            method.match_parameters(args, types, l, c)?;
+        }
+        if registry.custom_names && !method.params.is_empty() {
+            // Bean descriptors retain the originating validator's provider.
+            field(class, 5, 0, c);
+            c.extend([
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::RefNull(NULL_REF),
+                W::Else,
+            ]);
+            field(class, 5, 0, c);
+            c.push(W::Call(l.class_mirror(owner).1));
+            if !ctor {
+                c.push(W::Call(name));
+            }
+            for part in &method.params {
+                c.push(W::Call(mirror(&part.ty, l)?));
+            }
+            c.push(W::ArrayNewFixed {
+                array_type_index: types,
+                array_size: method.params.len() as u32,
+            });
+            let (op, desc) = if ctor {
+                (
+                    "getDeclaredConstructor",
+                    "([Ljava/lang/Class;)Ljava/lang/reflect/Constructor;",
+                )
+            } else {
+                (
+                    "getDeclaredMethod",
+                    "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+                )
+            };
+            c.push(W::Call(virtual_call(Builtin::Class, op, desc, l)?));
+            method.provider_names(l, c)?;
+            c.extend([W::End, W::LocalSet(NAMES)]);
+        }
+        collection(J(C::ArrayList), LIST, l, c)?;
+        for (n, p) in method.params.iter().enumerate() {
+            c.push(W::LocalGet(LIST));
+            method.part(&registry, lookup, owner, p, ParameterInfoImpl, n, l, c)?;
+            c.extend([
+                W::Call(virtual_call(J(C::List), "add", "(Ljava/lang/Object;)Z", l)?),
+                W::Drop,
+            ]);
+        }
+        if all {
+            c.push(W::LocalGet(OUT));
+        }
+        c.extend([
+            W::Call(mirror(&method.result.ty, l)?),
+            W::Call(static_call(
+                class,
+                J(C::Collections),
+                "emptySet",
+                "()Ljava/util/Set;",
+                l,
+            )?),
+            W::Call(name),
+            W::LocalGet(LIST),
+            W::Call(static_call(
+                class,
+                J(C::Collections),
+                "unmodifiableList",
+                "(Ljava/util/List;)Ljava/util/List;",
+                l,
+            )?),
+        ]);
+        method.part(
+            &registry,
+            lookup,
+            owner,
+            &method.cross,
+            CrossInfoImpl,
+            0,
+            l,
+            c,
+        )?;
+        method.part(
+            &registry,
+            lookup,
+            owner,
+            &method.result,
+            ReturnInfoImpl,
+            0,
+            l,
+            c,
+        )?;
+        c.extend([
+            W::I32Const(i32::from(
+                method.cross.constrained() || method.params.iter().any(Part::constrained),
+            )),
+            W::I32Const(i32::from(method.result.constrained())),
+            W::RefNull(NULL_REF),
+            W::StructNew(l.builtin_instance(B(if ctor {
+                ConstructorInfoImpl
+            } else {
+                MethodInfoImpl
+            }))),
+        ]);
+        if all {
+            c.extend([
+                W::Call(virtual_call(J(C::Set), "add", "(Ljava/lang/Object;)Z", l)?),
+                W::Drop,
+            ]);
+        } else {
+            c.push(W::Return);
+        }
+        c.push(W::End);
+    }
+    if all {
+        c.extend([
+            W::LocalGet(OUT),
+            W::Call(static_call(
+                class,
+                J(C::Collections),
+                "unmodifiableSet",
+                "(Ljava/util/Set;)Ljava/util/Set;",
+                l,
+            )?),
+        ]);
+    } else {
+        c.push(W::RefNull(NULL_REF));
+    }
+    let mut locals = vec![PAYLOAD; (FLAGS - argc) as usize];
+    locals.extend([ValType::I32, ValType::I32]);
+    if registry.custom_names {
+        locals.push(PAYLOAD);
+    }
+    Ok(locals)
+}
+
+impl Executable {
+    fn provider_names<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+        let sig = if self.ctor {
+            "(Ljava/lang/reflect/Constructor;)Ljava/util/List;"
+        } else {
+            "(Ljava/lang/reflect/Method;)Ljava/util/List;"
+        };
+        c.push(W::Call(virtual_call(
+            B(NameProvider),
+            "getParameterNames",
+            sig,
+            l,
+        )?));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn part<R: Read + Seek>(
+        &self,
+        registry: &custom::Registry,
+        lookup: u32,
+        owner: u32,
+        part: &Part,
+        kind: Class,
+        n: usize,
+        l: &mut Linker<R>,
+        c: &mut Code,
+    ) -> Result<()> {
+        let ty = l.builtin_instance(B(kind));
+        for slot in [DIRECT, CONVERSIONS, CHILDREN] {
+            collection(J(C::LinkedHashSet), slot, l, c)?;
+        }
+        collection(J(C::LinkedHashMap), ARGS, l, c)?;
+        c.extend([W::Call(mirror(&part.ty, l)?), W::LocalGet(DIRECT)]);
+        let name = concat::word(&part.name, l);
+        if registry.custom_names && kind == ParameterInfoImpl {
+            c.extend([
+                W::LocalGet(NAMES),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::Call(name),
+                W::Else,
+                W::LocalGet(NAMES),
+                W::I32Const(n as i32),
+                W::Call(virtual_call(J(C::List), "get", "(I)Ljava/lang/Object;", l)?),
+                W::End,
+            ]);
+        } else {
+            c.push(W::Call(name));
+        }
+        c.extend([
+            W::I32Const(0),
+            W::LocalGet(CONVERSIONS),
+            W::LocalGet(CHILDREN),
+            W::LocalGet(ARGS),
+            W::RefNull(NULL_REF),
+            W::I32Const(n as i32),
+            W::StructNew(ty),
+            W::LocalSet(ITEM),
+        ]);
+        let declaration = if kind == ParameterInfoImpl {
+            "PARAMETER"
+        } else if self.ctor {
+            "CONSTRUCTOR"
+        } else {
+            "METHOD"
+        };
+        attach(
+            registry,
+            lookup,
+            owner,
+            ty,
+            declaration,
+            self.defaults.as_deref(),
+            &part.rules,
+            &part.targets,
+            l,
+            c,
+        )?;
+        c.push(W::LocalGet(ITEM));
+        Ok(())
+    }
+}

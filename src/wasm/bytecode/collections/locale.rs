@@ -12,7 +12,7 @@ use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
 use crate::java::classfile::{MethodRef, PUBLIC, STATIC};
 use crate::wasm::{
-    archive_runtime::{Import, locale_builder as builder},
+    archive_runtime::{Import, locale_builder as builder, locale_display as display},
     bytecode::{
         Body,
         boxing::Primitive,
@@ -115,7 +115,7 @@ pub(in crate::wasm::bytecode) enum Method {
     UnicodeNames(bool),
     StripExtensions,
     Display {
-        country: bool,
+        part: i32,
         explicit: bool,
     },
     Equals,
@@ -197,8 +197,17 @@ impl Method {
         (Locale, "getExtension", "(C)Ljava/lang/String;") => Self::ExtensionValue(false),
         (Locale, "getUnicodeLocaleType", "(Ljava/lang/String;)Ljava/lang/String;") => Self::ExtensionValue(true),
         (Locale, "stripExtensions", LOCALE_DESCRIPTOR) => Self::StripExtensions,
-        (Locale, "getDisplayLanguage" | "getDisplayCountry", STRING | LOCALIZED_NAME) =>
-            Self::Display { country: name == "getDisplayCountry", explicit: descriptor == LOCALIZED_NAME },
+        (Locale, "getDisplayLanguage" | "getDisplayCountry" | "getDisplayScript" | "getDisplayVariant" | "getDisplayName", STRING | LOCALIZED_NAME) =>
+            Self::Display {
+                part: match name {
+                    "getDisplayLanguage" => display::LANGUAGE,
+                    "getDisplayCountry" => display::COUNTRY,
+                    "getDisplayScript" => display::SCRIPT,
+                    "getDisplayVariant" => display::VARIANT,
+                    _ => display::NAME,
+                },
+                explicit: descriptor == LOCALIZED_NAME,
+            },
         (Locale, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
         (Locale, "hashCode", "()I") => Self::Hash,
         (Locale, "clone", "()Ljava/lang/Object;") => Self::Clone,
@@ -209,6 +218,9 @@ impl Method {
     }
 
     pub fn access(self) -> u16 {
+        if let Self::Display { part, explicit: false } = self && part != display::SCRIPT {
+            return PUBLIC | crate::java::classfile::FINAL;
+        }
         if matches!(
             self,
             Self::Factory(_)
@@ -628,9 +640,17 @@ impl Method {
                 ]);
                 vec![PAYLOAD; 2]
             }
-            Self::Display { country, explicit } => {
+            Self::Display { part, explicit } => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
+                if part == display::VARIANT {
+                    // The empty variant returns before the display locale is checked.
+                    code.extend(get(class, 3, 0));
+                    code.extend(standard::backing(string, chars));
+                    code.extend([W::ArrayLen, W::I32Eqz, W::If(BlockType::Empty)]);
+                    code.extend(get(class, 3, 0));
+                    code.extend([W::Return, W::End]);
+                }
                 code.extend([W::LocalGet(0), cast(class)]);
                 if explicit {
                     nonnull(1, linker, &mut code);
@@ -643,7 +663,7 @@ impl Method {
                     cast(class),
                     W::I32Const(0),
                     W::ArrayNewDefault(chars),
-                    W::I32Const(i32::from(country)),
+                    W::I32Const(part),
                     W::I32Const(i32::from(linker.classes.target_release())),
                     W::Call(linker.import(Import::LocaleDisplayNamePart)),
                     W::RefCastNonNull(HeapType::Concrete(chars)),

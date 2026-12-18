@@ -22,7 +22,7 @@ mod ls_stream;
 mod navigation;
 mod range;
 mod schema;
-mod schema_event;
+pub(super) mod schema_event;
 mod signature;
 mod transform;
 mod xpath;
@@ -925,7 +925,14 @@ impl Builder {
                 if !valid {
                     return Err(fastxml::Error::InvalidOperation("unbound XML prefix".into()));
                 }
-                tree.set_parsed_attributes(id, values);
+                // XSLTC consumes SAX attributes in source order. This tree
+                // belongs exclusively to the stylesheet evaluation.
+                if flags & doc::PARSE_XSLT_STREAM != 0 {
+                    let Kind::Element(_, attrs) = &mut tree.nodes[id].kind else { unreachable!() };
+                    *attrs = values;
+                } else {
+                    tree.set_parsed_attributes(id, values);
+                }
                 tree.insert(parent, id, None);
                 stack.push((id, restore));
             }

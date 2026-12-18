@@ -66,6 +66,22 @@ compare_overrides nested '-Dloader.args=${jwc.unknown:${jwc.probe}} ${prefix.${j
 compare_overrides empty -Dloader.args=
 compare_overrides export -Dloader.system=true -Dloader.args=ignored
 compare_overrides reset
+compare_overrides literal '-Dloader.args=${jwc.key:default} ${jwc.key:${suffix}} ${jwc.key:other}' \
+    -Djwc.key=short -Djwc.key:default=literal -Dsuffix=env 'JWC_KEY:ENV=environment'
+compare_overrides expanded '-Dloader.args=${jwc.key} ${jwc.straße}' \
+    '-Djwc.key=${jwc.key:next}' -Djwc.key:next=done JWC_STRASSE=street
+cycle=('-Dloader.args=${jwc.key}' '-Djwc.key=${jwc.key:next}' '-Djwc.key:next=${jwc.key}')
+if (cd "$work" && "$reference" "${cycle[@]}" -jar classes.jar) >"$work/reference" 2>&1; then
+    echo 'Expected PropertiesLauncher to reject a circular placeholder' >&2
+    exit 1
+fi
+grep -q 'IllegalArgumentException: .*jwc.key' "$work/reference"
+if "$cli" run "${cycle[@]}" "$work/app.wasm" >"$work/actual" 2>&1; then
+    echo 'Expected javawc to reject a circular placeholder' >&2
+    exit 1
+fi
+grep -q 'recursive launcher property jwc.key' "$work/actual"
+echo "PASS PropertiesLauncher circular placeholder (Java $version)"
 
 # Direct JAR runs select the entry point and class path before linking.
 compare_direct() {
@@ -78,11 +94,39 @@ compare_direct() {
 compare_direct entry classes LOADER_MAIN=invalid -Dloader.main=PropertiesProbe
 compare_direct entry-env manifest 'LOADER_MAIN=PropertiesProbe$Override' -Dloader.args=one
 
+cat >"$root/loader.properties" <<'PROPERTIES'
+jwc.entry\:primary=PropertiesProbe$Override
+jwc.entry=PropertiesProbe
+loader.main=${jwc.entry:primary}
+loader.system=true
+jwc.probe=${jwc.entry:primary}
+loader.args=${jwc.entry:primary} ${jwc.entry:secondary}
+PROPERTIES
+compare literal-config
+cat >"$root/loader.properties" <<'PROPERTIES'
+loader.system=false
+jwc.unused=${jwc.other}
+jwc.other=${jwc.unused}
+PROPERTIES
+jar c0fm "$work/cycle.jar" "$work/manifest" -C "$root" .
+if (cd "$work" && "$reference" -jar cycle.jar) >"$work/reference" 2>&1; then
+    echo 'Expected PropertiesLauncher to reject an unused circular property' >&2
+    exit 1
+fi
+grep -Eq 'IllegalArgumentException: .*jwc\.(unused|other)' "$work/reference"
+if "$cli" compile --java-version "$version" "$work/cycle.jar" -o "$work/cycle.wasm" >"$work/actual" 2>&1; then
+    echo 'Expected javawc to reject an unused circular property' >&2
+    exit 1
+fi
+grep -Eq 'recursive launcher property jwc\.(unused|other)' "$work/actual"
+echo "PASS PropertiesLauncher unused circular property (Java $version)"
 printf 'loader.args=root\n' >"$root/loader.properties"
 compare root
 printf 'Loader-Config-Name: alternate\n' >>"$work/manifest"
 printf 'loader.args=alternate\n' >"$classes/alternate.properties"
+printf 'loader.args=empty-name\n' >"$root/.properties"
 compare alternate one
+compare_direct trailing-config-name alternate LOADER_CONFIG_NAME=loader -Dloader.config.name=absent,,
 cat >"$work/manifest" <<'MANIFEST'
 Main-Class: org.springframework.boot.loader.launch.PropertiesLauncher
 Loader-Config-Location: classpath:settings.properties
@@ -112,6 +156,29 @@ Loader-Path: extras,second
 MANIFEST
 printf 'loader.path=second,extras/*,extras/sub,second\n' >"$root/loader.properties"
 compare path
+cat >"$root/loader.properties" <<'PROPERTIES'
+jwc.path\:primary=second,extras
+jwc.path=extras,second
+loader.path=${jwc.path:primary}
+PROPERTIES
+compare literal-path
+printf 'loader.path=/,extras\n' >"$root/loader.properties"
+compare root-prefix
+printf 'loader.path=./,extras\n' >"$root/loader.properties"
+compare dot-slash-prefix
+printf 'loader.path=,extras\n' >"$root/loader.properties"
+compare leading-comma
+printf 'loader.path=extras,,\n' >"$root/loader.properties"
+compare trailing-commas
+mkdir -p "$work/empty-home/lib"
+cp "$root/extras/PropertiesPathProbe.class" "$work/empty-home/lib/"
+cp "$root/second/b.JAR" "$work/empty-home/lib/"
+compare_direct only-commas path "LOADER_HOME=$work/empty-home" -Dloader.path=,,
+compare_direct current-directory path "LOADER_HOME=$work/empty-home" -Dloader.path=.,extras
+cp "$root/extras/PropertiesPathProbe.class" "$classes/"
+printf 'loader.path=\n' >"$root/loader.properties"
+compare empty-path
+mv "$classes/PropertiesPathProbe.class" "$work/embedded-probe.class"
 printf '# use Loader-Path\n' >"$root/loader.properties"
 compare manifest-path
 compare_direct path path LOADER_PATH=second -Dloader.path=extras,second

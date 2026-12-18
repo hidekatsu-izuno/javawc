@@ -42,6 +42,7 @@ const OBJECTS: &str = "[Ljava/lang/Object;";
 const STRINGS: &str = "[Ljava/lang/String;";
 
 struct Member {
+    thread_array: Option<bool>,
     reference: MethodRef,
     params: Vec<Type>,
     result: Type,
@@ -75,6 +76,7 @@ impl Contract {
         let result = Type::parse(&mut desc, l)?;
         let name = reference.name.clone();
         let member = Member {
+            thread_array: None,
             reference,
             params,
             result,
@@ -325,38 +327,8 @@ fn info<R: Read + Seek>(
         },
         W::LocalGet(CONSTRUCTORS),
     ]);
-    for method in &contract.operations {
-        c.extend([
-            W::Call(word(&method.reference.name, l)),
-            W::Call(word("Operation exposed for management", l)),
-            W::RefNull(NULL_REF),
-        ]);
-        for (i, &param) in method.params.iter().enumerate() {
-            c.extend([
-                W::Call(word(&format!("p{}", i + 1), l)),
-                W::Call(word("", l)),
-                W::RefNull(NULL_REF),
-                W::Call(word(&type_name(param, l), l)),
-                W::StructNew(l.builtin_instance(builtin(ParameterInfo))),
-            ]);
-        }
-        c.extend([
-            W::ArrayNewFixed {
-                array_type_index: l.classes.load("[Ljavax/management/MBeanParameterInfo;")?,
-                array_size: method.params.len() as u32,
-            },
-            W::Call(word(&type_name(method.result, l), l)),
-            W::I32Const(3),
-            W::StructNew(l.builtin_instance(builtin(OperationInfo))),
-        ]);
-    }
-    c.extend([
-        W::ArrayNewFixed {
-            array_type_index: l.classes.load("[Ljavax/management/MBeanOperationInfo;")?,
-            array_size: contract.operations.len() as u32,
-        },
-        W::LocalGet(receiver),
-    ]);
+    operations(&contract.operations, l, c)?;
+    c.extend([W::LocalGet(receiver)]);
     let broadcaster = builtin(NotificationBroadcaster);
     let ty = l.classes.load_builtin(broadcaster);
     l.type_test(ty, c);
@@ -635,11 +607,22 @@ fn dispatch<R: Read + Seek>(
         }
         c.push(W::Call(l.reflect_helper(InvokeHelper::Argument(ty))));
     }
-    c.extend([
-        W::I32Const(1),
-        W::LocalSet(ENTERED),
-        W::Call(l.virtual_call(class, &m.reference, true)?.0),
-    ]);
+    let target = if m.reference.class == Management::ThreadBean.name() {
+        // OpenJDK 8 exposes the depth overloads only through the extended bean.
+        let owner = l.classes.load(&m.reference.class)?;
+        l.special_call(owner, &m.reference, false)?.0
+    } else {
+        l.virtual_call(class, &m.reference, true)?.0
+    };
+    c.extend([W::I32Const(1), W::LocalSet(ENTERED), W::Call(target)]);
+    if let Some(array) = m.thread_array {
+        use crate::wasm::bytecode::language::management::open_data::{Mapping, Shape};
+        c.push(W::Call(l.management_data(if array {
+            Mapping::Array(Shape::Thread)
+        } else {
+            Mapping::Value(Shape::Thread)
+        })));
+    }
     if let Type::Primitive(ty) = m.result {
         if ty == Primitive::Void {
             if invoke {
@@ -665,6 +648,28 @@ fn dispatch<R: Read + Seek>(
         ));
     }
     c.push(W::End);
+    management_failure(class, true, l, c)?;
+    c.push(W::End);
+    Ok(())
+}
+
+pub(super) const SET_LOCALS: usize = WRAPPER as usize - 1;
+
+pub(super) fn attribute_failure<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.push(W::LocalSet(CAUSE));
+    management_failure(class, false, l, c)
+}
+
+fn management_failure<R: Read + Seek>(
+    class: u32,
+    wrap_checked: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     for (base, wrapper, desc) in [
         (
             Builtin::RuntimeException,
@@ -682,6 +687,10 @@ fn dispatch<R: Read + Seek>(
             "(Ljava/lang/Exception;)V",
         ),
     ] {
+        if !wrap_checked && base == Builtin::Exception {
+            // Attribute validation already produced a checked JMX exception.
+            continue;
+        }
         let ty = l.classes.load_builtin(base);
         c.push(W::LocalGet(CAUSE));
         l.type_test(ty, c);
@@ -689,7 +698,7 @@ fn dispatch<R: Read + Seek>(
         wrap(class, wrapper, desc, l, c)?;
         c.push(W::End);
     }
-    c.extend([W::LocalGet(CAUSE), W::Throw(TAG), W::End]);
+    c.extend([W::LocalGet(CAUSE), W::Throw(TAG)]);
     Ok(())
 }
 
@@ -771,4 +780,157 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn select<R: Read + See
     c.extend(exceptions::throw_new(l.exception(error)));
     c.push(W::End);
     Ok(())
+}
+
+fn operations<R: Read + Seek>(
+    members: &[Member],
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    for method in members {
+        c.extend([
+            W::Call(word(&method.reference.name, l)),
+            W::Call(word("Operation exposed for management", l)),
+            W::RefNull(NULL_REF),
+        ]);
+        for (i, &param) in method.params.iter().enumerate() {
+            c.extend([
+                W::Call(word(&format!("p{}", i + 1), l)),
+                W::Call(word("", l)),
+                W::RefNull(NULL_REF),
+                W::Call(word(&type_name(param, l), l)),
+                W::StructNew(l.builtin_instance(builtin(ParameterInfo))),
+            ]);
+        }
+        c.extend([
+            W::ArrayNewFixed {
+                array_type_index: l.classes.load("[Ljavax/management/MBeanParameterInfo;")?,
+                array_size: method.params.len() as u32,
+            },
+            W::Call(word(&type_name(method.result, l), l)),
+            W::I32Const(3),
+            W::StructNew(l.builtin_instance(builtin(OperationInfo))),
+        ]);
+    }
+    c.extend([W::ArrayNewFixed {
+        array_type_index: l.classes.load("[Ljavax/management/MBeanOperationInfo;")?,
+        array_size: members.len() as u32,
+    }]);
+    Ok(())
+}
+
+use crate::wasm::bytecode::language::management::{Class as Management, Method as Managed};
+
+// Keep the operation table used by MBeanInfo and invoke identical. The
+// ThreadInfo results require a separate conversion to CompositeData.
+fn platform_operations<R: Read + Seek>(bean: Management, l: &mut Linker<R>) -> Result<Vec<Member>> {
+    let contract = match bean {
+        Management::ThreadBean => Management::ThreadContract,
+        Management::MemoryPoolBean => Management::MemoryPoolContract,
+        Management::MemoryBean => Management::MemoryContract,
+        Management::PlatformLoggingBean => Management::PlatformLoggingContract,
+        _ => return Ok(Vec::new()),
+    };
+    let mut methods = Contract::default();
+    for (name, descriptor) in Managed::signatures(contract) {
+        let thread = matches!(name, "getThreadInfo" | "dumpAllThreads");
+        let owner = if Managed::find(contract, name, descriptor)
+            .is_some_and(|m| m.since() <= l.classes.target_release())
+        {
+            contract
+        } else if thread && l.classes.target_release() == 8 {
+            Management::ThreadBean
+        } else {
+            continue;
+        };
+        methods.add(
+            MethodRef {
+                class: owner.name().into(),
+                name: name.into(),
+                descriptor: descriptor.into(),
+            },
+            l,
+        )?;
+        if thread {
+            methods
+                .operations
+                .last_mut()
+                .expect("thread operation")
+                .thread_array = Some(descriptor.contains(")["));
+        }
+    }
+    Ok(methods.operations)
+}
+
+pub(super) fn platform_info<R: Read + Seek>(
+    bean: Option<Management>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if let Some(bean) = bean {
+        let methods = platform_operations(bean, l)?;
+        for method in &methods {
+            let params: Vec<_> = method
+                .params
+                .iter()
+                .map(|&param| type_name(param, l))
+                .collect();
+            factory::descriptor::operation(
+                &method.reference.name,
+                &type_name(method.result, l),
+                &params,
+                l,
+                c,
+            )?;
+        }
+        c.push(W::ArrayNewFixed {
+            array_type_index: l.classes.load("[Ljavax/management/MBeanOperationInfo;")?,
+            array_size: methods.len() as u32,
+        });
+        Ok(())
+    } else {
+        c.push(NULL);
+        Ok(())
+    }
+}
+
+pub(super) fn platform_invoke<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::language::Class as Language;
+    field(class, 0, 0, c);
+    c.extend([W::LocalSet(BEAN), W::LocalGet(1), W::LocalSet(KEY)]);
+    for bean in [
+        Management::MemoryBean,
+        Management::ThreadBean,
+        Management::MemoryPoolBean,
+        Management::PlatformLoggingBean,
+    ] {
+        c.push(W::LocalGet(BEAN));
+        if bean == Management::MemoryBean {
+            c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+            factory::memory(class, l, c)?;
+            c.push(W::LocalSet(BEAN));
+        } else {
+            let ty = l
+                .classes
+                .load_builtin(Builtin::Language(Language::Management(bean)));
+            c.extend([
+                W::RefTestNonNull(HeapType::Concrete(ty)),
+                W::If(BlockType::Empty),
+            ]);
+        }
+        for method in platform_operations(bean, l)? {
+            dispatch(Action::Invoke, class, &method.reference.name, &method, l, c)?;
+        }
+        c.push(W::End);
+    }
+    c.extend([
+        W::StructNewDefault(l.exception(Builtin::NoSuchMethodException)),
+        W::LocalSet(CAUSE),
+    ]);
+    wrap(class, ReflectionException, "(Ljava/lang/Exception;)V", l, c)?;
+    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
 }

@@ -34,7 +34,7 @@ const LISTENER: &str = "(Ljavax/net/ssl/HandshakeCompletedListener;)V";
 pub(super) enum Op {
     Abstract,
     Empty,
-    SocketInit(socket::Op, bool),
+    SocketInit(socket::Op),
     SessionCreation(Class, bool),
     Init,
     Read(u32),
@@ -54,13 +54,13 @@ impl Op {
     runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Self;
     (KeyManagerSpi|TrustManagerSpi|SslContextSpi|SslSocketFactory|SslServerSocketFactory,"<init>","()V")=>Self::Empty,
-    (SslSocket|SslServerSocket,"<init>","()V")=>Self::SocketInit(socket::Op::Init(class==SslServerSocket,0),false),
-    (SslServerSocket,"<init>","(I)V")=>Self::SocketInit(socket::Op::Init(true,1),false),
-    (SslServerSocket,"<init>","(II)V")=>Self::SocketInit(socket::Op::Init(true,2),false),
-    (SslServerSocket,"<init>","(IILjava/net/InetAddress;)V")=>Self::SocketInit(socket::Op::Init(true,3),false),
-    (SslSocket,"<init>","(Ljava/lang/String;I)V")=>Self::SocketInit(socket::Op::Init(false,2),false),
-    (SslSocket,"<init>","(Ljava/net/InetAddress;I)V")=>Self::SocketInit(socket::Op::InitInet(false),false),
-    (SslSocket,"<init>","(Ljava/lang/String;ILjava/net/InetAddress;I)V"|"(Ljava/net/InetAddress;ILjava/net/InetAddress;I)V")=>Self::SocketInit(socket::Op::InitInet(true),descriptor.starts_with("(Ljava/lang/String;")),
+    (SslSocket|SslServerSocket,"<init>","()V")=>Self::SocketInit(socket::Op::Init(class==SslServerSocket,0)),
+    (SslServerSocket,"<init>","(I)V")=>Self::SocketInit(socket::Op::Init(true,1)),
+    (SslServerSocket,"<init>","(II)V")=>Self::SocketInit(socket::Op::Init(true,2)),
+    (SslServerSocket,"<init>","(IILjava/net/InetAddress;)V")=>Self::SocketInit(socket::Op::Init(true,3)),
+    (SslSocket,"<init>","(Ljava/lang/String;I)V")=>Self::SocketInit(socket::Op::Init(false,2)),
+    (SslSocket,"<init>","(Ljava/net/InetAddress;I)V")=>Self::SocketInit(socket::Op::InitInet { bind:false, resolve:false }),
+    (SslSocket,"<init>","(Ljava/lang/String;ILjava/net/InetAddress;I)V"|"(Ljava/net/InetAddress;ILjava/net/InetAddress;I)V")=>Self::SocketInit(socket::Op::InitInet { bind:true, resolve:descriptor.starts_with("(Ljava/lang/String;") }),
     (SslEngine|SslSocket|SslServerSocket,"getEnableSessionCreation","()Z")=>Self::Abstract,
     (SslEngine|SslSocket|SslServerSocket,"setEnableSessionCreation","(Z)V")=>Self::Abstract,
     (SslEngineImpl|SslSocketImpl|SslServerSocketImpl,"getEnableSessionCreation","()Z")=>Self::SessionCreation(class,false),
@@ -247,14 +247,9 @@ impl Op {
                 )?));
                 return Ok(vec![PAYLOAD]);
             }
-            Self::SocketInit(op, resolve) => {
+            Self::SocketInit(op) => {
                 // JSSE subclasses supply TLS themselves. Their base constructors
                 // initialize just the transport, including any local bind.
-                if resolve {
-                    let inet = Builtin::Http(crate::wasm::bytecode::http::Class::InetAddress);
-                    let lookup = static_call(id, inet, "getByName", "(Ljava/lang/String;)Ljava/net/InetAddress;", l)?;
-                    c.extend([LocalGet(1), Call(lookup), LocalSet(1)]);
-                }
                 let owner = if matches!(op, socket::Op::Init(true, _)) { ServerSocket } else { Socket };
                 return op.emit(id, owner, l, c);
             }
@@ -266,6 +261,15 @@ impl Op {
                     _ => unreachable!(),
                 };
                 if write {
+                    native(id, c);
+                    if owner == SslEngineImpl {
+                        c.extend([I32Const(jca::ENGINE_SET_SESSION_CREATION), LocalGet(1), I32Add,
+                            Call(l.import(Import::TlsEngineControl))]);
+                    } else {
+                        c.extend([I32Const(crate::wasm::archive_runtime::socket::SET_SESSION_CREATION),
+                            LocalGet(1), Call(l.import(Import::SocketControl))]);
+                    }
+                    c.push(Drop);
                     set_field(id, slot, [LocalGet(1)], c);
                 } else {
                     field(id, slot, 0, c);

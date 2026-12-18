@@ -94,7 +94,7 @@ pub(super) fn write<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     // The convenience overloads check the length before entering the I/O exception handler.
     if matches!(input, Input::Chars | Input::Text) {
-        return forward(class, input, linker, code);
+        return forward(class, Class::PrintWriter, input, linker, code);
     }
     exceptions::open_catch(code);
     open(class, linker, code);

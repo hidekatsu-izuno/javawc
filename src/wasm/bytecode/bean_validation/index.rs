@@ -1,0 +1,754 @@
+//! Scan visible declarations once while linking the validation entry point.
+//! No reflective field lookup or runtime annotation parsing on the hot path.
+use super::*;
+use crate::java::classfile::{
+    AnnotationValue as A, MethodRef, PRIVATE, RuntimeAnnotation, SYNTHETIC,
+};
+
+pub(super) const RESULT: u32 = 7;
+pub(super) const CURRENT: u32 = 8;
+pub(super) const TEMP: u32 = 9;
+const MATCHED: u32 = 10;
+pub(super) const INDEX: u32 = 11;
+const READ: u32 = 12;
+pub(super) const ROOT: u32 = 13;
+pub(super) const ROOT_TYPE: u32 = 14;
+pub(super) const VALID: &str = "Ljakarta/validation/Valid;";
+pub(super) const CONVERT: &str = "Ljakarta/validation/groups/ConvertGroup;";
+pub(super) const CONVERT_LIST: &str = "Ljakarta/validation/groups/ConvertGroup$List;";
+pub(super) const DEFAULT_GROUP: &str = "jakarta/validation/groups/Default";
+pub(super) const PREFIX: &str = "Ljakarta/validation/constraints/";
+
+pub(super) mod info;
+pub(super) mod mappings;
+
+// A configured factory and one ignoring XML may be live simultaneously.
+// Only beans named in a mapping document need a runtime choice.
+pub(super) fn select_mapping<R: Read + Seek>(
+    mapped: Option<bool>,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) {
+    let Some(enabled) = mapped else { return };
+    mapping_flag(l, c);
+    if !enabled {
+        c.push(W::I32Eqz);
+    }
+    c.push(W::I32And);
+}
+pub(super) fn mapping_flag<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
+    let factory = l.builtin_instance(B(BuiltinFactory));
+    field(l.builtin_instance(B(Engine)), 6, 0, c);
+    c.extend([
+        cast(factory),
+        W::StructGet {
+            struct_type_index: factory,
+            field_index: 9,
+        },
+    ]);
+}
+
+enum Source {
+    Field(usize),
+    Getter(MethodRef, bool),
+    Supplied,
+}
+struct Member {
+    name: String,
+    ty: String,
+    source: Source,
+    constraints: Vec<RuntimeAnnotation>,
+    targets: Vec<container::TargetRules>,
+}
+
+pub(super) fn property(name: &str, descriptor: &str) -> Option<String> {
+    let ty = descriptor.strip_prefix("()")?;
+    if ty == "V" {
+        return None;
+    }
+    let stem = name.strip_prefix("get").or_else(|| {
+        if ty == "Z" {
+            name.strip_prefix("is")
+        } else {
+            None
+        }
+    })?;
+    let mut chars = stem.chars();
+    let first = chars.next()?;
+    if chars.clone().next().is_some_and(char::is_uppercase) {
+        return Some(stem.into());
+    }
+    Some(format!("{}{}", first.to_lowercase(), chars.as_str()))
+}
+
+pub(super) fn flatten(
+    custom: &custom::Registry,
+    items: Vec<RuntimeAnnotation>,
+) -> Vec<RuntimeAnnotation> {
+    let mut result = Vec::new();
+    for mut a in items {
+        if custom.contains(&a.descriptor) {
+            custom.complete(&mut a);
+            result.push(a);
+            continue;
+        }
+        if !matches!(a.descriptor.as_str(), VALID | CONVERT | CONVERT_LIST)
+            && !a.descriptor.starts_with(PREFIX)
+        {
+            if let Some(A::Array(values)) = a.elements.shift_remove("value") {
+                for value in values {
+                    if let A::Annotation(mut inner) = value
+                        && custom.contains(&inner.descriptor)
+                    {
+                        custom.complete(&mut inner);
+                        result.push(inner);
+                    }
+                }
+            }
+            continue;
+        }
+        if a.descriptor.ends_with("$List;") {
+            if let Some(A::Array(values)) = a.elements.shift_remove("value") {
+                for value in values {
+                    if let A::Annotation(inner) = value {
+                        result.push(inner);
+                    }
+                }
+            }
+        } else {
+            result.push(a);
+        }
+    }
+    result
+}
+
+fn members(
+    custom: &custom::Registry,
+    file: &crate::java::classfile::ClassFile,
+) -> Result<Vec<Member>> {
+    let mut result = Vec::new();
+    for (pos, f) in file
+        .fields
+        .iter()
+        .filter(|f| f.access & STATIC == 0)
+        .enumerate()
+    {
+        if f.access & SYNTHETIC != 0 {
+            continue;
+        }
+        let constraints = flatten(
+            custom,
+            file.runtime_member_annotations(&f.name, &f.descriptor, true)?,
+        );
+        result.push(Member {
+            targets: container::extract(
+                custom,
+                file,
+                f.visible_type_annotations.as_deref(),
+                f.signature.as_deref(),
+                false,
+            )?,
+            name: f.name.clone(),
+            ty: f.descriptor.clone(),
+            source: Source::Field(pos),
+            constraints,
+        });
+    }
+    for m in &file.methods {
+        if m.access & (STATIC | SYNTHETIC) != 0 {
+            continue;
+        }
+        let Some(name) = property(&m.name, &m.descriptor) else {
+            continue;
+        };
+        let constraints = flatten(
+            custom,
+            file.runtime_member_annotations(&m.name, &m.descriptor, false)?,
+        );
+        result.push(Member {
+            targets: container::extract(
+                custom,
+                file,
+                m.visible_type_annotations.as_deref(),
+                m.signature.as_deref(),
+                true,
+            )?,
+            name,
+            ty: m.descriptor[2..].into(),
+            source: Source::Getter(
+                MethodRef {
+                    class: file.name.clone(),
+                    name: m.name.clone(),
+                    descriptor: m.descriptor.clone(),
+                },
+                m.access & PRIVATE != 0,
+            ),
+            constraints,
+        });
+    }
+    Ok(result)
+}
+
+pub(super) fn group_names(a: &RuntimeAnnotation) -> Vec<&str> {
+    let mut names = Vec::new();
+    if let Some(A::Array(groups)) = a.elements.get("groups") {
+        for group in groups {
+            if let A::Class(name) = group
+                && let Some(name) = name.strip_prefix('L').and_then(|n| n.strip_suffix(';'))
+            {
+                names.push(name);
+            }
+        }
+    }
+    if names.is_empty() {
+        names.push(DEFAULT_GROUP);
+    }
+    names
+}
+
+fn active<R: Read + Seek>(a: &RuntimeAnnotation, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let names = group_names(a);
+    let array = l.classes.load("[Ljava/lang/Class;")?;
+    let assigned = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        l,
+    )?;
+    c.extend([
+        W::LocalGet(5),
+        cast(array),
+        W::ArrayLen,
+        W::I32Eqz,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(i32::from(names.contains(&DEFAULT_GROUP))),
+        W::Else,
+        W::I32Const(0),
+        W::LocalSet(INDEX),
+        W::Block(BlockType::Result(ValType::I32)),
+        W::Loop(EMPTY),
+        W::LocalGet(5),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::ArrayGet(array),
+        W::LocalSet(TEMP),
+    ]);
+    for group in names {
+        let ty = l.classes.load(group)?;
+        c.extend([
+            W::I32Const(1),
+            W::Call(l.class_mirror(ty).1),
+            W::LocalGet(TEMP),
+            W::Call(assigned),
+            W::BrIf(1),
+            W::Drop,
+        ]);
+    }
+    c.extend([
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalTee(INDEX),
+        W::LocalGet(5),
+        cast(array),
+        W::ArrayLen,
+        W::I32LtU,
+        W::BrIf(0),
+        W::End,
+        W::I32Const(0),
+        W::End,
+        W::End,
+    ]);
+    Ok(())
+}
+
+fn read<R: Read + Seek>(owner: u32, m: &Member, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    if matches!(m.source, Source::Supplied) {
+        c.extend([W::LocalGet(4), W::LocalSet(CURRENT)]);
+        return Ok(());
+    }
+    // validateValue never reads a bean. A getter is read only after group selection.
+    c.extend([
+        W::LocalGet(READ),
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(4),
+        W::Else,
+    ]);
+    match &m.source {
+        Source::Supplied => unreachable!(),
+        Source::Field(index) => field(owner, l.classes.field_index(owner, *index), 1, c),
+        Source::Getter(method, private) => {
+            let interface = l.classes.is_interface(owner);
+            let call = if *private {
+                l.special_call(owner, method, interface)?.0
+            } else {
+                l.virtual_call(owner, method, interface)?.0
+            };
+            c.extend([W::LocalGet(1), W::Call(call)]);
+        }
+    }
+    if let Some(primitive) = Primitive::of(m.ty.as_bytes()[0]) {
+        c.push(W::Call(static_call(
+            owner,
+            Builtin::Wrapper(primitive),
+            "valueOf",
+            &primitive.factory_descriptor(),
+            l,
+        )?));
+    }
+    c.extend([
+        W::End,
+        W::LocalSet(CURRENT),
+        W::I32Const(1),
+        W::LocalSet(READ),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(super) fn emit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
+    let assigned = virtual_call(
+        Builtin::Class,
+        "isAssignableFrom",
+        "(Ljava/lang/Class;)Z",
+        l,
+    )?;
+    start(l, c)?;
+    let (mut custom, sequences, beans) = plan(l)?;
+    custom.check_declarations(2, l, c)?;
+    custom.messages = messages::Messages::read(l)?;
+    sequences.emit(false, l, c)?;
+    c.extend([W::LocalGet(5), W::LocalSet(sequence_default::REQUESTED)]);
+    let mut depth = 0;
+    for Bean {
+        mapped,
+        name,
+        properties,
+        class_rules,
+        defaults,
+    } in beans
+    {
+        custom.mapped = mapped == Some(true);
+        let owner = l.classes.load(&name)?;
+        c.extend([
+            W::Call(l.class_mirror(owner).1),
+            W::LocalGet(2),
+            W::Call(assigned),
+        ]);
+        select_mapping(mapped, l, c);
+        c.push(W::If(EMPTY));
+        if let Some(steps) = &defaults {
+            if steps.is_empty() {
+                throw(B(GroupException), l, c);
+                c.push(W::End);
+                continue;
+            }
+            sequence_default::begin(steps, l, c)?;
+        }
+        if !class_rules.is_empty() {
+            c.extend([
+                W::LocalGet(3),
+                W::RefIsNull,
+                W::If(EMPTY),
+                W::LocalGet(1),
+                W::LocalSet(CURRENT),
+            ]);
+            for a in &class_rules {
+                active(a, l, c)?;
+                c.push(W::If(EMPTY));
+                custom.emit(a, &format!("L{name};"), None, &[], l, c)?;
+                c.push(W::End);
+            }
+            c.push(W::End);
+        }
+        for member in properties {
+            let key = concat::word(&member.name, l);
+            c.extend([
+                W::LocalGet(3),
+                W::RefIsNull,
+                W::If(BlockType::Result(ValType::I32)),
+                W::I32Const(1),
+                W::Else,
+                W::Call(key),
+                W::LocalGet(3),
+                W::Call(l.string_equals()),
+                W::End,
+                W::If(EMPTY),
+                W::I32Const(1),
+                W::LocalSet(MATCHED),
+                W::I32Const(0),
+                W::LocalSet(READ),
+            ]);
+            validate_member(
+                owner,
+                &member,
+                PathName::Literal(key),
+                defaults.is_some(),
+                &custom,
+                &mut depth,
+                l,
+                c,
+            )?;
+            c.push(W::End);
+        }
+        if let Some(steps) = defaults {
+            sequence_default::end(steps.len(), c);
+        }
+        c.push(W::End);
+    }
+    c.extend([
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::LocalGet(MATCHED),
+        W::I32Or,
+        W::I32Eqz,
+        W::If(EMPTY),
+    ]);
+    throw(ILLEGAL, l, c);
+    c.extend([W::End, W::LocalGet(RESULT)]);
+    custom.extractors.dispatch(false, l, c);
+    Ok(locals(depth))
+}
+
+// Comparisons must evaluate both getters once, before null handling.
+pub(super) const EL_LEFT: u32 = 22;
+pub(super) const EL_RIGHT: u32 = 23;
+
+fn locals(depth: usize) -> Vec<ValType> {
+    let mut locals = vec![
+        PAYLOAD,
+        PAYLOAD,
+        PAYLOAD,
+        ValType::I32,
+        ValType::I32,
+        ValType::I32,
+        PAYLOAD,
+        PAYLOAD,
+    ];
+    locals.extend([PAYLOAD; 3]);
+    locals.extend([PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
+    locals.extend([PAYLOAD; 2]);
+    locals.extend(container::locals(depth));
+    locals
+}
+
+pub(super) fn failure<R: Read + Seek>(
+    id: u32,
+    key: Option<PathName>,
+    layers: &[container::Layer],
+    template: W<'static>,
+    message: &messages::Text,
+    custom: bool,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    owners(c);
+    cascade::path(key, layers, false, l, c)?;
+    messages::callback::choose(custom, id, template.clone(), l, c, |l, c| {
+        message.emit(l, c)
+    })?;
+    c.push(W::LocalSet(TEMP));
+    record(id, template, W::LocalGet(TEMP), l, c)
+}
+pub(super) fn owners(c: &mut Code) {
+    c.extend([
+        W::LocalGet(RESULT),
+        W::LocalGet(ROOT),
+        W::LocalGet(ROOT_TYPE),
+        W::LocalGet(CURRENT),
+    ]);
+}
+pub(super) fn record<R: Read + Seek>(
+    id: u32,
+    template: W<'static>,
+    message: W<'static>,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    c.extend([template, message, W::LocalGet(1), W::I32Const(id as i32)]);
+    cascade::invocation(l, c);
+    c.extend([
+        W::StructNew(l.builtin_instance(B(Failure))),
+        W::Call(virtual_call(J(C::Set), "add", "(Ljava/lang/Object;)Z", l)?),
+        W::Drop,
+        W::I32Const(1),
+        W::LocalSet(sequence_default::FAILED),
+    ]);
+    Ok(())
+}
+
+pub(super) struct Bean {
+    mapped: Option<bool>,
+    name: String,
+    properties: Vec<Member>,
+    class_rules: Vec<RuntimeAnnotation>,
+    defaults: Option<Vec<String>>,
+}
+// The check and descriptor entry points may be linked in either order.
+// Assign stable indices independently of class loading and hash iteration.
+fn scan_classes<R: Read + Seek>(
+    l: &mut Linker<R>,
+) -> Result<(
+    custom::Registry,
+    sequence::Sequences,
+    Vec<String>,
+    info::executable::Hierarchy,
+)> {
+    let mut hierarchy = info::executable::Hierarchy::default();
+    let mut sequences = sequence::Sequences::default();
+    let mut candidates = Vec::new();
+    let mut custom = custom::Registry::default();
+    custom.extractors.services(l)?;
+    for name in l.classes.classpath_class_names() {
+        let Some(file) = l.classes.bean_file(&name) else {
+            continue;
+        };
+        // A custom provider can also arrive through a proxy or a dynamically
+        // defined class. Keep ordinary metadata queries free of member lookup.
+        custom.custom_interpolator |= file.may_instantiate_any(&[Interpolator.name()]);
+        custom.custom_names |= file.may_instantiate_any(&[NameProvider.name()]);
+        custom.custom_factory |= file.may_instantiate_any(&[instances::provider().name()]);
+        hierarchy.record(&file);
+        extractor::context::collect(&mut custom.extractors, &file)?;
+        sequences.collect(&file)?;
+        custom.collect(&file)?;
+        let mut annotated = file.access & crate::java::classfile::ANNOTATION == 0
+            && !file
+                .runtime_annotations(|d| !d.starts_with("Ljava/"))?
+                .is_empty();
+        file.visit_member_annotations(|_, desc| annotated |= !desc.starts_with("Ljava/"))?;
+        if !annotated
+            && !file
+                .fields
+                .iter()
+                .any(|f| f.visible_type_annotations.is_some())
+            && !file
+                .methods
+                .iter()
+                .any(|m| m.visible_type_annotations.is_some())
+        {
+            continue;
+        }
+        candidates.push(name);
+    }
+    candidates.sort_unstable();
+    Ok((custom, sequences, candidates, hierarchy))
+}
+
+pub(super) fn plan<R: Read + Seek>(
+    l: &mut Linker<R>,
+) -> Result<(custom::Registry, sequence::Sequences, Vec<Bean>)> {
+    let (mut custom, sequences, mut candidates, hierarchy) = scan_classes(l)?;
+    let mappings = mappings::configured(&mut custom, l)?;
+    info::executable::collect(
+        l,
+        &mut custom,
+        &sequences,
+        &candidates,
+        &hierarchy,
+        false,
+        &mappings,
+    )?;
+    if !mappings.is_empty() {
+        candidates.extend(mappings.keys().cloned());
+        candidates.sort_unstable();
+        candidates.dedup();
+    }
+    let mut beans = Vec::new();
+    for name in candidates {
+        let Some(file) = l.classes.bean_file(&name) else {
+            continue;
+        };
+        let mapping = mappings.get(&name);
+        let mut split = mapping.is_some();
+        for mapped in [false, true] {
+            if mapped && !split {
+                break;
+            }
+            let variant = if mapped { mapping } else { None };
+            let mut properties = members(&custom, &file)?;
+            let mut class_rules = if file.access & crate::java::classfile::ANNOTATION == 0 {
+                flatten(&custom, file.runtime_annotations(|_| true)?)
+            } else {
+                Vec::new()
+            };
+            if !mapped && !split && custom.has_overrides() {
+                split = custom.affected(&class_rules, &[])
+                    || properties
+                        .iter()
+                        .any(|m| custom.affected(&m.constraints, &m.targets));
+            }
+            let defaults = sequences.mapped_defaults(&name, variant);
+            if let Some(spec) = variant {
+                if spec.ignore_class {
+                    class_rules.clear();
+                }
+                class_rules.extend(flatten(&custom, spec.class_rules.clone()));
+                for member in &mut properties {
+                    spec.merge(&custom, member);
+                }
+            }
+            if defaults.is_none()
+                && class_rules.is_empty()
+                && properties
+                    .iter()
+                    .all(|m| m.constraints.is_empty() && m.targets.is_empty())
+            {
+                continue;
+            }
+            for rule in &class_rules {
+                custom.register(rule, &format!("L{name};"));
+            }
+            for m in &properties {
+                custom.register_member(&m.ty, &m.constraints, &m.targets);
+            }
+            beans.push(Bean {
+                mapped: split.then_some(mapped),
+                name: name.clone(),
+                properties,
+                class_rules,
+                defaults,
+            });
+        }
+    }
+    custom.finish_catalog();
+    Ok((custom, sequences, beans))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_member<R: Read + Seek>(
+    owner: u32,
+    member: &Member,
+    key: PathName,
+    default_sequence: bool,
+    custom: &custom::Registry,
+    depth: &mut usize,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    // An annotation on the container itself cascades into its values.
+    // A type argument may also carry @Valid. Do not visit that edge twice.
+    let legacy = if member.constraints.iter().any(|a| a.descriptor == VALID) {
+        container::legacy(&member.ty, l)?
+            .or_else(|| custom.extractors.cascade(&member.ty))
+            .map(|step| container::TargetRules {
+                steps: vec![step],
+                ty: "Ljava/lang/Object;".into(),
+                constraints: Vec::new(),
+            })
+    } else {
+        None
+    };
+    for target in std::iter::once(None).chain(member.targets.iter().map(Some)) {
+        let (ty, annotations) = target.map_or((&member.ty, &member.constraints), |t| {
+            (&t.ty, &t.constraints)
+        });
+        for a in annotations {
+            if a.descriptor == CONVERT {
+                if !annotations.iter().any(|a| a.descriptor == VALID) {
+                    throw(B(DeclarationException), l, c);
+                }
+                continue;
+            }
+            let cascading = a.descriptor == VALID;
+            let mut extractor = target;
+            if cascading {
+                if !ty.starts_with('L') && !ty.starts_with("[L") {
+                    continue;
+                }
+                if target.is_none() {
+                    if let Some(legacy) = &legacy
+                        && member.targets.iter().any(|t| {
+                            t.steps == legacy.steps
+                                && t.constraints.iter().any(|a| a.descriptor == VALID)
+                        })
+                    {
+                        continue;
+                    }
+                    extractor = legacy.as_ref();
+                }
+                c.extend([W::LocalGet(3), W::RefIsNull]);
+                if default_sequence {
+                    c.extend([
+                        W::LocalGet(sequence_default::STAGE),
+                        W::I32Const(0),
+                        W::I32LeS,
+                        W::I32And,
+                    ]);
+                }
+            } else {
+                active(a, l, c)?;
+            }
+            c.push(W::If(EMPTY));
+            read(owner, member, l, c)?;
+            let (mut layers, mut resumes) = if let Some(target) = extractor {
+                container::enter(target, custom, depth, l, c)?
+            } else {
+                Default::default()
+            };
+            if cascading {
+                cascade::descend(key, annotations, &layers, l, c)?;
+            } else {
+                let ty = container::unwrap_value(
+                    ty,
+                    a,
+                    &mut layers,
+                    key,
+                    &mut resumes,
+                    custom,
+                    depth,
+                    l,
+                    c,
+                )?;
+                custom.emit(a, ty, Some(key), &layers, l, c)?;
+            }
+            container::leave(layers, resumes, custom, c);
+            c.push(W::End);
+        }
+    }
+
+    Ok(())
+}
+
+fn start<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let groups = l.classes.load("[Ljava/lang/Class;")?;
+    c.extend([
+        W::Block(EMPTY),
+        W::Loop(EMPTY),
+        W::LocalGet(INDEX),
+        W::LocalGet(5),
+        cast(groups),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(5),
+        cast(groups),
+        W::LocalGet(INDEX),
+        W::ArrayGet(groups),
+        W::LocalSet(TEMP),
+    ]);
+    nonnull_with(TEMP, ILLEGAL, l, c);
+    c.extend([
+        W::LocalGet(TEMP),
+        W::Call(virtual_call(Builtin::Class, "isInterface", "()Z", l)?),
+        W::I32Eqz,
+        W::If(EMPTY),
+    ]);
+    throw(ERROR, l, c);
+    c.push(W::End);
+    c.extend([
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    cascade::begin(l, c)?;
+    Ok(())
+}

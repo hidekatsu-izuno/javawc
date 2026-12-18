@@ -17,3 +17,14 @@ pub const SAVINGS: i32 = 6;
 pub const ALL_IDS: i32 = 0;
 pub const BY_RAW_OFFSET: i32 = 1;
 pub const REGION_IDS: i32 = 2;
+
+pub const SIMPLE_HASH: i32 = 7;
+pub const IS_SIMPLE: i32 = 8;
+
+pub mod simple {
+    pub const INIT: i32 = 0;
+    pub const START: i32 = 1;
+    pub const END: i32 = 2;
+    pub const YEAR: i32 = 3;
+    pub const SAVINGS: i32 = 4;
+}

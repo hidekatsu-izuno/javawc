@@ -25,6 +25,7 @@ use crate::runtime_cli::http_tls::{
     timed_response,
 };
 
+use super::continue_upload::Permit;
 use super::h2_exchange::{self, by_deadline, h2_error, wrap};
 use super::interim::Tracker;
 use super::keep_alive;
@@ -172,6 +173,7 @@ async fn exchange(
         .extensions_mut()
         .remove::<h2_exchange::PushHandler>();
     let tracker = request.extensions().get::<Tracker>().cloned();
+    let continued = request.extensions().get::<Permit>().cloned();
     let reusable = !keep_alive::close(request.headers());
     let mut response = by_deadline(head_deadline, socket.sender.send_request(request)).await??;
     expect.restore(&mut response);
@@ -184,7 +186,10 @@ async fn exchange(
         let driver: Driver = Box::pin(async move { socket.driver.await });
         return Ok((timed_response(response, options, ()), Some(driver)));
     }
-    if !has_token(response.headers(), header::CONNECTION, "upgrade")
+    // Stream 1 can only be adopted after the HTTP/1.1 request body has
+    // been authorised. Never send the h2 preface in place of that body.
+    if continued.as_ref().is_some_and(Permit::skip_if_waiting)
+        || !has_token(response.headers(), header::CONNECTION, "upgrade")
         || !has_token(response.headers(), header::UPGRADE, "h2c")
     {
         return Err(Error::HttpUpgradeFailed);

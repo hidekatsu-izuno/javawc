@@ -16,10 +16,32 @@ use super::{
 };
 
 pub(super) const TIME: u32 = 0;
+pub(super) const PENDING: u32 = 1;
+pub(super) const EMPTY_PENDING: W<'static> = W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type);
+pub(super) const FIELDS: &[ValType] =
+    &[ValType::I64, ValType::Ref(wasm_encoder::RefType::EXTERNREF)];
+
+pub(super) fn commit(class: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(0),
+        W::RefCastNonNull(HeapType::Concrete(class)),
+        EMPTY_PENDING,
+        W::StructSet {
+            struct_type_index: class,
+            field_index: PENDING,
+        },
+    ]);
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Init(bool),
+    Components(u32),
+    Utc,
+    Component(i32),
+    Update(i32),
+    Gmt,
+    Locale,
     FromText,
     Parse,
     Get,
@@ -41,6 +63,26 @@ impl Method {
         ("<init>", "(J)V", Self::Init(true)),
         ("<init>", "(Ljava/lang/String;)V", Self::FromText),
         ("parse", "(Ljava/lang/String;)J", Self::Parse),
+        ("<init>", "(III)V", Self::Components(3)),
+        ("<init>", "(IIIII)V", Self::Components(5)),
+        ("<init>", "(IIIIII)V", Self::Components(6)),
+        ("UTC", "(IIIIII)J", Self::Utc),
+        ("toGMTString", "()Ljava/lang/String;", Self::Gmt),
+        ("toLocaleString", "()Ljava/lang/String;", Self::Locale),
+        ("getYear", "()I", Self::Component(0)),
+        ("setYear", "(I)V", Self::Update(0)),
+        ("getMonth", "()I", Self::Component(1)),
+        ("setMonth", "(I)V", Self::Update(1)),
+        ("getDate", "()I", Self::Component(2)),
+        ("setDate", "(I)V", Self::Update(2)),
+        ("getHours", "()I", Self::Component(3)),
+        ("setHours", "(I)V", Self::Update(3)),
+        ("getMinutes", "()I", Self::Component(4)),
+        ("setMinutes", "(I)V", Self::Update(4)),
+        ("getSeconds", "()I", Self::Component(5)),
+        ("setSeconds", "(I)V", Self::Update(5)),
+        ("getDay", "()I", Self::Component(6)),
+        ("getTimezoneOffset", "()I", Self::Component(7)),
         ("getTime", "()J", Self::Get),
         ("setTime", "(J)V", Self::Set),
         ("before", "(Ljava/util/Date;)Z", Self::Before),
@@ -75,7 +117,7 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Compare(true) => BRIDGE | SYNTHETIC,
-                Self::FromInstant | Self::Parse => STATIC,
+                Self::FromInstant | Self::Parse | Self::Utc => STATIC,
                 _ => 0,
             }
     }
@@ -87,7 +129,78 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let mut locals = Vec::new();
+        if matches!(
+            self,
+            Self::Set | Self::Get | Self::Component(_) | Self::Display | Self::Gmt
+        ) {
+            commit(class, &mut code);
+        }
         match self {
+            Self::Components(count) => {
+                code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
+                code.extend((1..=count).map(W::LocalGet));
+                code.extend((count..=6).map(|_| W::I32Const(0)));
+                code.extend([
+                    W::Call(linker.import(Import::DateCompose)),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: TIME,
+                    },
+                ]);
+            }
+            Self::Utc => {
+                code.extend((0..6).map(W::LocalGet));
+                code.extend([W::I32Const(1), W::Call(linker.import(Import::DateCompose))]);
+            }
+            Self::Component(index) => {
+                field(class, TIME, 0, &mut code);
+                code.extend([
+                    W::I32Const(index),
+                    W::Call(linker.import(Import::DateComponent)),
+                ]);
+            }
+            Self::Update(index) => {
+                code.extend([W::LocalGet(0), W::RefCastNonNull(HeapType::Concrete(class))]);
+                field(class, TIME, 0, &mut code);
+                field(class, PENDING, 0, &mut code);
+                code.extend([
+                    W::I32Const(index),
+                    W::LocalGet(1),
+                    W::Call(linker.import(Import::DateUpdate)),
+                    W::LocalSet(2),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: TIME,
+                    },
+                    W::LocalGet(0),
+                    W::RefCastNonNull(HeapType::Concrete(class)),
+                    W::LocalGet(2),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: PENDING,
+                    },
+                ]);
+                locals.push(FIELDS[PENDING as usize]);
+            }
+            Self::Locale => {
+                let format = Builtin::Text(super::text::Class::DateFormat);
+                code.extend([
+                    W::Call(instant::static_call(
+                        class,
+                        format,
+                        "getDateTimeInstance",
+                        "()Ljava/text/DateFormat;",
+                        linker,
+                    )?),
+                    W::LocalGet(0),
+                    W::Call(virtual_call(
+                        format,
+                        "format",
+                        "(Ljava/util/Date;)Ljava/lang/String;",
+                        linker,
+                    )?),
+                ]);
+            }
             Self::FromText => {
                 let parse = instant::static_call(
                     class,
@@ -217,6 +330,7 @@ impl Method {
                     W::Throw(TAG),
                     W::End,
                     W::LocalGet(1),
+                    crate::wasm::bytecode::date::EMPTY_PENDING,
                     W::StructNew(linker.builtin_instance(Builtin::Date)),
                 ]);
                 locals.extend([ValType::I64, PAYLOAD]);
@@ -232,14 +346,20 @@ impl Method {
                 )?;
                 code.extend([W::LocalGet(0), W::Call(get), W::Call(create)]);
             }
-            Self::Display => {
+            Self::Display | Self::Gmt => {
                 let chars = linker.classes.load("[C")?;
                 let string = linker.runtime_string();
                 code.extend([W::I32Const(0), W::ArrayNewDefault(chars)]);
                 field(class, TIME, 0, &mut code);
+                if matches!(self, Self::Gmt) {
+                    code.push(W::Call(linker.import(Import::DateGmt)));
+                } else {
+                    code.extend([
+                        W::I32Const(i32::from(linker.classes.target_release())),
+                        W::Call(linker.import(Import::DateDescribe)),
+                    ]);
+                }
                 code.extend([
-                    W::I32Const(i32::from(linker.classes.target_release())),
-                    W::Call(linker.import(Import::DateDescribe)),
                     W::RefCastNonNull(HeapType::Concrete(chars)),
                     W::StructNew(string),
                 ]);

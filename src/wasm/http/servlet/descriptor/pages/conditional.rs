@@ -3,8 +3,8 @@
 mod xml_tags;
 use super::{Capture, Iteration, Library, Page, Part, Scope, Url, Value, variable};
 use crate::java::compiler::emit::jsp::{
-    DispatchValue, Element, ElementAttribute, FormatKind, FormatSpec, Import, NumberOptions,
-    XmlParse, XmlTransform,
+    ActionValue, BodyInvocation, Element, ElementAttribute, FormatKind, FormatSpec, Import,
+    NumberOptions, XmlParse, XmlTransform,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{collections::BTreeMap, mem};
@@ -18,14 +18,24 @@ pub(super) struct Open {
 }
 
 struct Dispatch {
-    page: Option<DispatchValue>,
+    page: Option<ActionValue>,
     params: Vec<(String, Value)>,
     explicit_body: bool,
     forward: bool,
     flush: bool,
 }
 
+struct Custom {
+    library: usize,
+    kind: String,
+    attrs: indexmap::IndexMap<String, ActionValue>,
+    body: Option<Vec<Part>>,
+}
+
 enum Action {
+    UseBean(String, Scope, Option<String>, String),
+    Custom(Box<Custom>),
+    DoBody(BodyInvocation),
     Transaction(Option<Value>, Option<Value>),
     SqlUpdate(Box<crate::java::compiler::emit::jsp::Update>),
     SqlParam(Option<Value>),
@@ -83,7 +93,111 @@ impl Page<'_> {
     ) -> Result<()> {
         ensure!(self.open.len() < 64, "JSP tag nesting limit exceeded");
         let parent = self.open.last().map(|o| &o.action);
-        let action = if matches!(kind, "include" | "forward") {
+        let action = if kind == "useBean" {
+            let id = attrs.shift_remove("id").context("missing jsp:useBean id")?;
+            ensure!(
+                super::super::super::java_identifier(id),
+                "invalid jsp:useBean id"
+            );
+            let scope = super::scope(attrs.shift_remove("scope"))?.unwrap_or(Scope::Page);
+            ensure!(
+                self.session || scope != Scope::Session,
+                "session bean on a sessionless JSP"
+            );
+            let class = attrs.shift_remove("class");
+            let ty = attrs
+                .shift_remove("type")
+                .or(class)
+                .context("missing jsp:useBean class or type")?;
+            ensure!(
+                attrs.is_empty()
+                    && class
+                        .into_iter()
+                        .chain([ty])
+                        .all(|n| n.split('.').all(super::super::super::java_identifier)),
+                "invalid jsp:useBean attributes"
+            );
+            ensure!(
+                self.bean_types
+                    .insert(id.into(), class.unwrap_or(ty).replace('.', "/"))
+                    .is_none(),
+                "duplicate jsp:useBean id {id}"
+            );
+            self.page_map.set(true);
+            Action::UseBean(
+                id.into(),
+                scope,
+                class.map(|c| c.replace('.', "/")),
+                ty.replace('.', "/"),
+            )
+        } else if matches!(kind, "getProperty" | "setProperty") {
+            let id = attrs.shift_remove("name").context("missing bean name")?;
+            let key = attrs
+                .shift_remove("property")
+                .context("missing bean property")?;
+            ensure!(
+                super::super::super::java_identifier(id)
+                    && (super::super::super::java_identifier(key)
+                        || (kind == "setProperty" && key == "*")),
+                "invalid jsp:{kind} name or property"
+            );
+            let part = if kind == "getProperty" {
+                Part::GetProperty(id.into(), key.into())
+            } else if key == "*" {
+                let owner = self
+                    .bean_types
+                    .get(id)
+                    .context("jsp:setProperty * requires jsp:useBean")?;
+                Part::AllProperties(id.into(), owner.clone())
+            } else if let Some(value) = attrs.shift_remove("value") {
+                Part::SetProperty(id.into(), key.into(), self.attribute(value)?)
+            } else {
+                let param = attrs.shift_remove("param").unwrap_or(key);
+                ensure!(
+                    !param.contains("${"),
+                    "expected static jsp:setProperty param"
+                );
+                Part::ParameterProperty(id.into(), key.into(), param.into())
+            };
+            ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
+            Action::Empty(part, "unexpected JSP property body")
+        } else if matches!(kind, "doBody" | "invoke")
+            && let Some(decl) = &self.tag_file
+        {
+            let fragment = if kind == "invoke" {
+                let name = attrs
+                    .shift_remove("fragment")
+                    .context("missing jsp:invoke fragment")?;
+                ensure!(
+                    decl.is_fragment(name),
+                    "undeclared jsp:invoke fragment {name}"
+                );
+                Some(name.into())
+            } else {
+                None
+            };
+            let reader = attrs.contains_key("varReader");
+            let var = attrs.shift_remove(if reader { "varReader" } else { "var" });
+            let scope = attrs.shift_remove("scope");
+            ensure!(
+                attrs.is_empty() && (scope.is_none() || var.is_some()),
+                "unsupported jsp:{kind} attribute"
+            );
+            let var = if let Some(key) = var {
+                ensure!(
+                    !key.is_empty() && !key.contains("${"),
+                    "expected static jsp:{kind} var"
+                );
+                Some((key.into(), super::scope(scope)?.unwrap_or(Scope::Page)))
+            } else {
+                None
+            };
+            Action::DoBody(BodyInvocation {
+                fragment,
+                reader,
+                var,
+            })
+        } else if matches!(kind, "include" | "forward") {
             let forward = kind == "forward";
             let flush = !forward
                 && attrs
@@ -92,7 +206,7 @@ impl Page<'_> {
                     .parse::<bool>()?;
             let page = attrs
                 .shift_remove("page")
-                .map(|s| self.attribute(s).map(DispatchValue::Direct))
+                .map(|s| self.attribute(s).map(ActionValue::Direct))
                 .transpose()?;
             ensure!(attrs.is_empty(), "unsupported jsp:{kind} attribute");
             Action::Dispatch(Dispatch {
@@ -105,7 +219,7 @@ impl Page<'_> {
         } else if kind == "param" {
             match parent {
                 Some(Action::Dispatch(d)) => ensure!(
-                    !d.explicit_body && !matches!(d.page, Some(DispatchValue::Body(_))),
+                    !d.explicit_body && !matches!(d.page, Some(ActionValue::Body(_))),
                     "expected jsp:body around jsp:param"
                 ),
                 Some(Action::DispatchBody(_)) => (),
@@ -177,10 +291,12 @@ impl Page<'_> {
                 matches!(kind, "attribute" | "body"),
                 "unsupported JSP action {kind}"
             );
-            let Some(Action::Element(parent)) = self.open.last().map(|o| &o.action) else {
-                bail!("{tag} requires an enclosing jsp:element");
+            let has_body = match parent {
+                Some(Action::Element(element)) => element.body.is_some(),
+                Some(Action::Custom(custom)) => custom.body.is_some(),
+                _ => bail!("{tag} requires an enclosing jsp:element or custom tag"),
             };
-            ensure!(parent.body.is_none(), "unexpected {tag} after jsp:body");
+            ensure!(!has_body, "unexpected {tag} after jsp:body");
             self.check_element_spacing()?;
             self.parts.clear();
             if kind == "body" {
@@ -195,8 +311,17 @@ impl Page<'_> {
                     "expected static jsp:attribute name"
                 );
                 ensure!(
-                    !parent.attrs.iter().any(|a| a.name == name),
+                    match parent {
+                        Some(Action::Element(element)) =>
+                            !element.attrs.iter().any(|a| a.name == name),
+                        Some(Action::Custom(custom)) => !custom.attrs.contains_key(name),
+                        _ => unreachable!(),
+                    },
                     "duplicate jsp:attribute {name}"
+                );
+                ensure!(
+                    !matches!(parent, Some(Action::Custom(_))) || !attrs.contains_key("omit"),
+                    "omit requires jsp:element"
                 );
                 let omit = attrs
                     .shift_remove("omit")
@@ -235,12 +360,27 @@ impl Page<'_> {
         library: Library,
         tag: String,
         kind: &str,
-        mut attrs: BTreeMap<&str, &str>,
+        ordered: indexmap::IndexMap<&str, &str>,
         path: &str,
         line: usize,
     ) -> Result<()> {
         ensure!(self.open.len() < 64, "JSTL tag nesting limit exceeded");
-        let action = if library == Library::Sql {
+        let mut attrs = BTreeMap::new();
+        if !matches!(library, Library::Custom(_)) {
+            attrs.extend(ordered.iter().map(|(&key, &value)| (key, value)));
+        }
+        let action = if let Library::Custom(id) = library {
+            let mut values = indexmap::IndexMap::new();
+            for (name, text) in ordered {
+                values.insert(name.into(), ActionValue::Direct(self.attribute(text)?));
+            }
+            Action::Custom(Box::new(Custom {
+                library: id,
+                kind: kind.into(),
+                attrs: values,
+                body: None,
+            }))
+        } else if library == Library::Sql {
             match kind {
                 "setDataSource" => {
                     let value = if let Some(source) = attrs.remove("dataSource") {
@@ -857,7 +997,7 @@ impl Page<'_> {
                 return Ok(None);
             };
             let value = match self.attribute(text)? {
-                Value::Integer(n) => Value::Literal(n.to_string()),
+                Value::Integer(n) => Value::Literal((n as i32).to_string()),
                 other => other,
             };
             if let Value::Literal(n) = &value {
@@ -917,6 +1057,53 @@ impl Page<'_> {
         }
         let body = mem::replace(&mut self.parts, open.parent);
         match open.action {
+            Action::UseBean(id, scope, class, ty) => {
+                self.parts.push(Part::UseBean(id, scope, class, ty, body))
+            }
+            Action::DoBody(var) => {
+                ensure!(body.is_empty(), "expected empty jsp:doBody");
+                self.parts.push(Part::DoBody(var));
+            }
+            Action::Custom(custom) => {
+                let Custom {
+                    library,
+                    kind,
+                    attrs,
+                    body: explicit,
+                } = *custom;
+                let named = attrs
+                    .values()
+                    .any(|value| matches!(value, ActionValue::Body(_)));
+                let body = if named || explicit.is_some() {
+                    ensure!(
+                        spacing(&body),
+                        "unexpected content alongside jsp:attribute or jsp:body"
+                    );
+                    explicit.unwrap_or_default()
+                } else {
+                    body
+                };
+                if let Some(path) = self
+                    .catalog
+                    .tag_files
+                    .get(&library)
+                    .and_then(|files| files.get(&kind))
+                    .cloned()
+                {
+                    return self.expand_tag(&path, &kind, attrs, body);
+                }
+                if let Some(dir) = self.catalog.directories.get(&library) {
+                    let path = self.tag_file_path(dir, &kind)?;
+                    return self.expand_tag(&path, &kind, attrs, body);
+                }
+                let (mut handler, empty) = self.custom_tag(library, &kind, attrs)?;
+                if empty {
+                    ensure!(body.is_empty(), "expected empty custom tag {tag}");
+                } else {
+                    handler.body = body;
+                }
+                self.parts.push(Part::CustomTag(Box::new(handler)));
+            }
             Action::Dispatch(d) => {
                 ensure!(spacing(&body), "expected jsp:param or closing tag {tag}");
                 self.parts.push(Part::Dispatch {
@@ -974,7 +1161,11 @@ impl Page<'_> {
                     }
                 }
                 if let Some(Action::Dispatch(d)) = self.open.last_mut().map(|o| &mut o.action) {
-                    d.page = Some(DispatchValue::Body(body));
+                    d.page = Some(ActionValue::Body(body));
+                    return Ok(());
+                }
+                if let Some(Action::Custom(parent)) = self.open.last_mut().map(|o| &mut o.action) {
+                    parent.attrs.insert(name, ActionValue::Body(body));
                     return Ok(());
                 }
                 let Some(Action::Element(parent)) = self.open.last_mut().map(|o| &mut o.action)
@@ -989,6 +1180,10 @@ impl Page<'_> {
                 });
             }
             Action::Body => {
+                if let Some(Action::Custom(parent)) = self.open.last_mut().map(|o| &mut o.action) {
+                    parent.body = Some(body);
+                    return Ok(());
+                }
                 let Some(Action::Element(parent)) = self.open.last_mut().map(|o| &mut o.action)
                 else {
                     bail!("missing parent jsp:element");

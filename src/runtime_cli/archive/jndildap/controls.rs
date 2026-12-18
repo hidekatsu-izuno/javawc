@@ -84,11 +84,16 @@ pub(super) fn apply(op: i32, index: i32, attr: &str, value: Value) -> Result<(i3
             if !(1..=4).contains(&number.len()) {
                 return Err(1);
             }
-            let n = number
+            // OpenJDK's LDAP BerDecoder treats bit 7 of the first byte
+            // as a sign flag for both INTEGER and ENUMERATED responses.
+            let magnitude = number[1..]
                 .iter()
-                .fold(if number[0] >= 128 { -1i32 } else { 0 }, |n, &x| {
-                    n << 8 | x as i32
-                });
+                .fold(i32::from(number[0] & 0x7f), |n, &x| n << 8 | i32::from(x));
+            let n = if number[0] & 0x80 != 0 {
+                -magnitude
+            } else {
+                magnitude
+            };
             let data = if op == PAGE_RESPONSE {
                 Value::Binary(take(&mut body, 4)?.to_vec())
             } else if body.first() == Some(&0x80) {

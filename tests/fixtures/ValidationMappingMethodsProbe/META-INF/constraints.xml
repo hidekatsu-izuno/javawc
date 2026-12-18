@@ -1,0 +1,24 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <bean class="ValidationMappingMethodsProbe$Service">
+    <constructor>
+      <parameter type="int">
+        <constraint annotation="jakarta.validation.constraints.Positive"/>
+      </parameter>
+    </constructor>
+    <method name="run">
+      <parameter type="java.lang.String" ignore-annotations="false">
+        <constraint annotation="jakarta.validation.constraints.Size">
+          <element name="min">3</element>
+        </constraint>
+      </parameter>
+      <parameter type="java.lang.String"/>
+      <cross-parameter>
+        <constraint annotation="ValidationMappingMethodsProbe$Different"/>
+      </cross-parameter>
+      <return-value>
+        <constraint annotation="jakarta.validation.constraints.NotBlank"/>
+      </return-value>
+    </method>
+  </bean>
+</constraint-mappings>

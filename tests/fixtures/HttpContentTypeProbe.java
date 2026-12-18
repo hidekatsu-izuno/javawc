@@ -1,6 +1,9 @@
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.net.http.HttpHeaders;
+import java.util.List;
+import java.util.Map;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 
@@ -57,6 +60,37 @@ public class HttpContentTypeProbe {
             String fixed = client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)).body();
             System.out.println(value + " " + units(text) + " " + units(async)
                     + " " + units(line) + " " + units(fixed));
+        }
+        // Preserve raw parameter text in the callback too. The HTTP/1.1
+        // parser can normalize tabs before handing headers to HttpClient.
+        String[] unusual = {
+            "\"quoted\", charset=ISO-8859-1",
+            "name=\"one, two\", charset=ISO-8859-1",
+            "name=one, \"two\", charset=ISO-8859-1",
+            "name=one;\tcharset=ISO-8859-1",
+            "charset=ISO-8859-1\tformat=flowed",
+            "charset=\"ISO-8859-1\"\tformat=flowed",
+            "name=\"charset=ascii\",charset=ISO-8859-1",
+            "charset=, charset=ISO-8859-1",
+            "charset=\"\", charset=ISO-8859-1",
+            "name=foo=bar, charset=ISO-8859-1",
+            "name=\"foo\",, charset=ISO-8859-1"
+        };
+        for (String value : unusual) {
+            HttpRequest request = HttpRequest.newBuilder(uri).header("X-Parameters", value).build();
+            HttpResponse<String> wire = client.send(request, HttpResponse.BodyHandlers.ofString());
+            HttpResponse.BodyHandler<String> wrapped = response ->
+                HttpResponse.BodyHandlers.ofString().apply(new HttpResponse.ResponseInfo() {
+                    public int statusCode() { return response.statusCode(); }
+                    public HttpClient.Version version() { return response.version(); }
+                    public HttpHeaders headers() {
+                        return HttpHeaders.of(Map.of("Content-Type", List.of("text/plain; " + value)),
+                                              (k, v) -> true);
+                    }
+                });
+            String custom = client.sendAsync(request, wrapped).join().body();
+            System.out.println(value + " " + wire.headers().firstValue("Content-Type").get()
+                    .replace("\t", "<tab>") + " " + units(wire.body()) + " " + units(custom));
         }
     }
 }

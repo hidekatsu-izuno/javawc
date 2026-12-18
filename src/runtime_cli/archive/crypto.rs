@@ -272,6 +272,7 @@ fn open_context<T>(
     mut caller: Caller<'_, T>,
     protocol: GuestArray,
     prefer_local_cipher_order: bool,
+    peer_trust: bool,
 ) -> Result<(i32, Option<Handle>)> {
     let protocol = string(&mut caller, &protocol)?;
     let Some(protocol) = Protocol::parse(&protocol) else {
@@ -279,7 +280,17 @@ fn open_context<T>(
     };
     let sessions = tls::SessionContexts::default();
     let context = if matches!(protocol, Protocol::Default) {
-        match tls::context_with_sessions(protocol.protocols(), None, &[], Some(&sessions)) {
+        let result = if peer_trust {
+            tls::context_with_java_trust(
+                protocol.protocols(),
+                Some(&[]),
+                &sessions,
+                tls::verification::Roles::Both,
+            )
+        } else {
+            tls::context_with_sessions(protocol.protocols(), None, &[], Some(&sessions))
+        };
+        match result {
             Ok(context) => Some(Arc::new(context)),
             Err(_) => return Ok((jca::FAILED, None)),
         }
@@ -444,13 +455,20 @@ pub(super) fn link<T: 'static>(
     linker.func_wrap(
         abi::MODULE,
         Import::TlsOpen.name(),
-        |caller: Caller<'_, T>, protocol: GuestArray| open_context(caller, protocol, false),
+        |caller: Caller<'_, T>, protocol: GuestArray| open_context(caller, protocol, false, false),
     )?;
     linker.func_wrap(
         abi::MODULE,
         Import::TlsOpenWithCipherOrder.name(),
         |caller: Caller<'_, T>, protocol: GuestArray, cipher_order: i32| {
-            open_context(caller, protocol, cipher_order != 0)
+            open_context(caller, protocol, cipher_order != 0, false)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TlsOpenWithPeerTrust.name(),
+        |caller: Caller<'_, T>, protocol: GuestArray, cipher_order: i32| {
+            open_context(caller, protocol, cipher_order != 0, true)
         },
     )?;
     linker.func_wrap(

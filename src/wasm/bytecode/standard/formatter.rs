@@ -14,25 +14,41 @@ use super::super::{
     link::{Linker, NULL_REF},
 };
 
-const ERROR_NUMBER: u32 = THROWABLE_FIELDS.len() as u32;
-const ERROR_DETAIL: u32 = ERROR_NUMBER + 1;
+pub(in crate::wasm::bytecode) const ERROR_NUMBER: u32 = THROWABLE_FIELDS.len() as u32;
+pub(in crate::wasm::bytecode) const ERROR_DETAIL: u32 = ERROR_NUMBER + 1;
+
+pub(in crate::wasm::bytecode) fn error_fields(
+    error: abi::Error,
+) -> &'static [(&'static str, &'static str, u32)] {
+    use abi::Error::*;
+    const FLAGS: (&str, &str, u32) = ("getFlags", "()Ljava/lang/String;", ERROR_DETAIL);
+    const CONVERSION: (&str, &str, u32) = ("getConversion", "()C", ERROR_NUMBER);
+    match error {
+        MissingArgument | MissingWidth => {
+            &[("getFormatSpecifier", "()Ljava/lang/String;", ERROR_DETAIL)]
+        }
+        UnknownConversion => &[("getConversion", "()Ljava/lang/String;", ERROR_DETAIL)],
+        DuplicateFlags | IllegalFlags | UnknownFlags => &[FLAGS],
+        FlagMismatch => &[FLAGS, CONVERSION],
+        IllegalConversion => &[
+            CONVERSION,
+            ("getArgumentClass", "()Ljava/lang/Class;", ERROR_DETAIL),
+        ],
+        IllegalWidth => &[("getWidth", "()I", ERROR_NUMBER)],
+        IllegalPrecision => &[("getPrecision", "()I", ERROR_NUMBER)],
+        IllegalCodePoint => &[("getCodePoint", "()I", ERROR_NUMBER)],
+        ArgumentIndex => &[("getIndex", "()I", ERROR_NUMBER)],
+        Format => &[],
+    }
+}
 
 pub(in crate::wasm::bytecode) fn error_field(
     error: abi::Error,
     name: &str,
     descriptor: &str,
 ) -> Option<u32> {
-    use abi::Error::*;
-    Some(match (error, name, descriptor) {
-        (MissingArgument | MissingWidth, "getFormatSpecifier", "()Ljava/lang/String;")
-        | (UnknownConversion, "getConversion", "()Ljava/lang/String;")
-        | (DuplicateFlags | IllegalFlags | FlagMismatch, "getFlags", "()Ljava/lang/String;")
-        | (IllegalConversion, "getArgumentClass", "()Ljava/lang/Class;") => ERROR_DETAIL,
-        (IllegalWidth, "getWidth", "()I")
-        | (IllegalPrecision, "getPrecision", "()I")
-        | (IllegalCodePoint, "getCodePoint", "()I")
-        | (IllegalConversion | FlagMismatch, "getConversion", "()C") => ERROR_NUMBER,
-        _ => return None,
+    error_fields(error).iter().find_map(|&(n, d, field)| {
+        (n == name && d == descriptor).then_some(field)
     })
 }
 
@@ -667,7 +683,7 @@ impl Errors {
                 class,
                 W::RefNull(NULL_REF),
                 W::LocalGet(self.message),
-                true,
+                false,
             );
             code.extend(fields.into_iter().take(ERROR_NUMBER as usize));
             code.extend([

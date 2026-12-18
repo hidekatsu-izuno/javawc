@@ -13,6 +13,13 @@ pub(crate) struct Scalar {
     parser: &'static str,
 }
 
+pub(super) fn wrapper(ty: &str) -> Option<&'static str> {
+    if ty.len() != 1 {
+        return None;
+    }
+    Scalar::from_descriptor(ty).map(|s| s.owner)
+}
+
 impl Scalar {
     pub(crate) fn from_descriptor(ty: &str) -> Option<Self> {
         const TYPES: [(&str, &str, &str, &str); 8] = [

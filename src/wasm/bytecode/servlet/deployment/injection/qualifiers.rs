@@ -337,6 +337,8 @@ pub(super) fn predicate<R: Read + Seek>(
         let file = l.classes.file(owner).context("missing producer")?;
         l.bean_discovery
             .member_annotations(owner, &file, &member.name, &member.descriptor)?
+    } else if validation::supported(class, l) {
+        Vec::new()
     } else {
         let file = l.classes.file(class).context("missing bean")?;
         l.bean_discovery.annotations(class, &file, |_| true)?

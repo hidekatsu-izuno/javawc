@@ -237,10 +237,18 @@ pub(super) fn snapshot_excluding(
     tree: &Tree,
     omitted: Option<&std::collections::HashSet<Id>>,
 ) -> Option<(fastxml::XmlDocument, HashMap<usize, Id>, usize, Id)> {
-    let context_element = tree.nodes[at.id]
+    snapshot_at(at.id, tree, omitted)
+}
+
+pub(super) fn snapshot_at(
+    at: Id,
+    tree: &Tree,
+    omitted: Option<&std::collections::HashSet<Id>>,
+) -> Option<(fastxml::XmlDocument, HashMap<usize, Id>, usize, Id)> {
+    let context_element = tree.nodes[at]
         .attribute()
         .and_then(|attr| attr.owner)
-        .unwrap_or(at.id);
+        .unwrap_or(at);
     let mut top = context_element;
     let mut context_key = None;
     while let Some(parent) = tree.nodes[top].parent {

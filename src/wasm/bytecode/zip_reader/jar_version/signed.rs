@@ -8,22 +8,8 @@ pub(super) fn stream<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let entry = linker
-        .classes
-        .load_builtin(Builtin::ZipReader(Class::Entry));
-    let string = linker.classes.load_builtin(Builtin::String);
-    let chars = linker.classes.load("[C")?;
-    file::zip_handle(class, 0, code);
-    field(entry, super::super::entry::NAME, 1, code);
+    file::stream_index(class, linker, code)?;
     code.extend([
-        cast(string),
-        W::StructGet {
-            struct_type_index: string,
-            field_index: 0,
-        },
-        cast(chars),
-        W::I32Const(0),
-        W::Call(linker.import(Import::ZipFileLookup)),
         W::LocalTee(2),
         W::I32Const(0),
         W::I32LtS,

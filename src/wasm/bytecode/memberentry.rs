@@ -15,6 +15,7 @@ use super::{
 use Class::*;
 use anyhow::Result;
 pub(super) use api::Class;
+pub(super) use handles::METHOD_FACTORY;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 const INT: ValType = ValType::I32;
@@ -37,6 +38,9 @@ impl Class {
         }
     }
     pub(super) fn parent(self) -> Builtin {
+        if self == AsTypeSymbol {
+            return Builtin::ClassFileApi(class_file::Class::DynamicConstantDesc);
+        }
         Builtin::Object
     }
     pub(super) fn fields(self) -> &'static [ValType] {
@@ -97,7 +101,7 @@ impl Method {
         let locals = if self.flags & 1024 != 0 {
             c.push(W::Unreachable);
             vec![]
-        } else if matches!(self.owner, MethodHandleDesc|HandleSymbol) {
+        } else if matches!(self.owner, MethodHandleDesc | HandleSymbol | AsTypeSymbol) {
             handles::emit(self, class,l,c)?
         } else if self.owner == DynamicCallSiteDesc {
             dynamic::emit(self, class, l, c)?

@@ -20,6 +20,8 @@ pub(in crate::wasm::bytecode) const FILES_REASON: &str =
     "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V";
 pub(in crate::wasm::bytecode) const OPTIONAL_LENGTH: u32 = LENGTH;
 pub(in crate::wasm::bytecode) const OPTIONAL_EOF: u32 = LENGTH + 1;
+pub(in crate::wasm::bytecode) const INVALID_CLASS_NAME: u32 = LENGTH;
+pub(in crate::wasm::bytecode) const BYTES_TRANSFERRED: u32 = LENGTH;
 pub(in crate::wasm::bytecode) const ABORT_DETAIL: u32 = LENGTH;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -146,7 +148,7 @@ impl Class {
             Self::FileSystem => &[PAYLOAD, PAYLOAD],
             Self::MalformedInput | Self::UnmappableCharacter => &[ValType::I32],
             Self::OptionalData => &[ValType::I32, ValType::I32],
-            Self::WriteAborted => &[PAYLOAD],
+            Self::InvalidClass | Self::WriteAborted => &[PAYLOAD],
             _ => &[],
         }
     }
@@ -164,6 +166,8 @@ pub(in crate::wasm::bytecode) enum Method {
     InputMessage,
     StreamInit { base: bool, message: bool },
     StreamCause(bool),
+    InvalidInit { named: bool, cause: bool },
+    InvalidMessage,
     PropertiesFormatCause,
     OptionalInit(bool),
     AbortedInit,
@@ -191,6 +195,10 @@ impl Method {
             message: descriptor == SINGLE_FILE,
         },
         (Class::InvalidClass | Class::InvalidObject, "<init>", SINGLE_FILE) => Self::StreamInit { base: false, message: true },
+        (Class::InvalidClass, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::InvalidInit { named: true, cause: false },
+        (Class::InvalidClass, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::InvalidInit { named: true, cause: true },
+        (Class::InvalidClass | Class::InvalidObject, "<init>", "(Ljava/lang/String;Ljava/lang/Throwable;)V") => Self::InvalidInit { named: false, cause: true },
+        (Class::InvalidClass, "getMessage", STRING) => Self::InvalidMessage,
         (Class::InvalidPropertiesFormat, "<init>", SINGLE_FILE) => Self::StreamInit { base: false, message: true },
         (Class::InvalidPropertiesFormat, "<init>", "(Ljava/lang/Throwable;)V") => Self::PropertiesFormatCause,
         (Class::ObjectStream, "<init>", "(Ljava/lang/Throwable;)V") => Self::StreamCause(false),
@@ -220,7 +228,10 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
-        if matches!(self, Self::StreamCause(_)) {
+        if matches!(
+            self,
+            Self::StreamCause(_) | Self::InvalidInit { cause: true, .. }
+        ) {
             19
         } else {
             8
@@ -274,6 +285,52 @@ impl Method {
                 let slot = if eof { OPTIONAL_EOF } else { OPTIONAL_LENGTH };
                 set(class, slot, W::LocalGet(1), &mut code);
                 vec![]
+            }
+            Self::InvalidInit { named, cause } => {
+                capture(linker, &mut code)?;
+                if named {
+                    set(class, INVALID_CLASS_NAME, W::LocalGet(1), &mut code);
+                }
+                let reason = if named { 2 } else { 1 };
+                set(class, DETAIL_FIELD, W::LocalGet(reason), &mut code);
+                if cause {
+                    set(
+                        class,
+                        super::CAUSE_FIELD,
+                        W::LocalGet(reason + 1),
+                        &mut code,
+                    );
+                    set(
+                        class,
+                        super::FLAGS_FIELD,
+                        W::I32Const(super::CAUSE_LOCKED),
+                        &mut code,
+                    );
+                }
+                vec![]
+            }
+            Self::InvalidMessage => {
+                get(class, INVALID_CLASS_NAME, &mut code);
+                code.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                get(class, DETAIL_FIELD, &mut code);
+                code.extend([
+                    W::Return,
+                    W::End,
+                    W::LocalGet(1),
+                    W::Call(concat::word("; ", linker)),
+                ]);
+                get(class, DETAIL_FIELD, &mut code);
+                code.extend([
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("null", linker)),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::End,
+                    W::Call(linker.concatenate_strings(3)),
+                ]);
+                vec![PAYLOAD]
             }
             Self::AbortedInit => {
                 capture(linker, &mut code)?;

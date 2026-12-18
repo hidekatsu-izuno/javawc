@@ -18,11 +18,11 @@ use crate::wasm::bytecode::{
 };
 
 const SIZE: i32 = 8192;
-const BUFFER: u32 = 1;
-const POSITION: u32 = 2;
-const COUNT: u32 = 3;
-const MARK: u32 = 4;
-const MARK_LIMIT: u32 = 5;
+pub(in crate::wasm::bytecode) const BUFFER: u32 = 1;
+pub(in crate::wasm::bytecode) const POSITION: u32 = 2;
+pub(in crate::wasm::bytecode) const COUNT: u32 = 3;
+pub(in crate::wasm::bytecode) const MARK: u32 = 4;
+pub(in crate::wasm::bytecode) const MARK_LIMIT: u32 = 5;
 const READ_RANGE: &str = "([BII)I";
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     PAYLOAD,
@@ -229,7 +229,12 @@ impl Method {
             self,
             Self::Init(_) | Self::Mark | Self::MarkSupported | Self::Close
         ) {
-            field(stream, IN, 0, &mut code);
+            let open = if matches!(self, Self::Available) {
+                IN
+            } else {
+                BUFFER
+            };
+            field(stream, open, 0, &mut code);
             code.push(W::RefIsNull);
             throw_if(Builtin::IOException, "Stream closed", linker, &mut code);
         }
@@ -269,11 +274,19 @@ impl Method {
                     W::I32Eqz,
                 ]);
                 return_if(-1, &mut code);
-                array_contents(stream, bytes, &mut code);
                 field(stream, POSITION, 0, &mut code);
-                code.push(W::ArrayGetU(bytes));
+                code.push(W::LocalSet(1));
                 advance(stream, W::I32Const(1), &mut code);
-                vec![]
+                code.push(W::LocalGet(1));
+                array_contents(stream, bytes, &mut code);
+                code.extend([W::ArrayLen, W::I32GeU, W::If(BlockType::Empty)]);
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+                ));
+                code.push(W::End);
+                array_contents(stream, bytes, &mut code);
+                code.extend([W::LocalGet(1), W::ArrayGetU(bytes)]);
+                vec![ValType::I32]
             }
             Self::ReadRange => read_range(stream, bytes, linker, &mut code)?,
             Self::Transfer => transfer(stream, bytes, linker, &mut code)?,
@@ -303,6 +316,9 @@ impl Method {
                 vec![]
             }
             Self::Close => {
+                field(stream, BUFFER, 0, &mut code);
+                code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
+                put(stream, BUFFER, W::RefNull(NULL_REF), &mut code);
                 field(stream, IN, 0, &mut code);
                 code.extend([
                     W::LocalTee(1),
@@ -312,7 +328,6 @@ impl Method {
                     W::End,
                 ]);
                 put(stream, IN, W::RefNull(NULL_REF), &mut code);
-                put(stream, BUFFER, W::RefNull(NULL_REF), &mut code);
                 code.extend([
                     W::LocalGet(1),
                     W::Call(virtual_call(Builtin::InputStream, "close", "()V", linker)?),
@@ -342,8 +357,8 @@ pub(in crate::wasm::bytecode) fn fill<R: Read + Seek>(
     remaining(stream, &mut code);
     code.extend([
         W::LocalTee(READ),
-        W::I32Eqz,
-        W::I32Eqz,
+        W::I32Const(0),
+        W::I32GtS,
         W::If(BlockType::Empty),
         W::LocalGet(READ),
         W::Return,
@@ -375,15 +390,26 @@ pub(in crate::wasm::bytecode) fn fill<R: Read + Seek>(
     ]);
     code.extend([W::LocalGet(MARKED), W::If(BlockType::Empty)]);
     code.extend([
+        W::LocalGet(CURSOR),
+        W::LocalGet(MARKED),
+        W::I32Sub,
+        W::LocalSet(READ),
+    ]);
+    check_buffer(
+        MARKED,
+        READ,
+        CAPACITY,
+        linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+        &mut code,
+    );
+    code.extend([
         W::LocalGet(ARRAY),
         cast(bytes),
         W::I32Const(0),
         W::LocalGet(ARRAY),
         cast(bytes),
         W::LocalGet(MARKED),
-        W::LocalGet(CURSOR),
-        W::LocalGet(MARKED),
-        W::I32Sub,
+        W::LocalGet(READ),
         W::LocalTee(CURSOR),
         copy(bytes),
     ]);
@@ -400,6 +426,16 @@ pub(in crate::wasm::bytecode) fn fill<R: Read + Seek>(
     ]);
     put(stream, MARK, W::I32Const(-1), &mut code);
     code.extend([W::Br(1), W::End]);
+    code.extend([
+        W::LocalGet(CURSOR),
+        W::LocalGet(CAPACITY),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+    ));
+    code.push(W::End);
     // Cap the size increase before adding it to avoid signed overflow.
     code.extend([
         W::LocalGet(LIMIT),
@@ -429,6 +465,9 @@ pub(in crate::wasm::bytecode) fn fill<R: Read + Seek>(
     code.push(W::End);
     put(stream, POSITION, W::LocalGet(CURSOR), &mut code);
     put(stream, COUNT, W::LocalGet(CURSOR), &mut code);
+    field(stream, IN, 0, &mut code);
+    code.push(W::RefIsNull);
+    throw_if(Builtin::IOException, "Stream closed", linker, &mut code);
     field(stream, IN, 0, &mut code);
     code.extend([
         W::LocalGet(ARRAY),
@@ -597,6 +636,7 @@ fn read_range<R: Read + Seek>(
     const AVAILABLE: u32 = 4;
     const READ: u32 = 5;
     const CHUNK: u32 = 6;
+    const CURSOR: u32 = 7;
     buffer_capacity(
         AVAILABLE,
         linker.exception(Builtin::NullPointerException),
@@ -619,7 +659,7 @@ fn read_range<R: Read + Seek>(
     // With an empty buffer and no mark a large read can go straight to
     // the caller's array. This also preserves the wrapped stream's read sizes.
     remaining(stream, code);
-    code.push(W::I32Eqz);
+    code.extend([W::I32Const(0), W::I32LeS]);
     field(stream, MARK, 0, code);
     code.extend([
         W::I32Const(0),
@@ -662,8 +702,19 @@ fn read_range<R: Read + Seek>(
         W::LocalSet(CHUNK),
     ]);
     min_i32(CHUNK, AVAILABLE, code);
+    code.push(W::LocalSet(CHUNK));
+    field(stream, POSITION, 0, code);
+    code.push(W::LocalSet(CURSOR));
+    array_contents(stream, bytes, code);
+    code.extend([W::ArrayLen, W::LocalSet(AVAILABLE)]);
+    check_buffer(
+        CURSOR,
+        CHUNK,
+        AVAILABLE,
+        linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+        code,
+    );
     code.extend([
-        W::LocalSet(CHUNK),
         W::LocalGet(1),
         cast(bytes),
         W::LocalGet(2),
@@ -671,8 +722,7 @@ fn read_range<R: Read + Seek>(
         W::I32Add,
     ]);
     array_contents(stream, bytes, code);
-    field(stream, POSITION, 0, code);
-    code.extend([W::LocalGet(CHUNK), copy(bytes)]);
+    code.extend([W::LocalGet(CURSOR), W::LocalGet(CHUNK), copy(bytes)]);
     advance(stream, W::LocalGet(CHUNK), code);
     code.extend([
         W::End,
@@ -703,7 +753,7 @@ fn read_range<R: Read + Seek>(
         W::I32Eqz,
         W::Select,
     ]);
-    Ok(vec![ValType::I32; 3])
+    Ok(vec![ValType::I32; 4])
 }
 
 fn skip<R: Read + Seek>(

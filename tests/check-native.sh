@@ -143,7 +143,7 @@ JAVA
     mv web bin/
     mv server.war hidden-server.war
     cd bin
-    ./web --addr 127.0.0.1:0 --context-path /test >../log 2>&1 &
+    ./web --listen 127.0.0.1:0 --context-path /test >../log 2>&1 &
     pid=$!
     for ((i=0; i<300; i++)); do
         url=$(sed -n 's|.*Serving HTTP on \(http://127\.0\.0\.1:[0-9]*/\).*|\1|p' ../log)

@@ -238,17 +238,8 @@ fn resolve_archive_method<T>(
         })
         .context("linked method missing from its declaring class")?;
     let classes = &mut state(caller.data_mut()).defined_classes;
-    if classes.classes[&class_id].method_ids.is_empty() {
-        let slots = classes.method_slots(class.methods().count())?;
-        let method_ids = classes.register_methods(class_id, slots);
-        classes
-            .classes
-            .get_mut(&class_id)
-            .expect("registered archive class")
-            .method_ids = method_ids;
-    }
     Ok(Some((
-        classes.classes[&class_id].method_ids[index],
+        classes.executable_definition(class_id)?.method_ids[index],
         class.reflected_method_flags(member.access),
     )))
 }
@@ -379,6 +370,35 @@ pub(super) fn link<T: 'static>(
             Ok(mirror_id(&mut caller, state, mirror, local)?.unwrap_or(0))
         },
     )?;
+    // A global imported by a callback image bypasses call_classified.
+    // The image that exported it knows the concrete classes allocated there.
+    linker.func_wrap(
+        MODULE,
+        Import::TransferArchiveStaticReference.name(),
+        move |mut caller: Caller<'_, T>, value: Option<Rooted<wasmtime::EqRef>>, id: i32| {
+            let Some(object) = value else { return Ok(None) };
+            // Zero denotes a store by the calling image. A load carries
+            // the (negative) identity of the archive that owns the field.
+            let source = if id == 0 {
+                super::array_classes::object_classifier(&mut caller)
+            } else {
+                state(caller.data_mut())
+                    .defined_classes
+                    .classes
+                    .get(&id)
+                    .and_then(|definition| definition.origin_classifier)
+            };
+            if let Some(classifier) = source {
+                super::array_classes::record_transfer(
+                    &mut caller,
+                    state,
+                    classifier,
+                    &Val::AnyRef(Some(object.to_anyref())),
+                )?;
+            }
+            Ok(value)
+        },
+    )?;
     // Only the compiled linkage store contains executable class bodies.
     // ClassLoader resource requests continue to receive interface stubs.
     linker.func_wrap(
@@ -439,15 +459,22 @@ pub(super) fn link<T: 'static>(
                 dependencies.push(id);
             }
             let mut globals = HashMap::new();
-            for field in class
+            let mut origin_classifier = None;
+            for (field, reference) in class
                 .static_fields()
-                .map(|(name, ty)| format!("field/{name}/{ty}"))
-                .chain(["initialization".into(), "initialization-error".into()])
+                .map(|(name, ty)| (format!("field/{name}/{ty}"), ty.starts_with(['L', '['])))
+                .chain([
+                    ("initialization".into(), false),
+                    ("initialization-error".into(), false),
+                ])
             {
                 if let Some(global) = caller
                     .get_export(&dynamic_class::archive_global_export(&key, &field))
                     .and_then(Extern::into_global)
                 {
+                    if reference && origin_classifier.is_none() {
+                        origin_classifier = super::array_classes::object_classifier(&mut caller);
+                    }
                     globals.insert(field, global);
                 }
             }
@@ -473,7 +500,7 @@ pub(super) fn link<T: 'static>(
                     field_resolutions: HashMap::new(),
                     static_field_images: HashMap::new(),
                     class_data_element: None,
-                    class_data_classifier: None,
+                    origin_classifier,
                     image: None,
                     virtual_dispatches: HashMap::new(),
                     invocations: HashMap::new(),

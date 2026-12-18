@@ -57,6 +57,10 @@ pub(super) fn install(context: &mut SslContextBuilder) -> Result<(), ErrorStack>
         if decision != ClientHelloResponse::SUCCESS {
             return Ok(decision);
         }
+        let decision = metadata::shares::inspect(ssl, alert)?;
+        if decision != ClientHelloResponse::SUCCESS {
+            return Ok(decision);
+        }
         let decision = alpn::inspect(ssl, alert)?;
         if decision == ClientHelloResponse::SUCCESS {
             resumption::record_client_hello(ssl, alpn::selected(ssl));

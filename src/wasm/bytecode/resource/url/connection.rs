@@ -3,8 +3,10 @@
 mod auth;
 mod cache_defaults;
 mod cookies;
+mod headers;
 mod output;
 mod properties;
+mod subclass;
 
 use super::*;
 use crate::{
@@ -19,6 +21,7 @@ use crate::{
         },
     },
 };
+use headers::Header;
 use wasm_encoder::RefType;
 
 pub(in crate::wasm::bytecode) const USE_CACHES: u32 = 1;
@@ -31,10 +34,35 @@ const DO_INPUT: u32 = 7;
 const INTERACTION: u32 = 8;
 const MODIFIED_SINCE: u32 = 9;
 
-pub(in crate::wasm::bytecode) fn connection_field(
+pub(in crate::wasm::bytecode) fn connection_field<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    owner: Builtin,
     name: &str,
     descriptor: &str,
 ) -> Option<(u32, Value)> {
+    if owner == Builtin::JarUrlConnection {
+        return match (name, descriptor) {
+            ("jarFileURLConnection", "Ljava/net/URLConnection;") => Some((
+                jar::DELEGATE,
+                Value::Ref(linker.classes.load_builtin(Builtin::UrlConnection)),
+            )),
+            _ => None,
+        };
+    }
+    if owner == Builtin::HttpUrlConnection {
+        return Some(match (name, descriptor) {
+            ("fixedContentLength", "I") => (FIXED_INT, Value::Int),
+            ("fixedContentLengthLong", "J") => (FIXED_LONG, Value::Long),
+            ("chunkLength", "I") => (CHUNK_SIZE, Value::Int),
+            ("method", "Ljava/lang/String;") => (METHOD, Value::Ref(linker.runtime_string())),
+            ("responseMessage", "Ljava/lang/String;") => {
+                (MESSAGE, Value::Ref(linker.runtime_string()))
+            }
+            ("responseCode", "I") => (STATUS, Value::Int),
+            ("instanceFollowRedirects", "Z") => (FOLLOW, Value::Int),
+            _ => return None,
+        });
+    }
     Some(match (name, descriptor) {
         ("useCaches", "Z") => (USE_CACHES, Value::Int),
         ("doOutput", "Z") => (DO_OUTPUT, Value::Int),
@@ -61,8 +89,19 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
 const FIXED_INT: u32 = FIELDS.len() as u32;
 const FIXED_LONG: u32 = FIXED_INT + 1;
 const CHUNK_SIZE: u32 = FIXED_LONG + 1;
-pub(in crate::wasm::bytecode) const HTTP_FIELDS: &[ValType] =
-    &[ValType::I32, ValType::I64, ValType::I32];
+const FOLLOW: u32 = CHUNK_SIZE + 1;
+const METHOD: u32 = FOLLOW + 1;
+const MESSAGE: u32 = METHOD + 1;
+const STATUS: u32 = MESSAGE + 1;
+pub(in crate::wasm::bytecode) const HTTP_FIELDS: &[ValType] = &[
+    ValType::I32,
+    ValType::I64,
+    ValType::I32,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+];
 const STATE: u32 = FIELDS.len() as u32 + HTTP_FIELDS.len() as u32;
 const STREAM: u32 = STATE + 1;
 const OUTPUT_STREAM: u32 = STREAM + 1;
@@ -103,7 +142,12 @@ pub(in crate::wasm::bytecode) enum Method {
     SetContentFactory,
     NoResponseHeader,
     IndexedHeader(bool),
-    NoLastModified,
+    ParseHeader(Header),
+    DateHeader(&'static str),
+    ContentHeader(&'static str),
+    LengthHeader(bool),
+    ObsoleteProperty(bool),
+    Description,
     RequestHeader(i32),
     HeaderMap(bool),
     EmptyHeaders,
@@ -114,6 +158,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Response,
     ResponseMessage,
     Follow(bool),
+    DefaultFollow(bool),
     UsingProxy,
     Content {
         file: bool,
@@ -267,7 +312,40 @@ impl Method {
                 set: true,
             },
         ),
-        ("getLastModified", "()J", Self::NoLastModified),
+        ("getLastModified", "()J", Self::DateHeader("last-modified")),
+        ("getExpiration", "()J", Self::DateHeader("expires")),
+        ("getDate", "()J", Self::DateHeader("date")),
+        (
+            "getContentEncoding",
+            STRING,
+            Self::ContentHeader("content-encoding"),
+        ),
+        (
+            "getHeaderFieldDate",
+            headers::DATE,
+            Self::ParseHeader(Header::Date(false)),
+        ),
+        (
+            "getHeaderFieldInt",
+            "(Ljava/lang/String;I)I",
+            Self::ParseHeader(Header::Int),
+        ),
+        (
+            "getHeaderFieldLong",
+            headers::DATE,
+            Self::ParseHeader(Header::Long),
+        ),
+        (
+            "getDefaultRequestProperty",
+            STRING_KEY,
+            Self::ObsoleteProperty(false),
+        ),
+        (
+            "setDefaultRequestProperty",
+            SET_HEADER,
+            Self::ObsoleteProperty(true),
+        ),
+        ("toString", STRING, Self::Description),
         ("getHeaderField", STRING_KEY, Self::NoResponseHeader),
         (
             "getHeaderField",
@@ -279,11 +357,27 @@ impl Method {
             "(I)Ljava/lang/String;",
             Self::NoResponseHeader,
         ),
-        ("getRequestProperties", "()Ljava/util/Map;", Self::HeaderMap(true)),
+        (
+            "getRequestProperties",
+            "()Ljava/util/Map;",
+            Self::HeaderMap(true),
+        ),
         ("getHeaderFields", "()Ljava/util/Map;", Self::EmptyHeaders),
-        ("getRequestProperty", STRING_KEY, Self::RequestHeader(op::GET_REQUEST_HEADER)),
-        ("setRequestProperty", SET_HEADER, Self::RequestHeader(op::SET_REQUEST_HEADER)),
-        ("addRequestProperty", SET_HEADER, Self::RequestHeader(op::ADD_REQUEST_HEADER)),
+        (
+            "getRequestProperty",
+            STRING_KEY,
+            Self::RequestHeader(op::GET_REQUEST_HEADER),
+        ),
+        (
+            "setRequestProperty",
+            SET_HEADER,
+            Self::RequestHeader(op::SET_REQUEST_HEADER),
+        ),
+        (
+            "addRequestProperty",
+            SET_HEADER,
+            Self::RequestHeader(op::ADD_REQUEST_HEADER),
+        ),
     ];
     const HTTP: &[(&str, &str, Self)] = &[
         (
@@ -327,6 +421,23 @@ impl Method {
                 setter: true,
             },
         ),
+        (
+            "getHeaderFieldDate",
+            headers::DATE,
+            Self::ParseHeader(Header::Date(true)),
+        ),
+        (
+            "getHeaderField",
+            "(I)Ljava/lang/String;",
+            Self::NoResponseHeader,
+        ),
+        (
+            "getHeaderFieldKey",
+            "(I)Ljava/lang/String;",
+            Self::NoResponseHeader,
+        ),
+        ("getFollowRedirects", "()Z", Self::DefaultFollow(false)),
+        ("setFollowRedirects", "(Z)V", Self::DefaultFollow(true)),
         ("getInstanceFollowRedirects", "()Z", Self::Follow(false)),
         ("setInstanceFollowRedirects", "(Z)V", Self::Follow(true)),
         ("getErrorStream", INPUT, Self::NoResponseHeader),
@@ -348,7 +459,11 @@ impl Method {
             Self::Output(output::Method::Open),
         ),
         ("getErrorStream", INPUT, Self::HttpInput(true)),
-        ("getHeaderFields", "()Ljava/util/Map;", Self::HeaderMap(false)),
+        (
+            "getHeaderFields",
+            "()Ljava/util/Map;",
+            Self::HeaderMap(false),
+        ),
         (
             "getHeaderField",
             "(I)Ljava/lang/String;",
@@ -526,7 +641,10 @@ impl Method {
             owner == Builtin::LiveHttpUrlConnection
                 && !matches!(
                     entry.2,
-                    Self::Abstract | Self::NoResponseHeader | Self::Authenticator(_)
+                    Self::Abstract
+                        | Self::NoResponseHeader
+                        | Self::Authenticator(_)
+                        | Self::DefaultFollow(_)
                 )
         }))
     }
@@ -558,6 +676,8 @@ impl Method {
             | Self::GetMap
             | Self::GuessName
             | Self::GuessContent(_)
+            | Self::ObsoleteProperty(_)
+            | Self::DefaultFollow(_)
             | Self::DefaultInteraction(_)
             | Self::DefaultCaches { protocol: true, .. } => PUBLIC | STATIC,
             _ => PUBLIC,
@@ -582,6 +702,24 @@ impl Method {
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
         let base = linker.classes.load_builtin(Builtin::UrlConnection);
+        if linker.classes.builtin(class) == Some(Builtin::HttpUrlConnection) {
+            match self {
+                Self::Response | Self::ResponseMessage => {
+                    return subclass::response(
+                        class,
+                        matches!(self, Self::ResponseMessage),
+                        linker,
+                        code,
+                    );
+                }
+                Self::Text {
+                    operation: op::REQUEST_METHOD | op::SET_REQUEST_METHOD,
+                    setter,
+                    ..
+                } => return subclass::request(class, setter, linker, code),
+                _ => {}
+            }
+        }
         let start = code.len();
         let mut locals = match self {
             Self::HandlerConstructor => Vec::new(),
@@ -596,9 +734,28 @@ impl Method {
             Self::Constructor => {
                 initialize(base, true, linker, &mut code)?;
                 if linker.classes.builtin(class) == Some(Builtin::HttpUrlConnection) {
+                    store(
+                        class,
+                        METHOD,
+                        W::Call(concat::word("GET", linker)),
+                        &mut code,
+                    );
+                    store(class, STATUS, W::I32Const(-1), &mut code);
                     store(class, FIXED_INT, W::I32Const(-1), &mut code);
                     store(class, FIXED_LONG, W::I64Const(-1), &mut code);
                     store(class, CHUNK_SIZE, W::I32Const(-1), &mut code);
+                    code.extend([
+                        W::LocalGet(0),
+                        cast(class),
+                        W::GlobalGet(linker.http_redirects_disabled()),
+                    ]);
+                    code.extend([
+                        W::I32Eqz,
+                        W::StructSet {
+                            struct_type_index: class,
+                            field_index: FOLLOW,
+                        },
+                    ]);
                 }
                 Vec::new()
             }
@@ -646,8 +803,94 @@ impl Method {
                 Vec::new()
             }
             Self::IndexedHeader(key) => indexed_header(key, linker, &mut code)?,
-            Self::NoLastModified => {
-                code.push(W::I64Const(0));
+            Self::ParseHeader(header) => return header.emit(class, linker, code),
+            Self::ObsoleteProperty(set) => {
+                if !set {
+                    code.push(W::RefNull(NULL_REF));
+                }
+                Vec::new()
+            }
+            Self::ContentHeader(key) => {
+                let get =
+                    virtual_call(Builtin::UrlConnection, "getHeaderField", STRING_KEY, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(concat::word(key, linker)),
+                    W::Call(get),
+                ]);
+                Vec::new()
+            }
+            Self::LengthHeader(true) => {
+                let get = virtual_call(
+                    Builtin::UrlConnection,
+                    "getHeaderFieldLong",
+                    headers::DATE,
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(concat::word("content-length", linker)),
+                    W::I64Const(-1),
+                    W::Call(get),
+                ]);
+                Vec::new()
+            }
+            Self::LengthHeader(false) => {
+                let get = virtual_call(
+                    Builtin::UrlConnection,
+                    "getContentLengthLong",
+                    "()J",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(get),
+                    W::LocalTee(1),
+                    W::I64Const(i64::from(i32::MAX)),
+                    W::I64GtS,
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::I32Const(-1),
+                    W::Else,
+                    W::LocalGet(1),
+                    W::I32WrapI64,
+                    W::End,
+                ]);
+                vec![ValType::I64]
+            }
+            Self::Description => {
+                let get_class =
+                    virtual_call(Builtin::Object, "getClass", "()Ljava/lang/Class;", linker)?;
+                let name = virtual_call(Builtin::Class, "getName", STRING, linker)?;
+                let value = crate::wasm::bytecode::instant::static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(get_class),
+                    W::Call(name),
+                    W::Call(concat::word(":", linker)),
+                ]);
+                field(base, 0, 0, &mut code);
+                code.extend([W::Call(value), W::Call(linker.concatenate_strings(3))]);
+                Vec::new()
+            }
+            Self::DateHeader(key) => {
+                let get = virtual_call(
+                    Builtin::UrlConnection,
+                    "getHeaderFieldDate",
+                    headers::DATE,
+                    linker,
+                )?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(concat::word(key, linker)),
+                    W::I64Const(0),
+                    W::Call(get),
+                ]);
                 Vec::new()
             }
             Self::RequestHeader(operation) => {
@@ -660,8 +903,11 @@ impl Method {
             }
             Self::EmptyHeaders => {
                 code.push(W::Call(crate::wasm::bytecode::instant::static_call(
-                    base, Builtin::Collections(collections::Class::Collections),
-                    "emptyMap", "()Ljava/util/Map;", linker,
+                    base,
+                    Builtin::Collections(collections::Class::Collections),
+                    "emptyMap",
+                    "()Ljava/util/Map;",
+                    linker,
                 )?));
                 Vec::new()
             }
@@ -723,6 +969,25 @@ impl Method {
                 );
                 Vec::new()
             }
+            Self::DefaultFollow(set) => {
+                let disabled = linker.http_redirects_disabled();
+                if set {
+                    code.extend([W::LocalGet(0), W::I32Eqz, W::GlobalSet(disabled)]);
+                } else {
+                    code.extend([W::GlobalGet(disabled), W::I32Eqz]);
+                }
+                Vec::new()
+            }
+            Self::Follow(set)
+                if linker.classes.builtin(class) == Some(Builtin::HttpUrlConnection) =>
+            {
+                if set {
+                    store(class, FOLLOW, W::LocalGet(1), &mut code);
+                } else {
+                    field(class, FOLLOW, 0, &mut code);
+                }
+                Vec::new()
+            }
             Self::Follow(set) => {
                 number(
                     if set { op::SET_FOLLOW } else { op::GET_FOLLOW },
@@ -734,7 +999,8 @@ impl Method {
                 Vec::new()
             }
             Self::UsingProxy => {
-                code.push(W::I32Const(0));
+                number(op::USING_PROXY, W::I32Const(0), linker, &mut code);
+                code.push(W::I32WrapI64);
                 Vec::new()
             }
             Self::Content {
@@ -805,13 +1071,23 @@ impl Method {
             } => Some(params),
             _ => None,
         };
-        if let Some(params) = response_params {
+        let opening_output = matches!(self, Self::Output(output::Method::Open));
+        let connect_only = matches!(self, Self::Connect) || opening_output;
+        if connect_only || response_params.is_some() {
             let operations = code.split_off(start);
-            locals.extend(auth::response(
-                params + locals.len() as u32,
-                linker,
-                &mut code,
-            )?);
+            let scratch = response_params.unwrap_or(1) + locals.len() as u32;
+            // A disabled output stream must fail before opening a socket.
+            if opening_output {
+                field(base, DO_OUTPUT, 0, &mut code);
+                code.push(W::If(BlockType::Empty));
+            }
+            locals.extend(auth::authenticate(scratch, true, linker, &mut code)?);
+            if opening_output {
+                code.push(W::End);
+            }
+            if !connect_only {
+                auth::authenticate(scratch, false, linker, &mut code)?;
+            }
             code.extend(operations);
         }
         code.push(W::End);
@@ -1023,6 +1299,94 @@ fn initial_fields<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn open_proxy<R: Read + Seek>(
+    url: u32,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    let proxy = Builtin::Http(http::Class::Proxy);
+    let direct = linker.object_constant(proxy, "NO_PROXY");
+    let http_type = linker.object_constant(Builtin::Http(http::Class::ProxyType), "HTTP");
+    let kind = virtual_call(proxy, "type", "()Ljava/net/Proxy$Type;", linker)?;
+    let address = virtual_call(proxy, "address", "()Ljava/net/SocketAddress;", linker)?;
+    code.extend([W::LocalGet(1), W::RefIsNull, W::If(BlockType::Empty)]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::IllegalArgumentException),
+        W::Call(concat::word("proxy can not be null", linker)),
+        &mut code,
+    );
+    code.extend([
+        W::End,
+        W::Call(linker.initialize(direct.owner)),
+        W::LocalGet(1),
+        W::GlobalGet(direct.index),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        // Snapshot the caller's proxy before handing it to a URL handler.
+        W::LocalGet(1),
+        W::Call(kind),
+        W::LocalGet(1),
+        W::Call(address),
+        W::StructNew(linker.builtin_instance(proxy)),
+        W::LocalSet(1),
+        W::End,
+    ]);
+    field(url, handler::FIELD, 0, &mut code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+    field(url, handler::FIELD, 0, &mut code);
+    code.extend([
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(handler::handler_call(
+            "openConnection",
+            handler::OPEN_PROXY,
+            linker,
+        )?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Url,
+            "openConnection",
+            "()Ljava/net/URLConnection;",
+            linker,
+        )?),
+        W::LocalSet(2),
+        W::LocalGet(1),
+        W::GlobalGet(direct.index),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+    ]);
+    let live = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+    linker.type_test(live, &mut code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::Call(linker.initialize(http_type.owner)),
+        W::LocalGet(1),
+        W::Call(kind),
+        W::GlobalGet(http_type.index),
+        W::RefEq,
+        W::If(BlockType::Empty),
+    ]);
+    for import in [Import::HttpUrlAuthenticatedProxy, Import::HttpUrlSocksProxy] {
+        if matches!(import, Import::HttpUrlSocksProxy) {
+            code.push(W::Else);
+        }
+        field(live, STATE, 2, &mut code);
+        code.extend([
+            W::RefAsNonNull,
+            W::LocalGet(1),
+            W::Call(address),
+            W::Call(linker.import(import)),
+        ]);
+    }
+    code.extend([W::End, W::End, W::End, W::LocalGet(2), W::End]);
+    Ok(Body::new([PAYLOAD], code))
+}
+
 pub(super) fn open<R: Read + Seek>(
     url: u32,
     linker: &mut Linker<R>,
@@ -1039,6 +1403,14 @@ pub(super) fn open<R: Read + Seek>(
     code.extend([W::I32Or, W::If(BlockType::Empty), W::LocalGet(0)]);
     initial_fields(linker, code)?;
     code.extend([W::I32Const(-1), W::I64Const(-1), W::I32Const(-1)]);
+    let disabled = linker.http_redirects_disabled();
+    code.extend([
+        W::GlobalGet(disabled),
+        W::I32Eqz,
+        W::Call(concat::word("GET", linker)),
+        W::RefNull(NULL_REF),
+        W::I32Const(-1),
+    ]);
     ordinary::source_chars(url, 0, linker, code)?;
     code.extend([
         W::I32Const(i32::from(linker.classes.target_release())),
@@ -1056,6 +1428,20 @@ pub(super) fn open<R: Read + Seek>(
             false,
         )?),
         W::StructNew(linker.builtin_instance(Builtin::LiveHttpUrlConnection)),
+        W::LocalSet(1),
+        W::GlobalGet(disabled),
+        W::If(BlockType::Empty),
+    ]);
+    let live = linker.classes.load_builtin(Builtin::LiveHttpUrlConnection);
+    field(live, STATE, 1, code);
+    code.extend([
+        W::RefAsNonNull,
+        W::I32Const(op::SET_FOLLOW),
+        W::I32Const(0),
+        W::Call(linker.import(Import::HttpUrlConnectionNumber)),
+        W::Drop,
+        W::End,
+        W::LocalGet(1),
         W::Return,
         W::End,
     ]);
@@ -1652,6 +2038,14 @@ fn text<R: Read + Seek>(
         code.push(W::End);
     }
     if matches!(operation, op::SET_REQUEST_HEADER | op::ADD_REQUEST_HEADER) {
+        code.extend([
+            W::LocalGet(status),
+            W::I32Const(op::IGNORED_HEADER),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::Return,
+            W::End,
+        ]);
         // Record only successful application writes, never transport-generated headers.
         properties::record_http(operation, linker, code)?;
     }

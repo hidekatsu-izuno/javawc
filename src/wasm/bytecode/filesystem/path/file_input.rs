@@ -51,6 +51,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Read,
     ReadArray(bool),
     ReadBulk(bool),
+    Transfer,
     Available,
     Skip,
     Descriptor,
@@ -67,6 +68,7 @@ impl Method {
         (Class::FileInput, "read", "([B)I" | "([BII)I") => Self::ReadArray(descriptor == "([BII)I"),
         (Class::FileInput, "readAllBytes", "()[B") => Self::ReadBulk(false),
         (Class::FileInput, "readNBytes", "(I)[B") => Self::ReadBulk(true),
+        (Class::FileInput, "transferTo", "(Ljava/io/OutputStream;)J") => Self::Transfer,
         (Class::FileInput, "available", "()I") => Self::Available,
         (Class::FileInput, "skip", "(J)J") => Self::Skip,
         (Class::FileInput, "getFD", "()Ljava/io/FileDescriptor;") => Self::Descriptor,
@@ -87,6 +89,7 @@ impl Method {
         match self {
             Self::ReadBulk(false) => 9,
             Self::ReadBulk(true) => 11,
+            Self::Transfer => 18,
             _ => 8,
         }
     }
@@ -110,6 +113,7 @@ impl Method {
                 file_stream::array_transfer(class, true, range, linker, &mut code)?
             }
             Self::ReadBulk(bounded) => read_bulk(class, bounded, linker, &mut code)?,
+            Self::Transfer => transfer(class, linker, &mut code)?,
             Self::Available | Self::Skip => {
                 file_state(class, matches!(self, Self::Skip), linker, &mut code)?
             }
@@ -355,4 +359,90 @@ fn file_state<R: Read + Seek>(
     }
     locals.push(ValType::I64);
     Ok(locals)
+}
+
+fn transfer<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const SOURCE: u32 = 4;
+    const POS: u32 = 5;
+    const COUNT: u32 = 6;
+    const CHANNEL_GET: &str = "()Ljava/nio/channels/FileChannel;";
+    let output = Builtin::NioPath(Class::FileOutput);
+    let channel = Builtin::NioPath(Class::Channel(channel::Kind::File));
+    let output_ty = linker.classes.load_builtin(output);
+    code.push(W::LocalGet(1));
+    linker.type_test(output_ty, code);
+    code.push(W::If(BlockType::Empty));
+    regular(class, 2, linker, code);
+    code.extend([
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(FILE, "getChannel", CHANNEL_GET, linker)?),
+        W::LocalTee(SOURCE),
+        W::Call(virtual_call(channel, "position", "()J", linker)?),
+        W::LocalSet(POS),
+        W::LocalGet(SOURCE),
+        W::LocalGet(POS),
+        W::I64Const(i64::MAX),
+        W::LocalGet(1),
+        W::Call(virtual_call(output, "getChannel", CHANNEL_GET, linker)?),
+        W::Call(virtual_call(
+            channel,
+            "transferTo",
+            "(JJLjava/nio/channels/WritableByteChannel;)J",
+            linker,
+        )?),
+        W::LocalSet(COUNT),
+        W::LocalGet(SOURCE),
+        W::LocalGet(POS),
+        W::LocalGet(COUNT),
+        W::I64Add,
+        W::LocalTee(POS),
+        W::Call(virtual_call(
+            channel,
+            "position",
+            "(J)Ljava/nio/channels/FileChannel;",
+            linker,
+        )?),
+        W::Drop,
+        W::LocalGet(POS),
+        W::LocalGet(SOURCE),
+        W::Call(virtual_call(channel, "size", "()J", linker)?),
+        W::I64GeS,
+        W::If(BlockType::Empty),
+        W::LocalGet(COUNT),
+        W::Return,
+        W::End,
+        W::End,
+        W::End,
+        // A partial channel transfer can leave a tail for InputStream's loop.
+        W::LocalGet(COUNT),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::Call(parent(
+            class,
+            "transferTo",
+            "(Ljava/io/OutputStream;)J",
+            linker,
+        )?),
+        W::I64Add,
+        W::LocalTee(COUNT),
+        W::I64Const(0),
+        W::I64LtS,
+        W::If(BlockType::Result(ValType::I64)),
+        W::I64Const(i64::MAX),
+        W::Else,
+        W::LocalGet(COUNT),
+        W::End,
+    ]);
+    Ok(vec![
+        ValType::I32,
+        ValType::I64,
+        PAYLOAD,
+        ValType::I64,
+        ValType::I64,
+    ])
 }

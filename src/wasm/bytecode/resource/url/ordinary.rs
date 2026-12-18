@@ -500,6 +500,16 @@ pub(super) fn transport_error<R: Read + Seek>(
     }
     for (kind, exception, detail) in [
         (
+            connection::SOCKS4_UNRESOLVED,
+            Builtin::Crypto(Class::UnknownHostException),
+            "Unresolved SOCKS V4 destination",
+        ),
+        (
+            connection::SOCKS_FAILURE,
+            Builtin::Crypto(Class::SocketException),
+            "SOCKS connection failed",
+        ),
+        (
             output::INCOMPLETE_STREAM,
             Builtin::IOException,
             "Incomplete output stream",
@@ -519,7 +529,13 @@ pub(super) fn transport_error<R: Read + Seek>(
             Builtin::ProtocolException,
             "HTTP method TRACE doesn't support output",
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(
+        connection::SOCKS_ERRORS
+            .iter()
+            .map(|&(status, message)| (status, Builtin::Crypto(Class::SocketException), message)),
+    ) {
         code.extend([
             W::LocalGet(status),
             W::I32Const(kind),
@@ -571,12 +587,7 @@ pub(super) fn transport_error<R: Read + Seek>(
             W::If(BlockType::Empty),
         ]);
         let detail = concat::word("Read timed out", linker);
-        code.extend(exceptions::new_throwable(
-            timeout,
-            W::RefNull(NULL_REF),
-            W::Call(detail),
-            true,
-        ));
+        socket_timeout(timeout, detail, code);
         code.extend(exceptions::new_throwable(
             linker.exception(Builtin::Crypto(Class::SslException)),
             W::Nop,
@@ -603,8 +614,8 @@ pub(super) fn transport_error<R: Read + Seek>(
             W::I32Eq,
             W::If(BlockType::Empty),
         ]);
-        exceptions::throw_new_with_message(timeout, W::Call(concat::word(detail, linker)), code);
-        code.push(W::End);
+        socket_timeout(timeout, concat::word(detail, linker), code);
+        code.extend([W::Throw(TAG), W::End]);
     }
     exceptions::throw_new_with_message(
         linker.exception(Builtin::IOException),
@@ -612,4 +623,20 @@ pub(super) fn transport_error<R: Read + Seek>(
         code,
     );
     Ok(())
+}
+
+// SocketTimeoutException inherits bytesTransferred from InterruptedIOException.
+// The Java 8 TLS path uses the instance as a cause instead of throwing it directly.
+fn socket_timeout(class: u32, message: u32, code: &mut Vec<W<'static>>) {
+    let [cause, trace, detail, flags, suppressed, construct] =
+        exceptions::new_throwable(class, W::RefNull(NULL_REF), W::Call(message), true);
+    code.extend([
+        cause,
+        trace,
+        detail,
+        flags,
+        suppressed,
+        W::I32Const(0),
+        construct,
+    ]);
 }

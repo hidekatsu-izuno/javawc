@@ -8,7 +8,34 @@ const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 type Hint = (Option<String>, Option<String>);
 
 impl Tree {
-    fn collect_hints(&self, id: Id, hints: &mut HashMap<String, String>) {
+    pub(in super::super) fn event_hint(
+        &self,
+        id: Id,
+        grammar: &Grammar,
+        known: &HashSet<String>,
+        hints: &mut HashMap<String, String>,
+        java8: bool,
+    ) -> Option<Hint> {
+        self.collect_hints(id, hints);
+        let name = self.nodes[id].name()?;
+        let ns = name.namespace.as_deref().unwrap_or("");
+        if known.contains(ns) {
+            return None;
+        }
+        let (declared, wildcard) = child_rule(grammar, self.event_parent(id, grammar), name);
+        let mode = wildcard.map(|w| w.process_contents);
+        if (!java8 && mode == Some(ProcessContents::Skip))
+            || (mode.is_none() && !(java8 && declared.is_some()))
+        {
+            return None;
+        }
+        Some((
+            (!ns.is_empty()).then(|| ns.to_owned()),
+            hints.get(ns).cloned(),
+        ))
+    }
+
+    pub(in super::super) fn collect_hints(&self, id: Id, hints: &mut HashMap<String, String>) {
         for &attr in self.nodes[id].attributes() {
             let name = &self.attribute(attr).name;
             if name.namespace.as_deref() != Some(XSI) {

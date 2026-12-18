@@ -28,6 +28,7 @@ pub(super) enum Action {
     Forward,
     Exception,
     Data,
+    ContextData,
     Enter,
 }
 
@@ -42,35 +43,56 @@ impl Action {
         if matches!(self, Self::Forward) {
             return forward(class, get, l, c);
         }
-        // These instance methods all take the current request as argument 1.
-        let value =
-            |key: &str, l: &mut Linker<R>| [W::LocalGet(1), W::Call(word(key, l)), W::Call(get)];
-        if matches!(self, Self::Data) {
-            c.extend(value(EXCEPTION, l));
-            c.extend(value(STATUS, l));
+        if matches!(self, Self::Data | Self::ContextData) {
+            // getRequest() is overridable. Preserve the API's lookup order
+            // and the cast immediately following each attribute read.
+            let request = if matches!(self, Self::ContextData) {
+                Some(virtual_method(
+                    class,
+                    Class::PageContext,
+                    "getRequest",
+                    "()Ljakarta/servlet/ServletRequest;",
+                    l,
+                )?)
+            } else {
+                None
+            };
+            let tmp = if request.is_some() { 1 } else { 2 };
+            let read = |key: &str, ty: Builtin, l: &mut Linker<R>, c: &mut Vec<W<'static>>| {
+                if let Some(call) = request {
+                    c.extend([W::LocalGet(0), W::Call(call)]);
+                } else {
+                    c.push(W::LocalGet(1));
+                }
+                c.extend([W::Call(word(key, l)), W::Call(get)]);
+                let target = l.classes.load_builtin(ty);
+                l.checked_cast(target, tmp, c);
+            };
+            let integer = Builtin::Wrapper(Primitive::Int);
+            read(STATUS, integer, l, c);
             c.extend([
-                W::LocalTee(2),
+                W::LocalTee(tmp),
                 W::RefIsNull,
                 W::If(BlockType::Result(ValType::I32)),
                 W::I32Const(0),
                 W::Else,
-                W::LocalGet(2),
-                W::Call(virtual_call(
-                    Builtin::Wrapper(Primitive::Int),
-                    "intValue",
-                    "()I",
-                    l,
-                )?),
+                W::LocalGet(tmp),
+                W::Call(virtual_call(integer, "intValue", "()I", l)?),
                 W::End,
+                W::LocalSet(tmp + 1),
             ]);
+            read(EXCEPTION, Builtin::Throwable, l, c);
+            c.push(W::LocalGet(tmp + 1));
             for key in [METHOD, URI, SERVLET, QUERY] {
-                c.extend(value(key, l));
+                read(key, Builtin::String, l, c);
             }
             c.push(W::StructNew(
                 l.builtin_instance(Builtin::Servlet(Class::JspErrorData)),
             ));
-            return Ok(vec![PAYLOAD]);
+            return Ok(vec![PAYLOAD, ValType::I32]);
         }
+        let value =
+            |key: &str, l: &mut Linker<R>| [W::LocalGet(1), W::Call(word(key, l)), W::Call(get)];
         let exception = if matches!(self, Self::Enter) { 3 } else { 2 };
         c.extend(value(JSP_EXCEPTION, l));
         c.extend([
@@ -102,7 +124,7 @@ impl Action {
 }
 
 // locals 0..4: page, request, response, exception, target URL.
-fn forward<R: Read + Seek>(
+pub(super) fn forward<R: Read + Seek>(
     class: u32,
     get: u32,
     l: &mut Linker<R>,
@@ -139,6 +161,24 @@ fn forward<R: Read + Seek>(
         match key {
             JSP_EXCEPTION | EXCEPTION => c.push(W::LocalGet(3)),
             STATUS => c.extend([W::I32Const(500), W::Call(l.wrapper_factory(Primitive::Int))]),
+            SERVLET if l.classes.builtin(class) == Some(Builtin::Servlet(Class::TagContext)) => c
+                .extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_method(
+                        class,
+                        Class::PageContext,
+                        "getServletConfig",
+                        "()Ljakarta/servlet/ServletConfig;",
+                        l,
+                    )?),
+                    W::Call(virtual_method(
+                        class,
+                        Class::Config,
+                        "getServletName",
+                        GET_STRING,
+                        l,
+                    )?),
+                ]),
             SERVLET => c.extend([
                 W::LocalGet(0),
                 W::Call(virtual_method(

@@ -64,6 +64,7 @@ pub(super) fn emit<R: Read + Seek>(
         super::super::KEY_MANAGER_ALGORITHM,
         super::super::TRUST_MANAGER_ALGORITHM,
         ("keystore.type.compat", "true"),
+        ("jdk.sasl.disabledMechanisms", ""),
         (
             super::super::KEY_STORE_TYPE_PROPERTY,
             if linker.classes.target_release() == 8 {

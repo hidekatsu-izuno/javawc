@@ -67,7 +67,7 @@ const SYSTEM_UNNAMED: u8 = 7;
 
 const LOADER_SCOPE: u32 = crate::wasm::dynamic_class::CLASS_LOADER_SCOPE;
 const UNNAMED_MODULE: u32 = 1;
-const LOADER_PARENT: u32 = 2;
+pub(super) const LOADER_PARENT: u32 = 2;
 const LOADER_NAME: u32 = 3;
 const ASSERTION_STATE: u32 = 4;
 const LOADER_PARALLEL: u32 = 5;
@@ -408,32 +408,6 @@ impl LoaderMethod {
             "getPlatformClassLoader",
             "()Ljava/lang/ClassLoader;",
             Self::PlatformLoader,
-        ),
-        // Boot URL roots describe the packaged deployment. Lookup uses its
-        // prelinked class/resource tables, without reopening host paths.
-        (
-            Builtin::BootClassLoader,
-            "getResourceAsStream",
-            "(Ljava/lang/String;)Ljava/io/InputStream;",
-            Self::LoaderResources(Lookup::Stream),
-        ),
-        (
-            Builtin::BootClassLoader,
-            "findResource",
-            "(Ljava/lang/String;)Ljava/net/URL;",
-            Self::FindResources(Lookup::Url),
-        ),
-        (
-            Builtin::BootClassLoader,
-            "findResources",
-            "(Ljava/lang/String;)Ljava/util/Enumeration;",
-            Self::FindResources(Lookup::All),
-        ),
-        (
-            Builtin::BootClassLoader,
-            "findClass",
-            "(Ljava/lang/String;)Ljava/lang/Class;",
-            Self::FindClass,
         ),
         (
             Builtin::ClassLoader,

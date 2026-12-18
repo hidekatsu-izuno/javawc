@@ -1,0 +1,251 @@
+//! Link only constrained routes. Keep the resolved Method in the generated
+//! servlet class and use the deployment validator after parameter binding.
+use super::super::classfile::Member;
+use super::*;
+use crate::java::classfile::{FINAL, PRIVATE, RuntimeAnnotation, STATIC};
+
+const VALIDATOR: &str = "jakarta/validation/Validator";
+const EXEC: &str = "jakarta/validation/executable/ExecutableValidator";
+const METHOD: &str = "Ljava/lang/reflect/Method;";
+const CLASS: &str = "java/lang/Class";
+
+#[derive(Default)]
+pub(crate) struct Validation {
+    pub bean: bool,
+    pub parameters: bool,
+    pub result: bool,
+    pub types: Vec<String>,
+}
+
+fn field(name: &str, descriptor: &str, access: u16) -> Member {
+    Member {
+        name: name.into(),
+        descriptor: descriptor.into(),
+        access,
+        body: None,
+        parameters: vec![],
+        signature: None,
+        exceptions: vec![],
+        annotations: Default::default(),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Checks {
+    fields: Vec<Member>,
+    init: Code,
+    validator: Option<u16>,
+}
+
+pub(super) struct Bound {
+    validator: u16,
+    method: Option<u16>,
+    receiver: u16,
+}
+
+impl Checks {
+    pub(super) fn finish(self, methods: &mut Vec<Member>) -> Result<Vec<Member>> {
+        if self.fields.len() > 1 {
+            let mut code = self.init;
+            code.op(&[0xb1], 0, 0)?;
+            let mut init = field("<clinit>", "()V", STATIC);
+            init.body = Some(code.body(0, vec![], vec![])?);
+            methods.push(init);
+        }
+        Ok(self.fields)
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        servlet: &str,
+        pool: &mut Pool,
+        code: &mut Code,
+        locals: &mut Vec<VerificationType>,
+        next: &mut u16,
+        endpoint: &Endpoint,
+    ) -> Result<Option<Bound>> {
+        let v = &endpoint.validation;
+        if !v.bean && !v.parameters && !v.result {
+            return Ok(None);
+        }
+        let validator = match self.validator {
+            Some(id) => id,
+            None => {
+                let mut member = field("validator", "Ljakarta/validation/Validator;", PRIVATE);
+                member
+                    .annotations
+                    .declaration
+                    .visible
+                    .push(RuntimeAnnotation {
+                        descriptor: "Ljakarta/inject/Inject;".into(),
+                        elements: Default::default(),
+                    });
+                let id = pool.member(9, servlet, &member.name, &member.descriptor)?;
+                self.fields.push(member);
+                self.validator = Some(id);
+                id
+            }
+        };
+        let method = if v.parameters || v.result {
+            let name = format!("endpoint{}", self.fields.len());
+            let id = pool.member(9, servlet, &name, METHOD)?;
+            self.fields
+                .push(field(&name, METHOD, PRIVATE | STATIC | FINAL));
+            let init = &mut self.init;
+            init.indexed(0x13, pool.class(&endpoint.class)?, 0, 1)?;
+            literal(pool, init, &endpoint.name)?;
+            init.indexed(0x13, pool.integer(v.types.len() as i32)?, 0, 1)?;
+            init.indexed(0xbd, pool.class(CLASS)?, 1, 1)?;
+            for (index, ty) in v.types.iter().enumerate() {
+                init.op(&[0x59], 1, 2)?;
+                init.indexed(0x13, pool.integer(index as i32)?, 0, 1)?;
+                if let Some(wrapper) = parameter::wrapper(ty) {
+                    init.indexed(
+                        0xb2,
+                        pool.member(9, wrapper, "TYPE", "Ljava/lang/Class;")?,
+                        0,
+                        1,
+                    )?;
+                } else {
+                    let owner = ty
+                        .strip_prefix('L')
+                        .and_then(|s| s.strip_suffix(';'))
+                        .unwrap_or(ty);
+                    init.indexed(0x13, pool.class(owner)?, 0, 1)?;
+                }
+                init.op(&[0x53], 3, 0)?;
+            }
+            init.indexed(
+                0xb6,
+                pool.member(
+                    10,
+                    CLASS,
+                    "getMethod",
+                    "(Ljava/lang/String;[Ljava/lang/Class;)Ljava/lang/reflect/Method;",
+                )?,
+                3,
+                1,
+            )?;
+            init.indexed(0xb3, id, 1, 0)?;
+            Some(id)
+        } else {
+            None
+        };
+        let receiver = *next;
+        *next += 1;
+        code.local(0x3a, receiver, 1, 0)?;
+        locals.push(VerificationType::Object(pool.class(&endpoint.class)?));
+        Ok(Some(Bound {
+            validator,
+            method,
+            receiver,
+        }))
+    }
+}
+
+impl Bound {
+    fn start(&self, pool: &mut Pool, c: &mut Code, executable: bool) -> Result<()> {
+        c.op(&[0x2a], 0, 1)?;
+        c.indexed(0xb4, self.validator, 1, 1)?;
+        if executable {
+            interface(
+                c,
+                pool.member(
+                    11,
+                    VALIDATOR,
+                    "forExecutables",
+                    "()Ljakarta/validation/executable/ExecutableValidator;",
+                )?,
+                1,
+                1,
+            )?;
+        }
+        c.local(0x19, self.receiver, 0, 1)?;
+        if executable {
+            c.indexed(0xb2, self.method.unwrap(), 0, 1)?;
+        }
+        Ok(())
+    }
+
+    fn check(
+        pool: &mut Pool,
+        c: &mut Code,
+        locals: &[VerificationType],
+        operation: &str,
+    ) -> Result<()> {
+        c.op(&[0x03], 0, 1)?;
+        c.indexed(0xbd, pool.class(CLASS)?, 1, 1)?;
+        let (owner, descriptor, args, error) = match operation {
+            "validate" => (
+                VALIDATOR,
+                "(Ljava/lang/Object;[Ljava/lang/Class;)Ljava/util/Set;",
+                3,
+                400,
+            ),
+            "validateParameters" => (
+                EXEC,
+                "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;[Ljava/lang/Class;)Ljava/util/Set;",
+                5,
+                400,
+            ),
+            _ => (
+                EXEC,
+                "(Ljava/lang/Object;Ljava/lang/reflect/Method;Ljava/lang/Object;[Ljava/lang/Class;)Ljava/util/Set;",
+                5,
+                500,
+            ),
+        };
+        interface(c, pool.member(11, owner, operation, descriptor)?, args, 1)?;
+        interface(c, pool.member(11, "java/util/Set", "isEmpty", "()Z")?, 1, 1)?;
+        emit_if(c, locals, 0x99, 1, |c| status(pool, c, error))
+    }
+
+    pub(super) fn before(
+        &self,
+        pool: &mut Pool,
+        c: &mut Code,
+        locals: &[VerificationType],
+        v: &Validation,
+        args: &[parameter::Argument],
+    ) -> Result<()> {
+        if v.bean {
+            self.start(pool, c, false)?;
+            Self::check(pool, c, locals, "validate")?;
+        }
+        if v.parameters {
+            self.start(pool, c, true)?;
+            c.indexed(0x13, pool.integer(args.len() as i32)?, 0, 1)?;
+            c.indexed(0xbd, pool.class("java/lang/Object")?, 1, 1)?;
+            for (n, arg) in args.iter().enumerate() {
+                c.op(&[0x59], 1, 2)?;
+                c.indexed(0x13, pool.integer(n as i32)?, 0, 1)?;
+                let width = arg.load(c)?;
+                let ty = &v.types[n];
+                if let Some(wrapper) = parameter::wrapper(ty) {
+                    let descriptor = format!("({ty})L{wrapper};");
+                    c.indexed(
+                        0xb8,
+                        pool.member(10, wrapper, "valueOf", &descriptor)?,
+                        width,
+                        1,
+                    )?;
+                }
+                c.op(&[0x53], 3, 0)?;
+            }
+            Self::check(pool, c, locals, "validateParameters")?;
+        }
+        c.local(0x19, self.receiver, 0, 1)
+    }
+
+    pub(super) fn after(
+        &self,
+        pool: &mut Pool,
+        c: &mut Code,
+        locals: &[VerificationType],
+        slot: u16,
+    ) -> Result<()> {
+        self.start(pool, c, true)?;
+        c.local(0x19, slot, 0, 1)?;
+        Self::check(pool, c, locals, "validateReturnValue")
+    }
+}

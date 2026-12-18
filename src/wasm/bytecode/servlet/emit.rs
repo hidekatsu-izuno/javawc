@@ -188,6 +188,27 @@ impl Method {
                 invoke(class, owner, "init", "()V", 1, linker, &mut code)?;
             }
             Op::GetConfig | Op::ConfigName => code.extend(get(class, 0, 0)),
+            Op::PageInclude => super::page_writer::include(class, &declaration.name, linker, &mut code)?,
+            Op::ClassicTag => locals.extend(super::jsp_tags::classic(class, &declaration.name, linker, &mut code)?),
+            Op::AdaptTag => locals.extend(super::jsp_tags::adapter(class, &declaration.name, linker, &mut code)?),
+            Op::RenderFragment => locals.extend(super::tag_context::fragment(class, linker, &mut code)?),
+            Op::RenderTextFragment => {
+                code.extend([W::LocalGet(1),W::RefIsNull,W::If(BlockType::Result(PAYLOAD))]);
+                code.extend(get(class,0,0));
+                code.extend([
+                    W::Call(virtual_method(class, Class::JspContext, "getOut", "()Ljakarta/servlet/jsp/JspWriter;", linker)?),
+                    W::Else, W::LocalGet(1), W::End,
+                ]);
+                code.extend(get(class,1,0));
+                code.push(W::Call(virtual_call(Builtin::Writer(writers::Class::Writer), "write", "(Ljava/lang/String;)V", linker)?));
+            }
+            Op::PageElCall => locals.extend(super::tag_context::page_el::emit(class, declaration, linker, &mut code)?),
+            Op::PageFactoryCall => locals.extend(super::jsp_factory::emit(class, &declaration.name, linker, &mut code)?),
+            Op::TagContextCall => locals.extend(super::tag_context::emit(class, declaration, linker, &mut code)?),
+            Op::TagAncestor => super::jsp_tags::ancestor(class, linker, &mut code)?,
+            Op::BodyOutput => locals.extend(super::page_writer::body(class, &declaration.name, linker, &mut code)?),
+            Op::PageOutput => locals.extend(super::page_writer::emit(class, declaration, linker, &mut code)?),
+            Op::FormatMessage => super::format_locale::format_message(class, linker, &mut code)?,
             Op::EscapeXml => locals.extend(super::escape_xml::emit(linker, &mut code)?),
             Op::FormatLocale(numeric) => locals.extend(super::format_locale::emit(class,numeric,linker,&mut code)?),
             Op::SqlControl(method) => locals.extend(method.emit(linker,&mut code)?),

@@ -1,3 +1,4 @@
+use super::super::super::remote::check_keys;
 use super::*;
 use crate::wasm::bytecode::base64;
 const URL: Builtin = jmx(Jmx::ServiceUrl);
@@ -154,11 +155,10 @@ pub(super) fn emit<R: Read + Seek>(
                     l,
                 )?),
                 Else,
-                LocalGet(2),
-                End,
-                set(class, ENV),
             ]);
-            return Ok(vec![PAYLOAD]);
+            check_keys(2, n + 1, n + 2, l, c)?;
+            c.extend([LocalGet(2), End, set(class, ENV)]);
+            return Ok(vec![PAYLOAD; 2]);
         }
         Address => {
             active(class, c);
@@ -177,32 +177,9 @@ pub(super) fn emit<R: Read + Seek>(
             c.extend([StructNewDefault(map), LocalTee(1)]);
             field(class, ENV, 0, c);
             c.push(Call(init));
-            // Keep credentials, authenticators and server configuration private.
-            for key in [
-                "jmx.remote.authenticator",
-                "jmx.remote.credentials",
-                "jmx.remote.default.class.loader",
-                "jmx.remote.x.password.file",
-                "jmx.remote.x.access.file",
-                "jmx.remote.x.login.config",
-                "jmx.remote.rmi.server.socket.factory",
-                "jmx.remote.rmi.client.socket.factory",
-                "java.naming.security.credentials",
-                "jmx.remote.x.server.credentials",
-                "jmx.remote.x.hidden.attributes",
-            ] {
-                c.extend([
-                    LocalGet(1),
-                    Call(word(key, l)),
-                    Call(virtual_call(
-                        MAP,
-                        "remove",
-                        "(Ljava/lang/Object;)Ljava/lang/Object;",
-                        l,
-                    )?),
-                    Drop,
-                ]);
-            }
+            field(class, ENV, 0, c);
+            c.push(LocalSet(7));
+            filter_attributes(class, l, c)?;
             c.extend([
                 LocalGet(1),
                 Call(static_call(
@@ -213,7 +190,7 @@ pub(super) fn emit<R: Read + Seek>(
                     l,
                 )?),
             ]);
-            return Ok(vec![PAYLOAD]);
+            return Ok(vec![PAYLOAD; 7]);
         }
         Connector => {
             active(class, c);
@@ -224,6 +201,34 @@ pub(super) fn emit<R: Read + Seek>(
                 l,
                 c,
             );
+            // Merge into a private map before applying the effective visibility rules.
+            let (map, copy) = collections::constructor(
+                class,
+                Builtin::Collections(Coll::HashMap),
+                "(Ljava/util/Map;)V",
+                l,
+            )?;
+            c.extend([StructNewDefault(map), LocalTee(7)]);
+            field(class, ENV, 0, c);
+            c.extend([
+                Call(copy),
+                LocalGet(1),
+                RefIsNull,
+                I32Eqz,
+                If(BlockType::Empty),
+            ]);
+            check_keys(1, 2, 3, l, c)?;
+            c.extend([
+                LocalGet(7),
+                LocalGet(1),
+                Call(virtual_call(MAP, "putAll", "(Ljava/util/Map;)V", l)?),
+                End,
+                StructNewDefault(map),
+                LocalTee(1),
+                LocalGet(7),
+                Call(copy),
+            ]);
+            filter_attributes(class, l, c)?;
             let (ty, init) = collections::constructor(
                 class,
                 wire(RMIConnector),
@@ -238,7 +243,7 @@ pub(super) fn emit<R: Read + Seek>(
                 Call(init),
                 LocalGet(2),
             ]);
-            return Ok(vec![PAYLOAD]);
+            return Ok(vec![PAYLOAD; 6]);
         }
         Stop => {
             field(class, STATE, 0, c);
@@ -261,6 +266,264 @@ pub(super) fn emit<R: Read + Seek>(
         _ => unreachable!(),
     }
     Ok(vec![])
+}
+
+// Probe the actual serialized graph, since a Serializable root can still
+// contain an unserializable field. Reuse the stream until a write fails.
+// The original map (7) supplies stable keys while its copy (1) is pruned.
+fn purge_unserializable<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const E: BlockType = BlockType::Empty;
+    const STREAM: u32 = 2;
+    const ITER: u32 = 3;
+    const KEY: u32 = 4;
+    const VALUE: u32 = 5;
+    const ERROR: u32 = 6;
+    let iter = Builtin::Collections(Coll::Iterator);
+    let output = Builtin::ObjectOutputStream;
+    let (ty, init) = collections::constructor(class, output, "(Ljava/io/OutputStream;)V", l)?;
+    let sink = l.builtin_instance(Builtin::NullOutputStream);
+    let string = l.classes.load_builtin(Builtin::String);
+    let io = l.classes.load_builtin(Builtin::IOException);
+    c.extend([
+        RefNull(NULL_REF),
+        LocalSet(STREAM),
+        LocalGet(7),
+        Call(virtual_call(MAP, "keySet", "()Ljava/util/Set;", l)?),
+        Call(virtual_call(
+            Builtin::Collections(Coll::Set),
+            "iterator",
+            "()Ljava/util/Iterator;",
+            l,
+        )?),
+        LocalSet(ITER),
+        Block(E),
+        Loop(E),
+        LocalGet(ITER),
+        Call(virtual_call(iter, "hasNext", "()Z", l)?),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(1),
+        LocalGet(ITER),
+        Call(virtual_call(iter, "next", "()Ljava/lang/Object;", l)?),
+        LocalTee(KEY),
+        Call(virtual_call(
+            MAP,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        LocalTee(VALUE),
+        RefIsNull,
+        BrIf(0),
+        LocalGet(VALUE),
+    ]);
+    l.type_test(string, c);
+    c.push(BrIf(0));
+    exceptions::open_catch(c);
+    c.extend([
+        LocalGet(STREAM),
+        RefIsNull,
+        If(E),
+        StructNewDefault(ty),
+        LocalTee(STREAM),
+        StructNewDefault(sink),
+        Call(init),
+        End,
+        LocalGet(STREAM),
+        LocalGet(VALUE),
+        Call(virtual_call(
+            output,
+            "writeObject",
+            "(Ljava/lang/Object;)V",
+            l,
+        )?),
+        Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.push(LocalTee(ERROR));
+    l.type_test(io, c);
+    c.extend([
+        I32Eqz,
+        If(E),
+        LocalGet(ERROR),
+        Throw(exceptions::TAG),
+        End,
+        RefNull(NULL_REF),
+        LocalSet(STREAM),
+        LocalGet(1),
+        LocalGet(KEY),
+        Call(virtual_call(
+            MAP,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        Drop,
+        Br(0),
+        End,
+        End,
+    ]);
+    Ok(())
+}
+
+// Iterate the source environment (local 7) and remove matches only from its copy (local 1).
+// A leading '=' replaces the defaults. Otherwise user patterns extend them.
+fn filter_attributes<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    const E: BlockType = BlockType::Empty;
+    const DEFAULTS: &str = concat!(
+        " java.naming.security.* jmx.remote.authenticator jmx.remote.context ",
+        "jmx.remote.default.class.loader jmx.remote.message.connection.server ",
+        "jmx.remote.object.wrapping jmx.remote.rmi.client.socket.factory ",
+        "jmx.remote.rmi.server.socket.factory jmx.remote.sasl.callback.handler ",
+        "jmx.remote.tls.socket.factory jmx.remote.x.access.file jmx.remote.x.password.file"
+    );
+    const PATTERNS: u32 = 2;
+    const ITER: u32 = 3;
+    const KEY: u32 = 4;
+    const TOKENS: u32 = 5;
+    const RULE: u32 = 6;
+    let token = Builtin::Collections(Coll::StringTokenizer);
+    let iter = Builtin::Collections(Coll::Iterator);
+    let string = Builtin::String;
+    let (ty, init) = collections::constructor(class, token, "(Ljava/lang/String;)V", l)?;
+    let starts = virtual_call(string, "startsWith", STARTS, l)?;
+    purge_unserializable(class, l, c)?;
+    c.extend([
+        LocalGet(1),
+        Call(word("jmx.remote.x.hidden.attributes", l)),
+        Call(virtual_call(
+            MAP,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+    ]);
+    let string_id = l.classes.load_builtin(string);
+    l.checked_cast(string_id, PATTERNS, c);
+    c.extend([
+        LocalTee(PATTERNS),
+        RefIsNull,
+        If(BlockType::Result(PAYLOAD)),
+        Call(word(DEFAULTS, l)),
+        Else,
+        LocalGet(PATTERNS),
+        Call(word("=", l)),
+        Call(starts),
+        If(BlockType::Result(PAYLOAD)),
+        LocalGet(PATTERNS),
+        I32Const(1),
+        Call(virtual_call(
+            string,
+            "substring",
+            "(I)Ljava/lang/String;",
+            l,
+        )?),
+        Else,
+        LocalGet(PATTERNS),
+        Call(word(DEFAULTS, l)),
+        Call(l.concatenate_strings(2)),
+        End,
+        End,
+        LocalSet(PATTERNS),
+    ]);
+    c.extend([
+        LocalGet(7),
+        Call(virtual_call(MAP, "keySet", "()Ljava/util/Set;", l)?),
+        Call(virtual_call(
+            Builtin::Collections(Coll::Set),
+            "iterator",
+            "()Ljava/util/Iterator;",
+            l,
+        )?),
+        LocalSet(ITER),
+        Block(E),
+        Loop(E),
+        LocalGet(ITER),
+        Call(virtual_call(iter, "hasNext", "()Z", l)?),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(ITER),
+        Call(virtual_call(iter, "next", "()Ljava/lang/Object;", l)?),
+        LocalSet(KEY),
+        StructNewDefault(ty),
+        LocalTee(TOKENS),
+        LocalGet(PATTERNS),
+        Call(init),
+        Loop(E),
+        LocalGet(TOKENS),
+        Call(virtual_call(token, "hasMoreTokens", "()Z", l)?),
+        I32Eqz,
+        BrIf(1),
+        LocalGet(TOKENS),
+        Call(virtual_call(token, "nextToken", STR, l)?),
+        LocalTee(RULE),
+        Call(word("*", l)),
+        Call(virtual_call(string, "endsWith", STARTS, l)?),
+        If(BlockType::Result(ValType::I32)),
+        LocalGet(KEY),
+        LocalGet(RULE),
+        I32Const(0),
+        LocalGet(RULE),
+        Call(virtual_call(string, "length", "()I", l)?),
+        I32Const(1),
+        I32Sub,
+        Call(virtual_call(
+            string,
+            "substring",
+            "(II)Ljava/lang/String;",
+            l,
+        )?),
+        Call(starts),
+        Else,
+        LocalGet(KEY),
+        LocalGet(RULE),
+        Call(virtual_call(string, "equals", EQUALS, l)?),
+        End,
+        I32Eqz,
+        BrIf(0),
+        LocalGet(1),
+        LocalGet(KEY),
+        Call(virtual_call(
+            MAP,
+            "remove",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        Drop,
+        Br(1),
+        End,
+        End,
+        End,
+    ]);
+    // Preserve the runtime's additional credential redactions.
+    for key in [
+        "java.naming.security.credentials",
+        "jmx.remote.credentials",
+        "jmx.remote.x.login.config",
+        "jmx.remote.x.server.credentials",
+        "jmx.remote.x.hidden.attributes",
+    ] {
+        c.extend([
+            LocalGet(1),
+            Call(word(key, l)),
+            Call(virtual_call(
+                MAP,
+                "remove",
+                "(Ljava/lang/Object;)Ljava/lang/Object;",
+                l,
+            )?),
+            Drop,
+        ]);
+    }
+    Ok(())
 }
 
 fn active(class: u32, c: &mut Vec<W<'static>>) {

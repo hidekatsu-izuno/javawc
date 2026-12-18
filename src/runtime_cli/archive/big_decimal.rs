@@ -1,5 +1,7 @@
 //! Java decimal arithmetic over the same signed BIGNUMs used by BigInteger.
 
+mod context;
+
 use std::{cmp::Ordering, fmt::Write as _};
 
 use javawc::wasm::archive_runtime::{self as abi, Import, big_decimal as op, big_integer as int};
@@ -881,6 +883,18 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         |mut caller: Caller<'_, T>, bits: i64| match exact_double(bits as u64) {
             Some((value, scale)) => Ok((Some(ExternRef::new(&mut caller, value)?), scale)),
             None => Ok((None, 0)),
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::BigDecimalContext.name(),
+        |mut caller: Caller<'_, T>, left: Handle, ls: i32, right: Handle, rs: i32,
+         operation: i32, precision: i32, rounding: i32| {
+            let result = context::calculate(
+                integer::value(&caller, &left)?, ls, integer::value(&caller, &right)?, rs,
+                operation, precision, rounding,
+            );
+            marshal(&mut caller, result)
         },
     )?;
     linker.func_wrap(

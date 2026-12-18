@@ -25,6 +25,21 @@ public class JmxConnectorClientProbe {
             return local.makeClient("local-id", null);
         }
     }
+    static class ClosingEndpoint extends Endpoint {
+        final boolean gone;
+        ClosingEndpoint(boolean gone) { this.gone = gone; }
+        public RMIConnection newClient(Object credentials) throws IOException {
+            return new RMIConnectionImpl(local, "closing", null, null, null) {
+                int attempts;
+                public void close() throws IOException {
+                    System.out.println("attempt " + ++attempts);
+                    super.close();
+                    if (gone) throw new java.rmi.NoSuchObjectException("already gone");
+                    if (attempts == 1) throw new IOException("close failed");
+                }
+            };
+        }
+    }
     static void disconnected(JMXConnector client) throws Exception {
         try { client.getConnectionId(); }
         catch (IOException e) { System.out.println(e.getMessage()); }
@@ -34,6 +49,17 @@ public class JmxConnectorClientProbe {
     @SuppressWarnings({"rawtypes", "unchecked"})
     public static void main(String[] args) throws Exception {
         Endpoint endpoint = new Endpoint();
+        String checkStub = "jmx.remote.x.check.stub";
+        JMXConnector checked = new RMIConnector(endpoint, Map.of(checkStub, "TrUe"));
+        try { checked.connect(); }
+        catch (SecurityException e) { System.out.println(e.getMessage()); }
+        try { checked.connect(Map.of(checkStub, "yes")); }
+        catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        try { checked.connect(Map.of(checkStub, true)); }
+        catch (ClassCastException e) { System.out.println("non-string check.stub"); }
+        checked.connect(Map.of(checkStub, "FaLsE"));
+        System.out.println(checked.getConnectionId());
+        checked.close();
         Map<String,Object> env = new HashMap<>();
         env.put(JMXConnector.CREDENTIALS, "original");
         JMXConnector client = new RMIConnector(endpoint, env);
@@ -79,5 +105,21 @@ public class JmxConnectorClientProbe {
         other.close();
         System.out.println("closed=" + endpoint.local.closed);
         endpoint.local.close();
+        for (boolean gone : new boolean[]{true, false}) {
+            ClosingEndpoint closing = new ClosingEndpoint(gone);
+            RMIConnector c = new RMIConnector(closing, null);
+            c.addConnectionNotificationListener(listener, null, "closing");
+            c.connect();
+            try {
+                c.close();
+                System.out.println("closed cleanly");
+            } catch (IOException failure) {
+                System.out.println(failure.getMessage());
+            }
+            disconnected(c);
+            c.close();
+            c.close();
+            closing.local.close();
+        }
     }
 }

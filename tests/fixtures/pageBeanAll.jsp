@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><jsp:useBean id="item" class="fixture.PageBeanInputs"><jsp:setProperty name="item" property="label" value="initial"/></jsp:useBean><jsp:setProperty name="item" property="*"/><jsp:getProperty name="item" property="label"/>:<jsp:getProperty name="item" property="count"/>:${item.order}:${item.summary}

@@ -597,22 +597,8 @@ impl Method {
             }
             (Initial, "init") => {
                 let table = Builtin::by_name("java/util/Hashtable").unwrap();
-                let id = l.builtin_instance(table);
-                let ctor = constructor(id, table.name(), l)?;
                 locals.push(PAYLOAD);
-                c.extend([
-                    W::LocalGet(1),
-                    W::RefIsNull,
-                    W::If(E),
-                    W::StructNewDefault(id),
-                    W::LocalTee(1),
-                    W::Call(ctor),
-                    W::Else,
-                    W::LocalGet(1),
-                    W::Call(call(table, "clone", "()Ljava/lang/Object;", l)?),
-                    W::LocalSet(1),
-                    W::End,
-                ]);
+                providers::copy_environment(1, l, c)?;
                 c.extend(assign(0, W::LocalGet(1)));
                 c.extend([
                     W::LocalGet(1),
@@ -672,7 +658,7 @@ impl Method {
                 field(class, 1, 0, c);
             }
             (Initial, "getURLOrDefaultInitCtx") => {
-                c.extend([W::LocalGet(0), W::Call(default_context(l)?)])
+                locals = providers::url_or_default(class, d, l, c)?;
             }
             (Initial, "composeName") => {
                 c.push(W::LocalGet(1));
@@ -756,7 +742,10 @@ impl Method {
                     )?),
                     W::LocalSet(1),
                 ]);
-                dispatch(class, B(Factory), name, FACTORY, 1, 2, &[0], l, c)?;
+                c.extend([W::LocalGet(1), W::RefIsNull, W::I32Eqz, W::If(E)]);
+                providers::check_property(1, l, c);
+                c.push(W::End);
+                dispatch(class, B(Factory), name, FACTORY, 1, 2, &[0], FactoryResult::Return, l, c)?;
                 missing(l, c);
             }
             (Manager, "getObjectInstance" | "getStateToBind") => {
@@ -812,8 +801,11 @@ impl Method {
                         W::I32Eqz,
                         W::If(E),
                     ]);
-                    dispatch(class, service, op, d, 4, 5, &[6, 1, 2, 3], l, c)?;
-                    c.extend([W::LocalGet(0), W::Return, W::End, W::End]);
+                    dispatch(class, service, op, d, 4, 5, &[6, 1, 2, 3], FactoryResult::Return, l, c)?;
+                    c.extend([W::LocalGet(0), W::Return, W::End]);
+                    locals.extend(providers::URL_LOCALS);
+                    providers::reference_urls(class, 6, l, c)?;
+                    c.push(W::End);
                 }
                 // Try application factories in the environment's declared order.
                 let array = l.classes.load("[Ljava/lang/String;")?;
@@ -839,6 +831,9 @@ impl Method {
                     W::RefIsNull,
                     W::I32Eqz,
                     W::If(E),
+                ]);
+                providers::check_property(4, l, c);
+                c.extend([
                     W::LocalGet(4),
                     W::Call(word(":", l)),
                     W::Call(call(
@@ -862,7 +857,7 @@ impl Method {
                     W::ArrayGet(array),
                     W::LocalSet(4),
                 ]);
-                dispatch(class, service, op, d, 4, 5, &[0, 1, 2, 3], l, c)?;
+                dispatch(class, service, op, d, 4, 5, &[0, 1, 2, 3], FactoryResult::FirstNonNull, l, c)?;
                 c.extend([
                     W::LocalGet(8),
                     W::I32Const(1),
@@ -922,6 +917,13 @@ fn default_context<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
     context_call("getDefaultInitCtx", "()Ljavax/naming/Context;", l)
 }
 
+enum FactoryResult {
+    Return,
+    FirstNonNull,
+    UrlContext,
+    UrlObject,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch<R: Read + Seek>(
     class: u32,
@@ -931,6 +933,7 @@ fn dispatch<R: Read + Seek>(
     key: u32,
     instance: u32,
     args: &[u32],
+    result: FactoryResult,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
@@ -944,6 +947,14 @@ fn dispatch<R: Read + Seek>(
     };
     if let Some(base) = ordinary {
         queue.push(base.name().to_owned());
+    } else {
+        // The deployment graph omits inheritance edges between built-in
+        // interfaces. Directory providers also implement the ordinary SPI.
+        match service {
+            Builtin::Naming(super::naming::Class::ObjectFactory) => queue.push(DirFactory.name().to_owned()),
+            B(StateFactory) => queue.push(DirState.name().to_owned()),
+            _ => {}
+        }
     }
     let mut seen = std::collections::HashSet::new();
     while let Some(provider) = queue.pop() {
@@ -972,12 +983,26 @@ fn dispatch<R: Read + Seek>(
             W::LocalGet(key),
             W::Call(call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?),
             W::If(E),
+        ]);
+        // Java 8 constructs the factory on each lookup. Later targets cache
+        // the initial factory per provider in this linked image. A
+        // builder still controls its own lifecycle, and each lookup passes
+        // the current environment to the factory for a fresh context.
+        let cache = (service == B(Factory) && l.classes.target_release() >= 11)
+            .then(|| l.global(super::Value::Ref(ty)));
+        if let Some(slot) = cache {
+            c.extend([W::GlobalGet(slot), W::RefIsNull, W::If(E)]);
+        }
+        c.extend([
             W::Call(l.initialize(ty)),
             l.new_object(ty),
             W::LocalTee(instance),
             W::Call(constructor(ty, &provider, l)?),
             W::LocalGet(instance),
         ]);
+        if let Some(slot) = cache {
+            c.extend([W::GlobalSet(slot), W::End, W::GlobalGet(slot)]);
+        }
         // DirectoryManager interleaves ordinary and directory-aware providers
         // in property order. A declined directory result must not trigger the
         // same provider a second time through its four-argument method.
@@ -994,7 +1019,14 @@ fn dispatch<R: Read + Seek>(
             c.push(W::LocalGet(*arg));
         }
         c.push(W::Call(call(selected, operation, desc, l)?));
-        if operation == "getInitialContext" || args[0] != 0 {
+        if matches!(result, FactoryResult::UrlContext) {
+            // URL context factories receive null object/name/context. Only a
+            // Context result can be returned by NamingManager.getURLContext.
+            c.push(W::LocalTee(instance));
+            let context = l.classes.load_builtin(CTX);
+            l.type_test(context, c);
+            c.extend([W::If(E), W::LocalGet(instance), W::Return, W::End, NIL, W::Return]);
+        } else if matches!(result, FactoryResult::Return) {
             c.push(W::Return);
         } else {
             c.extend([
@@ -1008,6 +1040,10 @@ fn dispatch<R: Read + Seek>(
                 c.extend([W::LocalGet(4), W::StructNew(l.builtin_instance(B(DirResult)))]);
             }
             c.extend([W::Return, W::End]);
+            if matches!(result, FactoryResult::UrlObject) {
+                // A matching factory declined this URL. Try the next address.
+                c.push(W::Br(2));
+            }
         }
         c.push(W::End);
     }

@@ -101,19 +101,14 @@ pub(super) fn create<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
     ]);
-    let track = many || !linker.classes.manifest_links().is_empty();
-    if track {
-        let list = linker.builtin_instance(LIST);
-        let ctor = constructor(loader, LIST, "()V", list, linker)?;
-        code.extend([
-            W::StructNewDefault(list),
-            W::LocalTee(2),
-            W::Call(ctor),
-            W::LocalGet(2),
-        ]);
-    } else {
-        code.push(W::RefNull(NULL_REF));
-    }
+    let list = linker.builtin_instance(LIST);
+    let ctor = constructor(loader, LIST, "()V", list, linker)?;
+    code.extend([
+        W::StructNewDefault(list),
+        W::LocalTee(2),
+        W::Call(ctor),
+        W::LocalGet(2),
+    ]);
     let cursor = linker.builtin_instance(CURSOR);
     code.extend([
         W::I32Const(0),
@@ -129,7 +124,7 @@ pub(super) fn create<R: Read + Seek>(
     if !many {
         code.push(W::Call(peek_method(linker)?));
     }
-    Ok(if track { vec![PAYLOAD] } else { Vec::new() })
+    Ok(vec![PAYLOAD])
 }
 
 fn peek_method<R: Read + Seek>(linker: &mut Linker<R>) -> Result<u32> {
@@ -148,6 +143,7 @@ fn peek<R: Read + Seek>(
     const INDEX: u32 = 5;
     const BASE_ADDRESS: u32 = 6;
     const NAME_LOCAL: u32 = 7;
+    const FILE: u32 = 9;
 
     let array = linker.classes.load(URLS)?;
     let loader = linker.classes.load_builtin(LOADER);
@@ -220,39 +216,36 @@ fn peek<R: Read + Seek>(
 
     // Each cursor owns its pending dependencies. Pop them before reading
     // the next explicit root so addURL and getURLs keep their normal behavior.
-    let expand = !linker.classes.manifest_links().is_empty();
-    if expand {
-        let list = linker.builtin_instance(LIST);
-        let init = constructor(class, LIST, "()V", list, linker)?;
-        field(class, DEPENDENCIES, 0, code);
-        code.extend([
-            W::LocalTee(ENTRIES),
-            W::RefIsNull,
-            W::If(BlockType::Empty),
-            W::StructNewDefault(list),
-            W::LocalTee(ENTRIES),
-            W::Call(init),
-        ]);
-        store(class, DEPENDENCIES, W::LocalGet(ENTRIES), code);
-        code.extend([
-            W::End,
-            W::LocalGet(ENTRIES),
-            W::Call(virtual_call(LIST, "size", "()I", linker)?),
-            W::LocalTee(INDEX),
-            W::If(BlockType::Result(PAYLOAD)),
-            W::LocalGet(ENTRIES),
-            W::LocalGet(INDEX),
-            W::I32Const(1),
-            W::I32Sub,
-            W::Call(virtual_call(
-                LIST,
-                "remove",
-                "(I)Ljava/lang/Object;",
-                linker,
-            )?),
-            W::Else,
-        ]);
-    }
+    let list = linker.builtin_instance(LIST);
+    let init = constructor(class, LIST, "()V", list, linker)?;
+    field(class, DEPENDENCIES, 0, code);
+    code.extend([
+        W::LocalTee(ENTRIES),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(list),
+        W::LocalTee(ENTRIES),
+        W::Call(init),
+    ]);
+    store(class, DEPENDENCIES, W::LocalGet(ENTRIES), code);
+    code.extend([
+        W::End,
+        W::LocalGet(ENTRIES),
+        W::Call(virtual_call(LIST, "size", "()I", linker)?),
+        W::LocalTee(INDEX),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(ENTRIES),
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Sub,
+        W::Call(virtual_call(
+            LIST,
+            "remove",
+            "(I)Ljava/lang/Object;",
+            linker,
+        )?),
+        W::Else,
+    ]);
     field(loader, URL_PATH, LOADER_LOCAL, code);
     code.push(W::LocalSet(URLS_LOCAL));
     field(class, NEXT, 0, code);
@@ -262,7 +255,7 @@ fn peek<R: Read + Seek>(
         cast(array),
         W::ArrayLen,
         W::I32GeU,
-        W::BrIf(if expand { 2 } else { 1 }),
+        W::BrIf(2),
         W::LocalGet(0),
         cast(class),
         W::LocalGet(INDEX),
@@ -277,9 +270,7 @@ fn peek<R: Read + Seek>(
         W::LocalGet(INDEX),
         W::ArrayGet(array),
     ]);
-    if expand {
-        code.push(W::End);
-    }
+    code.push(W::End);
     code.extend([W::LocalTee(CANDIDATE), W::RefIsNull, W::BrIf(0)]);
     // URLClassPath uses a fragment-free search key. Preserve the URL
     // object itself for getURLs() and for the defining code source.
@@ -390,46 +381,92 @@ fn peek<R: Read + Seek>(
         code.push(W::End);
     }
     code.push(W::End);
-    if expand {
+    if !linker.classes.manifest_links().is_empty() {
         push_dependencies(BASE_ADDRESS, ENTRIES, linker, code)?;
     }
     field(class, NAME, 0, code);
     code.push(W::LocalSet(NAME_LOCAL));
     nonnull(NAME_LOCAL, linker, code);
-    // Mounted JARs live outside the deployment index. Class loading uses
-    // the same entry lookup and then delegates to ClassLoader.defineClass.
+    // Mounted files live outside the deployment index. Directory roots
+    // supply the code source directly, while JARs use JarURLConnection.
+    let url_instance = linker.builtin_instance(Builtin::Url);
+    let init = constructor(class, Builtin::Url, "(Ljava/lang/String;)V", url_instance, linker)?;
     code.extend([
         W::LocalGet(BASE_ADDRESS),
         W::Call(concat::word("file:", linker)),
         W::Call(starts_with),
+    ]);
+    field(url, super::super::url::HANDLER, CANDIDATE, code);
+    code.extend([
+        W::RefIsNull,
+        W::I32And,
+        W::If(BlockType::Empty),
         W::LocalGet(BASE_ADDRESS),
         W::Call(concat::word("/", linker)),
         W::Call(ends_with),
-        W::I32Eqz,
-        W::I32And,
+        W::If(BlockType::Empty),
     ]);
-    field(url, super::super::url::HANDLER, CANDIDATE, code);
-    code.extend([W::RefIsNull, W::I32And, W::If(BlockType::Empty)]);
-    store(class, ROOT, W::RefNull(NULL_REF), code);
-    // Use JarURLConnection so the same mount checks, entry decoding and
-    // missing-file behavior apply during discovery and when opening a stream.
-    let url_instance = linker.builtin_instance(Builtin::Url);
-    let init = constructor(class, Builtin::Url, "(Ljava/lang/String;)V", url_instance, linker)?;
-    exceptions::open_catch(code);
-    code.extend([W::StructNewDefault(url_instance), W::LocalTee(CANDIDATE)]);
     code.extend(standard::text(BASE_ADDRESS, string, chars));
     code.extend(standard::text(NAME_LOCAL, string, chars));
     code.extend([
-        W::Call(linker.import(Import::MountedJarResource)),
+        W::I32Const(i32::from(linker.classes.target_release())),
+        W::Call(linker.import(Import::MountedDirectoryResource)),
+        W::LocalTee(ENTRIES),
+        W::RefIsNull,
+        W::BrIf(2),
+    ]);
+    store(class, ROOT, W::LocalGet(CANDIDATE), code);
+    code.extend([
+        W::StructNewDefault(url_instance),
+        W::LocalTee(CANDIDATE),
+        W::LocalGet(ENTRIES),
         cast(chars),
         W::StructNew(string),
         W::Call(init),
-        W::LocalGet(CANDIDATE),
+    ]);
+    store(class, PENDING, W::LocalGet(CANDIDATE), code);
+    code.extend([W::LocalGet(CANDIDATE), W::Return, W::End]);
+    store(class, ROOT, W::RefNull(NULL_REF), code);
+    let runtime = linker.classes.target_release() > 8;
+    let mounted = linker.import(Import::MountedJarResource);
+    // Open the root first. Dependencies must be queued even when the
+    // current archive does not contain the requested entry.
+    exceptions::open_catch(code);
+    code.extend([
+        W::StructNewDefault(url_instance),
+        W::LocalTee(ENTRIES),
+        W::Call(concat::word("jar:", linker)),
+        W::LocalGet(BASE_ADDRESS),
+        W::Call(concat::word(if runtime { "!/#runtime" } else { "!/" }, linker)),
+        W::Call(linker.concatenate_strings(3)),
+        W::Call(init),
+        W::LocalGet(ENTRIES),
         W::Call(virtual_call(Builtin::Url, "openConnection", "()Ljava/net/URLConnection;", linker)?),
-        W::Call(virtual_call(Builtin::JarUrlConnection, "getJarEntry", "()Ljava/util/jar/JarEntry;", linker)?),
+        W::Call(virtual_call(Builtin::JarUrlConnection, "getJarFile", "()Ljava/util/jar/JarFile;", linker)?),
+        W::LocalSet(FILE),
+    ]);
+    mounted_dependencies(class, CANDIDATE, FILE, INDEX, linker, code)?;
+    use crate::wasm::bytecode::zip_reader::Class as Zip;
+    code.extend([
+        W::LocalGet(FILE),
+        W::LocalGet(NAME_LOCAL),
+        W::Call(virtual_call(Builtin::ZipReader(Zip::JarFile), "getJarEntry", "(Ljava/lang/String;)Ljava/util/jar/JarEntry;", linker)?),
+        W::LocalTee(ENTRIES),
         W::RefIsNull,
         W::BrIf(3),
     ]);
+    if runtime {
+        // Expose the physical entry to callers, without the private selector.
+        code.extend([
+            W::LocalGet(ENTRIES),
+            W::Call(virtual_call(Builtin::ZipReader(Zip::JarEntry), "getRealName", STRING, linker)?),
+            W::LocalSet(NAME_LOCAL),
+        ]);
+    }
+    code.extend([W::StructNewDefault(url_instance), W::LocalTee(CANDIDATE)]);
+    code.extend(standard::text(BASE_ADDRESS, string, chars));
+    code.extend(standard::text(NAME_LOCAL, string, chars));
+    code.extend([W::Call(mounted), cast(chars), W::StructNew(string), W::Call(init)]);
     store(class, PENDING, W::LocalGet(CANDIDATE), code);
     code.extend([W::LocalGet(CANDIDATE), W::Return]);
     exceptions::close_catch(code);
@@ -524,6 +561,11 @@ fn peek<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         PAYLOAD,
+        PAYLOAD, // mounted JarFile
+        PAYLOAD, // manifest or Class-Path
+        PAYLOAD, // tokenizer
+        PAYLOAD, // pending URLs
+        PAYLOAD, // child URL
     ])
 }
 
@@ -702,5 +744,101 @@ fn push_dependencies<R: Read + Seek>(
         code.extend([W::Br(1), W::End]);
     }
     code.push(W::End);
+    Ok(())
+}
+
+// Resolve the complete attribute before publishing any child. A malformed
+// URL invalidates this root, including siblings preceding the bad token.
+fn mounted_dependencies<R: Read + Seek>(
+    class: u32,
+    root: u32,
+    file: u32,
+    index: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::zip_reader::Class as Zip;
+    let path = file + 1;
+    let tokens = file + 2;
+    let pending = file + 3;
+    let child = file + 4;
+    let tokenizer = Builtin::Collections(collections::Class::StringTokenizer);
+    let instance = linker.builtin_instance(tokenizer);
+    let url = linker.builtin_instance(Builtin::Url);
+    let array = linker.classes.load(URLS)?;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(file),
+        W::Call(virtual_call(Builtin::ZipReader(Zip::JarFile), "getManifest", "()Ljava/util/jar/Manifest;", linker)?),
+        W::LocalTee(path),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(path),
+        W::Call(virtual_call(Builtin::ZipReader(Zip::Manifest), "getMainAttributes", "()Ljava/util/jar/Attributes;", linker)?),
+        W::Call(concat::word("Class-Path", linker)),
+        W::Call(virtual_call(Builtin::ZipReader(Zip::Attributes), "getValue", "(Ljava/lang/String;)Ljava/lang/String;", linker)?),
+        W::LocalTee(path),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::StructNewDefault(instance),
+        W::LocalTee(tokens),
+        W::LocalGet(path),
+        W::Call(constructor(class, tokenizer, "(Ljava/lang/String;)V", instance, linker)?),
+        W::LocalGet(tokens),
+        W::Call(virtual_call(tokenizer, "countTokens", "()I", linker)?),
+        W::ArrayNewDefault(array),
+        W::LocalSet(pending),
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(tokens),
+        W::Call(virtual_call(tokenizer, "hasMoreTokens", "()Z", linker)?),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::StructNewDefault(url),
+        W::LocalTee(child),
+        W::LocalGet(root),
+        W::LocalGet(tokens),
+        W::Call(virtual_call(tokenizer, "nextToken", STRING, linker)?),
+        W::Call(constructor(class, Builtin::Url, "(Ljava/net/URL;Ljava/lang/String;)V", url, linker)?),
+        W::LocalGet(child),
+        W::Call(virtual_call(Builtin::Url, "getProtocol", STRING, linker)?),
+        W::Call(concat::word("file", linker)),
+        W::Call(linker.string_equals()),
+        W::I32Eqz,
+        W::BrIf(0),
+        W::LocalGet(pending),
+        cast(array),
+        W::LocalGet(index),
+        W::LocalGet(child),
+        W::ArraySet(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::I32Eqz,
+        W::BrIf(1),
+    ]);
+    field(class, DEPENDENCIES, 0, code);
+    code.extend([
+        W::LocalGet(pending),
+        cast(array),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalTee(index),
+        W::ArrayGet(array),
+        W::Call(virtual_call(LIST, "add", "(Ljava/lang/Object;)Z", linker)?),
+        W::Drop,
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
     Ok(())
 }

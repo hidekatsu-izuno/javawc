@@ -37,6 +37,7 @@ use super::{
     resource,
 };
 
+use constants::BOOTSTRAP_FACTORY;
 const STATE: u32 = 0;
 const THIS_CLASS: u32 = 1;
 const SUPERCLASS: u32 = 2;
@@ -429,6 +430,7 @@ pub(super) enum Method {
     AttributeOp(attributes::Op),
     Pool(pool::Op),
     Handles(handles::Op),
+    BootstrapFactory(bool),
     DescriptorValue(&'static str),
     Latest(bool),
     Abstract,
@@ -583,6 +585,8 @@ impl Method {
         (ClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::Abstract,
         (ParsedClassEntry, "asSymbol", "()Ljava/lang/constant/ClassDesc;") => Self::EntrySymbol,
         (Constable, "describeConstable", "()Ljava/util/Optional;") => Self::Abstract,
+        (ConstantDescs, "ofCallsiteBootstrap", BOOTSTRAP_FACTORY) => Self::BootstrapFactory(true),
+        (ConstantDescs, "ofConstantBootstrap", BOOTSTRAP_FACTORY) => Self::BootstrapFactory(false),
         (EnumDesc, "of", "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;)Ljava/lang/Enum$EnumDesc;") => Self::DescriptorValue("enumOf"),
         (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Enum;") => Self::DescriptorValue("enumResolve"),
         (EnumDesc, "resolveConstantDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;") => Self::DescriptorValue("enumBridge"),
@@ -853,7 +857,7 @@ impl Method {
                 Self::DescriptorValue("enumOf") => STATIC,
                 Self::DescriptorValue("enumBridge") => crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC,
                 Self::DescriptorValue("descriptorEquals" | "descriptorHash") => FINAL,
-                Self::Compose(sym::FACTORY) => STATIC | VARARGS,
+                Self::Compose(sym::FACTORY) | Self::BootstrapFactory(_) => STATIC | VARARGS,
                 Self::Compose(sym::FACTORY_LIST | sym::FACTORY_EMPTY | sym::QUALIFIED) => STATIC,
                 Self::Compose(sym::INSERT | sym::NESTED_PATH) => VARARGS,
                 Self::VarargsAbstract => ABSTRACT | VARARGS,
@@ -883,6 +887,7 @@ impl Method {
         let locals = match self {
             Self::Bridge(_) => unreachable!(),
             Self::AttributeOp(op) => op.emit(class, receiver, linker, &mut code)?,
+            Self::BootstrapFactory(site) => constants::factory(receiver, site, linker, &mut code)?,
             Self::Handles(op) => op.emit(receiver, linker, &mut code)?,
             Self::Pool(op) => pool::emit(op, class, receiver, linker, &mut code)?,
             Self::DescriptorValue(name) => constants::value(name, receiver, linker, &mut code)?,

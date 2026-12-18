@@ -60,7 +60,7 @@ pub(super) const NODE_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
 pub(super) use cursor::FIELDS as ITERATOR_FIELDS;
 pub(super) use cursor::RANGE_FIELDS as RANGE_ITERATOR_FIELDS;
 pub(in crate::wasm::bytecode) use node::Helper;
-pub(super) use node::Search;
+pub(super) use node::{Search, append, check_version, locate};
 pub(super) use range::FIELDS as BOUNDS_FIELDS;
 pub(super) use spliterator::FIELDS as SPLITERATOR_FIELDS;
 
@@ -74,6 +74,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Size(bool),
     Clear,
     Comparator,
+    RejectEndpoint,
     Add,
     AddAll,
     Membership(bool),
@@ -113,6 +114,7 @@ impl Method {
         (TreeSet, "isEmpty", "()Z") => Self::Size(true),
         (TreeSet, "clear", "()V") => Self::Clear,
         (TreeSet, "comparator", COMPARATOR) => Self::Comparator,
+        (TreeSet, "addFirst" | "addLast", "(Ljava/lang/Object;)V") => Self::RejectEndpoint,
         (TreeSet, "add", INSERT) => Self::Add,
         (TreeSet, "addAll", COLLECTION) => Self::AddAll,
         (TreeSet, "contains" | "remove", INSERT) => Self::Membership(name == "remove"),
@@ -143,6 +145,10 @@ impl Method {
     ) -> Result<Body> {
         let layout = Layout::new(linker);
         let locals = match self {
+            Self::RejectEndpoint => {
+                throw(Builtin::UnsupportedOperationException, linker, &mut code);
+                Vec::new()
+            }
             Self::Initialize {
                 comparator,
                 copy,

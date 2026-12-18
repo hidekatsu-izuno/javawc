@@ -21,7 +21,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
     /// Never search the build host's own JDK or consult ambient environment variables.
     pub fn install_extensions(&mut self, dirs: &str) -> Result<()> {
         ensure!(self.release == 8, "java.ext.dirs requires --java-version 8");
-        let mut archives = Archives::default();
+        let mut archives = Archives::new(self.jar_view);
         let mut seen = HashSet::new();
         let mut entries = Vec::new();
         for directory in std::env::split_paths(dirs).filter(|path| !path.as_os_str().is_empty()) {
@@ -72,7 +72,7 @@ impl<R: Read + Seek> BinaryArchive<R> {
         application: &Path,
         target: JavaVersion,
     ) -> Result<()> {
-        let mut archives = Archives::default();
+        let mut archives = Archives::new(self.jar_view);
         self.resolve_boot_path(target, &mut archives)?;
         if self.manifest_class_path.is_empty() {
             return Ok(());
@@ -202,6 +202,7 @@ impl Archives {
 // directly and never populate the whole-JAR index.
 #[derive(Clone)]
 pub(super) struct CachedLibrary {
+    view: super::JarView,
     pub(super) archive: Library,
     index: Rc<[OnceCell<(u16, Arc<UnitIndex>)>; 2]>,
 }
@@ -220,7 +221,12 @@ impl CachedLibrary {
         let index = match cache.get() {
             Some((release, index)) if *release == target.release() => Arc::clone(index),
             _ => {
-                let index = UnitIndex::jar(&mut self.archive, target, boot_nested)?;
+                let mut index = UnitIndex::jar(&mut self.archive, target, self.view, boot_nested)?;
+                if boot_nested && self.archive.has_duplicate_names() {
+                    Arc::get_mut(&mut index)
+                        .expect("new unit index")
+                        .boot_members = super::boot_members::overrides(&self.archive)?;
+                }
                 let _ = cache.set((target.release(), Arc::clone(&index)));
                 index
             }
@@ -242,6 +248,7 @@ impl CachedLibrary {
 // but a physical file needs just one snapshot during deployment analysis.
 #[derive(Default)]
 pub(super) struct Archives {
+    view: super::JarView,
     pub(super) manifest_links: BTreeMap<String, Vec<String>>,
     paths: HashMap<PathBuf, CachedLibrary>,
     // Sorted by content within each length. Bytes shares the cursor's
@@ -255,6 +262,13 @@ enum Snapshot {
 }
 
 impl Archives {
+    pub(super) fn new(view: super::JarView) -> Self {
+        Self {
+            view,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn library(&mut self, path: &Path) -> Result<Option<CachedLibrary>> {
         if !path.is_file() {
             return Ok(None);
@@ -284,6 +298,7 @@ impl Archives {
             Ok(i) => Ok(bucket[i].1.clone()),
             Err(i) => {
                 let library = CachedLibrary {
+                    view: self.view,
                     archive: Library::new(Cursor::new(data.clone()))?,
                     index: Default::default(),
                 };
@@ -380,6 +395,7 @@ impl Archives {
                     path: String::new(),
                     scope: Scope::Dependency,
                     index: Arc::new(UnitIndex {
+                        boot_members: Default::default(),
                         entries,
                         version_resources: Vec::new(),
                         manifest: Arc::default(),

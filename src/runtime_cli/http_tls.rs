@@ -4,8 +4,8 @@ pub(in crate::runtime_cli) mod chunk_control;
 pub(in crate::runtime_cli) mod expect;
 pub(in crate::runtime_cli) mod h2_settings;
 pub(in crate::runtime_cli) mod header_size;
-pub(in crate::runtime_cli) mod legacy;
 pub(in crate::runtime_cli) mod idle;
+pub(in crate::runtime_cli) mod legacy;
 mod native_h2;
 mod pool;
 mod response_head;
@@ -177,7 +177,34 @@ impl ClientTls {
             tls::prepare_metadata(&mut ssl, true).map_err(tls_error)?;
         }
         let mut protocols = self.protocols.unwrap_or(enabled) & enabled;
-        if let Some(ciphers) = &self.ciphers {
+        let mut engine = None;
+        let mut ciphers = self.ciphers.as_ref();
+        let permitted;
+        let mut algorithms = tls::HandshakeAlgorithms::default();
+        // Only new HTTPS connections reach this point. Evaluate Java policy
+        // on its owning store before sending ClientHello or offering a ticket.
+        if let Some(callbacks) = callbacks.filter(|source| source.constrained) {
+            let view = Arc::new(HttpEngine::new(
+                context.clone(),
+                protocols,
+                self.ciphers.clone(),
+                host,
+                i32::from(port),
+            ));
+            callbacks
+                .dispatch(Arc::clone(&view), host, i32::from(port))
+                .await
+                .map_err(tls_error)?;
+            let (mask, suites, selected) = view
+                .constraints()
+                .ok_or_else(|| tls_error(io::Error::other("TLS algorithm constraints failed")))?;
+            protocols &= mask;
+            algorithms = selected;
+            permitted = suites;
+            ciphers = Some(&permitted);
+            engine = Some(view);
+        }
+        if let Some(ciphers) = ciphers {
             protocols &= ciphers.protocols();
         }
         if protocols == 0 {
@@ -187,9 +214,10 @@ impl ClientTls {
         }
         tls::protocols(&mut ssl, protocols).map_err(tls_error)?;
         tls::configure_packet_size(&mut ssl, self.packet_size).map_err(tls_error)?;
-        if let Some(ciphers) = &self.ciphers {
+        if let Some(ciphers) = ciphers {
             ciphers.apply(&mut ssl, protocols).map_err(tls_error)?;
         }
+        algorithms.apply(&mut ssl).map_err(tls_error)?;
         let alpn = if prefer_http2 {
             ALPN_HTTP_2_PREFERRED
         } else {
@@ -219,11 +247,11 @@ impl ClientTls {
             i32::from(port),
             true,
             protocols,
-            self.ciphers.as_ref(),
+            ciphers,
+            &algorithms,
             alpn,
         );
         let mut stream = SslStream::new(ssl, stream).map_err(tls_error)?;
-        let mut engine = None;
         loop {
             match Pin::new(&mut stream).connect().await {
                 Ok(()) => break,
@@ -255,6 +283,16 @@ impl ClientTls {
                         .map_err(tls_error)?;
                 }
             }
+        }
+        // Dispatch on the owning Wasmtime store before publishing a session,
+        // adding the connection to a pool or transmitting the HTTP request.
+        if let (Some(view), Some(source)) = (engine.as_ref(), callbacks)
+            && view.queue_peer_key(stream.ssl()).map_err(tls_error)?
+        {
+            source
+                .dispatch(Arc::clone(view), host, i32::from(port))
+                .await
+                .map_err(tls_error)?;
         }
         let session = engine
             .map(|engine| engine.complete(stream.ssl()))
@@ -348,10 +386,9 @@ pub(super) async fn send(
                 };
                 match sender {
                     Sender::Http2(sender) => {
-                        if let Some(connection) = cached
-                            .as_ref()
-                            .and_then(|entry| entry.acquire(|connection| connection.matches(config)))
-                        {
+                        if let Some(connection) = cached.as_ref().and_then(|entry| {
+                            entry.acquire(|connection| connection.matches(config))
+                        }) {
                             return Ok(Dispatch::Shared(connection));
                         }
                         let (entry, connection) = idle::Entry::new(
@@ -555,7 +592,7 @@ pub(super) async fn connect_websocket_tunnel(
     connect_tunnel(stream, host, port, headers, true).await
 }
 
-async fn connect_tunnel(
+pub(super) async fn connect_tunnel(
     stream: TcpStream,
     host: &str,
     port: u16,

@@ -252,13 +252,9 @@ fn build_descriptor<R: Read + Seek>(
     field(wire, wire_values::MIRROR, incoming, code);
     field(wire, STREAM_NAME, incoming, code);
     field(wire, UID, incoming, code);
-    code.extend([
-        W::LocalGet(members),
-        W::I32Const(0),
-        null(),
-        W::StructNew(descriptor),
-        W::LocalSet(result),
-    ]);
+    code.extend([W::LocalGet(members), W::I32Const(0), null()]);
+    field(wire, wire_values::FLAGS, incoming, code);
+    code.extend([W::StructNew(descriptor), W::LocalSet(result)]);
     put(wire, METADATA, incoming, [W::LocalGet(result)], code);
     code.push(W::LocalGet(result));
     Ok((

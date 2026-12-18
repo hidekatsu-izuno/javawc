@@ -169,7 +169,7 @@ public class HttpHeadersProbe {
 
     private static void responseHeaders(String port) throws Exception {
         var client = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/")).build();
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/header-views")).build();
         var response = client.send(request, HttpResponse.BodyHandlers.discarding());
         var async = client.sendAsync(request, info -> {
             System.out.println("response info " + info.headers().map().get("X-MULTI"));

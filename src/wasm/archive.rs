@@ -1,9 +1,9 @@
-//! Non-class resources from Servlet web libraries.
+//! Deployment metadata and web resources from Servlet libraries.
 
 use std::collections::HashSet;
 use std::io::{Read, Seek};
 
-use super::{CompileError, Result};
+use super::{CompileError, Result, archive_runtime::web::WEB_RESOURCES};
 use crate::java::{binary_archive::ArchiveMember, jar_signing::Plan};
 
 #[derive(Default)]
@@ -56,7 +56,12 @@ pub(super) fn web_entries<R: Read + Seek>(input: R, release: u16) -> Result<Arch
                 .directories
                 .push(path.trim_end_matches('/').to_owned());
         }
-        if !entry.is_file() || path.ends_with(".class") || path.ends_with(".java") {
+        // Classes packaged as web assets also participate in ServletContext
+        // lookups. Verify their original bytes before building virtual files.
+        if !entry.is_file()
+            || path.ends_with(".java")
+            || (path.ends_with(".class") && !path.starts_with(WEB_RESOURCES))
+        {
             continue;
         }
         if !names.insert(path.clone()) {

@@ -19,9 +19,12 @@ fn text(value: &Value) -> Option<&str> {
     }
 }
 
-fn index(value: &Value) -> Option<i32> {
+pub(in super::super) fn index(value: &Value) -> Option<i32> {
     match value {
-        Value::Integer(n) => i32::try_from(*n).ok(),
+        // Number.intValue truncates longs and saturates floating point
+        // values. A string instead has to fit the signed decimal range.
+        Value::Integer(n) => Some(*n as i32),
+        Value::Double(n) => Some(*n as i32),
         Value::Null => Some(0),
         Value::Literal(s) if s.is_empty() => Some(0),
         Value::Literal(s) => s.parse().ok(),
@@ -157,7 +160,10 @@ mod tests {
                 "example/Page",
                 17,
                 PageSettings {
+                    script_parent: None,
                     content_type: "text/plain",
+                    buffer: 8192,
+                    auto_flush: true,
                     info: None,
                     error_page: None,
                     is_error_page: false,
@@ -165,6 +171,8 @@ mod tests {
                     session: false,
                     dynamic_page: false,
                     page_map: false,
+                    custom_tags: false,
+                    classic_tags: &Default::default(),
                     invocation: false,
                 },
                 &parts,
@@ -193,6 +201,19 @@ mod tests {
         ]);
         let expected = emit(vec![s("3"), s("a/b"), s("true"), s("😀")]);
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn narrow_numbers_but_parse_strings_as_integers() {
+        assert_eq!(index(&Value::Integer(4294967297)), Some(1));
+        assert_eq!(index(&Value::Double(-1.9)), Some(-1));
+        assert_eq!(index(&Value::Double(f64::INFINITY)), Some(i32::MAX));
+        assert_eq!(index(&Value::Double(f64::NAN)), Some(0));
+        assert_eq!(index(&s("2147483648")), None);
+        assert_eq!(index(&s("1.9")), None);
+        assert_eq!(index(&Value::Boolean(true)), None);
+        assert_eq!(index(&Value::Null), Some(0));
+        assert_eq!(index(&s("")), Some(0));
     }
 
     #[test]

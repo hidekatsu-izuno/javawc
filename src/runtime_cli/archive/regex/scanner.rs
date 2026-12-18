@@ -8,6 +8,7 @@ mod captures;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(MODULE, Import::ScannerAdvance.name(), advance::<T>)?;
+    linker.func_wrap(MODULE, Import::ScannerText.name(), description::<T>)?;
     linker.func_wrap(
         MODULE,
         Import::ScannerNumberMatch.name(),
@@ -88,6 +89,25 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         },
     )?;
     Ok(())
+}
+
+fn description<T>(
+    mut caller: Caller<'_, T>, delimiter: GuestArray, position: i32, valid:i32, flags:i32,
+    locale: wasmtime::Rooted<wasmtime::StructRef>, release: i32,
+) -> Result<GuestArray> {
+    use super::super::locale;
+    let (parts, number) = locale::decimal_symbols_locale(&mut caller, &locale, release)?;
+    let key = match number.as_deref() {
+        Some(id @ ("latn" | "arab" | "arabext" | "deva" | "thai")) => format!("scanner-{id}"),
+        _ => "scanner".to_owned(),
+    };
+    let symbols = locale::description_data(release, parts.each_ref().map(String::as_str), &key)?
+        .context("missing Scanner symbols")?;
+    let mut text: Vec<_> = "java.util.Scanner[delimiters=".encode_utf16().collect();
+    text.extend(units(&mut caller, &delimiter)?);
+    text.extend(format!("][position={position}][match valid={}][need input={}][source closed={}][skipped={}]", valid!=0, flags & 2 != 0, flags & 1 != 0, flags & 4 != 0).encode_utf16());
+    text.extend(symbols.encode_utf16());
+    super::char_array_from_slice(&mut caller, &delimiter, &text)
 }
 
 // Inspect only the freshly written part of the CharBuffer. No borrowed

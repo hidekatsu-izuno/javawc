@@ -12,20 +12,25 @@ use crate::runtime_cli::archive::{
 type Object = Rooted<StructRef>;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
-    linker.func_wrap(
-        MODULE,
-        Import::ZoneDisplayName.name(),
-        |mut caller: Caller<'_, T>,
-         location: Object,
-         chars: GuestArray,
-         release: i32,
-         style: i32| {
-            let id = String::from_utf16_lossy(&units(&mut caller, &chars)?);
-            let locale = locale::decimal_locale(&mut caller, &location)?;
-            let name = zone_name(release, &locale, &id, style as usize)?;
-            char_array(&mut caller, &chars, name.encode_utf16())
-        },
-    )?;
+    for (import, legacy) in [
+        (Import::ZoneDisplayName, false),
+        (Import::LegacyZoneDisplayName, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  location: Object,
+                  chars: GuestArray,
+                  release: i32,
+                  style: i32| {
+                let id = String::from_utf16_lossy(&units(&mut caller, &chars)?);
+                let locale = locale::decimal_locale(&mut caller, &location)?;
+                let name = zone_name(release, &locale, &id, style as usize, legacy)?;
+                char_array(&mut caller, &chars, name.encode_utf16())
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::TimeDisplayName.name(),
@@ -147,23 +152,35 @@ fn display_name(
 }
 
 // ZoneId has no instant, so its display text is the generic zone name.
-// Keep the six TextStyle columns distinct, including standalone forms.
-fn zone_name<'a>(release: i32, locale: &[String; 4], id: &'a str, style: usize) -> Result<&'a str> {
+// ZoneId has six TextStyle columns. TimeZone has short and long names for both standard and daylight time.
+fn zone_name<'a>(
+    release: i32,
+    locale: &[String; 4],
+    id: &'a str,
+    style: usize,
+    legacy: bool,
+) -> Result<&'a str> {
     use std::{
         collections::HashMap,
         io::{Cursor, Read},
         sync::OnceLock,
     };
     type Table = HashMap<&'static str, HashMap<&'static str, &'static str>>;
-    static TEXT: [OnceLock<String>; 5] = [const { OnceLock::new() }; 5];
-    static NAMES: [OnceLock<Table>; 5] = [const { OnceLock::new() }; 5];
-    if id.starts_with(['+', '-']) || id == "Z" {
+    static TEXT: [OnceLock<String>; 10] = [const { OnceLock::new() }; 10];
+    static NAMES: [OnceLock<Table>; 10] = [const { OnceLock::new() }; 10];
+    if (legacy && (id.starts_with("GMT+") || id.starts_with("GMT-")))
+        || (!legacy && (id.starts_with(['+', '-']) || id == "Z"))
+    {
         return Ok(id);
     }
-    let index = super::super::string_case::release_index(release)?;
+    let index = super::super::string_case::release_index(release)? + if legacy { 5 } else { 0 };
     let names = NAMES[index].get_or_init(|| {
         let text = TEXT[index].get_or_init(|| {
-            let bytes = include_bytes!("../../../runtime_data/zone-names.zip");
+            let bytes: &[u8] = if legacy {
+                include_bytes!("../../../runtime_data/legacy-zone-names.zip")
+            } else {
+                include_bytes!("../../../runtime_data/zone-names.zip")
+            };
             let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).expect("embedded zone names");
             let mut file = zip
                 .by_name(&release.to_string())
@@ -189,7 +206,7 @@ fn zone_name<'a>(release: i32, locale: &[String; 4], id: &'a str, style: usize) 
         .find_map(|tag| names.get(tag)?.get(id))
         .and_then(|styles| styles.split('\t').nth(style))
         .filter(|value| !value.is_empty());
-    Ok(text.unwrap_or(id))
+    Ok(text.unwrap_or(if legacy { "" } else { id }))
 }
 
 // The table groups locale tags that share the same ChronoField labels.

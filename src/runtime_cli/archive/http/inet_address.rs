@@ -14,12 +14,16 @@ use crate::runtime_cli::{
     network::{local_hostname, lookup, reverse},
 };
 
-use super::{GuestArray, char_array, payload, string};
+use super::{GuestArray, array_field, char_array, payload, string};
+use crate::runtime_cli::archive::object::Payload as _;
+use javawc::wasm::archive_runtime::{http_layout as layout, network_interface};
+use wasmtime::StructRef;
 
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    linker.func_wrap(MODULE, Import::InetAddressReachable.name(), reachable::<T>)?;
     linker.func_wrap(
         MODULE,
         Import::InetAddressCreate.name(),
@@ -27,7 +31,7 @@ pub(super) fn link<T: 'static>(
               mode: i32,
               input: Option<GuestArray>,
               template: GuestArray| {
-            let address = if mode == abi::RAW {
+            let address = if matches!(mode, abi::RAW | abi::RAW_V6) {
                 let Some(input) = input else {
                     return Ok((None, 0, abi::NO_NAME));
                 };
@@ -36,6 +40,16 @@ pub(super) fn link<T: 'static>(
                     return Ok((None, 0, abi::NO_NAME));
                 }
                 let data = payload(&mut caller, &input, 0, length)?;
+                if mode == abi::RAW_V6 {
+                    if length != 16 {
+                        return Ok((None, 0, abi::NO_NAME));
+                    }
+                    return Ok((
+                        Some(bytes_array(&mut caller, &template, &data)?),
+                        0,
+                        abi::INPUT_NAME,
+                    ));
+                }
                 from_octets(&data, 0).map(|address| (address, abi::INPUT_NAME))
             } else {
                 let name = input.map(|input| string(&mut caller, &input)).transpose()?;
@@ -144,8 +158,13 @@ pub(super) fn link<T: 'static>(
          template: GuestArray| {
             let length = input.len(&caller)? as i32;
             let octets = payload(&mut caller, &input, 0, length)?;
-            let address =
-                from_octets(&octets, scope as u32).context("invalid InetAddress record")?;
+            // A 16-byte record constructed by Inet6Address.getByAddress
+            // remains IPv6 even for an IPv4-mapped address.
+            let address = if let Ok(data) = <[u8; 16]>::try_from(octets.as_ref()) {
+                SocketAddr::V6(SocketAddrV6::new(data.into(), 0, 0, scope as u32))
+            } else {
+                from_octets(&octets, scope as u32).context("invalid InetAddress record")?
+            };
             let mut text = String::new();
             if full != 0 {
                 if let Some(name) = name {
@@ -192,6 +211,58 @@ pub(super) fn link<T: 'static>(
     Ok(())
 }
 
+fn probe_address<T>(caller: &mut Caller<'_, T>, record: &Rooted<StructRef>) -> Result<SocketAddr> {
+    let input = array_field(&mut *caller, record, layout::INET_ADDRESS_BYTES)?;
+    let len = input.len(&*caller)? as i32;
+    let bytes = payload(&mut *caller, &input, 0, len)?;
+    // An explicitly constructed Inet6Address retains IPv4-mapped octets.
+    if let Ok(raw) = <[u8; 16]>::try_from(bytes.as_ref()) {
+        let scope = record
+            .payload_field(&mut *caller, layout::INET_ADDRESS_SCOPE as usize)?
+            .unwrap_i32();
+        return Ok(SocketAddrV6::new(raw.into(), 0, 0, scope as u32).into());
+    }
+    from_octets(&bytes, 0).context("invalid reachability address")
+}
+
+fn reachable<T>(
+    mut caller: Caller<'_, T>,
+    record: Rooted<StructRef>,
+    interface: Option<Rooted<StructRef>>,
+    ttl: i32,
+    timeout: i32,
+) -> Result<i32> {
+    let destination = probe_address(&mut caller, &record)?;
+    let mut source = None;
+    if let Some(interface) = interface {
+        // Use the addresses captured by this Java interface, in enumeration order.
+        let addresses = array_field(&mut caller, &interface, network_interface::ADDRESSES)?;
+        for index in 0..addresses.len(&caller)? {
+            let value = addresses.get(&mut caller, index)?;
+            let item = value
+                .anyref()
+                .flatten()
+                .context("missing interface address")?
+                .as_struct(&caller)?
+                .context("invalid interface address")?;
+            let address = probe_address(&mut caller, &item)?;
+            if address.is_ipv4() == destination.is_ipv4() {
+                source = Some(address);
+                break;
+            }
+        }
+        if source.is_none() {
+            return Ok(0);
+        }
+    }
+    Ok(crate::runtime_cli::network::probe(
+        destination,
+        source,
+        ttl,
+        timeout,
+    ))
+}
+
 fn make_record<T>(
     caller: &mut Caller<'_, T>,
     template: &GuestArray,
@@ -223,6 +294,43 @@ fn resolve_named(name: Option<String>, mode: i32, runtime: &Runtime) -> (Vec<Soc
     let Some(name) = name else {
         return (Vec::new(), abi::NO_NAME);
     };
+    if matches!(mode, abi::POSIX_V4 | abi::LITERAL_V4) {
+        return (
+            ipv4(&name, mode == abi::POSIX_V4).into_iter().collect(),
+            abi::NO_NAME,
+        );
+    }
+    if mode == abi::LITERAL_V6 && !name.contains(':') {
+        return (Vec::new(), abi::NO_NAME);
+    }
+    if matches!(mode, abi::LITERAL | abi::LITERAL_V6) && name.contains(':') {
+        let host = unbracket(&name).unwrap_or(&name);
+        if let Some((ip, zone)) = host.split_once('%') {
+            let Ok(ip) = ip.parse::<Ipv6Addr>() else {
+                return (Vec::new(), abi::NO_NAME);
+            };
+            if zone.is_empty() || ip.to_ipv4_mapped().is_some() {
+                return (Vec::new(), abi::NO_NAME);
+            }
+            let (scope, kind) = if zone.bytes().all(|b| b.is_ascii_digit()) {
+                let Ok(id) = zone.parse::<i32>() else {
+                    return (Vec::new(), abi::NO_NAME);
+                };
+                (
+                    id as u32,
+                    if id == 0 {
+                        abi::ZERO_SCOPE
+                    } else {
+                        abi::NO_NAME
+                    },
+                )
+            } else {
+                // The guest resolves the name against its NetworkInterface snapshot.
+                (0, abi::NAMED_SCOPE)
+            };
+            return (vec![SocketAddrV6::new(ip, 0, 0, scope).into()], kind);
+        }
+    }
     if let Some(address) = literal(&name) {
         (vec![address], abi::NO_NAME)
     } else if mode == abi::LOOKUP && !name.contains(['[', ']']) {
@@ -286,14 +394,29 @@ fn literal(host: &str) -> Option<SocketAddr> {
         let ip = text.parse::<Ipv6Addr>().ok()?;
         return from_octets(&ip.octets(), scope);
     }
+    ipv4(host, false)
+}
+
+// Java accepts one to four components. The last consumes all remaining bits.
+fn ipv4(host: &str, posix: bool) -> Option<SocketAddr> {
+    if !posix && host.len() > 15 {
+        return None;
+    }
     let mut parts = host.split('.').peekable();
     let mut address = 0;
     let mut remaining = 32;
     while let Some(part) = parts.next() {
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        let (digits, radix) = if posix && (part.starts_with("0x") || part.starts_with("0X")) {
+            (&part[2..], 16)
+        } else if posix && part.starts_with('0') {
+            (part, 8)
+        } else {
+            (part, 10)
+        };
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
-        let part = part.parse::<u32>().ok()?;
+        let part = u32::from_str_radix(digits, radix).ok()?;
         if parts.peek().is_none() {
             if remaining == 32 || part < 1 << remaining {
                 return Some(SocketAddrV4::new((address | part).into(), 0).into());

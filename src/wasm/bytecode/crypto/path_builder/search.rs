@@ -147,7 +147,7 @@ pub(super) fn emit<R: Read + Seek>(
         W::End,
         W::LocalSet(TIME),
     ]);
-    let search = linker.import(Import::CertificatePathBuild);
+    let search = linker.import(Import::CertificatePathNext);
     code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -168,6 +168,10 @@ pub(super) fn emit<R: Read + Seek>(
         W::LocalGet(TIME),
         W::I32Const(0),
         W::ArrayNewDefault(arrays.indexes),
+    ]);
+    let spi = instance(Class::PkixBuilderSpi, linker);
+    field(spi, 0, 0, code);
+    code.extend([
         W::Call(search),
         W::LocalTee(INDICES),
         W::RefIsNull,
@@ -175,6 +179,10 @@ pub(super) fn emit<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     result::try_path(caller, &arrays, linker, code)?;
+    // A Java validator can reject an OpenSSL candidate. A JSSE search
+    // retains its cursor, so ask for the next path for this same target.
+    field(spi, 0, 0, code);
+    code.extend([W::RefIsNull, W::I32Eqz, W::BrIf(1)]);
     code.extend([
         W::End,
         W::LocalGet(TARGET_INDEX),

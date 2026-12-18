@@ -116,17 +116,25 @@ pub(super) fn locate(
     error: &StructuredError,
     parsed: &[Span],
     source: &[Span],
-) -> (Point, Option<Ids>) {
+) -> (Point, Option<Ids>, usize) {
     use ValidationErrorType::*;
     let point = position(error.line(), error.column());
     let Ok(mut index) = parsed.binary_search_by_key(&point, |s| s.parser) else {
-        return (if source.is_empty() { point } else { (-1, -1) }, None);
+        return (
+            if source.is_empty() { point } else { (-1, -1) },
+            None,
+            usize::MAX,
+        );
     };
     let closing = matches!(
         error.error_type,
         InvalidTextContent | MissingRequiredElement | TooFewOccurrences | FacetViolation
     ) || (error.error_type == InvalidContent
-        && error.message.starts_with("invalid content for element"));
+        && (error.message.starts_with("invalid content for element")
+            || (!source.is_empty()
+                && error
+                    .message
+                    .ends_with(" has element-only content but contains text"))));
     if closing && let Some(name) = &error.node_name {
         // For end-tag checks fastxml has already popped the failing
         // element. Its path denotes the parent while the line and column
@@ -156,6 +164,7 @@ pub(super) fn locate(
     (
         if closing { span.end } else { span.start },
         span.ids(closing),
+        index,
     )
 }
 

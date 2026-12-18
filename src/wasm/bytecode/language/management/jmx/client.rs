@@ -457,6 +457,7 @@ fn invoke<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Ve
                 "(Ljavax/management/ObjectName;Ljava/lang/String;)Ljava/lang/Object;",
                 l,
             )?));
+            mapped_result(id, TEMP, l, c)?;
         }
         c.extend([Return, End]);
     }
@@ -495,6 +496,7 @@ fn invoke<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Ve
         l,
     )?;
     c.extend([LocalGet(NAME), LocalGet(3), LocalGet(TEMP), Call(invoke)]);
+    mapped_result(id, TEMP, l, c)?;
     Ok(vec![
         PAYLOAD,
         PAYLOAD,
@@ -503,4 +505,32 @@ fn invoke<R: Read + Seek>(id: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Ve
         ValType::I32,
         ValType::I32,
     ])
+}
+
+// The MXBean mapping depends on the declared generic type, including empty
+// containers. Standard MBean proxies always return the original value.
+fn mapped_result<R: Read + Seek>(
+    id: u32,
+    temp: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    c.push(LocalSet(temp));
+    field(id, 2, 0, c);
+    c.extend([
+        If(BlockType::Result(PAYLOAD)),
+        LocalGet(temp),
+        LocalGet(2),
+        Call(virtual_call(
+            Builtin::Method,
+            "getGenericReturnType",
+            "()Ljava/lang/reflect/Type;",
+            l,
+        )?),
+        Call(l.from_open_value_helper()),
+        Else,
+        LocalGet(temp),
+        End,
+    ]);
+    Ok(())
 }

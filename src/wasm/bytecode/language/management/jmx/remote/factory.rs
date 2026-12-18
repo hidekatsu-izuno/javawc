@@ -225,7 +225,13 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn check_keys<R: Read +
         W::If(BlockType::Empty),
         W::Call(word("Attributes contain key that is not a string: ", l)),
         W::LocalGet(tmp),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(word("null", l)),
+        W::Else,
+        W::LocalGet(tmp),
         W::Call(l.object_to_string()?),
+        W::End,
         W::Call(l.concatenate_strings(2)),
         W::LocalSet(tmp),
     ]);

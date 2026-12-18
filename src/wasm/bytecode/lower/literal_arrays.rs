@@ -43,6 +43,18 @@ pub(super) fn proxy_interfaces<'a>(
             // Keep the ordered pair for literal interfaces in standalone images.
             if let [
                 (_, Op::ClassLiteral { name, .. }),
+                (_, Op::Call { kind: CallKind::Static, method, .. }), ..
+            ] = &block[index..]
+                && method.class == "java/lang/management/ManagementFactory"
+                && (method.name == "newPlatformMXBeanProxy"
+                    || (matches!(method.name.as_str(), "getPlatformMXBean" | "getPlatformMXBeans")
+                        && method.descriptor.starts_with("(Ljavax/management/MBeanServerConnection;")))
+            {
+                lists.push((vec![name.as_str()], None));
+                lists.push((vec![name.as_str(), "javax/management/NotificationEmitter"], None));
+            }
+            if let [
+                (_, Op::ClassLiteral { name, .. }),
                 (_, flag @ (Op::Constant(Number::Int(_)) | Op::Load(Value::Int, _))),
                 (_, Op::Call { kind: CallKind::Static, method, .. }), ..
             ] = &block[index..]
@@ -185,7 +197,7 @@ fn class_initializer(instructions: &[(usize, Op)]) -> Option<Vec<&str>> {
         .collect()
 }
 
-fn class_array(instructions: &[(usize, Op)]) -> Option<Vec<&Op>> {
+pub(super) fn class_array(instructions: &[(usize, Op)]) -> Option<Vec<&Op>> {
     let [
         (_, Op::Constant(Number::Int(count))),
         (_, Op::NewReferenceArray { component, .. }),

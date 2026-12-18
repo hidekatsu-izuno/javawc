@@ -1,5 +1,8 @@
 //! Managed TimeZone instances with independently cloneable native rules.
 
+mod display;
+mod simple;
+
 use std::io::{Read, Seek};
 
 use anyhow::Result;
@@ -36,10 +39,11 @@ const DATA: wasm_encoder::HeapType = RefType::EXTERNREF.heap_type;
 pub(super) enum Class {
     Zone,
     Info,
+    Simple,
 }
 
 impl Class {
-    pub(super) const ALL: [Self; 2] = [Self::Zone, Self::Info];
+    pub(super) const ALL: [Self; 3] = [Self::Zone, Self::Info, Self::Simple];
 
     pub fn builtin(self) -> Builtin {
         Builtin::LegacyTimeZone(self)
@@ -49,13 +53,14 @@ impl Class {
         match self {
             Self::Zone => "java/util/TimeZone",
             Self::Info => "sun/util/calendar/ZoneInfo",
+            Self::Simple => "java/util/SimpleTimeZone",
         }
     }
 
     pub fn parent(self) -> Builtin {
         match self {
             Self::Zone => Builtin::Object,
-            Self::Info => Self::Zone.builtin(),
+            Self::Info | Self::Simple => Self::Zone.builtin(),
         }
     }
 
@@ -66,7 +71,7 @@ impl Class {
     pub fn fields(self) -> &'static [ValType] {
         match self {
             Self::Zone => &[PAYLOAD, EXTERN],
-            Self::Info => &[],
+            Self::Info | Self::Simple => &[],
         }
     }
 }
@@ -74,6 +79,9 @@ impl Class {
 #[derive(Clone, Copy)]
 pub(super) enum Method {
     Constructor,
+    Rule(i32, u32),
+    InfoText,
+    Description,
     Abstract,
     Create(i32),
     Available { filtered: bool, stream: bool },
@@ -81,6 +89,7 @@ pub(super) enum Method {
     Id,
     SetId,
     ToZoneId,
+    Display { styled: bool, locale: bool },
     Query(i32),
     LocalOffset,
     BaseOffset,
@@ -92,6 +101,8 @@ pub(super) enum Method {
 }
 
 use Class::*;
+use display::FULL;
+use abi::simple as op;
 
 impl Method {
     runtime_methods! {
@@ -105,6 +116,8 @@ impl Method {
             Self::Available { filtered: desc.starts_with("(I)"), stream: true },
         (Zone, "getDefault", ZONE) => Self::Create(abi::DEFAULT),
         (Zone, "setDefault", "(Ljava/util/TimeZone;)V") => Self::SetDefault,
+        (Zone, "getDisplayName", TEXT | "(Ljava/util/Locale;)Ljava/lang/String;" | "(ZI)Ljava/lang/String;" | FULL) =>
+            Self::Display { styled: desc.starts_with("(ZI"), locale: desc.contains("Ljava/util/Locale;") },
         (Zone, "getID", TEXT) => Self::Id,
         (Zone, "setID", "(Ljava/lang/String;)V") => Self::SetId,
         (Zone, "toZoneId", ZONE_ID) => Self::ToZoneId,
@@ -116,24 +129,41 @@ impl Method {
         (Zone, "inDaylightTime", DST) => Self::Abstract,
         (Zone, "observesDaylightTime", "()Z") => Self::BaseObserves,
         (Zone, "getDSTSavings", "()I") => Self::BaseSavings,
-        (Zone | Info, "clone", "()Ljava/lang/Object;") => Self::Clone,
-        (Zone | Info, "hasSameRules", "(Ljava/util/TimeZone;)Z") => Self::SameRules(class == Info),
-        (Info, "getOffset", "(J)I") => Self::Query(abi::OFFSET),
-        (Info, "getOffset", LOCAL_OFFSET) => Self::LocalOffset,
-        (Info, "getRawOffset", "()I") => Self::Query(abi::RAW),
-        (Info, "setRawOffset", "(I)V") => Self::Query(abi::SET_RAW),
-        (Info, "useDaylightTime", "()Z") => Self::Query(abi::USES_DAYLIGHT),
-        (Info, "observesDaylightTime", "()Z") => Self::Query(abi::OBSERVES_DAYLIGHT),
-        (Info, "inDaylightTime", DST) => Self::Query(abi::IN_DAYLIGHT),
-        (Info, "getDSTSavings", "()I") => Self::Query(abi::SAVINGS),
+        (Simple, "<init>", "(ILjava/lang/String;)V") => Self::Rule(op::INIT, 0),
+        (Simple, "<init>", "(ILjava/lang/String;IIIIIIII)V") => Self::Rule(op::INIT, 8),
+        (Simple, "<init>", "(ILjava/lang/String;IIIIIIIII)V") => Self::Rule(op::INIT, 9),
+        (Simple, "<init>", "(ILjava/lang/String;IIIIIIIIIII)V") => Self::Rule(op::INIT, 11),
+        (Simple, "setStartRule", "(III)V") => Self::Rule(op::START, 3),
+        (Simple, "setStartRule", "(IIII)V") => Self::Rule(op::START, 4),
+        (Simple, "setStartRule", "(IIIIZ)V") => Self::Rule(op::START, 5),
+        (Simple, "setEndRule", "(III)V") => Self::Rule(op::END, 3),
+        (Simple, "setEndRule", "(IIII)V") => Self::Rule(op::END, 4),
+        (Simple, "setEndRule", "(IIIIZ)V") => Self::Rule(op::END, 5),
+        (Simple, "setStartYear", "(I)V") => Self::Rule(op::YEAR, 1),
+        (Simple, "setDSTSavings", "(I)V") => Self::Rule(op::SAVINGS, 1),
+        (Simple, "toString", TEXT) => Self::Description,
+        (Simple, "hashCode", "()I") => Self::Query(abi::SIMPLE_HASH),
+        (Zone | Info | Simple, "clone", "()Ljava/lang/Object;") => Self::Clone,
+        (Zone | Info | Simple, "hasSameRules", "(Ljava/util/TimeZone;)Z") => Self::SameRules(class != Zone),
+        (Info | Simple, "getOffset", "(J)I") => Self::Query(abi::OFFSET),
+        (Info | Simple, "getOffset", LOCAL_OFFSET) => Self::LocalOffset,
+        (Info | Simple, "getRawOffset", "()I") => Self::Query(abi::RAW),
+        (Info | Simple, "setRawOffset", "(I)V") => Self::Query(abi::SET_RAW),
+        (Info | Simple, "useDaylightTime", "()Z") => Self::Query(abi::USES_DAYLIGHT),
+        (Info | Simple, "observesDaylightTime", "()Z") => Self::Query(abi::OBSERVES_DAYLIGHT),
+        (Info | Simple, "inDaylightTime", DST) => Self::Query(abi::IN_DAYLIGHT),
+        (Info | Simple, "getDSTSavings", "()I") => Self::Query(abi::SAVINGS),
+        (Info, "toString", TEXT) => Self::InfoText,
         (Info, "hashCode", "()I") => Self::Query(abi::RAW),
-        (Info, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (Info | Simple, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
     }
 
     pub fn access(self) -> u16 {
         PUBLIC
             | match self {
                 Self::Create(_) | Self::SetDefault | Self::Available { .. } => STATIC,
+                Self::Display { styled: true, locale: true } => 0,
+                Self::Display { .. } => crate::java::classfile::FINAL,
                 Self::Abstract => ABSTRACT,
                 _ => 0,
             }
@@ -147,6 +177,21 @@ impl Method {
     ) -> Result<Body> {
         let locals = match self {
             Self::Constructor => Vec::new(),
+            Self::Rule(op, count) => simple::rule(op, count, linker, &mut code)?,
+            Self::InfoText => {
+                handle(0, linker, &mut code);
+                code.extend([
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::I32Const(0), W::ArrayNewDefault(linker.classes.load("[C")?),
+                    W::Call(linker.import(Import::ZoneInfoText)),
+                    W::StructNew(linker.runtime_string()),
+                ]);
+                Vec::new()
+            }
+            Self::Description => {
+                simple::description(linker, &mut code)?;
+                Vec::new()
+            }
             Self::Abstract => {
                 code.push(W::Unreachable);
                 Vec::new()
@@ -185,6 +230,9 @@ impl Method {
                     W::Call(linker.import(Import::LegacyZoneSetDefault)),
                 ]);
                 Vec::new()
+            }
+            Self::Display { styled, locale } => {
+                display::emit(class, styled, locale, linker, &mut code)?
             }
             Self::Id => {
                 field(class, ID, 0, &mut code);
@@ -240,6 +288,7 @@ impl Method {
                 code.push(W::I32Const(op));
                 match op {
                     abi::OFFSET => code.push(W::LocalGet(1)),
+                    abi::SIMPLE_HASH => code.push(W::I64Const(i64::from(linker.classes.target_release()))),
                     abi::SET_RAW => code.extend([W::LocalGet(1), W::I64ExtendI32S]),
                     abi::IN_DAYLIGHT => {
                         nonnull(1, linker, &mut code);
@@ -277,6 +326,7 @@ impl Method {
                     W::Call(raw),
                     W::LocalGet(0),
                     W::LocalGet(1),
+                    crate::wasm::bytecode::date::EMPTY_PENDING,
                     W::StructNew(date),
                     W::Call(daylight),
                     W::If(BlockType::Result(ValType::I32)),
@@ -307,6 +357,7 @@ impl Method {
                         W::LocalGet(0),
                         W::I32Const(0),
                         W::Call(linker.import(Import::SystemTime)),
+                        crate::wasm::bytecode::date::EMPTY_PENDING,
                         W::StructNew(date),
                         W::Call(daylight),
                     ]);
@@ -342,6 +393,17 @@ impl Method {
                 vec![PAYLOAD]
             }
             Self::SameRules(known) => {
+                if linker.classes.builtin(class) == Some(Simple.builtin()) {
+                    code.extend([
+                        W::LocalGet(1),
+                        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(class)),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::I32Const(0),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
                 same_rules(known, linker, &mut code)?;
                 Vec::new()
             }
@@ -493,6 +555,30 @@ fn create<R: Read + Seek>(
         W::Call(linker.import(Import::LegacyZoneNew)),
         W::LocalSet(local),
         W::StructNew(linker.runtime_string()),
+    ]);
+    if mode == abi::DEFAULT {
+        code.extend([
+            W::LocalGet(local),
+            W::RefAsNonNull,
+            W::I32Const(abi::IS_SIMPLE),
+            W::I64Const(0),
+            W::Call(linker.import(Import::LegacyZoneOp)),
+            W::LocalSet(local + 1),
+            W::LocalSet(local + 2),
+            W::LocalGet(local + 1),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(local + 2),
+            W::LocalGet(local),
+            W::StructNew(linker.builtin_instance(Simple.builtin())),
+            W::Else,
+            W::LocalGet(local + 2),
+            W::LocalGet(local),
+            W::StructNew(linker.builtin_instance(Info.builtin())),
+            W::End,
+        ]);
+        return Ok(vec![EXTERN, ValType::I32, PAYLOAD]);
+    }
+    code.extend([
         W::LocalGet(local),
         W::StructNew(linker.builtin_instance(Info.builtin())),
     ]);

@@ -1,0 +1,13 @@
+<validation-config xmlns="https://jakarta.ee/xml/ns/validation/configuration" version="3.1">
+  <message-interpolator>ValidationXmlProbe$Text</message-interpolator>
+  <constraint-validator-factory>ValidationXmlProbe$Validators</constraint-validator-factory>
+  <parameter-name-provider>ValidationXmlProbe$Names</parameter-name-provider>
+  <clock-provider>ValidationXmlProbe$Fixed</clock-provider>
+  <value-extractor>ValidationXmlProbe$Reader</value-extractor>
+  <executable-validation enabled="false">
+    <default-validated-executable-types>
+      <executable-type>ALL</executable-type>
+    </default-validated-executable-types>
+  </executable-validation>
+  <property name="sample">A &amp; B</property>
+</validation-config>

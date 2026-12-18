@@ -111,6 +111,7 @@ pub(super) struct Runtime {
     arguments: Vec<Vec<u16>>,
     assertions: assertions::Launch,
     properties: HashMap<String, String>,
+    exception_details: Option<ExceptionDetails>,
     bundle_encoding: std::sync::OnceLock<Option<String>>,
     legacy_range_suffixes: HashMap<&'static str, String>,
     property_overrides: HashMap<Vec<u16>, Option<Vec<u16>>>,
@@ -133,6 +134,7 @@ pub(super) struct Runtime {
     url_mime_types: std::sync::OnceLock<Option<Box<HashMap<String, String>>>>,
     user_mime_types: std::sync::OnceLock<HashMap<String, String>>,
     preferences: filesystem::PreferencesStore,
+    keytab_config: std::sync::OnceLock<kerberos::KeyTabConfig>,
     delete_on_exit: filesystem::PendingDeletions,
     nio_sockets: Option<Box<super::datagrams::Datagrams>>,
     pub(super) finalizers: super::finalization::Finalizers,
@@ -147,6 +149,7 @@ pub(super) struct Runtime {
     interned_strings: string_intern::InternedStrings,
     jar_url_cache: filesystem::JarUrlCache,
     print_error: [bool; 2],
+    output_closed: [bool; 2],
     stages: stages::Stages,
     uploads: http::upload::Uploads,
     http_headers: http::request_headers::Settings,
@@ -155,6 +158,7 @@ pub(super) struct Runtime {
     http_buffer_size: Option<i32>,
     http_retry_limit: Option<usize>,
     url_redirect_limit: Option<i32>,
+    url_allow_restricted_headers: Option<bool>,
     http_retry_all_methods: Option<bool>,
     http_retry_connect: Option<bool>,
     http_interim_limit: Option<u32>,
@@ -222,7 +226,32 @@ pub(super) fn launch_properties(environment: &[(String, String)]) -> HashMap<Str
         .collect()
 }
 
+#[derive(Clone, Copy, Default)]
+struct ExceptionDetails {
+    non_socket: bool,
+    user: bool,
+}
+
 impl Runtime {
+    // JDK 25 initializes all exception disclosure categories together.
+    // Keep that snapshot local to the guest, including across dynamic images.
+    fn exception_details(&mut self) -> ExceptionDetails {
+        *self.exception_details.get_or_insert_with(|| {
+            let property = self
+                .properties
+                .get("jdk.includeInExceptions")
+                .map_or("hostInfoExclSocket", String::as_str);
+            let mut details = ExceptionDetails::default();
+            for token in property.split(',') {
+                let token = token.trim_matches(|c| c <= ' ');
+                details.non_socket |= token.eq_ignore_ascii_case("hostInfo")
+                    || token.eq_ignore_ascii_case("hostInfoExclSocket");
+                details.user |= token.eq_ignore_ascii_case("userInfo");
+            }
+            details
+        })
+    }
+
     pub fn new(
         arguments: &[OsString],
         environment: &[(String, String)],
@@ -286,11 +315,17 @@ impl Runtime {
                 }
                 // Older artifacts already prepend their defaults in Wasm.
                 if !section.data().is_empty() {
-                    let defaults = javawc::java::binary_archive::boot_arguments(
+                    let (defaults, startup) = javawc::java::binary_archive::boot_launch(
                         section.data(),
                         &mut self.properties,
                         &self.environment,
                     )?;
+                    for (key, value) in startup {
+                        self.environment.insert(
+                            format!("{}{key}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX),
+                            value,
+                        );
+                    }
                     self.arguments.splice(
                         ..0,
                         defaults.into_iter().map(|s| s.encode_utf16().collect()),
@@ -415,6 +450,10 @@ impl Runtime {
         line: bool,
     ) -> Result<()> {
         ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+        if self.output_closed[stream as usize - 1] {
+            self.print_error[stream as usize - 1] = true;
+            return Ok(());
+        }
         if self.command_stream_detached(stream as usize) {
             return Ok(());
         }
@@ -567,7 +606,7 @@ pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
         |l, r, _, _| decoder::link(l, r),
         |l, r, _, _| form_url::link(l, r),
         |l, _, _, _| stream_tokenizer::link(l),
-        |l, r, _, _| filesystem::link(l, r),
+        |l, r, w, _| filesystem::link(l, r, w),
         |l, r, _, _| super::datagrams::archive::link(l, move |value| r(value).nio_sockets()),
         |l, r, _, _| super::datagrams::tcp::archive::link(l, move |value| r(value).nio_sockets()),
         |l, _, _, _| floating_parse::link(l),
@@ -576,7 +615,7 @@ pub(super) const fn services<T: 'static>() -> &'static [Service<T>] {
         |l, _, _, _| integer_parse::link(l),
         |l, r, _, _| stages::link(l, r),
         |l, _, _, _| base64::link(l),
-        |l, _, _, _| kerberos::link(l),
+        |l, r, _, _| kerberos::link(l, r),
         |l, _, _, _| catalog::link(l),
         |l, _, _, _| sasl::link(l),
         |l, r, _, _| structured::link(l, r),
@@ -703,6 +742,15 @@ pub(super) fn link_base<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::SystemOutputClose.name(),
+        move |mut caller: Caller<'_, T>, stream: i32| -> Result<()> {
+            ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
+            runtime(caller.data_mut()).output_closed[stream as usize - 1] = true;
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::PrintBytes.name(),
         move |mut caller: Caller<'_, T>,
               stream: i32,
@@ -710,7 +758,12 @@ pub(super) fn link_base<T: 'static>(
               start: i32,
               len: i32| {
             ensure!(matches!(stream, 1 | 2), "invalid Java standard stream");
-            if runtime(caller.data_mut()).command_stream_detached(stream as usize) {
+            let state = runtime(caller.data_mut());
+            if state.output_closed[stream as usize - 1] {
+                state.print_error[stream as usize - 1] = true;
+                return Ok(());
+            }
+            if state.command_stream_detached(stream as usize) {
                 return Ok(());
             }
             let mut failed = false;

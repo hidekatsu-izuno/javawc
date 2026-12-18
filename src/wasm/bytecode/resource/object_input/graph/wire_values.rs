@@ -93,7 +93,6 @@ pub(super) fn bind<R: Read + Seek>(
         wire,
         0,
         "Serializable incompatible with Externalizable",
-        message,
         linker,
         &mut code,
     );
@@ -315,21 +314,14 @@ pub(super) fn check_object<R: Read + Seek>(
 ) -> Result<()> {
     field(wire, FLAGS, descriptor, code);
     code.extend([W::I32Const(ENUM), W::I32And, W::If(BlockType::Empty)]);
-    class_error(wire, descriptor, "enum type", scratch, linker, code);
+    class_error(wire, descriptor, "enum type", linker, code);
     code.push(W::End);
     let class = linker.builtin_instance(Builtin::Class);
     field(wire, MIRROR, descriptor, code);
     code.push(W::LocalSet(scratch));
     field(class, lookup::RANK, scratch, code);
     code.push(W::If(BlockType::Empty));
-    class_error(
-        wire,
-        descriptor,
-        "no valid constructor",
-        scratch,
-        linker,
-        code,
-    );
+    class_error(wire, descriptor, "no valid constructor", linker, code);
     code.push(W::End);
 
     field(wire, FLAGS, descriptor, code);
@@ -338,7 +330,6 @@ pub(super) fn check_object<R: Read + Seek>(
         wire,
         descriptor,
         "class invalid for deserialization",
-        scratch,
         linker,
         code,
     );
@@ -349,7 +340,6 @@ pub(super) fn check_object<R: Read + Seek>(
         wire,
         descriptor,
         "class invalid for deserialization",
-        scratch,
         linker,
         code,
     );
@@ -361,12 +351,17 @@ fn class_error<R: Read + Seek>(
     wire: u32,
     descriptor: u32,
     reason: &str,
-    scratch: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    allocation::creation_message(wire, descriptor, reason, scratch, linker, code);
-    exceptions::throw_new_with_message(linker.exception(INVALID_CLASS), W::LocalGet(scratch), code);
+    allocation::invalid_class(
+        wire,
+        descriptor,
+        null(),
+        W::Call(concat::word(reason, linker)),
+        linker,
+        code,
+    );
 }
 
 pub(super) fn enum_header_error<R: Read + Seek>(
@@ -378,11 +373,10 @@ pub(super) fn enum_header_error<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    field(wire, NAME, descriptor, code);
     if let Some(count) = count {
         code.extend([
             W::Call(concat::word(
-                "; enum descriptor has non-zero field count: ",
+                "enum descriptor has non-zero field count: ",
                 linker,
             )),
             W::LocalGet(count),
@@ -391,14 +385,14 @@ pub(super) fn enum_header_error<R: Read + Seek>(
         ]);
     } else {
         code.push(W::Call(concat::word(
-            "; enum descriptor has non-zero serialVersionUID: ",
+            "enum descriptor has non-zero serialVersionUID: ",
             linker,
         )));
         field(wire, UID, descriptor, code);
         code.push(W::Call(number(stream, true, linker)?));
     }
-    code.extend([W::Call(linker.concatenate_strings(3)), W::LocalSet(scratch)]);
-    exceptions::throw_new_with_message(linker.exception(INVALID_CLASS), W::LocalGet(scratch), code);
+    code.extend([W::Call(linker.concatenate_strings(2)), W::LocalSet(scratch)]);
+    allocation::invalid_class(wire, descriptor, null(), W::LocalGet(scratch), linker, code);
     Ok(())
 }
 
@@ -422,7 +416,13 @@ fn enum_class_error<R: Read + Seek>(
         W::Call(linker.concatenate_strings(5)),
         W::LocalSet(scratch),
     ]);
-    exceptions::throw_new_with_message(linker.exception(INVALID_CLASS), W::LocalGet(scratch), code);
+    exceptions::throw_with_field(
+        linker.exception(INVALID_CLASS),
+        null(),
+        W::LocalGet(scratch),
+        |c| c.push(null()),
+        code,
+    );
     Ok(())
 }
 

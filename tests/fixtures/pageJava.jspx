@@ -1,0 +1,7 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <jsp:declaration>private String prefix; public void jspInit() { prefix = "init"; }</jsp:declaration>
+  <jsp:scriptlet>String name = request.getParameter("q");</jsp:scriptlet>
+  <jsp:text>value=</jsp:text><jsp:expression>prefix + name</jsp:expression>
+</jsp:root>

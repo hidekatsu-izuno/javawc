@@ -7,6 +7,8 @@ use native::launch as aot_cache;
 pub(crate) mod native;
 mod archive;
 mod binary_servlet;
+#[cfg(feature = "compiler")]
+pub(super) mod browser;
 mod checksum;
 mod component_host;
 mod container_metrics;
@@ -64,8 +66,9 @@ pub(super) fn is_assertion_switch(option: &str) -> bool {
 const RUNTIME_HELP: &str = "\
 Usage: javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--module NAME=PATH] [--invoke EXPORT] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] [--https-redirect-origin https://HOST[:PORT]] [--tls-cert PEM_CHAIN --tls-key PEM_KEY] <deployment.wasm>
 Use --config FILE to load command options from jwc.config.json.
+For --main-class and --applet-class artifacts, run is headless and serve provides the browser display.
 
 Use --keep-assertions to retain Java assertions when running a JAR or WAR.
 Assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
@@ -223,8 +226,8 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
                         .ok_or("--handler requires a component export name")?,
                 );
             }
-            Some("--addr") if action == "serve" && addr.is_none() => {
-                addr = Some(args.next().ok_or("--addr requires an address")?);
+            Some(option) if action == "serve" && is_listen_option(option) => {
+                parse_listen(option, &mut args, &mut addr)?;
             }
             Some("--context-path") if action == "serve" && context_path.is_none() => {
                 let value = args
@@ -454,6 +457,18 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         );
     } else if action == "serve" {
         let bytes = read(&module)?;
+        if let Some(entry) = browser::entry(&bytes).map_err(|e| e.to_string())? {
+            if !preloads.is_empty() || max_locales.is_some() || context_path.is_some()
+                || tls_paths.is_some() || https_redirect.is_some() || realm.is_some()
+            {
+                return Err("browser display does not support Servlet, TLS or split-module options".into());
+            }
+            launch_properties(javawc::wasm::uses_vm_launch_properties(&bytes), &mut environment);
+            let cache = open_cache();
+            return browser::serve(
+                bytes, module, entry, addr.as_deref(), directories, environment, cache,
+            ).map(|()| ExitCode::SUCCESS).map_err(|e| format!("browser display: {e:#}"));
+        }
         let libraries =
             split::Libraries::open(&bytes, &module, &preloads).map_err(|e| format!("{e:#}"))?;
         if !preloads.is_empty() && libraries.is_empty() {
@@ -558,6 +573,9 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
         }
     } else {
         let core = read(&module)?;
+        if browser::entry(&core).map_err(|e| e.to_string())?.is_some() {
+            browser::headless(&mut environment, true);
+        }
         let mut inputs = core_host::Preloads::new(&preloads);
         let (needs_runtime, needs_launch_properties) = inputs.inspect(&core);
         launch_properties(needs_launch_properties, &mut environment);
@@ -588,6 +606,7 @@ pub fn run(action: &str, mut args: impl Iterator<Item = OsString>) -> Result<Exi
     // Prefix relative filenames so even a leading '-' can't be read as a
     // Wasmtime option, and leave all guest arguments after the input path.
     if let Some(addr) = addr {
+        // The external Wasmtime CLI uses --addr for JavaWC's --listen.
         command.arg("--addr").arg(addr);
     }
     for (name, value) in &environment {
@@ -662,6 +681,30 @@ fn archive_engine(scheduler: bool, java_traces: bool) -> anyhow::Result<wasmtime
         config.wasm_backtrace_max_frames(std::num::NonZeroUsize::new(4096));
     }
     wasmtime::Engine::new(&config).map_err(Into::into)
+}
+
+pub(super) fn is_listen_option(option: &str) -> bool {
+    option == "--listen" || option.starts_with("--listen=")
+}
+
+fn parse_listen(
+    option: &str,
+    args: &mut impl Iterator<Item = OsString>,
+    addr: &mut Option<OsString>,
+) -> Result<(), String> {
+    if addr.is_some() {
+        return Err("specify --listen only once".into());
+    }
+    let value = option
+        .strip_prefix("--listen=")
+        .map(OsString::from)
+        .or_else(|| args.next());
+    *addr = Some(
+        value
+            .filter(|s| !s.is_empty() && !s.as_encoded_bytes().starts_with(b"-"))
+            .ok_or("--listen requires an address")?,
+    );
+    Ok(())
 }
 
 fn parse_max_locales(value: Option<std::ffi::OsString>) -> Result<i32, String> {

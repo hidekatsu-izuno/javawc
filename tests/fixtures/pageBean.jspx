@@ -1,0 +1,13 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:c="jakarta.tags.core" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <jsp:useBean id="item" class="fixture.PageBean">
+    <jsp:setProperty name="item" property="count" value="5"/>
+    <jsp:setProperty name="item" property="label" value="${param.q}"/>
+  </jsp:useBean>
+  <c:set var="saved" value="${item}" scope="request"/>
+  <jsp:useBean id="saved" scope="request" type="fixture.PageBean"/>
+  <jsp:getProperty name="saved" property="label"/>
+  <jsp:text>:</jsp:text>
+  <jsp:getProperty name="item" property="count"/>
+</jsp:root>

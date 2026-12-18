@@ -6,6 +6,7 @@ import jakarta.enterprise.inject.Default;
 import jakarta.enterprise.inject.Instance;
 import jakarta.enterprise.inject.Produces;
 import jakarta.enterprise.inject.Typed;
+import jakarta.enterprise.inject.spi.BeanManager;
 import jakarta.enterprise.util.AnnotationLiteral;
 import jakarta.enterprise.util.TypeLiteral;
 import jakarta.inject.Inject;
@@ -53,9 +54,17 @@ public class ServletCdiInstanceSelectionProbe extends HttpServlet {
     }
 
     @Inject @Any Instance<Object> beans;
+    @Inject BeanManager manager;
 
     public String result() {
         var textType = new TypeLiteral<Port<String>>() {};
+        var implicit = manager.createInstance().select(textType);
+        if (!implicit.isResolvable() || !"S".equals(implicit.get().id())
+                || !implicit.select(Any.Literal.INSTANCE).isAmbiguous()
+                || !"M".equals(implicit.select(new Mark()).get().id())
+                || !implicit.select(Default.Literal.INSTANCE).isResolvable()
+                || !implicit.isResolvable())
+            throw new AssertionError("implicit default selection");
         var strings = beans.select(textType);
         var integers = beans.select(new TypeLiteral<Port<Integer>>() {});
         if (!strings.isAmbiguous() || !integers.isResolvable()

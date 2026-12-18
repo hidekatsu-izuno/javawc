@@ -354,6 +354,20 @@ pub(super) fn validate_uri<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     let address = virtual_call(linker, Class::Uri.name(), "toString", STRING, false)?;
+    if linker.classes.target_release() >= 25 {
+        code.extend([
+            W::Call(linker.import(Import::IncludeHttpExceptionDetails)),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        throw(
+            Builtin::IllegalArgumentException,
+            "unsupported URI",
+            linker,
+            code,
+        );
+        code.push(W::End);
+    }
     code.extend([
         W::Call(concat::word("unsupported URI ", linker)),
         W::LocalGet(uri),

@@ -43,7 +43,7 @@ pub(super) struct Pool {
     slots: u16,
     bytes: Vec<u8>,
     bootstraps: Vec<Bootstrap>,
-    class_names: Vec<String>,
+    class_names: Vec<(u16, Box<str>)>,
 }
 
 impl Pool {
@@ -173,12 +173,26 @@ impl Pool {
             return Ok(index);
         }
         let index = self.insert(constant)?;
-        self.class_names.push(name.to_owned());
+        self.class_names.push((index, name.into()));
         Ok(index)
     }
 
+    // A generated helper can preserve the verifier types of captured locals.
+    pub(super) fn class_descriptor(&self, index: u16) -> Result<String> {
+        let pos = self
+            .class_names
+            .binary_search_by_key(&index, |&(id, _)| id)
+            .map_err(|_| anyhow::anyhow!("expected class constant {index}"))?;
+        let name = &self.class_names[pos].1;
+        Ok(if name.starts_with('[') {
+            name.to_string()
+        } else {
+            format!("L{name};")
+        })
+    }
+
     pub(super) fn class_names(&self) -> impl Iterator<Item = &str> {
-        self.class_names.iter().map(String::as_str)
+        self.class_names.iter().map(|(_, name)| name.as_ref())
     }
 
     pub(super) fn module(&mut self, name: &str) -> Result<u16> {

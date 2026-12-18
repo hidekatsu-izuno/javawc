@@ -86,6 +86,21 @@ pub(super) fn configure(
     Ok(())
 }
 
+/// With a single server identity, use OpenSSL's normal fixed-certificate
+/// negotiation. SSL_check_chain is for choosing among candidate chains and
+/// can exclude an RSA key for TLS 1.2 when the certificate's own signature
+/// differs from the requested ServerKeyExchange signature.
+pub(in crate::runtime_cli) fn prepare_server(ssl: &mut SslRef) -> Result<(), ErrorStack> {
+    let index = *IDENTITIES.as_ref().map_err(Clone::clone)?;
+    if let Some(credentials) = ssl.ssl_context().ex_data(index).cloned()
+        && let Credentials::Native(credentials) = credentials.as_ref()
+        && let [only] = credentials.as_slice()
+    {
+        only.apply(ssl)?;
+    }
+    Ok(())
+}
+
 unsafe extern "C" fn select_certificate(raw: *mut ffi::SSL, _argument: *mut c_void) -> c_int {
     // OpenSSL supplies an exclusive, live SSL for this synchronous callback.
     let ssl = unsafe { SslRef::from_ptr_mut(raw) };
@@ -99,6 +114,9 @@ unsafe extern "C" fn select_certificate(raw: *mut ffi::SSL, _argument: *mut c_vo
 }
 
 fn select(ssl: &mut SslRef) -> Result<c_int, ErrorStack> {
+    if ssl.is_server() && super::resumption::required(ssl) && !ssl.session_reused() {
+        return Ok(0);
+    }
     let index = *IDENTITIES.as_ref().map_err(Clone::clone)?;
     let Some(credentials) = ssl.ssl_context().ex_data(index).cloned() else {
         return Ok(1);
@@ -106,6 +124,9 @@ fn select(ssl: &mut SslRef) -> Result<c_int, ErrorStack> {
     let Credentials::Native(credentials) = credentials.as_ref() else {
         return selection::select(ssl);
     };
+    if ssl.is_server() && credentials.len() == 1 && ssl.certificate().is_some() {
+        return Ok(1);
+    }
     let authorities = peer_authorities(ssl);
     let credential = credentials.iter().find(|credential| {
         let identity = &credential.identity;

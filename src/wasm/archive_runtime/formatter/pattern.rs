@@ -79,6 +79,7 @@ impl Failure {
                 .find(|kind| *kind as i32 == self.code)?
             {
                 UnknownConversion => format!("Conversion = '{detail}'"),
+                UnknownFlags => format!("Flags = {detail}"),
                 DuplicateFlags | IllegalFlags => format!("Flags = '{detail}'"),
                 MissingWidth => detail.clone(),
                 IllegalWidth | IllegalPrecision => number.to_string(),

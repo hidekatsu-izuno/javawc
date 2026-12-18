@@ -9,9 +9,48 @@ const LEVEL_SET: &str = "(Ljava/lang/String;Ljava/lang/String;)V";
 const PLATFORM_LOOKUP: &str = "(Ljava/lang/Class;)Ljava/lang/management/PlatformManagedObject;";
 const LOGGING_BEAN: Builtin = Builtin::Language(LanguageClass::Management(PlatformLoggingBean));
 
+const SINGLETONS: &[(Class, &str, &str)] = &[
+    (
+        ClassLoadingContract,
+        "getClassLoadingMXBean",
+        "()Ljava/lang/management/ClassLoadingMXBean;",
+    ),
+    (
+        CompilationContract,
+        "getCompilationMXBean",
+        "()Ljava/lang/management/CompilationMXBean;",
+    ),
+    (
+        MemoryContract,
+        "getMemoryMXBean",
+        "()Ljava/lang/management/MemoryMXBean;",
+    ),
+    (Standard, "getOperatingSystemMXBean", BEAN_TYPE),
+    (Extended, "getOperatingSystemMXBean", BEAN_TYPE),
+    (
+        RuntimeContract,
+        "getRuntimeMXBean",
+        "()Ljava/lang/management/RuntimeMXBean;",
+    ),
+    (
+        ThreadContract,
+        "getThreadMXBean",
+        "()Ljava/lang/management/ThreadMXBean;",
+    ),
+];
+const GROUPS: &[(Class, &str)] = &[
+    (MemoryManager, "getMemoryManagerMXBeans"),
+    (Collector, "getGarbageCollectorMXBeans"),
+    (MemoryPoolContract, "getMemoryPoolMXBeans"),
+];
+
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Lookup,
+    LookupAll,
+    Proxy,
+    Connected(bool),
+    Interfaces,
     Abstract,
     Names,
     Query { parent: bool },
@@ -22,6 +61,11 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Factory, "getPlatformMXBean", "(Ljavax/management/MBeanServerConnection;Ljava/lang/Class;)Ljava/lang/management/PlatformManagedObject;") => Self::Connected(false),
+        (Factory, "getPlatformMXBeans", "(Ljavax/management/MBeanServerConnection;Ljava/lang/Class;)Ljava/util/List;") => Self::Connected(true),
+        (Factory, "newPlatformMXBeanProxy", "(Ljavax/management/MBeanServerConnection;Ljava/lang/String;Ljava/lang/Class;)Ljava/lang/Object;") => Self::Proxy,
+        (Factory, "getPlatformManagementInterfaces", "()Ljava/util/Set;") => Self::Interfaces,
+        (Factory, "getPlatformMXBeans", "(Ljava/lang/Class;)Ljava/util/List;") => Self::LookupAll,
         (Factory, "getPlatformMXBean", PLATFORM_LOOKUP) => Self::Lookup,
         (PlatformLoggingContract, "getLoggerNames", BEANS) => Self::Abstract,
         (PlatformLoggingContract, "getLoggerLevel" | "getParentLoggerName", NAME_QUERY) => Self::Abstract,
@@ -36,7 +80,11 @@ impl Method {
     pub(super) fn flags(self) -> u16 {
         PUBLIC
             | match self {
-                Self::Lookup => STATIC,
+                Self::Lookup
+                | Self::LookupAll
+                | Self::Interfaces
+                | Self::Proxy
+                | Self::Connected(_) => STATIC,
                 Self::Abstract => ABSTRACT,
                 _ => 0,
             }
@@ -49,6 +97,10 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Connected(all) => return platform_proxy::lookup(caller, all, linker, code),
+            Self::Proxy => return platform_proxy::make(caller, linker, code),
+            Self::LookupAll => return lookup_all(caller, linker, code),
+            Self::Interfaces => return interfaces(caller, linker, code),
             Self::Lookup => return lookup(caller, linker, code),
             Self::Abstract => code.push(W::Unreachable),
             Self::Names => return logger::registered_names(caller, linker, code),
@@ -68,63 +120,19 @@ fn lookup<R: Read + Seek>(
     const REQUEST: u32 = 0;
     const MESSAGE: u32 = 1;
     let release = linker.classes.target_release();
-    let parameter = if release >= 21 {
-        "mbeanIntf"
-    } else {
-        "<parameter1>"
-    };
-    let null =
-        format!("Cannot invoke \"java.lang.Class.getName()\" because \"{parameter}\" is null");
     required(
         REQUEST,
-        (release >= 17).then_some(null.as_str()),
+        (release >= 17)
+            .then_some("Cannot invoke \"java.lang.Class.getName()\" because \"mbeanIntf\" is null"),
         linker,
         code,
     );
 
     compare(PlatformLoggingContract, linker, code);
-    let bean = linker.object_constant(FACTORY, "platformLogging").index;
-    code.extend([
-        W::If(BlockType::Empty),
-        W::GlobalGet(bean),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::StructNewDefault(linker.builtin_instance(LOGGING_BEAN)),
-        W::GlobalSet(bean),
-        W::End,
-        W::GlobalGet(bean),
-        W::Return,
-        W::End,
-    ]);
-    for (class, name, descriptor) in [
-        (
-            ClassLoadingContract,
-            "getClassLoadingMXBean",
-            "()Ljava/lang/management/ClassLoadingMXBean;",
-        ),
-        (
-            CompilationContract,
-            "getCompilationMXBean",
-            "()Ljava/lang/management/CompilationMXBean;",
-        ),
-        (
-            MemoryContract,
-            "getMemoryMXBean",
-            "()Ljava/lang/management/MemoryMXBean;",
-        ),
-        (Standard, "getOperatingSystemMXBean", BEAN_TYPE),
-        (Extended, "getOperatingSystemMXBean", BEAN_TYPE),
-        (
-            RuntimeContract,
-            "getRuntimeMXBean",
-            "()Ljava/lang/management/RuntimeMXBean;",
-        ),
-        (
-            ThreadContract,
-            "getThreadMXBean",
-            "()Ljava/lang/management/ThreadMXBean;",
-        ),
-    ] {
+    code.push(W::If(BlockType::Empty));
+    singleton(linker, code);
+    code.extend([W::Return, W::End]);
+    for &(class, name, descriptor) in SINGLETONS {
         compare(class, linker, code);
         let factory = reference(FACTORY, name, descriptor);
         code.extend([
@@ -186,9 +194,12 @@ fn query<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     const FOUND: u32 = 2;
     let release = linker.classes.target_release();
-    let parameter = if release >= 21 { "key" } else { "<parameter1>" };
-    let null = format!("Cannot invoke \"Object.hashCode()\" because \"{parameter}\" is null");
-    required(1, (release >= 17).then_some(null.as_str()), linker, code);
+    required(
+        1,
+        (release >= 17).then_some("Cannot invoke \"Object.hashCode()\" because \"key\" is null"),
+        linker,
+        code,
+    );
     logger::lookup_registered(1, FOUND, linker, code);
     code.extend([
         W::LocalGet(FOUND),
@@ -329,4 +340,110 @@ fn illegal_argument<R: Read + Seek>(
         W::LocalGet(message),
         code,
     );
+}
+
+// Java 8 returns unmodifiable collections. Later releases expose independent
+// snapshots, but the elements still refer to the same platform objects.
+pub(super) fn finish_collection<R: Read + Seek>(
+    caller: u32,
+    kind: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    if linker.classes.target_release() == 8 {
+        let wrapper = reference(
+            Builtin::Collections(collections::Class::Collections),
+            &format!("unmodifiable{kind}"),
+            &format!("(Ljava/util/{kind};)Ljava/util/{kind};"),
+        );
+        code.push(W::Call(linker.call(caller, &wrapper, false)?));
+    }
+    Ok(())
+}
+
+fn interfaces<R: Read + Seek>(
+    caller: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let set = Builtin::Collections(collections::Class::HashSet);
+    let ty = linker.builtin_instance(set);
+    let init = linker
+        .construct(caller, &reference(set, "<init>", "()V"), ty, ty)?
+        .context("platform interface set")?;
+    let add = virtual_call(set, "add", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([W::StructNewDefault(ty), W::LocalTee(0), W::Call(init)]);
+    for contract in SINGLETONS
+        .iter()
+        .map(|entry| entry.0)
+        .chain(GROUPS.iter().map(|entry| entry.0))
+        .chain([PlatformLoggingContract])
+    {
+        let class = linker
+            .classes
+            .load_builtin(Builtin::Language(LanguageClass::Management(contract)));
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.class_mirror(class).1),
+            W::Call(add),
+            W::Drop,
+        ]);
+    }
+    code.push(W::LocalGet(0));
+    finish_collection(caller, "Set", linker, code)?;
+    Ok(vec![PAYLOAD])
+}
+
+fn lookup_all<R: Read + Seek>(
+    caller: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    for &(contract, name) in GROUPS {
+        compare(contract, linker, code);
+        code.extend([
+            W::If(BlockType::Empty),
+            W::Call(linker.call(caller, &reference(FACTORY, name, BEANS), false)?),
+        ]);
+        finish_collection(caller, "List", linker, code)?;
+        code.extend([W::Return, W::End]);
+    }
+    // Delegate validation, optional beans and identity to the single-bean API.
+    code.extend([
+        W::LocalGet(0),
+        W::Call(linker.call(
+            caller,
+            &reference(FACTORY, "getPlatformMXBean", PLATFORM_LOOKUP),
+            false,
+        )?),
+        W::LocalSet(1),
+    ]);
+    let add = thread_info::new_list(caller, 2, linker, code)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::LocalGet(1),
+        W::Call(add),
+        W::Drop,
+        W::End,
+        W::LocalGet(2),
+    ]);
+    finish_collection(caller, "List", linker, code)?;
+    Ok(vec![PAYLOAD; 2])
+}
+
+pub(super) fn singleton<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let bean = linker.object_constant(FACTORY, "platformLogging").index;
+    code.extend([
+        W::GlobalGet(bean),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::StructNewDefault(linker.builtin_instance(LOGGING_BEAN)),
+        W::GlobalSet(bean),
+        W::End,
+        W::GlobalGet(bean),
+    ]);
 }

@@ -65,6 +65,16 @@ pub(super) fn permissions<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     attribute_number(Class::BasicFile(UnixPosix), abi::MODE, linker, code);
     code.extend([W::I32WrapI64, W::LocalSet(1)]);
+    permission_set(1, 2, linker, code)?;
+    Ok(vec![ValType::I32, PAYLOAD])
+}
+
+pub(in crate::wasm::bytecode::filesystem::path) fn permission_set<R: Read + Seek>(
+    mode: u32,
+    result: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let set = Builtin::Collections(collections::Class::EnumSet);
     let empty = input::call(
         set,
@@ -83,25 +93,25 @@ pub(super) fn permissions<R: Read + Seek>(
     code.extend([
         W::Call(linker.class_mirror(class).1),
         W::Call(empty),
-        W::LocalSet(2),
+        W::LocalSet(result),
     ]);
     for (index, &name) in attributes::PERMISSIONS.iter().enumerate() {
         let constant = linker.object_constant(permission, name);
         code.extend([
-            W::LocalGet(1),
+            W::LocalGet(mode),
             W::I32Const(0o400 >> index),
             W::I32And,
             W::If(BlockType::Empty),
             W::Call(linker.initialize(constant.owner)),
-            W::LocalGet(2),
+            W::LocalGet(result),
             W::GlobalGet(constant.index),
             W::Call(add),
             W::Drop,
             W::End,
         ]);
     }
-    code.push(W::LocalGet(2));
-    Ok(vec![ValType::I32, PAYLOAD])
+    code.push(W::LocalGet(result));
+    Ok(())
 }
 
 pub(super) fn set_group<R: Read + Seek>(

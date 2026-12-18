@@ -1,5 +1,6 @@
 //! ZipArchive indexes by raw name, whereas ZipFile enumerates physical records.
 use super::{BufReader, Source, ZipArchive};
+use javawc::java::binary_archive::BootMemberOrder;
 use zip::{
     ZipReadOptions,
     read::{OwnedZipFileEntry, ZipFile, ZipFileEntry},
@@ -11,37 +12,51 @@ type Reader = BufReader<Source>;
 
 pub(super) struct Directory {
     pub(super) archive: ZipArchive<Reader>,
+    pub(super) view: Option<Box<super::release::View>>,
     duplicates: Option<Box<PhysicalEntries>>,
 }
 
 struct PhysicalEntries {
     records: Vec<OwnedZipFileEntry>,
-    // Translate the unique name index to the final matching directory record.
-    last: Vec<usize>,
+    // Translate the unique name index to the selected directory record.
+    selected: Vec<usize>,
     reader: Reader,
+    boot_nested: bool,
     recent: Option<usize>,
 }
 
 impl Directory {
-    pub(super) fn new(source: Source) -> ZipResult<Self> {
+    pub(super) fn new(source: Source, boot_nested: bool) -> ZipResult<Self> {
         let archive = ZipArchive::new(BufReader::new(source.clone()))?;
         let duplicates = if archive.has_duplicate_names() {
             let mut iter =
                 ZipIterable::try_new(BufReader::new(source.clone()), Default::default())?;
-            let mut records = Vec::new();
-            let mut last = vec![0; archive.len()];
+            let mut records: Vec<OwnedZipFileEntry> = Vec::new();
+            let mut selected = vec![0; archive.len()];
+            let mut order = BootMemberOrder::default();
             for entry in iter.files()? {
                 let entry = entry?;
                 let slot = archive
                     .index_for_name_raw(entry.name_raw())
                     .ok_or(ZipError::FileNotFound)?;
-                last[slot] = records.len();
+                if boot_nested {
+                    order.push(&entry.name()?);
+                }
+                selected[slot] = records.len();
                 records.push(entry.into());
+            }
+            // Reverse assignment leaves the first match for each raw name.
+            for index in order.positions().rev() {
+                let slot = archive
+                    .index_for_name_raw(records[index].name_raw())
+                    .ok_or(ZipError::FileNotFound)?;
+                selected[slot] = index;
             }
             Some(Box::new(PhysicalEntries {
                 records,
-                last,
+                selected,
                 reader: BufReader::new(source),
+                boot_nested,
                 recent: None,
             }))
         } else {
@@ -50,6 +65,7 @@ impl Directory {
         Ok(Self {
             archive,
             duplicates,
+            view: None,
         })
     }
 
@@ -61,7 +77,11 @@ impl Directory {
 
     pub(super) fn index_for_name_raw(&self, name: &[u8]) -> Option<usize> {
         let index = self.archive.index_for_name_raw(name)?;
-        Some(self.duplicates.as_ref().map_or(index, |d| d.last[index]))
+        Some(
+            self.duplicates
+                .as_ref()
+                .map_or(index, |d| d.selected[index]),
+        )
     }
 
     pub(super) fn by_index_data(&self, index: usize) -> ZipResult<ZipFileEntry<'_>> {
@@ -72,7 +92,9 @@ impl Directory {
     }
 
     pub(super) fn remember(&mut self, index: usize) {
-        if let Some(d) = &mut self.duplicates {
+        if let Some(d) = &mut self.duplicates
+            && !d.boot_nested
+        {
             d.recent = Some(index);
         }
     }

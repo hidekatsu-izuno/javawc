@@ -9,6 +9,8 @@ type Values = HashMap<&'static str, &'static str>;
 pub(super) enum Kind {
     Language,
     Country,
+    Script,
+    Qualifier,
     Symbol,
     Currency,
 }
@@ -26,7 +28,8 @@ impl Section {
         let (slot, prefix) = match kind {
             Kind::Language => (0, "L\t"),
             Kind::Country => (1, "C\t"),
-            Kind::Symbol => (0, "S\t"),
+            Kind::Script | Kind::Symbol => (0, "S\t"),
+            Kind::Qualifier => (1, "Q\t"),
             Kind::Currency => (1, "N\t"),
         };
         self.values[slot].get_or_init(|| {

@@ -60,6 +60,7 @@ use crate::runtime_cli::unix_filesystem::{open::resolve_mount, query_at};
 pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
+    wasi: super::WasiAccess<T>,
 ) -> Result<()> {
     preferences::link(linker, runtime)?;
     watch::link(linker, runtime)?;
@@ -67,7 +68,7 @@ pub(super) fn link<T: 'static>(
     access::link(linker, runtime)?;
     matcher::link(linker)?;
     output::link(linker, runtime)?;
-    channel::link(linker)?;
+    channel::link(linker, runtime, wasi)?;
     delete_on_exit::link(linker, runtime)?;
     zip_file::link(linker, runtime)?;
     zip_output::link(linker, runtime)?;
@@ -392,6 +393,11 @@ pub(super) fn download_directory_error(runtime: &Runtime, path: &[u16]) -> Optio
     }
 }
 
+pub(super) fn guest_exists(runtime: &Runtime, path: &[u16], release: i32) -> bool {
+    Location::resolve(runtime, path, release)
+        .is_some_and(|location| location.attribute(attribute::EXISTS) != 0)
+}
+
 pub(super) fn read_bytes(
     runtime: &Runtime,
     path: &[u16],
@@ -402,6 +408,42 @@ pub(super) fn read_bytes(
 }
 
 fn read_location(location: Location) -> std::result::Result<Vec<u8>, ErrorCode> {
+    let mut contents = Vec::new();
+    read_chunks(location, |chunk| contents.extend_from_slice(&chunk))?;
+    Ok(contents)
+}
+
+// Keep secret bytes in owned, zeroizing buffers from the first WASI read.
+// Growing a Vec in place could leave the old allocation uncleared.
+pub(super) fn read_secret(
+    runtime: &Runtime,
+    path: &[u16],
+    release: i32,
+) -> std::result::Result<zeroize::Zeroizing<Vec<u8>>, ErrorCode> {
+    use zeroize::Zeroizing;
+    let location = Location::resolve(runtime, path, release).ok_or(ErrorCode::Access)?;
+    let mut data = Zeroizing::new(Vec::new());
+    read_chunks(location, |chunk| {
+        let chunk = Zeroizing::new(chunk);
+        if data.is_empty() {
+            data = chunk;
+            return;
+        }
+        let required = data.len() + chunk.len();
+        if required > data.capacity() {
+            let mut next = Zeroizing::new(Vec::with_capacity(required.max(data.len() * 2)));
+            next.extend_from_slice(&data);
+            data = next;
+        }
+        data.extend_from_slice(&chunk);
+    })?;
+    Ok(data)
+}
+
+fn read_chunks(
+    location: Location,
+    mut consume: impl FnMut(Vec<u8>),
+) -> std::result::Result<(), ErrorCode> {
     in_tokio(async {
         let mut fs = Filesystem::default();
         let (dir, path) = fs.location(location).map_err(|_| ErrorCode::Io)?;
@@ -419,15 +461,16 @@ fn read_location(location: Location) -> std::result::Result<Vec<u8>, ErrorCode> 
         if matches!(view.table.get(&file), Ok(Descriptor::Dir(_))) {
             return Err(ErrorCode::IsDirectory);
         }
-        let mut contents = Vec::new();
+        let mut offset = 0;
         loop {
             let (chunk, end) = view
-                .read(copy(&file), 16 * 1024, contents.len() as u64)
+                .read(copy(&file), 16 * 1024, offset)
                 .await
                 .map_err(|error| error.downcast_ref().copied().unwrap_or(ErrorCode::Io))?;
-            contents.extend_from_slice(&chunk);
+            offset += chunk.len() as u64;
+            consume(chunk);
             if end {
-                return Ok(contents);
+                return Ok(());
             }
         }
     })

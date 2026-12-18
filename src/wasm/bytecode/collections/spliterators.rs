@@ -91,6 +91,7 @@ pub(in crate::wasm::bytecode) enum Method {
     IteratorSplit(Class),
     PrimitiveEstimate,
     IteratorSplitBridge(Class),
+    AbstractSplitBridge(Class),
     ArrayAdvance(bool),
     ArrayEstimate,
     ArraySplit,
@@ -101,10 +102,14 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (AbstractSpliterator, "<init>", "(JI)V") => Self::AbstractInit,
-        (AbstractSpliterator, "estimateSize", "()J") => Self::AbstractField(0),
-        (AbstractSpliterator, "characteristics", "()I") => Self::AbstractField(1),
+        (AbstractSpliterator | AbstractIntSpliterator | AbstractLongSpliterator | AbstractDoubleSpliterator, "<init>", "(JI)V") => Self::AbstractInit,
+        (AbstractSpliterator | AbstractIntSpliterator | AbstractLongSpliterator | AbstractDoubleSpliterator, "estimateSize", "()J") => Self::AbstractField(0),
+        (AbstractSpliterator | AbstractIntSpliterator | AbstractLongSpliterator | AbstractDoubleSpliterator, "characteristics", "()I") => Self::AbstractField(1),
         (AbstractSpliterator, "trySplit", SPLIT) => Self::IteratorSplit(class),
+        (AbstractIntSpliterator, "trySplit", "()Ljava/util/Spliterator$OfInt;") => Self::IteratorSplit(class),
+        (AbstractLongSpliterator, "trySplit", "()Ljava/util/Spliterator$OfLong;") => Self::IteratorSplit(class),
+        (AbstractDoubleSpliterator, "trySplit", "()Ljava/util/Spliterator$OfDouble;") => Self::IteratorSplit(class),
+        (AbstractIntSpliterator | AbstractLongSpliterator | AbstractDoubleSpliterator, "trySplit", "()Ljava/util/Spliterator$OfPrimitive;" | SPLIT) => Self::AbstractSplitBridge(class),
         (Iterable, "spliterator", SPLIT) => Self::DefaultIterator,
         (Collection, "spliterator", SPLIT) => Self::DefaultCollection(0),
         (Set, "spliterator", SPLIT) => Self::DefaultCollection(1),
@@ -218,6 +223,7 @@ impl Method {
                 | Self::ErasedSplit
                 | Self::EmptyBridge
                 | Self::IteratorBridge(..)
+                | Self::AbstractSplitBridge(_)
                 | Self::IteratorSplitBridge(_)
         ) {
             return PUBLIC | crate::java::classfile::BRIDGE | crate::java::classfile::SYNTHETIC;
@@ -486,6 +492,20 @@ impl Method {
                 }
                 vec![PAYLOAD]
             }
+            Self::AbstractSplitBridge(kind) => {
+                // The erased methods must dispatch to overrides in application classes.
+                let descriptor = match kind {
+                    AbstractIntSpliterator => "()Ljava/util/Spliterator$OfInt;",
+                    AbstractLongSpliterator => "()Ljava/util/Spliterator$OfLong;",
+                    AbstractDoubleSpliterator => "()Ljava/util/Spliterator$OfDouble;",
+                    _ => unreachable!(),
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::Call(method(kind, "trySplit", descriptor, linker)?),
+                ]);
+                vec![]
+            }
             Self::IteratorSplit(kind) | Self::IteratorSplitBridge(kind) => {
                 iterator_split(class, kind, linker, &mut code)?
             }
@@ -617,7 +637,7 @@ impl IteratorSource {
     fn new(class: Class) -> Self {
         use crate::wasm::bytecode::streams;
         match class {
-            IteratorSpliterator => Self {
+            AbstractSpliterator | IteratorSpliterator => Self {
                 iterator: Builtin::Collections(Iterator),
                 callback: sam::CONSUMER,
                 next_name: "next",
@@ -625,7 +645,7 @@ impl IteratorSource {
                 each: EACH,
                 array: ArraySpliterator,
             },
-            IntIteratorSpliterator => Self {
+            AbstractIntSpliterator | IntIteratorSpliterator => Self {
                 iterator: Builtin::Streams(streams::Class::IntIterator),
                 callback: sam::INT_CONSUMER,
                 next_name: "nextInt",
@@ -633,7 +653,7 @@ impl IteratorSource {
                 each: "(Ljava/util/function/IntConsumer;)V",
                 array: IntArraySpliterator,
             },
-            LongIteratorSpliterator => Self {
+            AbstractLongSpliterator | LongIteratorSpliterator => Self {
                 iterator: Builtin::Streams(streams::Class::LongIterator),
                 callback: sam::LONG_CONSUMER,
                 next_name: "nextLong",
@@ -641,7 +661,7 @@ impl IteratorSource {
                 each: "(Ljava/util/function/LongConsumer;)V",
                 array: LongArraySpliterator,
             },
-            DoubleIteratorSpliterator => Self {
+            AbstractDoubleSpliterator | DoubleIteratorSpliterator => Self {
                 iterator: Builtin::Streams(streams::Class::DoubleIterator),
                 callback: sam::DOUBLE_CONSUMER,
                 next_name: "nextDouble",
@@ -686,36 +706,32 @@ fn iterator_split<R: Read + Seek>(
     const ARRAY: u32 = 4;
     const COUNT: u32 = 5;
     const SIZE_HINT: u32 = 6;
-    // AbstractSpliterator supplies elements through the subclass callback.
-    // The iterator adapter holds one element, including a possible null.
-    let (size, flags, batch, target, has_next, next) = if kind == AbstractSpliterator {
+    let source = IteratorSource::new(kind);
+    // The single-element adapters invoke the subclass's tryAdvance and
+    // retain the result in its original JVM type, including null references.
+    let adapter = match kind {
+        AbstractSpliterator => Some((SpliteratorIterator, W::RefNull(NULL_REF))),
+        AbstractIntSpliterator => Some((IntSpliteratorIterator, W::I32Const(0))),
+        AbstractLongSpliterator => Some((LongSpliteratorIterator, W::I64Const(0))),
+        AbstractDoubleSpliterator => Some((DoubleSpliteratorIterator, W::F64Const(0.0.into()))),
+        _ => None,
+    };
+    let (size, flags, batch) = if let Some((adapter, zero)) = adapter {
         code.extend([
             W::LocalGet(0),
-            W::RefNull(NULL_REF),
+            zero,
             W::I32Const(0),
-            W::StructNew(instance(SpliteratorIterator, linker)),
+            W::StructNew(instance(adapter, linker)),
             W::LocalSet(ITER),
         ]);
-        (
-            0,
-            1,
-            2,
-            ArraySpliterator,
-            method(Iterator, "hasNext", HAS_NEXT, linker)?,
-            method(Iterator, "next", NEXT, linker)?,
-        )
+        (0, 1, 2)
     } else {
-        let source = IteratorSource::new(kind);
         source.bind(class, ITER, linker, code)?;
-        (
-            SIZE,
-            FLAGS,
-            BATCH,
-            source.array,
-            method(Iterator, "hasNext", HAS_NEXT, linker)?,
-            source.next(linker)?,
-        )
+        (SIZE, FLAGS, BATCH)
     };
+    let target = source.array;
+    let has_next = method(Iterator, "hasNext", HAS_NEXT, linker)?;
+    let next = source.next(linker)?;
     let storage = storage_type(target, linker)?;
     let array = if target == ArraySpliterator {
         linker.classes.load("[Ljava/lang/Object;")?

@@ -460,7 +460,7 @@ impl DefinitionInput {
             first,
         } = self;
         let (
-            size,
+            input_flags,
             token,
             error,
             id,
@@ -495,26 +495,19 @@ impl DefinitionInput {
         let string = linker.runtime_string();
         let class = linker.builtin_instance(Builtin::Class);
         let loader = linker.classes.load_builtin(Builtin::ClassLoader);
-        documents::nonnull(bytes, linker, code);
+        // Keep the import signature stable while allowing the host to check
+        // the requested name before it reports a null array or invalid range.
         code.extend([
             W::LocalGet(bytes),
-            cast(byte_array),
-            W::ArrayLen,
-            W::LocalTee(size),
-            W::LocalGet(offset),
-            W::I32LtU,
-            W::LocalGet(offset + 1),
-            W::LocalGet(size),
-            W::LocalGet(offset),
-            W::I32Sub,
-            W::I32GtU,
-            W::I32Or,
+            W::RefIsNull,
             W::If(BlockType::Empty),
+            W::I32Const(dynamic_class::NULL_CLASS_BYTES),
+            W::LocalSet(input_flags),
+            W::I32Const(0),
+            W::ArrayNewDefault(byte_array),
+            W::LocalSet(bytes),
+            W::End,
         ]);
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::IndexOutOfBoundsException),
-        ));
-        code.push(W::End);
         if let Some(name) = name {
             super::lookup::remap_name(name, false, linker, code)?;
             super::optional_chars(name, string, chars, code);
@@ -540,6 +533,8 @@ impl DefinitionInput {
                         0
                     },
             ),
+            W::LocalGet(input_flags),
+            W::I32Or,
             W::Call(linker.import(Import::PrepareDefinedClass)),
             W::LocalSet(flags),
             W::LocalSet(parent),
@@ -556,12 +551,24 @@ impl DefinitionInput {
             ),
             (dynamic_class::WRONG_NAME, Builtin::NoClassDefFoundError),
             (dynamic_class::PROHIBITED, Builtin::SecurityException),
+            (dynamic_class::NULL_INPUT, Builtin::NullPointerException),
+            (
+                dynamic_class::BAD_REGION,
+                Builtin::ArrayIndexOutOfBoundsException,
+            ),
         ] {
             code.extend([
                 W::LocalGet(error),
                 W::I32Const(status),
                 W::I32Eq,
                 W::If(BlockType::Empty),
+                W::LocalGet(text),
+                W::RefIsNull,
+                W::If(BlockType::Empty),
+            ]);
+            code.extend(exceptions::throw_new(linker.exception(exception)));
+            code.extend([
+                W::End,
                 W::LocalGet(text),
                 cast(chars),
                 W::StructNew(string),

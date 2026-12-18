@@ -113,7 +113,7 @@ impl Page<'_> {
         let mut saved = vec![];
         for ns in node.view().get_namespace_declarations() {
             let prefix = ns.get_prefix();
-            let old = match Library::from_uri(ns.get_href()) {
+            let old = match self.library(ns.get_href())? {
                 Some(lib) => self.libraries.insert(prefix.to_owned(), lib),
                 None => self.libraries.remove(prefix),
             };
@@ -152,7 +152,7 @@ impl Page<'_> {
         ensure!(node.is_element(), "unexpected JSP XML node");
         let view = node.view();
         let uri = view.get_namespace_uri().unwrap_or_default();
-        if !jsp_namespace(&uri) && Library::from_uri(&uri).is_none() {
+        if !jsp_namespace(&uri) && self.library(&uri)?.is_none() {
             ensure!(
                 !uri.starts_with("urn:jsptagdir:")
                     && !uri.starts_with("urn:jsptld:")
@@ -164,15 +164,25 @@ impl Page<'_> {
         }
         let name = view.get_name();
         let attributes = view.get_attributes();
-        let attrs = attributes
+        let attrs: BTreeMap<&str, &str> = attributes
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        if let Some(lib @ (Library::Core | Library::Formatting | Library::Xml | Library::Sql)) =
-            Library::from_uri(&uri)
+        if let Some(
+            lib @ (Library::Core
+            | Library::Formatting
+            | Library::Xml
+            | Library::Sql
+            | Library::Custom(_)),
+        ) = self.library(&uri)?
         {
             let tag = view.qname();
-            self.open_tag(lib, tag.clone(), &name, attrs, path, line)?;
+            let ordered = attributes
+                .iter()
+                .rev()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            self.open_tag(lib, tag.clone(), &name, ordered, path, line)?;
             self.xml_children(node, path, depth)?;
             return self.close_tag(&tag);
         }
@@ -183,7 +193,17 @@ impl Page<'_> {
         );
         if matches!(
             name.as_str(),
-            "element" | "attribute" | "body" | "include" | "forward" | "param"
+            "element"
+                | "attribute"
+                | "body"
+                | "doBody"
+                | "invoke"
+                | "useBean"
+                | "getProperty"
+                | "setProperty"
+                | "include"
+                | "forward"
+                | "param"
         ) {
             let tag = view.qname();
             let ordered = attributes
@@ -195,7 +215,13 @@ impl Page<'_> {
             self.xml_children(node, path, depth)?;
             return self.close_tag(&tag);
         }
-        if let Some(kind) = name.strip_prefix("directive.") {
+        if matches!(name.as_str(), "declaration" | "scriptlet" | "expression") {
+            ensure!(
+                attrs.is_empty() && node.children().all(|n| n.is_text() || ignorable(n)),
+                "invalid JSP scripting element"
+            );
+            self.script(&name, &view.get_content().unwrap_or_default())?;
+        } else if let Some(kind) = name.strip_prefix("directive.") {
             self.directive(kind, attrs)?;
         } else if name == "output" {
             ensure!(node.children().all(ignorable), "unexpected jsp:output body");
@@ -229,7 +255,7 @@ impl Page<'_> {
         self.literal("<");
         self.literal(&tag);
         for ns in view.get_namespace_declarations().into_iter().rev() {
-            if jsp_namespace(ns.get_href()) || Library::from_uri(ns.get_href()).is_some() {
+            if jsp_namespace(ns.get_href()) || self.library(ns.get_href())?.is_some() {
                 continue;
             }
             self.literal(" xmlns");

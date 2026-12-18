@@ -325,6 +325,7 @@ fn render_object<R: Read + Seek>(
         W::End,
         W::LocalGet(1),
         W::Call(epoch),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(date),
         W::LocalSet(1),
         W::End,

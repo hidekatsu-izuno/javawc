@@ -121,6 +121,9 @@ public class ExternalizableProbe {
                     in.readObject();
                     throw new AssertionError("accepted invalid constructor");
                 } catch (InvalidClassException expected) {
+                    System.out.println(expected.classname);
+                    System.out.println(expected.getMessage());
+                    expected.classname = null;
                     System.out.println(expected.getMessage());
                     if (expected.getCause() != null) {
                         System.out.println(expected.getCause().getClass().getName() + " "

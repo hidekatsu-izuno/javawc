@@ -1,0 +1,350 @@
+//! Resolve literal validation templates at link time. Keep the original
+//! templates for descriptors and violations. Factories select a bundle once.
+use super::*;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) mod callback;
+pub(super) const EXPLICIT: &str = "(Ljava/lang/String;Ljakarta/validation/MessageInterpolator$Context;Ljava/util/Locale;)Ljava/lang/String;";
+pub(super) const CALLBACK: &str =
+    "(Ljava/lang/String;Ljakarta/validation/MessageInterpolator$Context;)Ljava/lang/String;";
+pub(super) const CUSTOM: &str = "(Ljava/lang/String;Ljava/lang/Object;I)Ljava/lang/String;";
+pub(super) const BUNDLE: &str = "(Ljava/util/Locale;)I";
+mod candidates;
+mod formatter;
+mod interpolation;
+mod property;
+pub(in crate::wasm::bytecode) use property::GetterIndex;
+pub(super) use interpolation::Template;
+
+pub(super) const INTERPOLATE: &str = "(Ljava/lang/String;)Ljava/lang/String;";
+
+#[derive(Default)]
+pub(super) struct Messages {
+    base: Bundle,
+    localized: Vec<(String, Bundle)>,
+    named: usize,
+    regions: BTreeMap<usize, Vec<(i32, i32)>>,
+}
+
+#[derive(Default, Clone)]
+struct Bundle(BTreeMap<String, String>);
+
+#[derive(Default)]
+pub(super) struct Text {
+    base: Template,
+    variants: Vec<(i32, Template)>,
+}
+
+impl Text {
+    pub(super) fn emit<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+        for (id, value) in &self.variants {
+            field(l.builtin_instance(B(Engine)), 0, 0, c);
+            c.extend([
+                W::I32Const(*id),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            value.emit(l, c)?;
+            c.push(W::Else);
+        }
+        self.base.emit(l, c)?;
+        for _ in &self.variants {
+            c.push(W::End);
+        }
+        Ok(())
+    }
+}
+
+impl Messages {
+    pub(super) fn read<R: Read + Seek>(l: &mut Linker<R>) -> Result<Self> {
+        let mut bundles = BTreeMap::new();
+        let prefix: Vec<_> = "ValidationMessages".encode_utf16().collect();
+        for (path, resources) in l.classes.resource_names().range(prefix.clone()..) {
+            if !path.starts_with(&prefix) {
+                break;
+            }
+            let suffix = String::from_utf16_lossy(&path[prefix.len()..]);
+            let Some(name) = suffix.strip_suffix(".properties") else {
+                continue;
+            };
+            let locale = if name.is_empty() {
+                ""
+            } else if let Some(tag) = name.strip_prefix('_') {
+                if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    continue;
+                }
+                tag
+            } else {
+                continue;
+            };
+            if let Some(&entry) = resources.entries.first() {
+                let bytes = l.classes.read_resource(entry)?.0;
+                bundles.insert(locale.to_owned(), Bundle::parse(&bytes));
+            }
+        }
+        Ok(Self::compile(bundles))
+    }
+
+    pub(super) fn bootstrap<R: Read + Seek>(
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Code,
+        locals: &mut Vec<ValType>,
+    ) -> Result<()> {
+        let locale = Self::bundle(Some(class), l, c, locals)?;
+        extractor::providers::create(l, c)?;
+        c.push(W::LocalGet(locale));
+        c.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]); // default clock and names
+        c.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]); // default validator factory, empty cache
+        c.push(W::RefNull(NULL_REF)); // lazily requested defaults
+        c.push(W::RefNull(NULL_REF)); // default message interpolation
+        c.push(W::I32Const(0)); // XML mappings enabled by xml::apply
+        c.push(W::StructNew(l.builtin_instance(B(BuiltinFactory))));
+        Ok(())
+    }
+
+    pub(super) fn bundle<R: Read + Seek>(
+        bootstrap: Option<u32>,
+        l: &mut Linker<R>,
+        c: &mut Code,
+        locals: &mut Vec<ValType>,
+    ) -> Result<u32> {
+        let bundles = Self::read(l)?;
+        // Keep one locale snapshot for bundle selection and EL formatting.
+        // Slot zero is also used by service construction.
+        if bundles.localized.is_empty() {
+            locals.push(PAYLOAD);
+        } else if bundles.needs_candidates() {
+            locals.extend(candidates::LOCALS);
+        } else {
+            locals.extend([PAYLOAD, ValType::I32]);
+        }
+        let locale = locals.len() as u32;
+        locals.push(PAYLOAD);
+        if let Some(class) = bootstrap {
+            c.push(W::Call(static_call(
+                class,
+                J(C::Locale),
+                "getDefault",
+                "()Ljava/util/Locale;",
+                l,
+            )?));
+        } else {
+            // Explicit delegation takes its locale in argument zero.
+            locals.remove(0);
+            c.push(W::LocalGet(0));
+        }
+        c.push(W::LocalSet(locale));
+        if bundles.localized.is_empty() {
+            c.push(W::I32Const(0));
+        } else if bundles.needs_candidates() {
+            bundles.select(locale, l, c)?;
+        } else {
+            c.extend([
+                W::LocalGet(locale),
+                W::Call(virtual_call(J(C::Locale), "toString", STRING, l)?),
+                W::LocalSet(0),
+            ]);
+            // A language prefix sorts before its more specific regional variants.
+            for (n, (name, _)) in bundles.localized.iter().enumerate() {
+                c.extend([
+                    W::LocalGet(0),
+                    W::Call(concat::word(name, l)),
+                    W::Call(l.string_equals()),
+                    W::LocalGet(0),
+                    W::Call(concat::word(&format!("{name}_"), l)),
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "startsWith",
+                        "(Ljava/lang/String;)Z",
+                        l,
+                    )?),
+                    W::I32Or,
+                    W::If(EMPTY),
+                    W::I32Const(n as i32 + 1),
+                    W::LocalSet(1),
+                    W::End,
+                ]);
+            }
+            c.push(W::LocalGet(1));
+        }
+        Ok(locale)
+    }
+
+    pub(super) fn resolve(&self, template: &str, format: impl Fn(String) -> Template) -> Text {
+        let base = format(self.base.resolve(template));
+        let mut variants = Vec::new();
+        for (n, (_, bundle)) in self.localized.iter().enumerate() {
+            let value = format(bundle.resolve(template));
+            if value != base {
+                variants.push((n as i32 + 1, value));
+            }
+        }
+        Text { base, variants }
+    }
+
+    pub(super) fn interpolate<R: Read + Seek>(
+        &self,
+        template: u32,
+        l: &mut Linker<R>,
+        c: &mut Code,
+    ) -> Result<()> {
+        if self.base.0.is_empty() && self.localized.is_empty() {
+            c.push(W::LocalGet(template));
+        } else {
+            let owner = l.builtin_instance(B(Engine));
+            c.extend([
+                W::LocalGet(0),
+                W::LocalGet(template),
+                W::Call(virtual_call_from(
+                    owner,
+                    B(Engine),
+                    "javawcInterpolate",
+                    INTERPOLATE,
+                    l,
+                )?),
+            ]);
+        }
+        Ok(())
+    }
+
+    // One shared method per application. Dynamic templates without keys
+    // bypass all lookups, including the locale-dependent replacements.
+    pub(super) fn dynamic<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+        c.extend([
+            W::LocalGet(1),
+            W::I32Const(123),
+            W::Call(virtual_call(Builtin::String, "indexOf", "(I)I", l)?),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(EMPTY),
+            W::LocalGet(1),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+        ]);
+        let keys: BTreeSet<_> = self
+            .base
+            .0
+            .keys()
+            .chain(self.localized.iter().flat_map(|(_, b)| b.0.keys()))
+            .collect();
+        for key in keys {
+            let token = format!("{{{key}}}");
+            let text = self.resolve(&token, Template::literal);
+            c.push(W::Call(concat::word(&token, l)));
+            text.emit(l, c)?;
+            c.push(W::Call(virtual_call(
+                Builtin::String,
+                "replace",
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Ljava/lang/String;",
+                l,
+            )?));
+        }
+        Ok(())
+    }
+}
+
+impl Bundle {
+    fn parse(data: &[u8]) -> Self {
+        // PropertyResourceBundle uses UTF-8 with an ISO-8859-1 fallback.
+        let units: Vec<u16> = match std::str::from_utf8(data) {
+            Ok(s) => s.encode_utf16().collect(),
+            Err(_) => data.iter().copied().map(u16::from).collect(),
+        };
+        let (entries, malformed) = crate::java::properties::Lines::new(true).feed(&units, true);
+        if malformed {
+            return Self::default();
+        }
+        Self(
+            entries
+                .into_iter()
+                .map(|(k, v)| (String::from_utf16_lossy(&k), String::from_utf16_lossy(&v)))
+                .collect(),
+        )
+    }
+
+    fn resolve(&self, template: &str) -> String {
+        if self.0.is_empty() {
+            return template.to_owned();
+        }
+        let mut text = String::new();
+        let mut budget = 4096;
+        if self.expand(template, &mut text, &mut Vec::new(), &mut budget) {
+            text
+        } else {
+            template.to_owned()
+        }
+    }
+
+    // Bound work even for circular or repeatedly nested references. Unknown
+    // keys must survive for subsequent annotation parameter interpolation.
+    fn expand<'a>(
+        &'a self,
+        mut input: &str,
+        out: &mut String,
+        active: &mut Vec<&'a str>,
+        budget: &mut usize,
+    ) -> bool {
+        while let Some(start) = input.find('{') {
+            if *budget == 0 || out.len() + start > 1_048_576 {
+                return false;
+            }
+            *budget -= 1;
+            out.push_str(&input[..start]);
+            let escaped = input[..start].ends_with(['\\', '$']);
+            input = &input[start..];
+            let Some(end) = input.find('}') else { break };
+            let key = &input[1..end];
+            if !escaped && let Some((name, value)) = self.0.get_key_value(key) {
+                if active.len() >= 32 || active.contains(&name.as_str()) {
+                    return false;
+                }
+                active.push(name);
+                if !self.expand(value, out, active, budget) {
+                    return false;
+                }
+                active.pop();
+            } else {
+                out.push_str(&input[..=end]);
+            }
+            input = &input[end + 1..];
+        }
+        if out.len() + input.len() > 1_048_576 {
+            return false;
+        }
+        out.push_str(input);
+        true
+    }
+}
+
+// The caller already handled null. Use the actual value, including for
+// properties declared Object. EL tests reference arrays but not int[] etc.
+pub(super) fn empty_value<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+    let objects = l.classes.load("[Ljava/lang/Object;")?;
+    c.push(W::LocalGet(0));
+    l.type_test(objects, c);
+    c.extend([
+        W::If(EMPTY),
+        W::LocalGet(0),
+        W::RefCastNonNull(crate::wasm::bytecode::arrays::ARRAY_HEAP),
+        W::ArrayLen,
+        W::I32Eqz,
+        W::Return,
+        W::End,
+    ]);
+    for kind in [Builtin::String, J(C::Collection), J(C::Map)] {
+        let ty = l.classes.load_builtin(kind);
+        c.push(W::LocalGet(0));
+        l.type_test(ty, c);
+        c.extend([
+            W::If(EMPTY),
+            W::LocalGet(0),
+            W::Call(virtual_call(kind, "isEmpty", "()Z", l)?),
+            W::Return,
+            W::End,
+        ]);
+    }
+    c.push(W::I32Const(0));
+    Ok(())
+}

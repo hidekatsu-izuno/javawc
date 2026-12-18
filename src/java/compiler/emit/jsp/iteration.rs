@@ -332,16 +332,27 @@ impl Iteration {
             if let Some(value) = value
                 && !matches!(value, Value::Literal(_))
             {
-                value.emit(pool, code, helpers)?;
-                helpers.call(pool, code, "index", "(Ljava/lang/String;)I", 1)?;
+                value.emit_integer_argument(pool, code, helpers)?;
                 store(code, slot)?;
                 state.push(VerificationType::Integer);
                 load(code, slot)?;
                 let mut fail = Code::default();
-                let error = "java/lang/IllegalArgumentException";
+                let error = "jakarta/servlet/jsp/JspTagException";
+                let message = match slot {
+                    BEGIN => "'begin' < 0",
+                    END => "'end' < 0",
+                    STEP => "'step' <= 0",
+                    _ => unreachable!(),
+                };
                 fail.indexed(0xbb, pool.class(error)?, 0, 1)?;
                 fail.op(&[0x59], 1, 2)?;
-                fail.indexed(0xb7, pool.member(10, error, "<init>", "()V")?, 1, 0)?;
+                literal(pool, &mut fail, message)?;
+                fail.indexed(
+                    0xb7,
+                    pool.member(10, error, "<init>", "(Ljava/lang/String;)V")?,
+                    2,
+                    0,
+                )?;
                 fail.op(&[0xbf], 1, 0)?;
                 skip(code, if slot == STEP { 0x9d } else { 0x9c }, &state, fail)?;
             } else {

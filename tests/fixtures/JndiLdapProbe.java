@@ -35,6 +35,13 @@ public class JndiLdapProbe {
         System.out.println(Rdn.unescapeValue("a\\2cb"));
         System.out.println(Rdn.unescapeValue("\\c3\\a9"));
         System.out.println(Arrays.toString((byte[]) Rdn.unescapeValue("#1234")));
+        LdapName quotes = new LdapName("cn=one\"two,ou= \"A,+;B\\\"C\" +uid=7;dc=example");
+        System.out.println(quotes.size() + " " + quotes.get(2) + " " + quotes.get(1));
+        System.out.println(new Rdn("cn=\"x \"") + "|" + new Rdn("cn=x\\ ") + "|" + new Rdn("cn=x\\\\ "));
+        try { new LdapName("cn=\"quoted\"suffix,dc=example"); }
+        catch (InvalidNameException ex) { System.out.println("bad suffix"); }
+        try { new Rdn("\tcn=value"); }
+        catch (InvalidNameException ex) { System.out.println("bad type"); }
         try { new LdapName("cn=bad,malformed"); }
         catch (InvalidNameException ex) { System.out.println("bad name"); }
     }

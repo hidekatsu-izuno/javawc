@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><%@ taglib prefix="c" uri="jakarta.tags.core" %><c:set var="extra" value="outside"/><w:extra label="one" id="${1+2}" data-text="${extra}"><jsp:attribute name="note">N${param.q}</jsp:attribute></w:extra>|<w:extra label="two"/>|${extra}

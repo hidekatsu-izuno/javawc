@@ -1,7 +1,7 @@
 //! Dedicated HTTP/1.1 WebSocket opening handshake and upgraded-stream ownership.
 
 pub(in crate::runtime_cli::archive) mod frames;
-mod wire;
+pub(in crate::runtime_cli) mod wire;
 
 use std::{
     collections::HashSet,
@@ -337,6 +337,7 @@ fn start<T: 'static>(
         input.timeout,
         input.release,
         request_headers::restrictions(runtime(caller.data_mut())),
+        || input.release < 25 || runtime(caller.data_mut()).exception_details().non_socket,
     )
     .and_then(|options| options.route(&input, runtime(caller.data_mut()), client.is_some()));
     let opening = match options {
@@ -560,9 +561,11 @@ impl Options {
         timeout: i64,
         release: i32,
         restrictions: u8,
+        include_address: impl FnOnce() -> bool,
     ) -> std::result::Result<Self, (i32, String)> {
         let invalid = |message| (status::ARGUMENT, message);
-        let (address, target) = super::super::uri::websocket_target(address).map_err(invalid)?;
+        let (address, target) =
+            super::super::uri::websocket_target(address, include_address).map_err(invalid)?;
         let uri: Uri = target
             .parse()
             .map_err(|_| invalid(format!("invalid URI: {address}")))?;

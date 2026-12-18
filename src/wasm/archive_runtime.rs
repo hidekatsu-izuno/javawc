@@ -1,5 +1,7 @@
 //! Core imports used by the Rust runtime for compiled JVM archives.
 
+pub mod tls_algorithms;
+
 pub mod rmi {
     // Only used by RmiRegistryCall. The flag describes the bound reference,
     // independent of the connection used to send the registry update.
@@ -49,6 +51,8 @@ pub mod image_storage {
     pub const GRAY_ALPHA16: i32 = 17;
     // TYPE_BYTE_INDEXED with the 256-entry sRGB gray ramp.
     pub const GRAY_INDEXED: i32 = 18;
+    // TYPE_CUSTOM, packed K:C:M:Y. The high byte is black, not alpha.
+    pub const CMYK8: i32 = 19;
     // Only for reads into an existing destination. Eight trailing row
     // masks select the pixels to update in the repeating Adam7 grid.
     pub const SPARSE_RGB:i32=256;
@@ -62,6 +66,15 @@ pub mod instant;
 pub mod jar_manifest;
 pub mod legacy_time_zone;
 pub mod local_date;
+pub mod locale_display {
+    // Values 0 and 1 are also used by previously compiled archives.
+    pub const LANGUAGE: i32 = 0;
+    pub const COUNTRY: i32 = 1;
+    pub const SCRIPT: i32 = 2;
+    pub const VARIANT: i32 = 3;
+    pub const NAME: i32 = 4;
+}
+
 pub mod locale_builder {
     pub const LANGUAGE: i32 = 1;
     pub const SCRIPT: i32 = 2;
@@ -139,6 +152,9 @@ pub mod url_connection {
     pub const SET_DO_OUTPUT: i32 = 10;
     pub const OUTPUT_RETRY: i32 = 11;
     pub const AUTH_STARTED: i32 = 12;
+    pub const USING_PROXY: i32 = 13;
+    pub const AUTH_PROXY_PORT: i32 = 14;
+    pub const CANCEL_SOCKS_AUTH: i32 = 15;
 
     pub const REQUEST_METHOD: i32 = 0;
     pub const SET_REQUEST_METHOD: i32 = 1;
@@ -148,13 +164,49 @@ pub mod url_connection {
     pub const RESPONSE_HEADER: i32 = 5;
     pub const REDIRECT_LOCATION: i32 = 6;
     pub const RESPONSE_MESSAGE: i32 = 7;
+    pub const AUTH_PROXY_HOST: i32 = 8;
 
     pub const ALREADY_CONNECTED: i32 = 1;
     pub const BAD_METHOD: i32 = 2;
     pub const BAD_HEADER: i32 = 3;
+    pub const IGNORED_HEADER: i32 = 4;
     pub const TLS_HANDSHAKE_TIMEOUT: i32 = -11;
     pub const MISSING_HTTP_HOST: i32 = -17;
     pub const MISSING_HTTPS_HOST: i32 = -18;
+    pub const SOCKS_FAILURE: i32 = -100;
+    pub const SOCKS_NO_METHOD: i32 = -110;
+    pub const SOCKS_AUTH_FAILED: i32 = -111;
+    pub const SOCKS_BAD_REPLY: i32 = -112;
+    pub const SOCKS_BAD_ADDRESS: i32 = -113;
+    pub const SOCKS4_IPV4: i32 = -114;
+    pub const SOCKS4_VERSION: i32 = -115;
+    pub const SOCKS4_STATUS: i32 = -116;
+    pub const SOCKS4_REJECTED: i32 = -117;
+    pub const SOCKS4_UNREACHABLE: i32 = -118;
+    pub const SOCKS4_AUTH_FAILED: i32 = -119;
+    pub const SOCKS4_UNRESOLVED: i32 = -120;
+    // RFC 1928 reply codes 1..8 map to SOCKS_FAILURE minus the wire value.
+    pub const SOCKS_ERRORS: &[(i32, &str)] = &[
+        (SOCKS_FAILURE - 1, "SOCKS server general failure"),
+        (SOCKS_FAILURE - 2, "SOCKS: Connection not allowed by ruleset"),
+        (SOCKS_FAILURE - 3, "SOCKS: Network unreachable"),
+        (SOCKS_FAILURE - 4, "SOCKS: Host unreachable"),
+        (SOCKS_FAILURE - 5, "SOCKS: Connection refused"),
+        (SOCKS_FAILURE - 6, "SOCKS: TTL expired"),
+        (SOCKS_FAILURE - 7, "SOCKS: Command not supported"),
+        (SOCKS_FAILURE - 8, "SOCKS: address type not supported"),
+        (SOCKS_NO_METHOD, "SOCKS : No acceptable methods"),
+        (SOCKS_AUTH_FAILED, "SOCKS : authentication failed"),
+        (SOCKS_BAD_REPLY, "Malformed reply from SOCKS server"),
+        (SOCKS_BAD_ADDRESS, "Reply from SOCKS server contains wrong code"),
+        (SOCKS4_IPV4, "SOCKS V4 requires IPv4 only addresses"),
+        (SOCKS4_VERSION, "Reply from SOCKS server has bad version"),
+        (SOCKS4_STATUS, "Reply from SOCKS server contains bad status"),
+        (SOCKS4_REJECTED, "SOCKS request rejected"),
+        (SOCKS4_UNREACHABLE, "SOCKS server couldn't reach destination"),
+        (SOCKS4_AUTH_FAILED, "SOCKS authentication failed"),
+    ];
+    pub const SOCKS_PASSWORD: i32 = 2;
 }
 
 pub mod url_auth {
@@ -204,6 +256,13 @@ pub mod zip_codec {
 }
 
 pub mod zip_file {
+    pub const RELEASE_STRING: i32 = 1;
+    pub const RELEASE_INTEGER: i32 = 2;
+    pub const RELEASE_INVALID: i32 = 3;
+    pub const RELEASE_ARGUMENT: i32 = -1;
+    pub const RELEASE_NUMBER: i32 = -2;
+    pub const RELEASE_IO: i32 = -3;
+
     // Timed ZIP imports originally exchanged epoch milliseconds. New modules
     // retain local DOS fields until a caller requests an instant.
     pub const RAW_DOS: i32 = 2;
@@ -319,6 +378,7 @@ pub mod compiler_modules {
 pub const MODULE: &str = "javawc:archive-runtime";
 pub const STRIPPED_ASSERTIONS_SECTION: &str = "javawc-stripped-assertions";
 pub const ASSERTION_OPTIONS_ENV: &str = "JAVAWC_ASSERTION_OPTIONS";
+pub const BROWSER_SECTION: &str = "javawc-browser-v1";
 pub const COMMAND_SECTION: &str = "javawc-archive-command";
 pub const SERVLET_SECTION: &str = "javawc-archive-servlet";
 pub const CLASS_BINDINGS_SECTION: &str = "javawc-class-bindings";
@@ -353,6 +413,7 @@ pub const HTTP_UPLOAD_CLOSE: &str = "javawc-http-upload-close";
 pub const HTTP_UPLOAD_WRAP: &str = "javawc-http-upload-wrap";
 pub const HTTP_UPLOAD_KIND: &str = "javawc-http-upload-kind";
 pub const HTTP_TLS_ENGINE: &str = "javawc-http-tls-engine";
+pub const HTTP_TLS_CONSTRAINTS: &str = "javawc-http-tls-constraints";
 pub const HTTP_TLS_TASK: &str = "javawc-http-tls-task";
 pub const HTTP_PUSH_CALLBACK: &str = "javawc-http-push";
 pub const HTTP_COOKIE_CALLBACK: &str = "javawc-http-cookies";
@@ -376,6 +437,9 @@ pub const HTTP_RESPONSE_FAIL: &str = "javawc-http-response-fail";
 pub const HTTP_RESPONSE_INVALID_REQUEST: &str = "javawc-http-response-invalid-request";
 
 pub mod transform {
+    pub const NUMBER_BOUNDS: i32 = 2;
+    pub const NUMBER_VERIFY: i32 = 3;
+
     // Bit positions for explicitly declared xsl:output properties.
     pub const OUTPUT_KEYS: [&str; 10] = [
         "method", "encoding", "version", "indent", "standalone", "omit-xml-declaration",
@@ -412,6 +476,8 @@ pub mod document {
     pub const PARSE_SCHEMA_LOCATIONS: i32 = 32;
     pub const PARSE_VALIDATING: i32 = 64;
     pub const PARSE_SKIP_ELEMENT_SPACE: i32 = 128;
+    // Private XSLT stream input, never exposed as a DOM NamedNodeMap.
+    pub const PARSE_XSLT_STREAM: i32 = 256;
     pub const WRITE_LS_NEWLINE: i32 = 4;
     pub const WRITE_LS: i32 = 8;
     pub const WRITE_VALIDATOR: i32 = 16;
@@ -753,6 +819,7 @@ pub mod uuid {
 }
 
 pub mod big_integer {
+    pub const RANDOM_WORD: i32 = -1;
     pub const TWOS_COMPLEMENT: i32 = 2;
 
     pub const ADD: i32 = 0;
@@ -831,6 +898,11 @@ pub mod big_decimal {
     pub const UNDEFINED_DIVISION: i32 = 8;
     pub const NON_TERMINATING_DIVISION: i32 = 9;
     pub const INVALID_OPERATION: i32 = 10;
+    pub const DIVISION_IMPOSSIBLE: i32 = 11;
+    pub const NEGATIVE_SQRT: i32 = 12;
+    pub const INEXACT_SQRT: i32 = 13;
+    pub const POWER: i32 = 5;
+    pub const SQRT: i32 = 6;
 
     #[derive(Clone, Copy)]
     #[repr(i32)]
@@ -1013,6 +1085,7 @@ pub mod crypto {
         pub const SPEC_IV: i32 = 2;
         pub const SPEC_GCM: i32 = 3;
         pub const PARAM_AES: i32 = 0;
+        pub const PARAM_CERT_PSS: i32 = -1;
         pub const PARAM_GCM: i32 = 1;
     }
 
@@ -1107,6 +1180,15 @@ pub mod crypto {
     pub const ENGINE_SET_ALPN_SELECTOR: i32 = 15;
     pub const ENGINE_CLEAR_ALPN_SELECTOR: i32 = 16;
     pub const ENGINE_CIPHER_ORDER: i32 = 17;
+    pub const ENGINE_SET_SESSION_CREATION: i32 = 18;
+    pub const ENGINE_CONSTRAINT_PROTOCOLS: i32 = 20;
+    pub const ENGINE_CHECK_PEER_KEY: i32 = 21;
+    pub const ENGINE_REJECT_PEER_KEY: i32 = 22;
+    pub const ENGINE_ACCEPT_PEER_KEY: i32 = 23;
+    pub const ENGINE_PENDING_PEER_KEY: i32 = 24;
+    pub const ENGINE_HAS_PEER_KEY: i32 = 25;
+    pub const ENGINE_DECLINE_SHARE: i32 = 26;
+    pub const OPTIONS_CONSTRAINED: i32 = 2;
     pub const TLS_KEY_TRY: i32 = 0;
     pub const TLS_KEY_EMPTY: i32 = 1;
     pub const TLS_KEY_ERROR: i32 = 2;
@@ -1150,6 +1232,7 @@ pub mod socket {
     pub const TLS_CONTEXT: i32 = -12;
     pub const LAYER_BUSY: i32 = -13;
     pub const SHUTDOWN: i32 = -14;
+    pub const PEER_KEY_TASK: i32 = -16;
     pub const HANDSHAKE_TASK: i32 = -15;
     pub const CLIENT_HELLO_TASK: i32 = HANDSHAKE_TASK;
     pub const MATCH_SNI: i32 = HANDSHAKE_TASK;
@@ -1175,6 +1258,14 @@ pub mod socket {
     pub const IS_OUTPUT_SHUTDOWN: i32 = 18;
     pub const SET_ALPN_SELECTOR: i32 = 19;
     pub const GET_CIPHER_ORDER: i32 = 20;
+    pub const SET_SESSION_CREATION: i32 = 21;
+    pub const CONSTRAINT_PROTOCOLS: i32 = 22;
+    pub const CHECK_PEER_KEY: i32 = 23;
+    pub const ACCEPT_PEER_KEY: i32 = 24;
+    pub const REJECT_PEER_KEY: i32 = 25;
+    pub const DECLINE_SHARE: i32 = 26;
+    pub const SEND_URGENT: i32 = 27;
+    pub const AVAILABLE: i32 = 28;
 
     const TCP_OPTIONS: i32 = 32;
     pub const RECEIVE_BUFFER: usize = 0;
@@ -1284,10 +1375,11 @@ pub mod formatter {
         IllegalCodePoint,
         FlagMismatch,
         ArgumentIndex,
+        UnknownFlags,
     }
 
     impl Error {
-        pub const ALL: [Self; 12] = [
+        pub const ALL: [Self; 13] = [
             Self::Format,
             Self::UnknownConversion,
             Self::DuplicateFlags,
@@ -1300,6 +1392,7 @@ pub mod formatter {
             Self::IllegalCodePoint,
             Self::FlagMismatch,
             Self::ArgumentIndex,
+            Self::UnknownFlags,
         ];
 
         pub const NULL_POINTER: i32 = -1;
@@ -1319,6 +1412,7 @@ pub mod formatter {
                 Self::IllegalConversion => "java/util/IllegalFormatConversionException",
                 Self::IllegalCodePoint => "java/util/IllegalFormatCodePointException",
                 Self::FlagMismatch => "java/util/FormatFlagsConversionMismatchException",
+                Self::UnknownFlags => "java/util/UnknownFormatFlagsException",
                 Self::ArgumentIndex => "java/util/IllegalFormatArgumentIndexException",
             }
         }
@@ -1553,6 +1647,7 @@ pub mod system_properties {
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub enum Import {
+    BrowserExchange,
     ProcessEnvironment,
     ProcessStart,
     ProcessStartWithDirectory,
@@ -1593,6 +1688,7 @@ pub enum Import {
     StringOffset,
     StringIntern,
     SystemInputRead,
+    SystemOutputClose,
     SystemInputClose,
     ArrayListStep,
     CharacterLoop,
@@ -1685,6 +1781,7 @@ pub enum Import {
     ImposeLoadingConstraint,
     EnsureClassPrepared,
     ReadArchiveClassId,
+    TransferArchiveStaticReference,
     DefinedVirtualReceiver,
     DefinedClassSimpleName,
     DefinedClassEnclosingName,
@@ -1743,6 +1840,7 @@ pub enum Import {
     RegisterArrayClass,
     ReadArrayClass,
     ArrayIdentityHash,
+    AbstractMapView,
     RegisterDefinedObjectClass,
     ReadDefinedObjectClass,
     DefinedObjectSize,
@@ -1778,12 +1876,21 @@ pub enum Import {
     TransferredObjectAssignable,
     InternPrimitiveClass,
     InternBuiltinClass,
+    CalendarBuilderNew,
+    CalendarBuilderSet,
+    CalendarBuilderApply,
     CalendarNew,
     CalendarNewZone,
     CalendarCopyZone,
     CalendarSetZone,
     CalendarCopy,
     LegacyZoneIds,
+    SimpleZoneNew,
+    SimpleZoneRule,
+    ZoneInfoText,
+    CalendarText,
+    ScannerText,
+    SimpleZoneText,
     LegacyZoneNew,
     LegacyZoneCopy,
     LegacyZoneSetDefault,
@@ -1791,12 +1898,17 @@ pub enum Import {
     LegacyZoneId,
     LegacyZoneCompare,
     LegacyZoneLocalOffset,
+    LegacyZoneDisplayName,
+    LegacyZoneOffsetName,
     CalendarCompare,
     SymbolicDescriptor,
     ComposeDescriptor,
     ClassFileParse,
     ClassFileNumber,
     ClassFileText,
+    CalendarNames,
+    CalendarNameEntry,
+    CalendarSync,
     CalendarOp,
     LocalDateOp,
     DatesUntil,
@@ -1880,6 +1992,7 @@ pub enum Import {
     ResourceCopy,
     ResourceWindow,
     ResourceZipOpen,
+    ResourceZipOpenNested,
     DirectoryListing,
     CollationCursor,
     CollationMove,
@@ -1937,6 +2050,7 @@ pub enum Import {
     MessageRender,
     MessageParseRange,
     MessageParse,
+    ServiceProviderNameError,
     IdentifierFlags,
     CharacterProperty,
     CharacterName,
@@ -2006,6 +2120,7 @@ pub enum Import {
     CharsetKindFor,
     TextEncodeFor,
     StreamWriterFor,
+    CharsetContains,
     CharsetEntry,
     CharsetAliases,
     CharsetDecoderKind,
@@ -2114,6 +2229,7 @@ pub enum Import {
     NioSocketEndpoint,
     NioSocketPeer,
     NioSelectorReady,
+    NioStandardChannel,
     NioChannelEmpty,
     NioChannelLock,
     NioChannelLockState,
@@ -2173,6 +2289,7 @@ pub enum Import {
     UriHttpAddress,
     FileUriPath,
     SystemProperty,
+    StartupProperty,
     NativeLibrary,
     SystemLineSeparator,
     SetSystemProperty,
@@ -2233,8 +2350,10 @@ pub enum Import {
     PropertyStoreComment,
     CaptureStackTrace,
     ValidateHttpUri,
+    IncludeHttpExceptionDetails,
     ValidateHttpMethod,
     HttpMethodError,
+    InetAddressReachable,
     InetAddressCreate,
     InetAddressLookupAll,
     InetResolverPolicy,
@@ -2354,8 +2473,13 @@ pub enum Import {
     StreamBufferText,
     XmlFilterOmit,
     XmlStylesheetInstance,
+    XmlStylesheetPrepare,
+    XmlStylesheetRequest,
+    XmlStylesheetSupply,
+    XmlStylesheetFinish,
     XmlStylesheetCompile,
     XmlStylesheetApply,
+    XmlStylesheetEvaluate,
     XmlStylesheetApplyLocalized,
     XmlStylesheetOptions,
     XmlStylesheetOutputMask,
@@ -2365,6 +2489,10 @@ pub enum Import {
     XmlOptionsSet,
     XmlOptionsGet,
     XmlWrite,
+    XmlSchemaStep,
+    XmlSchemaFlag,
+    XmlSchemaItem,
+    XmlSchemaDerived,
     XmlSchemaMark,
     XmlSchemaDiagnosticId,
     XmlSchemaSystemId,
@@ -2478,6 +2606,8 @@ pub enum Import {
     Base64Separator,
     Base64StreamRead,
     Base64StreamWrite,
+    BigIntegerRandom,
+    BigIntegerPrime,
     BigIntegerParse,
     BigIntegerFromLong,
     BigIntegerFromBytes,
@@ -2492,6 +2622,7 @@ pub enum Import {
     BigDecimalParse,
     MathContextParse,
     BigDecimalExactDouble,
+    BigDecimalContext,
     BigDecimalBinary,
     BigDecimalDivide,
     BigDecimalUnary,
@@ -2573,6 +2704,7 @@ pub enum Import {
     ImageReaderRead,
     ImageJpegOptions,
     ImageDecode,
+    ImageCmyk,
     ImageEncode,
     ImagePngSamples,
     CatalogOpen,
@@ -2589,6 +2721,7 @@ pub enum Import {
     XPathNamespace,
     KerberosText,
     KerberosDerive,
+    KerberosTab,
     SecurityKeyKind,
     SecurityKeyComponent,
     SecurityKeyBytes,
@@ -2621,6 +2754,7 @@ pub enum Import {
     CipherSize,
     CipherIv,
     CipherParametersName,
+    CertificatePssSpec,
     CipherParametersDer,
     CipherTransfer,
     CryptoRandomBytes,
@@ -2629,11 +2763,13 @@ pub enum Import {
     SecureRandomSeed,
     TlsOpen,
     TlsOpenWithCipherOrder,
+    TlsOpenWithPeerTrust,
     TlsInit,
     TlsProtocols,
     TlsEngine,
     TlsEngineWithPeer,
     TlsEngineControl,
+    TlsEnginePeerKey,
     TlsEngineTransfer,
     TlsEngineSession,
     TlsEngineSessionCertificates,
@@ -2674,6 +2810,7 @@ pub enum Import {
     TlsTrustManager,
     TlsTrustIssuers,
     TlsTrustCheck,
+    TlsTrustPath,
     TlsTrustPurpose,
     TlsTrustEndpoint,
     TlsInitTrust,
@@ -2690,6 +2827,8 @@ pub enum Import {
     CertificateAltNames,
     CertificateAltName,
     CertificateAnchorConstraints,
+    CertificatePathSearch,
+    CertificatePathNext,
     CertificatePathBuild,
     CertificatePathValidate,
     CertificatePathValidateAnchors,
@@ -2729,17 +2868,22 @@ pub enum Import {
     SocketHandshakeAlpn,
     KeyManagerAliases,
     SocketOpen,
+    SocketOpenDatagram,
+    SocketSetProxy,
     SocketLayer,
     SocketConnect,
+    SocketBindAddress,
     SocketConnectAddress,
     SocketPeerAddress,
     SocketAccept,
+    SocketPeerKey,
     SocketControl,
     SocketGenericOption,
     SocketAddressInfo,
     UrlParse,
     BootUrlParse,
     JarUrlResolve,
+    MountedDirectoryResource,
     MountedJarResource,
     JarLoaderResource,
     DirectoryLoaderResource,
@@ -2754,6 +2898,9 @@ pub enum Import {
     HttpUrlRedirectLimit,
     OpenHttpUrl,
     NewHttpUrlConnection,
+    HttpUrlProxy,
+    HttpUrlAuthenticatedProxy,
+    HttpUrlSocksProxy,
     HttpUrlConnectionNumber,
     HttpUrlIfModifiedSince,
     HttpUrlConnectionText,
@@ -2762,6 +2909,7 @@ pub enum Import {
     NewHttpUrlAuthCache,
     PrepareHttpUrlAuth,
     HttpUrlAuthChallenge,
+    HttpUrlTunnelChallenge,
     HttpUrlAuthWithCookies,
     HttpUrlAuthWithCookieStreaming,
     HttpUrlAuthRetry,
@@ -2971,10 +3119,15 @@ pub enum Import {
     JarUrlLookup,
     JarUrlCacheGet,
     JarUrlCachePut,
+    BootJarCacheClear,
     ZipFileOpen,
     ZipFileOpenCharset,
     ZipFileOpenBytes,
     ZipFileArchiveSize,
+    ZipFsRelease,
+    ZipFsAliases,
+    ZipFsUriPath,
+    ZipFsPermissions,
     ZipFileLookup,
     JarFileInfo,
     JarFileInfoModern,
@@ -3047,6 +3200,10 @@ pub enum Import {
     BaggageEncode,
     BaggageDecode,
     DateParse,
+    DateCompose,
+    DateComponent,
+    DateUpdate,
+    DateGmt,
     ZonedStartFields,
     ZonedStartFieldsFrom,
     ZonedPatternFormatFrom,
@@ -3140,6 +3297,7 @@ impl Import {
             Self::FinalizerPoll => "finalizer-poll",
             Self::ArgumentCount => "argument-count",
             Self::ArgumentLength => "argument-length",
+            Self::BrowserExchange => "browser-exchange",
             Self::ReadArgument => "read-argument",
             Self::DesiredAssertionStatus => "desired-assertion-status",
             Self::UpdateAssertionStatus => "update-assertion-status",
@@ -3185,6 +3343,10 @@ impl Import {
             Self::LegacyDateParse => "legacy-date-parse",
             Self::DateDescribe => "date-describe",
             Self::DateParse => "date-parse",
+            Self::DateCompose => "date-compose",
+            Self::DateComponent => "date-component",
+            Self::DateUpdate => "date-update",
+            Self::DateGmt => "date-gmt",
             Self::ZoneDisplayName => "zone-display-name",
             Self::TimeDisplayName => "time-display-name",
             Self::DateSymbolsLoad => "date-symbols-load",
@@ -3216,6 +3378,7 @@ impl Import {
             Self::ImposeLoadingConstraint => "impose-loading-constraint",
             Self::EnsureClassPrepared => "ensure-class-prepared",
             Self::ReadArchiveClassId => "read-archive-class-id",
+            Self::TransferArchiveStaticReference => "transfer-archive-static-reference",
             Self::DefinedVirtualReceiver => "defined-virtual-receiver",
             Self::DefinedClassSimpleName => "defined-class-simple-name",
             Self::DefinedClassEnclosingName => "defined-class-enclosing-name",
@@ -3276,6 +3439,7 @@ impl Import {
             Self::RegisterArrayClass => "register-array-class",
             Self::ReadArrayClass => "read-array-class",
             Self::ArrayIdentityHash => "array-identity-hash",
+            Self::AbstractMapView => "abstract-map-view",
             Self::RegisterDefinedObjectClass => "register-defined-object-class",
             Self::ReadDefinedObjectClass => "read-defined-object-class",
             Self::DefinedObjectSize => "defined-object-size",
@@ -3311,12 +3475,21 @@ impl Import {
             Self::TransferredObjectAssignable => "transferred-object-assignable",
             Self::InternPrimitiveClass => "intern-primitive-class",
             Self::InternBuiltinClass => "intern-builtin-class",
+            Self::CalendarBuilderNew => "calendar-builder-new",
+            Self::CalendarBuilderSet => "calendar-builder-set",
+            Self::CalendarBuilderApply => "calendar-builder-apply",
             Self::CalendarNew => "calendar-new",
             Self::CalendarNewZone => "calendar-new-zone",
             Self::CalendarCopyZone => "calendar-copy-zone",
             Self::CalendarSetZone => "calendar-set-zone",
             Self::CalendarCopy => "calendar-copy",
             Self::LegacyZoneIds => "legacy-zone-ids",
+            Self::SimpleZoneNew => "simple-zone-new",
+            Self::SimpleZoneRule => "simple-zone-rule",
+            Self::ZoneInfoText => "zone-info-text",
+            Self::CalendarText => "calendar-text",
+            Self::ScannerText => "scanner-text",
+            Self::SimpleZoneText => "simple-zone-text",
             Self::LegacyZoneNew => "legacy-zone-new",
             Self::LegacyZoneCopy => "legacy-zone-copy",
             Self::LegacyZoneSetDefault => "legacy-zone-set-default",
@@ -3324,12 +3497,17 @@ impl Import {
             Self::LegacyZoneId => "legacy-zone-id",
             Self::LegacyZoneCompare => "legacy-zone-compare",
             Self::LegacyZoneLocalOffset => "legacy-zone-local-offset",
+            Self::LegacyZoneDisplayName => "legacy-zone-display-name",
+            Self::LegacyZoneOffsetName => "legacy-zone-offset-name",
             Self::CalendarCompare => "calendar-compare",
             Self::SymbolicDescriptor => "symbolic-descriptor",
             Self::ComposeDescriptor => "compose-descriptor",
             Self::ClassFileParse => "class-file-parse",
             Self::ClassFileNumber => "class-file-number",
             Self::ClassFileText => "class-file-text",
+            Self::CalendarNames => "calendar-names",
+            Self::CalendarNameEntry => "calendar-name-entry",
+            Self::CalendarSync => "calendar-sync",
             Self::CalendarOp => "calendar-op",
             Self::LocalDateOp => "local-date-op",
             Self::DatesUntil => "dates-until",
@@ -3436,6 +3614,7 @@ impl Import {
             Self::ResourceCopy => "resource-copy",
             Self::ResourceWindow => "resource-window",
             Self::ResourceZipOpen => "resource-zip-open",
+            Self::ResourceZipOpenNested => "resource-zip-open-nested",
             Self::DirectoryListing => "directory-listing",
             Self::CollationCursor => "collation-cursor",
             Self::CollationMove => "collation-move",
@@ -3493,6 +3672,7 @@ impl Import {
             Self::MessageRender => "message-render",
             Self::MessageParseRange => "message-parse-range",
             Self::MessageParse => "message-parse",
+            Self::ServiceProviderNameError => "service-provider-name-error",
             Self::IdentifierFlags => "identifier-flags",
             Self::CharacterProperty => "character-property",
             Self::CharacterName => "character-name",
@@ -3562,6 +3742,7 @@ impl Import {
             Self::CharsetKindFor => "charset-kind-for",
             Self::TextEncodeFor => "text-encode-for",
             Self::StreamWriterFor => "stream-writer-for",
+            Self::CharsetContains => "charset-contains",
             Self::CharsetEntry => "charset-entry",
             Self::CharsetAliases => "charset-aliases",
             Self::CharsetDecoderKind => "charset-decoder-kind",
@@ -3681,6 +3862,7 @@ impl Import {
             Self::NioSocketEndpoint => "nio-socket-endpoint",
             Self::NioSocketPeer => "nio-socket-peer",
             Self::NioSelectorReady => "nio-selector-ready",
+            Self::NioStandardChannel => "nio-standard-channel",
             Self::NioChannelEmpty => "nio-channel-empty",
             Self::NioChannelLock => "nio-channel-lock",
             Self::NioChannelLockState => "nio-channel-lock-state",
@@ -3740,6 +3922,7 @@ impl Import {
             Self::UriHttpAddress => "uri-http-address",
             Self::FileUriPath => "file-uri-path",
             Self::SystemProperty => "system-property",
+            Self::StartupProperty => "startup-property",
             Self::NativeLibrary => "native-library",
             Self::SystemLineSeparator => "system-line-separator",
             Self::SetSystemProperty => "set-system-property",
@@ -3800,8 +3983,10 @@ impl Import {
             Self::PropertyStoreComment => "property-store-comment",
             Self::CaptureStackTrace => "capture-stack-trace",
             Self::ValidateHttpUri => "validate-http-uri",
+            Self::IncludeHttpExceptionDetails => "include-http-exception-details",
             Self::ValidateHttpMethod => "validate-http-method",
             Self::HttpMethodError => "http-method-error",
+            Self::InetAddressReachable => "inet-address-reachable",
             Self::InetAddressCreate => "inet-address-create",
             Self::InetAddressLookupAll => "inet-address-lookup-all",
             Self::InetResolverPolicy => "inet-resolver-policy",
@@ -3925,6 +4110,7 @@ impl Import {
             Self::StringOffset => "string-offset",
             Self::StringIntern => "string-intern",
             Self::SystemInputRead => "system-input-read",
+            Self::SystemOutputClose => "system-output-close",
             Self::SystemInputClose => "system-input-close",
             Self::StreamWriterOpen => "stream-writer-open",
             Self::StreamWriterOpenStrict => "stream-writer-open-strict",
@@ -3938,8 +4124,13 @@ impl Import {
             Self::StreamBufferText => "stream-buffer-text",
             Self::XmlFilterOmit => "xml-filter-omit",
             Self::XmlStylesheetInstance => "xml-stylesheet-instance",
+            Self::XmlStylesheetPrepare => "xml-stylesheet-prepare",
+            Self::XmlStylesheetRequest => "xml-stylesheet-request",
+            Self::XmlStylesheetSupply => "xml-stylesheet-supply",
+            Self::XmlStylesheetFinish => "xml-stylesheet-finish",
             Self::XmlStylesheetCompile => "xml-stylesheet-compile",
             Self::XmlStylesheetApply => "xml-stylesheet-apply",
+            Self::XmlStylesheetEvaluate => "xml-stylesheet-evaluate",
             Self::XmlStylesheetApplyLocalized => "xml-stylesheet-apply-localized",
             Self::XmlStylesheetOptions => "xml-stylesheet-options",
             Self::XmlStylesheetOutputMask => "xml-stylesheet-output-mask",
@@ -3949,6 +4140,10 @@ impl Import {
             Self::XmlOptionsSet => "xml-options-set",
             Self::XmlOptionsGet => "xml-options-get",
             Self::XmlWrite => "xml-write",
+            Self::XmlSchemaStep => "xml-schema-step",
+            Self::XmlSchemaFlag => "xml-schema-flag",
+            Self::XmlSchemaItem => "xml-schema-item",
+            Self::XmlSchemaDerived => "xml-schema-derived",
             Self::XmlSchemaMark => "xml-schema-mark",
             Self::XmlSchemaDiagnosticId => "xml-schema-diagnostic-id",
             Self::XmlSchemaSystemId => "xml-schema-system-id",
@@ -4062,6 +4257,8 @@ impl Import {
             Self::Base64Separator => "base64-separator",
             Self::Base64StreamRead => "base64-stream-read",
             Self::Base64StreamWrite => "base64-stream-write",
+            Self::BigIntegerRandom => "big-integer-random",
+            Self::BigIntegerPrime => "big-integer-prime",
             Self::BigIntegerParse => "big-integer-parse",
             Self::BigIntegerFromLong => "big-integer-from-long",
             Self::BigIntegerFromBytes => "big-integer-from-bytes",
@@ -4076,6 +4273,7 @@ impl Import {
             Self::BigDecimalParse => "big-decimal-parse",
             Self::MathContextParse => "math-context-parse",
             Self::BigDecimalExactDouble => "big-decimal-exact-double",
+            Self::BigDecimalContext => "big-decimal-context",
             Self::BigDecimalBinary => "big-decimal-binary",
             Self::BigDecimalDivide => "big-decimal-divide",
             Self::BigDecimalUnary => "big-decimal-unary",
@@ -4157,6 +4355,7 @@ impl Import {
             Self::ImageReaderRead => "image-reader-read",
             Self::ImageJpegOptions => "image-jpeg-options",
             Self::ImageDecode => "image-decode",
+            Self::ImageCmyk => "image-cmyk",
             Self::ImageEncode => "image-encode",
             Self::ImagePngSamples => "image-png-samples",
             Self::CatalogOpen => "catalog-open",
@@ -4173,6 +4372,7 @@ impl Import {
             Self::XPathNamespace => "xpath-namespace",
             Self::KerberosText => "kerberos-text",
             Self::KerberosDerive => "kerberos-derive",
+            Self::KerberosTab => "kerberos-tab",
             Self::SecurityKeyKind => "security-key-kind",
             Self::SecurityKeyComponent => "security-key-component",
             Self::SecurityKeyBytes => "security-key-bytes",
@@ -4205,6 +4405,7 @@ impl Import {
             Self::CipherSize => "cipher-size",
             Self::CipherIv => "cipher-iv",
             Self::CipherParametersName => "cipher-parameters-name",
+            Self::CertificatePssSpec => "certificate-pss-spec",
             Self::CipherParametersDer => "cipher-parameters-der",
             Self::CipherTransfer => "cipher-transfer",
             Self::CryptoRandomBytes => "crypto-random-bytes",
@@ -4213,11 +4414,13 @@ impl Import {
             Self::SecureRandomSeed => "secure-random-seed",
             Self::TlsOpen => "tls-open",
             Self::TlsOpenWithCipherOrder => "tls-open-with-cipher-order",
+            Self::TlsOpenWithPeerTrust => "tls-open-with-peer-trust",
             Self::TlsInit => "tls-init",
             Self::TlsProtocols => "tls-protocols",
             Self::TlsEngine => "tls-engine",
             Self::TlsEngineWithPeer => "tls-engine-with-peer",
             Self::TlsEngineControl => "tls-engine-control",
+            Self::TlsEnginePeerKey => "tls-engine-peer-key",
             Self::TlsEngineTransfer => "tls-engine-transfer",
             Self::TlsEngineSession => "tls-engine-session",
             Self::TlsEngineSessionCertificates => "tls-engine-session-certificates",
@@ -4258,6 +4461,7 @@ impl Import {
             Self::TlsTrustManager => "tls-trust-manager",
             Self::TlsTrustIssuers => "tls-trust-issuers",
             Self::TlsTrustCheck => "tls-trust-check",
+            Self::TlsTrustPath => "tls-trust-path",
             Self::TlsTrustPurpose => "tls-trust-purpose",
             Self::TlsTrustEndpoint => "tls-trust-endpoint",
             Self::TlsInitTrust => "tls-init-trust",
@@ -4274,6 +4478,8 @@ impl Import {
             Self::CertificateAltNames => "certificate-alt-names",
             Self::CertificateAltName => "certificate-alt-name",
             Self::CertificateAnchorConstraints => "certificate-anchor-constraints",
+            Self::CertificatePathSearch => "certificate-path-search",
+            Self::CertificatePathNext => "certificate-path-next",
             Self::CertificatePathBuild => "certificate-path-build",
             Self::CertificatePathValidate => "certificate-path-validate",
             Self::CertificatePathValidateAnchors => "certificate-path-validate-anchors",
@@ -4313,17 +4519,22 @@ impl Import {
             Self::SocketHandshakeAlpn => "socket-handshake-alpn",
             Self::KeyManagerAliases => "key-manager-aliases",
             Self::SocketOpen => "socket-open",
+            Self::SocketOpenDatagram => "socket-open-datagram",
+            Self::SocketSetProxy => "socket-set-proxy",
             Self::SocketLayer => "socket-layer",
             Self::SocketConnect => "socket-connect",
+            Self::SocketBindAddress => "socket-bind-address",
             Self::SocketConnectAddress => "socket-connect-address",
             Self::SocketPeerAddress => "socket-peer-address",
             Self::SocketAccept => "socket-accept",
+            Self::SocketPeerKey => "socket-peer-key",
             Self::SocketControl => "socket-control",
             Self::SocketGenericOption => "socket-generic-option",
             Self::SocketAddressInfo => "socket-address-info",
             Self::UrlParse => "url-parse",
             Self::BootUrlParse => "boot-url-parse",
             Self::JarUrlResolve => "jar-url-resolve",
+            Self::MountedDirectoryResource => "mounted-directory-resource",
             Self::MountedJarResource => "mounted-jar-resource",
             Self::JarLoaderResource => "jar-loader-resource",
             Self::DirectoryLoaderResource => "directory-loader-resource",
@@ -4338,6 +4549,9 @@ impl Import {
             Self::HttpUrlRedirectLimit => "http-url-redirect-limit",
             Self::OpenHttpUrl => "open-http-url",
             Self::NewHttpUrlConnection => "new-http-url-connection",
+            Self::HttpUrlProxy => "http-url-proxy",
+            Self::HttpUrlSocksProxy => "http-url-socks-proxy",
+            Self::HttpUrlAuthenticatedProxy => "http-url-authenticated-proxy",
             Self::HttpUrlConnectionNumber => "http-url-connection-number",
             Self::HttpUrlIfModifiedSince => "http-url-if-modified-since",
             Self::HttpUrlConnectionText => "http-url-connection-text",
@@ -4345,6 +4559,7 @@ impl Import {
             Self::HttpUrlConnectionIndexedHeader => "http-url-connection-indexed-header",
             Self::NewHttpUrlAuthCache => "new-http-url-auth-cache",
             Self::PrepareHttpUrlAuth => "prepare-http-url-auth",
+            Self::HttpUrlTunnelChallenge => "http-url-tunnel-challenge",
             Self::HttpUrlAuthChallenge => "http-url-auth-challenge",
             Self::HttpUrlAuthWithCookies => "http-url-auth-with-cookies",
             Self::HttpUrlAuthWithCookieStreaming => "http-url-auth-with-cookie-streaming",
@@ -4554,11 +4769,16 @@ impl Import {
             Self::JarUrlLookup => "jar-url-lookup",
             Self::JarUrlCacheGet => "jar-url-cache-get",
             Self::JarUrlCachePut => "jar-url-cache-put",
+            Self::BootJarCacheClear => "boot-jar-cache-clear",
             Self::JarUrlParts => "jar-url-parts",
             Self::ZipFileOpen => "zip-file-open",
             Self::ZipFileOpenCharset => "zip-file-open-charset",
             Self::ZipFileOpenBytes => "zip-file-open-bytes",
             Self::ZipFileArchiveSize => "zip-file-archive-size",
+            Self::ZipFsRelease => "zip-fs-release",
+            Self::ZipFsAliases => "zip-fs-aliases",
+            Self::ZipFsUriPath => "zip-fs-uri-path",
+            Self::ZipFsPermissions => "zip-fs-permissions",
             Self::ZipFileLookup => "zip-file-lookup",
             Self::JarFileInfo => "jar-file-info",
             Self::JarFileInfoModern => "jar-file-info-modern",
@@ -4715,6 +4935,7 @@ impl Import {
             Self::FinalizerPoll => (&[I64], &[Ref(RefType::EQREF)]),
             Self::ArgumentCount => (&[], &[I32]),
             Self::ArgumentLength => (&[I32], &[I32]),
+            Self::BrowserExchange => (&[NULLABLE_ARRAY, NULLABLE_ARRAY, NULLABLE_ARRAY], &[I32]),
             Self::ReadArgument => (&[I32, ARRAY_REF], &[]),
             Self::DesiredAssertionStatus => (&[EXTERN, ARRAY_REF, I32], &[I32]),
             Self::UpdateAssertionStatus => (&[EXTERN, NULLABLE_ARRAY, I32, I32], &[EXTERN_REF]),
@@ -4793,7 +5014,14 @@ impl Import {
             ),
             Self::DateDescribe => (&[ARRAY_REF, I64, I32], &[ARRAY_REF]),
             Self::DateParse => (&[ARRAY_REF], &[I64, I32]),
-            Self::ZoneDisplayName => (&[STRUCT_REF, ARRAY_REF, I32, I32], &[ARRAY_REF]),
+            Self::DateCompose => (&[I32; 7], &[I64]),
+            Self::DateComponent => (&[I64, I32], &[I32]),
+            Self::DateUpdate => (&[I64, EXTERN, I32, I32], &[I64, EXTERN_REF]),
+            Self::DateGmt => (&[ARRAY_REF, I64], &[ARRAY_REF]),
+            Self::ZoneDisplayName | Self::LegacyZoneDisplayName => {
+                (&[STRUCT_REF, ARRAY_REF, I32, I32], &[ARRAY_REF])
+            }
+            Self::LegacyZoneOffsetName => (&[ARRAY_REF, I32], &[ARRAY_REF]),
             Self::TimeDisplayName => (&[STRUCT_REF, ARRAY_REF, I32, I32, I32, I32], &[ARRAY_REF]),
             Self::DateSymbolsLoad => (
                 &[
@@ -4848,6 +5076,7 @@ impl Import {
                 &[],
             ),
             Self::ReadArchiveClassId => (&[STRUCT_REF], &[I32]),
+            Self::TransferArchiveStaticReference => (&[EQ, I32], &[EQ]),
             Self::RecordLoaderInitiation => (&[STRUCT_REF, STRUCT_REF, ARRAY_REF], &[I32]),
             Self::ImposeLoadingConstraint => (&[I32, I32, ARRAY_REF], &[I32]),
             Self::EnsureClassPrepared => (&[I32, ARRAY_REF], &[NULLABLE_ARRAY]),
@@ -5021,6 +5250,7 @@ impl Import {
             Self::RegisterArrayClass => (&[ARRAY_REF, STRUCT_REF], &[]),
             Self::ReadArrayClass => (&[ARRAY_REF], &[STRUCT_REF]),
             Self::ArrayIdentityHash => (&[ARRAY_REF], &[I32]),
+            Self::AbstractMapView => (&[STRUCT_REF, I32, NULLABLE_STRUCT], &[NULLABLE_STRUCT]),
             Self::RegisterDefinedObjectClass => (&[STRUCT_REF, I32], &[]),
             Self::ReadDefinedObjectClass => (&[STRUCT_REF], &[NULLABLE_STRUCT]),
             Self::DefinedObjectSize => (&[STRUCT_REF], &[I64]),
@@ -5115,6 +5345,9 @@ impl Import {
             Self::TransferredObjectAssignable => (&[EQ, STRUCT_REF], &[I32]),
             Self::InternPrimitiveClass => (&[STRUCT_REF], &[STRUCT_REF]),
             Self::InternBuiltinClass => (&[STRUCT_REF], &[STRUCT_REF]),
+            Self::CalendarBuilderNew => (&[], &[EXTERN_REF]),
+            Self::CalendarBuilderSet => (&[EXTERN_REF, I32, I64, NULLABLE_ARRAY], &[I32]),
+            Self::CalendarBuilderApply => (&[EXTERN_REF, EXTERN_REF, STRUCT_REF], &[I32]),
             Self::CalendarNew => (&[NULLABLE_STRUCT, I32, I32, I64], &[EXTERN_REF]),
             Self::CalendarNewZone => (&[NULLABLE_STRUCT, EXTERN_REF, I32, I32, I64], &[EXTERN_REF]),
             Self::CalendarCopyZone => (&[EXTERN_REF, EXTERN_REF], &[EXTERN_REF]),
@@ -5124,6 +5357,12 @@ impl Import {
                 &[I32, I32, I32, ARRAY_REF, ARRAY_REF, STRUCT_REF],
                 &[ARRAY_REF],
             ),
+            Self::SimpleZoneNew => (&[ARRAY_REF, I32], &[EXTERN_REF]),
+            Self::SimpleZoneRule => (&[EXTERN_REF, I32, ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ZoneInfoText => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF]),
+            Self::CalendarText => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
+            Self::ScannerText => (&[ARRAY_REF, I32, I32, I32, STRUCT_REF, I32], &[ARRAY_REF]),
+            Self::SimpleZoneText => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::LegacyZoneNew => (&[ARRAY_REF, I32], &[ARRAY_REF, EXTERN_REF]),
             Self::LegacyZoneCopy => (&[EXTERN_REF], &[EXTERN_REF]),
             Self::LegacyZoneSetDefault => (&[EXTERN, I32], &[]),
@@ -5142,6 +5381,9 @@ impl Import {
             Self::ClassFileParse => (&[ARRAY_REF, ARRAY_REF], &[EXTERN, NULLABLE_ARRAY]),
             Self::ClassFileNumber => (&[EXTERN_REF, I32, I32, I32], &[I32]),
             Self::ClassFileText => (&[EXTERN_REF, I32, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CalendarNames => (&[EXTERN_REF, I32, I32, STRUCT_REF, I32, I32], &[EXTERN, I32]),
+            Self::CalendarNameEntry => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY, I32]),
+            Self::CalendarSync => (&[STRUCT_REF, EXTERN_REF, I32], &[]),
             Self::CalendarOp => (&[EXTERN_REF, I32, I32, I64], &[I64, I32]),
             Self::LocalDateOp => (&[I32, I32, I64, I64, I64], &[I64, I32]),
             Self::DatesUntil => (&[I64, I64, I64, I64, ARRAY_REF], &[I64, NULLABLE_ARRAY]),
@@ -5321,7 +5563,7 @@ impl Import {
             }
             Self::ResourceCopy => (&[ARRAY_REF, I32, I32, I32, I64], &[]),
             Self::ResourceWindow => (&[ARRAY_REF, I32, I32, I64], &[I32]),
-            Self::ResourceZipOpen => (&[I64], &[EXTERN, I32]),
+            Self::ResourceZipOpen | Self::ResourceZipOpenNested => (&[I64], &[EXTERN, I32]),
             Self::DirectoryLookupName => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::DirectoryListing => (&[ARRAY_REF, STRUCT_REF, I32], &[ARRAY_REF]),
             Self::CollationCursor => (&[ARRAY_REF, I32, I32, I32, I32], &[EXTERN_REF]),
@@ -5444,6 +5686,7 @@ impl Import {
                 ],
                 &[NULLABLE_ARRAY, I32, I32],
             ),
+            Self::ServiceProviderNameError => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::IdentifierFlags => (&[I32, I32], &[I32]),
             Self::CharacterName => (&[I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::CharacterCodePoint | Self::UnicodeBlockName => (&[ARRAY_REF, I32], &[I32]),
@@ -5485,6 +5728,7 @@ impl Import {
             Self::CompareModuleVersions => (&[NULLABLE_ARRAY, NULLABLE_ARRAY], &[I32]),
             Self::AccessFlagQuery => (&[I32, I32, I32, I32, I32], &[I32]),
             Self::SystemProperty => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
+            Self::StartupProperty => (&[ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::NativeLibrary => (&[ARRAY_REF, I32, I32], &[I32, ARRAY_REF]),
             Self::SystemLineSeparator => (&[ARRAY_REF], &[ARRAY_REF]),
             Self::SetSystemProperty => (&[ARRAY_REF, NULLABLE_ARRAY, I32], &[NULLABLE_ARRAY]),
@@ -5730,6 +5974,7 @@ impl Import {
             Self::CharsetKindFor => (&[ARRAY_REF, I32], &[I32]),
             Self::TextEncodeFor => (&[ARRAY_REF, NULLABLE_ARRAY, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::StreamWriterFor => (&[NULLABLE_ARRAY, I32, I32], &[EXTERN]),
+            Self::CharsetContains => (&[ARRAY_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
             Self::CharsetEntry => (&[ARRAY_REF, I32, I32], &[NULLABLE_ARRAY, I32, I32, I32]),
             Self::CharsetAliases => (&[ARRAY_REF, I32, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::CharsetDecoderKind => (&[ARRAY_REF], &[I32]),
@@ -5859,6 +6104,7 @@ impl Import {
                 (&[I32, ARRAY_REF], &[I32, NULLABLE_ARRAY])
             }
             Self::NioSelectorReady => (&[I32, I32], &[I32]),
+            Self::NioStandardChannel => (&[I32], &[EXTERN_REF]),
             Self::NioChannelEmpty => (&[], &[EXTERN_REF]),
             Self::NioChannelLock => (&[EXTERN_REF, I64, I64, I32], &[I64]),
             Self::NioChannelLockState => (&[EXTERN_REF, I64, I32], &[I32]),
@@ -6007,6 +6253,8 @@ impl Import {
             ),
             Self::HttpMethodError => (&[ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::ValidateHttpUri | Self::ValidateHttpMethod => (&[ARRAY_REF], &[I32]),
+            Self::IncludeHttpExceptionDetails => (&[], &[I32]),
+            Self::InetAddressReachable => (&[STRUCT_REF, NULLABLE_STRUCT, I32, I32], &[I32]),
             Self::InetAddressCreate => (
                 &[I32, NULLABLE_ARRAY, ARRAY_REF],
                 &[NULLABLE_ARRAY, I32, I32],
@@ -6264,6 +6512,7 @@ impl Import {
             Self::StringOffset => (&[ARRAY_REF, I32, I32], &[I32]),
             Self::StringIntern => (&[STRUCT_REF, ARRAY_REF], &[STRUCT_REF]),
             Self::SystemInputRead => (&[NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::SystemOutputClose => (&[I32], &[]),
             Self::SystemInputClose => (&[], &[]),
             Self::StreamWriterOpen | Self::StreamWriterOpenStrict => (&[NULLABLE_ARRAY], &[EXTERN]),
             Self::StreamWriterEncoding => (&[EXTERN_REF, ARRAY_REF], &[ARRAY_REF]),
@@ -6298,8 +6547,13 @@ impl Import {
             Self::StreamBufferText => (&[EXTERN_REF, NULLABLE_ARRAY, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::XmlFilterOmit => (&[EXTERN_REF, EXTERN_REF], &[]),
             Self::XmlStylesheetInstance => (&[EXTERN_REF], &[EXTERN_REF]),
+            Self::XmlStylesheetPrepare => (&[EXTERN_REF, NULLABLE_ARRAY, NULLABLE_ARRAY], &[EXTERN, EXTERN]),
+            Self::XmlStylesheetRequest => (&[EXTERN_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XmlStylesheetSupply => (&[EXTERN_REF, EXTERN_REF, NULLABLE_ARRAY], &[I32]),
+            Self::XmlStylesheetFinish => (&[EXTERN_REF], &[EXTERN]),
             Self::XmlStylesheetCompile => (&[EXTERN_REF], &[EXTERN]),
             Self::XmlStylesheetApply => (&[EXTERN_REF, EXTERN_REF], &[EXTERN]),
+            Self::XmlStylesheetEvaluate => (&[EXTERN_REF, EXTERN_REF, STRUCT_REF, I32, EXTERN], &[EXTERN, EXTERN, I32]),
             Self::XmlStylesheetApplyLocalized => {
                 (&[EXTERN_REF, EXTERN_REF, STRUCT_REF, I32], &[EXTERN])
             }
@@ -6310,6 +6564,10 @@ impl Import {
             Self::XmlOptionsNew => (&[], &[EXTERN_REF]),
             Self::XmlOptionsSet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32]),
             Self::XmlOptionsGet => (&[EXTERN_REF, ARRAY_REF, ARRAY_REF], &[I32, NULLABLE_ARRAY]),
+            Self::XmlSchemaStep => (&[EXTERN_REF, EXTERN_REF, I32], &[EXTERN, I32, EXTERN, I32]),
+            Self::XmlSchemaFlag => (&[EXTERN_REF, I32, I32], &[I32]),
+            Self::XmlSchemaItem => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::XmlSchemaDerived => (&[EXTERN_REF, I32, NULLABLE_ARRAY, NULLABLE_ARRAY, I32], &[I32]),
             Self::XmlSchemaMark => (&[EXTERN_REF, I32, I32, I32, NULLABLE_ARRAY, NULLABLE_ARRAY], &[]),
             Self::XmlSchemaDiagnosticId => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::XmlSchemaSystemId => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
@@ -6523,6 +6781,11 @@ impl Import {
                 ],
                 &[I32, NULLABLE_ARRAY],
             ),
+            Self::BigIntegerRandom => (
+                &[EXTERN, NULLABLE_ARRAY, I32, I32, I32, I32],
+                &[EXTERN_REF, I32],
+            ),
+            Self::BigIntegerPrime => (&[EXTERN_REF, I32, I32], &[EXTERN_REF, I32]),
             Self::BigIntegerParse => (&[ARRAY_REF, I32], &[EXTERN]),
             Self::BigIntegerFromLong => (&[I64], &[EXTERN_REF]),
             Self::BigIntegerFromBytes => (&[I32, ARRAY_REF, I32, I32], &[EXTERN]),
@@ -6537,6 +6800,10 @@ impl Import {
             Self::BigDecimalParse => (&[ARRAY_REF, I32, I32, I32], &[EXTERN, I32, NULLABLE_ARRAY]),
             Self::MathContextParse => (&[ARRAY_REF, I32], &[I32, I32]),
             Self::BigDecimalExactDouble => (&[I64], &[EXTERN, I32]),
+            Self::BigDecimalContext => (
+                &[EXTERN_REF, I32, EXTERN_REF, I32, I32, I32, I32],
+                &[EXTERN, I32, I32],
+            ),
             Self::BigDecimalBinary => (
                 &[EXTERN_REF, I32, EXTERN_REF, I32, I32],
                 &[EXTERN, I32, I32],
@@ -6721,6 +6988,7 @@ impl Import {
                 &[EXTERN_REF, ARRAY_REF, ARRAY_REF],
                 &[ARRAY_REF, I32, I32, I32, I32, I32],
             ),
+            Self::ImageCmyk => (&[I32, I32], &[I32]),
             Self::ImageDecode => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32, I32, I32]),
             Self::ImagePngSamples => (
                 &[ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
@@ -6744,6 +7012,10 @@ impl Import {
             Self::XPathNamespace => (&[EXTERN_REF, ARRAY_REF, NULLABLE_ARRAY], &[NULLABLE_ARRAY]),
             Self::KerberosText => (&[I32, ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::KerberosDerive => (&[ARRAY_REF, ARRAY_REF, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::KerberosTab => (
+                &[ARRAY_REF, NULLABLE_STRUCT, ARRAY_REF, STRUCT_REF, ARRAY_REF, I32],
+                &[ARRAY_REF, I32],
+            ),
             Self::SecurityKeyKind => (&[EXTERN_REF, I32], &[I32]),
             Self::SecurityKeyBytes => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[NULLABLE_ARRAY]),
             Self::SecurityKeyComponent => (&[EXTERN_REF, I32, I32], &[EXTERN]),
@@ -6790,6 +7062,7 @@ impl Import {
             Self::CipherSize => (&[EXTERN_REF, I32], &[I32, I32]),
             Self::CipherIv => (&[EXTERN_REF, I32, ARRAY_REF], &[I32, I32, NULLABLE_ARRAY]),
             Self::CipherParametersName => (&[ARRAY_REF, NULLABLE_ARRAY], &[I32, I32]),
+            Self::CertificatePssSpec => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF, ARRAY_REF, I32]),
             Self::CipherParametersDer => (
                 &[I32, I32, I32, ARRAY_REF, NULLABLE_ARRAY],
                 &[I32, I32, NULLABLE_ARRAY],
@@ -6815,9 +7088,11 @@ impl Import {
             Self::SecureRandomSeed => (&[EXTERN, NULLABLE_ARRAY, I64], &[]),
             Self::TlsOpen => (&[ARRAY_REF], &[I32, EXTERN]),
             Self::TlsOpenWithCipherOrder => (&[ARRAY_REF, I32], &[I32, EXTERN]),
+            Self::TlsOpenWithPeerTrust => (&[ARRAY_REF, I32], &[I32, EXTERN]),
             Self::TlsEngine => (&[EXTERN_REF, NULLABLE_ARRAY], &[I32, EXTERN]),
             Self::TlsEngineWithPeer => (&[EXTERN_REF, NULLABLE_ARRAY, I32], &[I32, EXTERN]),
             Self::TlsEngineControl => (&[EXTERN_REF, I32], &[I32]),
+            Self::TlsEnginePeerKey => (&[EXTERN_REF], &[EXTERN_REF]),
             Self::TlsEngineTransfer => (
                 &[EXTERN_REF, I32, ARRAY_REF, I32, I32, ARRAY_REF, I32, I32],
                 &[I32, I32, I32, I32],
@@ -6910,6 +7185,7 @@ impl Import {
             Self::TlsTrustManager => (&[EXTERN], &[EXTERN]),
             Self::TlsTrustIssuers => (&[EXTERN_REF, ARRAY_REF, STRUCT_REF], &[ARRAY_REF]),
             Self::TlsTrustCheck => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
+            Self::TlsTrustPath => (&[EXTERN_REF, ARRAY_REF, I32, STRUCT_REF], &[ARRAY_REF]),
             Self::TlsTrustPurpose => (&[ARRAY_REF, ARRAY_REF, I32], &[I32]),
             Self::TlsTrustEndpoint => (
                 &[ARRAY_REF, ARRAY_REF, NULLABLE_ARRAY, NULLABLE_ARRAY],
@@ -6934,6 +7210,11 @@ impl Import {
                 &[I32, I32, ARRAY_REF, NULLABLE_ARRAY, I32, NULLABLE_ARRAY],
             ),
             Self::CertificateAnchorConstraints => (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::CertificatePathSearch => (&[], &[EXTERN_REF]),
+            Self::CertificatePathNext => (
+                &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I64, ARRAY_REF, EXTERN],
+                &[NULLABLE_ARRAY],
+            ),
             Self::CertificatePathBuild => (
                 &[ARRAY_REF, ARRAY_REF, ARRAY_REF, I32, I32, I64, ARRAY_REF],
                 &[NULLABLE_ARRAY],
@@ -7029,17 +7310,21 @@ impl Import {
                 &[NULLABLE_ARRAY],
             ),
             Self::SocketOpen => (&[EXTERN, I32], &[I32, EXTERN]),
+            Self::SocketOpenDatagram => (&[STRUCT_REF, I32], &[I32, EXTERN]),
+            Self::SocketSetProxy => (&[EXTERN_REF, I32, STRUCT_REF], &[]),
             Self::SocketLayer => (
                 &[EXTERN_REF, EXTERN_REF, NULLABLE_ARRAY, EXTERN, I32, I32],
                 &[I32, EXTERN],
             ),
             Self::SocketConnect => (&[EXTERN_REF, NULLABLE_ARRAY, I32, I32], &[I32]),
+            Self::SocketBindAddress => (&[EXTERN_REF, NULLABLE_STRUCT, I32], &[I32]),
             Self::SocketConnectAddress => (
                 &[EXTERN_REF, STRUCT_REF, I32, NULLABLE_STRUCT, I32, I32],
                 &[I32],
             ),
             Self::SocketPeerAddress => (&[EXTERN_REF], &[NULLABLE_STRUCT]),
             Self::SocketAccept => (&[EXTERN_REF], &[I32, EXTERN]),
+            Self::SocketPeerKey => (&[EXTERN_REF], &[EXTERN_REF]),
             Self::SocketControl => (&[EXTERN_REF, I32, I32], &[I32]),
             Self::SocketGenericOption => (&[EXTERN, I32, I32, I32], &[I32]),
             Self::SocketAddressInfo => (
@@ -7050,6 +7335,7 @@ impl Import {
                 (&[NULLABLE_ARRAY, ARRAY_REF, I32], &[I32, NULLABLE_ARRAY])
             }
             Self::JarUrlResolve => (&[ARRAY_REF, ARRAY_REF, I32], &[ARRAY_REF]),
+            Self::MountedDirectoryResource => (&[ARRAY_REF, ARRAY_REF, I32], &[NULLABLE_ARRAY]),
             Self::MountedJarResource => (&[ARRAY_REF, ARRAY_REF], &[ARRAY_REF]),
             Self::JarLoaderResource | Self::DirectoryLoaderResource => {
                 (&[ARRAY_REF, ARRAY_REF], &[NULLABLE_ARRAY, NULLABLE_ARRAY])
@@ -7115,6 +7401,7 @@ impl Import {
             Self::HttpUrlRedirectLimit => (&[], &[I32]),
             Self::OpenHttpUrl => (&[ARRAY_REF, I32], &[I32, EXTERN]),
             Self::NewHttpUrlConnection => (&[ARRAY_REF, I32], &[EXTERN_REF]),
+            Self::HttpUrlProxy | Self::HttpUrlAuthenticatedProxy | Self::HttpUrlSocksProxy => (&[EXTERN_REF, Ref(RefType::EQREF)], &[]),
             Self::HttpUrlConnectionNumber => (&[EXTERN_REF, I32, I32], &[I64]),
             Self::HttpUrlIfModifiedSince => (&[EXTERN_REF, I64], &[]),
             Self::HttpUrlConnectionText => (
@@ -7127,7 +7414,7 @@ impl Import {
             }
             Self::NewHttpUrlAuthCache => (&[], &[EXTERN_REF]),
             Self::PrepareHttpUrlAuth => (&[EXTERN_REF, EXTERN], &[]),
-            Self::HttpUrlAuthChallenge => (
+            Self::HttpUrlAuthChallenge | Self::HttpUrlTunnelChallenge => (
                 &[EXTERN_REF, EXTERN, ARRAY_REF, ARRAY_REF],
                 &[I32, NULLABLE_ARRAY, NULLABLE_ARRAY],
             ),
@@ -7569,6 +7856,7 @@ impl Import {
             Self::JarUrlLookup => (&[I64, ARRAY_REF], &[I64, I32]),
             Self::JarUrlCacheGet => (&[ARRAY_REF, I64, STRUCT_REF], &[NULLABLE_STRUCT]),
             Self::JarUrlCachePut => (&[ARRAY_REF, I64, STRUCT_REF, EXTERN_REF], &[]),
+            Self::BootJarCacheClear => (&[], &[]),
             Self::JarUrlParts => (
                 &[ARRAY_REF, I32],
                 &[
@@ -7582,6 +7870,10 @@ impl Import {
             Self::ZipFileOpenCharset => (&[ARRAY_REF, I32, I32, ARRAY_REF], &[EXTERN, I32]),
             Self::ZipFileOpenBytes => (&[ARRAY_REF], &[EXTERN, I32]),
             Self::ZipFileArchiveSize => (&[EXTERN_REF], &[I64]),
+            Self::ZipFsRelease => (&[EXTERN_REF, I32, I32, ARRAY_REF], &[I32]),
+            Self::ZipFsAliases => (&[EXTERN_REF], &[EXTERN]),
+            Self::ZipFsUriPath => (&[EXTERN_REF, ARRAY_REF], &[NULLABLE_ARRAY]),
+            Self::ZipFsPermissions => (&[EXTERN_REF, ARRAY_REF], &[I32]),
             Self::ZipFileLookup => (&[EXTERN_REF, ARRAY_REF, I32], &[I32]),
             Self::JarFileInfo | Self::JarFileInfoModern => (&[EXTERN_REF], &[I32, I32]),
             Self::JarNames => (&[I32], &[EXTERN_REF]),
@@ -7812,6 +8104,7 @@ pub const HTTP_CONNECT_RETRY_LIMIT: i32 = -21;
 pub const HTTP_REQUEST_CANCELLED: i32 = -22;
 pub const HTTP_UNPROCESSED: i32 = -23;
 pub const HTTP_UNPROCESSED_RETRY_LIMIT: i32 = -24;
+pub const HTTP_EARLY_UPGRADE: i32 = -25;
 pub const HTTP_VERSION_UNSPECIFIED: i32 = 0;
 pub const HTTP_VERSION_1_1: i32 = 1;
 pub const HTTP_VERSION_2: i32 = 2;
@@ -7910,6 +8203,7 @@ pub const HTTP_REPLAY_EMPTY_HEAD: i32 = 16;
 pub const HTTP_OBSERVE_CHUNK_CONTROL: i32 = 32;
 pub const HTTP_RETRY_CONNECT: i32 = 64;
 pub const HTTP_RETRY_UNPROCESSED: i32 = 128;
+pub const HTTP_REPORT_EARLY_UPGRADE: i32 = 256;
 pub const HTTP_PENDING: i32 = 1;
 pub const HTTP_EXECUTOR_DEFERRED: i32 = 1;
 pub const HTTP_EXECUTOR_IMMEDIATE: i32 = 2;
@@ -8088,6 +8382,7 @@ pub mod http_layout {
     pub const INET_ADDRESS_SCOPE: u32 = 2;
     pub const INET_ADDRESS_CANONICAL: u32 = 3;
     pub const INET6_ADDRESS_INTERFACE: u32 = 4;
+    pub const INET6_EXPLICIT_ZERO: u32 = 5;
     pub const HANDLED_PUBLISHER: u32 = 5;
 }
 
@@ -8130,6 +8425,12 @@ pub mod inet_address {
     pub const LOOKUP: i32 = 1;
     pub const LOOPBACK: i32 = 2;
     pub const LITERAL: i32 = 3;
+    pub const LITERAL_V4: i32 = 4;
+    pub const POSIX_V4: i32 = 5;
+    pub const LITERAL_V6: i32 = 6;
+    pub const RAW_V6: i32 = 7;
+    pub const NAMED_SCOPE: i32 = 3;
+    pub const ZERO_SCOPE: i32 = 4;
     pub const NO_NAME: i32 = 0;
     pub const INPUT_NAME: i32 = 1;
     pub const LOCALHOST: i32 = 2;

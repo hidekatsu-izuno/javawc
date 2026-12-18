@@ -6,7 +6,12 @@ use super::super::{
 use super::*;
 use javawc::wasm::archive_runtime::stax::*;
 
+mod content;
+mod handler;
 struct Builder {
+    events: handler::Events,
+    sources: Option<super::super::validation::EventSources>,
+    hints: HashMap<String, String>,
     tree: Tree,
     current: Id,
     mappings: Vec<(String, String)>,
@@ -43,13 +48,15 @@ impl Builder {
         // prefix slot. A reader may omit it when namespaces are enabled.
         // namespace-prefixes may expose the mapping a second time as an
         // xmlns attribute. Its declaration is already queued by SAX.
+        let sax_attr = kind == SAX_ATTRIBUTE;
         if kind == SAX_ATTRIBUTE
             && (prefix == "xmlns" || prefix.starts_with("xmlns:"))
-            && self.tree.nodes[self.current]
+            && let Some(&existing) = self.tree.nodes[self.current]
                 .attributes()
                 .iter()
-                .any(|&id| self.tree.attribute(id).name.qualified.as_ref() == prefix)
+                .find(|&&id| self.tree.attribute(id).name.qualified.as_ref() == prefix)
         {
+            self.events.attributes.push(existing);
             return Some(());
         }
         let (kind, prefix, local) = match kind {
@@ -78,6 +85,7 @@ impl Builder {
                 let id = t.add(Kind::Element(name(), Vec::new()));
                 t.insert(parent, id, None);
                 self.current = id;
+                self.events.attributes.clear();
                 for (prefix, uri) in std::mem::take(&mut self.mappings) {
                     self.push(13, prefix, String::new(), uri, String::new())?;
                 }
@@ -105,6 +113,9 @@ impl Builder {
                 let attr = Attribute::new(n, Some(v.encode_utf16().collect()), Some(parent));
                 let id = t.add(Kind::Attribute(attr));
                 t.insert_sorted(parent, id);
+                if sax_attr {
+                    self.events.attributes.push(id);
+                }
             }
             CHARACTERS => self.text(value.encode_utf16().collect()),
             PROCESSING_INSTRUCTION => {
@@ -121,6 +132,7 @@ impl Builder {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    handler::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::XmlSchemaMark.name(),
@@ -187,6 +199,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          -> Result<Option<Handle>> {
             if kind == START_DOCUMENT {
                 let builder = Builder {
+                    events: Default::default(),
+                    sources: None,
+                    hints: HashMap::new(),
                     tree: Tree::new(),
                     current: 0,
                     mappings: Vec::new(),
@@ -228,5 +243,73 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 .map(|_| handle))
         },
     )?;
+    Ok(())
+}
+
+// Only the root start tag has been received when a dynamic handler
+// requests the initial grammar. Release the builder before guest callbacks.
+pub(in super::super) fn root_snapshot<T>(
+    caller: &Caller<'_, T>,
+    source: &Handle,
+) -> Result<Option<Xml>> {
+    let slot = data::<Mutex<Option<Builder>>, _>(caller, source)?
+        .lock()
+        .expect("schema tree");
+    let Some(b) = slot.as_ref() else {
+        return Ok(None);
+    };
+    let mut t = Tree::new();
+    let root = t.copy_subtree_from(&b.tree, b.current);
+    t.insert(0, root, None);
+    Ok(Some(Xml::document(t)))
+}
+
+// Transfer the builder only when a previously unseen namespace needs
+// resolution. No tree lock is held while the application supplies an LSInput.
+pub(in super::super) fn next_schema<T>(
+    caller: &Caller<'_, T>,
+    sink: &Handle,
+    grammar: &super::super::validation::Grammar,
+) -> Result<
+    Option<(
+        super::super::validation::EventSources,
+        Option<String>,
+        Option<String>,
+    )>,
+> {
+    let mut slot = data::<Mutex<Option<Builder>>, _>(caller, sink)?
+        .lock()
+        .expect("schema tree");
+    let Some(b) = slot.as_mut() else {
+        return Ok(None);
+    };
+    let Some(sources) = b.sources.as_ref() else {
+        return Ok(None);
+    };
+    let Some((ns, uri)) = b.tree.event_hint(
+        b.current,
+        grammar,
+        sources.namespaces(),
+        &mut b.hints,
+        !sources.expand,
+    ) else {
+        return Ok(None);
+    };
+    Ok(b.sources.take().map(|s| (s, ns, uri)))
+}
+pub(in super::super) fn save_sources<T>(
+    caller: &Caller<'_, T>,
+    sink: &Handle,
+    sources: super::super::validation::EventSources,
+) -> Result<()> {
+    let mut slot = data::<Mutex<Option<Builder>>, _>(caller, sink)?
+        .lock()
+        .expect("schema tree");
+    if let Some(b) = slot.as_mut() {
+        if b.tree.nodes[b.current].parent == Some(0) {
+            b.tree.collect_hints(b.current, &mut b.hints);
+        }
+        b.sources = Some(sources);
+    }
     Ok(())
 }

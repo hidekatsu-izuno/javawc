@@ -2,9 +2,11 @@
 use super::*;
 use crate::java::{
     classfile::{ABSTRACT, ClassFile, ENUM, INTERFACE, PUBLIC, STATIC, SYNTHETIC},
-    compiler::emit::rest::{Binding, Converter, Endpoint, Entity, Input, servlet},
+    compiler::emit::rest::{Binding, Converter, Endpoint, Entity, Input, Validation, servlet},
 };
 use std::collections::BTreeMap;
+
+mod constraints;
 
 pub(super) const APPLICATION: &str = "Ljakarta/ws/rs/ApplicationPath;";
 pub(super) const PROVIDER: &str = "Ljakarta/ws/rs/ext/Provider;";
@@ -227,6 +229,8 @@ impl Resources {
         validate(&application)?;
         let base = value(&application, APPLICATION)?.context("missing application path")?;
         let mut routes = BTreeMap::<String, BTreeMap<&'static str, Vec<Endpoint>>>::new();
+        let mut constraints = BTreeMap::<String, bool>::new();
+        let settings = crate::wasm::validation_xml::read(archive)?.unwrap_or_default();
         for location in self.resources {
             let class = load(archive, location)?;
             if class.access & (PUBLIC | ABSTRACT) != PUBLIC {
@@ -235,6 +239,57 @@ impl Resources {
             let annotations = class.runtime_annotations(|_| true)?;
             let root = value(&annotations, PATH)?.context("missing REST resource path")?;
             validate(&annotations)?;
+            // Custom constraints are application annotations. Resolve their
+            // meta-annotation once and keep them out of REST binding selection.
+            let mut constraint = |a: &RuntimeAnnotation,
+                                  archive: &mut BinaryArchive<R>|
+             -> Result<bool> {
+                let descriptor = a.descriptor.as_str();
+                if descriptor.starts_with("Ljakarta/validation/constraints/")
+                    || descriptor == "Ljakarta/validation/Valid;"
+                {
+                    return Ok(true);
+                }
+                if descriptor.starts_with("Ljakarta/") || descriptor.starts_with("Ljava/") {
+                    return Ok(false);
+                }
+                if let Some(known) = constraints.get(descriptor) {
+                    return Ok(*known);
+                }
+                let Some(name) = descriptor
+                    .strip_prefix('L')
+                    .and_then(|d| d.strip_suffix(';'))
+                else {
+                    return Ok(false);
+                };
+                let table = index.get_or_init(|| archive.class_index_with_namespace(ns.enabled));
+                let found = if let Some(location) = table.candidates(name).first() {
+                    !load(archive, *location)?
+                        .runtime_annotations(|d| d == "Ljakarta/validation/Constraint;")?
+                        .is_empty()
+                } else {
+                    false
+                };
+                constraints.insert(descriptor.to_owned(), found);
+                Ok(found)
+            };
+            let ancestors = constraints::ancestors(&class, |name| {
+                let table = index.get_or_init(|| archive.class_index_with_namespace(ns.enabled));
+                table
+                    .candidates(name)
+                    .first()
+                    .map(|location| load(archive, *location))
+                    .transpose()
+            })?;
+            let mut bean = false;
+            for owner in std::iter::once(&class).chain(&ancestors) {
+                if settings.beans.as_ref().is_some_and(|beans| beans.contains_key(&owner.name))
+                    || constraints::bean(owner, |a| constraint(a, archive))?
+                {
+                    bean = true;
+                    break;
+                }
+            }
             for m in &class.methods {
                 if m.access & (PUBLIC | STATIC | SYNTHETIC) != PUBLIC {
                     continue;
@@ -287,10 +342,32 @@ impl Resources {
                     types.len() == parameters.len(),
                     "invalid REST parameter annotations on {path}"
                 );
+                let mut validation = Validation {
+                    bean,
+                    ..Default::default()
+                };
+                constraints::method(
+                    &class,
+                    m,
+                    &ancestors,
+                    output.is_some(),
+                    &settings,
+                    &mut validation,
+                    |a| constraint(a, archive),
+                )?;
                 let mut inputs = vec![];
                 let mut has_entity = false;
-                for (param, ty) in parameters.into_iter().zip(types) {
+                for (param, &ty) in parameters.into_iter().zip(&types) {
                     validate(&param)?;
+                    let mut binding = Vec::new();
+                    for ann in param {
+                        if constraint(&ann, archive)? {
+                            validation.parameters = true;
+                        } else {
+                            binding.push(ann);
+                        }
+                    }
+                    let param = binding;
                     if param.is_empty() {
                         ensure!(!has_entity, "multiple REST entity parameters on {path}");
                         let entity = Entity::from_descriptor(ty).with_context(|| {
@@ -318,11 +395,17 @@ impl Resources {
                                 format!("unsupported REST parameter type {ty} on {path}")
                             })?;
                         let found = if crate::wasm::bytecode::declarations::runtime_class_exists(
-                            release, archive.opentelemetry, owner,
+                            release,
+                            archive.opentelemetry,
+                            owner,
                         ) {
-                            let platform = crate::wasm::bytecode::declarations::platform_class_by_name(
-                                release, owner,
-                            ).with_context(|| format!("missing runtime declaration for {owner}"))?;
+                            let platform =
+                                crate::wasm::bytecode::declarations::platform_class_by_name(
+                                    release, owner,
+                                )
+                                .with_context(|| {
+                                    format!("missing runtime declaration for {owner}")
+                                })?;
                             converter(
                                 owner,
                                 platform.access,
@@ -379,7 +462,15 @@ impl Resources {
                     !has_entity || !inputs.iter().any(|b| matches!(b.input, Input::Form(_))),
                     "REST form and entity parameters cannot share the body on {path}"
                 );
+                if !constraints::enabled(m, &attrs, &annotations, &settings) {
+                    validation.parameters = false;
+                    validation.result = false;
+                }
+                if validation.parameters || validation.result {
+                    validation.types = types.into_iter().map(str::to_owned).collect();
+                }
                 let endpoint = Endpoint {
+                    validation,
                     class: class.name.clone(),
                     name: m.name.clone(),
                     descriptor: m.descriptor.clone(),

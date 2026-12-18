@@ -1,5 +1,6 @@
 //! Reference-valued Java maps backed by WasmGC hash buckets and linked entries.
 
+mod abstract_map;
 pub(super) mod checked;
 mod concurrent;
 mod defaults;
@@ -14,6 +15,7 @@ pub(super) mod reverse_sorted;
 mod set_from_map;
 mod synchronized;
 mod table;
+mod traversal;
 mod unmodifiable;
 mod views;
 mod weak;
@@ -253,6 +255,7 @@ impl EntryFields {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     AbstractInit,
+    AbstractOp(abstract_map::Op),
     Partition(partition::Method),
     AbstractEmpty,
     AbstractString,
@@ -297,13 +300,9 @@ pub(in crate::wasm::bytecode) enum Method {
         remove: bool,
     },
     ReverseDelegate(&'static str, &'static str),
-    Traverse {
-        replace: bool,
-        reverse: bool,
-    },
+    Traverse(traversal::Op),
     Apply(Key),
     Compute(Compute),
-    ContainsValue,
     Clone,
     PutAll,
     Size(bool),
@@ -355,8 +354,8 @@ impl Method {
         (Map, "isEmpty", "()Z") => Self::Abstract,
         (Map, "equals", HAS) => Self::Abstract,
         (Map, "clear", "()V") => Self::Abstract,
-        (Map, "keySet" | "entrySet", SET_VIEW) => Self::Abstract,
-        (Map, "values", COLLECTION_VIEW) => Self::Abstract,
+        (Map | SortedMap, "keySet" | "entrySet", SET_VIEW) => Self::Abstract,
+        (Map | SortedMap, "values", COLLECTION_VIEW) => Self::Abstract,
         (Map, "forEach", FOR_EACH) => Self::DefaultTraverse(false),
         (Map, "replaceAll", REPLACE_ALL) => Self::DefaultTraverse(true),
         (SequencedMap, "reversed", SEQ_MAP) => Self::Abstract,
@@ -392,6 +391,18 @@ impl Method {
         (PartitionIterator, "hasNext", HAS_NEXT) => Self::Partition(partition::Method::Next(false)),
         (PartitionIterator, "next", NEXT) => Self::Partition(partition::Method::Next(true)),
         (AbstractMap, "<init>", "()V") => Self::AbstractInit,
+        (AbstractMap, "size", "()I") => Self::AbstractOp(abstract_map::Op::Size),
+        (AbstractMap, "entrySet", SET_VIEW) => Self::Abstract,
+        (AbstractMap, "containsKey", HAS) => Self::AbstractOp(abstract_map::Op::ContainsKey),
+        (AbstractMap, "containsValue", HAS) => Self::AbstractOp(abstract_map::Op::ContainsValue),
+        (AbstractMap, "get", GET) => Self::AbstractOp(abstract_map::Op::Get),
+        (AbstractMap, "remove", GET) => Self::AbstractOp(abstract_map::Op::Remove),
+        (AbstractMap, "clear", "()V") => Self::AbstractOp(abstract_map::Op::Clear),
+        (AbstractMap, "put", PAIR) => Self::Unsupported(false),
+        (AbstractMap, "putAll", MAP) => Self::AbstractOp(abstract_map::Op::PutAll),
+        (AbstractMap, "keySet", SET_VIEW) => Self::AbstractOp(abstract_map::Op::Keys),
+        (AbstractMap, "values", COLLECTION_VIEW) => Self::AbstractOp(abstract_map::Op::Values),
+        (AbstractMap, "clone", NEXT) => Self::AbstractOp(abstract_map::Op::Clone),
         (AbstractMap, "isEmpty", "()Z") => Self::AbstractEmpty,
         (AbstractMap, "toString", "()Ljava/lang/String;") => Self::AbstractString,
         (AbstractMap, "hashCode", "()I") => Self::HashCode,
@@ -413,12 +424,12 @@ impl Method {
         (ReversedLinkedMap, "keySet", SET_VIEW) => Self::ReverseView(Projection::Key),
         (ReversedLinkedMap, "values", COLLECTION_VIEW) => Self::ReverseView(Projection::Value),
         (ReversedLinkedMap, "entrySet", SET_VIEW) => Self::ReverseView(Projection::Entry),
-        (LinkedHashMap | ReversedLinkedMap, "forEach", FOR_EACH) => Self::Traverse { replace: false, reverse: class == ReversedLinkedMap },
-        (LinkedHashMap | ReversedLinkedMap, "replaceAll", REPLACE_ALL) => Self::Traverse { replace: true, reverse: class == ReversedLinkedMap },
-        (HashMap, "get", GET) => Self::Apply(Key::Get),
+        (HashMap | LinkedHashMap | ReversedLinkedMap, "forEach", FOR_EACH) => Self::Traverse(traversal::Op::Visit),
+        (HashMap | LinkedHashMap | ReversedLinkedMap, "replaceAll", REPLACE_ALL) => Self::Traverse(traversal::Op::Replace),
+        (HashMap | LinkedHashMap, "get", GET) => Self::Apply(Key::Get),
         (HashMap, "containsKey", HAS) => Self::Apply(Key::Contains),
-        (HashMap, "containsValue", HAS) => Self::ContainsValue,
-        (HashMap, "getOrDefault", PAIR) => Self::Apply(Key::Default),
+        (HashMap | LinkedHashMap, "containsValue", HAS) => Self::Traverse(traversal::Op::Contains),
+        (HashMap | LinkedHashMap, "getOrDefault", PAIR) => Self::Apply(Key::Default),
         (HashMap, "put", PAIR) => Self::Apply(Key::Put),
         (HashMap, "putIfAbsent", PAIR) => Self::Apply(Key::PutIfAbsent),
         (HashMap, "remove", GET) => Self::Apply(Key::Remove),
@@ -433,10 +444,10 @@ impl Method {
         (HashMap, "putAll", MAP) => Self::PutAll,
         (HashMap, "size", "()I") => Self::Size(false),
         (HashMap, "isEmpty", "()Z") => Self::Size(true),
-        (HashMap, "clear", "()V") => Self::Clear,
-        (HashMap, "keySet", SET_VIEW) => Self::View(Projection::Key),
-        (HashMap, "values", COLLECTION_VIEW) => Self::View(Projection::Value),
-        (HashMap, "entrySet", SET_VIEW) => Self::View(Projection::Entry),
+        (HashMap | LinkedHashMap, "clear", "()V") => Self::Clear,
+        (HashMap | LinkedHashMap, "keySet", SET_VIEW) => Self::View(Projection::Key),
+        (HashMap | LinkedHashMap, "values", COLLECTION_VIEW) => Self::View(Projection::Value),
+        (HashMap | LinkedHashMap, "entrySet", SET_VIEW) => Self::View(Projection::Entry),
         (HashKeys | HashValues | HashEntries | LinkedKeys | LinkedValues | LinkedEntries, "iterator", ITERATOR) => Self::Iterate(Projection::from_view(class), matches!(class, LinkedKeys | LinkedValues | LinkedEntries)),
         (HashKeys | HashValues | HashEntries | LinkedKeys | LinkedValues | LinkedEntries, "size", "()I") => Self::ViewDelegate("size", "()I"),
         (HashKeys | HashValues | HashEntries | LinkedKeys | LinkedValues | LinkedEntries, "isEmpty", "()Z") => Self::ViewDelegate("isEmpty", "()Z"),
@@ -553,7 +564,7 @@ impl Method {
             Self::Unmodifiable(method) => method.access(),
             Self::Checked(method) => method.access(),
             Self::ReverseSorted(method) => method.access(),
-            Self::AbstractInit => PROTECTED,
+            Self::AbstractInit | Self::AbstractOp(abstract_map::Op::Clone) => PROTECTED,
             Self::ExpectedSize(_) | Self::EntryComparatorFactory(..) => PUBLIC | STATIC,
             Self::KeepEldest => PROTECTED,
             Self::EntryRead(_, fields)
@@ -566,6 +577,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
+            Self::ReverseSorted(method) => method.since(),
             Self::ExpectedSize(_) => 19,
             Self::Unmodifiable(
                 unmodifiable::Method::Factory(UnmodifiableSequencedMap)
@@ -590,7 +602,6 @@ impl Method {
             | Self::DefaultViewOperation(..)
             | Self::DefaultViewReverse(_)
             | Self::DefaultViewEdge { .. }
-            | Self::ReverseSorted(_)
             | Self::ReverseDelegate(..) => 21,
             _ => 8,
         }
@@ -616,6 +627,7 @@ impl Method {
                 Vec::new()
             }
             Self::AbstractInit => Vec::new(),
+            Self::AbstractOp(op) => op.emit(class, linker, &mut code)?,
             Self::Partition(method) => method.emit(class, linker, &mut code)?,
             Self::EntryComparatorFactory(key, custom) => {
                 entry_comparator::factory(key, custom, linker, &mut code);
@@ -699,9 +711,7 @@ impl Method {
             Self::ReverseDelegate(name, descriptor) => {
                 linked::delegate(class, name, descriptor, linker, &mut code)?
             }
-            Self::Traverse { replace, reverse } => {
-                linked::traverse(class, replace, reverse, linker, &mut code)?
-            }
+            Self::Traverse(op) => op.emit(class, linker, &mut code)?,
             Self::Apply(Key::Put) => {
                 code.extend([
                     W::LocalGet(0),
@@ -738,7 +748,6 @@ impl Method {
                 clear(class, table::Shape::Hash, linker, &mut code)?;
                 Vec::new()
             }
-            Self::ContainsValue => views::contains_value(class, linker, &mut code)?,
             Self::View(projection) | Self::SequencedView(projection) => {
                 views::view(class, projection, false, linker, &mut code)
             }
@@ -946,7 +955,10 @@ impl Storage {
 
     fn insert(self) -> Helper {
         match self {
-            Self::Hash { evict } => Helper::Insert(evict),
+            Self::Hash { evict } => Helper::Insert {
+                evict,
+                prepend: false,
+            },
             Self::Identity => Helper::Identity(TableOperation::Insert),
             Self::Hashtable => Helper::Hashtable(TableOperation::Insert),
             Self::Concurrent => Helper::Concurrent(ConcurrentOperation::Insert),
@@ -1259,7 +1271,13 @@ fn compute<R: Read + Seek>(
         W::LocalGet(1),
         W::LocalGet(result),
         W::LocalGet(hash),
-        W::Call(linker.map_helper(storage.insert())),
+        W::Call(linker.map_helper(match storage {
+            Storage::Hash { evict } => Helper::Insert {
+                evict,
+                prepend: true,
+            },
+            _ => storage.insert(),
+        })),
         W::Else,
     ]);
     receiver(node_type, node, code);

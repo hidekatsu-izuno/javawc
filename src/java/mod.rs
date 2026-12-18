@@ -18,7 +18,7 @@ pub mod module_descriptor;
 pub(crate) mod platform;
 #[doc(hidden)]
 pub mod properties;
-pub(crate) mod services;
+pub mod services;
 pub mod source_version;
 
 use std::str::FromStr;

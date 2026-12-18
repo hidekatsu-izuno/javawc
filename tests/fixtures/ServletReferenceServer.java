@@ -54,7 +54,7 @@ public final class ServletReferenceServer {
         }
         System.out.println("Serving HTTP on " + (tls ? "https" : "http")
                 + "://127.0.0.1:" + server.getConnector().getLocalPort() + "/");
-        if (controlledStop) {
+        if (controlledStop || (args.length > 2 && args[2].equals("--jsp-hooks"))) {
             System.in.read();
             server.stop();
             return;

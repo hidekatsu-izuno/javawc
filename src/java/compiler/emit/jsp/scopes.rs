@@ -76,7 +76,7 @@ impl Helpers<'_> {
                 }
             }
             if let Part::Dispatch {
-                page: DispatchValue::Body(body),
+                page: ActionValue::Body(body),
                 ..
             }
             | Part::Transaction(_, _, body)

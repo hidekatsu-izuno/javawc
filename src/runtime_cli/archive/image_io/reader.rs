@@ -325,17 +325,30 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut destination = None;
             let mut raster_kind = None;
             let mut jpeg_prefix = 14;
+            let mut four_components = false;
             if src.format == ImageFormat::Jpeg {
                 let channels = jpeg::components(&src.data[offset..]).unwrap_or(3);
-                let default = if channels == 1 { 10 } else { 5 };
+                four_components = channels == 4;
+                let default = match channels {
+                    1 => 10,
+                    4 => CMYK8,
+                    _ => 5,
+                };
                 let mut marker = [0];
                 if opts.len(&c)? as usize >= BAND_OPTIONS {
                     opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
                 }
-                if marker[0] == -1 || (src.embedded && opts.len(&c)? as usize == BAND_OPTIONS) {
+                let extended =
+                    marker[0] == -1 || (src.embedded && opts.len(&c)? as usize == BAND_OPTIONS);
+                let mut extra = [0; BAND_OPTIONS - 16];
+                if extended {
                     jpeg_prefix = BAND_OPTIONS as u32;
-                    let mut extra = [0; BAND_OPTIONS - 16];
                     opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                } else {
+                    extra[0] = -1;
+                    extra[5] = -1;
+                }
+                if four_components || (extended && (extra[0] >= 0 || extra[5] >= 0)) {
                     let target = if options[12] == 0 {
                         default
                     } else {
@@ -530,9 +543,30 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let mut mask = [255; 8];
             let gif;
             let image;
+            let planes;
             let kind;
             let rgba: &[u8];
-            if let Some(ref raster) = bmp {
+            if four_components {
+                let bytes = &src.data[offset..];
+                let restored;
+                let input = if opts.len(&c)? > jpeg_prefix.max(16) {
+                    let tables = jpeg::tables(&mut c, opts, jpeg_prefix)?;
+                    let Some(data) = jpeg::restore(bytes, &tables) else {
+                        return Ok(failed());
+                    };
+                    restored = data;
+                    restored.as_slice()
+                } else {
+                    bytes
+                };
+                let Some(data) = cmyk::decode(input, width, height) else {
+                    return Ok(failed());
+                };
+                planes = data;
+                kind = CMYK8;
+                gif = None;
+                rgba = &planes;
+            } else if let Some(ref raster) = bmp {
                 kind = raster.kind;
                 gif = None;
                 rgba = &[];

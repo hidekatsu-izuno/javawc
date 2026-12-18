@@ -231,6 +231,7 @@ elif [[ ${1:-} == --libraries ]]; then
     echo semi >"$assets/a;b.txt"
     echo hash >"$assets/a#b.txt"
     echo query >"$assets/a?b.txt"
+    cp "$work/deps/Direct.class" "$assets/Direct.class"
     mkdir -p "$assets/tree/deep" "$work/app/assets/tree"
     echo deep >"$assets/tree/deep/leaf.txt"
     echo sibling >"$work/app/assets/tree0"
@@ -347,7 +348,7 @@ elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
 elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
-elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only ]]; then
+elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el ]]; then
     jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
     ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
     el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
@@ -425,18 +426,49 @@ JSP
     <include-prelude>/WEB-INF/start.jspf</include-prelude>
     <include-coda>/WEB-INF/end.jspf</include-coda>
     <default-content-type>text/plain</default-content-type>
-  </jsp-property-group></jsp-config>
+  </jsp-property-group>
+  <jsp-property-group><url-pattern>/writerGroup.jsp</url-pattern><buffer>2kb</buffer></jsp-property-group>
+  </jsp-config>
   <welcome-file-list><welcome-file>index.jsp</welcome-file></welcome-file-list>
   <servlet><servlet-name>named</servlet-name><jsp-file>/WEB-INF/view.jsp</jsp-file></servlet>
   <servlet-mapping><servlet-name>named</servlet-name><url-pattern>/named</url-pattern></servlet-mapping>
 XML
     if [[ $1 == --jsp-tags ]]; then
-        javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java
+        javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageObjects.java tests/fixtures/ServletPageContext.java tests/fixtures/PageFunctions.java tests/fixtures/PageBean.java tests/fixtures/PageBeanInputs.java tests/fixtures/PageGreeting.java tests/fixtures/PageRepeat.java tests/fixtures/PageClassic.java
+        cp tests/fixtures/pageBeanLocal.jsp tests/fixtures/pageBeanAll.jsp tests/fixtures/pageBean.jsp tests/fixtures/pageBean.jspx tests/fixtures/pageJava.jsp tests/fixtures/pageJava.jspx "$work/app/"
+        cp -R tests/fixtures/jsp-files/. "$work/app/"
+        cp tests/fixtures/pageFunctions.tld "$work/app/WEB-INF/"
+        mkdir -p "$work/tags/META-INF" "$work/app/WEB-INF/lib"
+        cp -R tests/fixtures/jsp-library/. "$work/tags/"
+        sed -e 's|urn:javawc:functions|urn:javawc:jar|' -e 's|<name>chip</name><path>/WEB-INF/tags/badge.tagx|<name>frame</name><path>/META-INF/tags/frame.tag|' tests/fixtures/pageFunctions.tld >"$work/tags/META-INF/taglib.tld"
+        jar cf "$work/app/WEB-INF/lib/page-tags.jar" -C "$work/tags" META-INF
+        cp tests/fixtures/pageFunctions.jsp tests/fixtures/pageFunctions.jspx tests/fixtures/pageArchive.jsp tests/fixtures/pageTypes.jsp \
+            tests/fixtures/pageTag.jsp tests/fixtures/pageTag.jspx tests/fixtures/pageRepeat.jsp \
+            tests/fixtures/pageDynamic.jsp tests/fixtures/pageDynamic.jspx tests/fixtures/pageDynamicCapture.jsp \
+            tests/fixtures/pageClassic.jsp tests/fixtures/pageFragmentError.jsp \
+            tests/fixtures/pageNamed.jsp tests/fixtures/pageNamed.jspx "$work/app/"
+        sed -i 's|<jsp-config>|<jsp-config><taglib><taglib-uri>urn:javawc:mapped</taglib-uri><taglib-location>/WEB-INF/pageFunctions.tld</taglib-location></taglib>|' "$work/app/WEB-INF/web.xml"
         cp tests/fixtures/pageApi.jsp tests/fixtures/sqlSource.jsp tests/fixtures/xmlFilter.jsp tests/fixtures/sqlTransaction.jsp tests/fixtures/sqlQuery.jsp tests/fixtures/sqlUpdate.jsp tests/fixtures/objects.jsp tests/fixtures/loopStatus.jsp tests/fixtures/formatDate.jsp tests/fixtures/formatDate.jspx "$work/app/WEB-INF/"
         cat >>"$work/app/WEB-INF/web.xml" <<'XML'
   <servlet><servlet-name>objects</servlet-name><servlet-class>ServletPageObjects</servlet-class></servlet>
   <servlet-mapping><servlet-name>objects</servlet-name><url-pattern>/objects</url-pattern></servlet-mapping>
 XML
+    fi
+    if [[ $1 == --jsp-el ]]; then
+        javac --release 17 -encoding UTF-8 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageElTag.java tests/fixtures/PageBean.java tests/fixtures/JspFactoryServlet.java
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <servlet><servlet-name>factory</servlet-name><servlet-class>JspFactoryServlet</servlet-class></servlet>
+  <servlet-mapping><servlet-name>factory</servlet-name><url-pattern>/factory</url-pattern></servlet-mapping>
+XML
+        cat >"$work/app/WEB-INF/page-el.tld" <<'XML'
+<taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="3.0">
+  <tlib-version>1.0</tlib-version><short-name>pageel</short-name><uri>urn:javawc:page-el</uri>
+  <tag><name>inspect</name><tag-class>fixture.PageElTag</tag-class><body-content>empty</body-content></tag>
+</taglib>
+XML
+        cat >"$work/app/pageEl.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="app" uri="urn:javawc:page-el" %>before<app:inspect/>${param.el}<app:inspect/>after
+JSP
     fi
     if [[ $1 == --jsp-pages ]]; then
         javac --release 17 -cp "$tomcat" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletPageController.java
@@ -531,7 +563,7 @@ compare_war() {
     if [[ ${1:-} == --legacy-roles ]]; then flags+=(--no-javax-to-jakarta); fi
     local started=$SECONDS
     "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
-    if [[ ${1:-} == --jsp-tags ]]; then
+    if [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el ]]; then
         printf 'JSP core Wasm %s bytes, compilation %ss\n' "$(wc -c <"$work/app.wasm")" "$((SECONDS - started))"
     fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then

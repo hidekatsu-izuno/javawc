@@ -484,7 +484,9 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
     // wrapper's own writeObject can reject serialization. The wrapper
     // has no seed, since all draws are delegated.
     if linker.classes.builtin(target)
-        == Some(Builtin::Collections(crate::wasm::bytecode::collections::Class::RandomWrapper))
+        == Some(Builtin::Collections(
+            crate::wasm::bytecode::collections::Class::RandomWrapper,
+        ))
     {
         exceptions::throw_new_with_message(
             linker.exception(Builtin::NullPointerException),
@@ -644,7 +646,30 @@ pub(in crate::wasm::bytecode) fn descriptor<R: Read + Seek>(
         }
         "annotateProxyClass"
     } else {
+        // Protocol 1 always uses the built-in layout. Keep the specialized
+        // writer for exact ObjectOutputStream instances as well.
+        field(stream, LEGACY_PROTOCOL, 0, &mut code);
+        code.extend([
+            W::LocalGet(0),
+            W::Call(linker.object_class_function()),
+            W::Call(linker.class_mirror(stream).1),
+            W::RefEq,
+            W::I32Or,
+            W::If(BlockType::Empty),
+        ]);
         locals.extend(ordinary_descriptor(stream, target, linker, &mut code)?);
+        code.extend([
+            W::Else,
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::Call(protected(
+                stream,
+                "writeClassDescriptor",
+                WRITE_DESCRIPTOR,
+                linker,
+            )?),
+            W::End,
+        ]);
         "annotateClass"
     };
     let frame = 1 + locals.len() as u32;
@@ -702,6 +727,91 @@ fn finish_descriptor<R: Read + Seek>(
     Ok(())
 }
 
+pub(in crate::wasm::bytecode::resource) fn wire_flags<R: Read + Seek>(
+    target: serialization::Target,
+    linker: &mut Linker<R>,
+) -> i32 {
+    let serialization::Target::Linked(class) = target else {
+        return 0;
+    };
+    let enum_class = linker.classes.load_builtin(Builtin::Enum);
+    let serializable = linker.classes.load_builtin(Builtin::Serializable);
+    let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
+    let is_enum = linker.classes.is_subclass(class, enum_class);
+    if linker.classes.is_assignable(class, external) {
+        // ObjectStreamClass.lookup returns a block-data descriptor. Protocol
+        // 1 clears that bit only when the descriptor is put on the wire.
+        return serialization::SC_EXTERNALIZABLE
+            | serialization::SC_BLOCK_DATA
+            | if is_enum { 0x10 } else { 0 };
+    }
+    if is_enum {
+        return 0x12;
+    }
+    if !linker.classes.is_assignable(class, serializable) {
+        return 0;
+    }
+    if serialization::hooks::Callback::Write
+        .method(class, linker)
+        .is_some()
+        || serialization::platform::linked(class, linker).is_some_and(|schema| schema.custom)
+    {
+        SC_SERIALIZABLE | SC_WRITE_METHOD
+    } else {
+        SC_SERIALIZABLE
+    }
+}
+
+// The protected method writes only the descriptor body. It may receive a
+// different ObjectStreamClass from the one assigned a handle by the caller.
+pub(super) fn write_descriptor<R: Read + Seek>(
+    stream: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    nonnull(1, linker, code);
+    let metadata = linker.builtin_instance(serialization::DESCRIPTOR);
+    for (method, result, writer, param) in [
+        ("getName", "()Ljava/lang/String;", "writeUTF", TEXT),
+        ("getSerialVersionUID", "()J", "writeLong", "(J)V"),
+    ] {
+        let read = virtual_call(serialization::DESCRIPTOR, method, result, linker)?;
+        data(
+            stream,
+            0,
+            writer,
+            param,
+            [W::LocalGet(1), W::Call(read)],
+            linker,
+            code,
+        )?;
+    }
+    field(metadata, serialization::WIRE_FLAGS, 1, code);
+    code.extend([
+        W::I32Const(!serialization::SC_BLOCK_DATA),
+        W::I32And,
+        W::LocalTee(2),
+        W::I32Const(serialization::SC_EXTERNALIZABLE),
+        W::I32And,
+        W::If(BlockType::Empty),
+    ]);
+    field(stream, LEGACY_PROTOCOL, 0, code);
+    code.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(2),
+        W::I32Const(serialization::SC_BLOCK_DATA),
+        W::I32Or,
+        W::LocalSet(2),
+        W::End,
+        W::End,
+    ]);
+    data(stream, 0, "writeByte", INT, [W::LocalGet(2)], linker, code)?;
+    let mut locals = vec![ValType::I32];
+    locals.extend(persistent_fields::descriptor(stream, linker, code)?);
+    Ok(locals)
+}
+
 fn ordinary_descriptor<R: Read + Seek>(
     stream: u32,
     target: serialization::Target,
@@ -716,38 +826,11 @@ fn ordinary_descriptor<R: Read + Seek>(
         serialization::Target::Linked(class) => serialization::platform::linked(class, linker),
         serialization::Target::Primitive(_) => None,
     };
-    let (name, flags) = match target {
-        serialization::Target::Primitive(primitive) => (primitive.name().to_owned(), 0),
-        serialization::Target::Linked(class) => {
-            let enum_class = linker.classes.load_builtin(Builtin::Enum);
-            let serializable = linker.classes.load_builtin(Builtin::Serializable);
-            let external = linker.classes.load_builtin(serialization::EXTERNALIZABLE);
-            let flags = if linker.classes.is_assignable(class, external) {
-                serialization::SC_EXTERNALIZABLE
-                    | if linker.classes.is_subclass(class, enum_class) {
-                        0x10
-                    } else {
-                        0
-                    }
-            } else if linker.classes.is_subclass(class, enum_class) {
-                0x12
-            } else if linker.classes.is_assignable(class, serializable) {
-                SC_SERIALIZABLE
-                    | if serialization::hooks::Callback::Write
-                        .method(class, linker)
-                        .is_some()
-                        || platform_schema.as_ref().is_some_and(|schema| schema.custom)
-                    {
-                        SC_WRITE_METHOD
-                    } else {
-                        0
-                    }
-            } else {
-                0
-            };
-            (linker.classes.binary_name(class), flags)
-        }
+    let name = match target {
+        serialization::Target::Primitive(primitive) => primitive.name().to_owned(),
+        serialization::Target::Linked(class) => linker.classes.binary_name(class),
     };
+    let flags = wire_flags(target, linker);
     let platform = serialization::PLATFORM_DESCRIPTORS
         .iter()
         .find(|&&(platform, _, _)| platform == name);
@@ -791,9 +874,9 @@ fn ordinary_descriptor<R: Read + Seek>(
         field(stream, LEGACY_PROTOCOL, 0, &mut wire_flags);
         wire_flags.extend([
             W::If(BlockType::Result(ValType::I32)),
-            W::I32Const(flags),
+            W::I32Const(flags & !serialization::SC_BLOCK_DATA),
             W::Else,
-            W::I32Const(flags | serialization::SC_BLOCK_DATA),
+            W::I32Const(flags),
             W::End,
         ]);
         data(stream, 0, "writeByte", INT, wire_flags, linker, code)?;

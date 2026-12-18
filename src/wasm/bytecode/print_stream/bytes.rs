@@ -110,7 +110,9 @@ pub(super) fn close<R: Read + Seek>(
     code.extend([W::If(BlockType::Empty), W::Return, W::End]);
     put(class, CLOSING, W::I32Const(1), code);
     get(class, CONSOLE, code);
-    code.extend([W::If(BlockType::Empty), W::Return, W::End]);
+    code.push(W::If(BlockType::Empty));
+    get(class, CONSOLE, code);
+    code.extend([W::Call(linker.import(Import::SystemOutputClose)), W::Return, W::End]);
 
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);

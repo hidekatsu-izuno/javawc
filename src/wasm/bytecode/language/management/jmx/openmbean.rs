@@ -4,7 +4,7 @@ mod array;
 mod composite;
 mod data;
 mod info;
-mod handler;
+pub(in crate::wasm::bytecode) mod handler;
 mod table;
 mod tabular;
 pub(in crate::wasm::bytecode) mod wire;

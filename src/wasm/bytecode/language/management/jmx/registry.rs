@@ -203,7 +203,7 @@ pub(super) fn platform<R: Read + Seek>(
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
     factory::create(class, None, true, true, None, linker, code)?;
     code.extend([W::GlobalSet(cache), W::End, W::GlobalGet(cache)]);
-    Ok(vec![PAYLOAD; 5])
+    Ok(vec![PAYLOAD; 6])
 }
 
 fn normalize<R: Read + Seek>(
@@ -328,7 +328,10 @@ fn register<R: Read + Seek>(
             W::LocalGet(1),
             W::LocalGet(0),
             crate::wasm::bytecode::documents::cast(class),
-            W::StructGet { struct_type_index: class, field_index: OUTER },
+            W::StructGet {
+                struct_type_index: class,
+                field_index: OUTER,
+            },
             W::LocalGet(2),
             W::Call(register),
             W::LocalSet(2),
@@ -623,11 +626,7 @@ fn query<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     predicate(apply, NAME_LOCAL, linker, code);
-    code.extend([
-        W::I32Eqz,
-        W::BrIf(1),
-        W::End,
-    ]);
+    code.extend([W::I32Eqz, W::BrIf(1), W::End]);
     lookup(class, NAME_LOCAL, linker, code)?;
     code.extend([
         W::LocalTee(RECORD_LOCAL),
@@ -682,7 +681,12 @@ fn query<R: Read + Seek>(
     Ok(vec![PAYLOAD; 9])
 }
 
-fn predicate<R: Read + Seek>(apply: u32, name: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn predicate<R: Read + Seek>(
+    apply: u32,
+    name: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend([
         W::Block(BlockType::Result(ValType::I32)),
         W::Block(BlockType::Result(PAYLOAD)),
@@ -894,4 +898,69 @@ fn instance_of<R: Read + Seek>(
         W::Throw(TAG),
     ]);
     Ok(vec![PAYLOAD; 5])
+}
+
+// MBeanServer redeclares the connection methods without IOException. Keep
+// the exception order for reflection and for generated proxy catch clauses.
+pub(super) fn checked(
+    remote: bool,
+    name: &str,
+    descriptor: &str,
+) -> Option<&'static [&'static str]> {
+    const IO: &str = "java/io/IOException";
+    const INSTANCE: &str = "javax/management/InstanceNotFoundException";
+    const REFLECTION: &str = "javax/management/ReflectionException";
+    const MBEAN: &str = "javax/management/MBeanException";
+    const ATTR: &str = "javax/management/AttributeNotFoundException";
+    const REGISTER: &str = "javax/management/MBeanRegistrationException";
+    const EXISTS: &str = "javax/management/InstanceAlreadyExistsException";
+    const COMPLIANT: &str = "javax/management/NotCompliantMBeanException";
+    let errors: &'static [&'static str] = match name {
+        "createMBean"
+            if descriptor
+                .contains("Ljavax/management/ObjectName;Ljavax/management/ObjectName;") =>
+        {
+            &[REFLECTION, EXISTS, REGISTER, MBEAN, COMPLIANT, INSTANCE, IO]
+        }
+        "createMBean" => &[REFLECTION, EXISTS, REGISTER, MBEAN, COMPLIANT, IO],
+        "unregisterMBean" => &[INSTANCE, REGISTER, IO],
+        "getObjectInstance" | "isInstanceOf" | "addNotificationListener" => &[INSTANCE, IO],
+        "queryMBeans" | "queryNames" | "isRegistered" | "getMBeanCount" | "getDefaultDomain"
+        | "getDomains" => &[IO],
+        "getAttribute" => &[MBEAN, ATTR, INSTANCE, REFLECTION, IO],
+        "getAttributes" | "setAttributes" => &[INSTANCE, REFLECTION, IO],
+        "setAttribute" => &[
+            INSTANCE,
+            ATTR,
+            "javax/management/InvalidAttributeValueException",
+            MBEAN,
+            REFLECTION,
+            IO,
+        ],
+        "invoke" => &[INSTANCE, MBEAN, REFLECTION, IO],
+        "removeNotificationListener" => {
+            &[INSTANCE, "javax/management/ListenerNotFoundException", IO]
+        }
+        "getMBeanInfo" => &[
+            INSTANCE,
+            "javax/management/IntrospectionException",
+            REFLECTION,
+            IO,
+        ],
+        "registerMBean" if !remote => return Some(&[EXISTS, REGISTER, COMPLIANT]),
+        "instantiate" if !remote => {
+            return Some(if descriptor.contains("Ljavax/management/ObjectName;") {
+                &[REFLECTION, MBEAN, INSTANCE]
+            } else {
+                &[REFLECTION, MBEAN]
+            });
+        }
+        "getClassLoader" | "getClassLoaderFor" if !remote => return Some(&[INSTANCE]),
+        _ => return None,
+    };
+    Some(if remote {
+        errors
+    } else {
+        &errors[..errors.len() - 1]
+    })
 }

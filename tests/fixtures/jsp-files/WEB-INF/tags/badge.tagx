@@ -1,0 +1,6 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="3.1">
+  <jsp:directive.tag body-content="scriptless" />
+  <jsp:directive.attribute name="name" required="true"/>
+  <jsp:text>[${name}]</jsp:text>
+  <jsp:doBody/>
+</jsp:root>

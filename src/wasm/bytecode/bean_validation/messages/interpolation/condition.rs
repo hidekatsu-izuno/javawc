@@ -1,0 +1,542 @@
+use super::*;
+#[derive(Clone, Copy, PartialEq)]
+enum Comparison {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+use Comparison::*;
+impl Comparison {
+    fn constant(self, left: i64, right: i64) -> bool {
+        match self {
+            Eq => left == right,
+            Ne => left != right,
+            Lt => left < right,
+            Le => left <= right,
+            Gt => left > right,
+            Ge => left >= right,
+        }
+    }
+    fn integer(self) -> W<'static> {
+        match self {
+            Eq => W::I64Eq,
+            Ne => W::I64Ne,
+            Lt => W::I64LtS,
+            Le => W::I64LeS,
+            Gt => W::I64GtS,
+            Ge => W::I64GeS,
+        }
+    }
+}
+
+fn quoted(text: &str) -> Option<&str> {
+    let q = text.chars().next()?;
+    if q != '\'' && q != '"' {
+        return None;
+    }
+    let content = text.strip_prefix(q)?.strip_suffix(q)?;
+    (!content.contains(q) && !content.contains('\\')).then_some(content)
+}
+
+use crate::java::classfile::RuntimeAnnotation;
+use crate::wasm::bytecode::{
+    bean_validation::index::{EL_LEFT, EL_RIGHT, TEMP},
+    exceptions,
+};
+
+#[derive(PartialEq)]
+pub(super) struct Choice {
+    original: String,
+    test: Test,
+    yes: Term,
+    no: Term,
+}
+
+#[derive(PartialEq)]
+enum Test {
+    Constant(bool),
+    And(Box<Test>, Box<Test>),
+    Or(Box<Test>, Box<Test>),
+    Not(Box<Test>),
+    Check(Source, Predicate),
+    Numeric(
+        Comparison,
+        Box<(arithmetic::NumberExpr, arithmetic::NumberExpr)>,
+    ),
+}
+
+#[derive(PartialEq)]
+enum Source {
+    Current(String),
+    Path(property::Property),
+}
+
+#[derive(PartialEq)]
+enum Predicate {
+    Truth,
+    Empty,
+    Null(bool),
+    Text(bool, String),
+    Boolean(bool, bool),
+}
+
+// Ignore operator characters inside literal strings and format calls.
+// Each recursive descent consumes a token and shares the nesting limit.
+pub(in crate::wasm::bytecode::bean_validation::messages) fn top(
+    text: &str,
+) -> impl Iterator<Item = (usize, char)> + '_ {
+    let mut quote = None;
+    let mut escape = false;
+    let mut depth = 0usize;
+    text.char_indices().filter(move |&(_, ch)| {
+        if let Some(q) = quote {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if q == ch {
+                quote = None;
+            }
+            return false;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => return depth == 0,
+        }
+        false
+    })
+}
+
+fn conditional(text: &str) -> Option<(&str, &str, &str)> {
+    let mut chars = top(text);
+    let (start, _) = chars.find(|(_, c)| *c == '?')?;
+    let mut nested = 0;
+    for (i, ch) in chars {
+        match ch {
+            '?' => nested += 1,
+            ':' if nested == 0 => {
+                return Some((&text[..start], &text[start + 1..i], &text[i + 1..]));
+            }
+            ':' => nested -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn split<'a, T: Copy>(text: &'a str, ops: &[(&str, T)]) -> Option<(&'a str, T, &'a str)> {
+    for (i, _) in top(text) {
+        let (left, tail) = text.split_at(i);
+        for &(symbol, op) in ops {
+            if let Some(right) = tail.strip_prefix(symbol) {
+                if symbol.as_bytes()[0].is_ascii_alphabetic()
+                    && !(left.ends_with(char::is_whitespace) || left.ends_with(')'))
+                {
+                    continue;
+                }
+                if symbol.as_bytes()[0].is_ascii_alphabetic()
+                    && !(right.starts_with(char::is_whitespace) || right.starts_with('('))
+                {
+                    continue;
+                }
+                return Some((left.trim(), op, right.trim()));
+            }
+        }
+    }
+    None
+}
+
+fn source(
+    key: &str,
+    ty: &str,
+    attrs: &[(&str, String)],
+    annotation: &RuntimeAnnotation,
+) -> Option<Source> {
+    if key == "validatedValue" {
+        Some(Source::Current(ty.into()))
+    } else {
+        property::Property::parse(key, ty, attrs, annotation).map(Source::Path)
+    }
+}
+
+fn test(
+    text: &str,
+    attrs: &[(&str, String)],
+    annotation: &RuntimeAnnotation,
+    ty: &str,
+    depth: u8,
+) -> Option<Test> {
+    if depth >= 32 {
+        return None;
+    }
+    let text = text.trim();
+    let descend = |s: &str| test(s, attrs, annotation, ty, depth + 1).map(Box::new);
+    for ops in [
+        [("||", false), ("or", false)],
+        [("&&", true), ("and", true)],
+    ] {
+        if let Some((left, and, right)) = split(text, &ops) {
+            let a = descend(left)?;
+            let b = descend(right)?;
+            return Some(if and { Test::And(a, b) } else { Test::Or(a, b) });
+        }
+    }
+    let lookup = |key: &str| {
+        attrs
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, s)| s.as_str())
+    };
+    if let Some((left, op, right)) = split(
+        text,
+        &[
+            ("==", Eq),
+            ("!=", Ne),
+            ("<=", Le),
+            (">=", Ge),
+            ("<", Lt),
+            (">", Gt),
+            ("eq", Eq),
+            ("ne", Ne),
+            ("lt", Lt),
+            ("le", Le),
+            ("gt", Gt),
+            ("ge", Ge),
+        ],
+    ) {
+        let number = |key: &str| arithmetic::number(key, attrs, annotation, ty, depth + 1);
+        if let (Some(a), Some(b)) = (number(left), number(right)) {
+            if let (arithmetic::NumberExpr::Constant(a), arithmetic::NumberExpr::Constant(b)) =
+                (&a, &b)
+            {
+                return Some(Test::Constant(op.constant(*a, *b)));
+            }
+            return Some(Test::Numeric(op, Box::new((a, b))));
+        }
+        let rhs = lookup(right).unwrap_or(right);
+        if let Some(lhs) = lookup(left) {
+            let result = if matches!(op, Eq | Ne) && matches!(rhs, "true" | "false") {
+                (lhs == rhs) == (op == Eq)
+            } else if let Some(s) = quoted(rhs).filter(|_| matches!(op, Eq | Ne)) {
+                (lhs == s) == (op == Eq)
+            } else {
+                op.constant(lhs.parse().ok()?, rhs.parse().ok()?)
+            };
+            return Some(Test::Constant(result));
+        }
+        let p = match rhs {
+            "null" if matches!(op, Eq | Ne) => Predicate::Null(op == Eq),
+            "true" | "false" if matches!(op, Eq | Ne) => {
+                Predicate::Boolean(op == Eq, rhs == "true")
+            }
+            _ if matches!(op, Eq | Ne) && quoted(rhs).is_some() => {
+                Predicate::Text(op == Eq, quoted(rhs)?.into())
+            }
+            _ => {
+                let pair = (
+                    number(left)?,
+                    arithmetic::NumberExpr::Constant(rhs.parse().ok()?),
+                );
+                return Some(Test::Numeric(op, Box::new(pair)));
+            }
+        };
+        return Some(Test::Check(source(left, ty, attrs, annotation)?, p));
+    }
+    if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+        return test(inner, attrs, annotation, ty, depth + 1);
+    }
+    if let Some(s) = text.strip_prefix('!').or_else(|| text.strip_prefix("not ")) {
+        return Some(Test::Not(descend(s)?));
+    }
+    if let Some(s) = text.strip_prefix("empty ") {
+        return Some(Test::Check(
+            source(s.trim(), ty, attrs, annotation)?,
+            Predicate::Empty,
+        ));
+    }
+    match lookup(text).unwrap_or(text) {
+        "true" => Some(Test::Constant(true)),
+        "false" => Some(Test::Constant(false)),
+        _ => Some(Test::Check(
+            source(text, ty, attrs, annotation)?,
+            Predicate::Truth,
+        )),
+    }
+}
+
+pub(super) fn parse(
+    expr: &str,
+    attrs: &[(&str, String)],
+    annotation: &RuntimeAnnotation,
+    ty: &str,
+    depth: u8,
+) -> Option<Term> {
+    if depth >= 32 {
+        return None;
+    }
+    let text = expr.trim();
+    if text == "validatedValue" {
+        return Some(Term::Value);
+    }
+    if let Some((_, s)) = attrs.iter().find(|(name, _)| *name == text) {
+        return Some(Term::Literal(s.clone()));
+    }
+    if let Some(s) = quoted(text) {
+        return Some(Term::Literal(s.into()));
+    }
+    if let Some(path) = property::Property::parse(text, ty, attrs, annotation) {
+        return Some(Term::Property(path));
+    }
+    if let Some(call) = formatter::Format::parse(text, attrs, annotation, ty) {
+        return Some(Term::Format(call));
+    }
+    if let Some(term) = arithmetic::parse(expr, attrs, annotation, ty, depth) {
+        return Some(term);
+    }
+    let branch = |s: &str| parse(s, attrs, annotation, ty, depth + 1);
+    let choice = conditional(text);
+    if choice.is_none() {
+        // EL string concatenation binds less tightly than arithmetic.
+        // Parse all operands before emitting code, so an unknown operand
+        // leaves the complete expression intact without calling getters.
+        let mut start = 0;
+        let mut parts = Template::default();
+        for (i, ch) in top(text) {
+            if ch == '+' && text[i..].starts_with("+=") {
+                parts.push(branch(&text[start..i])?);
+                start = i + 2;
+            }
+        }
+        if start != 0 {
+            parts.push(branch(&text[start..])?);
+            return Some(Term::Concat(parts));
+        }
+        if text == "null" {
+            return Some(Term::Literal(String::new()));
+        }
+        if let Some(inner) = text.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            && top(text).all(|(_, ch)| ch.is_whitespace())
+        {
+            return branch(inner);
+        }
+    }
+    let (condition, yes, no) = choice.unwrap_or((text, "'true'", "'false'"));
+    let predicate = test(condition, attrs, annotation, ty, depth)?;
+    if let Test::Constant(value) = predicate {
+        return branch(if value { yes } else { no });
+    }
+    Some(Term::Choice(Box::new(Choice {
+        original: format!("${{{expr}}}"),
+        test: predicate,
+        yes: branch(yes)?,
+        no: branch(no)?,
+    })))
+}
+
+impl Choice {
+    pub(super) fn emit<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Code) -> Result<()> {
+        let mut condition = Code::new();
+        if !self.test.emit(l, &mut condition)? {
+            c.push(W::Call(concat::word(&self.original, l)));
+            return Ok(());
+        }
+        c.push(W::Block(BlockType::Result(PAYLOAD)));
+        exceptions::open_catch(c);
+        c.append(&mut condition);
+        c.push(W::If(BlockType::Result(PAYLOAD)));
+        self.yes.emit(l, c)?;
+        c.push(W::Else);
+        self.no.emit(l, c)?;
+        c.extend([W::End, W::Br(2)]);
+        fallback(&self.original, l, c);
+        Ok(())
+    }
+}
+
+impl Test {
+    fn emit<R: Read + Seek>(&self, l: &mut Linker<R>, c: &mut Code) -> Result<bool> {
+        match self {
+            Self::Constant(b) => c.push(W::I32Const(i32::from(*b))),
+            Self::Not(inner) => {
+                if !inner.emit(l, c)? {
+                    return Ok(false);
+                }
+                c.push(W::I32Eqz);
+            }
+            Self::And(left, right) | Self::Or(left, right) => {
+                if !left.emit(l, c)? {
+                    return Ok(false);
+                }
+                let or = matches!(self, Self::Or(..));
+                if or {
+                    c.push(W::I32Eqz);
+                }
+                c.push(W::If(BlockType::Result(ValType::I32)));
+                if !right.emit(l, c)? {
+                    return Ok(false);
+                }
+                c.extend([W::Else, W::I32Const(i32::from(or)), W::End]);
+            }
+            Self::Numeric(op, pair) => {
+                let (a, b) = &**pair;
+                // Both operands run once, in order, even if the first is null.
+                // Keep pure arithmetic comparisons unboxed.
+                let (left, right) = if a.computed() && b.computed() {
+                    (None, None)
+                } else {
+                    (
+                        a.save_operand(EL_LEFT, l, c)?,
+                        b.save_operand(EL_RIGHT, l, c)?,
+                    )
+                };
+                let nullable = left.is_some() || right.is_some();
+                if nullable {
+                    for (saved, slot) in [(&left, EL_LEFT), (&right, EL_RIGHT)] {
+                        if saved.is_some() {
+                            c.extend([W::LocalGet(slot), W::RefIsNull]);
+                        } else {
+                            c.push(W::I32Const(0));
+                        }
+                    }
+                    c.extend([W::I32Or, W::If(BlockType::Result(ValType::I32))]);
+                    if left.is_some() && right.is_some() && !matches!(op, Lt | Gt) {
+                        c.extend([W::LocalGet(EL_LEFT), W::LocalGet(EL_RIGHT), W::RefEq]);
+                        if *op == Ne {
+                            c.push(W::I32Eqz);
+                        }
+                    } else {
+                        c.push(W::I32Const(i32::from(*op == Ne)));
+                    }
+                    c.push(W::Else);
+                }
+                let a = left.as_ref().unwrap_or(a);
+                let b = right.as_ref().unwrap_or(b);
+                if let (arithmetic::NumberExpr::Saved(_, x), arithmetic::NumberExpr::Saved(_, y)) =
+                    (a, b)
+                    && x == "Ljava/lang/String;"
+                    && x == y
+                {
+                    c.extend([
+                        W::LocalGet(EL_LEFT),
+                        W::LocalGet(EL_RIGHT),
+                        W::Call(virtual_call(
+                            Builtin::String,
+                            "compareTo",
+                            "(Ljava/lang/String;)I",
+                            l,
+                        )?),
+                        W::I64ExtendI32S,
+                        W::I64Const(0),
+                        op.integer(),
+                        W::End,
+                    ]);
+                    return Ok(true);
+                }
+                let Some(kind) = a.pair(b, '=', l, c)? else {
+                    return Ok(false);
+                };
+                if matches!(kind, arithmetic::Kind::Integer | arithmetic::Kind::Decimal) {
+                    kind.compare(matches!(op, Eq | Ne), l, c)?;
+                } else if kind == arithmetic::Kind::Double {
+                    let engine = l.builtin_instance(B(Engine));
+                    c.push(W::Call(static_call(
+                        engine,
+                        Builtin::Wrapper(Primitive::Double),
+                        "compare",
+                        "(DD)I",
+                        l,
+                    )?));
+                    c.extend([W::I64ExtendI32S, W::I64Const(0)]);
+                }
+                c.push(op.integer());
+                if nullable {
+                    c.push(W::End);
+                }
+            }
+            Self::Check(source, predicate) => {
+                let ty = match source {
+                    Source::Current(ty) => {
+                        c.push(W::LocalGet(CURRENT));
+                        ty.clone()
+                    }
+                    Source::Path(path) => {
+                        let Some(steps) = path.resolve(l) else {
+                            return Ok(false);
+                        };
+                        let ty = steps.result.clone();
+                        property::read(steps, l, c)?;
+                        ty
+                    }
+                };
+                return predicate.emit(&ty, l, c);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Predicate {
+    fn emit<R: Read + Seek>(&self, ty: &str, l: &mut Linker<R>, c: &mut Code) -> Result<bool> {
+        if let Self::Null(equal) = self {
+            c.push(W::RefIsNull);
+            if !equal {
+                c.push(W::I32Eqz);
+            }
+            return Ok(true);
+        }
+        let on_null = matches!(
+            self,
+            Self::Empty | Self::Text(false, _) | Self::Boolean(false, _)
+        );
+        c.extend([
+            W::LocalTee(TEMP),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(i32::from(on_null)),
+            W::Else,
+            W::LocalGet(TEMP),
+        ]);
+        match self {
+            Self::Truth | Self::Boolean(..) if matches!(ty, "Z" | "Ljava/lang/Boolean;") => {
+                c.push(W::Call(virtual_call(
+                    Builtin::Wrapper(Primitive::Boolean),
+                    "booleanValue",
+                    "()Z",
+                    l,
+                )?));
+                if let Self::Boolean(eq, value) = self
+                    && eq != value
+                {
+                    c.push(W::I32Eqz);
+                }
+            }
+            Self::Empty if ty == "Ljava/lang/String;" => {
+                c.push(W::Call(virtual_call(Builtin::String, "isEmpty", "()Z", l)?))
+            }
+            Self::Empty => {
+                let engine = l.builtin_instance(B(Engine));
+                c.push(W::Call(static_call(
+                    engine,
+                    B(Engine),
+                    "javawcEmptyValue",
+                    "(Ljava/lang/Object;)Z",
+                    l,
+                )?));
+            }
+            Self::Text(eq, value) if ty == "Ljava/lang/String;" => {
+                c.extend([W::Call(concat::word(value, l)), W::Call(l.string_equals())]);
+                if !eq {
+                    c.push(W::I32Eqz);
+                }
+            }
+            _ => return Ok(false),
+        }
+        c.push(W::End);
+        Ok(true)
+    }
+}

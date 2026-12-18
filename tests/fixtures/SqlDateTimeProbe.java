@@ -18,7 +18,7 @@ public final class SqlDateTimeProbe {
     }
 
     public static void main(String[] args) {
-        TimeZone.setDefault(TimeZone.getTimeZone(args[0]));
+        TimeZone.setDefault(TimeZone.getTimeZone(args.length == 0 ? "America/New_York" : args[0]));
         Date date = Date.valueOf("2024-2-31");
         System.out.println("date=" + date + ":" + date.toLocalDate() + ":" + date.getTime());
         Date old = Date.valueOf(LocalDate.of(1582, 10, 10));

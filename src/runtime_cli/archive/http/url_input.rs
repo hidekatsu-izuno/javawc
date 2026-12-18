@@ -82,6 +82,8 @@ impl Redirects {
 }
 
 pub(super) struct Legacy {
+    pub(super) proxy: Option<Arc<proxy::Endpoint>>,
+    pub(super) proxy_header: Option<HeaderValue>,
     pub(super) redirects: Redirects,
     pub(super) remaining: usize,
     pub(super) strict_post: Arc<std::sync::atomic::AtomicBool>,
@@ -127,14 +129,28 @@ pub(super) fn connect(
     source: &str,
     release: i32,
     timeouts: legacy::Timeouts,
-) -> std::result::Result<legacy::Connection, i32> {
+    proxy: Option<&proxy::Endpoint>,
+    authorization: Option<hyper::header::HeaderValue>,
+) -> std::result::Result<legacy::Attempt, i32> {
     let address = network_address(source, release)?;
     let uri = url_uri(&address).ok_or(abi::HTTP_IO_ERROR)?;
-    runtime::in_tokio(legacy::Connection::connect(&uri, timeouts))
-        .map_err(|error| legacy_status(error, release))
+    runtime::in_tokio(legacy::Connection::connect(
+        &uri,
+        timeouts,
+        proxy,
+        authorization,
+    ))
+    .map_err(|error| legacy_status(error, release))
 }
 
 fn legacy_status(error: Error, release: i32) -> i32 {
+    if let Error::Connect(ref cause) = error
+        && let Some(failure) = cause
+            .get_ref()
+            .and_then(|e| e.downcast_ref::<proxy::socks::Failure>())
+    {
+        return failure.0;
+    }
     if matches!(&error, Error::Tls(error) if error.kind() == std::io::ErrorKind::TimedOut) {
         if release == 8 {
             abi::url_connection::TLS_HANDSHAKE_TIMEOUT
@@ -247,6 +263,7 @@ pub(super) async fn fetch_async(
             replay: super::Replay::Disabled,
             retry_connect: None,
             retry_unprocessed: false,
+            report_early_upgrade: false,
             observe_chunk_control: false,
             interim_limit: 0,
             header_limit: 0,
@@ -277,6 +294,7 @@ pub(super) async fn fetch_async(
         | super::TransferError::Refused { .. }
         | super::TransferError::RetryLimitAfterNoHead
         | super::TransferError::NoResponseHead(_)
+        | super::TransferError::EarlyUpgrade
         | super::TransferError::Protocol(_) => abi::HTTP_IO_ERROR,
     })?;
     let hop = hops.pop().expect("URL response");

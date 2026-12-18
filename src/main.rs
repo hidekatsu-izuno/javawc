@@ -1,6 +1,8 @@
 use javawc::java::{
     JavaVersion,
-    binary_archive::{BinaryArchive, Kind, ModuleOptions, ModulePathJar},
+    binary_archive::{
+        BOOT_PROPERTIES, BinaryArchive, ENABLE_MULTI_RELEASE, JAR_VERSION, Kind, ModuleOptions, ModulePathJar,
+    },
 };
 mod cli_config;
 mod runtime_cli;
@@ -17,16 +19,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
+Usage: javawc-cli compile [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS | --entry 'Class.method(I)I' | --servlet CLASS | --applet-class=CLASS | --main-class=CLASS] [--cdi-xml-alternatives] [--wasi-http-component] [--split-jar [NAME=]PATTERN]... [--split-report FILE] [--lifetime-report FILE] <app.jar|app.war> [-o <file.wasm>]
        javawc-cli native [--java-version 8|11|17|21|25] [--keep-class PATTERN]... [--servlet CLASS] <app.jar|app.war> [-o <executable>]
        javawc-cli inspect [--resolve-class-path] [--java-version 8|11|17|21|25] <file.jar|file.war>
        javawc-cli run [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--invoke EXPORT] [--module NAME=PATH] <file.wasm> [-- args...]
        javawc-cli run [--no-aot-cache] [--java-version 8|11|17|21|25] [--enable-preview] [--keep-assertions] [--enable-opentelemetry | --disable-opentelemetry] [--no-javax-to-jakarta] [--module-path PATHS] <app.jar|app.war> [-- args...]
-       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--addr ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] <deployment.wasm>
+       javawc-cli serve [--module NAME=PATH] [--no-aot-cache] [-Dkey=value] [--env NAME=VALUE] [--dir HOST[::GUEST]] [--listen ADDRESS] [--handler EXPORT] [--context-path PATH] [--max-locales COUNT] [--realm PATH] <deployment.wasm>
 
+Use -Djdk.util.jar.version=N or -Djdk.util.jar.enableMultiRelease=false to select a multi-release JAR view.
+Use -Dloader.config.location=LOCATION to select Spring Boot PropertiesLauncher settings.
 Use -Djava.system.class.loader=CLASS when compiling or directly running an executable JAR.
 For Java 8, -Djava.ext.dirs=PATHS includes extension archives when compiling or running a JAR or WAR.
 Use --config FILE to load command options from jwc.config.json.
+With --main-class or --applet-class, use run for headless execution or serve for a browser display.
 Use --keep-assertions to preserve Java assertions during archive conversion.
 For native, --keep-class matches Java binary names. Use * within a segment or ** across packages.
 Runtime assertion switches are -ea[:SELECTOR], -da[:SELECTOR], -esa, and -dsa.
@@ -78,6 +83,7 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
     let mut launch_properties = std::collections::HashMap::new();
     let mut module_options = ModuleOptions::default();
     let mut path = None;
+    let mut selection = None;
     let mut servlet = None;
     let mut wasi_http_component = false;
     let mut read_options = true;
@@ -138,6 +144,12 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         .ok_or("--entry requires a method with a JVM descriptor")?,
                 );
             }
+            (true, Some(option)) if !native && runtime_cli::browser::selector(option).is_some() => {
+                if selection.is_some() {
+                    return Err("specify only one of --applet-class and --main-class".into());
+                }
+                selection = Some(runtime_cli::browser::parse(option, &mut args)?);
+            }
             (true, Some("--servlet")) => {
                 if servlet.is_some() {
                     return Err("expected one Servlet class".into());
@@ -147,6 +159,10 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
                         .and_then(|value| value.into_string().ok())
                         .ok_or("--servlet requires a Java class name")?,
                 );
+            }
+            (true, Some(option)) if archive_property(option).is_some() => {
+                let (name, value) = archive_property(option).unwrap();
+                launch_properties.insert(name.to_owned(), value.to_owned());
             }
             (true, Some(option)) if option.starts_with("-Djava.system.class.loader=") => {
                 let (_, value) = option.split_once('=').unwrap();
@@ -215,7 +231,16 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         module_path.is_none().then_some(path.as_path()),
     )
     .map_err(context)?;
-    if !war {
+    if selection.is_some()
+        && (archive.kind() != Kind::Jar
+            || servlet.is_some()
+            || binary_entry.is_some()
+            || module_path.is_some()
+            || !specs.is_empty())
+    {
+        return Err("--applet-class and --main-class require a plain JAR without --servlet, --entry, --module-path or --split-jar".into());
+    }
+    if !war && selection.is_none() {
         archive.require_jar_main().map_err(context)?;
     }
     if let Some(dirs) = extension_dirs {
@@ -260,7 +285,9 @@ fn run(args: impl Iterator<Item = OsString>) -> Result<ExitCode, String> {
         Some(javawc::wasm::split::Plan::select(&archive, &specs).map_err(context)?)
     };
     let compile = || {
-        if let Some(entry) = binary_entry.as_deref() {
+        if let Some(entry) = selection.as_deref() {
+            javawc::wasm::compile_binary_browser(archive, version, preview, remap_javax, entry)
+        } else if let Some(entry) = binary_entry.as_deref() {
             compile_binary_entry(archive, version, preview, entry, remap_javax)
         } else if binary_servlet {
             compile_binary_web_archive(archive, version, preview, servlet.as_deref(), remap_javax)
@@ -459,6 +486,12 @@ fn configure_modules(
     Ok(())
 }
 
+fn archive_property(option: &str) -> Option<(&str, &str)> {
+    let (name, value) = option.strip_prefix("-D")?.split_once('=')?;
+    (matches!(name, JAR_VERSION | ENABLE_MULTI_RELEASE) || BOOT_PROPERTIES.contains(&name))
+        .then_some((name, value))
+}
+
 fn archive_kind(path: &Path) -> Option<bool> {
     let extension = path.extension()?;
     if extension.eq_ignore_ascii_case("war") {
@@ -474,11 +507,16 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
     let mut version = JavaVersion::default();
     let mut path = None;
     let mut resolve = false;
+    let mut launch_properties = std::collections::HashMap::new();
     let mut read_options = true;
     while let Some(arg) = args.next() {
         match (read_options, arg.to_str()) {
             (true, Some("--help" | "-h")) => return show_help(USAGE),
             (true, Some("--")) => read_options = false,
+            (true, Some(option)) if archive_property(option).is_some() => {
+                let (name, value) = archive_property(option).unwrap();
+                launch_properties.insert(name.to_owned(), value.to_owned());
+            }
             (true, Some("--resolve-class-path")) => resolve = true,
             (true, Some("--java-version")) => {
                 version = args
@@ -504,12 +542,12 @@ fn inspect_archive(mut args: impl Iterator<Item = OsString>) -> Result<ExitCode,
             file,
             version,
             war,
-            Default::default(),
+            launch_properties,
             &Default::default(),
             Some(&path),
         )
     } else {
-        BinaryArchive::open(file, version, war)
+        BinaryArchive::open_with_properties(file, version, war, launch_properties)
     }
     .map_err(|error| context(&error))?;
     let mut report = format!("{}\n", archive.kind());

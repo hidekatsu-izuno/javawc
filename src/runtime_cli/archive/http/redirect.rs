@@ -141,15 +141,11 @@ pub(super) fn next(
     if !same_destination {
         if url_connection {
             headers.remove("cookie2");
+        } else {
+            headers.remove("origin");
+            headers.remove("referer");
         }
-        for name in [
-            "authorization",
-            "cookie",
-            "origin",
-            "referer",
-            "host",
-            "proxy-authorization",
-        ] {
+        for name in ["authorization", "cookie", "host", "proxy-authorization"] {
             headers.remove(name);
         }
     }

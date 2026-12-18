@@ -14,6 +14,7 @@ use crate::{
         classes::OBJECT,
         concat, crypto, enums,
         exceptions::{self, Builtin, PAYLOAD},
+        instant::static_call,
         link::{Linker, NULL_REF},
     },
 };
@@ -40,6 +41,9 @@ pub(in crate::wasm::bytecode) enum Method {
     ProxyConstructor,
     ProxyType,
     ProxyAddress,
+    Equals,
+    Hash,
+    Text,
     TypeValues,
     TypeValueOf,
     FixedSelector,
@@ -56,6 +60,9 @@ impl Method {
         (Proxy, "<init>", "(Ljava/net/Proxy$Type;Ljava/net/SocketAddress;)V") => Self::ProxyConstructor,
         (Proxy, "type", TYPE) => Self::ProxyType,
         (Proxy, "address", ADDRESS) => Self::ProxyAddress,
+        (Proxy, "equals", "(Ljava/lang/Object;)Z") => Self::Equals,
+        (Proxy, "hashCode", "()I") => Self::Hash,
+        (Proxy, "toString", "()Ljava/lang/String;") => Self::Text,
         (ProxyType, "values", "()[Ljava/net/Proxy$Type;") => Self::TypeValues,
         (ProxyType, "valueOf", "(Ljava/lang/String;)Ljava/net/Proxy$Type;") => Self::TypeValueOf,
         (ProxySelector, "of", "(Ljava/net/InetSocketAddress;)Ljava/net/ProxySelector;") => Self::FixedSelector,
@@ -113,6 +120,95 @@ impl Method {
             }
             Self::ProxyType => code.extend(get(class, 0, 0)),
             Self::ProxyAddress => code.extend(get(class, 1, 0)),
+            Self::Equals | Self::Hash | Self::Text => {
+                // Proxy subclasses can override type() and address().
+                let kind = virtual_call(linker, Proxy.name(), "type", TYPE, false)?;
+                let address = virtual_call(linker, Proxy.name(), "address", ADDRESS, false)?;
+                match self {
+                    Self::Equals => {
+                        let equals = static_call(
+                            class,
+                            Builtin::Objects,
+                            "equals",
+                            "(Ljava/lang/Object;Ljava/lang/Object;)Z",
+                            linker,
+                        )?;
+                        code.extend([
+                            W::LocalGet(1),
+                            W::RefTestNonNull(HeapType::Concrete(class)),
+                            W::I32Eqz,
+                            W::If(BlockType::Empty),
+                            W::I32Const(0),
+                            W::Return,
+                            W::End,
+                            W::LocalGet(1),
+                            W::Call(kind),
+                            W::LocalGet(0),
+                            W::Call(kind),
+                            W::RefEq,
+                            W::If(BlockType::Result(ValType::I32)),
+                            W::LocalGet(0),
+                            W::Call(address),
+                            W::LocalGet(1),
+                            W::Call(address),
+                            W::Call(equals),
+                            W::Else,
+                            W::I32Const(0),
+                            W::End,
+                        ]);
+                    }
+                    Self::Hash => {
+                        let hash =
+                            virtual_call(linker, "java/lang/Object", "hashCode", "()I", false)?;
+                        let nullable = static_call(
+                            class,
+                            Builtin::Objects,
+                            "hashCode",
+                            "(Ljava/lang/Object;)I",
+                            linker,
+                        )?;
+                        code.extend([
+                            W::LocalGet(0),
+                            W::Call(kind),
+                            W::Call(hash),
+                            W::LocalGet(0),
+                            W::Call(address),
+                            W::Call(nullable),
+                            W::I32Add,
+                        ]);
+                    }
+                    Self::Text => {
+                        let direct = linker.object_constant(Builtin::Http(ProxyType), "DIRECT");
+                        let text = static_call(
+                            class,
+                            Builtin::String,
+                            "valueOf",
+                            "(Ljava/lang/Object;)Ljava/lang/String;",
+                            linker,
+                        )?;
+                        code.extend([
+                            W::LocalGet(0),
+                            W::Call(kind),
+                            W::Call(linker.initialize(direct.owner)),
+                            W::GlobalGet(direct.index),
+                            W::RefEq,
+                            W::If(BlockType::Result(PAYLOAD)),
+                            W::Call(concat::word("DIRECT", linker)),
+                            W::Else,
+                            W::LocalGet(0),
+                            W::Call(kind),
+                            W::Call(text),
+                            W::Call(concat::word(" @ ", linker)),
+                            W::LocalGet(0),
+                            W::Call(address),
+                            W::Call(text),
+                            W::Call(linker.concatenate_strings(3)),
+                            W::End,
+                        ]);
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Self::TypeValues => enums::values(Builtin::Http(ProxyType), linker, code)?,
             Self::TypeValueOf => enums::value_of(Builtin::Http(ProxyType), linker, code),
             Self::FixedSelector => {

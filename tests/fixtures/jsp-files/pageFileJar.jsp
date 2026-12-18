@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" %><%@ taglib prefix="web" uri="urn:javawc:mapped" %><%@ taglib prefix="lib" uri="urn:javawc:jar" %><lib:frame><jsp:attribute name="title">Title ${param.q}</jsp:attribute><jsp:body><web:chip name="${param.q}"><lib:frame title="inner">x</lib:frame></web:chip></jsp:body></lib:frame>

@@ -20,6 +20,7 @@ struct Origin {
     port: u16,
 }
 
+#[derive(Clone)]
 struct Target {
     origin: Origin,
     directory: String,
@@ -45,6 +46,7 @@ pub(super) struct State {
     done: bool,
     pending: Option<Challenge>,
     credential: Option<Entry>,
+    proxy_credential: Option<Entry>,
     pub(super) attempts: usize,
     pub(super) exhausted: bool,
     pub(super) body: Option<RequestBody>,
@@ -75,7 +77,19 @@ impl State {
         }
     }
 
+    pub(super) fn proxy_header(&self) -> Option<HeaderValue> {
+        self.proxy_credential
+            .as_ref()
+            .map(|entry| entry.header.clone())
+    }
+
+    pub(super) fn pending_proxy(&self) -> Option<(&str, u16)> {
+        let origin = &self.pending.as_ref()?.target.origin;
+        (origin.scheme == "proxy").then_some((&origin.host, origin.port))
+    }
+
     fn finish(&mut self) {
+        self.proxy_credential = None;
         self.done = true;
         self.pending = None;
         self.credential = None;
@@ -84,6 +98,28 @@ impl State {
 }
 
 impl Target {
+    // Proxy credentials are scoped to the forwarding endpoint, independent
+    // of the requested host and path.
+    fn proxy(connection: &Connection) -> Option<Self> {
+        let enabled = if connection.is_https() {
+            connection.tunnel_basic
+        } else {
+            connection.proxy_basic
+        };
+        if !enabled {
+            return None;
+        }
+        let (host, port) = connection.proxy.as_ref()?.address();
+        Some(Self {
+            origin: Origin {
+                scheme: "proxy".into(),
+                host: host.to_ascii_lowercase(),
+                port,
+            },
+            directory: "/".into(),
+        })
+    }
+
     fn from_address(address: &str) -> Option<Self> {
         let uri = url_input::transport_uri(address)?;
         let scheme = uri.scheme_str()?;
@@ -163,12 +199,98 @@ fn prepare(connection: &mut Connection, cache: &Cache) {
     if !connection.auth.started {
         connection.auth.started = true;
         if connection.response.is_none()
+            && connection.auth.proxy_credential.is_none()
+            && !connection
+                .request_headers
+                .contains_key(header::PROXY_AUTHORIZATION)
+        {
+            connection.auth.proxy_credential =
+                Target::proxy(connection).and_then(|target| cache.preempt(&target));
+        }
+        if connection.response.is_none()
             && !connection
                 .request_headers
                 .contains_key(header::AUTHORIZATION)
         {
             connection.auth.credential =
                 Target::from_address(&connection.address).and_then(|target| cache.preempt(&target));
+        }
+    }
+}
+
+// Complete CONNECT before consuming any upload bytes. Only this phase
+// sees the unauthenticated proxy response, never the origin or CookieHandler.
+fn tunnel_step(
+    connection: &mut Connection,
+    cache: &Cache,
+) -> std::result::Result<Option<(String, Option<IpAddr>)>, i32> {
+    use http_tls::legacy::Attempt;
+    let socks = connection.socks().is_some();
+    if (!socks && (!connection.tunnel_basic || !connection.is_https()))
+        || connection.connected
+        || connection.response.is_some()
+        || connection.receiving
+        || connection.output.is_some()
+    {
+        return Ok(None);
+    }
+    let target = Target::proxy(connection);
+    if connection.auth.pending.is_some() {
+        return Err(abi::HTTP_IO_ERROR);
+    }
+    if let Some(target) = &target
+        && connection.auth.proxy_credential.is_none()
+    {
+        connection.auth.proxy_credential = cache.preempt(target);
+    }
+    loop {
+        let attempt = connect(
+            &connection.address,
+            connection.release,
+            connection.timeouts(),
+            connection.proxy.as_deref(),
+            connection.auth.proxy_header(),
+        )
+        .map_err(|status| {
+            if socks && status == abi::HTTP_IO_ERROR {
+                op::SOCKS_FAILURE
+            } else {
+                status
+            }
+        })?;
+        match attempt {
+            Attempt::Connected(socket) => {
+                if let Some(entry) = &connection.auth.proxy_credential {
+                    cache.accept(entry.clone(), "/");
+                }
+                connection.prepared = Some(socket);
+                connection.connected = true;
+                return Ok(None);
+            }
+            Attempt::SocksPassword(peer) => {
+                return Ok(Some(("SOCKS authentication".to_owned(), peer)));
+            }
+            Attempt::Challenge(headers, peer) => {
+                let target = target.as_ref().ok_or(abi::HTTP_IO_ERROR)?;
+                if let Some(entry) = connection.auth.proxy_credential.take() {
+                    cache.remove(&entry);
+                }
+                let (realm, utf8) =
+                    authentication::basic_challenge(&headers, true).ok_or(abi::HTTP_IO_ERROR)?;
+                let realm = realm.unwrap_or_default();
+                if let Some(entry) = cache.challenge(target, &realm) {
+                    if retry(connection, entry) {
+                        continue;
+                    }
+                    return Err(abi::HTTP_IO_ERROR);
+                }
+                connection.auth.pending = Some(Challenge {
+                    target: target.clone(),
+                    realm: realm.clone(),
+                    utf8,
+                });
+                return Ok(Some((realm, peer)));
+            }
         }
     }
 }
@@ -195,29 +317,56 @@ fn step(
         let response = match connection.response() {
             Ok(response) => response,
             Err(_) => {
+                // An HTTP redirect or an origin authentication retry can
+                // open a fresh SOCKS socket during the response phase.
+                if let Some(route) = connection.socks()
+                    && route.pending()
+                {
+                    return Some(("SOCKS authentication".to_owned(), route.peer()));
+                }
                 connection.auth.finish();
                 return None;
             }
         };
         let status = response.status;
-        let challenge = (status == 401)
-            .then(|| authentication::basic_origin_challenge(&response.headers))
+        let proxy = status == 407;
+        let challenge = (status == 401 || proxy)
+            .then(|| authentication::basic_challenge(&response.headers, proxy))
             .flatten();
         let peer = response.peer;
-        let target = Target::from_address(&connection.address)?;
-        if status != 401 {
-            if let Some(entry) = connection.auth.credential.take()
-                && entry.origin == target.origin
-            {
-                cache.accept(entry, &target.directory);
-            }
+        // After TLS starts, even a 407 comes from the origin. Never ask
+        // the proxy authenticator for credentials on behalf of that server.
+        if status == 407 && connection.is_https() {
             connection.auth.finish();
             return None;
         }
-        if let Some(entry) = connection.auth.credential.take()
+        if !proxy && let Some(entry) = &connection.auth.proxy_credential {
+            // A 401 confirms the proxy accepted the credentials. Keep them
+            // for the origin retry as well as for subsequent connections.
+            cache.accept(entry.clone(), "/");
+        }
+        let target = if proxy {
+            let Some(target) = Target::proxy(connection) else {
+                connection.auth.finish();
+                return None;
+            };
+            target
+        } else {
+            Target::from_address(&connection.address)?
+        };
+        let previous = if proxy {
+            connection.auth.proxy_credential.take()
+        } else {
+            connection.auth.credential.take()
+        };
+        if let Some(entry) = previous
             && entry.origin == target.origin
         {
-            cache.remove(&entry);
+            if proxy || status == 401 {
+                cache.remove(&entry);
+            } else {
+                cache.accept(entry, &target.directory);
+            }
         }
         let Some((realm, utf8)) = challenge else {
             connection.auth.finish();
@@ -253,7 +402,11 @@ fn retry(connection: &mut Connection, entry: Entry) -> bool {
         return false;
     }
     connection.response = None;
-    connection.auth.credential = Some(entry);
+    if entry.origin.scheme == "proxy" {
+        connection.auth.proxy_credential = Some(entry);
+    } else {
+        connection.auth.credential = Some(entry);
+    }
     true
 }
 
@@ -298,35 +451,64 @@ pub(super) fn link<T: 'static>(
             Ok(())
         },
     )?;
-    linker.func_wrap(
-        abi::MODULE,
-        Import::HttpUrlAuthChallenge.name(),
-        move |mut caller: Caller<'_, T>,
-              reference: Rooted<ExternRef>,
-              cache: Option<Rooted<ExternRef>>,
-              chars: GuestArray,
-              bytes: GuestArray| {
-            let cache = selected_cache(&mut caller, cache, runtime)?;
-            let pending = step(
-                &mut connection(&caller, &reference)?
-                    .lock()
-                    .expect("HTTP URL connection"),
-                &cache,
-                false,
-            );
-            let Some((realm, address)) = pending else {
-                return Ok((0, None, None));
-            };
-            let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
-            let address = address
-                .map(|address| match address {
-                    IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                    IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
-                })
-                .transpose()?;
-            Ok((1, Some(realm), address))
-        },
-    )?;
+    for (import, tunnel) in [
+        (Import::HttpUrlAuthChallenge, false),
+        (Import::HttpUrlTunnelChallenge, true),
+    ] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  reference: Rooted<ExternRef>,
+                  cache: Option<Rooted<ExternRef>>,
+                  chars: GuestArray,
+                  bytes: GuestArray| {
+                let cache = selected_cache(&mut caller, cache, runtime)?;
+                let mut kind = 1;
+                // Java 8 consults the current user.name. Later targets
+                // snapshot it from the guest launch properties.
+                let user = if tunnel {
+                    let state = runtime(caller.data_mut());
+                    state.properties.get("user.name").cloned()
+                } else {
+                    None
+                };
+                let pending = {
+                    let mut state = connection(&caller, &reference)?
+                        .lock()
+                        .expect("HTTP URL connection");
+                    if tunnel {
+                        if let Some(route) = state.socks() {
+                            kind = op::SOCKS_PASSWORD;
+                            if state.release == 8 {
+                                route.set_user(
+                                    user.as_deref()
+                                        .unwrap_or(javawc::java::properties::GUEST_USER),
+                                );
+                            }
+                        }
+                        match tunnel_step(&mut state, &cache) {
+                            Ok(pending) => pending,
+                            Err(status) => return Ok((status, None, None)),
+                        }
+                    } else {
+                        step(&mut state, &cache, false)
+                    }
+                };
+                let Some((realm, address)) = pending else {
+                    return Ok((0, None, None));
+                };
+                let realm = char_array(&mut caller, &chars, realm.encode_utf16())?;
+                let address = address
+                    .map(|address| match address {
+                        IpAddr::V4(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                        IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
+                    })
+                    .transpose()?;
+                Ok((kind, Some(realm), address))
+            },
+        )?;
+    }
     for (import, streaming) in [
         (Import::HttpUrlAuthWithCookies, false),
         (Import::HttpUrlAuthWithCookieStreaming, true),
@@ -398,7 +580,17 @@ pub(super) fn link<T: 'static>(
                         IpAddr::V6(address) => bytes_array(&mut caller, &bytes, &address.octets()),
                     })
                     .transpose()?;
-                Ok((1, Some(realm), address, None))
+                let socks = connection(&caller, &reference)?
+                    .lock()
+                    .expect("HTTP URL connection")
+                    .socks()
+                    .is_some_and(|route| route.pending());
+                Ok((
+                    if socks { op::SOCKS_PASSWORD } else { 1 },
+                    Some(realm),
+                    address,
+                    None,
+                ))
             },
         )?;
     }
@@ -414,6 +606,19 @@ pub(super) fn link<T: 'static>(
             let mut connection = connection(&caller, &reference)?
                 .lock()
                 .expect("HTTP URL connection");
+            if let Some(route) = connection.socks()
+                && route.pending()
+            {
+                let supplied = match password {
+                    Some(password) => route.supply(password.socks_packet()),
+                    None => route.supply_default(),
+                };
+                if supplied {
+                    connection.response = None;
+                    return Ok(1);
+                }
+                return Ok(0);
+            }
             let Some(challenge) = connection.auth.pending.take() else {
                 return Ok(0);
             };
@@ -421,9 +626,12 @@ pub(super) fn link<T: 'static>(
                 connection.auth.finish();
                 return Ok(0);
             };
-            if !Target::from_address(&connection.address)
-                .is_some_and(|target| target.origin == challenge.target.origin)
-            {
+            let current = if challenge.target.origin.scheme == "proxy" {
+                Target::proxy(&connection)
+            } else {
+                Target::from_address(&connection.address)
+            };
+            if !current.is_some_and(|target| target.origin == challenge.target.origin) {
                 connection.auth.finish();
                 return Ok(0);
             }

@@ -40,10 +40,10 @@ impl Method {
         (ReverseSortedMapValueIterator | ReverseSortedMapEntryIterator, "hasNext", HAS_NEXT) => Self::Delegate("hasNext", HAS_NEXT, PROJECTED_KEYS),
         (ReverseSortedMapValueIterator | ReverseSortedMapEntryIterator, "remove", "()V") => Self::Delegate("remove", "()V", PROJECTED_KEYS),
         (ReverseSortedMapValueIterator | ReverseSortedMapEntryIterator, "next", NEXT) => Self::ProjectNext(class == ReverseSortedMapEntryIterator),
-        (ReverseSortedMapRangeKeyIterator | ReverseSortedMapRangeValueIterator, "hasNext", HAS_NEXT) => Self::Delegate("hasNext", HAS_NEXT, 0),
-        (ReverseSortedMapRangeKeyIterator | ReverseSortedMapRangeValueIterator, "remove", "()V") => Self::Delegate("remove", "()V", 0),
-        (ReverseSortedMapRangeKeyIterator, "next", NEXT) => Self::RangeProjection("getKey"),
-        (ReverseSortedMapRangeValueIterator, "next", NEXT) => Self::RangeProjection("getValue"),
+        (AbstractMapKeyIterator | AbstractMapValueIterator, "hasNext", HAS_NEXT) => Self::Delegate("hasNext", HAS_NEXT, 0),
+        (AbstractMapKeyIterator | AbstractMapValueIterator, "remove", "()V") => Self::Delegate("remove", "()V", 0),
+        (AbstractMapKeyIterator, "next", NEXT) => Self::RangeProjection("getKey"),
+        (AbstractMapValueIterator, "next", NEXT) => Self::RangeProjection("getValue"),
         (ReverseSortedMapRangeIterator, "hasNext", HAS_NEXT) => Self::FilterMore,
         (ReverseSortedMapRangeIterator, "next", NEXT) => Self::FilterNext,
         (ReverseSortedMapRangeIterator, "remove", "()V") => Self::FilterRemove,
@@ -150,7 +150,6 @@ pub(super) fn project<R: Read + Seek>(
 }
 
 pub(super) fn range<R: Read + Seek>(
-    projection: Projection,
     owner: u32,
     local: u32,
     linker: &mut Linker<R>,
@@ -164,12 +163,6 @@ pub(super) fn range<R: Read + Seek>(
         W::I32Const(0),
         W::StructNew(instance(ReverseSortedMapRangeIterator, linker)),
     ]);
-    let class = match projection {
-        Projection::Entry => return,
-        Projection::Key => ReverseSortedMapRangeKeyIterator,
-        Projection::Value => ReverseSortedMapRangeValueIterator,
-    };
-    code.push(W::StructNew(instance(class, linker)));
 }
 
 fn next_key<R: Read + Seek>(

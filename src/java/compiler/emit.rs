@@ -27,7 +27,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::java::classfile::{
     ABSTRACT, ANNOTATION, AnnotationValue, ENUM, FINAL, INTERFACE, MANDATED, PRIVATE, PROTECTED,
-    PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC, TRANSIENT, VARARGS, VOLATILE,
+    NATIVE, PUBLIC, STATIC, SYNCHRONIZED, SYNTHETIC, TRANSIENT, VARARGS, VOLATILE,
 };
 
 use super::{
@@ -861,17 +861,17 @@ impl ClassEmitter<'_, '_> {
                     } else {
                         flags(
                             declaration_modifiers(&member.modifiers),
-                            PUBLIC | PRIVATE | PROTECTED | STATIC | FINAL | SYNCHRONIZED | ABSTRACT,
+                            PUBLIC | PRIVATE | PROTECTED | STATIC | FINAL | SYNCHRONIZED | ABSTRACT | NATIVE,
                         )?
                     };
                     ensure!(
-                        method.body.is_some() == (access & ABSTRACT == 0),
-                        "abstract methods require a declaration and concrete methods require a body"
+                        method.body.is_some() == (access & (ABSTRACT | NATIVE) == 0),
+                        "only abstract and native methods omit their body"
                     );
                     ensure!(
                         access & ABSTRACT == 0
                             || (is_abstract
-                                && access & (PRIVATE | STATIC | FINAL | SYNCHRONIZED) == 0),
+                                && access & (PRIVATE | STATIC | FINAL | SYNCHRONIZED | NATIVE) == 0),
                         "invalid abstract method declaration"
                     );
                     if method
@@ -1680,6 +1680,7 @@ fn flags<'a>(modifiers: impl IntoIterator<Item = &'a Modifier>, allowed: u16) ->
             Modifier::Keyword(Keyword::Abstract, _) => ABSTRACT,
             Modifier::Keyword(Keyword::Static, _) => STATIC,
             Modifier::Keyword(Keyword::Synchronized, _) => SYNCHRONIZED,
+            Modifier::Keyword(Keyword::Native, _) => NATIVE,
             Modifier::Keyword(Keyword::Transient, _) => TRANSIENT,
             Modifier::Keyword(Keyword::Volatile, _) => VOLATILE,
             _ => bail!("unsupported declaration modifier {modifier:?}"),

@@ -20,7 +20,7 @@ use crate::{
 
 use super::super::{
     Class::*,
-    emit::{cast, empty_array, get, instance, nonnull, string_chars},
+    emit::{cast, empty_array, get, instance, nonnull},
     upload::virtual_call,
 };
 use super::{Class, factory::new_collection};
@@ -69,54 +69,102 @@ impl Method {
         match self {
             Self::Lookup(contains) => {
                 nonnull(1, linker, code);
-                let pairs = linker.classes.load("[[C")?;
-                let chars = linker.classes.load("[C")?;
+                // HttpHeaderEntries already groups and sorts names with the target
+                // JDK's case ordering. Search that immutable array directly so a
+                // lookup neither scans the original pairs nor copies the key.
+                const ENTRIES: u32 = 2;
+                const LOW: u32 = 3;
+                const HIGH: u32 = 4;
+                const MID: u32 = 5;
+                const CMP: u32 = 6;
+                let objects = linker.classes.load("[Ljava/lang/Object;")?;
+                let compare = virtual_call(
+                    linker,
+                    "java/lang/String",
+                    "compareToIgnoreCase",
+                    "(Ljava/lang/String;)I",
+                    false,
+                )?;
+                code.push(W::LocalGet(1));
                 let string = linker.runtime_string();
-                let release = i32::from(linker.classes.target_release());
-                let missing = if contains {
-                    W::I32Const(0)
-                } else {
-                    W::RefNull(NULL_REF)
-                };
-                code.extend(get(class, 1, 0));
-                code.extend([
-                    cast(pairs),
-                    W::ArrayLen,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                    missing.clone(),
-                    W::Return,
-                    W::End,
-                    W::LocalGet(1),
-                ]);
                 linker.checked_cast(string, 1, code);
                 code.push(W::Drop);
                 code.extend(get(class, 1, 0));
-                code.push(cast(pairs));
-                string_chars(1, linker, code)?;
                 code.extend([
-                    W::I32Const(release),
-                    W::Call(linker.import(Import::HttpHeaderCanonicalName)),
+                    W::LocalTee(ENTRIES),
+                    cast(objects),
+                    W::ArrayLen,
+                    W::I32Const(1),
+                    W::I32ShrU,
+                    W::LocalSet(HIGH),
+                    W::Block(BlockType::Empty),
+                    W::Loop(BlockType::Empty),
+                    W::LocalGet(LOW),
+                    W::LocalGet(HIGH),
+                    W::I32GeU,
+                    W::BrIf(1),
+                    W::LocalGet(ENTRIES),
+                    cast(objects),
+                    W::LocalGet(LOW),
+                    W::LocalGet(HIGH),
+                    W::I32Add,
+                    W::I32Const(1),
+                    W::I32ShrU,
+                    W::LocalTee(MID),
+                    W::I32Const(1),
+                    W::I32Shl,
+                    W::ArrayGet(objects),
+                    W::LocalGet(1),
+                    W::Call(compare),
+                    W::LocalTee(CMP),
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
                 ]);
                 if contains {
-                    code.extend([W::RefIsNull, W::I32Eqz]);
+                    code.push(W::I32Const(1));
                 } else {
                     code.extend([
-                        W::LocalTee(1),
-                        W::RefIsNull,
-                        W::If(BlockType::Empty),
-                        missing,
-                        W::Return,
-                        W::End,
-                    ]);
-                    code.extend(get(class, DELEGATE, 0));
-                    code.extend([
-                        W::LocalGet(1),
-                        cast(chars),
-                        W::StructNew(string),
-                        W::Call(virtual_call(linker, MAP, "get", GET, true)?),
+                        W::LocalGet(ENTRIES),
+                        cast(objects),
+                        W::LocalGet(MID),
+                        W::I32Const(1),
+                        W::I32Shl,
+                        W::I32Const(1),
+                        W::I32Add,
+                        W::ArrayGet(objects),
                     ]);
                 }
+                code.extend([
+                    W::Return,
+                    W::End,
+                    W::LocalGet(CMP),
+                    W::I32Const(0),
+                    W::I32LtS,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(MID),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(LOW),
+                    W::Else,
+                    W::LocalGet(MID),
+                    W::LocalSet(HIGH),
+                    W::End,
+                    W::Br(0),
+                    W::End,
+                    W::End,
+                    if contains {
+                        W::I32Const(0)
+                    } else {
+                        W::RefNull(NULL_REF)
+                    },
+                ]);
+                return Ok(vec![
+                    PAYLOAD,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                    ValType::I32,
+                ]);
             }
             Self::Delegate(owner, name, desc) => {
                 code.extend(get(class, DELEGATE, 0));
@@ -215,11 +263,24 @@ pub(super) fn view<R: Read + Seek>(
     let list = linker.builtin_instance(Builtin::Collections(Collection::ImmutableList));
     let release = i32::from(linker.classes.target_release());
     let map_view = instance(HeaderMap, linker);
+    let empty = crate::wasm::bytecode::instant::static_call(
+        class,
+        Builtin::Collections(Collection::Map),
+        "of",
+        "()Ljava/util/Map;",
+        linker,
+    )?;
     code.extend(get(class, VIEW, 0));
+    code.extend([W::LocalTee(RESULT), W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(get(class, 0, 0));
     code.extend([
-        W::LocalTee(RESULT),
-        W::RefIsNull,
+        cast(pairs),
+        W::ArrayLen,
+        W::I32Eqz,
         W::If(BlockType::Empty),
+        W::Call(empty),
+        W::Return,
+        W::End,
         W::StructNewDefault(map),
         W::LocalTee(BACKING),
         W::Call(constructor),
@@ -274,7 +335,7 @@ pub(super) fn view<R: Read + Seek>(
     // Its two delegates are accessed directly, bypassing call boundaries.
     linker.publish_shared_object(BACKING, code);
     code.extend([W::LocalGet(0), cast(class), W::LocalGet(BACKING)]);
-    code.extend(get(class, 0, 0));
+    code.push(W::LocalGet(ENTRIES));
     code.extend([W::StructNew(map_view), W::LocalTee(RESULT)]);
     linker.publish_shared_object(RESULT, code);
     code.extend([

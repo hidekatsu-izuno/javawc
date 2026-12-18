@@ -20,23 +20,47 @@ enum Value {
     Binary(Vec<u8>),
 }
 fn split<'a>(s: &'a str, seps: &str) -> Result<Vec<&'a str>, i32> {
-    let mut quoted = false;
-    let mut escaped = false;
+    enum State {
+        Type,
+        BeforeValue,
+        Quoted,
+        AfterQuote,
+        Plain,
+    }
+    use State::*;
+    let mut state = Type;
     let mut start = 0;
     let mut v = vec![];
-    for (i, ch) in s.char_indices() {
-        if escaped {
-            escaped = false
-        } else if ch == '\\' {
-            escaped = true
-        } else if ch == '"' {
-            quoted = !quoted
-        } else if !quoted && seps.contains(ch) {
-            v.push(&s[start..i]);
-            start = i + 1
-        }
+    let mut chars = s.char_indices();
+    while let Some((i, ch)) = chars.next() {
+        state = match (state, ch) {
+            (Quoted, '"') => AfterQuote,
+            (Quoted, '\\') => {
+                chars.next().ok_or(1)?;
+                Quoted
+            }
+            (Quoted, _) => Quoted,
+            (_, ',' | ';' | '+') => {
+                if seps.contains(ch) {
+                    v.push(&s[start..i]);
+                    start = i + 1;
+                }
+                Type
+            }
+            (current, ' ' | '\r') => current,
+            (AfterQuote, _) => return Err(1),
+            (Type, '=') => BeforeValue,
+            (Type, _) => Type,
+            (BeforeValue, '"') => Quoted,
+            (_, '\\') => {
+                chars.next().ok_or(1)?;
+                Plain
+            }
+            // Quotes embedded in an unquoted value are ordinary data.
+            _ => Plain,
+        };
     }
-    if escaped || quoted {
+    if matches!(state, Quoted) {
         return Err(1);
     }
     v.push(&s[start..]);
@@ -68,7 +92,9 @@ fn decode(s: &str) -> Result<Value, i32> {
         .unwrap_or(s);
     let mut out = vec![];
     let mut bytes = s.bytes();
+    let mut escaped_space = false;
     while let Some(b) = bytes.next() {
+        escaped_space = false;
         if b != b'\\' {
             out.push(b);
             continue;
@@ -86,8 +112,12 @@ fn decode(s: &str) -> Result<Value, i32> {
         } else if c.is_ascii_alphanumeric() {
             return Err(2);
         } else {
+            escaped_space = matches!(c, b' ' | b'\r');
             out.push(c)
         }
+    }
+    if !escaped_space && (out.ends_with(b" ") || out.ends_with(b"\r")) {
+        out.pop();
     }
     Ok(Value::Text(String::from_utf8_lossy(&out).into_owned()))
 }
@@ -138,7 +168,7 @@ fn parse(s: &str) -> Result<Rdn, i32> {
     }
     for part in entries {
         let (ty, value) = part.split_once('=').ok_or(1)?;
-        let ty = ty.trim();
+        let ty = ty.trim_matches([' ', '\r']);
         if ty.is_empty() || !ty.chars().all(|c| c.is_alphanumeric() || "-. ".contains(c)) {
             return Err(1);
         }

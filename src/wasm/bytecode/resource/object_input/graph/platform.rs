@@ -135,24 +135,6 @@ pub(super) fn apply<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Resul
             }
         } else if let Some(projection) = Projection::find(builtin, name) {
             projection.decode(class, INSTANCE, VALUE, linker, &mut code)?;
-        } else if builtin == INVALID_CLASS && name == "classname" {
-            code.extend([
-                W::LocalGet(VALUE),
-                W::RefIsNull,
-                W::I32Eqz,
-                W::If(BlockType::Empty),
-            ]);
-            code.extend([W::LocalGet(VALUE), W::Call(concat::word("; ", linker))]);
-            field(class, exceptions::DETAIL_FIELD, INSTANCE, &mut code);
-            code.extend([W::Call(linker.concatenate_strings(3)), W::LocalSet(STATE)]);
-            put(
-                class,
-                exceptions::DETAIL_FIELD,
-                INSTANCE,
-                [W::LocalGet(STATE)],
-                &mut code,
-            );
-            code.push(W::End);
         }
         code.extend([W::Return, W::End]);
     }

@@ -45,6 +45,24 @@ impl ResultCode {
     }
 }
 
+pub(in crate::runtime_cli) fn probe(
+    destination: SocketAddr,
+    source: Option<SocketAddr>,
+    ttl: i32,
+    timeout_millis: i32,
+) -> i32 {
+    let (Ok(ttl), Ok(timeout)) = (u32::try_from(ttl), u64::try_from(timeout_millis)) else {
+        return ResultCode::Unreachable as i32;
+    };
+    Request {
+        destination,
+        source,
+        ttl,
+        timeout: Duration::from_millis(timeout),
+    }
+    .probe() as i32
+}
+
 impl Request {
     pub(super) fn run(
         length: i32,
@@ -53,19 +71,15 @@ impl Request {
         ttl: i32,
         timeout_millis: i32,
     ) -> i32 {
-        let (Ok(ttl), Ok(timeout)) = (u32::try_from(ttl), u64::try_from(timeout_millis)) else {
-            return ResultCode::Unreachable as i32;
-        };
         let Some(destination) = address(length, destination) else {
             return ResultCode::Unreachable as i32;
         };
-        let request = Self {
+        probe(
             destination,
-            source: source.and_then(|source| address(length, source)),
+            source.and_then(|source| address(length, source)),
             ttl,
-            timeout: Duration::from_millis(timeout),
-        };
-        request.probe() as i32
+            timeout_millis,
+        )
     }
 
     fn probe(self) -> ResultCode {

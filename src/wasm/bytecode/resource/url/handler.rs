@@ -7,6 +7,7 @@ use crate::wasm::bytecode::{
 };
 
 pub(in crate::wasm::bytecode) const FIELD: u32 = 4;
+pub(super) const OPEN_PROXY: &str = "(Ljava/net/URL;Ljava/net/Proxy;)Ljava/net/URLConnection;";
 const OPEN: &str = "(Ljava/net/URL;)Ljava/net/URLConnection;";
 const PARSE: &str = "(Ljava/net/URL;Ljava/lang/String;II)V";
 const EXTERNAL: &str = "(Ljava/net/URL;)Ljava/lang/String;";
@@ -34,6 +35,7 @@ const HASH_SLOT: i32 = 8;
 pub(in crate::wasm::bytecode) enum Method {
     Constructor,
     Open,
+    OpenProxy,
     Parse,
     Set(bool),
     External,
@@ -52,6 +54,7 @@ impl Method {
         [pub(in crate::wasm::bytecode) fn] class, name, descriptor => Self;
         (UrlStreamHandler, "<init>", "()V") => Self::Constructor,
         (UrlStreamHandler, "openConnection", OPEN) => Self::Open,
+        (UrlStreamHandler, "openConnection", OPEN_PROXY) => Self::OpenProxy,
         (UrlStreamHandler, "parseURL", PARSE) => Self::Parse,
         (UrlStreamHandler, "setURL", "(Ljava/net/URL;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)V") => Self::Set(false),
         (UrlStreamHandler, "setURL", SET_PARTS) => Self::Set(true),
@@ -65,6 +68,9 @@ impl Method {
     }
 
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {
+        if matches!(self, Self::Constructor) {
+            return crate::java::classfile::PUBLIC;
+        }
         PROTECTED
             | match self {
                 Self::Open => ABSTRACT,
@@ -92,6 +98,23 @@ impl Method {
                 if let Some(ctor) = ctor {
                     code.extend([W::LocalGet(0), W::Call(ctor)]);
                 }
+                Vec::new()
+            }
+            Self::OpenProxy => {
+                for (slot, message) in [(1, "null url"), (2, "null proxy")] {
+                    code.extend([W::LocalGet(slot), W::RefIsNull, W::If(BlockType::Empty)]);
+                    exceptions::throw_new_with_message(
+                        linker.exception(Builtin::IllegalArgumentException),
+                        W::Call(concat::word(message, linker)),
+                        &mut code,
+                    );
+                    code.push(W::End);
+                }
+                exceptions::throw_new_with_message(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                    W::Call(concat::word("Method not implemented.", linker)),
+                    &mut code,
+                );
                 Vec::new()
             }
             Self::Open => {
@@ -136,7 +159,7 @@ fn reference(owner: Builtin, name: &str, descriptor: &str) -> MethodRef {
     }
 }
 
-fn handler_call<R: Read + Seek>(
+pub(super) fn handler_call<R: Read + Seek>(
     name: &str,
     descriptor: &str,
     linker: &mut Linker<R>,
@@ -1110,4 +1133,146 @@ pub(super) fn dispatch<R: Read + Seek>(
     }
     code.extend([W::Return, W::End]);
     Ok(matches!(method, UrlMethod::HashCode))
+}
+
+// URL.of uses URI.toURL for normal lookups so an indexed archive URI keeps its
+// resource identity. Explicit handlers receive the original escaped text.
+pub(super) fn from_uri<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    let uri = Builtin::Http(crate::wasm::bytecode::http::Class::Uri);
+    let scheme = virtual_call(uri, "getScheme", STRING, linker)?;
+    let text = virtual_call(uri, "toString", STRING, linker)?;
+    let equals = virtual_call(
+        Builtin::String,
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    let illegal = linker.exception(Builtin::IllegalArgumentException);
+    crate::wasm::bytecode::documents::nonnull(0, linker, &mut code);
+    code.extend([
+        W::LocalGet(1),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(uri, "toURL", "()Ljava/net/URL;", linker)?),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(scheme),
+        W::LocalTee(2),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        illegal,
+        W::Call(concat::word("URI is not absolute", linker)),
+        &mut code,
+    );
+    code.extend([W::End, W::LocalGet(0), W::Call(text), W::LocalSet(3)]);
+    // The URL parser accepts a leading "url:" prefix. Apply the same
+    // restrictions to the inner scheme before entering application code.
+    code.extend([
+        W::LocalGet(2),
+        W::Call(concat::word("url", linker)),
+        W::Call(equals),
+        W::If(BlockType::Empty),
+    ]);
+    let (inner, init) = crate::wasm::bytecode::collections::constructor(
+        class,
+        uri,
+        "(Ljava/lang/String;)V",
+        linker,
+    )?;
+    code.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(&mut code);
+    code.extend([
+        W::StructNewDefault(inner),
+        W::LocalTee(4),
+        W::LocalGet(3),
+        W::I32Const(4),
+        W::Call(virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?),
+        W::Call(init),
+        W::LocalGet(4),
+        W::Call(scheme),
+        W::LocalTee(4),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(4),
+        W::LocalSet(2),
+        W::End,
+        W::Br(2),
+    ]);
+    exceptions::close_catch(&mut code);
+    let syntax = linker.exception(Builtin::Http(crate::wasm::bytecode::http::Class::UriSyntax));
+    code.extend([
+        W::LocalTee(4),
+        W::RefTestNonNull(HeapType::Concrete(syntax)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(4),
+        W::Throw(TAG),
+        W::End,
+    ]);
+    exceptions::throw_new_with_detail(
+        linker.exception(Builtin::MalformedURLException),
+        [
+            W::LocalGet(4),
+            W::Call(virtual_call(
+                Builtin::Throwable,
+                "getMessage",
+                STRING,
+                linker,
+            )?),
+        ],
+        &mut code,
+    );
+    code.extend([W::End, W::End]);
+    for protocol in ["file", "jrt"] {
+        code.extend([
+            W::LocalGet(2),
+            W::Call(concat::word(protocol, linker)),
+            W::Call(equals),
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_detail(
+            illegal,
+            [
+                W::Call(concat::word(
+                    "Can't override URLStreamHandler for protocol ",
+                    linker,
+                )),
+                W::LocalGet(2),
+                W::Call(linker.concatenate_strings(2)),
+            ],
+            &mut code,
+        );
+        code.push(W::End);
+    }
+    let (url, init) = crate::wasm::bytecode::collections::constructor(
+        class,
+        Builtin::Url,
+        "(Ljava/net/URL;Ljava/lang/String;Ljava/net/URLStreamHandler;)V",
+        linker,
+    )?;
+    code.extend([
+        W::StructNewDefault(url),
+        W::LocalTee(4),
+        W::RefNull(NULL_REF),
+        W::LocalGet(3),
+        W::LocalGet(1),
+        W::Call(init),
+        W::LocalGet(4),
+        W::End,
+    ]);
+    Ok(Body::new([PAYLOAD; 3], code))
 }

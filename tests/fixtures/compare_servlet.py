@@ -65,7 +65,7 @@ context_failure_stop = [b"destroy tail", b"destroy dynamic", b"destroy last", b"
 @contextlib.contextmanager
 def server(command, env=None):
     with tempfile.TemporaryFile() as log:
-        controlled_stop = (context_listener_failure_probe or lifecycle_probe) and command[0] == "java"
+        controlled_stop = (context_listener_failure_probe or lifecycle_probe or jsp_hooks) and command[0] == "java"
         process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env,
                                    stdin=subprocess.PIPE if controlled_stop else None)
         try:
@@ -102,6 +102,12 @@ def server(command, env=None):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+            if jsp_hooks and sys.exc_info()[0] is None:
+                log.seek(0)
+                events = re.findall(rb"jwc-page-hook (init|service|destroy)", log.read())
+                if events != [b"init"] + [b"service"] * jsp_hooks + [b"destroy"]:
+                    raise RuntimeError(f"{command[0]} generated JSP lifecycle: {events}")
+                print(f"PASS {command[0]} JSP declaration lifecycle")
             if lifecycle_probe and sys.exc_info()[0] is None:
                 log.seek(0)
                 events = re.findall(rb"lifecycle-stop ([a-z-]+)", log.read())
@@ -410,7 +416,8 @@ fixed_length_probe = options in (["--fixed-length"], ["--legacy-fixed-length"])
 default_mapping_probe = options in (["--default-mapping"], ["--legacy-default-mapping"])
 event_source_probe = options in (["--event-source"], ["--legacy-event-source"])
 mounted = options in (["--context-path"], ["--context-utf8"])
-pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"])
+jsp_hooks = False
+pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"], ["--jsp-el"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
 dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
 availability_probe = dynamic_availability or options == ["--unavailable"]
@@ -435,7 +442,7 @@ if options in (["--tls-attributes"], ["--legacy-tls-attributes"]):
     certificate = root / "cert.pem"
     key = root / "key.pem"
     reference = ["java", "-cp", classpath, "ServletReferenceServer", root / "tomcat", root / "app.war"]
-    runtime = [cli, "serve", "--addr", "127.0.0.1:0"]
+    runtime = [cli, "serve", "--listen", "127.0.0.1:0"]
     for secure in (False, True):
         reference_flags = ["--tls", certificate, key] if secure else []
         runtime_flags = ["--tls-cert", certificate, "--tls-key", key] if secure else []
@@ -641,6 +648,11 @@ if pages_probe:
               ("GET", "/send.jsp?view=/WEB-INF/view.jsp&name=internal"),
               ("GET", "/welcome/?name=welcome"), ("GET", "/name.page?name=custom"),
               ("GET", "/library.jsp?name=jar"), ("OPTIONS", "/hello.jsp")]
+    cases += [("GET", "/writer.jsp?text=%E6%97%A5%F0%9F%92%BB"),
+              ("GET", "/writerNone.jspx"), ("GET", "/writerGroup.jsp"),
+              ("GET", "/writerInclude.jsp")]
+    cases += [("GET", "/writerSmall.jsp?text=" + "x" * n) for n in (128, 1023, 1024, 2051)]
+    cases += [("GET", "/writerStrict.jsp?text=" + "x" * n) for n in (1, 1023, 1024, 1025)]
     cases += [("GET", "/arguments.jsp" + query) for query in
               ("", "?x=original&x=next&q=one+two%2B%26%3D", "?q=%E6%97%A5",
                "?utf8=1&q=%C3%A9%E6%97%A5")]
@@ -652,7 +664,11 @@ if pages_probe:
               ("GET", "/compositePath.jsp?target=arguments&x=one%2Btwo&y=abc"),
               ("GET", "/compositePath.jsp?target=arguments"),
               ("GET", "/compositePath.jspx?target=arguments&x=%26&y=two+words")]
+    if options == ["--jsp-el"]:
+        cases += [("GET", "/pageEl.jsp?el=1"), ("GET", "/factory"), ("GET", "/factory?session=yes")]
     if options == ["--jsp-tags"]:
+        cases += [("GET", "/" + page + query) for page in ("pageFunctions.jsp", "pageFunctions.jspx", "pageTag.jsp", "pageTag.jspx")
+                  for query in ("", "?q=", "?q=++text++", "?q=%E6%97%A5%F0%9F%92%BB")]
         cases += [("GET", "/composite.jsp" + query) for query in
                   ("", "?x=&y=", "?x=A&x=B&y=C&x%7Dy=brace", "?x=%3Ca%3E%26&y=two+words",
                    "?x=%E6%97%A5&y=%F0%9F%92%BB", "?x=%22%27%26%3C%3E&escape=TrUe&tail=ue",
@@ -705,6 +721,28 @@ if pages_probe:
         cases += [("GET", "/dynamicScope.jsp" + query) for query in (
             "", "?key=Aa&x=a&x=b", "?key=BB", "?key=unknown", "?key=%E5%90%8D%E5%89%8D", "?key=",
         )]
+        cases += [("GET", "/pageFragmentError.jsp?fragment=" + mode) for mode in ("null", "writer")]
+        cases += [("GET", "/pageFileFragments.jsp" + q) for q in ("", "?skip=true")]
+        cases += [("GET", "/pageBeanAll.jsp" + q) for q in ("", "?count=7&label=A&label=B&junk=x", "?label=A&count=6&items=first&items=last", "?label=&count=")]
+        cases += [("GET", "/pageBeanLocal.jsp")]
+        cases += [("GET", "/pageBean.jspx?q=xml")]
+        cases += [("GET", "/pageBean.jsp" + q) for q in ("", "?n=8&label=foo&q=A", "?n=&label=&q=B")]
+        cases += [("GET", "/pageJava.jsp?q=A"), ("GET", "/pageJava.jsp?q=C"), ("GET", "/pageJava.jspx?q=B")]
+        cases += [("GET", "/pageFileVars.jsp"), ("GET", "/pageFileVarError.jsp")]
+        cases += [("GET", "/pageFileExtra.jsp?q=A")]
+        cases += [("GET", "/pageFileJar.jsp?q=fromJar")]
+        cases += [("GET", "/pageFile.jsp" + q) for q in ("?q=title&count=2", "", "x?q=tag")]
+        cases += [("GET", "/pageTypes.jsp" + q) for q in (
+            "", "?b=-128&s=32767&ch=xyz&f=2.75&n=35&d=1.2300&item=x&item=y&mode=HALF_UP",
+            "?b=&s=&ch=&f=&n=&d=&item=&mode=")]
+        cases += [("GET", "/pageArchive.jsp?q=docs&n=4294967297&f=1.25"), ("GET", "/pageArchive.jsp")]
+        cases += [("GET", "/pageNamed.jsp" + q) for q in ("?q=a%26b", "?skip=true", "x?q=xml")]
+        cases += [("GET", "/pageClassic.jsp?mode=" + mode) for mode in ("repeat", "direct", "empty", "stop", "error")]
+        cases += [("GET", "/pageDynamic.jsp" + q) for q in ("?q=abc", "?skip=true", "?stop=true", "x?q=xyz")]
+        cases += [("GET", "/pageDynamicCapture.jsp?q=ok")]
+        cases += [("GET", "/pageRepeat.jsp?dispatch=" + arg) for arg in ("default", "false", "true", "forward")]
+        cases += [("GET", "/pageRepeat.jsp" + q) for q in ("", "?writers=1", "?writers=more", "?stop=true", "?stop=false")]
+        cases += [("GET", "/objects?contextApi=1"), ("GET", "/capture.jsp?go=true")]
         cases += [("GET", "/objects?pageApi=" + value) for value in ("", "a", "%E6%97%A5")]
         cases += [("GET", "/closures.jsp" + query) for query in (
             "", "?x=", "?x=first", "?x=%E6%97%A5",
@@ -821,6 +859,9 @@ if locale_limit is not None:
 if standard_locales:
     locale_properties = ["-Dorg.apache.tomcat.util.http.parser.StandardAcceptLanguageParser=true"]
     runtime_options.extend(locale_properties)
+if pages_probe and (language := os.environ.get("JAVAWC_JSP_LANGUAGE")):
+    locale_properties.append("-Duser.language=" + language)
+    runtime_options.append("-Duser.language=" + language)
 if lifecycle_probe:
     reference_options = ["--lifecycle"]
     cases = [("GET", path) for path in ("/report", "/work", "/report", "/work", "/report")]
@@ -906,7 +947,7 @@ if context_listener_failure_probe and len(options) > 1 and options[1] != "shutdo
     commands = [
         ("Tomcat", ["java", "-Djava.awt.headless=true", "-cp", classpath,
                     "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]),
-        *((artifact, [cli, "serve", "--addr", "127.0.0.1:0", root / artifact])
+        *((artifact, [cli, "serve", "--listen", "127.0.0.1:0", root / artifact])
           for artifact in ("app.wasm", "app.component.wasm")),
     ]
     if phase == "construct":
@@ -931,6 +972,11 @@ if pages_probe and (pattern := os.environ.get("JAVAWC_JSP_CASES")):
     if not selected:
         raise RuntimeError(f"No JSP cases match {pattern!r}")
     cases = cases[:3] + selected
+
+if pages_probe:
+    jsp_hooks = sum(path.startswith("/pageJava.jsp?") for _, path, *_ in cases)
+if jsp_hooks:
+    reference_options.append("--jsp-hooks")
 
 with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", classpath,
              "ServletReferenceServer", root / "tomcat", root / "app.war", *reference_options]) as port:
@@ -1044,7 +1090,10 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
             if (status, actual_body, trace_status, trace.strip()) != (200, body, 200, expected_trace):
                 raise RuntimeError(f"Tomcat async I/O handoff probe failed: {expected}")
     if pages_probe:
-        if any(item[0] != (404 if path in private_paths else 302 if path.startswith("/urls.jsp?go=true") else 200)
+        error_pages = {"/failed.jsp?i=0", "/failed.jsp?i=x"}
+        error_pages.update("/writerStrict.jsp?text=" + "x" * n for n in (1023, 1024, 1025))
+        if any(item[0] != (404 if path in private_paths else 500 if path in error_pages
+                           else 302 if path.startswith("/urls.jsp?go=true") else 200)
                for (_, path), item in zip(cases, expected)) or expected[2][2] != ("こんにちは\nname=A / example\n"
                    "ab:true:false::-123:0\nfalse:true:false:false:true\n"
                    "true:false:true:true:false:false:true\n").encode():
@@ -1269,6 +1318,7 @@ with server(["java", "-Djava.awt.headless=true", *locale_properties, "-cp", clas
                 or b"immediate true true true true 3 true true true" not in expected[0][6]
                 or b"Direct class Direct" not in expected[0][6]
                 or b"application class true true true" not in expected[0][6]
+                or b"library class asset true true true true" not in expected[0][6]
                 or b"dependency class true true" not in expected[0][6]):
             raise RuntimeError(f"Tomcat library probe did not run successfully: {expected}")
     if session_probe:
@@ -1317,7 +1367,7 @@ for artifact in ("app.wasm", "app.component.wasm"):
         temporary = root / (artifact + ".tmp")
         temporary.mkdir()
         env = dict(os.environ, TMPDIR=str(temporary))
-    with server([cli, "serve", "--addr", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
+    with server([cli, "serve", "--listen", "127.0.0.1:0", *runtime_options, root / artifact], env=env) as port:
         for case, reference in zip(cases, expected):
             try:
                 actual = observe(port, *case)

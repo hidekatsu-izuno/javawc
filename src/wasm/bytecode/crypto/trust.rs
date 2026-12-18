@@ -1,5 +1,6 @@
 mod certificate_alias;
 mod certificate_values;
+mod constraints;
 mod domain_parameter;
 mod domain_store;
 pub(super) mod key_entry;
@@ -19,7 +20,7 @@ use anyhow::Result;
 use wasm_encoder::{AbstractHeapType, BlockType, HeapType, Instruction as W, RefType, ValType};
 
 use crate::{
-    java::classfile::{ABSTRACT, FINAL, MethodRef, PROTECTED, PUBLIC, STATIC},
+    java::classfile::{ABSTRACT, FINAL, PROTECTED, PUBLIC, STATIC},
     wasm::{
         archive_runtime::{Import, crypto as jca},
         bytecode::{documents::read_stream, exceptions},
@@ -71,7 +72,6 @@ pub(super) const SERVER_SOCKET: &str =
 
 #[derive(Clone, Copy)]
 pub(super) enum Op {
-    Open(i32),
     OpenKeyStore(key_store::Selection),
     KeyStoreDefault,
     KeyStoreProvider,
@@ -79,7 +79,6 @@ pub(super) enum Op {
     DomainField(u32),
     DomainProtection,
     Algorithm(u32),
-    ManagerProvider,
     ManagerDefault(bool),
     Literal(&'static str),
     Load(bool),
@@ -196,19 +195,15 @@ impl Op {
         (X500Principal, "getEncoded", "()[B") => Self::Encode(Import::X500Encode),
         (X500Principal, "equals", "(Ljava/lang/Object;)Z") => Self::PrincipalEqual,
         (X500Principal, "hashCode", "()I") => Self::Hash(true),
-        (TrustFactory, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;") => Self::Open(jca::X509_TRUST_MANAGER),
         (TrustFactory, "getDefaultAlgorithm", STRING) => Self::ManagerDefault(false),
         (TrustFactory, "getAlgorithm", STRING) => Self::Algorithm(0),
-        (TrustFactory, "getProvider", "()Ljava/security/Provider;") => Self::ManagerProvider,
         (TrustFactory, "init", "(Ljava/security/KeyStore;)V") => Self::TrustInit,
         (TrustFactory, "init", "(Ljavax/net/ssl/ManagerFactoryParameters;)V") => Self::TrustPathInit,
         (TrustFactory, "getTrustManagers", "()[Ljavax/net/ssl/TrustManager;") => Self::Managers(false),
         (CertPathTrustManagerParameters, "<init>", "(Ljava/security/cert/CertPathParameters;)V") => Self::PathParameters(true),
         (CertPathTrustManagerParameters, "getParameters", "()Ljava/security/cert/CertPathParameters;") => Self::PathParameters(false),
-        (KeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/KeyManagerFactory;") => Self::Open(jca::X509_KEY_MANAGER),
         (KeyFactory, "getDefaultAlgorithm", STRING) => Self::ManagerDefault(true),
         (KeyFactory, "getAlgorithm", STRING) => Self::Algorithm(0),
-        (KeyFactory, "getProvider", "()Ljava/security/Provider;") => Self::ManagerProvider,
         (KeyFactory, "init", "(Ljava/security/KeyStore;[C)V") => Self::KeyInit,
         (KeyFactory, "getKeyManagers", "()[Ljavax/net/ssl/KeyManager;") => Self::Managers(true),
         (X509ExtendedKeyManager, "<init>", "()V") => Self::ProtectedConstructor,
@@ -264,13 +259,10 @@ impl Op {
         }
         PUBLIC
             | match self {
-                Self::Open(jca::X509_TRUST_MANAGER | jca::X509_KEY_MANAGER)
-                | Self::ManagerDefault(_)
-                | Self::KeyStoreDefault => STATIC | FINAL,
-                Self::Open(_) | Self::OpenKeyStore(_) => STATIC,
+                Self::ManagerDefault(_) | Self::KeyStoreDefault => STATIC | FINAL,
+                Self::OpenKeyStore(_) => STATIC,
                 Self::CertificateType(_)
                 | Self::Algorithm(_)
-                | Self::ManagerProvider
                 | Self::KeyStoreProvider
                 | Self::FindCertificateAlias
                 | Self::CreationDate
@@ -293,68 +285,6 @@ impl Op {
         let key_store_error = Builtin::Crypto(KeyStoreException);
         let cert_error = Builtin::Crypto(CertificateException);
         match self {
-            Self::Open(kind) => {
-                let manager = matches!(kind, jca::X509_TRUST_MANAGER | jca::X509_KEY_MANAGER);
-                if manager && linker.classes.target_release() >= 11 {
-                    code.extend([W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)]);
-                    exceptions::throw_new_with_message(
-                        linker.exception(Builtin::NullPointerException),
-                        literal("null algorithm name", linker),
-                        code,
-                    );
-                    code.push(W::End);
-                } else {
-                    nonnull(0, linker, code);
-                }
-                code.push(W::I32Const(kind));
-                text(0, linker, code)?;
-                code.push(W::Call(linker.import(Import::TrustAlgorithm)));
-                if manager {
-                    let suffix = if kind == jca::X509_KEY_MANAGER {
-                        " KeyManagerFactory not available"
-                    } else {
-                        " TrustManagerFactory not available"
-                    };
-                    code.extend([
-                        W::If(BlockType::Empty),
-                        W::LocalGet(0),
-                        literal(suffix, linker),
-                        W::Call(linker.concatenate_strings(2)),
-                        W::LocalSet(0),
-                    ]);
-                    exceptions::throw_new_with_message(
-                        linker.exception(Builtin::Crypto(NoAlgorithm)),
-                        W::LocalGet(0),
-                        code,
-                    );
-                    code.push(W::End);
-                } else {
-                    fail_if(
-                        if kind == jca::X509_CERTIFICATES {
-                            cert_error
-                        } else {
-                            Builtin::Crypto(NoAlgorithm)
-                        },
-                        linker,
-                        code,
-                    );
-                }
-                let implementation = match kind {
-                    jca::X509_TRUST_MANAGER | jca::X509_KEY_MANAGER => {
-                        code.extend([W::LocalGet(0), NULL.clone()]);
-                        if kind == jca::X509_TRUST_MANAGER {
-                            TrustFactory
-                        } else {
-                            KeyFactory
-                        }
-                    }
-                    _ => {
-                        code.push(W::LocalGet(0));
-                        CertificateFactory
-                    }
-                };
-                code.push(W::StructNew(instance(implementation, linker)));
-            }
             Self::OpenKeyStore(selection) => {
                 return key_store::open(selection, class, linker, code);
             }
@@ -375,21 +305,6 @@ impl Op {
             Self::DomainField(index) => field(class, index, 0, code),
             Self::DomainProtection => code.push(NULL.clone()),
             Self::Algorithm(index) => field(class, index, 0, code),
-            Self::ManagerProvider => {
-                let security = Builtin::SecurityDomain(
-                    crate::wasm::bytecode::security_domain::Class::Security,
-                );
-                let lookup = linker.call(
-                    class,
-                    &MethodRef {
-                        class: security.name().into(),
-                        name: "getProvider".into(),
-                        descriptor: "(Ljava/lang/String;)Ljava/security/Provider;".into(),
-                    },
-                    false,
-                )?;
-                code.extend([literal("SunJSSE", linker), W::Call(lookup)]);
-            }
             Self::ManagerDefault(key) => {
                 use crate::wasm::bytecode::security_domain::{
                     KEY_MANAGER_ALGORITHM, TRUST_MANAGER_ALGORITHM, default_security_property,
@@ -496,6 +411,7 @@ impl Op {
                     W::LocalSet(2),
                     W::If(BlockType::Result(PAYLOAD)),
                     W::LocalGet(2),
+                    crate::wasm::bytecode::date::EMPTY_PENDING,
                     W::StructNew(date),
                     W::Else,
                     NULL.clone(),
@@ -749,7 +665,9 @@ impl Op {
                 code.push(W::Call(linker.import(Import::CertificateBasicConstraints)));
             }
             Self::X500Stream => return principal::stream(class, linker, code),
-            Self::X500Mapped(construct) => return principal::mapped(construct, class, linker, code),
+            Self::X500Mapped(construct) => {
+                return principal::mapped(construct, class, linker, code);
+            }
             Self::X500Read(from_text) => {
                 locals.push(EXTERN);
                 if from_text {
@@ -880,6 +798,16 @@ impl Op {
                     code,
                 )?;
                 code.push(W::LocalSet(prepared));
+                if let Some(connection) = connection {
+                    locals.extend(constraints::verify(
+                        class,
+                        connection,
+                        constraints::Path::Native { client, array },
+                        linker,
+                        code,
+                    )?);
+                    code.push(W::Else);
+                }
                 native(class, code);
                 code.extend([
                     W::LocalGet(prepared),
@@ -889,7 +817,7 @@ impl Op {
                 ]);
                 fail_if(cert_error, linker, code);
                 if let Some(connection) = connection {
-                    locals.extend([PAYLOAD; 3]);
+                    code.push(W::End);
                     endpoint::validate(
                         connection,
                         3,
@@ -1124,6 +1052,14 @@ fn array_template<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn platform_manager<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        NULL_HANDLE.clone(),
+        W::Call(linker.import(Import::TlsTrustManager)),
+        W::StructNew(instance(TrustManagerImpl, linker)),
+    ]);
+}
+
 pub(super) fn initialize_context<R: Read + Seek>(
     class: u32,
     linker: &mut Linker<R>,
@@ -1131,8 +1067,7 @@ pub(super) fn initialize_context<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     const TRUST: u32 = 6;
     const KEYS: u32 = 7;
-    const ANCHORS: u32 = 8;
-    const IDENTITIES: u32 = 9;
+    const IDENTITIES: u32 = 8;
     let unsupported = Builtin::Crypto(KeyManagement);
     code.extend([W::LocalGet(3), W::RefIsNull, W::I32Eqz]);
     fail_if(unsupported, linker, code);
@@ -1152,7 +1087,19 @@ pub(super) fn initialize_context<R: Read + Seek>(
         linker,
         code,
     )?;
-    unwrap_native_manager(instance(TrustManagerImpl, linker), TRUST, ANCHORS, code);
+    // Only a null array requests the platform trust store. An explicit
+    // array without an X509 manager must still reject the peer.
+    if linker
+        .classes
+        .may_supply_spi("java/security/AlgorithmConstraints")
+    {
+        code.extend([W::LocalGet(2), W::RefIsNull, W::If(BlockType::Empty)]);
+        platform_manager(linker, code);
+        code.extend([W::LocalSet(TRUST), W::End]);
+    }
+    // Keep supplied trust managers available to the handshake. Even the
+    // built-in manager may need to call application constraints installed
+    // later on a particular engine or socket.
     unwrap_native_manager(instance(KeyManagerImpl, linker), KEYS, IDENTITIES, code);
     code.extend([
         W::LocalGet(TRUST),
@@ -1164,13 +1111,13 @@ pub(super) fn initialize_context<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Result(ValType::I32)),
     ]);
-    init_arguments(class, ANCHORS, code);
+    init_arguments(class, code);
     code.extend([
         W::LocalGet(IDENTITIES),
         W::Call(linker.import(Import::TlsInitManagers)),
         W::Else,
     ]);
-    init_arguments(class, ANCHORS, code);
+    init_arguments(class, code);
     code.extend([
         W::Call(linker.import(Import::TlsInitJavaKeys)),
         W::End,
@@ -1188,14 +1135,7 @@ pub(super) fn initialize_context<R: Read + Seek>(
     fail_if(unsupported, linker, code);
     set_field(class, jca::SSL_CONTEXT_KEYS, [W::LocalGet(KEYS)], code);
     set_field(class, jca::SSL_CONTEXT_TRUST, [W::LocalGet(TRUST)], code);
-    Ok(vec![
-        ValType::I32,
-        PAYLOAD,
-        PAYLOAD,
-        PAYLOAD,
-        EXTERN,
-        EXTERN,
-    ])
+    Ok(vec![ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, EXTERN])
 }
 
 fn unwrap_native_manager(class: u32, object: u32, handle: u32, code: &mut Vec<W<'static>>) {
@@ -1213,14 +1153,9 @@ fn unwrap_native_manager(class: u32, object: u32, handle: u32, code: &mut Vec<W<
     ]);
 }
 
-fn init_arguments(class: u32, anchors: u32, code: &mut Vec<W<'static>>) {
+fn init_arguments(class: u32, code: &mut Vec<W<'static>>) {
     native(class, code);
-    code.extend([
-        W::LocalGet(anchors),
-        W::LocalGet(2),
-        W::RefIsNull,
-        W::I32Eqz,
-    ]);
+    code.extend([NULL_HANDLE, W::LocalGet(2), W::RefIsNull, W::I32Eqz]);
 }
 
 fn first_manager<R: Read + Seek>(

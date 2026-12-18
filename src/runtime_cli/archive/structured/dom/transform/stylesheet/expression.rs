@@ -6,18 +6,29 @@ pub(super) struct Select {
     expr: Expr,
     dynamic: bool,
     current: bool,
+    module: Id,
 }
 
 impl Select {
-    pub(super) fn parse(source: &str) -> Option<Self> {
+    pub(super) fn parse(tree: &Tree, id: Id, source: &str) -> Option<Self> {
         let expr = xpath::Compiled::parse(source, 100, 10)?.expr;
+        // Each included/imported module is copied as a detached subtree.
+        // Remember the root for document() even in global variables and AVTs.
+        let mut module = id;
+        if source.contains("document") {
+            while let Some(parent) = tree.nodes[module].parent {
+                module = parent;
+            }
+        }
         Some(Self {
+            module,
             expr,
             current: source.contains("current"),
             dynamic: source.contains('$')
                 || source.contains("position")
                 || source.contains("last")
                 || source.contains("key")
+                || source.contains("document")
                 || source.contains("generate-id"),
         })
     }
@@ -26,6 +37,7 @@ impl Select {
             expr: Expr::String(value),
             dynamic: false,
             current: false,
+            module: 0,
         }
     }
     pub(super) fn test(&self, run: &Run, c: Context) -> Option<bool> {
@@ -58,18 +70,22 @@ impl Select {
     }
 
     pub(super) fn evaluate(&self, run: &Run, c: Context) -> Option<XPathResult> {
-        if self.current {
+        if !self.dynamic && !self.current {
+            return run.xpath(&self.expr, c.node);
+        }
+        let previous_module = run.module.replace(self.module);
+        let result = if self.current {
             // Nested predicates change the context node, but current() is
             // fixed at the node where this outer expression started.
             let previous = run.current.replace(Some(c.node.clone()));
             let result = dynamic(&self.expr, run, c);
             run.current.replace(previous);
             result
-        } else if self.dynamic {
-            dynamic(&self.expr, run, c)
         } else {
-            run.eval.evaluate_expr_from(&self.expr, c.node).ok()
-        }
+            dynamic(&self.expr, run, c)
+        };
+        run.module.set(previous_module);
+        result
     }
 }
 
@@ -106,11 +122,11 @@ fn dynamic(expr: &Expr, run: &Run, c: Context) -> Option<XPathResult> {
     }
     if let Expr::Path(path) = expr {
         if path.steps.iter().all(|step| step.predicates.is_empty()) {
-            return run.eval.evaluate_expr_from(expr, c.node).ok();
+            return run.xpath(expr, c.node);
         }
         let mut bound = expr.clone();
         if bind(&mut bound, run, Some(c)).is_some() {
-            return run.eval.evaluate_expr_from(&bound, c.node).ok();
+            return run.xpath(&bound, c.node);
         }
         let start = if path.absolute {
             run.doc.document_node()
@@ -128,7 +144,7 @@ fn dynamic(expr: &Expr, run: &Run, c: Context) -> Option<XPathResult> {
     }
     let mut target = expr.clone();
     bind(&mut target, run, Some(c))?;
-    run.eval.evaluate_expr_from(&target, c.node).ok()
+    run.xpath(&target, c.node)
 }
 
 fn lookup<'a>(values: &'a Run, key: &str) -> Option<&'a Binding> {
@@ -148,13 +164,51 @@ fn variable_nodes<'a>(
         Expr::Function { name, args } if name == "current" && args.is_empty() => {
             return Some(Some(Cow::Owned(vec![run.current.borrow().clone()?])));
         }
+        Expr::Function { name, args } if name == "document" => {
+            let Some((uri, tail)) = args.split_first() else {
+                return None;
+            };
+            let value = dynamic(uri, run, c?)?;
+            let base = match tail {
+                [] => match &value {
+                    XPathResult::Nodes(nodes) => nodes.first().and_then(|n| run.documents.base(n)),
+                    _ => run
+                        .sheet
+                        .module_bases
+                        .get(&run.module.get())
+                        .or(run.sheet.base.as_ref())
+                        .cloned(),
+                },
+                [source] => {
+                    let XPathResult::Nodes(nodes) = dynamic(source, run, c?)? else {
+                        return None;
+                    };
+                    let Some(node) = nodes.first() else {
+                        return Some(Some(Cow::Owned(vec![])));
+                    };
+                    run.documents.base(node)
+                }
+                _ => return None,
+            };
+            let roots = if let XPathResult::Nodes(uris) = value {
+                run.documents.load(
+                    uris.into_iter()
+                        .map(|uri| uri.get_content().unwrap_or_default()),
+                    base,
+                )?
+            } else {
+                run.documents
+                    .load(std::iter::once(value.to_string_value()), base)?
+            };
+            return Some(Some(Cow::Owned(roots)));
+        }
         Expr::Function { name, args } if name == "key" => {
             let [key, value] = args.as_slice() else {
                 return None;
             };
             let name = dynamic(key, run, c?)?.to_string_value();
             let value = dynamic(value, run, c?)?;
-            return Some(Some(run.keys.find(run, name, value)?.0));
+            return Some(Some(run.find_key(c?.node, name, value)?.0));
         }
         Expr::Variable(key) => {
             return Some(match lookup(run, key)? {
@@ -216,7 +270,7 @@ fn variable_nodes<'a>(
         });
         let mut output = Vec::new();
         for owner in owners.iter() {
-            output.extend(run.eval.evaluate_expr_from(&expr, owner).ok()?.into_nodes());
+            output.extend(run.xpath(&expr, owner)?.into_nodes());
         }
         return Some(Some(Cow::Owned(output)));
     }
@@ -267,11 +321,7 @@ fn filtered_path(start: &[XmlNode], steps: &[Step], run: &Run) -> Option<Vec<Xml
         });
         let mut output = Vec::new();
         for parent in &current {
-            let mut nodes = run
-                .eval
-                .evaluate_expr_from(&select, parent)
-                .ok()?
-                .into_nodes();
+            let mut nodes = run.xpath(&select, parent)?.into_nodes();
             // A complete path result is in document order. Reverse axes
             // apply their position predicates in the opposite direction.
             if matches!(
@@ -283,8 +333,7 @@ fn filtered_path(start: &[XmlNode], steps: &[Step], run: &Run) -> Option<Vec<Xml
             output.extend(filter(Cow::Owned(nodes), &step.predicates, run)?.into_owned());
         }
         if !matches!(step.axis, Axis::Attribute | Axis::Namespace) {
-            output.sort_unstable_by_key(XmlNode::id);
-            output.dedup_by_key(|n| n.id());
+            run.documents.unique(&mut output);
         }
         current = output;
     }
@@ -298,15 +347,9 @@ fn relative_nodes(nodes: &[XmlNode], steps: Vec<Step>, run: &Run) -> Option<Vec<
     });
     let mut output = Vec::new();
     for node in nodes {
-        output.extend(
-            run.eval
-                .evaluate_expr_from(&relative, node)
-                .ok()?
-                .into_nodes(),
-        );
+        output.extend(run.xpath(&relative, node)?.into_nodes());
     }
-    output.sort_unstable_by_key(XmlNode::id);
-    output.dedup_by_key(|node| node.id());
+    run.documents.unique(&mut output);
     Some(output)
 }
 
@@ -359,7 +402,10 @@ fn bind(expr: &mut Expr, values: &Run, c: Option<Context>) -> Option<()> {
             *expr = String(
                 nodes
                     .first()
-                    .map(|node| format!("N{}", node.id()))
+                    .map(|node| match values.documents.order(node) {
+                        0 => format!("N{}", node.id()),
+                        order => format!("N{order}_{}", node.id()),
+                    })
                     .unwrap_or_default(),
             );
         }
@@ -376,7 +422,7 @@ fn bind(expr: &mut Expr, values: &Run, c: Option<Context>) -> Option<()> {
                 };
                 let key = dynamic(key, values, c?)?.to_string_value();
                 let value = dynamic(value, values, c?)?;
-                let (nodes, heap) = values.keys.find(values, key, value)?;
+                let (nodes, heap) = values.find_key(c?.node, key, value)?;
                 // XSLTC KeyIndexIterator.getLast resets the merge heap without
                 // priming its heads. The initial zero handle counts once, even
                 // for repeated identical lookup values. Iteration stays unique.
@@ -482,7 +528,7 @@ fn predicate(p: &mut Predicate, values: &Run) -> Option<()> {
 // A closing brace inside an XPath string literal does not end the expression.
 pub(super) struct AttributeValue(Vec<Select>);
 impl AttributeValue {
-    pub(super) fn parse(source: &str) -> Option<Self> {
+    pub(super) fn parse(tree: &Tree, id: Id, source: &str) -> Option<Self> {
         let mut parts = vec![];
         let mut literal = String::new();
         let mut chars = source.char_indices().peekable();
@@ -509,7 +555,7 @@ impl AttributeValue {
                             return None;
                         }
                     };
-                    parts.push(Select::parse(&source[i + 1..end])?);
+                    parts.push(Select::parse(tree, id, &source[i + 1..end])?);
                 }
                 _ => literal.push(ch),
             }
@@ -529,5 +575,39 @@ impl AttributeValue {
             }
         }
         Some(value)
+    }
+}
+
+impl Run<'_> {
+    fn find_key(
+        &self,
+        node: &XmlNode,
+        name: String,
+        value: XPathResult,
+    ) -> Option<(Cow<'_, [XmlNode]>, bool)> {
+        if let Some(other) = self.documents.owner(node) {
+            self.external
+                .get(&other.order)?
+                .keys
+                .find(self, &other.doc, name, value)
+        } else {
+            self.keys.find(self, self.doc, name, value)
+        }
+    }
+
+    fn xpath(&self, expr: &Expr, node: &XmlNode) -> Option<XPathResult> {
+        // XSLTC anchors absolute paths at the primary input, even while
+        // iterating document() results. Relative steps use their owner.
+        if matches!(expr,Expr::Path(p) if p.absolute) {
+            return self
+                .eval
+                .evaluate_expr_from(expr, &self.doc.document_node())
+                .ok();
+        }
+        let eval = match self.documents.owner(node) {
+            Some(s) => &self.external.get(&s.order)?.eval,
+            None => &self.eval,
+        };
+        eval.evaluate_expr_from(expr, node).ok()
     }
 }

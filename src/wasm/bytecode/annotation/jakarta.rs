@@ -3,9 +3,34 @@
 use crate::java::classfile::{AnnotationValue, RuntimeAnnotation};
 
 use super::Method;
+mod validation;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(in crate::wasm::bytecode) enum Class {
+    Validation(validation::Standard, bool),
+    ValidationApi(validation::Interface),
+    PatternFlag,
+    Valid,
+    ValidationConstraint,
+    ValidationPayload,
+    ValidationDefault,
+    ConvertGroup,
+    ConvertGroupList,
+    GroupSequence,
+    ValidationMethodType,
+    ValidationScope,
+    ValidateUnwrappedValue,
+    ElementKind,
+    ConstraintTarget,
+    OverridesAttribute,
+    OverridesAttributeList,
+    SupportedValidationTarget,
+    ValidationTarget,
+    ValidateOnExecution,
+    ExecutableType,
+    ExtractedValue,
+    UnwrapByDefault,
+    ReportAsSingleViolation,
     RestGet,
     RestHead,
     RestPost,
@@ -131,6 +156,7 @@ use Class::*;
 enum DefaultValue {
     Required,
     XmlDefault,
+    Text(&'static str),
     EmptyString,
     EmptyArray,
     WildcardMedia,
@@ -139,6 +165,8 @@ enum DefaultValue {
     False,
     True,
     ObjectClass,
+    DefaultGroup,
+    VoidType,
     ClientConfigurator,
     ServerConfigurator,
     Localhost,
@@ -158,7 +186,37 @@ const STRINGS: &str = "()[Ljava/lang/String;";
 const INIT_PARAMS: &str = "()[Ljakarta/servlet/annotation/WebInitParam;";
 
 impl Class {
+    pub fn all() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .iter()
+            .chain(validation::TYPES)
+            .chain(validation::INTERFACES)
+            .copied()
+    }
+
     pub const ALL: &[Self] = &[
+        PatternFlag,
+        Valid,
+        ValidationConstraint,
+        ValidationPayload,
+        ValidationDefault,
+        ConvertGroup,
+        ConvertGroupList,
+        GroupSequence,
+        ValidationMethodType,
+        ValidationScope,
+        ValidateUnwrappedValue,
+        ElementKind,
+        ConstraintTarget,
+        OverridesAttribute,
+        OverridesAttributeList,
+        SupportedValidationTarget,
+        ValidationTarget,
+        ValidateOnExecution,
+        ExecutableType,
+        ExtractedValue,
+        UnwrapByDefault,
+        ReportAsSingleViolation,
         RestGet,
         RestHead,
         RestPost,
@@ -280,6 +338,33 @@ impl Class {
 
     pub fn name(self) -> &'static str {
         match self {
+            Validation(kind, list) => kind.name(list),
+            ValidationApi(api) => api.name(),
+            PatternFlag => "jakarta/validation/constraints/Pattern$Flag",
+            Valid => "jakarta/validation/Valid",
+            ValidationConstraint => "jakarta/validation/Constraint",
+            ValidationPayload => "jakarta/validation/Payload",
+            ValidationDefault => "jakarta/validation/groups/Default",
+            ConvertGroup => "jakarta/validation/groups/ConvertGroup",
+            ConvertGroupList => "jakarta/validation/groups/ConvertGroup$List",
+            GroupSequence => "jakarta/validation/GroupSequence",
+            ValidationMethodType => "jakarta/validation/metadata/MethodType",
+            ValidationScope => "jakarta/validation/metadata/Scope",
+            ValidateUnwrappedValue => "jakarta/validation/metadata/ValidateUnwrappedValue",
+            ElementKind => "jakarta/validation/ElementKind",
+            ConstraintTarget => "jakarta/validation/ConstraintTarget",
+            OverridesAttribute => "jakarta/validation/OverridesAttribute",
+            OverridesAttributeList => "jakarta/validation/OverridesAttribute$List",
+            SupportedValidationTarget => {
+                "jakarta/validation/constraintvalidation/SupportedValidationTarget"
+            }
+            ValidationTarget => "jakarta/validation/constraintvalidation/ValidationTarget",
+            ValidateOnExecution => "jakarta/validation/executable/ValidateOnExecution",
+            ExecutableType => "jakarta/validation/executable/ExecutableType",
+            ExtractedValue => "jakarta/validation/valueextraction/ExtractedValue",
+            UnwrapByDefault => "jakarta/validation/valueextraction/UnwrapByDefault",
+
+            ReportAsSingleViolation => "jakarta/validation/ReportAsSingleViolation",
             RestGet => "jakarta/ws/rs/GET",
             RestHead => "jakarta/ws/rs/HEAD",
             RestPost => "jakarta/ws/rs/POST",
@@ -402,8 +487,16 @@ impl Class {
         }
     }
 
+    pub(super) fn validation_documented_first(self) -> bool {
+        use validation::Standard::{Email, NotBlank, NotEmpty};
+        matches!(self, Validation(Email | NotBlank | NotEmpty, false))
+    }
+
     pub fn container(self) -> Option<Self> {
         match self {
+            Validation(kind, false) => Some(Validation(kind, true)),
+            ConvertGroup => Some(ConvertGroupList),
+            OverridesAttribute => Some(OverridesAttributeList),
             Resource => Some(Resources),
             DataSourceDefinition => Some(DataSourceDefinitions),
             _ => None,
@@ -412,6 +505,29 @@ impl Class {
 
     pub fn constants(self) -> Option<&'static [&'static str]> {
         match self {
+            ValidationTarget => Some(&["ANNOTATED_ELEMENT", "PARAMETERS"]),
+            ValidationMethodType => Some(&["GETTER","NON_GETTER"]),
+            ValidationScope => Some(&["LOCAL_ELEMENT","HIERARCHY"]),
+            ValidateUnwrappedValue => Some(&["DEFAULT","UNWRAP","SKIP"]),
+            ElementKind => Some(&["BEAN","PROPERTY","METHOD","CONSTRUCTOR","PARAMETER","CROSS_PARAMETER","RETURN_VALUE","CONTAINER_ELEMENT"]),
+            ConstraintTarget => Some(&["IMPLICIT", "RETURN_VALUE", "PARAMETERS"]),
+            ExecutableType => Some(&[
+                "IMPLICIT",
+                "NONE",
+                "CONSTRUCTORS",
+                "NON_GETTER_METHODS",
+                "GETTER_METHODS",
+                "ALL",
+            ]),
+            PatternFlag => Some(&[
+                "UNIX_LINES",
+                "CASE_INSENSITIVE",
+                "COMMENTS",
+                "MULTILINE",
+                "DOTALL",
+                "UNICODE_CASE",
+                "CANON_EQ",
+            ]),
             RestRuntimeType => Some(&["CLIENT", "SERVER"]),
             TxType => Some(&[
                 "REQUIRED",
@@ -430,6 +546,46 @@ impl Class {
 
     fn elements(self) -> &'static [(&'static str, &'static str, DefaultValue)] {
         match self {
+            Validation(kind, list) => kind.elements(list),
+            ValidationTarget | ValidationMethodType | ValidationScope | ValidateUnwrappedValue | ElementKind | ConstraintTarget | ExecutableType | UnwrapByDefault => &[],
+            SupportedValidationTarget => &[(
+                "value",
+                "()[Ljakarta/validation/constraintvalidation/ValidationTarget;",
+                Required,
+            )],
+            OverridesAttribute => &[
+                ("constraint", "()Ljava/lang/Class;", Required),
+                ("name", STRING, EmptyString),
+                ("constraintIndex", "()I", Integer(-1)),
+            ],
+            OverridesAttributeList => &[(
+                "value",
+                "()[Ljakarta/validation/OverridesAttribute;",
+                Required,
+            )],
+            ValidateOnExecution => &[(
+                "type",
+                "()[Ljakarta/validation/executable/ExecutableType;",
+                EnumArray("Ljakarta/validation/executable/ExecutableType;", "IMPLICIT"),
+            )],
+            ExtractedValue => &[("type", "()Ljava/lang/Class;", VoidType)],
+            ValidationApi(api) => api.elements(),
+            ConvertGroup => &[
+                ("from", "()Ljava/lang/Class;", DefaultGroup),
+                ("to", "()Ljava/lang/Class;", Required),
+            ],
+            ConvertGroupList => &[(
+                "value",
+                "()[Ljakarta/validation/groups/ConvertGroup;",
+                Required,
+            )],
+            ValidationConstraint => &[("validatedBy", "()[Ljava/lang/Class;", Required)],
+            GroupSequence => &[("value", "()[Ljava/lang/Class;", Required)],
+            PatternFlag
+            | Valid
+            | ValidationPayload
+            | ValidationDefault
+            | ReportAsSingleViolation => &[],
             Generated => &[
                 ("value", STRINGS, Required),
                 ("date", STRING, EmptyString),
@@ -661,6 +817,87 @@ impl Class {
 
     fn enum_methods(self) -> &'static [(&'static str, &'static str, Method)] {
         match self {
+            ExecutableType => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/executable/ExecutableType;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/executable/ExecutableType;",
+                    Method::ValueOf,
+                ),
+            ],
+            ValidationTarget => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/constraintvalidation/ValidationTarget;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/constraintvalidation/ValidationTarget;",
+                    Method::ValueOf,
+                ),
+            ],
+            ValidationMethodType => &[
+                ("values", "()[Ljakarta/validation/metadata/MethodType;", Method::Values),
+                ("valueOf", "(Ljava/lang/String;)Ljakarta/validation/metadata/MethodType;", Method::ValueOf),
+            ],
+            ValidationScope => &[
+                ("values", "()[Ljakarta/validation/metadata/Scope;", Method::Values),
+                ("valueOf", "(Ljava/lang/String;)Ljakarta/validation/metadata/Scope;", Method::ValueOf),
+            ],
+            ValidateUnwrappedValue => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/metadata/ValidateUnwrappedValue;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/metadata/ValidateUnwrappedValue;",
+                    Method::ValueOf,
+                ),
+            ],
+            ElementKind => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/ElementKind;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/ElementKind;",
+                    Method::ValueOf,
+                ),
+            ],
+            ConstraintTarget => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/ConstraintTarget;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/ConstraintTarget;",
+                    Method::ValueOf,
+                ),
+            ],
+            PatternFlag => &[
+                (
+                    "values",
+                    "()[Ljakarta/validation/constraints/Pattern$Flag;",
+                    Method::Values,
+                ),
+                (
+                    "valueOf",
+                    "(Ljava/lang/String;)Ljakarta/validation/constraints/Pattern$Flag;",
+                    Method::ValueOf,
+                ),
+                ("getValue", "()I", Method::PatternFlagValue),
+            ],
             RestRuntimeType => &[
                 ("values", "()[Ljakarta/ws/rs/RuntimeType;", Method::Values),
                 (
@@ -738,6 +975,11 @@ impl Class {
             .iter()
             .any(|&(n, d, _)| (n, d) == (name, descriptor))
         {
+            if self == ValidationApi(validation::Interface::ConstraintValidator)
+                && name == "initialize"
+            {
+                return Some(Method::ValidatorInitialize);
+            }
             Some(Method::Element(8))
         } else {
             self.enum_methods()
@@ -754,6 +996,7 @@ impl Class {
         };
         Some(match *default {
             Required => return None,
+            Text(text) => AnnotationValue::String(text.encode_utf16().collect()),
             XmlDefault => AnnotationValue::String("##default".encode_utf16().collect()),
             EmptyString => AnnotationValue::String(Vec::new()),
             WildcardMedia => AnnotationValue::Array(vec![AnnotationValue::String(
@@ -769,6 +1012,8 @@ impl Class {
             ServerConfigurator => AnnotationValue::Class(
                 "Ljakarta/websocket/server/ServerEndpointConfig$Configurator;".into(),
             ),
+            VoidType => AnnotationValue::Class("V".into()),
+            DefaultGroup => AnnotationValue::Class("Ljakarta/validation/groups/Default;".into()),
             ObjectClass => AnnotationValue::Class("Ljava/lang/Object;".into()),
             Localhost => AnnotationValue::String("localhost".encode_utf16().collect()),
             False => AnnotationValue::Boolean(false),

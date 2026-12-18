@@ -43,6 +43,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         target = urlsplit(self.path)
+        if target.path == "/forbidden-peer-key":
+            self.server.forbidden_request = True
         if bool(target.netloc) != bool(self.server.targets):
             self.send_error(400)
             return
@@ -59,11 +61,15 @@ class Handler(BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
-def main(cert, key, command):
+def main(cert, key, command, dh=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
+    if dh:
+        context.load_dh_params(dh)
+        context.set_ciphers("ECDHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES128-GCM-SHA256")
     context.set_alpn_protocols(["http/1.1"])
     with ExitStack() as stack:
+        servers = []
         origins = {}
         ports = []
         for secure in [True, True, False, False]:
@@ -71,13 +77,19 @@ def main(cert, key, command):
             if secure:
                 server.socket = context.wrap_socket(server.socket, server_side=True)
                 origins[f"127.0.0.1:{server.server_port}"] = server.server_port
+            server.forbidden_request = False
+            servers.append(server)
             server.targets = {} if secure else origins
             ports.append(str(server.server_port))
             Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
             stack.callback(server.shutdown)
-        return subprocess.run([*command, *ports], timeout=50).returncode
+        result = subprocess.run([*command, *ports], timeout=50)
+    if any(server.forbidden_request for server in servers):
+        raise AssertionError("HTTP request delivered despite a rejected peer key")
+    return result.returncode
 
 
 if __name__ == "__main__":
     assert sys.argv[1] == "--tls"
-    sys.exit(main(sys.argv[2], sys.argv[3], sys.argv[5:]))
+    dh = sys.argv[5] if sys.argv[4] == "--dh" else None
+    sys.exit(main(sys.argv[2], sys.argv[3], sys.argv[7 if dh else 5:], dh))

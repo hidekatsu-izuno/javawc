@@ -20,7 +20,12 @@ const REQUEST: &str = "Ljakarta/servlet/http/HttpServletRequest;";
 const SCOPE: &str = "Ljavawc/pages/PageScope;";
 const FIELDS: [(&str, &str); 3] = [("request", REQUEST), ("scope", SCOPE), ("pageContext", OBJ)];
 
-fn member(name: &str, descriptor: &str, access: u16, body: Option<(Code, u16)>) -> Result<Member> {
+pub(super) fn member(
+    name: &str,
+    descriptor: &str,
+    access: u16,
+    body: Option<(Code, u16)>,
+) -> Result<Member> {
     Ok(Member {
         name: name.into(),
         descriptor: descriptor.into(),

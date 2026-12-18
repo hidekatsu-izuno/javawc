@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JavaWC</title>
+<style>
+  :root { font: 1rem/1.45 system-ui, sans-serif; color: #192332; background: #f1f4f7 }
+  body { margin: 0 auto; width: fit-content; max-width: 100%; padding: 2rem 1rem; box-sizing: border-box }
+  header { display: flex; align-items: baseline; gap: 2rem; justify-content: space-between; flex-wrap: wrap }
+  h1 { margin: 0; font-size: 1.12rem; font-weight: 600 }
+  #status { font-size: .875rem; color: #475466 }
+  main { overflow: auto; margin-top: .75rem; background: white; border: 1px solid #c5cdd5; border-radius: .5rem; box-shadow: 0 .25rem 1rem #1537550a }
+  main:empty { display: none }
+  main * { box-sizing: border-box; position: relative; min-width: 0 }
+  .flow { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; align-items: center; align-content: flex-start; padding: 5px }
+  .border { display: grid; grid-template: "north north north" auto "west center east" 1fr "south south south" auto / auto 1fr auto }
+  .card { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr) }
+  .grid { display: grid; grid-auto-rows: 1fr }
+  button, input, select, textarea { font: inherit; accent-color: #105ea4; padding: .2em .6em }
+  button:enabled { cursor: pointer }
+  :focus-visible { outline: .18rem solid #0068ba; outline-offset: 2px }
+  canvas { pointer-events: none; display: block }
+  canvas.backdrop { position: absolute; inset: 0 }
+  nav { display: flex; flex-wrap: wrap; background: #f1f4f7; border-bottom: 1px solid #c5cdd5 }
+  nav summary, nav button, nav label { display: block; padding: .35em .8em; cursor: pointer; text-align: left }
+  nav button { border: none; background: transparent; color: inherit; width: 100% }
+  nav button:disabled, nav [inert] { color: #657389 }
+  nav button[role=separator] { border-top: 1px solid #c5cdd5; margin: .25em 0; padding: 0; cursor: default }
+  nav summary:hover, nav details[open] > summary, nav button:enabled:hover, nav label:hover { background: #dceafa }
+  nav details > div { display: grid; background: white; white-space: nowrap; min-width: 10rem }
+  nav > details > div { position: absolute; z-index: 2; border: 1px solid #c5cdd5; box-shadow: 0 .3rem 1rem #15375520 }
+  nav details details > summary::before { content: "▸ "; }
+  nav details details[open] > summary::before { content: "▾ "; }
+  nav details details > div { padding-left: 1rem }
+  main:has(> section) { display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start; background: transparent; border: none; box-shadow: none }
+  main section { background: white; border: 1px solid #c5cdd5; border-radius: .5rem; max-width: 100%; overflow: auto }
+  main section.active { border-color: #3975a8 }
+  section.active > header { background: #deedfb }
+  main nav.popup { display: none; position: fixed; inset: auto; margin: 0; padding: .25rem; background: white; border: 1px solid #a3b2c2; box-shadow: 0 .4rem 1rem #19233233 }
+  main nav.popup:popover-open { display: grid; min-width: 10rem }
+  main dialog { position: fixed; border: 1px solid #a3b2c2; border-radius: .5rem; padding: 0; color: inherit; box-shadow: 0 .5rem 2rem #15273940 }
+  dialog::backdrop { background: #19233255 }
+  section > header, dialog header { padding: .3rem .6rem; background: #f1f4f7; align-items: center }
+  section h2, dialog h2 { font-size: 1rem; margin: 0 }
+  section header button, dialog header button { border: 0; background: transparent; font-size: 1.3rem }
+  dialog > div { min-height: 3rem; min-width: 12rem }
+  [hidden] { display: none }
+</style>
+<header><h1 id="window-title">JavaWC</h1><span id="status" role="status">Connecting…</span></header>
+<main aria-labelledby="window-title"></main>
+<script src="/view.js"></script>
+</html>

@@ -1,6 +1,6 @@
 //! Cipher and parameter specification methods for compiled Java archives.
 
-mod parameters;
+pub(super) mod parameters;
 
 use std::io::{Read, Seek};
 

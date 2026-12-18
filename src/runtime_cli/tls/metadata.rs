@@ -1,5 +1,7 @@
 //! The signature schemes and server names exchanged in an OpenSSL handshake.
 
+pub(in crate::runtime_cli) mod shares;
+
 use std::{
     ffi::{c_int, c_uchar, c_void},
     ptr, slice,
@@ -60,6 +62,7 @@ struct Handshake {
     names: Vec<ServerName>,
     offer: Option<ClientOffer>,
     track_offer: bool,
+    exchange: Option<Exchange>,
     server_hello: bool,
     exporter: Option<Zeroizing<Vec<u8>>>,
 }
@@ -326,6 +329,13 @@ impl Handshake {
         if body.len() != expected {
             return;
         }
+        if let Some(exchange) = &mut self.exchange {
+            match (kind, outgoing) {
+                (12, true) => exchange.server = body.to_vec(),
+                (16, false) => exchange.client = body.to_vec(),
+                _ => {}
+            }
+        }
         let schemes = match kind {
             2 => {
                 self.server_hello = true;
@@ -516,4 +526,79 @@ fn signature_names(schemes: &[u16]) -> Vec<&'static str> {
             })
         })
         .collect()
+}
+
+// On TLS 1.2 servers SSL_get_peer_tmp_key does not expose the client key.
+// Retain only the public key exchange messages for a constrained handshake.
+#[derive(Default)]
+struct Exchange {
+    server: Vec<u8>,
+    client: Vec<u8>,
+}
+
+pub(in crate::runtime_cli) fn track_exchange(ssl: &SslRef) {
+    if let Some(state) = METADATA.as_ref().ok().and_then(|index| ssl.ex_data(*index)) {
+        state.lock().expect("TLS handshake metadata").exchange = Some(Exchange::default());
+    }
+}
+
+pub(in crate::runtime_cli) fn peer_key(
+    ssl: &SslRef,
+) -> Option<openssl::pkey::PKey<openssl::pkey::Public>> {
+    if let Ok(key) = ssl.peer_tmp_key() {
+        return Some(key);
+    }
+    if !ssl.is_server() {
+        return None;
+    }
+    let state = ssl.ex_data(*METADATA.as_ref().ok()?)?;
+    let state = state.lock().ok()?;
+    let exchange = state.exchange.as_ref()?;
+    if exchange.client.is_empty() || exchange.server.is_empty() {
+        return None;
+    }
+    let cipher = pending_cipher(ssl)
+        .or_else(|| ssl.current_cipher())?
+        .standard_name()?;
+    exchange.public_key(cipher)
+}
+
+impl Exchange {
+    fn public_key(&self, cipher: &str) -> Option<openssl::pkey::PKey<openssl::pkey::Public>> {
+        use openssl::{bn::BigNum, dh::Dh, pkey::PKey};
+        let mut params = Wire(&self.server);
+        let mut peer = Wire(&self.client);
+        if cipher.starts_with("TLS_DHE_") {
+            let p = BigNum::from_slice(params.vector16()?).ok()?;
+            let g = BigNum::from_slice(params.vector16()?).ok()?;
+            let y = BigNum::from_slice(peer.vector16()?).ok()?;
+            let dh = Dh::from_pqg(p, None, g).ok()?.set_public_key(y).ok()?;
+            return PKey::from_dh(dh).ok();
+        }
+        if !cipher.starts_with("TLS_ECDHE_") || params.byte()? != 3 {
+            return None;
+        }
+        Self::ec_key(params.number()?, peer.vector8()?)
+    }
+
+    fn ec_key(group: u16, point: &[u8]) -> Option<openssl::pkey::PKey<openssl::pkey::Public>> {
+        use openssl::{
+            bn::BigNumContext,
+            ec::{EcGroup, EcKey, EcPoint},
+            nid::Nid,
+            pkey::{Id, PKey},
+        };
+        let curve = match group {
+            29 => return PKey::public_key_from_raw_bytes(point, Id::X25519).ok(),
+            30 => return PKey::public_key_from_raw_bytes(point, Id::X448).ok(),
+            23 => Nid::X9_62_PRIME256V1,
+            24 => Nid::SECP384R1,
+            25 => Nid::SECP521R1,
+            _ => return None,
+        };
+        let group = EcGroup::from_curve_name(curve).ok()?;
+        let mut ctx = BigNumContext::new().ok()?;
+        let point = EcPoint::from_bytes(&group, point, &mut ctx).ok()?;
+        PKey::from_ec_key(EcKey::from_public_key(&group, &point).ok()?).ok()
+    }
 }

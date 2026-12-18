@@ -46,14 +46,13 @@ fn context<R>(
     };
 
     let index = imports + ordinal as u32;
-    let task = targets
-        .iter()
-        .zip(tasks)
-        .find(|(target, _)| target.index == index && target.arm.is_none())
-        .map(|(_, task)| task);
-    let mut detail = format!("{label} in function {index}");
-    if let Some(task) = task {
-        let owner = match task {
+    let describe = |index| {
+        let task = targets
+            .iter()
+            .zip(tasks)
+            .find(|(target, _)| target.index == index && target.arm.is_none())
+            .map(|(_, task)| task);
+        task.and_then(|task| match task {
             Task::Method(method)
             | Task::ArrayMethod(method, _)
             | Task::InternalMethod(method, _)
@@ -63,10 +62,11 @@ fn context<R>(
             Task::Virtual(call) => Some(format!("dispatch for {}", method_name(&call.method))),
             Task::Initialize(class) => Some(format!("{}.<clinit>", classes.name(*class))),
             _ => None,
-        };
-        if let Some(owner) = owner {
-            detail.push_str(&format!(" ({owner})"));
-        }
+        })
+    };
+    let mut detail = format!("{label} in function {index}");
+    if let Some(owner) = describe(index) {
+        detail.push_str(&format!(" ({owner})"));
     }
     if let Some((operation, _)) = body.get_operators_reader().ok().and_then(|reader| {
         reader
@@ -76,6 +76,11 @@ fn context<R>(
             .last()
     }) {
         detail.push_str(&format!(" at {operation:?}"));
+        if let wasmparser::Operator::Call { function_index } = operation
+            && let Some(callee) = describe(function_index)
+        {
+            detail.push_str(&format!(" ({callee})"));
+        }
     }
     detail
 }

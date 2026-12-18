@@ -87,7 +87,9 @@ struct Definition {
     field_resolutions: HashMap<u16, fields::bytecode::Binding>,
     static_field_images: HashMap<usize, Option<Instance>>,
     class_data_element: Option<Func>,
-    class_data_classifier: Option<Func>,
+    // Classifies references from the defining image (hidden class data or
+    // reference-valued static fields exported by a linked archive).
+    origin_classifier: Option<Func>,
     image: Option<Instance>,
     virtual_dispatches: HashMap<String, (Instance, Func)>,
     invocations: HashMap<invocation::Key, Option<(Instance, Func)>>,
@@ -138,6 +140,24 @@ impl DefinedClasses {
         self.methods
             .extend((0..slots.len()).map(|index| Some((class, index))));
         slots.map(|slot| !(slot as i32)).collect()
+    }
+
+    // Reflection and transferred Method objects must refer to the same
+    // member IDs, independent of which image discovers the class first.
+    fn executable_definition(&mut self, id: i32) -> Result<&Definition> {
+        let definition = self
+            .classes
+            .get(&id)
+            .context("unknown class for reflection")?;
+        if definition.archive_key.is_some() && definition.method_ids.is_empty() {
+            let slots = self.method_slots(definition.class.methods().count())?;
+            let ids = self.register_methods(id, slots);
+            self.classes
+                .get_mut(&id)
+                .expect("registered archive class")
+                .method_ids = ids;
+        }
+        Ok(&self.classes[&id])
     }
 
     fn shallow_size(&mut self, id: i32) -> Result<i64> {
@@ -350,6 +370,25 @@ pub(super) fn link<T: 'static>(
                 .as_ref()
                 .map(|name| units(&mut caller, name).map(|text| String::from_utf16_lossy(&text)))
                 .transpose()?;
+            if let Some((kind, message)) = requested.as_deref().and_then(invalid_name) {
+                let detail = char_array(&mut caller, &chars, message.encode_utf16())?;
+                return Ok((None, kind, 0, Some(detail), None, 0));
+            }
+            if flags & dynamic_class::NULL_CLASS_BYTES != 0 {
+                return Ok((None, dynamic_class::NULL_INPUT, 0, None, None, 0));
+            }
+            let length = bytes.len(&caller)?;
+            let end = i64::from(offset) + i64::from(count);
+            if offset < 0 || count < 0 || end > i64::from(length) {
+                let detail = if count < 0 || target == JavaVersion::Java8 {
+                    None
+                } else {
+                    let message =
+                        format!("Array region {offset}..{end} out of bounds for length {length}");
+                    Some(char_array(&mut caller, &chars, message.encode_utf16())?)
+                };
+                return Ok((None, dynamic_class::BAD_REGION, 0, detail, None, 0));
+            }
             let selected = bytes
                 .elems(&mut caller)?
                 .skip(offset as usize)
@@ -677,7 +716,7 @@ pub(super) fn link<T: 'static>(
             } else {
                 None
             };
-            let class_data_classifier = if class_data_element.is_some() {
+            let origin_classifier = if class_data_element.is_some() {
                 let classifier = array_classes::object_classifier(&mut caller);
                 if let Some(classify) = classifier {
                     let metadata = mirror.payload_field(
@@ -738,7 +777,7 @@ pub(super) fn link<T: 'static>(
                     field_resolutions: HashMap::new(),
                     static_field_images: HashMap::new(),
                     class_data_element,
-                    class_data_classifier,
+                    origin_classifier,
                     image: None,
                     virtual_dispatches: HashMap::new(),
                     invocations: HashMap::new(),
@@ -768,7 +807,7 @@ pub(super) fn link<T: 'static>(
             let read = definition
                 .class_data_element
                 .context("missing hidden class data reader")?;
-            let classify = definition.class_data_classifier;
+            let classify = definition.origin_classifier;
             let data = read
                 .typed::<(Option<Rooted<EqRef>>, i32), Option<Rooted<EqRef>>>(&caller)?
                 .call(&mut caller, (data, index))?;
@@ -1035,10 +1074,9 @@ pub(super) fn link<T: 'static>(
                 let include_throws = flags & javawc::wasm::dynamic_class::INCLUDE_THROWS != 0;
                 let class;
                 let members: Vec<_> = {
-                    let definitions = &state(caller.data_mut()).defined_classes.classes;
-                    let definition = definitions
-                        .get(&id)
-                        .context("unknown class for reflection")?;
+                    let definition = state(caller.data_mut())
+                        .defined_classes
+                        .executable_definition(id)?;
                     class = Arc::clone(&definition.class);
                     class
                         .methods()
@@ -1517,7 +1555,7 @@ fn invoke<T: 'static>(
     chars: GuestArray,
     mode: Invocation,
 ) -> Result<Outcome> {
-    let (class_id, method, class, archive) = {
+    let (class_id, method, class, archive, mirror) = {
         let classes = &state(caller.data_mut()).defined_classes;
         let (class_id, method) = if id < 0 {
             let &(class_id, index) = classes
@@ -1538,8 +1576,16 @@ fn invoke<T: 'static>(
             method,
             Arc::clone(&entry.class),
             entry.archive_key,
+            entry.mirror.clone(),
         )
     };
+    // A static reflective call can be the last use of the Class and Method
+    // objects in the calling Wasm. Keep the declaring class live for access
+    // checks and constant resolution until this host invocation returns.
+    // The caller's root scope releases it without pinning the loader globally.
+    let _active_class = mirror
+        .upgrade(&mut *caller)?
+        .context("missing declaring class at reflective invocation")?;
     let method = method
         .map(|index| {
             class
@@ -2046,6 +2092,22 @@ fn widen(source: u8, target: u8, value: Val) -> Option<Val> {
     })
 }
 
+// ClassLoader.preDefineClass checks the binary name before the VM
+// reads the byte array. A slash is illegal even in a protected package.
+fn invalid_name(name: &str) -> Option<(i32, String)> {
+    if name.contains('/') || name.starts_with('[') {
+        return Some((dynamic_class::WRONG_NAME, format!("IllegalName: {name}")));
+    }
+    if name.starts_with("java.") {
+        let package = name.rsplit_once('.')?.0;
+        return Some((
+            dynamic_class::PROHIBITED,
+            format!("Prohibited package name: {package}"),
+        ));
+    }
+    None
+}
+
 fn prepare(
     bytes: Vec<u8>,
     requested: Option<&str>,
@@ -2054,18 +2116,6 @@ fn prepare(
     remap: bool,
     classes: &mut DefinedClasses,
 ) -> std::result::Result<Class, (i32, String)> {
-    if let Some(name) = requested {
-        if name.starts_with("java.") {
-            let package = name.rsplit_once('.').map_or("java", |(parent, _)| parent);
-            return Err((
-                dynamic_class::PROHIBITED,
-                format!("Prohibited package name: {package}"),
-            ));
-        }
-        if name.contains('/') || name.starts_with('[') {
-            return Err((dynamic_class::WRONG_NAME, format!("IllegalName: {name}")));
-        }
-    }
     let class = Class::read_with_binding(bytes, target, preview, remap, |digest| {
         classes.binding(digest)
     })

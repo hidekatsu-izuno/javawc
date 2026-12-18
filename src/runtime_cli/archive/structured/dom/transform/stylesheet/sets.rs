@@ -8,9 +8,13 @@ pub(super) fn name(tree: &Tree, id: Id) -> Option<String> {
     pattern::expanded(tree, id, &attr(tree, id, "name")?, false)
 }
 
-pub(super) fn index(tree: &Tree, root: Id) -> Option<Index> {
+pub(super) fn index(tree: &Tree, declarations: &[(Id, usize)]) -> Option<Index> {
     let mut index = Index::new();
-    for id in children(tree, root).filter(|&id| instruction(tree, id) == Some("attribute-set")) {
+    for id in declarations
+        .iter()
+        .map(|&(id, _)| id)
+        .filter(|&id| instruction(tree, id) == Some("attribute-set"))
+    {
         let slot = index.len();
         index.entry(name(tree, id)?).or_insert(slot);
     }

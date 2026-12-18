@@ -92,7 +92,7 @@ pub(in crate::wasm::bytecode) fn declared<R: Read + Seek>(
         documents::virtual_call(Builtin::Class, "getName", "()Ljava/lang/String;", linker)?;
     let hash = documents::virtual_call(Builtin::String, "hashCode", "()I", linker)?;
     let mut code = Vec::new();
-    documents::field(class, CLASS_ID, 0, &mut code);
+    declaration_owner(class, LENGTH, linker, &mut code);
     code.push(W::I32Const(i32::from(public)));
     for array in [integers, refs, chars] {
         code.extend([W::I32Const(0), W::ArrayNewDefault(array)]);

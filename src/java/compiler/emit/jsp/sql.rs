@@ -104,8 +104,7 @@ impl Update {
         code.local(0x19, base + 2, 0, 1)?;
         if let Some((start, limit)) = &self.bounds {
             for number in [start, limit.as_ref().unwrap_or(&Value::Saved(base + 3))] {
-                number.emit(pool, code, h)?;
-                h.call(pool, code, "index", "(Ljava/lang/String;)I", 1)?;
+                number.emit_integer_argument(pool, code, h)?;
             }
             let desc = format!(
                 "(L{owner};Ljava/util/ArrayList;Ljava/lang/String;II)Ljakarta/servlet/jsp/jstl/sql/Result;"

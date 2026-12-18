@@ -43,6 +43,7 @@ pub(super) fn emit<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     match m.owner {
         NameImpl => name(m, class, l, c)?,
+        ContextImpl if m.name == "acceptSecContext" => return accept_header(m, class, l, c),
         ContextImpl => context(m, class, l, c),
         _ => match m.name {
             "<init>" => {}
@@ -281,8 +282,149 @@ fn context<R: Read + Seek>(m: Method, class: u32, l: &mut Linker<R>, c: &mut Vec
             W::I32Const(1),
             store(class, 11),
         ]),
-        "initSecContext" | "acceptSecContext" => failure(13, None, l, c),
+        "initSecContext" => failure(13, None, l, c),
         "getSrcName" | "getTargName" | "export" => throw(Builtin::NullPointerException, l, c),
         _ => failure(12, Some("No mechanism context yet!"), l, c),
     }
+}
+
+// Read only the initial context token header. Never allocate from the outer
+// length or consume the mechanism payload before a provider is available.
+fn accept_header<R: Read + Seek>(
+    m: Method,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use super::super::collections::constructor;
+
+    let slice = m.desc == "([BII)[B";
+    let oid = if slice { 4 } else { 3 };
+    let count = oid + 1;
+    let length = oid + 2;
+    nonnull(1, l, c);
+    if slice {
+        let (stream, init) = constructor(class, Builtin::ByteArrayInputStream, "([BII)V", l)?;
+        c.extend([
+            W::StructNewDefault(stream),
+            W::LocalTee(oid),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(init),
+            W::LocalGet(oid),
+            W::LocalSet(1),
+        ]);
+    }
+    let read = virtual_call(Builtin::InputStream, "read", "()I", l)?;
+    let (kind, init) = constructor(class, Builtin::Jgss(Oid), "(Ljava/io/InputStream;)V", l)?;
+    c.push(W::Block(BlockType::Empty));
+    exceptions::open_catch(c);
+    c.extend([
+        W::LocalGet(1),
+        W::Call(read),
+        W::I32Const(0x60),
+        W::I32Ne,
+        W::If(BlockType::Empty),
+    ]);
+    // A bad application tag is the one framing error with a minor status.
+    c.extend([
+        NIL,
+        NIL,
+        NIL,
+        W::I32Const(0),
+        NIL,
+        W::I32Const(10),
+        W::I32Const(-1),
+        literal("GSSHeader did not find the right tag", l),
+        NIL,
+        W::StructNew(ty(Error, l)),
+        W::Throw(exceptions::TAG),
+    ]);
+    c.extend([
+        W::End,
+        W::LocalGet(1),
+        W::Call(read),
+        W::LocalTee(count),
+        W::I32Const(128),
+        W::I32GeU,
+        W::If(BlockType::Empty),
+        W::LocalGet(count),
+        W::I32Const(127),
+        W::I32And,
+        W::LocalTee(count),
+        W::I32Const(4),
+        W::I32GtU,
+        W::If(BlockType::Empty),
+    ]);
+    failure(10, None, l, c);
+    c.extend([
+        W::End,
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(count),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(length),
+        W::I32Const(8),
+        W::I32Shl,
+        W::LocalGet(1),
+        W::Call(read),
+        W::I32Or,
+        W::LocalTee(length),
+        W::I32Const(0),
+        W::I32LtS,
+        W::If(BlockType::Empty),
+    ]);
+    failure(10, None, l, c);
+    c.extend([
+        W::End,
+        W::LocalGet(count),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalSet(count),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+        W::StructNewDefault(kind),
+        W::LocalTee(oid),
+        W::LocalGet(1),
+        W::Call(init),
+        W::Br(2),
+    ]);
+    exceptions::close_catch(c);
+    c.extend([
+        W::LocalTee(oid),
+        W::RefTestNonNull(HeapType::Concrete(
+            l.classes.load_builtin(Builtin::IOException),
+        )),
+        W::LocalGet(oid),
+        W::RefTestNonNull(HeapType::Concrete(ty(Error, l))),
+        W::If(BlockType::Result(INT)),
+    ]);
+    // Translate Oid(InputStream)'s FAILURE only. A framing error already
+    // carries DEFECTIVE_TOKEN and may include a mechanism-level diagnostic.
+    field(
+        ty(Error, l),
+        exceptions::THROWABLE_FIELDS.len() as u32,
+        oid,
+        c,
+    );
+    c.extend([
+        W::I32Const(11),
+        W::I32Eq,
+        W::Else,
+        W::I32Const(0),
+        W::End,
+        W::I32Or,
+        W::If(BlockType::Empty),
+    ]);
+    failure(10, None, l, c);
+    c.extend([W::End, W::LocalGet(oid), W::Throw(exceptions::TAG), W::End]);
+    set(class, 9, oid, c);
+    mechanism(oid, l, c)?;
+    // No credential provider yet. Parsing a header never authenticates a peer.
+    failure(13, None, l, c);
+    Ok(vec![PAYLOAD, INT, INT])
 }

@@ -15,8 +15,8 @@ public class SslEngineVectorProbe {
         toClient.flip();
         toServer.flip();
         for (int i = 0; i < 128; i++) {
-            boolean progressed = SslCipherOrderProbe.step(client, toClient, toServer, clientApp)
-                | SslCipherOrderProbe.step(server, toServer, toClient, serverApp);
+            boolean progressed = SslEnginePair.step(client, toClient, toServer, clientApp)
+                | SslEnginePair.step(server, toServer, toClient, serverApp);
             if (client.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING &&
                 server.getHandshakeStatus() == SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING) {
                 return;
@@ -27,7 +27,7 @@ public class SslEngineVectorProbe {
     }
 
     public static void main(String[] args) throws Exception {
-        SSLContext context = SslCipherOrderProbe.context();
+        SSLContext context = SslEnginePair.context();
         SSLEngine client = context.createSSLEngine();
         SSLEngine server = context.createSSLEngine();
         client.setUseClientMode(true);

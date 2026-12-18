@@ -696,7 +696,7 @@ impl Class {
             Self::MulticastSocket => &[],
             Self::DatagramPacket => datagram_packet::FIELDS,
             Self::InetAddress => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
-            Self::Inet6Address => &[PAYLOAD],
+            Self::Inet6Address => &[PAYLOAD, ValType::I32],
             Self::NetworkInterface => network_interface::FIELDS,
             Self::InterfaceAddress => network_interface::BINDING_FIELDS,
             Self::Optional => &[PAYLOAD],
@@ -1383,7 +1383,11 @@ impl Method {
             || matches!(operation, Op::CookieManager(method) if method.is_internal());
         Some(Self {
             operation: if is_abstract { Op::Abstract } else { operation },
-            flags: if class == DatagramPacket && name != "<init>" {
+            flags: if matches!(operation, Op::DatagramSocket(datagram_socket::Method::Direct)) {
+                crate::java::classfile::PROTECTED
+            } else if matches!(operation, Op::DatagramSocket(datagram_socket::Method::Factory)) {
+                PUBLIC | STATIC | crate::java::classfile::SYNCHRONIZED
+            } else if class == DatagramPacket && name != "<init>" {
                 PUBLIC | crate::java::classfile::SYNCHRONIZED
             } else if internal {
                 PRIVATE | SYNTHETIC
@@ -1401,6 +1405,7 @@ impl Method {
                 Op::RequestEquals
                     | Op::RequestHash
                     | Op::Headers(headers::Method::Equals | headers::Method::Hash)
+                    | Op::ProxyMethod(proxy::Method::Equals | proxy::Method::Hash)
             ) {
                 PUBLIC | FINAL
             } else if matches!(

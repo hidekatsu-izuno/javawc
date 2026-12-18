@@ -5,4 +5,5 @@ number=<fmt:formatNumber value="1234.5" pattern="#,##0.00"/>
 <fmt:parseDate var="epoch" value="1970-01-01" pattern="yyyy-MM-dd" parseLocale="en_US" timeZone="UTC"/>
 month=<fmt:formatDate value="${epoch}" pattern="MMMM" timeZone="UTC"/>
 <c:catch var="failed"><fmt:parseNumber var="amount" value="12,5"/></c:catch>
-parsed=${amount}:${not empty failed}
+parsed=${amount}:${not empty failed}:${failed.message}
+<c:catch var="failedDate"><fmt:parseDate var="date" value="1970-01-01" pattern="yyyy-MM-dd"/></c:catch>date=${failedDate.message}

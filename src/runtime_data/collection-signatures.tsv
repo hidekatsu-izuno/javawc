@@ -145,6 +145,7 @@ java/util/Arrays	spliterator	([Ljava/lang/Object;)Ljava/util/Spliterator;	<T:Lja
 java/util/Arrays	spliterator	([Ljava/lang/Object;II)Ljava/util/Spliterator;	<T:Ljava/lang/Object;>([TT;II)Ljava/util/Spliterator<TT;>;	8	25
 java/util/Arrays	stream	([Ljava/lang/Object;)Ljava/util/stream/Stream;	<T:Ljava/lang/Object;>([TT;)Ljava/util/stream/Stream<TT;>;	8	25
 java/util/Arrays	stream	([Ljava/lang/Object;II)Ljava/util/stream/Stream;	<T:Ljava/lang/Object;>([TT;II)Ljava/util/stream/Stream<TT;>;	8	25
+java/util/Calendar	getAvailableCalendarTypes	()Ljava/util/Set;	()Ljava/util/Set<Ljava/lang/String;>;	8	25
 java/util/Collection	-	-	<E:Ljava/lang/Object;>Ljava/lang/Object;Ljava/lang/Iterable<TE;>;	8	25
 java/util/Collection	add	(Ljava/lang/Object;)Z	(TE;)Z	8	25
 java/util/Collection	addAll	(Ljava/util/Collection;)Z	(Ljava/util/Collection<+TE;>;)Z	8	25
@@ -308,6 +309,7 @@ java/util/EnumSet	range	(Ljava/lang/Enum;Ljava/lang/Enum;)Ljava/util/EnumSet;	<E
 java/util/Enumeration	-	-	<E:Ljava/lang/Object;>Ljava/lang/Object;	8	25
 java/util/Enumeration	asIterator	()Ljava/util/Iterator;	()Ljava/util/Iterator<TE;>;	11	25
 java/util/Enumeration	nextElement	()Ljava/lang/Object;	()TE;	8	25
+java/util/Formatter$BigDecimalLayoutForm	-	-	Ljava/lang/Enum<Ljava/util/Formatter$BigDecimalLayoutForm;>;	8	25
 java/util/HashMap	-	-	<K:Ljava/lang/Object;V:Ljava/lang/Object;>Ljava/util/AbstractMap<TK;TV;>;Ljava/util/Map<TK;TV;>;Ljava/lang/Cloneable;Ljava/io/Serializable;	8	25
 java/util/HashMap	<init>	(Ljava/util/Map;)V	(Ljava/util/Map<+TK;+TV;>;)V	8	25
 java/util/HashMap	compute	(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;	(TK;Ljava/util/function/BiFunction<-TK;-TV;+TV;>;)TV;	8	25
@@ -368,6 +370,8 @@ java/util/IdentityHashMap	remove	(Ljava/lang/Object;)Ljava/lang/Object;	(Ljava/l
 java/util/IdentityHashMap	replace	(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z	(TK;TV;TV;)Z	21	25
 java/util/IdentityHashMap	replaceAll	(Ljava/util/function/BiFunction;)V	(Ljava/util/function/BiFunction<-TK;-TV;+TV;>;)V	8	25
 java/util/IdentityHashMap	values	()Ljava/util/Collection;	()Ljava/util/Collection<TV;>;	8	25
+java/util/IllegalFormatConversionException	<init>	(CLjava/lang/Class;)V	(CLjava/lang/Class<*>;)V	8	25
+java/util/IllegalFormatConversionException	getArgumentClass	()Ljava/lang/Class;	()Ljava/lang/Class<*>;	8	25
 java/util/Iterator	-	-	<E:Ljava/lang/Object;>Ljava/lang/Object;	8	25
 java/util/Iterator	forEachRemaining	(Ljava/util/function/Consumer;)V	(Ljava/util/function/Consumer<-TE;>;)V	8	25
 java/util/Iterator	next	()Ljava/lang/Object;	()TE;	8	25
@@ -562,6 +566,7 @@ java/util/NavigableSet	subSet	(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/S
 java/util/NavigableSet	subSet	(Ljava/lang/Object;ZLjava/lang/Object;Z)Ljava/util/NavigableSet;	(TE;ZTE;Z)Ljava/util/NavigableSet<TE;>;	8	25
 java/util/NavigableSet	tailSet	(Ljava/lang/Object;)Ljava/util/SortedSet;	(TE;)Ljava/util/SortedSet<TE;>;	8	25
 java/util/NavigableSet	tailSet	(Ljava/lang/Object;Z)Ljava/util/NavigableSet;	(TE;Z)Ljava/util/NavigableSet<TE;>;	8	25
+java/util/Objects	requireNonNull	(Ljava/lang/Object;)Ljava/lang/Object;	<T:Ljava/lang/Object;>(TT;)TT;	8	25
 java/util/Optional	-	-	<T:Ljava/lang/Object;>Ljava/lang/Object;	8	25
 java/util/Optional	empty	()Ljava/util/Optional;	<T:Ljava/lang/Object;>()Ljava/util/Optional<TT;>;	8	25
 java/util/Optional	filter	(Ljava/util/function/Predicate;)Ljava/util/Optional;	(Ljava/util/function/Predicate<-TT;>;)Ljava/util/Optional<TT;>;	8	25

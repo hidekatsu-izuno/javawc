@@ -22,6 +22,7 @@ impl Helpers<'_> {
         code: &mut Code,
         locals: &mut Vec<Type>,
         error_context: bool,
+        custom_tags: bool,
     ) -> Result<()> {
         let slot = u16::try_from(locals.len())?;
         self.page_map = Some(slot);
@@ -107,6 +108,12 @@ impl Helpers<'_> {
                 code.indexed(0xb6, pool.member(10, MAP, "put", PUT)?, 3, 1)?;
                 code.op(&[0x57], 1, 0)?;
             }
+        }
+        // Keep a private handle for temporary changes to out during invoke().
+        // The same slot becomes the TagContext immediately after initialization.
+        if custom_tags {
+            code.local(0x19, context, 0, 1)?;
+            code.local(0x3a, context + 1, 1, 0)?;
         }
         code.local(0x19, context, 0, 1)?;
         code.indexed(
@@ -196,6 +203,18 @@ pub(super) fn generate(release: u16) -> Result<Vec<u8>> {
         PUBLIC,
         Some(init.body(2, vec![], vec![])?),
     )];
+    // The PageContext owns local removal. EL Map.remove, in contrast,
+    // must also remove the name from all lower scopes.
+    let mut local = Code::default();
+    local.op(&[0x2a], 0, 1)?;
+    local.indexed(0xb4, field, 1, 1)?;
+    local.op(&[0xb0], 1, 0)?;
+    methods.push(member(
+        "localBindings",
+        "()Ljava/util/Map;",
+        PUBLIC,
+        Some(local.body(1, vec![], vec![])?),
+    ));
     for (name, desc, n) in [
         ("get", GET, 2),
         ("remove", GET, 2),

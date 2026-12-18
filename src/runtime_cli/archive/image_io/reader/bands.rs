@@ -49,7 +49,7 @@ pub(super) fn destination(
 
 impl Mapping {
     pub fn jpeg(channels: usize, kind: i32, extra: &[i32; 12]) -> Result<Self, i32> {
-        if !matches!(channels, 1 | 3) {
+        if !matches!(channels, 1 | 3 | 4) {
             return Err(-1);
         }
         let layout = png_bands::channels(kind);

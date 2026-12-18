@@ -1,17 +1,36 @@
 //! Narrow only the direct Wasm entry. The JVM descriptor continues to drive
 //! verification, stack maps, diagnostics and ordinary/reflective invocation.
+use super::super::language::method_handle::member::{FIND, FIND_CONSTRUCTOR};
 use super::*;
 use crate::java::classfile::{NATIVE, PRIVATE, STATIC, SYNCHRONIZED};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(in crate::wasm::bytecode) struct Reduction {
+    pub(super) forwarded: Option<u32>,
+    lookup: Option<Lookup>,
     unused: u32,
     nonnull_slots: u64,
     pub(in crate::wasm::bytecode) discard: bool,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct Lookup {
+    owner: Hint,
+    name: Option<u32>,
+}
+
 impl Reduction {
+    pub(in crate::wasm::bytecode) fn forwarding(id: u32, unused: u32) -> Self {
+        Self {
+            lookup: None,
+            forwarded: Some(id),
+            unused,
+            nonnull_slots: 0,
+            discard: false,
+        }
+    }
+
     pub(super) fn analyze<R: Read + Seek>(
         owner: u32,
         method: &MethodRef,
@@ -33,10 +52,37 @@ impl Reduction {
             .methods
             .iter()
             .find(|m| m.name == method.name && m.descriptor == method.descriptor)?;
-        if helper.access & (PRIVATE | STATIC | NATIVE | SYNCHRONIZED) != PRIVATE | STATIC {
+        if helper.access & (STATIC | NATIVE | SYNCHRONIZED) != STATIC {
             return None;
         }
         let body = helper.code.as_ref()?;
+        // A direct entry has its own task key. Even a non-private wrapper can
+        // keep its original ABI and a separate entry for unknown callers.
+        if matches!(method.descriptor.as_str(), FIND | FIND_CONSTRUCTOR)
+            && body.handlers.is_empty()
+            && body.bytes.len() <= 13
+            && let Some(owner @ (Hint::ClassLiteral(_) | Hint::ClassByName(_))) =
+                caller.hint_from_top(signature.params.len())
+            && lookup_wrapper(
+                &decode::instructions(&file, &body.bytes).ok()?,
+                &method.descriptor,
+            )
+        {
+            let name = match (method.descriptor.as_str(), caller.hint_from_top(2)) {
+                (FIND, Some(Hint::StringLiteral(id))) => Some(id),
+                _ => None,
+            };
+            return Some(Self {
+                lookup: Some(Lookup { owner, name }),
+                forwarded: None,
+                unused: 0,
+                nonnull_slots: 0,
+                discard: false,
+            });
+        }
+        if helper.access & PRIVATE == 0 {
+            return None;
+        }
         if body.bytes.len() > 512 {
             return None;
         }
@@ -105,10 +151,18 @@ impl Reduction {
         if used & !known == 0 { used } else { 0 }
     }
 
-    pub(super) fn enter(self, facts: &mut non_null::FlowFacts) {
+    pub(super) fn enter(self, frame: &mut Frame) {
+        if let Some(lookup) = self.lookup {
+            // A runtime-resolved class keeps its original reachability hint.
+            // The caller still evaluates the class constant and can fail.
+            frame.local_hints.insert(0, lookup.owner);
+            if let Some(name) = lookup.name {
+                frame.local_hints.insert(1, Hint::StringLiteral(name));
+            }
+        }
         let mut slots = self.nonnull_slots;
         while slots != 0 {
-            facts.locals.insert(slots.trailing_zeros() as u16);
+            frame.facts.locals.insert(slots.trailing_zeros() as u16);
             slots &= slots - 1;
         }
     }
@@ -144,6 +198,8 @@ impl Reduction {
         }
         let discard = signature.result.is_some_and(|v| v.slots() == drop_width);
         (unused != 0 || discard || nonnull_slots != 0).then_some(Self {
+            lookup: None,
+            forwarded: None,
             unused,
             discard,
             nonnull_slots,
@@ -206,6 +262,43 @@ impl Reduction {
             }
         }
     }
+}
+
+fn lookup_wrapper(ops: &[(usize, Op)], descriptor: &str) -> bool {
+    let [
+        (_, lookup),
+        loads @ ..,
+        (_, find),
+        (_, Op::Return(Some(Value::Ref(_)))),
+    ] = ops
+    else {
+        return false;
+    };
+    let (arity, names): (usize, &[&str]) = match descriptor {
+        FIND_CONSTRUCTOR => (2, &["findConstructor"]),
+        FIND => (3, &["findStatic", "findVirtual"]),
+        _ => return false,
+    };
+    loads.len() == arity
+        && loads.iter().enumerate().all(
+            |(i, (_, op))| matches!(op, Op::Load(Value::Ref(_), slot) if usize::from(*slot) == i),
+        )
+        && direct_lookup::call(
+            lookup,
+            "java/lang/invoke/MethodHandles",
+            "lookup",
+            "()Ljava/lang/invoke/MethodHandles$Lookup;",
+            true,
+        )
+        && names.iter().any(|name| {
+            direct_lookup::call(
+                find,
+                "java/lang/invoke/MethodHandles$Lookup",
+                name,
+                descriptor,
+                false,
+            )
+        })
 }
 
 fn consumed_results(file: &ClassFile) -> Option<HashSet<MethodRef>> {
@@ -291,6 +384,8 @@ mod tests {
             result: None,
         };
         let r = Reduction {
+            lookup: None,
+            forwarded: None,
             unused: 2,
             nonnull_slots: 0,
             discard: false,

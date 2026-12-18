@@ -35,6 +35,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct ClassMirrors {
     entries: HashMap<u64, Vec<Entry>>,
+    map_views: HashMap<(u64, bool), Vec<(WeakGcRef, WeakGcRef)>>,
     array_hashes: HashMap<u64, Vec<(WeakGcRef, i32)>>,
     next_array_hash: u32,
     classifiers: HashMap<usize, Func>,
@@ -68,6 +69,19 @@ impl ClassMirrors {
                     .entry(key(&scope, &array)?)
                     .or_default()
                     .push((weak, hash));
+            }
+        }
+        for ((_, values), bucket) in mem::take(&mut self.map_views) {
+            for (owner, view) in bucket {
+                let mut scope = RootScope::new(&mut *caller);
+                if let Some(map) = owner.upgrade(&mut scope)?
+                    && view.upgrade(&mut scope)?.is_some()
+                {
+                    self.map_views
+                        .entry((key(&scope, &map)?, values))
+                        .or_default()
+                        .push((owner, view));
+                }
             }
         }
         let old = mem::take(&mut self.entries);
@@ -818,6 +832,40 @@ pub(super) fn link<T: 'static>(
               -> Result<()> {
             with_classes(&mut caller, runtime, |classes, caller| {
                 classes.register(caller, array.to_anyref(), mirror, None)
+            })
+        },
+    )?;
+    // Built-in AbstractMap subclasses have independent Wasm layouts. Intern the
+    // generic views by owner identity without rooting the owner/view cycle.
+    linker.func_wrap(
+        MODULE,
+        Import::AbstractMapView.name(),
+        move |mut caller: Caller<'_, T>,
+              map: Rooted<StructRef>,
+              values: i32,
+              new: Option<Rooted<StructRef>>|
+              -> Result<Option<Rooted<StructRef>>> {
+            with_classes(&mut caller, runtime, |classes, caller| {
+                let map = map.to_anyref();
+                let bucket = classes
+                    .map_views
+                    .entry((key(&*caller, &map)?, values != 0))
+                    .or_default();
+                for (owner, view) in bucket.iter() {
+                    if let Some(candidate) = owner.upgrade(&mut *caller)?
+                        && Rooted::ref_eq(&*caller, &map, &candidate)?
+                        && let Some(value) = view.upgrade(&mut *caller)?
+                    {
+                        return value.as_struct(&*caller);
+                    }
+                }
+                if let Some(view) = new {
+                    bucket.push((
+                        WeakGcRef::new(&mut *caller, map)?,
+                        WeakGcRef::new(&mut *caller, view.to_anyref())?,
+                    ));
+                }
+                Ok(new)
             })
         },
     )?;

@@ -517,3 +517,141 @@ fn large_number<R: Read + Seek>(
     }
     Ok(())
 }
+
+// Typed JSP calls can convert directly to the primitive expected by the
+// descriptor, without a target Class mirror or an intermediate wrapper.
+pub(super) fn numeric_argument<R: Read + Seek>(
+    target: Primitive,
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use Primitive::*;
+    let character = Builtin::Wrapper(Char);
+    let from = if target == Char { Int } else { target };
+    let zero = match target {
+        Float => W::F32Const(0.0f32.into()),
+        Double => W::F64Const(0.0f64.into()),
+        Long => W::I64Const(0),
+        _ => W::I32Const(0),
+    };
+    c.extend([
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        zero.clone(),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(Builtin::Number))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::Number,
+            &format!("{}Value", from.name()),
+            &format!("(){}", from.descriptor()),
+            l,
+        )?),
+    ]);
+    from.convert(target, c);
+    c.extend([
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(character))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(character, "charValue", "()C", l)?),
+    ]);
+    if target != Char {
+        c.push(W::I32Extend16S);
+        Int.convert(target, c);
+    }
+    c.extend([
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(STRING))),
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::Call(virtual_call(STRING, "isEmpty", "()Z", l)?),
+        W::If(BlockType::Empty),
+        zero,
+        W::Return,
+        W::End,
+    ]);
+    if target == Char {
+        c.extend([
+            W::LocalGet(0),
+            W::I32Const(0),
+            W::Call(virtual_call(STRING, "charAt", "(I)C", l)?),
+            W::Return,
+        ]);
+    } else {
+        exceptions::open_catch(c);
+        let parser = match target {
+            Byte => "parseByte",
+            Short => "parseShort",
+            Int => "parseInt",
+            Long => "parseLong",
+            Float => "parseFloat",
+            Double => "parseDouble",
+            _ => unreachable!(),
+        };
+        c.extend([
+            W::LocalGet(0),
+            W::Call(static_call(
+                class,
+                Builtin::Wrapper(target),
+                parser,
+                &format!("(Ljava/lang/String;){}", target.descriptor()),
+                l,
+            )?),
+            W::Return,
+        ]);
+        exceptions::close_catch(c);
+        c.extend([
+            W::LocalTee(1),
+            W::RefTestNonNull(HeapType::Concrete(
+                l.classes.load_builtin(Builtin::NumberFormatException),
+            )),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(1),
+            W::Throw(exceptions::TAG),
+            W::End,
+        ]);
+    }
+    c.push(W::End);
+    let concat = virtual_call(
+        STRING,
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        l,
+    )?;
+    let text = l.object_to_string()?;
+    exceptions::throw_new_with_detail(
+        l.exception(ERROR),
+        [
+            W::Call(word("Cannot convert [", l)),
+            W::LocalGet(0),
+            W::Call(text),
+            W::Call(concat),
+            W::Call(word("] of type [", l)),
+            W::Call(concat),
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Object,
+                "getClass",
+                "()Ljava/lang/Class;",
+                l,
+            )?),
+            W::Call(text),
+            W::Call(concat),
+            W::Call(word(&format!("] to [{}]", target.name()), l)),
+            W::Call(concat),
+        ],
+        c,
+    );
+    Ok(vec![PAYLOAD])
+}

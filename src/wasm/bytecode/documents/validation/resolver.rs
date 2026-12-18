@@ -39,25 +39,78 @@ pub(super) fn add<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let [pending, state, source, system, input, temp] = if dynamic { VALIDATOR } else { FACTORY };
+    resolve(class, dynamic, false, l, c)
+}
+
+// Handler arguments remain live through the output callback.
+pub(super) fn resolve<R: Read + Seek>(
+    class: u32,
+    dynamic: bool,
+    handler: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let [pending, state, source, system, input, temp] = if handler {
+        [9, 6, 8, 11, 12, 14]
+    } else if dynamic {
+        VALIDATOR
+    } else {
+        FACTORY
+    };
     if dynamic {
         field(class, 1, 0, c);
+        if handler {
+            c.push(W::LocalSet(state));
+            streams::handle(instance(SchemaEventSink, l), 5, c);
+            c.push(W::LocalSet(source));
+            field(class, 11, 0, c);
+            c.extend([
+                W::LocalTee(input),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                NONE,
+                W::Else,
+                W::LocalGet(input),
+                W::Call(virtual_call(
+                    Builtin::Document(SaxLocator),
+                    "getSystemId",
+                    "()Ljava/lang/String;",
+                    l,
+                )?),
+                W::End,
+                W::LocalSet(system),
+            ]);
+        } else {
+            c.extend([
+                W::LocalSet(state),
+                W::LocalGet(SOURCE_HANDLE),
+                W::LocalSet(source),
+                W::LocalGet(4),
+                W::LocalSet(system),
+            ]);
+        }
+    }
+    let initial = if !dynamic {
+        0
+    } else if l.classes.target_release() == 8 {
+        3
+    } else {
+        5
+    };
+    if handler {
+        field(class, handler::GRAMMAR, 0, c);
         c.extend([
-            W::LocalSet(state),
-            W::LocalGet(SOURCE_HANDLE),
-            W::LocalSet(source),
-            W::LocalGet(4),
-            W::LocalSet(system),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(initial),
+            W::Else,
         ]);
+        field(class, handler::GRAMMAR, 0, c);
+        c.extend([W::LocalSet(state), W::I32Const(8), W::End]);
+    } else {
+        c.push(W::I32Const(initial));
     }
     c.extend([
-        W::I32Const(if !dynamic {
-            0
-        } else if l.classes.target_release() == 8 {
-            3
-        } else {
-            5
-        }),
         W::LocalSet(pending),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -158,9 +211,13 @@ pub(super) fn add<R: Read + Seek>(
     streams::handle(instance(DocumentImpl, l), temp, c);
     c.extend([W::LocalSet(source), W::Br(0), W::End, W::End]);
     if dynamic {
+        c.push(W::LocalGet(state));
+        if handler {
+            streams::handle(instance(SchemaEventSink, l), 5, c);
+        } else {
+            c.push(W::RefNull(RefType::EXTERNREF.heap_type));
+        }
         c.extend([
-            W::LocalGet(state),
-            W::RefNull(RefType::EXTERNREF.heap_type),
             NONE,
             W::I32Const(2),
             W::Call(l.import(Import::XmlSchemaStage)),

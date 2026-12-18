@@ -89,6 +89,7 @@ pub(super) enum Builtin {
     CdiLiteral(super::cdiliteral::Class),
     CdiSpi(super::cdi::spi::Class),
     Cdi(super::cdi::Class),
+    BeanValidation(super::bean_validation::Class),
     JndiName(super::jndiname::Class),
     JndiDir(super::jndidir::Class),
     Jndi(super::jndi::Class),
@@ -156,6 +157,7 @@ pub(super) enum Builtin {
     UrlLoaderResources,
     ArchiveClassLoader,
     BootClassLoader,
+    BootJarUrlClassLoader,
     Url,
     UrlStreamHandler,
     UrlStreamHandlerFactory,
@@ -395,6 +397,7 @@ impl Builtin {
             Self::CdiLiteral(class) => class.name(),
             Self::CdiSpi(class) => class.name(),
             Self::Cdi(class) => class.name(),
+            Self::BeanValidation(class) => class.name(),
             Self::JndiName(class) => class.name(),
             Self::JndiDir(class) => class.name(),
             Self::Jndi(class) => class.name(),
@@ -463,6 +466,7 @@ impl Builtin {
             Self::UrlLoaderResources => "javawc/internal/UrlLoaderResources",
             Self::ArchiveClassLoader => "javawc/internal/ArchiveClassLoader",
             Self::BootClassLoader => "javawc/internal/BootClassLoader",
+            Self::BootJarUrlClassLoader => "javawc/internal/BootJarUrlClassLoader",
             Self::Url => "java/net/URL",
             Self::UrlStreamHandler => "java/net/URLStreamHandler",
             Self::UrlStreamHandlerFactory => "java/net/URLStreamHandlerFactory",
@@ -895,9 +899,7 @@ impl Builtin {
             )
             .chain(annotation::Class::ALL.iter().copied().map(Self::Annotation))
             .chain(
-                annotation::jakarta::Class::ALL
-                    .iter()
-                    .copied()
+                annotation::jakarta::Class::all()
                     .map(|class| Self::Annotation(annotation::Class::Jakarta(class))),
             )
             .chain(generic::Class::ALL.iter().copied().map(Self::Generic))
@@ -1011,6 +1013,7 @@ impl Builtin {
             .chain(super::cdiliteral::Class::ALL.iter().copied().map(Self::CdiLiteral))
             .chain(super::cdi::spi::Class::ALL.iter().copied().map(Self::CdiSpi))
             .chain(super::cdi::Class::ALL.iter().copied().map(Self::Cdi))
+            .chain(super::bean_validation::Class::ALL.iter().copied().map(Self::BeanValidation))
             .chain(super::jndiname::Class::ALL.iter().copied().map(Self::JndiName))
             .chain(super::jndidir::Class::ALL.iter().copied().map(Self::JndiDir))
             .chain(super::jndi::Class::ALL.iter().copied().map(Self::Jndi))
@@ -1038,7 +1041,7 @@ impl Builtin {
                     .copied()
                     .map(Self::Document),
             );
-        libraries.chain(extensions)
+        libraries.chain(extensions).chain([Self::BootJarUrlClassLoader])
     }
 
     // The complete catalogue is shared, while provider selection belongs
@@ -1141,6 +1144,7 @@ impl Builtin {
             Self::CdiLiteral(class) => return class.since(),
             Self::CdiSpi(class) => return class.since(),
             Self::Cdi(class) => return class.since(),
+            Self::BeanValidation(_) => return 17,
             Self::JndiName(class) => return class.since(),
             Self::JndiDir(class) => return class.since(),
             Self::Jndi(class) => return class.since(),
@@ -1238,6 +1242,9 @@ impl Builtin {
             return 14;
         }
         use super::resource::serialization::Class as Serial;
+        if matches!(self, Self::Serialization(Serial::PredicateFilter | Serial::MergeFilter | Serial::StrictFilter | Serial::ComponentInfo | Serial::FilterFactory)) {
+            return 17;
+        }
         if matches!(
             self,
             Self::Serialization(
@@ -1482,6 +1489,7 @@ impl Builtin {
             Self::CdiLiteral(class) => Some(class.parent()),
             Self::CdiSpi(class) => Some(class.parent()),
             Self::Cdi(class) => Some(class.parent()),
+            Self::BeanValidation(class) => Some(class.parent()),
             Self::JndiName(class) => Some(class.parent()),
             Self::JndiDir(class) => Some(class.parent()),
             Self::Jndi(class) => Some(class.parent()),
@@ -1552,7 +1560,9 @@ impl Builtin {
             Self::Process(class) => Some(class.parent()),
             Self::SecureClassLoader | Self::ArchiveClassLoader => Some(Self::ClassLoader),
             Self::UrlClassLoader => Some(Self::SecureClassLoader),
-            Self::FactoryUrlClassLoader | Self::BootClassLoader => Some(Self::UrlClassLoader),
+            Self::FactoryUrlClassLoader | Self::BootClassLoader | Self::BootJarUrlClassLoader => {
+                Some(Self::UrlClassLoader)
+            }
             Self::ArchiveUrlConnection
             | Self::HttpUrlConnection
             | Self::FileUrlConnection
@@ -1857,7 +1867,12 @@ impl Builtin {
         if let Self::FormatError(error) = self
             && let Some(field) = super::standard::formatter::error_field(error, name, descriptor)
         {
-            return Some(BuiltinMethod::FormatErrorField(field));
+            let access = if error == crate::wasm::archive_runtime::formatter::Error::ArgumentIndex {
+                0
+            } else {
+                crate::java::classfile::PUBLIC
+            };
+            return Some(BuiltinMethod::FormatErrorField { field, access });
         }
         if let Self::Reference(class) = self {
             return super::references::Method::find(class, name, descriptor)
@@ -1922,6 +1937,9 @@ impl Builtin {
                 .map(BuiltinMethod::CommandLine);
         }
         if let Self::IoException(class) = self {
+            if class == io::Class::CoderMalfunction && name == "<init>" {
+                return ThrowableMethod::find(self, name, descriptor).map(BuiltinMethod::Throwable);
+            }
             return io::Method::find(class, name, descriptor).map(BuiltinMethod::IoException);
         }
         if super::reflection::member::abstract_declaration(self, name, descriptor) {
@@ -2101,6 +2119,11 @@ impl Builtin {
         if let Self::Cdi(class) = self {
             return super::cdi::Method::find(class, name, descriptor).map(BuiltinMethod::Cdi);
         }
+        if let Self::BeanValidation(class) = self {
+            return super::bean_validation::Method::find(class, name, descriptor)
+                .map(BuiltinMethod::BeanValidation)
+                .or_else(|| ThrowableMethod::find(self, name, descriptor).map(BuiltinMethod::Throwable));
+        }
         if let Self::JndiName(class) = self {
             return super::jndiname::Method::find(class, name, descriptor).map(BuiltinMethod::JndiName);
         }
@@ -2232,6 +2255,9 @@ impl Builtin {
                     && descriptor == super::sam::FUNCTION_CHAIN
                 {
                     return Some(BuiltinMethod::FunctionChain(name == "compose"));
+                }
+                if sam == super::sam::COMPARATOR && name == "equals" && descriptor == "(Ljava/lang/Object;)Z" {
+                    return Some(BuiltinMethod::Abstract);
                 }
                 if sam == super::sam::COMPARATOR
                     && let Some(method) = language::Method::find(self, name, descriptor)
@@ -2401,6 +2427,7 @@ impl Builtin {
             | Self::UrlLoaderResources
             | Self::ArchiveClassLoader
             | Self::BootClassLoader
+            | Self::BootJarUrlClassLoader
             | Self::Thread
             | Self::AccessibleObject
             | Self::Executable
@@ -2450,7 +2477,7 @@ impl Builtin {
             }
             Self::OutputStream | Self::NullOutputStream => {
                 if self == Self::OutputStream && name == "<init>" && descriptor == "()V" {
-                    return Some(BuiltinMethod::ProtectedConstructor);
+                    return Some(BuiltinMethod::Constructor);
                 }
                 return servlet::output::Method::standard(self, name, descriptor)
                     .map(BuiltinMethod::OutputStream);
@@ -2553,6 +2580,7 @@ impl Builtin {
             || matches!(self, Self::CdiLiteral(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::CdiSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Cdi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::BeanValidation(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::JndiName(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::JndiDir(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Jndi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2781,7 +2809,7 @@ pub(super) enum BuiltinMethod {
     FieldText(bool),
     MethodDefault,
     String(StringMethod),
-    FormatErrorField(u32),
+    FormatErrorField { field: u32, access: u16 },
     StringBuilder(builder::Method),
     StringBuffer(builder::Method),
     StringJoiner(super::joiner::Method),
@@ -2849,6 +2877,7 @@ pub(super) enum BuiltinMethod {
     CdiLiteral(super::cdiliteral::Method),
     CdiSpi(super::cdi::spi::Method),
     Cdi(super::cdi::Method),
+    BeanValidation(super::bean_validation::Method),
     JndiName(super::jndiname::Method),
     JndiDir(super::jndidir::Method),
     Jndi(super::jndi::Method),
@@ -2913,6 +2942,9 @@ impl BuiltinMethod {
 
     pub fn since(&self) -> u16 {
         match self {
+            Self::Serialization(super::resource::serialization::Method::Compose(..)
+                | super::resource::serialization::Method::GetFactory
+                | super::resource::serialization::Method::SetFactory) => 17,
             Self::Throwable(method) => method.since(),
             Self::Process(super::process::Method::Handle(_) | super::process::Method::Pipeline) => 9,
             Self::Process(super::process::Method::DurationWait) => 24,
@@ -2948,6 +2980,7 @@ impl BuiltinMethod {
             Self::CdiLiteral(method) => method.since(),
             Self::CdiSpi(method) => method.since(),
             Self::Cdi(method) => method.since(),
+            Self::BeanValidation(_) => 17,
             Self::JndiName(method) => method.since(),
             Self::JndiDir(method) => method.since(),
             Self::Jndi(method) => method.since(),
@@ -3002,6 +3035,7 @@ impl BuiltinMethod {
             Self::ThreadBuilder(_) => 21,
             Self::Nio(_, method) => method.since(),
             Self::FormUrl(method) => method.since(),
+            Self::Url(UrlMethod::FromUri) => 20,
             Self::Url(UrlMethod::Connection(method)) => method.since(),
             Self::NioPath(method) => method.since(),
             Self::Http(method) => method.since(),
@@ -3035,6 +3069,9 @@ impl BuiltinMethod {
         if matches!(self, Self::InvokeProxyDefault) {
             return PUBLIC | STATIC | crate::java::classfile::VARARGS;
         }
+        if let Self::FormatErrorField { access, .. } = self {
+            return *access;
+        }
         if let Self::Formatter(method) = self {
             return method.access();
         }
@@ -3056,7 +3093,7 @@ impl BuiltinMethod {
         if matches!(self, Self::Url(UrlMethod::HashCode)) {
             return PUBLIC | SYNCHRONIZED;
         }
-        if matches!(self, Self::Url(UrlMethod::SetHandlerFactory)) {
+        if matches!(self, Self::Url(UrlMethod::SetHandlerFactory | UrlMethod::FromUri)) {
             return PUBLIC | STATIC;
         }
         if let Self::Url(UrlMethod::JarConnection(method)) = self {
@@ -3164,12 +3201,12 @@ impl BuiltinMethod {
         ) {
             return PUBLIC | STATIC;
         }
+        if matches!(self, Self::ObjectClone) {
+            return PROTECTED | crate::java::classfile::NATIVE;
+        }
         if matches!(
             self,
-            Self::EnumConstructor
-                | Self::ProtectedConstructor
-                | Self::ObjectClone
-                | Self::ObjectFinalize
+            Self::EnumConstructor | Self::ProtectedConstructor | Self::ObjectFinalize
         ) {
             return PROTECTED;
         }
@@ -3436,6 +3473,9 @@ impl BuiltinMethod {
         if let Self::Cdi(method) = self {
             return method.access();
         }
+        if let Self::BeanValidation(method) = self {
+            return method.access();
+        }
         if let Self::JndiName(method) = self {
             return method.access();
         }
@@ -3655,6 +3695,21 @@ pub(super) fn new_throwable(
         W::RefNull(super::link::NULL_REF),
         W::StructNew(class),
     ]
+}
+
+/// Initialize the subclass field after the common Throwable fields.
+pub(super) fn throw_with_field(
+    class: u32,
+    cause: W<'static>,
+    detail: W<'static>,
+    field: impl FnOnce(&mut Vec<W<'static>>),
+    code: &mut Vec<W<'static>>,
+) {
+    let [cause, trace, detail, flags, suppressed, construct] =
+        new_throwable(class, cause, detail, true);
+    code.extend([cause, trace, detail, flags, suppressed]);
+    field(code);
+    code.extend([construct, W::Throw(TAG)]);
 }
 
 pub(super) fn throw_new_with_message(class: u32, message: W<'static>, code: &mut Vec<W<'static>>) {

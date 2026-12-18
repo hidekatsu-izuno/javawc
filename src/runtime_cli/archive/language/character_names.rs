@@ -47,9 +47,11 @@ pub(super) fn name(cp: i32, release: i32) -> Option<String> {
 }
 
 pub(super) fn code_point(input: &[u16], release: i32) -> Option<i32> {
-    let key = String::from_utf16_lossy(input)
-        .trim_matches(|c| c <= ' ')
-        .to_uppercase();
+    named_code_point(&String::from_utf16_lossy(input), release)
+}
+
+pub(in crate::runtime_cli::archive) fn named_code_point(input: &str, release: i32) -> Option<i32> {
+    let key = input.trim_matches(|c| c <= ' ').to_uppercase();
     if let Some(&point) = BY_NAME.get(key.as_str()) {
         return assigned(point, release).then_some(point);
     }

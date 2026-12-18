@@ -19,9 +19,9 @@ pub(in crate::wasm::bytecode::documents) enum Action {
     Feature(bool),
     Data(bool),
     Type,
-    NoType,
+    SchemaName(i32),
     Derived,
-    NotDerived,
+    SchemaDerived,
     Names,
     Parameter(u8),
     Item,
@@ -154,14 +154,38 @@ impl Action {
             }
             Self::Data(set) => return data(set, k, l, c),
             Self::Type => c.push(W::LocalGet(0)),
-            Self::NoType => c.push(NULL),
+            Self::SchemaName(op) => {
+                native(k, 0, c);
+                field(k, 1, 0, c);
+                c.extend([
+                    W::I32Const(op),
+                    W::I32Const(0),
+                    W::ArrayNewDefault(l.classes.load("[C")?),
+                    W::Call(l.import(Import::XmlSchemaItem)),
+                    W::LocalTee(1),
+                    W::RefIsNull,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    NULL,
+                    W::Else,
+                    W::LocalGet(1),
+                    W::StructNew(l.runtime_string()),
+                    W::End,
+                ]);
+                return Ok(vec![PAYLOAD]);
+            }
             Self::Derived => {
                 native(k, 0, c);
                 string_chars(1, true, l, c)?;
                 string_chars(2, true, l, c)?;
                 c.extend([W::LocalGet(3), W::Call(l.import(Import::DomDerived))]);
             }
-            Self::NotDerived => c.push(W::I32Const(0)),
+            Self::SchemaDerived => {
+                native(k, 0, c);
+                field(k, 1, 0, c);
+                string_chars(1, true, l, c)?;
+                string_chars(2, true, l, c)?;
+                c.extend([W::LocalGet(3), W::Call(l.import(Import::XmlSchemaDerived))]);
+            }
             Self::Config => config(k, CONFIG, l, c),
             Self::Names => c.push(W::LocalGet(0)),
             Self::Count => c.push(W::I32Const(PARAMETERS.len() as i32)),

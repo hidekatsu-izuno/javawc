@@ -19,6 +19,11 @@ compare_probe() {
     diff -rq "$work/ref" "$work/out"
     echo "PASS $probe (Java $version)"
 }
+if [[ ${1:-} == --stream-overrides ]]; then
+    compare_probe StreamOverridesProbe 8
+    if (( version >= 11 )); then compare_probe FileTransferProbe 11; fi
+    exit 0
+fi
 compare_probe WriteLinesProbe 8
 if (( version >= 11 )); then
     compare_probe WriteStringProbe 11 tests/fixtures/CustomCoderProbe.java

@@ -1,21 +1,22 @@
-//! RFC 6455 framing for a direct WebSocket client.
+//! RFC 6455 framing shared by HTTP clients and the browser display.
 
 use std::{io, str};
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-pub(super) const CONTINUATION: u8 = 0;
-pub(super) const TEXT: u8 = 1;
-pub(super) const BINARY: u8 = 2;
-pub(super) const CLOSE: u8 = 8;
-pub(super) const PING: u8 = 9;
-pub(super) const PONG: u8 = 10;
-pub(super) const NO_STATUS: u16 = 1005;
-pub(super) const ABNORMAL: u16 = 1006;
+pub(in crate::runtime_cli) const CONTINUATION: u8 = 0;
+pub(in crate::runtime_cli) const TEXT: u8 = 1;
+pub(in crate::runtime_cli) const BINARY: u8 = 2;
+pub(in crate::runtime_cli) const CLOSE: u8 = 8;
+pub(in crate::runtime_cli) const PING: u8 = 9;
+pub(in crate::runtime_cli) const PONG: u8 = 10;
+pub(in crate::runtime_cli) const NO_STATUS: u16 = 1005;
+pub(in crate::runtime_cli) const ABNORMAL: u16 = 1006;
 const RECEIVE_CHUNK: u64 = 16 * 1024;
 
 #[derive(Default)]
-pub(super) struct Decoder {
+pub(in crate::runtime_cli) struct Decoder {
+    server: bool,
     current: Option<Header>,
     message: Option<u8>,
     incomplete_text: Vec<u8>,
@@ -25,11 +26,12 @@ pub(super) struct Decoder {
 struct Header {
     opcode: u8,
     continuation: bool,
+    mask: Option<[u8; 4]>,
     remaining: u64,
     last: bool,
 }
 
-pub(super) enum Incoming {
+pub(in crate::runtime_cli) enum Incoming {
     Text(String, bool),
     Binary(Vec<u8>, bool),
     Ping(Vec<u8>),
@@ -38,17 +40,25 @@ pub(super) enum Incoming {
 }
 
 impl Decoder {
-    pub(super) fn failure_status(&self) -> u16 {
+    #[cfg(feature = "compiler")]
+    pub(in crate::runtime_cli) fn server() -> Self {
+        Self {
+            server: true,
+            ..Self::default()
+        }
+    }
+
+    pub(in crate::runtime_cli) fn failure_status(&self) -> u16 {
         if self.invalid_text { 1007 } else { 1002 }
     }
 
-    pub(super) async fn next(
+    pub(in crate::runtime_cli) async fn next(
         &mut self,
         reader: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<Option<Incoming>> {
         loop {
             if self.current.is_none() {
-                let Some(mut header) = read_header(reader).await? else {
+                let Some(mut header) = read_header(reader, self.server).await? else {
                     return Ok(None);
                 };
                 match header.opcode {
@@ -79,6 +89,12 @@ impl Decoder {
             let length = header.remaining.min(RECEIVE_CHUNK) as usize;
             let mut payload = vec![0; length];
             reader.read_exact(&mut payload).await?;
+            // Every non-final read in a frame is a multiple of the mask width.
+            if let Some(key) = header.mask {
+                for (i, byte) in payload.iter_mut().enumerate() {
+                    *byte ^= key[i % 4];
+                }
+            }
             header.remaining -= length as u64;
             let opcode = header.opcode;
             let continuation = header.continuation;
@@ -98,7 +114,7 @@ impl Decoder {
                 BINARY => return Ok(Some(Incoming::Binary(payload, last))),
                 PING => return Ok(Some(Incoming::Ping(payload))),
                 PONG => return Ok(Some(Incoming::Pong(payload))),
-                CLOSE => return close(&payload).map(Some),
+                CLOSE => return close(&payload, self.server).map(Some),
                 _ => unreachable!("validated frame opcode"),
             }
         }
@@ -143,7 +159,10 @@ impl Decoder {
     }
 }
 
-async fn read_header(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Header>> {
+async fn read_header(
+    reader: &mut (impl AsyncRead + Unpin),
+    server: bool,
+) -> io::Result<Option<Header>> {
     let first = match reader.read_u8().await {
         Ok(byte) => byte,
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -155,7 +174,10 @@ async fn read_header(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option
     if first & 0x70 != 0 {
         return Err(invalid("Unexpected WebSocket extension bits"));
     }
-    if second & 0x80 != 0 {
+    if server && second & 0x80 == 0 {
+        return Err(invalid("A WebSocket client must mask frames"));
+    }
+    if !server && second & 0x80 != 0 {
         return Err(invalid("A WebSocket server must not mask frames"));
     }
     if !matches!(opcode, CONTINUATION | TEXT | BINARY | CLOSE | PING | PONG) {
@@ -182,7 +204,15 @@ async fn read_header(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option
         }
         length => u64::from(length),
     };
+    let mask = if server {
+        let mut key = [0; 4];
+        reader.read_exact(&mut key).await?;
+        Some(key)
+    } else {
+        None
+    };
     Ok(Some(Header {
+        mask,
         opcode,
         continuation: opcode == CONTINUATION,
         remaining,
@@ -190,12 +220,12 @@ async fn read_header(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option
     }))
 }
 
-fn close(payload: &[u8]) -> io::Result<Incoming> {
+fn close(payload: &[u8], server: bool) -> io::Result<Incoming> {
     match payload {
         [] => Ok(Incoming::Close(NO_STATUS, String::new())),
         [high, low, text @ ..] => {
             let code = u16::from_be_bytes([*high, *low]);
-            if !legal(code) || code == 1010 {
+            if !legal(code) || (!server && code == 1010) {
                 return Err(invalid("Invalid WebSocket close status"));
             }
             let text = str::from_utf8(text)
@@ -210,11 +240,11 @@ fn legal(code: u16) -> bool {
     code >= 1000 && !matches!(code, 1004..=1006 | 1015..=2999)
 }
 
-pub(super) fn legal_client_close(code: u16) -> bool {
+pub(in crate::runtime_cli) fn legal_client_close(code: u16) -> bool {
     legal(code) && code <= 4999 && !matches!(code, 1002 | 1003 | 1007 | 1009 | 1010 | 1012..=1014)
 }
 
-pub(super) fn close_payload(code: u16, reason: &[u8]) -> Vec<u8> {
+pub(in crate::runtime_cli) fn close_payload(code: u16, reason: &[u8]) -> Vec<u8> {
     if code == NO_STATUS {
         return Vec::new();
     }
@@ -224,32 +254,48 @@ pub(super) fn close_payload(code: u16, reason: &[u8]) -> Vec<u8> {
     bytes
 }
 
-pub(super) async fn write(
+pub(in crate::runtime_cli) async fn write(
     writer: &mut (impl AsyncWrite + Unpin),
     opcode: u8,
     last: bool,
     payload: &mut [u8],
 ) -> io::Result<()> {
-    let mut mask = [0; 4];
-    openssl::rand::rand_bytes(&mut mask).map_err(io::Error::other)?;
+    write_frame(writer, opcode, last, payload, true).await
+}
+
+pub(in crate::runtime_cli) async fn write_frame(
+    writer: &mut (impl AsyncWrite + Unpin),
+    opcode: u8,
+    last: bool,
+    payload: &mut [u8],
+    masked: bool,
+) -> io::Result<()> {
     let mut header = [0; 14];
     header[0] = (u8::from(last) << 7) | opcode;
     let mask_at = match payload.len() {
         len @ 0..=125 => {
-            header[1] = 0x80 | len as u8;
+            header[1] = len as u8;
             2
         }
         len @ 126..=65_535 => {
-            header[1] = 0x80 | 126;
+            header[1] = 126;
             header[2..4].copy_from_slice(&(len as u16).to_be_bytes());
             4
         }
         len => {
-            header[1] = 0x80 | 127;
+            header[1] = 127;
             header[2..10].copy_from_slice(&(len as u64).to_be_bytes());
             10
         }
     };
+    if !masked {
+        writer.write_all(&header[..mask_at]).await?;
+        writer.write_all(payload).await?;
+        return writer.flush().await;
+    }
+    let mut mask = [0; 4];
+    openssl::rand::rand_bytes(&mut mask).map_err(io::Error::other)?;
+    header[1] |= 0x80;
     header[mask_at..mask_at + 4].copy_from_slice(&mask);
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte ^= mask[index % mask.len()];

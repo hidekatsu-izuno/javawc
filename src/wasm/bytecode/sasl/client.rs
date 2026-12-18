@@ -201,16 +201,133 @@ fn credentials<R: Read + Seek>(
     Ok(())
 }
 
+// Sasl snapshots this security property once, including when factory
+// enumeration is the first use. A direct provider call bypasses Sasl.
+fn disabled<R: Read + Seek>(
+    class: u32,
+    base: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<u32> {
+    use crate::wasm::bytecode::{Value, instant::static_call, security_domain};
+    let slot = match l.sasl_disabled {
+        Some(slot) => slot,
+        None => {
+            let slot = l.builtin_global("javax/security/sasl/Sasl/disabledMechanisms", Value::Int);
+            l.sasl_disabled = Some(slot);
+            slot
+        }
+    };
+    let (names, index, mask) = (base, base + 1, base + 2);
+    let array = l.classes.load(STRINGS)?;
+    let security = Builtin::SecurityDomain(security_domain::Class::Security);
+    c.extend([
+        W::GlobalGet(slot),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        // A nonzero sentinel also caches an empty list.
+        W::I32Const(1 << MECHANISMS.len()),
+        W::LocalSet(mask),
+        literal("jdk.sasl.disabledMechanisms", l),
+        W::Call(static_call(
+            class,
+            security,
+            "getProperty",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalTee(names),
+        literal("", l),
+        W::Call(l.string_equals()),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::LocalGet(names),
+        literal(r"\s*,\s*", l),
+        W::Call(virtual_call(
+            Builtin::String,
+            "split",
+            "(Ljava/lang/String;)[Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalTee(names),
+        cast(array),
+        W::ArrayLen,
+        W::LocalSet(index),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(index),
+        W::I32Eqz,
+        W::BrIf(1),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalSet(index),
+    ]);
+    for (id, name) in MECHANISMS {
+        c.extend([
+            W::LocalGet(names),
+            cast(array),
+            W::LocalGet(index),
+            W::ArrayGet(array),
+            literal(name, l),
+            W::Call(l.string_equals()),
+            W::I32Const(id),
+            W::I32Shl,
+            W::LocalGet(mask),
+            W::I32Or,
+            W::LocalSet(mask),
+        ]);
+    }
+    c.extend([
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+        W::LocalGet(mask),
+        W::GlobalSet(slot),
+        W::End,
+    ]);
+    Ok(slot)
+}
+
+fn enabled(slot: Option<u32>, id: i32, c: &mut Vec<W<'static>>) {
+    if let Some(slot) = slot {
+        c.extend([
+            W::GlobalGet(slot),
+            W::I32Const(1 << id),
+            W::I32And,
+            W::I32Eqz,
+            W::I32And,
+        ]);
+    }
+}
+
+const POLICY_LOCALS: [ValType; 3] = [PAYLOAD, INT, INT];
+
 fn create<R: Read + Seek>(
-    offset: u32,
+    class: u32,
+    direct: bool,
     server: bool,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let offset = u32::from(direct);
     let (props, cbh) = if server {
         (offset + 3, offset + 4)
     } else {
         (offset + 4, offset + 5)
+    };
+    let mut locals = if server {
+        vec![]
+    } else {
+        vec![INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD]
+    };
+    let slot = if direct {
+        None
+    } else {
+        let slot = disabled(class, cbh + 1 + locals.len() as u32, l, c)?;
+        locals.extend(POLICY_LOCALS);
+        Some(slot)
     };
     nonnull(offset, l, c);
     if server {
@@ -218,8 +335,9 @@ fn create<R: Read + Seek>(
             W::LocalGet(offset),
             literal("CRAM-MD5", l),
             W::Call(l.string_equals()),
-            W::If(BlockType::Empty),
         ]);
+        enabled(slot, CRAM, c);
+        c.push(W::If(BlockType::Empty));
         policy(CRAM, props, l, c)?;
         c.extend([W::If(BlockType::Empty), W::LocalGet(cbh), W::RefIsNull]);
         fail_if(
@@ -247,7 +365,7 @@ fn create<R: Read + Seek>(
             W::End,
             NIL,
         ]);
-        return Ok(vec![]);
+        return Ok(locals);
     }
     let (index, current, first) = (cbh + 1, cbh + 2, cbh + 3);
     let a = l.classes.load(STRINGS)?;
@@ -272,8 +390,9 @@ fn create<R: Read + Seek>(
             W::LocalGet(current),
             literal(mech, l),
             W::Call(l.string_equals()),
-            W::If(BlockType::Empty),
         ]);
+        enabled(slot, id, c);
+        c.push(W::If(BlockType::Empty));
         policy(id, props, l, c)?;
         c.push(W::If(BlockType::Empty));
         if id == EXTERNAL {
@@ -321,7 +440,7 @@ fn create<R: Read + Seek>(
         W::End,
         NIL,
     ]);
-    Ok(vec![INT, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD])
+    Ok(locals)
 }
 
 fn wipe<R: Read + Seek>(local: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
@@ -523,14 +642,11 @@ pub(super) fn emit<R: Read + Seek>(
     let server = m.owner == ServerImpl;
     match m.name {
         "createSaslClient" | "createSaslServer" => {
-            return create(
-                u32::from(m.owner != Sasl),
-                m.name == "createSaslServer",
-                l,
-                c,
-            );
+            let server = m.name == "createSaslServer";
+            return create(class, m.owner != Sasl, server, l, c);
         }
         "getSaslServerFactories" | "getSaslClientFactories" => {
+            disabled(class, 0, l, c)?;
             let factory = if m.name == "getSaslServerFactories" {
                 ServerFactoryImpl
             } else {
@@ -543,7 +659,8 @@ pub(super) fn emit<R: Read + Seek>(
                     array_size: 1,
                 },
             ]);
-            collections::enumerate(1, l, c)
+            collections::enumerate(1, l, c);
+            return Ok(POLICY_LOCALS.to_vec());
         }
         "getMechanismNames" => return mechanism_names(m.owner == ServerFactoryImpl, l, c),
         "getMechanismName" => {

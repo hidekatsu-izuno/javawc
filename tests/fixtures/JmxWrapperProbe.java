@@ -22,6 +22,7 @@ public class JmxWrapperProbe {
         public int getValue() { return value; }
         public void setValue(int v) { value = v; }
         public int plus(int delta) { return value + delta; }
+        int impact(MBeanOperationInfo info) { return getImpact(info); }
         protected String getDescription(MBeanInfo info) { return "custom"; }
         protected String getDescription(MBeanAttributeInfo info) { return "reading"; }
     }
@@ -53,6 +54,10 @@ public class JmxWrapperProbe {
         System.out.println(inferred.getMBeanInterface() == ReadingMBean.class);
         System.out.println(inferred.getAttribute("PrivateNote"));
         Self self = new Self();
+        System.out.println(self.impact(null) == MBeanOperationInfo.UNKNOWN);
+        MBeanOperationInfo action = new MBeanOperationInfo("reset", "reset", null, "void",
+                MBeanOperationInfo.ACTION);
+        System.out.println(self.impact(action) == MBeanOperationInfo.ACTION);
         self.setAttribute(new Attribute("Value", 4));
         System.out.println(self.getImplementation() == self);
         System.out.println(self.getMBeanInfo().getDescription() + ":" + self.getValue());
@@ -62,6 +67,13 @@ public class JmxWrapperProbe {
                 Notification.class.getName(), "reading changed");
         NotificationBroadcasterSupport support = new NotificationBroadcasterSupport(event);
         StandardEmitterMBean emitter = new StandardEmitterMBean(second, Gauge.class, support);
+        StandardEmitterMBean nested = new StandardEmitterMBean(second, Gauge.class, emitter);
+        try {
+            nested.sendNotification(new Notification("reading", nested, 0));
+            throw new AssertionError("unexpected forwarding through nested emitter");
+        } catch (ClassCastException expected) {
+            System.out.println(expected.getMessage());
+        }
         emitter.getNotificationInfo()[0] = null;
         System.out.println(emitter.getMBeanInfo().getNotifications()[0].getDescription());
         MBeanServer server = MBeanServerFactory.newMBeanServer();

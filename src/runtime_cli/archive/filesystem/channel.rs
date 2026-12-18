@@ -3,7 +3,10 @@
 mod asynchronous;
 pub(in crate::runtime_cli::archive) mod locking;
 mod mapping;
+mod standard;
 mod transfer;
+use crate::runtime_cli::archive::{Runtime, WasiAccess};
+use standard::{Command, Standard};
 
 pub(in crate::runtime_cli) use mapping::{
     Backing as BufferBacking, Endpoint as BufferEndpoint, logical_offset as buffer_offset,
@@ -32,7 +35,16 @@ type Handle = Rooted<ExternRef>;
 type Channel = Arc<Mutex<Option<File>>>;
 const CHUNK_SIZE: usize = 128 * 1024;
 
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut Runtime,
+    wasi: WasiAccess<T>,
+) -> Result<()> {
+    linker.func_wrap(
+        MODULE,
+        Import::NioStandardChannel.name(),
+        Standard::create::<T>,
+    )?;
     locking::link(linker)?;
     mapping::link(linker)?;
     asynchronous::link(linker)?;
@@ -49,14 +61,15 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::NioChannelTransfer.name(),
-        |caller: Caller<'_, T>,
-         handle: Handle,
-         array: GuestArray,
-         start: i32,
-         length: i32,
-         offset: i64,
-         read: i32| {
+        move |caller: Caller<'_, T>,
+              handle: Handle,
+              array: GuestArray,
+              start: i32,
+              length: i32,
+              offset: i64,
+              read: i32| {
             transfer(
+                Command { runtime, wasi },
                 caller,
                 handle,
                 Some(array.to_eqref()),
@@ -70,12 +83,36 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
         Import::NioChannelTransferBuffer.name(),
-        transfer::<T>,
+        move |caller: Caller<'_, T>,
+              handle: Handle,
+              backing: Backing,
+              start: i32,
+              length: i32,
+              offset: i64,
+              read: i32| {
+            transfer(
+                Command { runtime, wasi },
+                caller,
+                handle,
+                backing,
+                start,
+                length,
+                offset,
+                read,
+            )
+        },
     )?;
     linker.func_wrap(
         MODULE,
         Import::NioChannelState.name(),
-        |caller: Caller<'_, T>, handle: Handle, operation: i32, argument: i64| -> Result<i64> {
+        move |mut caller: Caller<'_, T>,
+              handle: Handle,
+              operation: i32,
+              argument: i64|
+              -> Result<i64> {
+            if let Some(fd) = Standard::number(&caller, &handle)? {
+                return Ok(standard::state(runtime(caller.data_mut()), fd, operation));
+            }
             let mut channel = channel(&caller, &handle)?.lock().unwrap();
             if operation == abi::CLOSE {
                 channel.take();
@@ -93,7 +130,9 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn transfer<T>(
+    command: Command<T>,
     mut caller: Caller<'_, T>,
     handle: Handle,
     backing: Backing,
@@ -102,6 +141,9 @@ fn transfer<T>(
     offset: i64,
     read: i32,
 ) -> Result<i32> {
+    if let Some(fd) = Standard::number(&caller, &handle)? {
+        return command.transfer(caller, fd, backing, start, length, offset, read != 0);
+    }
     let channel = channel(&caller, &handle)?.clone();
     let mut channel = channel.lock().unwrap();
     let Some(file) = channel.as_mut() else {
@@ -153,7 +195,10 @@ fn transfer<T>(
 fn channel<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Channel> {
     handle
         .data(caller)?
-        .and_then(|data| data.downcast_ref())
+        .and_then(|data| {
+            data.downcast_ref()
+                .or_else(|| data.downcast_ref::<Standard>().map(|s| &s.file))
+        })
         .context("invalid file channel")
 }
 
@@ -235,6 +280,7 @@ impl File {
 
     async fn state(&mut self, operation: i32, argument: i64) -> Result<i64> {
         match operation {
+            abi::VALID => Ok(0),
             abi::POSITION if !self.append => Ok(self.position as i64),
             abi::SEEK => {
                 self.position = u64::try_from(argument)?;

@@ -122,7 +122,14 @@ impl Method {
                 return invoke(class, 0, (1..9).map(W::LocalGet), 9, linker, code);
             }
             Self::Password => code.push(W::RefNull(NULL_REF)),
-            Self::Context(field) | Self::Value(field) => code.extend(get(class, field, 0)),
+            Self::Context(field) | Self::Value(field) => {
+                // An authenticator override can run in a separate image that
+                // never constructs the URL supplied by the requesting image.
+                if matches!(self, Self::Context(6)) {
+                    linker.builtin_instance(Builtin::Url);
+                }
+                code.extend(get(class, field, 0));
+            }
             Self::PasswordConstructor => {
                 nonnull(2, linker, code);
                 let chars = linker.classes.load("[C")?;

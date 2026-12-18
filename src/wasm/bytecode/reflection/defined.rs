@@ -130,6 +130,32 @@ pub(in crate::wasm::bytecode) fn lookup_constructor<R: Read + Seek>(
     ))
 }
 
+// A parent loader can resolve a class outside this image's linked set.
+// Use the archive identity for that mirror and the defining VM's class ID
+// for ordinary runtime definitions. The caller lends an unused i32 local.
+fn declaration_owner<R: Read + Seek>(
+    class: u32,
+    temporary: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if linker.classes.has_runtime_definitions() {
+        code.extend([
+            W::LocalGet(0),
+            W::RefCastNonNull(HeapType::Concrete(class)),
+            W::Call(linker.import(Import::ReadArchiveClassId)),
+            W::LocalTee(temporary),
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(temporary),
+            W::Else,
+        ]);
+        documents::field(class, CLASS_ID, 0, code);
+        code.push(W::End);
+    } else {
+        documents::field(class, CLASS_ID, 0, code);
+    }
+}
+
 fn read_proxy_executables<R: Read + Seek>(
     class: u32,
     kind: Kind,

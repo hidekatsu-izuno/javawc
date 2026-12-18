@@ -2,6 +2,8 @@
 
 mod cpu;
 mod deadlock;
+pub(super) mod restore;
+mod text;
 
 use super::*;
 use crate::wasm::archive_runtime::Import;
@@ -46,6 +48,8 @@ const BLOCKED_COUNT: u32 = 12;
 const BLOCKED_TIME: u32 = 13;
 const WAITED_COUNT: u32 = 14;
 const WAITED_TIME: u32 = 15;
+const SUSPENDED: u32 = 16;
+const IN_NATIVE: u32 = 17;
 const FULL_TRACE: u32 = 3;
 const LENGTH: u32 = 8;
 const LIMIT: u32 = 9;
@@ -69,6 +73,8 @@ pub(super) const FIELDS: &[ValType] = &[
     ValType::I64,
     ValType::I64,
     ValType::I64,
+    ValType::I32,
+    ValType::I32,
 ];
 
 #[derive(Clone, Copy)]
@@ -85,6 +91,7 @@ pub(in crate::wasm::bytecode) enum Method {
     AllIds(bool),
     Count(bool, counts::Query),
     Field(u32, u16),
+    Text,
     Capability(bool, bool),
     ContentionMode {
         contract: bool,
@@ -128,6 +135,7 @@ impl Method {
             Self::ContentionMode { contract: class == ThreadContract, set: false },
         (ThreadContract | ThreadBean, "setThreadContentionMonitoringEnabled", "(Z)V") =>
             Self::ContentionMode { contract: class == ThreadContract, set: true },
+        (ThreadInfo, "toString", STRING) => Self::Text,
         (ThreadInfo, "getThreadId", "()J") => Self::Field(ID, 8),
         (ThreadInfo, "getThreadName", STRING) => Self::Field(NAME, 8),
         (ThreadInfo, "getThreadState", STATE) => Self::Field(STATUS, 8),
@@ -144,7 +152,8 @@ impl Method {
         (ThreadInfo, "getBlockedTime", "()J") => Self::Field(BLOCKED_TIME, 8),
         (ThreadInfo, "getWaitedCount", "()J") => Self::Field(WAITED_COUNT, 8),
         (ThreadInfo, "getWaitedTime", "()J") => Self::Field(WAITED_TIME, 8),
-        (ThreadInfo, "isSuspended" | "isInNative", "()Z") => Self::Capability(false, false),
+        (ThreadInfo, "isSuspended", "()Z") => Self::Field(SUSPENDED, 8),
+        (ThreadInfo, "isInNative", "()Z") => Self::Field(IN_NATIVE, 8),
     }
 
     pub(super) fn flags(self) -> u16 {
@@ -177,11 +186,11 @@ impl Method {
 
     pub(super) fn since(self) -> u16 {
         match self {
-            Self::Dump(_, true) => 10,
+            Self::Dump(true, true) => 10,
             Self::GetArray {
+                contract: true,
                 locks: true,
                 capped: true,
-                ..
             } => 10,
             Self::Field(_, release) => release,
             _ => 8,
@@ -195,6 +204,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
+            Self::Text => text::emit(caller, linker, code),
             Self::Cpu(method) => method.emit(linker, code),
             Self::Bean => {
                 let class = linker.builtin_instance(BEAN);
@@ -548,7 +558,7 @@ fn validate_depth<R: Read + Seek>(
     Ok(())
 }
 
-fn new_list<R: Read + Seek>(
+pub(super) fn new_list<R: Read + Seek>(
     caller: u32,
     list: u32,
     linker: &mut Linker<R>,
@@ -726,7 +736,7 @@ pub(in crate::wasm::bytecode) fn snapshot<R: Read + Seek>(
             W::Call(linker.thread_contention(contention::Action::Time(event))),
         ]);
     }
-    code.extend([W::StructNew(info), W::End]);
+    code.extend([W::I32Const(0), W::I32Const(0), W::StructNew(info), W::End]);
 
     Ok((
         Signature {

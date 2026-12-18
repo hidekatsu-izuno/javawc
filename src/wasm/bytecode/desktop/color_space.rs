@@ -10,6 +10,21 @@ const PHOTO_YCC: i32 = 1002;
 pub(super) const GRAY: i32 = 1003;
 const LINEAR_RGB: i32 = 1004;
 const ID: u32 = 0;
+const CMYK: i32 = -1;
+
+pub(super) fn cmyk<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    let cache = linker.object_constant(SPACE, "SimpleCMYK").index;
+    code.extend([
+        W::GlobalGet(cache),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+        W::I32Const(CMYK),
+        W::StructNew(linker.builtin_instance(Builtin::Desktop(SimpleCmykColorSpace))),
+        W::GlobalSet(cache),
+        W::End,
+        W::GlobalGet(cache),
+    ]);
+}
 
 #[derive(Clone, Copy)]
 struct Layout {
@@ -21,6 +36,12 @@ struct Layout {
 
 const RGB_CHANNELS: &[&str] = &["Red", "Green", "Blue"];
 const SPACES: &[Layout] = &[
+    Layout {
+        id: CMYK,
+        name: "SimpleCMYK",
+        kind: 9,
+        channels: &["Cyan", "Magenta", "Yellow", "Black"],
+    },
     Layout {
         id: SRGB,
         name: "sRGB",
@@ -164,14 +185,16 @@ fn when_space(class: u32, id: i32, code: &mut Vec<W<'static>>) {
 }
 
 fn channels(class: u32, code: &mut Vec<W<'static>>) {
-    code.extend([W::I32Const(1), W::I32Const(3)]);
+    code.extend([W::I32Const(4), W::I32Const(1), W::I32Const(3)]);
     identity(class, code);
     code.extend([W::I32Const(GRAY), W::I32Eq, W::Select]);
+    identity(class, code);
+    code.extend([W::I32Const(CMYK), W::I32Eq, W::Select]);
 }
 
 fn instance<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let class = linker.builtin_instance(Builtin::Desktop(IccColorSpace));
-    for &space in SPACES {
+    for &space in SPACES.iter().filter(|s| s.id != CMYK) {
         let cache = linker.object_constant(SPACE, space.name).index;
         code.extend([
             W::LocalGet(0),

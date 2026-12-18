@@ -23,6 +23,7 @@ pub(in crate::wasm::bytecode) enum Class {
     MethodHandleDesc,
     DynamicCallSiteDesc,
     HandleSymbol,
+    AsTypeSymbol,
     TypeArg,
     Bounded,
     Unbounded,
@@ -61,6 +62,7 @@ impl Class {
         Self::MethodHandleDesc,
         Self::DynamicCallSiteDesc,
         Self::HandleSymbol,
+        Self::AsTypeSymbol,
         Self::TypeArg,
         Self::Bounded,
         Self::Unbounded,
@@ -101,6 +103,7 @@ impl Class {
             Self::ThrowableSig => "java/lang/classfile/Signature$ThrowableSig",
             Self::DirectMethodHandleDesc => "java/lang/constant/DirectMethodHandleDesc",
             Self::MethodHandleDesc => "java/lang/constant/MethodHandleDesc",
+            Self::AsTypeSymbol => "java/lang/constant/AsTypeMethodHandleDesc",
             Self::HandleSymbol => "jdk/internal/constant/DirectMethodHandleDescImpl",
             Self::DynamicCallSiteDesc => "java/lang/constant/DynamicCallSiteDesc",
             Self::TypeArg => "java/lang/classfile/Signature$TypeArg",
@@ -143,7 +146,7 @@ impl Class {
             | Self::TypeArg
             | Self::Bounded
             | Self::Unbounded => 1545,
-            Self::HandleSymbol => 16,
+            Self::HandleSymbol | Self::AsTypeSymbol => 16,
             Self::DynamicCallSiteDesc => 17,
             Self::BoundArg
             | Self::StarArg
@@ -185,6 +188,7 @@ impl Class {
                 contract("java/lang/classfile/Signature$ThrowableSig"),
             ],
             Self::ArrayTypeSig => vec![contract("java/lang/classfile/Signature$RefTypeSig")],
+            Self::AsTypeSymbol => vec![Builtin::MemberEntry(Self::MethodHandleDesc)],
             Self::HandleSymbol => vec![Builtin::MemberEntry(Self::DirectMethodHandleDesc)],
             Self::DirectMethodHandleDesc => vec![contract("java/lang/constant/MethodHandleDesc")],
             Self::MethodHandleDesc => vec![contract("java/lang/constant/ConstantDesc")],
@@ -412,7 +416,14 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
             ("hashCode","()I",1),
             ("toString",TEXT,1),
         ],
+        Class::AsTypeSymbol => &[
+            ("invocationType", "()Ljava/lang/constant/MethodTypeDesc;", 1),
+            ("resolveConstantDesc","(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandle;",1),
+            ("resolveConstantDesc","(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;",4161),
+            ("toString", TEXT, 1),
+        ],
         Class::MethodHandleDesc => &[
+            ("asType","(Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/constant/MethodHandleDesc;",1),
             ("of","(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/constant/DirectMethodHandleDesc;",9),
             ("ofField",handles::FIELD,9),
             ("ofMethod",handles::METHOD_FACTORY,9),
@@ -430,6 +441,10 @@ pub(super) fn entries(k: Class) -> &'static [(&'static str, &'static str, u16)] 
             ),
         ],
         Class::DynamicCallSiteDesc => &[
+            ("resolveCallSiteDesc", "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/CallSite;", 1),
+            ("equals", "(Ljava/lang/Object;)Z", 17),
+            ("hashCode", "()I", 17),
+            ("toString", TEXT, 1),
             ("bootstrapArgs", "()[Ljava/lang/constant/ConstantDesc;", 1),
             (
                 "bootstrapMethod",

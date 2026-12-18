@@ -79,7 +79,7 @@ pub(super) fn collect<R: Read + Seek>(
             if let Some(path) = resource
                 .path
                 .strip_prefix(WEB_RESOURCES)
-                .filter(|path| eligible(path))
+                .filter(|path| web_resource_path(path))
             {
                 let path = format!("/{path}");
                 if available(&mut web, &path) {
@@ -97,10 +97,6 @@ pub(super) fn collect<R: Read + Seek>(
         }
     }
     Ok(web)
-}
-
-fn eligible(path: &str) -> bool {
-    web_resource_path(path) && !extension(path).eq_ignore_ascii_case("class")
 }
 
 fn statically_served(path: &str) -> bool {

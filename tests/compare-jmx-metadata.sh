@@ -3,9 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-javac --release 11 -d "$work/classes" tests/fixtures/JmxMetadataProbe.java
+release=${1:-25}
+javac --release "$release" -Xlint:-options -d "$work/classes" tests/fixtures/JmxMetadataProbe.java
 jar cfe "$work/app.jar" JmxMetadataProbe -C "$work/classes" .
-java -jar "$work/app.jar" >"$work/expected"
-target/debug/javawc-cli run --java-version 25 "$work/app.jar" >"$work/actual"
+"${JAVAWC_REFERENCE_JAVA:-java}" -jar "$work/app.jar" >"$work/expected"
+target/debug/javawc-cli run --java-version "$release" "$work/app.jar" >"$work/actual"
 diff -u "$work/expected" "$work/actual"
-echo 'PASS JmxMetadataProbe'
+echo "PASS JmxMetadataProbe (Java $release)"

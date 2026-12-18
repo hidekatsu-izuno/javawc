@@ -44,6 +44,11 @@ pub(in crate::wasm::bytecode) enum Method {
     CopyInto,
     TypedArray,
     AddAll(bool),
+    Inherited(abstract_methods::Method),
+    Range(super::bulk::Operation),
+    Filter(Option<bool>),
+    RemoveRange,
+    SubList,
     Iterator(Option<bool>),
     Iter(iterator::Operation),
     Enumeration,
@@ -92,6 +97,17 @@ impl Method {
         (Vector, "toArray", TYPED_ARRAY) => Self::TypedArray,
         (Vector, "addAll", ADD_ALL) => Self::AddAll(false),
         (Vector, "addAll", ADD_ALL_AT) => Self::AddAll(true),
+        (Vector, "containsAll", ADD_ALL) => Self::Inherited(abstract_methods::Method::Bulk(abstract_methods::Bulk::Contains)),
+        (Vector, "equals", ADD) => Self::Inherited(abstract_methods::Method::Equals),
+        (Vector, "hashCode", "()I") => Self::Inherited(abstract_methods::Method::Hash),
+        (Vector, "toString", "()Ljava/lang/String;") => Self::Inherited(abstract_methods::Method::Text),
+        (Vector, "forEach", EACH) => Self::Range(super::bulk::Operation::ForEach),
+        (Vector, "replaceAll", REPLACE_ALL) => Self::Range(super::bulk::Operation::ReplaceAll),
+        (Vector, "sort", SORT) => Self::Range(super::bulk::Operation::Sort),
+        (Vector, "removeAll" | "retainAll", ADD_ALL) => Self::Filter(Some(name=="retainAll")),
+        (Vector, "removeIf", REMOVE_IF) => Self::Filter(None),
+        (Vector, "removeRange", REMOVE_RANGE) => Self::RemoveRange,
+        (Vector, "subList", SUB_LIST) => Self::SubList,
         (Vector, "iterator", ITERATOR) => Self::Iterator(None),
         (Vector, "listIterator", LIST_ITERATOR) => Self::Iterator(Some(false)),
         (Vector, "listIterator", LIST_ITERATOR_AT) => Self::Iterator(Some(true)),
@@ -133,11 +149,16 @@ impl Method {
             | Self::HasMore
             | Self::NextElement
             | Self::Iter(_) => false,
-            Self::AddAll(false) => release == 8,
+            Self::AddAll(false) | Self::Filter(_) => release == 8,
             Self::Stack(operation) => operation.synchronized(),
             _ => true,
         };
-        PUBLIC | if synchronized { SYNCHRONIZED } else { 0 }
+        let visibility = if matches!(self, Self::RemoveRange) {
+            PROTECTED
+        } else {
+            PUBLIC
+        };
+        visibility | if synchronized { SYNCHRONIZED } else { 0 }
     }
 
     pub fn since(self) -> u16 {
@@ -321,6 +342,37 @@ impl Method {
                 bulk::copy(self, layout, linker, &mut code)?
             }
             Self::AddAll(indexed) => bulk::add_all(layout, indexed, linker, &mut code)?,
+            Self::Inherited(method) => return method.emit(class, linker, code),
+            Self::Range(operation) => return operation.emit_root(class, linker, code),
+            Self::Filter(kind) => {
+                if linker.classes.target_release() == 8
+                    && let Some(retain) = kind
+                {
+                    let op = if retain {
+                        abstract_methods::Bulk::Retain
+                    } else {
+                        abstract_methods::Bulk::Remove
+                    };
+                    return abstract_methods::Method::Bulk(op).emit(class, linker, code);
+                }
+                return super::bulk::emit_removal_root(
+                    class,
+                    Helper::VectorFilter(kind),
+                    linker,
+                    code,
+                );
+            }
+            Self::SubList => {
+                let root = linker
+                    .classes
+                    .load_builtin(Builtin::Collections(AbstractList));
+                let locals = abstract_sublist::create(class, root, false, linker, &mut code)?;
+                let view =
+                    linker.builtin_instance(Builtin::Collections(SynchronizedRandomAccessList));
+                code.extend([W::LocalGet(0), W::RefNull(NULL_REF), W::StructNew(view)]);
+                locals
+            }
+            Self::RemoveRange => return super::bulk::remove_range(class, true, linker, code),
             Self::Iterator(indexed) => traversal::iterator(layout, indexed, linker, &mut code)?,
             Self::Enumeration => {
                 let enumeration = linker.builtin_instance(Builtin::Collections(VectorEnumeration));

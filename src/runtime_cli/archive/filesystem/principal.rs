@@ -27,15 +27,7 @@ pub(super) fn link<T: 'static>(
             Ok(match id {
                 Some(id) => (id, 1),
                 None => {
-                    let disclose = release < 25
-                        || state
-                            .properties
-                            .get("jdk.includeInExceptions")
-                            .is_some_and(|value| {
-                                value
-                                    .split(',')
-                                    .any(|part| part.trim().eq_ignore_ascii_case("userInfo"))
-                            });
+                    let disclose = release < 25 || state.exception_details().user;
                     (i32::from(disclose), 0)
                 }
             })

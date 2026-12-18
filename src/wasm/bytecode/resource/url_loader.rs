@@ -20,6 +20,7 @@ const SECURE: Builtin = Builtin::SecureClassLoader;
 const LOADER: Builtin = Builtin::UrlClassLoader;
 const URLS: &str = "[Ljava/net/URL;";
 const GET_URLS: &str = "()[Ljava/net/URL;";
+const URL_PARENT: &str = "([Ljava/net/URL;Ljava/lang/ClassLoader;)V";
 const PARENT: &str = "(Ljava/lang/ClassLoader;)V";
 const NAMED_PARENT: &str = "(Ljava/lang/String;Ljava/lang/ClassLoader;)V";
 const STRING: &str = "()Ljava/lang/String;";
@@ -30,6 +31,7 @@ const LIST: Builtin = Builtin::Collections(collections::Class::ArrayList);
 const BASE: u32 = (super::LOADER_FIELDS.len() + SECURE_FIELDS.len()) as u32;
 const URL_PATH: u32 = BASE;
 const CLOSED: u32 = BASE + 1;
+pub(super) const EXPLODED_ROOT: u32 = BASE + FIELDS.len() as u32;
 const JAR_HANDLER: u32 = BASE + 3;
 
 pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
@@ -38,11 +40,13 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32
 pub(in crate::wasm::bytecode) enum Method {
     SecureInit(u8),
     Init(u8),
+    BootInit(u32),
     InitWithFactory(bool),
     Factory(bool),
     Urls,
     Add,
     Close,
+    ClearBootCache,
     Find(bool),
     FindClass,
     ResourceStream,
@@ -56,11 +60,19 @@ impl Method {
         (SECURE, "<init>", PARENT, Self::SecureInit(1)),
         (SECURE, "<init>", NAMED_PARENT, Self::SecureInit(2)),
         (LOADER, "<init>", "([Ljava/net/URL;)V", Self::Init(0)),
+        (LOADER, "<init>", URL_PARENT, Self::Init(1)),
+        (Builtin::BootJarUrlClassLoader, "<init>", URL_PARENT, Self::BootInit(1)),
         (
-            LOADER,
+            Builtin::BootClassLoader,
             "<init>",
-            "([Ljava/net/URL;Ljava/lang/ClassLoader;)V",
-            Self::Init(1),
+            "(Z[Ljava/net/URL;Ljava/lang/ClassLoader;)V",
+            Self::BootInit(2),
+        ),
+        (
+            Builtin::BootClassLoader,
+            "<init>",
+            "(ZLorg/springframework/boot/loader/launch/Archive;[Ljava/net/URL;Ljava/lang/ClassLoader;)V",
+            Self::BootInit(3),
         ),
         (
             LOADER,
@@ -101,6 +113,10 @@ impl Method {
         (LOADER, "getURLs", GET_URLS, Self::Urls),
         (LOADER, "addURL", "(Ljava/net/URL;)V", Self::Add),
         (LOADER, "close", "()V", Self::Close),
+        (Builtin::BootJarUrlClassLoader, "clearCache", "()V", Self::ClearBootCache),
+        (Builtin::BootJarUrlClassLoader, "close", "()V", Self::Close),
+        (Builtin::BootJarUrlClassLoader, "findResource", RESOURCE, Self::Find(false)),
+        (Builtin::BootJarUrlClassLoader, "findResources", RESOURCES, Self::Find(true)),
         (LOADER, "findResource", RESOURCE, Self::Find(false)),
         (LOADER, "findResources", RESOURCES, Self::Find(true)),
         (LOADER, "findClass", class_file::CLASS, Self::FindClass),
@@ -183,6 +199,24 @@ impl Method {
                 security::initialize(class, u32::from(arguments) + 1, linker, code)?;
                 Ok(vec![PAYLOAD])
             }
+            Self::BootInit(urls) => {
+                // The Boot constructors pass the caller's URLs and parent to
+                // URLClassLoader. These instances never acquire the prelinked
+                // application scope reserved for the launcher's singleton.
+                let ctor = constructor(class, LOADER, URL_PARENT, class, linker)?;
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(urls),
+                    W::LocalGet(urls + 1),
+                    W::Call(ctor),
+                ]);
+                if urls == 3 {
+                    code.extend([W::LocalGet(1), W::If(BlockType::Empty)]);
+                    store(class, EXPLODED_ROOT, W::LocalGet(2), code);
+                    code.push(W::End);
+                }
+                Ok(Vec::new())
+            }
             Self::Init(arguments) => construct(class, arguments, false, linker, code),
             Self::InitWithFactory(named) => {
                 construct(class, if named { 2 } else { 1 }, true, linker, code)
@@ -226,8 +260,32 @@ impl Method {
             }
             Self::Add => add(class, linker, code),
             Self::Close => archive_streams::close(class, linker, code),
+            Self::ClearBootCache => {
+                code.push(W::Call(linker.import(Import::BootJarCacheClear)));
+                Ok(Vec::new())
+            }
             Self::ResourceStream => archive_streams::get(class, linker, code),
-            Self::Find(many) => resource_cursor::create(class, many, None, linker, code),
+            Self::Find(many) => {
+                // Only the launcher-created loader searches the entire
+                // deployment. Child loaders must respect their own URL paths.
+                if linker.classes.separate_application_loader() {
+                    let lookup = if many { Lookup::All } else { Lookup::Url };
+                    field(class, LOADER_SCOPE, 0, code);
+                    code.extend([
+                        W::I32Const(i32::from(APPLICATION)),
+                        W::I32Eq,
+                        W::If(BlockType::Empty),
+                        W::LocalGet(1),
+                        W::RefNull(NULL_REF),
+                        W::I32Const(i32::from(APPLICATION_LOCAL)),
+                        W::I32Const(0),
+                        W::Call(linker.resources(lookup)),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                resource_cursor::create(class, many, None, linker, code)
+            }
             Self::Cursor(method) => method.emit(class, linker, code),
             Self::FindClass => class_file::find(class, linker, code),
             Self::Security(method) => method.emit(class, linker, code),

@@ -28,6 +28,16 @@ echo '<web-app version="6.1"/>' >"$work/app/WEB-INF/web.xml"
 echo '<%@ page info="first" %><%@ include file="WEB-INF/info.jspf" %>' >"$work/app/index.jsp"
 echo '<%@ page info="second" %>' >"$work/app/WEB-INF/info.jspf"
 reject 'conflicting page info'
+echo '<%@ page buffer="none" autoFlush="false" %>' >"$work/app/index.jsp"
+reject 'buffer=none requires autoFlush=true'
+echo '<%@ page buffer="1mb" %>' >"$work/app/index.jsp"
+reject 'invalid JSP buffer size'
+echo '<%@ page buffer="2097152kb" %>' >"$work/app/index.jsp"
+reject 'invalid JSP buffer size'
+echo '<%@ page buffer="1kb" %><%@ page buffer="2kb" %>' >"$work/app/index.jsp"
+reject 'conflicting JSP buffer'
+echo '<%@ page autoFlush="false" %><%@ page autoFlush="true" %>' >"$work/app/index.jsp"
+reject 'conflicting autoFlush'
 echo '<%@ page errorPage="${param.page}" %>' >"$work/app/index.jsp"
 reject 'expected static errorPage'
 echo '<%@ page isErrorPage="true" %><%@ page isErrorPage="false" %>' >"$work/app/index.jsp"
@@ -48,8 +58,12 @@ JSP
 reject '/index.jsp:2: missing JSP resource /WEB-INF/part.jspf'
 echo '<%@ include file="../index.jsp" %>' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:1: cyclic JSP include /index.jsp'
+echo '<web-app version="6.1"><jsp-config><jsp-property-group><url-pattern>*.jsp</url-pattern><scripting-invalid>true</scripting-invalid></jsp-property-group></jsp-config></web-app>' >"$work/app/WEB-INF/web.xml"
 printf 'line 1\nline 2\n<%%= 1 %%>\n' >"$work/app/WEB-INF/part.jspf"
-reject '/WEB-INF/part.jspf:3: unsupported JSP'
+reject '/WEB-INF/part.jspf:3: JSP scripting disabled'
+echo '<web-app version="6.1"/>' >"$work/app/WEB-INF/web.xml"
+printf 'line 1\nline 2\n<%%= 1' >"$work/app/WEB-INF/part.jspf"
+reject '/WEB-INF/part.jspf:3: unclosed JSP scripting element'
 printf 'line 1\nline 2\n${unknown.foo..bar}\n' >"$work/app/WEB-INF/part.jspf"
 reject '/WEB-INF/part.jspf:3: unsupported EL'
 echo '<%@ include file="../../secret" %>' >"$work/app/WEB-INF/part.jspf"
@@ -137,6 +151,30 @@ reject_tag() {
     printf '<%%@ taglib prefix="c" uri="jakarta.tags.core" %%>\n%s\n' "$1" >"$work/app/invalid.jsp"
     reject "/invalid.jsp:2: $2"
 }
+cp tests/fixtures/pageFunctions.tld "$work/app/WEB-INF/"
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %>${app:missing(1)}' 'TLD function missing expects 0 arguments'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %>${app:unknown()}' 'unknown TLD function unknown'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/absent.tld" %>' 'missing JSP tag library /WEB-INF/absent.tld'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:greet/>' 'missing greet attribute text'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:greet text="x" bad="y"/>' 'unsupported greet attribute bad'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:greet text="x">body</app:greet>' 'expected empty custom tag app:greet'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:greet text="first"><jsp:attribute name="text">second</jsp:attribute></app:greet>' 'duplicate jsp:attribute text'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat><jsp:body>one</jsp:body>two</app:repeat>' 'unexpected content alongside jsp:attribute or jsp:body'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat><jsp:body/><jsp:attribute name="skip">true</jsp:attribute></app:repeat>' 'unexpected jsp:attribute after jsp:body'
+cp -R tests/fixtures/jsp-files/WEB-INF/tags "$work/app/WEB-INF/"
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/other" %>' 'invalid JSP tag directory'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:absent/>' 'missing tag file'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:card/>' 'missing card attribute label'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:badge name="x" extra="y"/>' 'unsupported badge attribute extra'
+reject_tag '<jsp:doBody/>' 'unsupported JSP action doBody'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:panel title="text"/>' 'fragment title requires jsp:attribute'
+reject_tag '<%@ taglib prefix="app" uri="/WEB-INF/pageFunctions.tld" %><app:repeat header="text"/>' 'fragment header requires jsp:attribute'
+reject_tag '<%@ taglib prefix="w" tagdir="/WEB-INF/tags" %><w:vars key="${param.key}"/>' 'expected static attribute key'
+reject_tag '<jsp:useBean class="fixture.PageBean"/>' 'missing jsp:useBean id'
+reject_tag '<jsp:useBean id="item"/>' 'missing jsp:useBean class or type'
+reject_tag '<jsp:useBean id="item" class="fixture.PageBean"/><jsp:useBean id="item" type="fixture.PageBean"/>' 'duplicate jsp:useBean id item'
+reject_tag '<jsp:setProperty name="item" property="label" param="p" value="x"/>' 'unsupported jsp:setProperty attribute'
+reject_tag '<jsp:getProperty name="item" property="label">x</jsp:getProperty>' 'unexpected JSP property body'
 reject_tag '<jsp:include page="/foo"><jsp:param name="a"/></jsp:include>' 'missing jsp:param value'
 reject_tag '<jsp:forward page="/foo"><jsp:param value="a"/></jsp:forward>' 'missing jsp:param name'
 reject_tag '<jsp:include page="/foo"><jsp:param name="${param.key}" value="a"/></jsp:include>' 'expected static jsp:param name'
@@ -198,7 +236,7 @@ reject_xml_tag '<c:out xmlns:f="jakarta.tags.functions" value="${f:trim(param.q)
 reject_xml_tag '<jsp:text><c:out value="text"/></jsp:text>' 'unexpected element inside jsp:text'
 reject_xml_tag '<jsp:output doctype-root-element="html"/>' 'missing doctype-system'
 reject_xml_tag '<jsp:output omit-xml-declaration="no"/><jsp:output omit-xml-declaration="yes"/>' 'conflicting omit-xml-declaration'
-reject_xml_tag '<div><x:item xmlns:x="urn:jsptagdir:/WEB-INF/tags"/></div>' 'unsupported tag library'
+reject_xml_tag '<div><x:item xmlns:x="urn:jsptagdir:/WEB-INF/tags"/></div>' 'missing tag file'
 reject_xml_tag '<p title="${param.q"/>' 'unclosed EL expression'
 reject_xml_tag '<jsp:element/>' 'missing jsp:element name'
 reject_xml_tag '<jsp:attribute name="x"/>' 'requires an enclosing jsp:element'

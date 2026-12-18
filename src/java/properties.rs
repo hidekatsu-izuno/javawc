@@ -6,7 +6,11 @@ const BACKSLASH: u16 = 92;
 // These defaults are available both before linking a PropertiesLauncher
 // deployment and when the application reads System.getProperties().
 pub const PLATFORM_LINE_SEPARATOR: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+// A virtual account keeps system properties and network authentication
+// independent of the account running the host process.
+pub const GUEST_USER: &str = "javawc";
 pub const PROFILE_KEYS: &[&str] = &[
+    "user.name",
     "java.version",
     "java.specification.version",
     "java.vm.specification.version",
@@ -28,6 +32,7 @@ pub const PROFILE_KEYS: &[&str] = &[
 
 pub fn profile_value(name: &str, release: i32) -> Option<String> {
     Some(match name {
+        "user.name" => GUEST_USER.into(),
         "java.version" | "java.specification.version" | "java.vm.specification.version" if release == 8 => {
             "1.8".into()
         }

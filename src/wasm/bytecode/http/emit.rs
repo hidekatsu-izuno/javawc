@@ -1414,7 +1414,8 @@ fn send<R: Read + Seek>(
                 | abi::HTTP_REPLAY_EMPTY_HEAD
                 | abi::HTTP_OBSERVE_CHUNK_CONTROL
                 | abi::HTTP_RETRY_CONNECT
-                | abi::HTTP_RETRY_UNPROCESSED,
+                | abi::HTTP_RETRY_UNPROCESSED
+                | abi::HTTP_REPORT_EARLY_UPGRADE,
         ),
         W::I32Or,
     ]);
@@ -1613,7 +1614,7 @@ pub(in crate::wasm::bytecode) fn request_timeout<R: Read + Seek>(
     exceptions::new_throwable(timeout, W::RefNull(NULL_REF), W::Call(detail), false)
 }
 
-pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 11] = [
+pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 12] = [
     abi::HTTP_CONNECT_REFUSED,
     abi::HTTP_CONNECT_CLOSED,
     abi::HTTP_CONNECT_RETRY_LIMIT,
@@ -1625,6 +1626,7 @@ pub(in crate::wasm::bytecode) const EXCHANGE_FAILURES: [i32; 11] = [
     abi::HTTP_INVALID_ENDPOINT,
     abi::HTTP_UNPROCESSED,
     abi::HTTP_UNPROCESSED_RETRY_LIMIT,
+    abi::HTTP_EARLY_UPGRADE,
 ];
 
 pub(super) fn unprocessed<R: Read + Seek>(linker: &mut Linker<R>) -> [W<'static>; 6] {
@@ -1639,6 +1641,17 @@ pub(in crate::wasm::bytecode) fn exchange_failure<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    if status == abi::HTTP_EARLY_UPGRADE {
+        let io = linker.exception(Builtin::IOException);
+        let detail = concat::word("Unable to handle 101 while waiting for 100", linker);
+        code.extend(exceptions::new_throwable(
+            io,
+            W::RefNull(NULL_REF),
+            W::Call(detail),
+            false,
+        ));
+        return Ok(());
+    }
     if matches!(
         status,
         abi::HTTP_UNPROCESSED | abi::HTTP_UNPROCESSED_RETRY_LIMIT

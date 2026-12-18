@@ -185,17 +185,15 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
         .iter()
         .any(|method| method.name == "<init>" && method.descriptor == descriptor)
     {
-        allocation::creation_message(
+        allocation::invalid_class(
             wire,
             0,
-            "record canonical constructor not found",
-            INSTANCE,
+            null(),
+            W::Call(concat::word(
+                "record canonical constructor not found",
+                linker,
+            )),
             linker,
-            &mut code,
-        );
-        exceptions::throw_new_with_message(
-            linker.exception(INVALID_CLASS),
-            W::LocalGet(INSTANCE),
             &mut code,
         );
         code.push(W::End);

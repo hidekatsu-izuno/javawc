@@ -691,6 +691,8 @@ pub const UNBOX_ARGUMENT: &str = "javawc.unbox-defined-argument";
 pub const REMAP_SERVLET: i32 = 1;
 pub const INSTANCE_MEMBERS: i32 = 2;
 pub const HIDDEN: i32 = 4;
+// The prepare-defined-class ABI expects a non-null array even on invalid input.
+pub const NULL_CLASS_BYTES: i32 = 8;
 // Hidden classes have no canonical name. This slot holds a nest host, or a
 // two-element array when the hidden class also has class data.
 pub const MIRROR_CANONICAL_NAME: u32 = 16;
@@ -700,6 +702,8 @@ pub const FORMAT: i32 = 1;
 pub const VERSION: i32 = 2;
 pub const WRONG_NAME: i32 = 3;
 pub const PROHIBITED: i32 = 4;
+pub const NULL_INPUT: i32 = 5;
+pub const BAD_REGION: i32 = 6;
 pub const BAD_ARGUMENT: i32 = 1;
 pub(crate) const RECORD_CLASS_KIND: i32 = 1;
 pub const SEALED_CLASS_KIND: i32 = 2;
@@ -707,6 +711,19 @@ pub(crate) const MEMBER_CLASS_KIND: i32 = 4;
 pub(crate) const LOCAL_CLASS_KIND: i32 = 8;
 pub(crate) const ANONYMOUS_CLASS_KIND: i32 = 16;
 pub const HIDDEN_CLASS_KIND: i32 = 32;
+// The runtime proxy callback also receives the offending class and loader.
+#[repr(i32)]
+#[derive(Clone, Copy)]
+pub enum ProxyRejection {
+    Argument = 0,
+    Access = 1,
+    NotInterface = 2,
+    Duplicate = 3,
+    Hidden = 4,
+    Sealed = 5,
+    Invisible = 6,
+}
+
 pub const PROXY_CLASS_KIND: i32 = 64;
 pub const UNLINKED: i32 = 2;
 pub const INSTANTIATION: i32 = 3;
@@ -919,6 +936,11 @@ pub fn archive_global_export(key: &[u8; 32], field: &str) -> String {
     format!("javawc.class-state/{}/{field}", binding_member(key))
 }
 
+/// The suffix identifies a definition, even when several share the same bytes.
+pub(crate) fn hidden_binary_name(internal: &str, id: i32) -> String {
+    format!("{}/0x{id:x}", internal.replace('/', "."))
+}
+
 /// HotSpot 11 reports the classfile name before the requested internal name.
 pub fn wrong_name_message(target: JavaVersion, requested: &str, declared: &str) -> String {
     if target == JavaVersion::Java11 {
@@ -1038,7 +1060,7 @@ impl Class {
     }
 
     pub fn hidden_name(&self, id: i32) -> String {
-        format!("{}/0x{id:x}", self.name().replace('/', "."))
+        hidden_binary_name(self.name(), id)
     }
 
     pub fn is_enum(&self) -> bool {

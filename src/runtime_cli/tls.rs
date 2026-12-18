@@ -24,6 +24,7 @@ unsafe extern "C" {
     fn SSL_clear_options(ssl: *mut ffi::SSL, options: OptionBits) -> OptionBits;
 }
 
+mod algorithms;
 pub(super) mod alpn;
 mod exporter;
 pub(super) mod identity;
@@ -33,12 +34,13 @@ mod options;
 mod resumption;
 mod session;
 pub(super) mod verification;
+pub(super) use algorithms::HandshakeAlgorithms;
 pub(super) use exporter::ExportError;
 pub(super) use identity::Identity;
-pub(super) use metadata::prepare as prepare_metadata;
-pub(super) use metadata::{ServerName, ascii_host};
+pub(super) use metadata::{ServerName, ascii_host, shares};
+pub(super) use metadata::{peer_key, prepare as prepare_metadata, track_exchange};
 pub(super) use options::{ApplicationProtocols, CipherSuites};
-pub(super) use resumption::{prepare_client, prepare_server};
+pub(super) use resumption::{prepare_client, prepare_server, require_resumption};
 pub(super) use session::{Session, SessionContext, SessionContexts};
 
 pub(super) fn context(protocols: i32) -> Result<SslContext, ErrorStack> {
@@ -353,6 +355,14 @@ pub(super) enum SniMode {
     Jsse,
     HttpClient,
     Platform,
+}
+
+pub(super) fn requires_peer_key(ssl: &SslRef) -> bool {
+    let (version, cipher) = session_names(ssl);
+    !ssl.session_reused()
+        && (version == "TLSv1.3"
+            || cipher.starts_with("TLS_DHE_")
+            || cipher.starts_with("TLS_ECDHE_"))
 }
 
 pub(super) fn session_names(ssl: &SslRef) -> (&'static str, &'static str) {

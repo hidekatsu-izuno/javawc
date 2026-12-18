@@ -287,6 +287,10 @@ fn bootstrap<R: Read + Seek>(name: &str, l: &mut Linker<R>, c: &mut Vec<W<'stati
 
 // DynamicConstantDesc's last field distinguishes null (-1), booleans
 // (0 and 1) and disjoint ranges for explicit casts of an integer argument.
+// Array-backed descriptors reuse the cached text slot for their arguments.
+// Their concrete class provides toString and resolution.
+pub(in crate::wasm::bytecode) const ARRAY_ARGUMENTS: i32 = -2;
+const ARRAYS: Builtin = Builtin::Streams(super::super::streams::Class::Arrays);
 const CHAR_BASE: i32 = 2;
 const SHORT_BASE: i32 = CHAR_BASE + 65536;
 const BYTE_BASE: i32 = SHORT_BASE + 65536;
@@ -533,7 +537,34 @@ fn descriptor_equals<R: Read + Seek>(
             c.push(W::I32And);
         }
     }
-    c.extend([W::Else, W::I32Const(0), W::End]);
+    c.extend([
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
+    // Only read an argument array after both tags have matched.
+    field(receiver, 4, 0, c);
+    c.extend([
+        W::I32Const(ARRAY_ARGUMENTS),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    field(receiver, 3, 0, c);
+    field(receiver, 3, 1, c);
+    c.extend([
+        W::Call(static_call(
+            receiver,
+            ARRAYS,
+            "equals",
+            "([Ljava/lang/Object;[Ljava/lang/Object;)Z",
+            l,
+        )?),
+        W::Return,
+        W::End,
+    ]);
+    c.extend([W::I32Const(1), W::Else, W::I32Const(0), W::End]);
     Ok(())
 }
 
@@ -543,6 +574,43 @@ pub(super) fn value<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let mut locals = vec![];
+    if matches!(
+        name,
+        "descriptorHash" | "bootstrapArgs" | "bootstrapArgsList"
+    ) {
+        field(receiver, 4, 0, c);
+        c.extend([
+            W::I32Const(ARRAY_ARGUMENTS),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        field(receiver, 3, 0, c);
+        match name {
+            "descriptorHash" => c.push(W::Call(static_call(
+                receiver,
+                ARRAYS,
+                "hashCode",
+                "([Ljava/lang/Object;)I",
+                l,
+            )?)),
+            "bootstrapArgsList" => c.push(W::Call(static_call(
+                receiver,
+                Builtin::Collections(Collection::List),
+                "of",
+                "([Ljava/lang/Object;)Ljava/util/List;",
+                l,
+            )?)),
+            _ => {
+                let array = l.classes.load("[Ljava/lang/constant/ConstantDesc;")?;
+                c.push(W::LocalSet(1));
+                super::super::crypto::clone_array(array, 1, 2, 3, false, c);
+                c.push(W::LocalGet(2));
+                locals = vec![PAYLOAD, PAYLOAD, ValType::I32];
+            }
+        }
+        c.extend([W::Return, W::End]);
+    }
     match name {
         "enumOf" => enum_factory(l, c)?,
         "enumResolve" => {
@@ -661,7 +729,7 @@ pub(super) fn value<R: Read + Seek>(
         }
         _ => unreachable!(),
     }
-    Ok(vec![])
+    Ok(locals)
 }
 
 // Only the two platform owners are possible. Retain that information through
@@ -706,4 +774,68 @@ fn resolve_handle<R: Read + Seek>(
     }
     c.push(W::Call(find));
     Ok(())
+}
+
+pub(super) const BOOTSTRAP_FACTORY: &str = "(Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
+
+// Build one complete parameter vector and delegate to the same validators as
+// explicit MethodTypeDesc.of and MethodHandleDesc.ofMethod calls.
+pub(super) fn factory<R: Read + Seek>(
+    receiver: u32,
+    call_site: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::memberentry;
+    let third = if call_site {
+        "CD_MethodType"
+    } else {
+        "CD_Class"
+    };
+    let array = l.classes.load("[Ljava/lang/constant/ClassDesc;")?;
+    nonnull(3, l, c);
+    c.extend([
+        W::LocalGet(3),
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(4),
+        W::I32Const(3),
+        W::I32Add,
+        W::ArrayNewDefault(array),
+        W::LocalSet(5),
+    ]);
+    for (index, name) in ["CD_MethodHandles_Lookup", "CD_String", third]
+        .iter()
+        .enumerate()
+    {
+        c.extend([
+            W::LocalGet(5),
+            cast(array),
+            W::I32Const(index as i32),
+            W::GlobalGet(l.object_constant(OWNER, name).index),
+            W::ArraySet(array),
+        ]);
+    }
+    let kind = l.object_constant(handles::KIND, "STATIC");
+    c.extend([
+        W::LocalGet(5),
+        cast(array),
+        W::I32Const(3),
+        W::LocalGet(3),
+        cast(array),
+        W::I32Const(0),
+        W::LocalGet(4),
+        W::ArrayCopy { array_type_index_dst: array, array_type_index_src: array },
+        W::Call(l.initialize(kind.owner)),
+        W::GlobalGet(kind.index),
+        W::LocalGet(0),
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::LocalGet(5),
+        W::Call(static_call(receiver, MethodTypeDesc.builtin(), "of",
+            "(Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;", l)?),
+        W::Call(static_call(receiver, Builtin::MemberEntry(memberentry::Class::MethodHandleDesc),
+            "ofMethod", memberentry::METHOD_FACTORY, l)?),
+    ]);
+    Ok(vec![ValType::I32, PAYLOAD])
 }

@@ -23,7 +23,95 @@ public class JmxMetadataProbe {
                 new ImmutableDescriptor("unit=items"));
     }
 
-    public static void main(String[] args) {
+    public enum Scale {
+        SHORT, LONG;
+        public String toString() { return "custom"; }
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Units {
+        @DescriptorKey("units") String value();
+        @DescriptorKey("kind") Class<?> kind() default Integer.class;
+        @DescriptorKey("types") Class<?>[] types() default {int.class, String[].class};
+        @DescriptorKey("scales") Scale[] scales() default {Scale.LONG, Scale.SHORT};
+        @DescriptorKey("empty") Scale[] empty() default {};
+    }
+
+    public @interface Nested {}
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Single {
+        @DescriptorKey("nested") Nested value();
+    }
+
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    public @interface Multiple {
+        @DescriptorKey("nested") Nested[] value();
+    }
+
+    @Single(@Nested) public void single() {}
+    @Multiple({@Nested}) public void multiple() {}
+    @Multiple({}) public void empty() {}
+
+    @Units("ms") public JmxMetadataProbe() {}
+    public JmxMetadataProbe(@Units("bytes") long size, String label) {}
+    @Units("operation") public void measure(@Units("seconds") int time, String label,
+                                            @Units("items") long count) {}
+    @Units("ms") public int getTime() { return 0; }
+    @Units("ms") public void setTime(int time) {}
+    @Units("seconds") public void setSeconds(int time) {}
+
+    private static void fields(MBeanFeatureInfo feature) {
+        Descriptor d = feature.getDescriptor();
+        System.out.println(d.getFieldValue("UNITS") + "/" + d.getFieldValue("kind"));
+        String[] types = (String[]) d.getFieldValue("types");
+        String[] scales = (String[]) d.getFieldValue("scales");
+        System.out.println(types[0] + "/" + types[1] + "/" + scales[0] + "/" + scales[1]
+                + "/" + ((String[]) d.getFieldValue("empty")).length);
+    }
+
+    public static void main(String[] args) throws Exception {
+        class Captured {
+            public Captured(@Units("ms") int time) { System.out.println(args.length); }
+        }
+        try {
+            new MBeanConstructorInfo("", Captured.class.getDeclaredConstructors()[0]);
+            System.out.println("complete parameter rows");
+        } catch (ArrayIndexOutOfBoundsException expected) {
+            System.out.println("missing parameter row");
+        }
+        Class<JmxMetadataProbe> type = JmxMetadataProbe.class;
+        for (String name : new String[]{"single", "multiple"}) {
+            try {
+                new MBeanOperationInfo("", type.getMethod(name));
+                throw new AssertionError("nested descriptor accepted");
+            } catch (IllegalArgumentException expected) {
+                System.out.println(expected.getMessage());
+            }
+        }
+        Descriptor empty = new MBeanOperationInfo("", type.getMethod("empty")).getDescriptor();
+        System.out.println(((String[]) empty.getFieldValue("nested")).length);
+        java.lang.reflect.Method get = type.getMethod("getTime");
+        MBeanParameterInfo[] ctor = new MBeanConstructorInfo("",
+                type.getConstructor(long.class, String.class)).getSignature();
+        fields(ctor[0]);
+        System.out.println(ctor[1].getDescriptor().getFieldNames().length);
+        MBeanOperationInfo op = new MBeanOperationInfo("",
+                type.getMethod("measure", int.class, String.class, long.class));
+        fields(op);
+        MBeanParameterInfo[] params = op.getSignature();
+        fields(params[0]);
+        System.out.println(params[1].getDescriptor().getFieldNames().length);
+        fields(params[2]);
+        fields(new MBeanConstructorInfo("", type.getConstructor()));
+        fields(new MBeanOperationInfo("", get));
+        fields(new MBeanAttributeInfo("Time", "", get, type.getMethod("setTime", int.class)));
+        try {
+            new MBeanAttributeInfo("Time", "", get, type.getMethod("setSeconds", int.class));
+            throw new AssertionError("conflicting descriptors accepted");
+        } catch (IllegalArgumentException expected) {
+            System.out.println("conflict");
+        }
         MBeanInfo a = bean(0);
         MBeanInfo b = bean(0);
         check(a, b, bean(1));

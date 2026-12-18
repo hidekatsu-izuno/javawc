@@ -310,6 +310,7 @@ fn build<R: Read + Seek>(
     }
     linker.future_support(stages::Support::WebSocketEvent);
     linker.http_upload(upload::Support::TlsEngine);
+    linker.http_upload(upload::Support::TlsConstraints);
     linker.http_upload(upload::Support::TlsTask);
     linker.http_upload(upload::Support::Proxy);
     if linker.classes.shared_builtin_state() {

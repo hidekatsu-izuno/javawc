@@ -5,6 +5,7 @@ use crate::wasm::bytecode::documents::nonnull;
 use wasm_encoder::RefType;
 
 use super::*;
+use crate::wasm::bytecode::monitor;
 
 const SPLIT: &str = "()Ljava/util/Spliterator;";
 const ARRAY_LIST_SPLIT: &str = "()Ljava/util/ArrayList$ArrayListSpliterator;";
@@ -15,6 +16,9 @@ const OWNER: u32 = 0;
 const INDEX: u32 = 1;
 const FENCE: u32 = 2;
 const EXPECTED: u32 = 3;
+const BOUND_ARRAY: u32 = 4;
+pub(in crate::wasm::bytecode::collections) const VECTOR_SPLIT_FIELDS: &[ValType] =
+    &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32, PAYLOAD];
 
 pub(in crate::wasm::bytecode::collections) const FIELDS: &[ValType] =
     &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
@@ -32,15 +36,16 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
-        (ArrayList | ArrayListSubList, "spliterator", SPLIT) => Self::Create(class == ArrayListSubList),
-        (ArrayListSpliterator | ArrayListSubListSpliterator, "tryAdvance", ADVANCE) => Self::Advance(class == ArrayListSubListSpliterator),
-        (ArrayListSpliterator | ArrayListSubListSpliterator, "forEachRemaining", EACH) => Self::Each(class == ArrayListSubListSpliterator),
-        (ArrayListSpliterator | ArrayListSubListSpliterator, "estimateSize", "()J") => Self::Estimate(class == ArrayListSubListSpliterator),
+        (Vector | ArrayList | ArrayListSubList, "spliterator", SPLIT) => Self::Create(class == ArrayListSubList),
+        (VectorSpliterator | ArrayListSpliterator | ArrayListSubListSpliterator, "tryAdvance", ADVANCE) => Self::Advance(class == ArrayListSubListSpliterator),
+        (VectorSpliterator | ArrayListSpliterator | ArrayListSubListSpliterator, "forEachRemaining", EACH) => Self::Each(class == ArrayListSubListSpliterator),
+        (VectorSpliterator | ArrayListSpliterator | ArrayListSubListSpliterator, "estimateSize", "()J") => Self::Estimate(class == ArrayListSubListSpliterator),
+        (VectorSpliterator,"trySplit",SPLIT) => Self::Split {view:false,bridge:false},
         (ArrayListSpliterator | ArrayListSubListSpliterator, "trySplit", SPLIT | ARRAY_LIST_SPLIT) => Self::Split {
             view: class == ArrayListSubListSpliterator,
             bridge: descriptor == SPLIT,
         },
-        (ArrayListSpliterator | ArrayListSubListSpliterator, "characteristics", "()I") => Self::Characteristics,
+        (VectorSpliterator | ArrayListSpliterator | ArrayListSubListSpliterator, "characteristics", "()I") => Self::Characteristics,
     }
 
     pub(super) fn access(self) -> u16 {
@@ -57,7 +62,15 @@ impl Method {
         linker: &mut Linker<R>,
         mut code: Vec<W<'static>>,
     ) -> Result<Body> {
-        let root = linker.classes.load_builtin(Builtin::Collections(ArrayList));
+        let vector = matches!(
+            linker.classes.builtin(class),
+            Some(Builtin::Collections(Vector | VectorSpliterator))
+        );
+        let root = linker.classes.load_builtin(Builtin::Collections(if vector {
+            Vector
+        } else {
+            ArrayList
+        }));
         let view = match self {
             Self::Create(view)
             | Self::Advance(view)
@@ -71,6 +84,7 @@ impl Method {
         };
         let cursor = Cursor {
             class,
+            vector,
             root,
             view: view.then(|| {
                 linker
@@ -86,7 +100,7 @@ impl Method {
             Self::Advance(_) => advance(cursor, linker, &mut code)?,
             Self::Each(_) => each(cursor, linker, &mut code)?,
             Self::Estimate(_) => {
-                cursor.bind(1, &mut code);
+                cursor.bind(1, linker, &mut code);
                 code.push(W::LocalGet(1));
                 code.extend(get(class, INDEX, 0));
                 code.extend([W::I32Sub, W::I64ExtendI32S]);
@@ -132,6 +146,10 @@ fn create<R: Read + Seek>(
             W::I32Const(0),
         ]);
     }
+    if linker.classes.builtin(class) == Some(Builtin::Collections(Vector)) {
+        kind = VectorSpliterator;
+        code.push(W::RefNull(NULL_REF));
+    }
     code.push(W::StructNew(
         linker.builtin_instance(Builtin::Collections(kind)),
     ));
@@ -139,13 +157,14 @@ fn create<R: Read + Seek>(
 
 #[derive(Clone, Copy)]
 struct Cursor {
+    vector: bool,
     class: u32,
     root: u32,
     view: Option<u32>,
 }
 
 impl Cursor {
-    fn bind(self, fence: u32, code: &mut Vec<W<'static>>) {
+    fn bind<R: Read + Seek>(self, fence: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
         code.extend(get(self.class, FENCE, 0));
         code.extend([
             W::LocalTee(fence),
@@ -153,12 +172,26 @@ impl Cursor {
             W::I32LtS,
             W::If(BlockType::Empty),
         ]);
+        // Capture Vector's backing array and bounds under its monitor. User
+        // consumers run after releasing it, even when they throw.
+        if self.vector {
+            self.root(code);
+            code.push(W::Call(linker.monitor(monitor::Operation::Enter)));
+            code.extend([W::LocalGet(0), cast(self.class)]);
+            self.owner_field(ELEMENTS, code);
+            code.push(set(self.class, BOUND_ARRAY));
+        }
         code.extend([W::LocalGet(0), cast(self.class)]);
         self.owner_field(MOD_COUNT, code);
         code.push(set(self.class, EXPECTED));
         code.extend([W::LocalGet(0), cast(self.class)]);
         self.range_end(code);
-        code.extend([W::LocalTee(fence), set(self.class, FENCE), W::End]);
+        code.extend([W::LocalTee(fence), set(self.class, FENCE)]);
+        if self.vector {
+            self.root(code);
+            code.push(W::Call(linker.monitor(monitor::Operation::Exit)));
+        }
+        code.push(W::End);
     }
 
     fn range_end(self, code: &mut Vec<W<'static>>) {
@@ -184,8 +217,12 @@ impl Cursor {
     }
 
     fn root_field(self, field: u32, code: &mut Vec<W<'static>>) {
-        self.root(code);
-        read_field(self.root, field, code);
+        if self.vector && field == ELEMENTS {
+            code.extend(get(self.class, BOUND_ARRAY, 0));
+        } else {
+            self.root(code);
+            read_field(self.root, field, code);
+        }
     }
 }
 
@@ -208,7 +245,7 @@ fn split<R: Read + Seek>(
     const LOW: u32 = 2;
     const MIDDLE: u32 = 3;
     let class = cursor.class;
-    cursor.bind(HIGH, code);
+    cursor.bind(HIGH, linker, code);
     code.extend(get(class, INDEX, 0));
     code.extend([
         W::LocalTee(LOW),
@@ -230,8 +267,14 @@ fn split<R: Read + Seek>(
     cursor.root(code);
     code.extend([W::LocalGet(LOW), W::LocalGet(MIDDLE)]);
     code.extend(get(class, EXPECTED, 0));
+    let kind = if cursor.vector {
+        code.extend(get(class, BOUND_ARRAY, 0));
+        VectorSpliterator
+    } else {
+        ArrayListSpliterator
+    };
     code.extend([
-        W::StructNew(linker.builtin_instance(Builtin::Collections(ArrayListSpliterator))),
+        W::StructNew(linker.builtin_instance(Builtin::Collections(kind))),
         W::End,
     ]);
     vec![ValType::I32; 3]
@@ -251,7 +294,7 @@ fn advance<R: Read + Seek>(
     let bounds = linker.exception(Builtin::ArrayIndexOutOfBoundsException);
     let changed = linker.exception(Builtin::ConcurrentModificationException);
     nonnull(1, linker, code);
-    cursor.bind(HIGH, code);
+    cursor.bind(HIGH, linker, code);
     code.extend(get(class, INDEX, 0));
     code.extend([
         W::LocalTee(POSITION),
@@ -303,6 +346,9 @@ fn each<R: Read + Seek>(
     let accept = consumer(linker)?;
     let changed = linker.exception(Builtin::ConcurrentModificationException);
     nonnull(1, linker, code);
+    if cursor.vector {
+        cursor.bind(HIGH, linker, code);
+    }
     cursor.root_field(ELEMENTS, code);
     code.extend([
         W::RefCastNullable(HeapType::Concrete(array)),

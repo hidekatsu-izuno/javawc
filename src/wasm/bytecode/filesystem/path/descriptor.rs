@@ -20,7 +20,7 @@ use crate::{
 
 use super::{Class, cast, channel, random_access};
 
-pub(super) const KIND: Builtin =
+pub(in crate::wasm::bytecode) const KIND: Builtin =
     Builtin::NioPath(Class::Random(random_access::Kind::FileDescriptor));
 pub(super) const CHANNEL: u32 = 0;
 const PARENT: u32 = 1;
@@ -32,6 +32,38 @@ const INPUT: Builtin = Builtin::NioPath(Class::FileInput);
 const OUTPUT: Builtin = Builtin::NioPath(Class::FileOutput);
 const RANDOM: Builtin = Builtin::NioPath(Class::Random(random_access::Kind::RandomFile));
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
+
+/// A guest gets one descriptor per command stream. Subsequent stream and
+/// channel views share the same handle through from_descriptor.
+pub(in crate::wasm::bytecode) fn standard<R: Read + Seek>(
+    name: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    use crate::wasm::archive_runtime::filesystem::output::{READ, WRITE};
+    let (number, mode) = match name {
+        "in" => (0, READ),
+        "out" => (1, WRITE),
+        "err" => (2, WRITE),
+        _ => unreachable!("standard file descriptor"),
+    };
+    let channel =
+        linker.builtin_instance(Builtin::NioPath(Class::Channel(channel::Kind::WasiFile)));
+    let descriptor = linker.builtin_instance(KIND);
+    code.extend([
+        W::I32Const(0),
+        W::I32Const(mode),
+        W::I32Const(number),
+        W::Call(linker.import(Import::NioStandardChannel)),
+        W::RefAsNonNull,
+        W::RefNull(NULL_REF),
+        W::StructNew(channel),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::StructNew(descriptor),
+    ]);
+}
 
 pub(super) fn make<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let descriptor = linker.builtin_instance(KIND);

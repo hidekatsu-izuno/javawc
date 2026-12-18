@@ -1,0 +1,1 @@
+<%@ tag body-content="scriptless" pageEncoding="UTF-8" %><%@ attribute name="label" required="true" %><%@ attribute name="count" type="java.lang.Integer" %><%@ taglib prefix="c" uri="jakarta.tags.core" %>[${label}:${count+1}:${hidden}]<c:set var="hidden" value="inner"/><jsp:doBody var="first"/>(${first})<jsp:doBody/>[${hidden}:${label}]

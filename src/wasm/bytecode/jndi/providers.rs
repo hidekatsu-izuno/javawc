@@ -4,6 +4,21 @@ use super::*;
 const OBJECT_FACTORY: Builtin = Builtin::Naming(Naming::ObjectFactory);
 pub(super) const OBJECT_METHOD: &str = "(Ljava/lang/Object;Ljavax/naming/Name;Ljavax/naming/Context;Ljava/util/Hashtable;)Ljava/lang/Object;";
 
+// JNDI casts factory properties to String before splitting or resolving them.
+// Reject non-string values with a catchable exception before any GC ref.cast.
+pub(super) fn check_property<R: Read + Seek>(
+    slot: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) {
+    let string = l.classes.load_builtin(Builtin::String);
+    c.push(W::LocalGet(slot));
+    l.type_test(string, c);
+    c.extend([W::I32Eqz, W::If(E)]);
+    throw(Builtin::ClassCastException, l, c);
+    c.push(W::End);
+}
+
 fn global<R: Read + Seek>(initial: bool, l: &mut Linker<R>) -> u32 {
     let i = usize::from(initial);
     if let Some(slot) = l.jndi_builders[i] {
@@ -65,6 +80,106 @@ pub(super) fn builder<R: Read + Seek>(
     Ok(())
 }
 
+pub(super) fn url_or_default<R: Read + Seek>(
+    class: u32,
+    desc: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    // A builder owns all names, including those containing a URL scheme.
+    c.extend([
+        W::Block(E),
+        W::GlobalGet(global(true, l)),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::BrIf(0),
+    ]);
+    super::super::documents::nonnull(1, l, c);
+    if desc.starts_with("(Ljavax/") {
+        let name = Builtin::Naming(Naming::Name);
+        c.extend([
+            W::LocalGet(1),
+            W::Call(call(name, "size", "()I", l)?),
+            W::I32Eqz,
+            W::BrIf(0),
+            W::LocalGet(1),
+            W::I32Const(0),
+            W::Call(call(name, "get", "(I)Ljava/lang/String;", l)?),
+            W::LocalSet(1),
+        ]);
+    }
+    let index = call(Builtin::String, "indexOf", "(I)I", l)?;
+    // A missing slash has index -1 and compares greater than any colon
+    // position in the unsigned comparison.
+    c.extend([
+        W::LocalGet(1),
+        W::I32Const(58),
+        W::Call(index),
+        W::LocalTee(2),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(0),
+        W::LocalGet(1),
+        W::I32Const(47),
+        W::Call(index),
+        W::LocalGet(2),
+        W::I32LtU,
+        W::BrIf(0),
+        W::LocalGet(1),
+        W::I32Const(0),
+        W::LocalGet(2),
+        W::Call(call(
+            Builtin::String,
+            "substring",
+            "(II)Ljava/lang/String;",
+            l,
+        )?),
+    ]);
+    field(class, 0, 0, c);
+    c.extend([
+        W::Call(static_call(
+            class,
+            B(Manager),
+            "getURLContext",
+            "(Ljava/lang/String;Ljava/util/Hashtable;)Ljavax/naming/Context;",
+            l,
+        )?),
+        W::LocalTee(1),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(1),
+        W::Return,
+        W::End,
+        W::LocalGet(0),
+        W::Call(default_context(l)?),
+    ]);
+    Ok(vec![ValType::I32])
+}
+
+pub(super) fn copy_environment<R: Read + Seek>(
+    slot: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let table = Builtin::by_name("java/util/Hashtable").unwrap();
+    let id = l.builtin_instance(table);
+    let ctor = constructor(id, table.name(), l)?;
+    c.extend([
+        W::LocalGet(slot),
+        W::RefIsNull,
+        W::If(E),
+        W::StructNewDefault(id),
+        W::LocalTee(slot),
+        W::Call(ctor),
+        W::Else,
+        W::LocalGet(slot),
+        W::Call(call(table, "clone", "()Ljava/lang/Object;", l)?),
+        W::LocalSet(slot),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn emit<R: Read + Seek>(
     owner: Class,
     name: &str,
@@ -95,12 +210,41 @@ pub(super) fn emit<R: Read + Seek>(
                     "()Ljava/lang/Object;",
                     l,
                 )?),
+                W::LocalTee(1),
+                W::RefIsNull,
+                W::If(E),
+                W::LocalGet(0),
+                W::Throw(super::super::exceptions::TAG),
+                W::End,
+                W::LocalGet(1),
+            ]);
+            let context = l.classes.load_builtin(CTX);
+            l.type_test(context, c);
+            c.extend([
+                W::I32Eqz,
+                W::If(E),
+                W::LocalGet(1),
                 W::LocalGet(0),
                 W::Call(call(cpe, "getAltName", "()Ljavax/naming/Name;", l)?),
                 W::LocalGet(0),
                 W::Call(call(cpe, "getAltNameCtx", "()Ljavax/naming/Context;", l)?),
                 W::LocalGet(0),
                 W::Call(call(cpe, "getEnvironment", "()Ljava/util/Hashtable;", l)?),
+                W::LocalSet(1),
+            ]);
+            copy_environment(1, l, c)?;
+            c.extend([
+                W::LocalGet(1),
+                W::Call(word("java.naming.spi.CannotProceedException", l)),
+                W::LocalGet(0),
+                W::Call(call(
+                    Builtin::by_name("java/util/Hashtable").unwrap(),
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::Drop,
+                W::LocalGet(1),
                 W::Call(static_call(
                     class,
                     B(Manager),
@@ -108,7 +252,9 @@ pub(super) fn emit<R: Read + Seek>(
                     OBJECT_METHOD,
                     l,
                 )?),
-                W::LocalTee(1),
+                W::LocalSet(1),
+                W::End,
+                W::LocalGet(1),
             ]);
             let expected = l.classes.load_builtin(if owner == Manager {
                 CTX
@@ -127,58 +273,9 @@ pub(super) fn emit<R: Read + Seek>(
             return Ok(vec![PAYLOAD]);
         }
         "getURLContext" => {
-            // Match the standard prefix.scheme.schemeURLContextFactory naming convention.
-            let table = Builtin::by_name("java/util/Hashtable").unwrap();
-            c.extend([
-                W::LocalGet(1),
-                W::RefIsNull,
-                W::If(E),
-                NIL,
-                W::Return,
-                W::End,
-                W::LocalGet(1),
-                W::Call(word("java.naming.factory.url.pkgs", l)),
-                W::Call(call(table, "get", GET, l)?),
-                W::LocalTee(2),
-                W::RefIsNull,
-                W::If(E),
-                NIL,
-                W::Return,
-                W::End,
-            ]);
-            let concat = call(
-                Builtin::String,
-                "concat",
-                "(Ljava/lang/String;)Ljava/lang/String;",
-                l,
-            )?;
-            c.extend([
-                W::LocalGet(2),
-                W::Call(word(".", l)),
-                W::Call(concat),
-                W::LocalGet(0),
-                W::Call(concat),
-                W::Call(word(".", l)),
-                W::Call(concat),
-                W::LocalGet(0),
-                W::Call(concat),
-                W::Call(word("URLContextFactory", l)),
-                W::Call(concat),
-                W::LocalSet(2),
-            ]);
-            dispatch(
-                class,
-                OBJECT_FACTORY,
-                "getObjectInstance",
-                OBJECT_METHOD,
-                2,
-                3,
-                &[4, 4, 4, 1],
-                l,
-                c,
-            )?;
+            url_factory(class, 0, 2, [4, 4, 4, 1], FactoryResult::UrlContext, l, c)?;
             c.push(NIL);
-            return Ok(vec![PAYLOAD; 3]);
+            return Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32]);
         }
         "getControlInstance" | "getObjectInstance" | "getStateToBind" => {
             let control = owner == ControlFactory;
@@ -290,10 +387,13 @@ pub(super) fn emit<R: Read + Seek>(
                     provider,
                     instance,
                     &[array, 1, 2, 3, 4],
+                    FactoryResult::Return,
                     l,
                     c,
                 )?;
-                c.extend([W::LocalGet(0), W::Return, W::End, W::End]);
+                c.extend([W::LocalGet(0), W::Return, W::End]);
+                reference_urls(class, array, l, c)?;
+                c.push(W::End);
             }
             let ty = l.classes.load("[Ljava/lang/String;")?;
             c.extend([
@@ -313,6 +413,9 @@ pub(super) fn emit<R: Read + Seek>(
                 W::RefIsNull,
                 W::I32Eqz,
                 W::If(E),
+            ]);
+            check_property(array, l, c);
+            c.extend([
                 W::LocalGet(array),
                 W::Call(word(":", l)),
                 W::Call(call(
@@ -336,7 +439,18 @@ pub(super) fn emit<R: Read + Seek>(
                 W::ArrayGet(ty),
                 W::LocalSet(provider),
             ]);
-            dispatch(class, service, name, desc, provider, instance, args, l, c)?;
+            dispatch(
+                class,
+                service,
+                name,
+                desc,
+                provider,
+                instance,
+                args,
+                FactoryResult::FirstNonNull,
+                l,
+                c,
+            )?;
             c.extend([
                 W::LocalGet(index),
                 W::I32Const(1),
@@ -355,9 +469,212 @@ pub(super) fn emit<R: Read + Seek>(
                     W::StructNew(l.builtin_instance(B(DirResult))),
                 ]);
             }
-            return Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD]);
+            let mut locals = vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
+            if object {
+                locals.extend(URL_LOCALS);
+            }
+            return Ok(locals);
         }
         _ => unreachable!(),
     }
     Ok(vec![])
+}
+
+// Local slots 9 onwards are shared by the two manager methods.
+pub(super) const URL_LOCALS: [ValType; 9] = [
+    ValType::I32,
+    PAYLOAD,
+    ValType::I32,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    PAYLOAD,
+    ValType::I32,
+];
+
+pub(super) fn reference_urls<R: Read + Seek>(
+    class: u32,
+    reference: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (index, url, colon, scheme) = (9, 10, 11, 12);
+    let addr = Builtin::Naming(Naming::StringRefAddr);
+    let ty = l.classes.load_builtin(addr);
+    let reference_ty = Builtin::Naming(Naming::Reference);
+    let find = call(Builtin::String, "indexOf", "(I)I", l)?;
+    c.extend([
+        W::Block(E),
+        W::Loop(E),
+        W::LocalGet(index),
+        W::LocalGet(reference),
+        W::Call(call(reference_ty, "size", "()I", l)?),
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(reference),
+        W::LocalGet(index),
+        W::Call(call(reference_ty, "get", "(I)Ljavax/naming/RefAddr;", l)?),
+        W::LocalSet(url),
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::LocalGet(url),
+    ]);
+    l.type_test(ty, c);
+    c.extend([
+        W::I32Eqz,
+        W::BrIf(0),
+        W::LocalGet(url),
+        W::Call(call(
+            Builtin::Naming(Naming::RefAddr),
+            "getType",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::Call(word("URL", l)),
+        W::Call(call(
+            Builtin::String,
+            "equalsIgnoreCase",
+            "(Ljava/lang/String;)Z",
+            l,
+        )?),
+        W::I32Eqz,
+        W::BrIf(0),
+        W::LocalGet(url),
+        W::Call(call(addr, "getContent", "()Ljava/lang/Object;", l)?),
+        W::LocalTee(url),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(url),
+        W::I32Const(58),
+        W::Call(find),
+        W::LocalTee(colon),
+        W::I32Const(0),
+        W::I32LeS,
+        W::BrIf(0),
+        // An absent slash (-1) sorts after every valid colon as an unsigned index.
+        W::LocalGet(colon),
+        W::LocalGet(url),
+        W::I32Const(47),
+        W::Call(find),
+        W::I32GeU,
+        W::BrIf(0),
+        W::LocalGet(url),
+        W::I32Const(0),
+        W::LocalGet(colon),
+        W::Call(call(
+            Builtin::String,
+            "substring",
+            "(II)Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalSet(scheme),
+    ]);
+    url_factory(
+        class,
+        scheme,
+        13,
+        [url, 1, 2, 3],
+        FactoryResult::UrlObject,
+        l,
+        c,
+    )?;
+    c.extend([W::Br(0), W::End, W::End]);
+    Ok(())
+}
+
+fn url_factory<R: Read + Seek>(
+    class: u32,
+    scheme: u32,
+    key: u32,
+    args: [u32; 4],
+    result: FactoryResult,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (env, instance, prefix_list, index) = (args[3], key + 1, key + 3, key + 4);
+    // Match the standard prefix.scheme.schemeURLContextFactory naming convention.
+    let table = Builtin::by_name("java/util/Hashtable").unwrap();
+    c.extend([
+        W::Block(E),
+        W::I32Const(0),
+        W::LocalSet(index),
+        W::LocalGet(env),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(env),
+        W::Call(word("java.naming.factory.url.pkgs", l)),
+        W::Call(call(table, "get", GET, l)?),
+        W::LocalTee(key),
+        W::RefIsNull,
+        W::BrIf(0),
+    ]);
+    let concat = call(
+        Builtin::String,
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        l,
+    )?;
+    let prefixes = l.classes.load("[Ljava/lang/String;")?;
+
+    check_property(key, l, c);
+    c.extend([
+        W::LocalGet(key),
+        W::Call(word(":", l)),
+        W::Call(call(
+            Builtin::String,
+            "split",
+            "(Ljava/lang/String;)[Ljava/lang/String;",
+            l,
+        )?),
+        W::LocalSet(prefix_list),
+        W::Block(E),
+        W::Loop(E),
+        W::LocalGet(index),
+        W::LocalGet(prefix_list),
+        cast(prefixes),
+        W::ArrayLen,
+        W::I32GeU,
+        W::BrIf(1),
+        W::LocalGet(prefix_list),
+        cast(prefixes),
+        W::LocalGet(index),
+        W::ArrayGet(prefixes),
+        W::Call(word(".", l)),
+        W::Call(concat),
+        W::LocalGet(scheme),
+        W::Call(concat),
+        W::Call(word(".", l)),
+        W::Call(concat),
+        W::LocalGet(scheme),
+        W::Call(concat),
+        W::Call(word("URLContextFactory", l)),
+        W::Call(concat),
+        W::LocalSet(key),
+    ]);
+    dispatch(
+        class,
+        OBJECT_FACTORY,
+        "getObjectInstance",
+        OBJECT_METHOD,
+        key,
+        instance,
+        &args,
+        result,
+        l,
+        c,
+    )?;
+    c.extend([
+        W::LocalGet(index),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(index),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::End,
+    ]);
+    Ok(())
 }

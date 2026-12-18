@@ -21,7 +21,7 @@ use openssl::{
 };
 use openssl_sys as ffi;
 
-use super::{CipherSuites, Session, SessionContext, SessionContexts};
+use super::{CipherSuites, HandshakeAlgorithms, Session, SessionContext, SessionContexts};
 
 pub(super) const TICKET_LIMIT: usize = 8;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +50,7 @@ pub(super) struct Key {
     generation: u64,
     protocols: i32,
     ciphers: Option<CipherSuites>,
+    algorithms: HandshakeAlgorithms,
     alpn: Vec<u8>,
     endpoint: Endpoint,
 }
@@ -79,6 +80,7 @@ impl Key {
 struct Connection {
     key: Arc<Key>,
     candidate: Option<Arc<Session>>,
+    require_resume: bool,
     attached: Option<Weak<Session>>,
     pending: Vec<SslSession>,
 }
@@ -117,6 +119,7 @@ pub(in crate::runtime_cli) fn prepare_client(
     verify: bool,
     protocols: i32,
     ciphers: Option<&CipherSuites>,
+    algorithms: &HandshakeAlgorithms,
     alpn: &[u8],
 ) {
     if host.is_empty() || !(0..=65535).contains(&port) {
@@ -126,6 +129,7 @@ pub(in crate::runtime_cli) fn prepare_client(
         ssl,
         protocols,
         ciphers,
+        algorithms,
         alpn,
         Endpoint::Client {
             host: super::host_name(host).to_ascii_lowercase(),
@@ -143,12 +147,14 @@ pub(in crate::runtime_cli) fn prepare_server(
     client_auth: i32,
     protocols: i32,
     ciphers: Option<&CipherSuites>,
+    algorithms: &HandshakeAlgorithms,
     alpn: &[u8],
 ) {
     prepare(
         ssl,
         protocols,
         ciphers,
+        algorithms,
         alpn,
         Endpoint::Server {
             client_auth,
@@ -163,6 +169,7 @@ fn prepare(
     ssl: &mut SslRef,
     protocols: i32,
     ciphers: Option<&CipherSuites>,
+    algorithms: &HandshakeAlgorithms,
     alpn: &[u8],
     endpoint: Endpoint,
 ) {
@@ -173,6 +180,7 @@ fn prepare(
         generation: native.generation,
         protocols,
         ciphers: ciphers.cloned(),
+        algorithms: algorithms.clone(),
         alpn: alpn.to_vec(),
         endpoint,
     });
@@ -200,6 +208,7 @@ fn prepare(
         Mutex::new(Connection {
             key,
             candidate,
+            require_resume: false,
             attached: None,
             pending: Vec::new(),
         }),
@@ -233,6 +242,29 @@ fn native_context(ssl: &SslRef) -> Option<&NativeContext> {
 
 fn connection(ssl: &SslRef) -> Option<&Mutex<Connection>> {
     ssl.ex_data(*CONNECTION.as_ref().ok()?)
+}
+
+// A resume-only connection must still match tickets created with creation enabled.
+pub(in crate::runtime_cli) fn require_resumption(ssl: &mut SslRef) -> std::io::Result<()> {
+    let client = !ssl.is_server();
+    {
+        let mut state = connection(ssl)
+            .and_then(|conn| conn.lock().ok())
+            .ok_or_else(|| std::io::Error::other("missing TLS session cache"))?;
+        if client && state.candidate.is_none() {
+            return Err(std::io::Error::other("no resumable TLS session"));
+        }
+        state.require_resume = true;
+    }
+    if client {
+        // A peer certificate means the server declined the offered session.
+        ssl.set_verify_callback(openssl::ssl::SslVerifyMode::PEER, |_, _| false);
+    }
+    Ok(())
+}
+
+pub(super) fn required(ssl: &SslRef) -> bool {
+    connection(ssl).is_some_and(|conn| conn.lock().map_or(true, |state| state.require_resume))
 }
 
 pub(super) fn context(ssl: &SslRef) -> Option<&Arc<SessionContext>> {
@@ -304,6 +336,42 @@ mod tests {
     use javawc::wasm::archive_runtime::crypto as jca;
 
     #[test]
+    fn tls_resumption_separates_jsse_algorithm_preferences() {
+        let protocols = jca::TLS_1_2 | jca::TLS_1_3;
+        let context =
+            context_with_sessions(protocols, None, &[], Some(&SessionContexts::default())).unwrap();
+        for client in [true, false] {
+            let key = |group: &str, scheme: &str| {
+                let mut ssl = Ssl::new(&context).unwrap();
+                let algorithms = HandshakeAlgorithms {
+                    groups: Some(HandshakeAlgorithms::groups(vec![Some(group.into())])),
+                    schemes: Some(HandshakeAlgorithms::schemes(vec![Some(scheme.into())])),
+                };
+                algorithms.apply(&mut ssl).unwrap();
+                if client {
+                    prepare_client(
+                        &mut ssl,
+                        "example.test",
+                        443,
+                        true,
+                        protocols,
+                        None,
+                        &algorithms,
+                        &[],
+                    );
+                } else {
+                    prepare_server(&mut ssl, 0, protocols, None, &algorithms, &[]);
+                }
+                Arc::clone(&connection(&ssl).unwrap().lock().unwrap().key)
+            };
+            let original = key("x25519", "rsa_pss_rsae_sha256");
+            assert!(original == key("X25519", "rsa_pss_rsae_sha256"));
+            assert!(original != key("secp256r1", "rsa_pss_rsae_sha256"));
+            assert!(original != key("x25519", "rsa_pss_rsae_sha384"));
+        }
+    }
+
+    #[test]
     fn tls_client_resumption_is_scoped_to_the_wire_server_name() {
         let protocols = jca::TLS_1_2 | jca::TLS_1_3;
         let context =
@@ -326,6 +394,7 @@ mod tests {
                 true,
                 protocols,
                 None,
+                &HandshakeAlgorithms::default(),
                 &[],
             );
             Arc::clone(&connection(&ssl).unwrap().lock().unwrap().key)

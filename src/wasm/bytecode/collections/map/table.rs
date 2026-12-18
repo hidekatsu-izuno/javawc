@@ -5,7 +5,7 @@ use crate::wasm::bytecode::{Signature, Value, classes::OBJECT};
 pub(in crate::wasm::bytecode) enum Helper {
     Hash,
     Lookup,
-    Insert(bool),
+    Insert { evict: bool, prepend: bool },
     Put(bool),
     Resize,
     Unlink,
@@ -123,7 +123,7 @@ impl Helper {
                     &mut code,
                 )?,
             ),
-            Self::Insert(_)
+            Self::Insert { .. }
             | Self::Concurrent(ConcurrentOperation::Insert)
             | Self::Identity(TableOperation::Insert)
             | Self::IdentityInsertForRead
@@ -382,7 +382,7 @@ fn insert<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     linker.builtin_instance(Builtin::Collections(shape.node()));
-    let linked = matches!(operation, Helper::Insert(_)).then(|| {
+    let linked = matches!(operation, Helper::Insert { .. }).then(|| {
         (
             linked::map_type(linker),
             linker.builtin_instance(Builtin::Collections(LinkedHashEntry)),
@@ -390,7 +390,7 @@ fn insert<R: Read + Seek>(
     });
     let array = shape.array(linker)?;
     let resize = linker.map_helper(match operation {
-        Helper::Insert(_) => Helper::Resize,
+        Helper::Insert { .. } => Helper::Resize,
         Helper::Identity(_) | Helper::IdentityInsertForRead => {
             Helper::Identity(TableOperation::Resize)
         }
@@ -427,18 +427,18 @@ fn insert<R: Read + Seek>(
         read(map, TABLE, 0, code);
         code.extend([W::LocalSet(table), W::End]);
     }
-    receiver(array, table, code);
+    let append = matches!(operation, Helper::Insert { prepend: false, .. });
+    const TAIL: u32 = 8;
+    const NEXT: u32 = 9;
     bucket(shape, table, array, 3, code);
-    code.push(W::LocalTee(index));
-    let fields = [
-        W::LocalGet(3),
-        W::LocalGet(1),
-        W::LocalGet(2),
-        W::LocalGet(table),
-        cast(array),
-        W::LocalGet(index),
-        W::ArrayGet(array),
-    ];
+    code.push(W::LocalSet(index));
+    let mut fields = vec![W::LocalGet(3), W::LocalGet(1), W::LocalGet(2)];
+    if append {
+        fields.push(W::RefNull(NULL_REF));
+    } else {
+        receiver(array, table, &mut fields);
+        fields.extend([W::LocalGet(index), W::ArrayGet(array)]);
+    }
     if let Some((_, entry)) = linked {
         code.extend([W::LocalGet(ordered), W::If(BlockType::Result(PAYLOAD))]);
         code.extend(fields.clone());
@@ -452,9 +452,43 @@ fn insert<R: Read + Seek>(
     code.extend(fields);
     code.push(W::StructNew(node));
     if linked.is_some() {
-        code.extend([W::End, W::LocalTee(entry)]);
+        code.push(W::End);
     }
-    code.push(W::ArraySet(array));
+    code.push(W::LocalSet(entry));
+    // Ordinary put appends to a collision chain. compute and merge instead
+    // insert at the head, as do the non-HashMap tables handled here.
+    if append {
+        receiver(array, table, code);
+        code.extend([
+            W::LocalGet(index),
+            W::ArrayGet(array),
+            W::LocalTee(TAIL),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+    }
+    receiver(array, table, code);
+    code.extend([W::LocalGet(index), W::LocalGet(entry), W::ArraySet(array)]);
+    if append {
+        code.extend([
+            W::Else,
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+        ]);
+        read(node, NODE_NEXT, TAIL, code);
+        code.extend([
+            W::LocalTee(NEXT),
+            W::RefIsNull,
+            W::BrIf(1),
+            W::LocalGet(NEXT),
+            W::LocalSet(TAIL),
+            W::Br(0),
+            W::End,
+            W::End,
+        ]);
+        receiver(node, TAIL, code);
+        code.extend([W::LocalGet(entry), set(node, NODE_NEXT), W::End]);
+    }
     if operation == Helper::IdentityInsertForRead {
         // The stream establishes size before any entries are read.
         return Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD]);
@@ -472,7 +506,7 @@ fn insert<R: Read + Seek>(
             W::End,
         ]);
     }
-    if let Helper::Insert(evict) = operation {
+    if let Helper::Insert { evict, .. } = operation {
         code.extend([
             W::LocalGet(ordered),
             W::If(BlockType::Empty),
@@ -485,7 +519,11 @@ fn insert<R: Read + Seek>(
         }
         code.push(W::End);
     }
-    Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
+    let mut locals = vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD];
+    if append {
+        locals.extend([PAYLOAD; 2]);
+    }
+    Ok(locals)
 }
 
 pub(super) fn resize<R: Read + Seek>(
@@ -559,6 +597,42 @@ pub(super) fn resize<R: Read + Seek>(
         W::LocalGet(bucket_index),
         W::ArrayGet(array),
         W::LocalSet(current),
+    ]);
+    // Each old HashMap bucket splits into two distinct destinations. Reverse
+    // it once before prepending so both resulting chains keep encounter order.
+    if shape == Shape::Hash {
+        const REVERSED: u32 = 8;
+        receiver(array, old, code);
+        code.extend([
+            W::LocalGet(bucket_index),
+            W::RefNull(NULL_REF),
+            W::ArraySet(array),
+            W::RefNull(NULL_REF),
+            W::LocalSet(REVERSED),
+            W::Block(BlockType::Empty),
+            W::Loop(BlockType::Empty),
+            W::LocalGet(current),
+            W::RefIsNull,
+            W::BrIf(1),
+        ]);
+        read(node, NODE_NEXT, current, code);
+        code.push(W::LocalSet(next));
+        receiver(node, current, code);
+        code.extend([
+            W::LocalGet(REVERSED),
+            set(node, NODE_NEXT),
+            W::LocalGet(current),
+            W::LocalSet(REVERSED),
+            W::LocalGet(next),
+            W::LocalSet(current),
+            W::Br(0),
+            W::End,
+            W::End,
+            W::LocalGet(REVERSED),
+            W::LocalSet(current),
+        ]);
+    }
+    code.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(current),
@@ -622,7 +696,7 @@ pub(super) fn resize<R: Read + Seek>(
     code.extend([W::LocalGet(capacity), W::F32ConvertI32U]);
     read(map, LOAD_FACTOR, 0, code);
     code.extend([W::F32Mul, W::I32TruncSatF32S, set(map, THRESHOLD)]);
-    Ok(vec![
+    let mut locals = vec![
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
@@ -630,7 +704,11 @@ pub(super) fn resize<R: Read + Seek>(
         PAYLOAD,
         PAYLOAD,
         ValType::I32,
-    ])
+    ];
+    if shape == Shape::Hash {
+        locals.push(PAYLOAD);
+    }
+    Ok(locals)
 }
 
 pub(super) fn unlink<R: Read + Seek>(

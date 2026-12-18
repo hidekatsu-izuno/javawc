@@ -11,6 +11,7 @@ use std::{
 use javawc::wasm::archive_runtime::{self as abi, Import, crypto as jca};
 use openssl::{
     error::ErrorStack,
+    pkey::{PKey, Public},
     ssl::{Error, ErrorCode, ShutdownState, SslContext, SslRef, SslStream},
 };
 use wasmtime::{
@@ -77,6 +78,8 @@ struct Engine {
     inbound_done: bool,
     outbound_done: bool,
     failed: bool,
+    check_peer_key: bool,
+    pending_key: Option<PKey<Public>>,
     pending: Vec<u8>,
 }
 
@@ -109,6 +112,13 @@ impl HttpEngine {
         Self(Arc::new(Mutex::new(engine)))
     }
 
+    pub(in crate::runtime_cli) fn constraints(
+        &self,
+    ) -> Option<(i32, CipherSuites, tls::HandshakeAlgorithms)> {
+        let engine = self.0.lock().expect("HTTP TLS engine");
+        engine.settings.constrained.as_ref().cloned()
+    }
+
     pub(in crate::runtime_cli) fn pause(
         &self,
         ssl: &SslRef,
@@ -139,11 +149,26 @@ impl HttpEngine {
         Ok(true)
     }
 
+    pub(in crate::runtime_cli) fn queue_peer_key(&self, ssl: &SslRef) -> Result<bool, ErrorStack> {
+        let mut engine = self.0.lock().expect("HTTP TLS engine");
+        if !engine.check_peer_key {
+            return Ok(false);
+        }
+        engine.pending_key = tls::peer_key(ssl);
+        if engine.pending_key.is_none() && tls::requires_peer_key(ssl) {
+            return Err(ErrorStack::get());
+        }
+        Ok(engine.pending_key.is_some())
+    }
+
     pub(in crate::runtime_cli) fn complete(
         &self,
         ssl: &SslRef,
     ) -> Result<Arc<tls::Session>, ErrorStack> {
         let mut engine = self.0.lock().expect("HTTP TLS engine");
+        if engine.failed || engine.pending_key.is_some() {
+            return Err(ErrorStack::get());
+        }
         let session = tls::Session::complete(
             ssl,
             engine.peer.clone(),
@@ -179,6 +204,23 @@ impl Drop for HttpEngine {
     }
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // An unreachable SSLEngine has no transport to notify. SSL_free would
+        // otherwise revoke the shared session ID or latest TLS 1.3 ticket.
+        // Do not hide failed handshakes, fatal alerts or truncated input.
+        if !self.failed
+            && !self.handshaking
+            && !self.inbound_done
+            && self.session_ready()
+            && let Some(stream) = self.stream.as_mut()
+        {
+            let state = stream.get_shutdown();
+            stream.set_shutdown(state | ShutdownState::SENT);
+        }
+    }
+}
+
 impl Engine {
     fn new(context: SslContext, protocols: i32, peer: Option<String>) -> Self {
         Self {
@@ -197,6 +239,8 @@ impl Engine {
             inbound_done: false,
             outbound_done: false,
             failed: false,
+            check_peer_key: false,
+            pending_key: None,
             pending: Vec::new(),
         }
     }
@@ -219,7 +263,12 @@ impl Engine {
         }
         match self
             .settings
-            .ssl(self.peer.as_deref(), self.peer_port, client)
+            .ssl(
+                self.peer.as_deref(),
+                self.peer_port,
+                client,
+                self.check_peer_key,
+            )
             .and_then(|ssl| SslStream::new(ssl, Records::default()).map_err(io::Error::other))
         {
             Ok(stream) => {
@@ -281,6 +330,33 @@ impl Engine {
     fn control(&mut self, operation: i32) -> i32 {
         match operation {
             jca::ENGINE_BEGIN => self.begin(),
+            jca::ENGINE_HAS_PEER_KEY => i32::from(self.pending_key.is_some()),
+            jca::ENGINE_CHECK_PEER_KEY if self.http.is_some() || !self.started() => {
+                self.check_peer_key = true;
+                jca::ENGINE_OK
+            }
+            jca::ENGINE_ACCEPT_PEER_KEY | jca::ENGINE_DECLINE_SHARE
+                if self.pending_key.is_some() =>
+            {
+                self.pending_key = None;
+                let accept = operation == jca::ENGINE_ACCEPT_PEER_KEY;
+                if self
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| tls::shares::decide(stream.ssl(), accept))
+                {
+                    // Resume ClientHello on the next wrap, including when
+                    // another candidate still needs a policy decision.
+                    self.initial_wrap = true;
+                    return jca::NEED_WRAP;
+                }
+                if !accept {
+                    return self.reject_key();
+                }
+                self.check_peer_key = false;
+                self.finish_transfer()
+            }
+            jca::ENGINE_REJECT_PEER_KEY => self.reject_key(),
             jca::ENGINE_HANDSHAKE => self.handshake_status(),
             jca::ENGINE_GET_MODE => i32::from(self.client == Some(true)),
             jca::ENGINE_SET_SERVER | jca::ENGINE_SET_CLIENT if self.started() => {
@@ -309,9 +385,23 @@ impl Engine {
             }
             jca::ENGINE_INBOUND_DONE => i32::from(self.inbound_done),
             jca::ENGINE_OUTBOUND_DONE => i32::from(self.outbound_done && !self.has_output()),
-            jca::ENGINE_PROTOCOLS => self.settings.protocols,
+            jca::ENGINE_CONSTRAINT_PROTOCOLS
+                if self.http.is_some() && self.settings.constrained.is_none() =>
+            {
+                self.settings.protocols
+            }
+            jca::ENGINE_CONSTRAINT_PROTOCOLS if self.started() => -1,
+            jca::ENGINE_CONSTRAINT_PROTOCOLS | jca::ENGINE_PROTOCOLS => self.settings.protocols,
             jca::ENGINE_SESSION_READY => i32::from(!self.handshaking && self.session_ready()),
             jca::ENGINE_CLIENT_AUTH => self.settings.client_auth,
+            operation
+                if (jca::ENGINE_SET_SESSION_CREATION..=jca::ENGINE_SET_SESSION_CREATION + 1)
+                    .contains(&operation) =>
+            {
+                self.settings.enable_session_creation =
+                    operation != jca::ENGINE_SET_SESSION_CREATION;
+                jca::ENGINE_OK
+            }
             jca::ENGINE_CIPHER_ORDER => i32::from(self.settings.prefer_local_cipher_order),
             jca::ENGINE_SET_ALPN_SELECTOR | jca::ENGINE_CLEAR_ALPN_SELECTOR => {
                 self.settings.alpn_selector = operation == jca::ENGINE_SET_ALPN_SELECTOR;
@@ -372,7 +462,7 @@ impl Engine {
     }
 
     fn transfer(&mut self, wrap: bool, source: &[u8], target: &mut [u8]) -> Transfer {
-        if self.http.is_some() {
+        if self.http.is_some() || self.pending_key.is_some() {
             return Transfer::status(jca::TLS_STATE_ERROR);
         }
         if self.failed {
@@ -412,7 +502,42 @@ impl Engine {
             }
             return result;
         }
-        result.handshake = self.handshake_status();
+        if self.check_peer_key
+            && self.handshaking
+            && let Some(stream) = &self.stream
+        {
+            let ssl = stream.ssl();
+            if let Some(key) = tls::shares::pending(ssl).or_else(|| tls::peer_key(ssl)) {
+                if !tls::shares::checked(ssl, &key) {
+                    self.pending_key = Some(key);
+                    result.handshake = jca::ENGINE_PENDING_PEER_KEY;
+                    return result;
+                }
+                self.check_peer_key = false;
+            } else if tls::requires_peer_key(ssl) {
+                return Transfer::status(self.reject_key());
+            }
+        }
+        result.handshake = self.finish_transfer();
+        if result.handshake < 0 {
+            return Transfer::status(result.handshake);
+        }
+        result
+    }
+
+    fn reject_key(&mut self) -> i32 {
+        self.pending_key = None;
+        self.failed = true;
+        self.handshaking = false;
+        self.stream = None;
+        if let Some(session) = self.handshake_session.take() {
+            session.invalidate();
+        }
+        jca::TLS_HANDSHAKE_FAILURE
+    }
+
+    // Publish a session only after the Java callback accepts the peer key.
+    fn finish_transfer(&mut self) -> i32 {
         if self.handshaking
             && !self.has_output()
             && let Some(stream) = &self.stream
@@ -431,13 +556,13 @@ impl Engine {
                     if let Some(handshake) = handshake {
                         handshake.invalidate();
                     }
-                    return Transfer::status(jca::TLS_HANDSHAKE_FAILURE);
+                    return jca::TLS_HANDSHAKE_FAILURE;
                 }
             }
             self.handshaking = false;
-            result.handshake = jca::FINISHED;
+            return jca::FINISHED;
         }
-        result
+        self.handshake_status()
     }
 
     fn wrap(&mut self, source: &[u8], target: &mut [u8]) -> Transfer {
@@ -751,6 +876,20 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::TlsEnginePeerKey.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let state = state::<Engine, _>(&caller, &handle)?;
+            let key = state
+                .lock()
+                .expect("TLS engine")
+                .pending_key
+                .clone()
+                .context("missing TLS peer key")?;
+            ExternRef::new(&mut caller, key)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::TlsEngineTransfer.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -835,13 +974,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          ciphers: Option<GuestArray>,
          alpn: Option<GuestArray>| {
             let engine = state::<Engine, _>(&caller, &handle)?;
-            let Some(update) =
-                Update::decode(&mut caller, parameters != 0, endpoint, ciphers, alpn)?
+            let Some(update) = Update::decode(&mut caller, parameters, endpoint, ciphers, alpn)?
             else {
                 return Ok(jca::TLS_STATE_ERROR);
             };
-            let status = update.apply(&mut engine.lock().expect("TLS engine").settings, protocols);
-            Ok(status)
+            let mut engine = engine.lock().expect("TLS engine");
+            Ok(if parameters == jca::OPTIONS_CONSTRAINED {
+                update.constrain(&mut engine.settings, protocols)
+            } else {
+                update.apply(&mut engine.settings, protocols)
+            })
         },
     )?;
     linker.func_wrap(

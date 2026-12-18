@@ -102,7 +102,10 @@ impl Method {
             }
             Self::Date => {
                 field(class, DATE, 0, code);
-                code.push(W::StructNew(linker.builtin_instance(Builtin::Date)));
+                code.extend([
+                    crate::wasm::bytecode::date::EMPTY_PENDING,
+                    W::StructNew(linker.builtin_instance(Builtin::Date)),
+                ]);
             }
             Self::InvalidityDate => return invalidity_date(linker, code),
             Self::Field(slot) => field(class, slot, 0, code),
@@ -168,6 +171,7 @@ fn invalidity_date<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::Else,
         W::LocalGet(2),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(linker.builtin_instance(Builtin::Date)),
         W::End,
     ]);
@@ -269,7 +273,10 @@ fn message<R: Read + Seek>(
         }
         field(class, slot, 0, code);
         if slot == DATE {
-            code.push(W::StructNew(linker.builtin_instance(Builtin::Date)));
+            code.extend([
+                crate::wasm::bytecode::date::EMPTY_PENDING,
+                W::StructNew(linker.builtin_instance(Builtin::Date)),
+            ]);
         } else if slot == EXTENSIONS {
             code.push(W::Call(keys));
         }

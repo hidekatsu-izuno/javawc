@@ -139,13 +139,15 @@ pub(super) fn defaults<R: Read + Seek>(
         W::I32Ne,
         W::If(BlockType::Empty),
     ]);
-    fail(
-        Builtin::IoException(exceptions::io::Class::InvalidClass),
-        &format!(
-            "{}; unmatched serializable field(s) declared",
-            linker.classes.binary_name(target)
-        ),
-        linker,
+    let name = concat::word(&linker.classes.binary_name(target), linker);
+    exceptions::throw_with_field(
+        linker.exception(Builtin::IoException(exceptions::io::Class::InvalidClass)),
+        W::RefNull(crate::wasm::bytecode::link::NULL_REF),
+        W::Call(concat::word(
+            "unmatched serializable field(s) declared",
+            linker,
+        )),
+        |c| c.push(W::Call(name)),
         code,
     );
     code.push(W::End);

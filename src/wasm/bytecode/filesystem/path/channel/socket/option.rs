@@ -49,8 +49,18 @@ const NAMES: &[&str] = &[
     "IP_TOS",
     "IP_MULTICAST_TTL",
     "IP_MULTICAST_LOOP",
+    "IP_MULTICAST_IF",
     "SO_REUSEPORT",
 ];
+
+// Keep the host ABI stable. SO_REUSEPORT is last so Java 8 can omit it.
+pub(in crate::wasm::bytecode) fn standard_key(index: usize) -> i32 {
+    match NAMES[index] {
+        "IP_MULTICAST_IF" => abi::MULTICAST_IF,
+        "SO_REUSEPORT" => abi::REUSE_PORT,
+        _ => index as i32,
+    }
+}
 
 pub(in crate::wasm::bytecode) fn extended_names(release: u16) -> &'static [&'static str] {
     if release >= 10 {
@@ -101,7 +111,7 @@ pub(in crate::wasm::bytecode) fn emit_constant<R: Read + Seek>(
     let (kind, key) = if owner == EXTENDED_OWNER {
         (EXTENDED_OPTION, abi::QUICK_ACK as usize + key)
     } else {
-        (OPTION_IMPL, key)
+        (OPTION_IMPL, standard_key(key) as usize)
     };
     let implementation = linker.builtin_instance(kind);
     let kind = if BOOLEAN_KEYS & (1 << key) != 0 {
@@ -109,7 +119,11 @@ pub(in crate::wasm::bytecode) fn emit_constant<R: Read + Seek>(
     } else {
         Primitive::Int
     };
-    let wrapper = linker.classes.load_builtin(Builtin::Wrapper(kind));
+    let wrapper = linker.classes.load_builtin(if key == abi::MULTICAST_IF as usize {
+        Builtin::Http(crate::wasm::bytecode::http::Class::NetworkInterface)
+    } else {
+        Builtin::Wrapper(kind)
+    });
     code.extend([
         W::Call(concat::word(name, linker)),
         W::Call(linker.class_mirror(wrapper).1),
@@ -372,6 +386,7 @@ fn supported<R: Read + Seek>(
         W::Call(linker.initialize(owner)),
     ]);
     for (key, name) in names(linker.classes.target_release()).iter().enumerate() {
+        let key = standard_key(key);
         let value = linker.object_constant(OPTION_OWNER, name);
         code.extend([
             W::LocalGet(1),

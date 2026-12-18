@@ -40,6 +40,7 @@ pub(in crate::wasm::bytecode) enum Kind {
     StoreAttribute,
     Basic,
     Owner,
+    Acl,
     Posix,
     Dos,
     User,
@@ -56,6 +57,7 @@ impl Kind {
             FileAttribute => "java/nio/file/attribute/FileAttributeView",
             StoreAttribute => "java/nio/file/attribute/FileStoreAttributeView",
             Basic => "java/nio/file/attribute/BasicFileAttributeView",
+            Acl => "java/nio/file/attribute/AclFileAttributeView",
             Owner => "java/nio/file/attribute/FileOwnerAttributeView",
             Posix => "java/nio/file/attribute/PosixFileAttributeView",
             Dos => "java/nio/file/attribute/DosFileAttributeView",
@@ -85,6 +87,7 @@ impl Kind {
         match self {
             FileAttribute | StoreAttribute => &[NioPath(FileStore(Attribute))],
             Basic | Owner | User => &[NioPath(FileStore(FileAttribute))],
+            Acl => &[NioPath(FileStore(Owner))],
             Posix => &[NioPath(FileStore(Basic)), NioPath(FileStore(Owner))],
             Dos => &[NioPath(FileStore(Basic))],
             _ => &[],
@@ -137,7 +140,9 @@ impl Method {
         (Class::FileStore(Store), "supportsFileAttributeView", QUERY_TYPE | QUERY_NAME) => Self::Abstract,
         (Class::FileStore(Store), "getFileStoreAttributeView", STORE_VIEW) => Self::Abstract,
         (Class::FileStore(Store), "getAttribute", ATTRIBUTE) => Self::Abstract,
-        (Class::FileStore(Attribute | Basic | Owner | Posix | Dos | User), "name", STRING) => Self::Abstract,
+        (Class::FileStore(Attribute | Basic | Owner | Posix | Dos | User | Acl), "name", STRING) => Self::Abstract,
+        (Class::FileStore(Acl), "getAcl", "()Ljava/util/List;") => Self::Abstract,
+        (Class::FileStore(Acl), "setAcl", "(Ljava/util/List;)V") => Self::Abstract,
         (Class::FileStore(Linux), "name", STRING) => Self::Text(abi::NAME),
         (Class::FileStore(Linux), "type", STRING) => Self::Text(abi::TYPE),
         (Class::FileStore(Linux), "toString", STRING) => Self::Text(abi::DISPLAY),
@@ -474,7 +479,9 @@ pub(super) fn checked_exceptions(
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
     match (owner, name, descriptor) {
-        ("java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider", "getFileStore", OPEN)
+        ("java/nio/file/attribute/AclFileAttributeView", "getAcl", "()Ljava/util/List;")
+        | ("java/nio/file/attribute/AclFileAttributeView", "setAcl", "(Ljava/util/List;)V")
+        | ("java/nio/file/Files" | "java/nio/file/spi/FileSystemProvider", "getFileStore", OPEN)
         | (
             "java/nio/file/FileStore" | "sun/nio/fs/LinuxFileStore",
             "getTotalSpace" | "getUsableSpace" | "getUnallocatedSpace" | "getBlockSize",

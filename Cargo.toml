@@ -63,6 +63,7 @@ icu_segmenter = "2.4.0"
 idna = "1"
 indexmap = "2"
 jiff = { version = "1.1", features = ["tzdb-bundle-always"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
 jpeg-encoder = "0.6"
 png = "0.18"
 libm = "0.2.16"

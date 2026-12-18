@@ -33,8 +33,61 @@ pub(super) enum Node {
         min: usize,
         max: usize,
         greedy: bool,
+        grouped: bool,
     },
     Assert(Assertion, Box<Node>),
+}
+
+// Pattern.Start uses the minimum length discovered before encountering
+// a backtracking group loop. This affects observable end-of-input flags.
+#[derive(Default)]
+struct SearchLength {
+    units: usize,
+    variable: bool,
+    stopped: bool,
+}
+
+impl Node {
+    pub(super) fn minimum_length(&self) -> usize {
+        self.search_length().units
+    }
+
+    fn search_length(&self) -> SearchLength {
+        let mut length = SearchLength::default();
+        match self {
+            Self::Atom(Atom::Anchor(..) | Atom::Reference(..)) => {}
+            Self::Atom(atom) => {
+                length.units = 1;
+                length.variable = matches!(atom, Atom::Grapheme | Atom::Composed(_));
+            }
+            Self::Sequence(nodes) => {
+                for item in nodes.iter().map(Self::search_length) {
+                    length.units = length.units.saturating_add(item.units);
+                    length.variable |= item.variable;
+                    if item.stopped {
+                        length.stopped = true;
+                        break;
+                    }
+                }
+            }
+            Self::Choice(nodes) => {
+                length.units = nodes.iter().map(Self::minimum_length).min().unwrap_or(0);
+                length.variable = true;
+            }
+            Self::Group(_, node) | Self::Assert(Assertion::Atomic, node) => return node.search_length(),
+            Self::Repeat { node, min, max, grouped, .. } => {
+                let body = node.search_length();
+                length.variable = body.variable || min != max;
+                if *grouped && body.variable && !(*min == 0 && *max == 1) {
+                    length.stopped = true;
+                } else {
+                    length.units = body.units.saturating_mul(*min);
+                }
+            }
+            Self::Assert(..) => {}
+        }
+        length
+    }
 }
 
 pub(super) enum Atom {
@@ -57,6 +110,7 @@ pub(super) enum Anchor {
     FinalEnd,
     End,
     Word(bool),
+    Grapheme,
 }
 
 #[derive(Clone, Copy)]
@@ -283,8 +337,9 @@ impl Parser<'_> {
             .peek()
             .is_some_and(|token| token.literal || !matches!(token.point, 41 | 124))
         {
+            let grouped = self.peek().is_some_and(|t| !t.literal && t.point == 40);
             let atom = self.atom()?;
-            nodes.push(self.quantified(atom)?);
+            nodes.push(self.quantified(atom, grouped)?);
         }
         Ok(if nodes.len() == 1 {
             nodes.pop().unwrap()
@@ -348,7 +403,7 @@ impl Parser<'_> {
         Ok(Node::Atom(atom))
     }
 
-    fn quantified(&mut self, node: Node) -> Result<Node> {
+    fn quantified(&mut self, node: Node, grouped: bool) -> Result<Node> {
         let (min, max) = if self.take(b'*') {
             (0, usize::MAX)
         } else if self.take(b'+') {
@@ -388,6 +443,7 @@ impl Parser<'_> {
             min,
             max,
             greedy,
+            grouped: grouped && !possessive,
         };
         Ok(if possessive {
             Node::Assert(Assertion::Atomic, Box::new(repeated))
@@ -606,6 +662,9 @@ impl Parser<'_> {
             }
             82 if !in_class => return Ok(Atom::LineBreak),
             88 if !in_class && self.release >= 9 => return Ok(Atom::Grapheme),
+            98 if !in_class && self.release >= 9 && self.grapheme_suffix()? => {
+                return Ok(Atom::Anchor(Anchor::Grapheme, self.flags));
+            }
             65 | 71 | 90 | 122 | 98 | 66 if !in_class => {
                 let anchor = match token.point {
                     65 => Anchor::Start,
@@ -659,6 +718,7 @@ impl Parser<'_> {
                     ^ 64
             }
             48 => self.octal()?,
+            78 if self.release >= 9 => self.character_name()?,
             120 => self.hex_escape()?,
             117 => self.unicode_escape()?,
             65..=90 | 97..=122 => {
@@ -667,6 +727,45 @@ impl Parser<'_> {
             point => point,
         };
         Ok(Atom::Rune(Set::literal(point, self.flags)))
+    }
+
+    fn grapheme_suffix(&mut self) -> Result<bool> {
+        let start = self.cursor;
+        if !self.take(b'{') || !self.take(b'g') {
+            // A counted repetition can follow an ordinary word boundary.
+            self.cursor = start;
+            return Ok(false);
+        }
+        if !self.take(b'}') {
+            return Err(self.error("Illegal/unsupported escape sequence"));
+        }
+        Ok(true)
+    }
+
+    fn character_name(&mut self) -> Result<u32> {
+        if !self.take(b'{') {
+            return Err(self.error("Illegal character name escape sequence"));
+        }
+        let start = self.cursor;
+        while !self.take(b'}') {
+            if self.next().is_none() {
+                let message = "Unclosed character name escape sequence";
+                return Err(if self.cursor == start {
+                    self.error(message)
+                } else {
+                    self.previous_error(message)
+                });
+            }
+        }
+        // COMMENTS skips whitespace while scanning, but the name itself
+        // includes every space between the braces.
+        let name: String = self.tokens[start..self.cursor - 1]
+            .iter()
+            .map(|token| char::from_u32(token.point).unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect();
+        super::super::language::named_code_point(&name, self.release)
+            .map(|point| point as u32)
+            .ok_or_else(|| self.previous_error(format!("Unknown character name [{name}]")))
     }
 
     fn property(&mut self, invert: bool) -> Result<Set> {

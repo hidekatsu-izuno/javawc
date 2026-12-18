@@ -64,7 +64,7 @@ for failure in unsatisfied ambiguous; do
         python3 - "$cli" "$artifact.wasm" "$failure" <<'PY'
 import os, subprocess, sys
 
-result = subprocess.run([sys.argv[1], "serve", "--addr", "127.0.0.1:0", sys.argv[2]],
+result = subprocess.run([sys.argv[1], "serve", "--listen", "127.0.0.1:0", sys.argv[2]],
                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                         timeout=float(os.environ.get("JAVAWC_STARTUP_TIMEOUT", "600")))
 output = result.stdout

@@ -58,6 +58,41 @@ public class XmlValidationChildProbe implements LSResourceResolver {
             System.out.println("invalid");
         }
     }
+    static void events(SchemaFactory factory, XmlValidationChildProbe resolver) throws Exception {
+        ValidatorHandler handler = factory.newSchema().newValidatorHandler();
+        handler.setResourceResolver(resolver);
+        org.xml.sax.helpers.LocatorImpl locator = new org.xml.sax.helpers.LocatorImpl();
+        locator.setSystemId("file:/doc/input.xml");
+        handler.setDocumentLocator(locator);
+        handler.startDocument();
+        String xsi = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+        handler.startPrefixMapping("i", xsi);
+        handler.startPrefixMapping("r", "urn:root");
+        org.xml.sax.helpers.AttributesImpl attrs = new org.xml.sax.helpers.AttributesImpl();
+        attrs.addAttribute(xsi, "schemaLocation", "i:schemaLocation", "CDATA",
+            "urn:root root.xsd urn:b b.xsd urn:unused unused.xsd");
+        handler.startElement("urn:root", "root", "r:root", attrs);
+        for (String ns : new String[]{"urn:a", "urn:b", "urn:a", "urn:missing"}) {
+            System.out.println("next " + ns);
+            attrs.clear();
+            if ("urn:a".equals(ns)) attrs.addAttribute(xsi, "schemaLocation", "i:schemaLocation", "CDATA", "urn:a a.xsd");
+            handler.startPrefixMapping("p", ns);
+            try {
+                handler.startElement(ns, "n", "p:n", attrs);
+            } catch (SAXParseException e) {
+                System.out.println("invalid start");
+                return;
+            }
+            handler.characters(new char[]{'1'}, 0, 1);
+            handler.endElement(ns, "n", "p:n");
+            handler.endPrefixMapping("p");
+        }
+        handler.endElement("urn:root", "root", "r:root");
+        handler.endPrefixMapping("r");
+        handler.endPrefixMapping("i");
+        handler.endDocument();
+        System.out.println("events valid");
+    }
     public static void main(String[] args) throws Exception {
         SchemaFactory f = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
         XmlValidationChildProbe h = new XmlValidationChildProbe();
@@ -77,6 +112,7 @@ public class XmlValidationChildProbe implements LSResourceResolver {
         for (String mode : new String[] {"strict", "lax", "skip", "implicit", "anyType"}) {
             h.mode = mode;
             System.out.println(mode);
+            events(f, h);
             v = f.newSchema().newValidator();
             v.setResourceResolver(h);
             check(v, "", "<n xmlns='urn:missing'>test</n>" + a);

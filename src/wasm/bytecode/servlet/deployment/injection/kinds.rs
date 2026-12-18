@@ -139,7 +139,7 @@ pub(in crate::wasm::bytecode) fn platform<R: Read + Seek>(
         code.extend(item(2));
         code.extend([W::LocalSet(2), W::Br(0), W::End, W::End]);
     }
-    for &kind in annotation::jakarta::Class::ALL {
+    for kind in annotation::jakarta::Class::all() {
         let annotations =
             platform_annotations(annotation::Class::Jakarta(kind), l.classes.target_release())
                 .unwrap_or_default();

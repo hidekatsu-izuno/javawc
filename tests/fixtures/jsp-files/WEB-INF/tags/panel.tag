@@ -1,0 +1,1 @@
+<%@ tag body-content="scriptless" %><%@ attribute name="title" fragment="true" %>[<jsp:invoke fragment="title" var="x"/>${x}|<jsp:invoke fragment="title"/>|<jsp:invoke fragment="title" varReader="r"/>${not empty r}|<jsp:doBody varReader="bodyReader"/>${not empty bodyReader}]

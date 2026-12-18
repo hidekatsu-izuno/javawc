@@ -162,6 +162,22 @@ pub(super) const LOCALE_DESC: &str = "(Ljava/lang/Object;Ljava/lang/String;)Ljav
 
 // Dynamic type/style names need one dispatch helper per page. Static
 // attributes select the factory and style constants at translation time.
+pub(super) const STYLE_DESC: &str = "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I";
+
+fn message(pool: &mut Pool, code: &mut Code) -> Result<()> {
+    code.indexed(
+        0xb8,
+        pool.member(
+            10,
+            "javawc/internal/JstlFormat",
+            "formatMessage",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        )?,
+        3,
+        1,
+    )
+}
+
 pub(super) fn factory(
     owner: &str,
     name: &str,
@@ -175,7 +191,8 @@ pub(super) fn factory(
         _ => &["date", "time", "both"],
     };
     if name != "fmtStyle" {
-        *locals.last_mut().unwrap() = VerificationType::Object(pool.class("java/util/Locale")?);
+        let locale = locals.len() - 2;
+        locals[locale] = VerificationType::Object(pool.class("java/util/Locale")?);
     }
     let equals = pool.member(
         10,
@@ -215,14 +232,18 @@ pub(super) fn factory(
                 matched.op(&[0xb0], 1, 0)?;
             }
             _ => {
-                let style = pool.member(10, owner, "fmtStyle", "(Ljava/lang/String;)I")?;
+                let style = pool.member(10, owner, "fmtStyle", STYLE_DESC)?;
                 if label != "time" {
                     matched.op(&[0x2b], 0, 1)?;
-                    matched.indexed(0xb8, style, 1, 1)?;
+                    matched.local(0x19, 4, 0, 1)?;
+                    literal(pool, &mut matched, "dateStyle")?;
+                    matched.indexed(0xb8, style, 3, 1)?;
                 }
                 if label != "date" {
                     matched.op(&[0x2c], 0, 1)?;
-                    matched.indexed(0xb8, style, 1, 1)?;
+                    matched.local(0x19, 4, 0, 1)?;
+                    literal(pool, &mut matched, "timeStyle")?;
+                    matched.indexed(0xb8, style, 3, 1)?;
                 }
                 let method = ["getDateInstance", "getTimeInstance", "getDateTimeInstance"][index];
                 let (desc, count) = if label == "both" {
@@ -245,6 +266,13 @@ pub(super) fn factory(
     let error = "jakarta/servlet/jsp/JspException";
     code.indexed(0xbb, pool.class(error)?, 0, 1)?;
     code.op(&[0x59, 0x2a], 1, 3)?;
+    if name == "fmtStyle" {
+        code.op(&[0x2b, 0x2c], 0, 2)?;
+    } else {
+        code.local(0x19, u16::try_from(locals.len() - 1)?, 0, 1)?;
+        literal(pool, code, "type")?;
+    }
+    message(pool, code)?;
     code.indexed(
         0xb7,
         pool.member(10, error, "<init>", "(Ljava/lang/String;)V")?,

@@ -54,7 +54,7 @@ pub(super) use records::{
 
 pub(super) const CLASS_ID: u32 = crate::wasm::dynamic_class::MIRROR_ID;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum Hint {
     ExactArray(u32),
     IntZero,
@@ -530,6 +530,16 @@ impl Member {
                 || (name.starts_with("is") && name.len() > 2 && desc == "()Z"))
     }
 
+    fn bean_writer(&self) -> bool {
+        use crate::java::classfile::{BRIDGE, STATIC};
+        self.kind == Kind::Method
+            && self.access & (PUBLIC | STATIC | BRIDGE) == PUBLIC
+            && self.params.len() == 1
+            && self.reference.name.starts_with("set")
+            && self.reference.name.len() > 3
+            && self.reference.descriptor.ends_with(")V")
+    }
+
     fn uses_caller(&self) -> bool {
         method_uses_caller(&self.reference) || self.scoped_resource.is_some()
     }
@@ -649,6 +659,7 @@ pub(super) struct Layout {
     member_types: [(u32, u32); 3],
     member_factories: [Option<u32>; 3],
     linked_class_index: Option<u32>,
+    archive_member_owner: Option<u32>,
     reference_array: u32,
     null: u32,
     no_field: u32,
@@ -678,6 +689,8 @@ impl Layout {
             member_types,
             member_factories: Kind::ALL.map(|kind| linker.linked_member_factory(kind)),
             linked_class_index: linker.reflection_class_index(),
+            archive_member_owner: linker.classes.has_runtime_definitions()
+                .then(|| linker.import(crate::wasm::archive_runtime::Import::ReadArchiveClassId)),
             reference_array,
             null,
             no_field,
@@ -714,6 +727,30 @@ impl Layout {
             W::I32Ne,
             W::I32And,
         ]);
+        // A class literal resolved by the defining loader may refer to an
+        // archive declaration absent from this image's reflection tables.
+        // Query by mirror identity, never by binary name across loaders.
+        if let Some(read) = self.archive_member_owner {
+            if self.linked_class_index.is_some() {
+                code.extend([
+                    W::LocalGet(index),
+                    W::I32Const(i32::MAX),
+                    W::I32Eq,
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+            }
+            code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(self.class)),
+                W::Call(read),
+                W::I32Const(0),
+                W::I32LtS,
+            ]);
+            if self.linked_class_index.is_some() {
+                code.extend([W::Else, W::I32Const(0), W::End]);
+            }
+            code.push(W::I32Or);
+        }
         if kind != Kind::Field {
             // The class index is local to this image. The kind survives a transfer.
             code.extend(Self::field(self.class, 0, MIRROR_KIND));
@@ -748,10 +785,12 @@ pub(super) struct Registry {
     pub no_arg_construct: bool,
     pub bean_readers: bool,
     pub bean_arities: u8,
+    pub custom_bean_accessors: bool,
     pub record_methods: bool,
     pub public_static_methods: bool,
     pub model_operations: bool,
     pub remote_interface: Option<u32>,
+    pub annotation_members: Option<u32>,
     pub literal_members: Option<(u32, u32)>,
     pub members: Vec<Member>,
     pub access: BTreeMap<u32, Vec<Access>>,
@@ -800,11 +839,13 @@ struct AdapterScan {
     invoke_callers: usize,
     reader_owners: Option<usize>,
     bean_arities: u8,
+    custom_bean_accessors: bool,
     bean_readers: bool,
     model_operations: bool,
     record_methods: bool,
     public_static_methods: bool,
     remote_interface: Option<u32>,
+    annotation_members: Option<u32>,
     unrestricted_construct: bool,
     no_arg_construct: bool,
     unrestricted: bool,
@@ -1431,11 +1472,13 @@ impl Registry {
                 && self.adapter_scan.invoke_callers == invoke_callers.len()
                 && self.adapter_scan.reader_owners == reader_owners
                 && self.adapter_scan.bean_arities == self.bean_arities
+                && self.adapter_scan.custom_bean_accessors == self.custom_bean_accessors
                 && self.adapter_scan.bean_readers == self.bean_readers
                 && self.adapter_scan.public_static_methods == self.public_static_methods
                 && self.adapter_scan.record_methods == self.record_methods
                 && self.adapter_scan.model_operations == self.model_operations
                 && self.adapter_scan.remote_interface == self.remote_interface
+                && self.adapter_scan.annotation_members == self.annotation_members
                 && self.adapter_scan.unrestricted == unrestricted
                 && self.adapter_scan.unrestricted_construct == self.unrestricted_construct
                 && self.adapter_scan.no_arg_construct == self.no_arg_construct
@@ -1444,6 +1487,7 @@ impl Registry {
             } else {
                 0
             };
+            let record = self.record_methods.then(|| linker.classes.load_builtin(Builtin::Record));
             for (id, member) in self.members.iter_mut().enumerate().skip(start) {
                 let builtin_fields = portable_fields
                     && member.kind == Kind::Field
@@ -1473,7 +1517,10 @@ impl Registry {
                         && !(self.record_methods
                             && member.kind == Kind::Method
                             && member.access & PUBLIC != 0
-                            && member.reference.descriptor.starts_with("()"))
+                            && member.reference.descriptor.starts_with("()")
+                            && (linker.classes.builtin(member.owner) == Some(Builtin::Object)
+                                || linker.classes.is_interface(member.owner)
+                                || record.is_some_and(|base| linker.classes.is_subclass(member.owner, base))))
                         && !readers.as_ref().is_some_and(|rows| {
                             let allocated = !rows[member.owner as usize].is_empty();
                             // RequiredModelMBean uses Class.getMethod. A descriptor
@@ -1486,8 +1533,11 @@ impl Registry {
                                     && member.params.len() <= 1
                                     && self.bean_arities & (1 << member.params.len()) != 0
                                     && member.access & PUBLIC != 0
-                                    && (allocated
-                                        || member.access & crate::java::classfile::STATIC != 0))
+                                    && if self.custom_bean_accessors {
+                                        allocated || member.access & crate::java::classfile::STATIC != 0
+                                    } else {
+                                        allocated && (member.bean_reader() || member.bean_writer())
+                                    })
                                 || (self.model_operations
                                     && member.kind == Kind::Method
                                     && member.access & PUBLIC != 0
@@ -1498,6 +1548,9 @@ impl Registry {
                             member.kind == Kind::Method
                                 && linker.classes.is_interface(member.owner)
                                 && linker.classes.is_assignable(member.owner, remote)
+                        })
+                        && !self.annotation_members.is_some_and(|annotation| {
+                            linker.classes.is_assignable(member.owner, annotation)
                         })
                         && !self.literal_members.is_some_and(|(_, annotation)| {
                             linker.classes.is_assignable(member.owner, annotation)
@@ -1539,11 +1592,13 @@ impl Registry {
                 invoke_callers: invoke_callers.len(),
                 reader_owners,
                 bean_arities: self.bean_arities,
+                custom_bean_accessors: self.custom_bean_accessors,
                 bean_readers: self.bean_readers,
                 model_operations: self.model_operations,
                 record_methods: self.record_methods,
                 public_static_methods: self.public_static_methods,
                 remote_interface: self.remote_interface,
+                annotation_members: self.annotation_members,
                 unrestricted_construct: self.unrestricted_construct,
                 no_arg_construct: self.no_arg_construct,
                 unrestricted,
@@ -1971,7 +2026,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         }
         Builtin::Sam(sam) if sam == super::sam::COMPARATOR => {
             return methods(
-                [(sam.method, sam.descriptor)]
+                [(sam.method, sam.descriptor), ("equals", "(Ljava/lang/Object;)Z")]
                     .into_iter()
                     .chain(super::language::Method::signatures(builtin)),
             );
@@ -2030,6 +2085,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::CdiLiteral(class) => return methods(super::cdiliteral::Method::signatures(class)),
         Builtin::CdiSpi(class) => return methods(super::cdi::spi::Method::signatures(class)),
         Builtin::Cdi(class) => return methods(super::cdi::Method::signatures(class)),
+        Builtin::BeanValidation(class) => return methods(super::bean_validation::Method::operation_signatures(class)),
         Builtin::JndiName(class) => return methods(super::jndiname::Method::signatures(class)),
         Builtin::JndiDir(class) => return methods(super::jndidir::Method::signatures(class)),
         Builtin::Jndi(class) => return methods(super::jndi::Method::signatures(class)),
@@ -2104,6 +2160,14 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::Document(class) => {
             return methods(
                 super::documents::Method::signatures(class)
+                    .chain(super::exceptions::ThrowableMethod::signatures(builtin)),
+            );
+        }
+        Builtin::FormatError(error) => {
+            return methods(
+                super::standard::formatter::error_fields(error)
+                    .iter()
+                    .map(|&(name, descriptor, _)| (name, descriptor))
                     .chain(super::exceptions::ThrowableMethod::signatures(builtin)),
             );
         }
@@ -2521,7 +2585,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         ],
         Builtin::Closeable | Builtin::AutoCloseable => &[("close", "()V")],
         Builtin::Flushable => &[("flush", "()V")],
-        Builtin::InputStream | Builtin::NullInputStream | Builtin::ArchiveInputStream => &[
+        Builtin::ByteArrayInputStream | Builtin::InputStream | Builtin::NullInputStream | Builtin::ArchiveInputStream => &[
             ("nullInputStream", "()Ljava/io/InputStream;"),
             ("read", "()I"),
             ("read", "([B)I"),
@@ -2554,6 +2618,10 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         signatures
             .iter()
             .copied()
+            .filter(|&(name, descriptor)| {
+                builtin != Builtin::ByteArrayInputStream
+                    || super::resource::StreamMethod::byte_array(name, descriptor).is_some()
+            })
             .chain(generic::signatures(builtin))
             .chain(super::language::Method::signatures(builtin))
             .chain(

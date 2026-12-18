@@ -90,6 +90,8 @@ pub(super) fn requires_runtime(bytes: &[u8]) -> bool {
 // Keep successful launch probes only when we already know the embedded
 // loader will need the bytes. External execution still streams one at a time.
 pub(super) struct Preloads<'a> {
+    #[cfg(feature = "compiler")]
+    pub(super) display: Option<super::browser::Display>,
     paths: &'a [(String, PathBuf, OsString)],
     inspected: HashMap<&'a str, Vec<u8>>,
 }
@@ -97,6 +99,8 @@ pub(super) struct Preloads<'a> {
 impl<'a> Preloads<'a> {
     pub fn new(paths: &'a [(String, PathBuf, OsString)]) -> Self {
         Self {
+            #[cfg(feature = "compiler")]
+            display: None,
             paths,
             inspected: HashMap::new(),
         }
@@ -394,11 +398,12 @@ pub(super) fn run(
     directories: &[(PathBuf, String)],
     environment: &[(String, String)],
     processes: &super::archive::process::Capabilities,
-    inputs: Preloads<'_>,
+    mut inputs: Preloads<'_>,
     cache: Option<&super::aot_cache::Cache>,
 ) -> Result<()> {
+    #[cfg(feature = "compiler")]
+    let display = inputs.display.take();
     let (libraries, preloads) = {
-        let mut inputs = inputs;
         let libraries =
             super::split::Libraries::open_inspected(bytes, path, inputs.paths, &mut inputs.inspected)?;
         let preloads = if libraries.is_empty() {
@@ -431,6 +436,8 @@ pub(super) fn run(
     let mut linker = Linker::new(&engine);
     {
         super::archive::link(&mut linker, runtime, Some(wasi))?;
+        #[cfg(feature = "compiler")]
+        super::browser::Display::link(display, &mut linker)?;
         link_system(
             &mut linker,
             javawc::wasm::uses_core_process_exit(bytes)

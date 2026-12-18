@@ -29,6 +29,7 @@ pub(super) const MAIN_DESCRIPTOR: &str = "([Ljava/lang/String;)V";
 pub(super) enum Launch {
     Run(Entry),
     Diagnostic(u32),
+    InvalidBootName(u32),
     AbstractInstance {
         initialize: u32,
         name: u32,

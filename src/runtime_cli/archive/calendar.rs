@@ -1,6 +1,11 @@
 //! Mutable native state for Calendar and GregorianCalendar.
 
 pub(super) mod civil;
+mod builder;
+mod names;
+mod description;
+mod protected;
+mod date;
 mod date_parse;
 pub(super) mod parse;
 mod roll;
@@ -106,6 +111,11 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    builder::link(linker)?;
+    names::link(linker)?;
+    description::link(linker)?;
+    protected::link(linker)?;
+    date::link(linker, runtime)?;
     date_parse::link(linker, runtime)?;
     linker.func_wrap(
         MODULE,
@@ -169,6 +179,8 @@ pub(super) fn link<T: 'static>(
             let mut calendar = state(&caller, &handle)?.lock().unwrap();
             calendar.zone = zone;
             calendar.complete = false;
+            calendar.partial = false;
+            calendar.all_fields = false;
             Ok(())
         },
     )?;
@@ -198,7 +210,8 @@ pub(super) fn link<T: 'static>(
             if op != abi::COMPARE_TIME {
                 let a_zone = a.zone.lock().unwrap().clone();
                 let b_zone = b.zone.lock().unwrap().clone();
-                let equal = a.lenient == b.lenient
+                let equal = a.kind == b.kind
+                    && a.lenient == b.lenient
                     && a.first_day == b.first_day
                     && a.min_days == b.min_days
                     && a_zone.same_zone(&b_zone)
@@ -237,12 +250,16 @@ fn state<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a Mutex<
 
 #[derive(Clone)]
 struct Calendar {
+    kind: i32,
     zone: legacy_time_zone::Shared,
     cutover: i64,
     lenient: bool,
     first_day: i64,
     min_days: i64,
     time: Option<i64>,
+    last_time: i64,
+    partial: bool,
+    all_fields: bool,
     complete: bool,
     fields: [i64; FIELD_COUNT],
     stamps: [u64; FIELD_COUNT],
@@ -268,7 +285,10 @@ pub(super) fn legacy_date_parts(runtime: &Runtime, millis: i64) -> [i32; 6] {
 }
 
 pub(super) fn legacy_date_millis(runtime: &Runtime, parts: [i32; 6]) -> Result<i64> {
-    let mut calendar = legacy_default_calendar(runtime);
+    resolve_parts(legacy_default_calendar(runtime), parts)
+}
+
+fn resolve_parts(mut calendar: Calendar, parts: [i32; 6]) -> Result<i64> {
     let [year, month, day, hour, minute, second] = parts.map(i64::from);
     let (era, year) = if year > 0 { (1, year) } else { (0, 1 - year) };
     for (field, value) in [
@@ -312,11 +332,15 @@ impl Calendar {
     fn empty(zone: legacy_time_zone::Shared, first_day: i64, min_days: i64) -> Self {
         Self {
             zone,
+            kind: abi::builder::GREGORY,
             cutover: civil::CUTOVER * DAY,
             lenient: true,
             first_day,
             min_days,
             time: None,
+            last_time: 0,
+            partial: false,
+            all_fields: false,
             complete: false,
             fields: [0; FIELD_COUNT],
             stamps: [0; FIELD_COUNT],
@@ -326,7 +350,18 @@ impl Calendar {
 
     fn operation(&mut self, op: i32, field: i32, value: i64) -> CalendarResult<i64> {
         match op {
-            abi::FIELD | abi::SET_FIELD | abi::CLEAR_FIELD | abi::IS_SET => {
+            abi::COMPLETE => self.complete()?,
+            abi::COMPUTE_TIME => {
+                self.invalidate();
+                self.resolve()?;
+            }
+            abi::COMPUTE_FIELDS => {
+                let time = self.time.unwrap_or(self.last_time);
+                self.fields = self.fields_at(time, self.explicit_offsets());
+                self.stamps.fill(1);
+                self.complete = true;
+            }
+            abi::RAW_FIELD | abi::FIELD | abi::SET_FIELD | abi::CLEAR_FIELD | abi::IS_SET => {
                 if op == abi::FIELD {
                     self.complete()?;
                 }
@@ -335,8 +370,8 @@ impl Calendar {
                     .filter(|&field| field < FIELD_COUNT)
                     .ok_or(abi::INVALID_FIELD)?;
                 match op {
-                    abi::FIELD => return Ok(self.fields[field]),
-                    abi::SET_FIELD => self.set(field, value),
+                    abi::RAW_FIELD | abi::FIELD => return Ok(self.display_field(field)),
+                    abi::SET_FIELD => self.set_public(field, value)?,
                     abi::CLEAR_FIELD => {
                         self.fields[field] = 0;
                         self.stamps[field] = 0;
@@ -545,6 +580,8 @@ impl Calendar {
 
     fn invalidate(&mut self) {
         self.time = None;
+        self.partial = false;
+        self.all_fields = false;
         self.complete = false;
     }
 
@@ -552,7 +589,11 @@ impl Calendar {
         if self.time.is_some() && !self.complete {
             self.complete().expect("resolved calendar time");
         }
+        // set() invalidates the instant but retains areAllFieldsSet until
+        // the next normalization. clear() resets both field flags.
+        let all = self.complete || self.all_fields;
         self.invalidate();
+        self.all_fields = all;
         self.fields[field] = value;
         self.stamps[field] = self.next_stamp;
         self.next_stamp += 1;
@@ -706,17 +747,41 @@ impl Calendar {
         {
             return Err(abi::INVALID_DATE);
         }
+        // GregorianCalendar normalizes related fields together, leaving
+        // the original set of stamps intact until complete() runs.
+        let selected = |indices: &[usize]| indices.iter().any(|&i| self.stamps[i] != 0);
+        let civil = date != DAY_OF_YEAR && date != WEEK_OF_YEAR
+            || selected(&[MONTH, DAY_OF_MONTH, DAY_OF_WEEK]);
+        let weeks = selected(&[WEEK_OF_YEAR, WEEK_OF_MONTH, DAY_OF_YEAR, DAY_OF_WEEK_IN_MONTH]);
+        let clock = selected(&[HOUR, HOUR_OF_DAY, AM_PM, MINUTE, SECOND, MILLISECOND]);
+        let zone = selected(&[ZONE_OFFSET, DST_OFFSET]);
         for (field, value) in normalized.into_iter().enumerate() {
-            if self.stamps[field] != 0 {
+            if match field {
+                ERA | YEAR => true,
+                MONTH | DAY_OF_MONTH | DAY_OF_WEEK => civil,
+                WEEK_OF_YEAR | WEEK_OF_MONTH | DAY_OF_YEAR | DAY_OF_WEEK_IN_MONTH => weeks,
+                ZONE_OFFSET | DST_OFFSET => zone,
+                _ => clock,
+            } {
                 self.fields[field] = value;
             }
         }
+        self.partial = true;
+        self.all_fields = false;
         self.time = Some(time);
         Ok(time)
     }
 
     fn resolve_wall(&self, day: i64, in_day: i64, overrides: [Option<i64>; 2]) -> i64 {
         let zone = self.zone.lock().unwrap();
+        if zone.is_simple() {
+            // GregorianCalendar queries non-IANA zones using local standard time.
+            let wall = day.wrapping_mul(DAY).wrapping_add(in_day);
+            let raw = overrides[0].unwrap_or_else(|| i64::from(zone.raw_offset()));
+            let standard = wall.wrapping_sub(raw);
+            let dst = overrides[1].unwrap_or_else(|| zone.offsets(standard)[1]);
+            return standard.wrapping_sub(dst);
+        }
         let adjustment = i64::from(zone.adjustment);
         let shifted = in_day - adjustment;
         resolve_wall(

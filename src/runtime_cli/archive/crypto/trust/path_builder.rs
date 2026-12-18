@@ -10,7 +10,10 @@ use openssl::{
 };
 use wasmtime::{ArrayRef, ArrayRefPre, Caller, Linker, Result, Val};
 
-use super::{GuestArray, Import, abi, certificates};
+use super::{GuestArray, Handle, Import, abi, certificates, state};
+use openssl::x509::X509VerifyResult;
+use std::sync::{Arc, Mutex};
+use wasmtime::ExternRef;
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
@@ -24,28 +27,173 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          depth: i32,
          time: i64,
          template: GuestArray| {
-            let Some(targets) = certificates(&mut caller, &targets)? else {
-                return Ok(None);
-            };
-            let Some(candidates) = certificates(&mut caller, &candidates)? else {
-                return Ok(None);
-            };
-            let Some(anchors) = certificates(&mut caller, &anchors)? else {
-                return Ok(None);
-            };
-            let Some(target) = targets.get(target_index as usize) else {
-                return Ok(None);
-            };
-            let Some(path) = build(target, &candidates, &anchors, depth, time)? else {
-                return Ok(None);
-            };
-            let ty = template.ty(&caller)?;
-            let array = ArrayRefPre::new(&mut caller, ty);
-            let values: Vec<_> = path.into_iter().map(Val::I32).collect();
-            ArrayRef::new_fixed(&mut caller, &array, &values).map(Some)
+            find(
+                &mut caller,
+                targets,
+                candidates,
+                anchors,
+                target_index,
+                depth,
+                time,
+                template,
+                None,
+            )
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificatePathSearch.name(),
+        |mut caller: Caller<'_, T>| {
+            ExternRef::new(&mut caller, Arc::new(Mutex::new(Search::default())))
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificatePathNext.name(),
+        |mut caller: Caller<'_, T>,
+         targets: GuestArray,
+         candidates: GuestArray,
+         anchors: GuestArray,
+         target_index: i32,
+         depth: i32,
+         time: i64,
+         template: GuestArray,
+         search: Option<Handle>| {
+            find(
+                &mut caller,
+                targets,
+                candidates,
+                anchors,
+                target_index,
+                depth,
+                time,
+                template,
+                search,
+            )
         },
     )?;
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find<T>(
+    caller: &mut Caller<'_, T>,
+    targets: GuestArray,
+    candidates: GuestArray,
+    anchors: GuestArray,
+    target_index: i32,
+    depth: i32,
+    time: i64,
+    template: GuestArray,
+    search: Option<Handle>,
+) -> Result<Option<GuestArray>> {
+    let Some(targets) = certificates(caller, &targets)? else {
+        return Ok(None);
+    };
+    let Some(candidates) = certificates(caller, &candidates)? else {
+        return Ok(None);
+    };
+    let Some(anchors) = certificates(caller, &anchors)? else {
+        return Ok(None);
+    };
+    let Some(target) = targets.get(target_index as usize) else {
+        return Ok(None);
+    };
+    let result = if let Some(handle) = search {
+        // A JSSE builder pins the peer leaf, which may also occur in the stores.
+        if target_index != 0 {
+            return Ok(None);
+        }
+        let search = state::<Search, _>(caller, &handle)?;
+        let mut search = search.lock().expect("certificate path search");
+        search.next(target, &candidates, &anchors, depth, time)?
+    } else {
+        build(target, &candidates, &anchors, depth, time)?
+    };
+    let Some(path) = result else {
+        return Ok(None);
+    };
+    let ty = template.ty(&*caller)?;
+    let array = ArrayRefPre::new(&mut *caller, ty);
+    let values: Vec<_> = path.into_iter().map(Val::I32).collect();
+    ArrayRef::new_fixed(caller, &array, &values).map(Some)
+}
+
+// One cursor per JSSE validation. Keep OpenSSL's preferred path first,
+// then walk issuer alternatives lazily if the Java policy rejects it.
+#[derive(Default)]
+struct Search {
+    first: Option<Vec<i32>>,
+    positions: Vec<usize>,
+    chain: Vec<usize>,
+    remaining: usize,
+}
+
+impl Search {
+    fn next(
+        &mut self,
+        target: &X509,
+        candidates: &[X509],
+        anchors: &[X509],
+        depth: i32,
+        time: i64,
+    ) -> Result<Option<Vec<i32>>> {
+        if self.positions.is_empty() {
+            self.first = build(target, candidates, anchors, depth, time)?;
+            self.positions.push(0);
+            // Bound work on cyclic or densely cross-signed untrusted inputs.
+            self.remaining = 100_000;
+            if self.first.is_some() {
+                return Ok(self.first.clone());
+            }
+        }
+        // A custom CertStore may return different contents on a later call.
+        if self.chain.iter().any(|&i| i >= candidates.len()) {
+            return Ok(None);
+        }
+        while let Some(position) = self.positions.last_mut() {
+            if self.remaining == 0 {
+                break;
+            }
+            self.remaining -= 1;
+            let index = *position;
+            *position += 1;
+            let subject = self.chain.last().map_or(target, |&i| &candidates[i]);
+            if let Some(anchor) = anchors.get(index) {
+                if anchor != subject && anchor.issued(subject) != X509VerifyResult::OK {
+                    continue;
+                }
+                let issuers: Vec<_> = self.chain.iter().map(|&i| candidates[i].clone()).collect();
+                // Issuer matching only guides the search. Verify every path from
+                // scratch with the requested time, depth and a real trust anchor.
+                let Some(mut path) =
+                    build(target, &issuers, std::slice::from_ref(anchor), depth, time)?
+                else {
+                    continue;
+                };
+                path[0] = i32::try_from(index)?;
+                for entry in path.iter_mut().skip(2) {
+                    *entry = i32::try_from(self.chain[*entry as usize])?;
+                }
+                if Some(&path) != self.first.as_ref() && path.len() == self.chain.len() + 2 {
+                    return Ok(Some(path));
+                }
+            } else if let Some(issuer) = candidates.get(index - anchors.len()) {
+                if issuer == target
+                    || self.chain.iter().any(|&i| &candidates[i] == issuer)
+                    || issuer.issued(subject) != X509VerifyResult::OK
+                {
+                    continue;
+                }
+                self.chain.push(index - anchors.len());
+                self.positions.push(0);
+            } else {
+                self.positions.pop();
+                self.chain.pop();
+            }
+        }
+        Ok(None)
+    }
 }
 
 fn build(

@@ -162,6 +162,10 @@ pub(super) fn reflect<R: Read + Seek>(
     const TYPES: u32 = 3;
     const PARAMS: u32 = 4;
     const INDEX: u32 = 5;
+    const ANNOTATIONS: u32 = 6;
+    const PARAMETER: u32 = 7;
+    const SCRATCH: u32 = 8;
+    let rows = l.classes.load("[[Ljava/lang/annotation/Annotation;")?;
     const TEXT: &str = "()Ljava/lang/String;";
     let owner = if operation {
         Builtin::Method
@@ -223,6 +227,14 @@ pub(super) fn reflect<R: Read + Seek>(
         W::ArrayLen,
         W::ArrayNewDefault(params),
         W::LocalSet(PARAMS),
+        W::LocalGet(MEMBER),
+        W::Call(virtual_call(
+            owner,
+            "getParameterAnnotations",
+            "()[[Ljava/lang/annotation/Annotation;",
+            l,
+        )?),
+        W::LocalSet(ANNOTATIONS),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
         W::LocalGet(INDEX),
@@ -248,7 +260,30 @@ pub(super) fn reflect<R: Read + Seek>(
         W::ArrayGet(types),
         W::Call(name),
         W::StructNew(param),
+        W::LocalTee(PARAMETER),
         W::ArraySet(params),
+        // A local class can omit captured constructor parameters from
+        // RuntimeVisibleParameterAnnotations. Throw a Java exception on
+        // a missing row before the unchecked Wasm array access.
+        W::LocalGet(INDEX),
+        W::LocalGet(ANNOTATIONS),
+        cast(rows),
+        W::ArrayLen,
+        W::I32GeU,
+        W::If(BlockType::Empty),
+    ]);
+    c.extend(exceptions::throw_new(
+        l.exception(Builtin::ArrayIndexOutOfBoundsException),
+    ));
+    c.extend([
+        W::End,
+        W::LocalGet(ANNOTATIONS),
+        cast(rows),
+        W::LocalGet(INDEX),
+        W::ArrayGet(rows),
+    ]);
+    super::descriptor::annotations::collect_row(param, PARAMETER, SCRATCH, l, c)?;
+    c.extend([
         W::LocalGet(INDEX),
         W::I32Const(1),
         W::I32Add,
@@ -280,5 +315,14 @@ pub(super) fn reflect<R: Read + Seek>(
             set(IMPACT),
         ]);
     }
-    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+    let mut locals = vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD];
+    locals.extend(super::descriptor::annotations::collect(
+        class,
+        owner,
+        &[MEMBER],
+        SCRATCH,
+        l,
+        c,
+    )?);
+    Ok(locals)
 }

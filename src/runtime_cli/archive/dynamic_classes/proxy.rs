@@ -1,9 +1,9 @@
 //! Define proxy classes for interface lists discovered after archive linking.
 
 use javawc::wasm::dynamic_class::{
-    self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, MIRROR_FLAGS, MIRROR_KIND,
+    self, CompileEntry, HIDDEN_CLASS_KIND, INTERFACE_ACCESS, MIRROR_FLAGS, MIRROR_ID, MIRROR_KIND,
     MIRROR_LOADER, MIRROR_MODIFIERS, MIRROR_MODULE, MIRROR_NAME, PUBLIC_ACCESS, ProxyInterface,
-    RuntimeProxy, SEALED_CLASS_KIND,
+    ProxyRejection as Reason, RuntimeProxy, SEALED_CLASS_KIND,
 };
 use wasmtime::{
     AnyRef, Caller, EqRef, Func, Instance, Linker, Result, Rooted, Val, error::Context,
@@ -21,6 +21,7 @@ type Reference = Option<Rooted<AnyRef>>;
 enum Rejection {
     Argument,
     Access,
+    Interface(Reason, Object, Reference),
 }
 
 pub(super) fn link<T: 'static>(
@@ -174,15 +175,24 @@ fn validate<T>(
         let kind = mirror
             .payload_field(&mut *caller, MIRROR_KIND as usize)?
             .unwrap_i32();
-        if flags & i32::from(INTERFACE_ACCESS) == 0
-            || kind & (HIDDEN_CLASS_KIND | SEALED_CLASS_KIND) != 0
-        {
-            return Ok(Err(Rejection::Argument));
-        }
-        for previous in &mirrors[..index] {
-            if Rooted::ref_eq(&*caller, previous, &mirror)? {
-                return Ok(Err(Rejection::Argument));
+        let reject_interface = |reason| Ok(Err(Rejection::Interface(reason, mirror, loader)));
+        if release >= 17 {
+            if flags & i32::from(INTERFACE_ACCESS) == 0 {
+                return reject_interface(Reason::NotInterface);
             }
+            if kind & HIDDEN_CLASS_KIND != 0 {
+                return reject_interface(Reason::Hidden);
+            }
+            if kind & SEALED_CLASS_KIND != 0 {
+                return reject_interface(Reason::Sealed);
+            }
+        } else if mirror
+            .payload_field(&mut *caller, MIRROR_ID as usize)?
+            .unwrap_i32()
+            < 0
+        {
+            // The older factories try to load the primitive by name first.
+            return reject_interface(Reason::Invisible);
         }
         let mut allowed = [Val::I32(0)];
         visible.call(
@@ -191,7 +201,15 @@ fn validate<T>(
             &mut allowed,
         )?;
         if allowed[0].unwrap_i32() == 0 {
-            return Ok(Err(Rejection::Argument));
+            return reject_interface(Reason::Invisible);
+        }
+        if flags & i32::from(INTERFACE_ACCESS) == 0 {
+            return reject_interface(Reason::NotInterface);
+        }
+        for previous in &mirrors[..index] {
+            if Rooted::ref_eq(&*caller, previous, &mirror)? {
+                return reject_interface(Reason::Duplicate);
+            }
         }
         let name = mirror.payload_field(&mut *caller, MIRROR_NAME as usize)?;
         let name = string_units(caller, name)?.context("missing proxy interface name")?;
@@ -312,7 +330,24 @@ fn reject<T>(
     failure: Rejection,
 ) -> Result<Object> {
     let invalid = invalid.context("missing invalid proxy exception handler")?;
-    if let Ok(callback) = invalid.typed::<i32, ()>(&*caller) {
+    if invalid.ty(&*caller).params().len() == 3 {
+        let (reason, class, loader) = match failure {
+            Rejection::Argument => (Reason::Argument, None, None),
+            Rejection::Access => (Reason::Access, None, None),
+            Rejection::Interface(reason, class, loader) => {
+                (reason, Some(class.to_anyref()), loader)
+            }
+        };
+        invalid.call(
+            caller,
+            &[
+                Val::I32(reason as i32),
+                Val::AnyRef(class),
+                Val::AnyRef(loader),
+            ],
+            &mut [],
+        )?;
+    } else if let Ok(callback) = invalid.typed::<i32, ()>(&*caller) {
         callback.call(caller, i32::from(matches!(failure, Rejection::Access)))?;
     } else {
         invalid.call(caller, &[], &mut [])?;

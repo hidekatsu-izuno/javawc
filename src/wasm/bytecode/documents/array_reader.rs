@@ -1,9 +1,9 @@
 use super::*;
 
-const ARRAY: u32 = READER_FIELDS;
-const POSITION: u32 = ARRAY + 1;
-const LIMIT: u32 = ARRAY + 2;
-const MARK: u32 = ARRAY + 3;
+pub(in crate::wasm::bytecode) const ARRAY: u32 = READER_FIELDS;
+pub(in crate::wasm::bytecode) const POSITION: u32 = ARRAY + 1;
+pub(in crate::wasm::bytecode) const LIMIT: u32 = ARRAY + 2;
+pub(in crate::wasm::bytecode) const MARK: u32 = ARRAY + 3;
 pub(super) const FIELDS: &[ValType] = &[PAYLOAD, ValType::I32, ValType::I32, ValType::I32];
 
 #[derive(Clone, Copy)]
@@ -225,6 +225,14 @@ fn read_one<R: Read + Seek>(
         W::I32Add,
         set(class, POSITION),
     ]);
+    if !string {
+        // buf[pos++] increments pos even if the array access fails.
+        code.push(W::LocalGet(INDEX));
+        field(class, ARRAY, 0, code);
+        code.extend([cast(chars), W::ArrayLen, W::I32GeU, W::If(BlockType::Empty)]);
+        throw(Builtin::ArrayIndexOutOfBoundsException, linker, code);
+        code.push(W::End);
+    }
     field(class, ARRAY, 0, code);
     code.extend([cast(chars), W::LocalGet(INDEX), W::ArrayGetU(chars)]);
     Ok(())
@@ -295,7 +303,17 @@ fn skip(class: u32, code: &mut Vec<W<'static>>) {
     ]);
     field(class, LIMIT, 0, code);
     field(class, POSITION, 0, code);
-    code.extend([W::I32Sub, W::I64ExtendI32U, W::LocalSet(AVAILABLE)]);
+    code.extend([
+        W::I32Sub,
+        W::I64ExtendI32S,
+        W::LocalTee(AVAILABLE),
+        W::I64Const(0),
+        W::I64LtS,
+        W::If(BlockType::Empty),
+        W::I64Const(0),
+        W::Return,
+        W::End,
+    ]);
     code.extend([
         W::LocalGet(1),
         W::LocalGet(AVAILABLE),

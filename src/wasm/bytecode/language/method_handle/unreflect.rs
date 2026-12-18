@@ -220,64 +220,65 @@ fn signature<R: Read + Seek>(
     Ok(())
 }
 
-/// The invocation mirror has its accessible flag set by the originating
-/// lookup. Reflection returns a fresh mirror with ordinary access checks.
-pub(super) fn reflect_as<R: Read + Seek>(
+// revealDirect needs the actual descriptor and flags, even when the public
+// reflection API chooses a more specific covariant return type.
+pub(super) fn exact_mirror<R: Read + Seek>(
+    slot: u32,
+    kind_id: u32,
+    mirror: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    const KIND_ID: u32 = 2;
-    const MIRROR: u32 = 3;
+) -> Result<()> {
     let handle = linker.classes.load_builtin(HANDLE);
-    nonnull(1, linker, code);
+    nonnull(slot, linker, code);
     code.extend([
-        W::LocalGet(1),
+        W::LocalGet(slot),
         W::Call(virtual_call(
             HANDLE,
             "asFixedArity",
             "()Ljava/lang/invoke/MethodHandle;",
             linker,
         )?),
-        W::LocalSet(1),
+        W::LocalSet(slot),
         W::Block(BlockType::Result(PAYLOAD)),
     ]);
-    field(handle, KIND, 1, code);
+    field(handle, KIND, slot, code);
     code.extend([
-        W::LocalTee(KIND_ID),
+        W::LocalTee(kind_id),
         W::I32Const(direct::BASE),
         W::I32GeS,
         W::If(BlockType::Empty),
-        W::LocalGet(KIND_ID),
+        W::LocalGet(kind_id),
         W::I32Const(direct::BASE),
         W::I32Sub,
         W::Call(linker.direct_handle_member()?),
-        W::LocalTee(MIRROR),
+        W::LocalTee(mirror),
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::LocalGet(MIRROR),
+        W::LocalGet(mirror),
         W::Br(2),
         W::End,
         W::End,
     ]);
-    field(handle, TARGET, 1, code);
-    code.push(W::LocalSet(MIRROR));
-    special::is_conflict(handle, 1, code);
+    field(handle, TARGET, slot, code);
+    code.push(W::LocalSet(mirror));
+    special::is_conflict(handle, slot, code);
     let pair = linker.classes.load("[Ljava/lang/Object;")?;
     code.extend([
         W::If(BlockType::Empty),
-        W::LocalGet(MIRROR),
+        W::LocalGet(mirror),
         cast(pair),
         W::I32Const(0),
         W::ArrayGet(pair),
-        W::LocalTee(MIRROR),
+        W::LocalTee(mirror),
         W::RefTestNonNull(wasm_encoder::HeapType::I31),
         W::If(BlockType::Empty),
-        W::LocalGet(MIRROR),
+        W::LocalGet(mirror),
         W::RefCastNonNull(wasm_encoder::HeapType::I31),
         W::I31GetU,
         W::Call(linker.direct_handle_member()?),
-        W::LocalSet(MIRROR),
+        W::LocalSet(mirror),
         W::End,
         W::End,
     ]);
@@ -289,7 +290,7 @@ pub(super) fn reflect_as<R: Read + Seek>(
             Kind::Field => (fields::PUT_STATIC, fields::GET_FIELD),
         };
         code.extend([
-            W::LocalGet(KIND_ID),
+            W::LocalGet(kind_id),
             W::I32Const(low),
             W::I32Sub,
             W::I32Const(high - low),
@@ -300,7 +301,7 @@ pub(super) fn reflect_as<R: Read + Seek>(
             if index == ACCESSIBLE {
                 code.push(W::I32Const(0));
             } else {
-                field(class, index, MIRROR, code);
+                field(class, index, mirror, code);
             }
         }
         code.extend([W::StructNew(class), W::Br(1), W::End]);
@@ -310,7 +311,59 @@ pub(super) fn reflect_as<R: Read + Seek>(
         W::Call(concat::word("not a direct method handle", linker)),
         code,
     );
-    code.extend([W::End, W::LocalSet(MIRROR)]);
+    code.extend([W::End, W::LocalSet(mirror)]);
+    Ok(())
+}
+
+/// The invocation mirror has its accessible flag set by the originating
+/// lookup. Reflection returns a fresh mirror with ordinary access checks.
+pub(super) fn reflect_as<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const KIND_ID: u32 = 2;
+    const MIRROR: u32 = 3;
+    exact_mirror(1, KIND_ID, MIRROR, linker, code)?;
+    let method = Builtin::Method;
+    let method_class = linker.classes.load_builtin(method);
+    code.extend([
+        W::LocalGet(MIRROR),
+        W::RefTestNonNull(wasm_encoder::HeapType::Concrete(method_class)),
+        W::If(BlockType::Empty),
+        W::LocalGet(MIRROR),
+        W::Call(virtual_call(method, "isBridge", "()Z", linker)?),
+        W::If(BlockType::Empty),
+        W::LocalGet(MIRROR),
+        W::Call(virtual_call(method, "getModifiers", "()I", linker)?),
+        W::I32Const(i32::from(crate::java::classfile::PUBLIC)),
+        W::I32And,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    for public in [true, false] {
+        if !public {
+            code.push(W::Else);
+        }
+        code.extend([
+            W::LocalGet(MIRROR),
+            W::Call(virtual_call(method, "getDeclaringClass", CLASS, linker)?),
+            W::LocalGet(MIRROR),
+            W::Call(virtual_call(
+                method,
+                "getName",
+                "()Ljava/lang/String;",
+                linker,
+            )?),
+            W::LocalGet(MIRROR),
+            W::Call(virtual_call(
+                method,
+                "getParameterTypes",
+                "()[Ljava/lang/Class;",
+                linker,
+            )?),
+            W::Call(linker.scoped_method_lookup(public)),
+        ]);
+    }
+    code.extend([W::End, W::LocalSet(MIRROR), W::End, W::End]);
     nonnull(0, linker, code);
     code.extend([
         W::LocalGet(0),

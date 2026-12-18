@@ -19,7 +19,25 @@ public class Probe {
 JAVA
 javac --release 8 -d . Probe.java
 jar cfe probe.jar Probe Probe.class
-"$cli" serve --config jwc.config.json --addr 127.0.0.1:9090 --help > serve-help.txt
+"$cli" serve --config jwc.config.json --listen 127.0.0.1:9090 --help > serve-help.txt
+grep -q -- '--listen' serve-help.txt
+# An empty component uses the external Wasmtime CLI. Check its argv without
+# starting a server, including the override of the sample config's address.
+printf '\0asm\015\0\1\0' > empty.wasm
+JAVAWC_WASMTIME=echo "$cli" serve --listen=127.0.0.1:9090 --config jwc.config.json empty.wasm > argv
+grep -Fq 'serve --addr 127.0.0.1:9090 ' argv
+for option in --listen= --listen --addr; do
+    if "$cli" serve "$option" --help >stdout 2>stderr; then
+        echo "accepted invalid serve option $option" >&2
+        exit 1
+    fi
+    grep -Fq -- "${option%=}" stderr
+done
+if "$cli" serve --listen=localhost:8080 --listen localhost:9090 --help >stdout 2>stderr; then
+    echo 'accepted duplicate --listen' >&2
+    exit 1
+fi
+grep -q -- '--listen' stderr
 "$cli" --config jwc.config.json inspect probe.jar > inspect.txt
 "$cli" compile --config=jwc.config.json probe.jar -o probe.wasm
 "$cli" run --config jwc.config.json probe.wasm -- --config missing.json > actual
@@ -30,7 +48,7 @@ cat > jwc.config.json <<'JSON'
 {
   "compile": ["--output", "default.wasm"],
   "run": ["--env", "APP_MODE=file", "-Dapp.name=file", "-Djava.security.manager=default", "-Djava.security.policy=missing.policy"],
-  "serve": ["--addr", "127.0.0.1:8080", "--max-locales", "2"]
+  "serve": ["--listen=127.0.0.1:8080", "--max-locales", "2"]
 }
 JSON
 "$cli" serve --config jwc.config.json --max-locales -1 --help > serve-help.txt
@@ -58,7 +76,7 @@ reject() {
     fi
     grep -q 'jwc.config.json' stderr
 }
-for invalid in '[]' '{"sandbox":{}}' '{"run":["--config","other"]}' '{"run":["--"]}' '{"run":["probe.jar"]}' '{"run":["--env"]}' '{"run":[],"run":[]}' '{"run":[1]}' '{"compile":["--addr","localhost"]}'; do
+for invalid in '[]' '{"sandbox":{}}' '{"run":["--config","other"]}' '{"run":["--"]}' '{"run":["probe.jar"]}' '{"run":["--env"]}' '{"run":[],"run":[]}' '{"run":[1]}' '{"compile":["--listen","localhost"]}'; do
     echo "$invalid" > jwc.config.json
     reject run --config jwc.config.json --help
 done

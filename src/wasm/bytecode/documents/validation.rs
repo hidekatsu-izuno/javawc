@@ -1,5 +1,6 @@
 //! JAXP XML Schema factories and reusable validators over stream, SAX, StAX and DOM sources.
 mod entity;
+mod handler;
 pub(super) mod reader;
 mod resolver;
 mod settings;
@@ -40,10 +41,10 @@ pub(super) enum Op {
     NewValidator,
     NewHandler,
     Forward(&'static str, &'static str, u32),
-    SchemaElement,
+    SchemaElement(bool),
     Content(bool),
     Provider,
-    TypeInfo,
+    TypeInfo(i32),
     Validate,
     Delegate,
     Handler(bool),
@@ -65,8 +66,8 @@ impl Op {
         (ValidatorHandlerImpl, "processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Forward("processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V", 2),
         (ValidatorHandlerImpl, "characters", "([CII)V") => Self::Forward("characters", "([CII)V", 3),
         (ValidatorHandlerImpl, "ignorableWhitespace", "([CII)V") => Self::Forward("ignorableWhitespace", "([CII)V", 3),
-        (ValidatorHandlerImpl, "startElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lorg/xml/sax/Attributes;)V") => Self::SchemaElement,
-        (ValidatorHandlerImpl, "endElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::SchemaElement,
+        (ValidatorHandlerImpl, "startElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lorg/xml/sax/Attributes;)V") => Self::SchemaElement(true),
+        (ValidatorHandlerImpl, "endElement", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V") => Self::SchemaElement(false),
         (SchemaEntityResolver, "resolveEntity", RESOLVE_ENTITY2) => Self::ResolveEntity,
         (SchemaEventSink, "setDocumentLocator", "(Lorg/xml/sax/Locator;)V") => Self::Locator,
         (SchemaEventSink, "error", "(Lorg/xml/sax/SAXParseException;)V") => Self::ReaderError,
@@ -76,9 +77,10 @@ impl Op {
         (SchemaEventSink, "characters" | "ignorableWhitespace", "([CII)V") => Self::Event(reader::CHARACTERS),
         (SchemaEventSink, "processingInstruction", "(Ljava/lang/String;Ljava/lang/String;)V") => Self::Event(reader::PROCESSING_INSTRUCTION),
         (SchemaFactoryLoader, "newFactory", "(Ljava/lang/String;)Ljavax/xml/validation/SchemaFactory;") => Self::Abstract,
-        (TypeInfoProvider | TypeInfoProviderImpl, "getElementTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo,
-        (TypeInfoProvider | TypeInfoProviderImpl, "getAttributeTypeInfo", "(I)Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo,
-        (TypeInfoProvider | TypeInfoProviderImpl, "isIdAttribute" | "isSpecified", "(I)Z") => Self::TypeInfo,
+        (TypeInfoProvider | TypeInfoProviderImpl, "getElementTypeInfo", "()Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo(0),
+        (TypeInfoProvider | TypeInfoProviderImpl, "getAttributeTypeInfo", "(I)Lorg/w3c/dom/TypeInfo;") => Self::TypeInfo(1),
+        (TypeInfoProvider | TypeInfoProviderImpl, "isIdAttribute", "(I)Z") => Self::TypeInfo(2),
+        (TypeInfoProvider | TypeInfoProviderImpl, "isSpecified", "(I)Z") => Self::TypeInfo(3),
         (ValidatorHandler | ValidatorHandlerImpl, "getTypeInfoProvider", "()Ljavax/xml/validation/TypeInfoProvider;") => Self::Provider,
         (ValidatorHandler | ValidatorHandlerImpl, "getContentHandler", "()Lorg/xml/sax/ContentHandler;") => Self::Content(false),
         (ValidatorHandler | ValidatorHandlerImpl, "setContentHandler", "(Lorg/xml/sax/ContentHandler;)V") => Self::Content(true),
@@ -329,30 +331,10 @@ impl Op {
                 ));
             }
             Self::Forward(name, descriptor, count) => {
-                field(class, 7, 0, code);
-                code.extend([W::RefIsNull, W::If(BlockType::Empty), W::Return, W::End]);
-                field(class, 7, 0, code);
-                code.extend((1..=count).map(W::LocalGet));
-                code.push(W::Call(virtual_call(
-                    Builtin::Document(SaxContentHandler),
-                    name,
-                    descriptor,
-                    linker,
-                )?));
+                return handler::forward(class, name, descriptor, count, linker, code);
             }
-            // Never inherit the no-op ContentHandler methods for unchecked elements.
-            Self::SchemaElement => throw(Builtin::Document(SaxNotSupported), linker, code),
-            Self::TypeInfo => {
-                let message = literal(
-                    "A TypeInfoProvider cannot be queried outside of a startElement callback.",
-                    linker,
-                );
-                exceptions::throw_new_with_message(
-                    linker.exception(Builtin::IllegalStateException),
-                    message,
-                    code,
-                );
-            }
+            Self::SchemaElement(start) => return handler::element(class, start, linker, code),
+            Self::TypeInfo(op) => handler::query(class, op, linker, code),
             Self::Provider => field(class, 8, 0, code),
             Self::Content(false) => field(class, 7, 0, code),
             Self::Content(true) => {
@@ -376,6 +358,9 @@ impl Op {
                         NONE,
                         W::StructNewDefault(instance(TypeInfoProviderImpl, linker)),
                         W::I32Const(0),
+                        NONE,
+                        NONE,
+                        W::RefNull(RefType::EXTERNREF.heap_type),
                         W::StructNew(instance(ValidatorHandlerImpl, linker)),
                     ]);
                 } else {
@@ -809,9 +794,6 @@ pub(super) fn check<R: Read + Seek>(
         field(class, 3, 0, code);
         code.push(W::I32Or);
     }
-    if linker.classes.target_release() == 11 {
-        code.extend([W::I32Const(2), W::I32Or]);
-    }
     code.extend([
         W::Call(linker.import(Import::XmlSchemaCheck)),
         W::LocalSet(count),
@@ -863,13 +845,30 @@ fn report<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let temp = if handler == 0 {
+        17
+    } else {
+        diagnostic.map_or(0, |(_, index, _)| index - 1)
+    };
+    report_at(class, handler, diagnostic, (1, temp), true, linker, code)
+}
+
+fn report_at<R: Read + Seek>(
+    class: u32,
+    handler: u32,
+    diagnostic: Option<(u32, u32, (u32, u32))>,
+    (error, temp): (u32, u32),
+    source: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
     let fatal = diagnostic.is_none();
     let method = if fatal { "fatalError" } else { "error" };
     let exception = linker.exception(SAX);
     // Source has already been consumed. Keep one exception for callbacks and rethrow.
     code.extend([
         W::StructNewDefault(exception),
-        W::LocalTee(1),
+        W::LocalTee(error),
         cast(exception),
     ]);
     if let Some((handle, index, _)) = diagnostic {
@@ -889,10 +888,10 @@ fn report<R: Read + Seek>(
     if let Some((handle, index, (public, system))) = diagnostic {
         let location = super::sax::ERROR_LOCATION;
         for (offset, local) in [(0, public), (1, system)] {
-            code.extend([W::LocalGet(1), cast(exception)]);
+            code.extend([W::LocalGet(error), cast(exception)]);
             // An entity owns its identifiers even when both are null.
             // Builder's resolver error scratch is dead after parsing.
-            let temp = if handler == 0 { 17 } else { index - 1 };
+
             code.extend([
                 W::LocalGet(handle),
                 W::RefAsNonNull,
@@ -900,7 +899,7 @@ fn report<R: Read + Seek>(
                 W::I32Const(2),
                 W::Call(linker.import(Import::XmlSchemaLocation)),
             ]);
-            if handler == 0 {
+            if source && handler == 0 {
                 // Explicit readers without a Locator also suppress fallback.
                 code.extend([
                     W::LocalGet(SAX_INPUT),
@@ -936,7 +935,7 @@ fn report<R: Read + Seek>(
         }
         for column in 0..=1 {
             code.extend([
-                W::LocalGet(1),
+                W::LocalGet(error),
                 cast(exception),
                 W::LocalGet(handle),
                 W::RefAsNonNull,
@@ -954,13 +953,13 @@ fn report<R: Read + Seek>(
     code.extend([
         W::RefIsNull,
         W::If(BlockType::Empty),
-        W::LocalGet(1),
+        W::LocalGet(error),
         W::Throw(exceptions::TAG),
         W::End,
     ]);
     field(class, handler, 0, code);
     code.extend([
-        W::LocalGet(1),
+        W::LocalGet(error),
         W::Call(virtual_call(
             Builtin::Document(SaxErrorHandler),
             method,
@@ -969,7 +968,7 @@ fn report<R: Read + Seek>(
         )?),
     ]);
     if fatal {
-        code.extend([W::LocalGet(1), W::Throw(exceptions::TAG)]);
+        code.extend([W::LocalGet(error), W::Throw(exceptions::TAG)]);
     }
     Ok(())
 }

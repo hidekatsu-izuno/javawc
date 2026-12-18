@@ -1293,11 +1293,57 @@ impl ClassFile {
         self.pool.unlinked_class(index)
     }
 
+    // One pass over the pool, including descriptors and annotation types.
+    // A service lookup does not imply executable constraints or vice versa.
+    pub(crate) fn validation_references(&self) -> (bool, bool) {
+        let mut service = false;
+        let mut constraints = false;
+        for entry in self.pool.entries.iter() {
+            match entry {
+                Constant::AsciiText(text) => {
+                    service |= text.contains("jakarta/validation/Validator")
+                        || text.starts_with("jakarta.validation.Validator");
+                    constraints |= text.starts_with("Ljakarta/validation/constraints/")
+                        || matches!(
+                            text.as_ref(),
+                            "Ljakarta/validation/Valid;" | "Ljakarta/validation/Constraint;"
+                        );
+                }
+                Constant::Utf16Text(units) => {
+                    service |= units
+                        .windows(b"jakarta/validation/Validator".len())
+                        .any(|s| {
+                            s.iter()
+                                .copied()
+                                .eq("jakarta/validation/Validator".encode_utf16())
+                        });
+                }
+                _ => {}
+            }
+            if service && constraints {
+                break;
+            }
+        }
+        (service, constraints)
+    }
+
     /// Class constants used to bound explicit management interface lookup.
     pub(crate) fn referenced_classes(&self) -> impl Iterator<Item = String> + '_ {
         self.pool.entries.iter().filter_map(|entry| match entry {
             Constant::Class(index) => self.pool.text_ref(*index).ok().map(Cow::into_owned),
             _ => None,
+        })
+    }
+
+    /// A cached JavaBeans descriptor can be changed even without a BeanInfo
+    /// provider. Include method handles and literal reflective lookups too.
+    pub(crate) fn may_change_bean_accessors(&self) -> bool {
+        self.pool.entries.iter().any(|entry| match entry {
+            Constant::NameAndType(name, _) | Constant::String(name) => self
+                .pool
+                .text_ref(*name)
+                .map_or(true, |name| matches!(name.as_ref(), "setReadMethod" | "setWriteMethod")),
+            _ => false,
         })
     }
 
@@ -1355,6 +1401,41 @@ impl ClassFile {
                     "defineClass" | "defineHiddenClass" | "defineHiddenClassWithClassData"
                 )
             })
+    }
+
+    /// Resolve a javac forwarding bridge without executing it. The REST
+    /// route index and executable validation must use the same overload.
+    pub(crate) fn bridge_target(&self, method: &Method) -> Option<&Method> {
+        if method.access & (BRIDGE | SYNTHETIC | STATIC) != BRIDGE | SYNTHETIC {
+            return None;
+        }
+        let code = method.code.as_ref()?;
+        if !code.handlers.is_empty() {
+            return None;
+        }
+        // aload_0, parameter loads with optional checkcasts, invoke, return.
+        let mut bytes = code.bytes.strip_prefix(&[0x2a])?;
+        let index = loop {
+            bytes = match bytes {
+                [0x1a..=0x2d, rest @ ..]
+                | [0x15..=0x19, _, rest @ ..]
+                | [0xc0, _, _, rest @ ..] => rest,
+                [0xb6, a, b, 0xac..=0xb1] | [0xb9, a, b, _, 0, 0xac..=0xb1] => {
+                    break u16::from_be_bytes([*a, *b]);
+                }
+                _ => return None,
+            };
+        };
+        let (target, _) = self.method_ref(index).ok()?;
+        if target.class != self.name || target.name != method.name {
+            return None;
+        }
+        let concrete = self.methods.iter().find(|m| {
+            m.name == target.name
+                && m.descriptor == target.descriptor
+                && m.access & (PRIVATE | STATIC | SYNTHETIC) == 0
+        })?;
+        Some(concrete)
     }
 
     pub fn method_ref(&self, index: u16) -> Result<(MethodRef, bool)> {

@@ -855,11 +855,15 @@ pub(super) fn throw_message<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let text = concat::word(message, linker);
-    code.extend(exceptions::new_throwable(
-        linker.exception(kind),
-        W::RefNull(NULL_REF),
-        W::Call(text),
-        true,
-    ));
-    code.push(W::Throw(TAG));
+    if kind == Builtin::Crypto(crate::wasm::bytecode::crypto::Class::SocketTimeout) {
+        exceptions::throw_with_field(
+            linker.exception(kind),
+            W::RefNull(NULL_REF),
+            W::Call(text),
+            |c| c.push(W::I32Const(0)),
+            code,
+        );
+    } else {
+        exceptions::throw_new_with_message(linker.exception(kind), W::Call(text), code);
+    }
 }

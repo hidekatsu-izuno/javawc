@@ -5,6 +5,7 @@ mod resolver;
 use super::*;
 use fastxml::schema::{Schema, Validator};
 pub(super) use qnames::Grammar;
+pub(super) use resolver::EventSources;
 
 fn input<T>(caller: &Caller<'_, T>, handle: &Handle) -> Result<Option<Vec<u8>>> {
     // DOMSource and decoded SAX input already have a namespace-aware tree.
@@ -100,6 +101,27 @@ pub(super) fn diagnostics(
     schema: &Arc<Grammar>,
     source: &[locations::Span],
 ) -> Option<Vec<Diagnostic>> {
+    remaining(bytes, schema, source, &[])
+}
+
+// Per-tag diagnostics already handled by ValidatorHandler. Positions
+// alone cannot identify a tag when the SAX reader has no locator.
+pub(super) mod checked {
+    pub const ATTRIBUTE: u8 = 1;
+    pub const VALUE: u8 = 2;
+    pub const DECLARATION: u8 = 4;
+    pub const CHILD: u8 = 8;
+    pub const MINIMUM: u8 = 16;
+    pub const NIL: u8 = 32;
+    pub const CONTENT: u8 = 64;
+}
+
+pub(super) fn remaining(
+    bytes: &[u8],
+    schema: &Arc<Grammar>,
+    source: &[locations::Span],
+    reported: &[u8],
+) -> Option<Vec<Diagnostic>> {
     use fastxml::error::ValidationErrorType;
     let report = Validator::from(bytes)
         .schema(schema.schema.clone())
@@ -107,7 +129,12 @@ pub(super) fn diagnostics(
         .ok()?;
     // fastxml treats a component-free schema as automatic detection.
     // JAXP's explicit empty Source[] still requires a declared root.
-    if report.is_valid() && schema.elements_ns.is_empty() {
+    if report.is_valid()
+        && schema.elements_ns.is_empty()
+        && reported
+            .first()
+            .is_none_or(|flags| flags & checked::DECLARATION == 0)
+    {
         return Some(vec![Diagnostic {
             message: Arc::from("Cannot find the declaration of the root element"),
             ids: source.first().and_then(|span| span.ids(false)),
@@ -123,7 +150,58 @@ pub(super) fn diagnostics(
         parsed.clear();
     }
     for error in report.errors() {
-        let (position, ids) = locations::locate(error, &parsed, source);
+        let (position, ids, index) = locations::locate(error, &parsed, source);
+        // Only suppress checks already delivered for this particular tag.
+        let flags = reported.get(index).copied().unwrap_or_default();
+        if flags & checked::CONTENT != 0
+            && error
+                .message
+                .ends_with(" has element-only content but contains text")
+        {
+            continue;
+        }
+        if flags & checked::NIL != 0 && error.message.contains("xsi:nil=") {
+            continue;
+        }
+        if flags & checked::CHILD != 0
+            && (matches!(
+                error.error_type,
+                ValidationErrorType::TooManyOccurrences
+                    | ValidationErrorType::UnexpectedElement
+                    | ValidationErrorType::ElementOutOfOrder
+                    | ValidationErrorType::UnknownElement
+            ) || error.message.contains(" is not expected here in "))
+        {
+            continue;
+        }
+        if flags & checked::MINIMUM != 0
+            && matches!(
+                error.error_type,
+                ValidationErrorType::TooFewOccurrences
+                    | ValidationErrorType::MissingRequiredElement
+            )
+        {
+            continue;
+        }
+        if flags & checked::DECLARATION != 0
+            && error.error_type == ValidationErrorType::UnknownElement
+        {
+            continue;
+        }
+        if flags & checked::ATTRIBUTE != 0
+            && error.message.contains("': required attribute '")
+            && error.message.ends_with("' is missing")
+        {
+            continue;
+        }
+        if flags & checked::VALUE != 0
+            && (matches!(
+                error.error_type,
+                ValidationErrorType::InvalidTextContent | ValidationErrorType::FacetViolation
+            ) || error.message.starts_with("invalid content for element"))
+        {
+            continue;
+        }
         errors.push(Diagnostic {
             message: error.message.clone(),
             ids: ids.clone(),
@@ -198,21 +276,6 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             if errors.is_empty() {
                 return Ok((None, 0));
             }
-            // OpenJDK 11 reports a missing required attribute twice.
-            // Preserve callback order and let the handler stop at either one.
-            let errors = if flags & 2 != 0 {
-                errors
-                    .into_iter()
-                    .flat_map(|e| {
-                        let repeat = e.message.contains("': required attribute '")
-                            && e.message.ends_with("' is missing");
-                        let extra = repeat.then(|| e.clone());
-                        std::iter::once(e).chain(extra)
-                    })
-                    .collect()
-            } else {
-                errors
-            };
             let count = i32::try_from(errors.len())?;
             Ok((Some(ExternRef::new(&mut caller, errors)?), count))
         },

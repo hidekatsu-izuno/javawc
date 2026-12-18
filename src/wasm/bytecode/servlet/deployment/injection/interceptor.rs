@@ -307,7 +307,13 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<Vec<Stage>> {
     selection::discover(linker)?;
-    if linker.bean_discovery.interceptors.is_empty()
+    let validation = linker.bean_discovery.active
+        && (linker.bean_discovery.constraints || linker.classes.has_validation_xml())
+        && linker
+            .classes
+            .validation_xml()?
+            .is_some_and(|settings| settings.enabled);
+    if (!validation && linker.bean_discovery.interceptors.is_empty())
         || linker
             .bean_discovery
             .interceptors
@@ -326,6 +332,22 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
     {
         return Ok(Vec::new());
     }
+    let checks = if validation {
+        if linker.bean_discovery.validation_methods.is_none() {
+            let index = crate::wasm::bytecode::bean_validation::MethodChecks::collect(linker)?;
+            linker.bean_discovery.validation_methods = Some(Rc::new(index));
+        }
+        linker.bean_discovery.validation_methods.clone()
+    } else {
+        None
+    };
+    if linker.bean_discovery.interceptors.is_empty()
+        && checks.as_ref().is_some_and(|index| index.is_empty())
+    {
+        return Ok(Vec::new());
+    }
+    let mut validated = [vec![], vec![], vec![]];
+    let class_annotations = &annotations;
     let mut common = bindings(&annotations, linker)?;
     let mut parent = linker.classes.parent(class);
     while let Some(id) = parent {
@@ -361,6 +383,16 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
         &constructor.descriptor,
     )?;
     let construction = effective_bindings(&annotations, &common, linker)?;
+    let constructor_checks = if let Some(index) = &checks
+        && let Some(method) = bean
+            .methods
+            .iter()
+            .find(|m| m.name == CONSTRUCTOR && m.descriptor == constructor.descriptor)
+    {
+        index.checks(class, method, &annotations, class_annotations, linker)?
+    } else {
+        0
+    };
     let mut methods = Vec::new();
     let mut seen = HashSet::new();
     let mut current = Some(class);
@@ -393,6 +425,17 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
                 continue;
             }
             let effective = effective_bindings(&annotations, &common, linker)?;
+            if let Some(checks) = &checks
+                && method.access & crate::java::classfile::SYNTHETIC == 0
+            {
+                let mask = checks.checks(class, method, &annotations, class_annotations, linker)?;
+                if mask != 0 {
+                    validated[mask as usize - 1].push(InterceptedMethod {
+                        key: (method.name.clone(), method.descriptor.clone()),
+                        bindings: effective.clone(),
+                    });
+                }
+            }
             if !effective.is_empty() {
                 methods.push(InterceptedMethod {
                     key: (method.name.clone(), method.descriptor.clone()),
@@ -401,11 +444,21 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
             }
         }
     }
-    if methods.is_empty() && common.is_empty() && construction.is_empty() {
+    if methods.is_empty()
+        && common.is_empty()
+        && construction.is_empty()
+        && constructor_checks == 0
+        && validated.iter().all(Vec::is_empty)
+    {
         return Ok(Vec::new());
     }
     let mut result = Vec::new();
+    let mut position = None;
     for entry in enabled(linker, None)? {
+        // Hibernate Validator CDI uses PLATFORM_AFTER + 800.
+        if entry.bean.priority.is_none_or(|priority| priority > 4800) {
+            position.get_or_insert(result.len());
+        }
         if entry.callbacks.is_empty() || entry.bindings.is_empty() {
             continue;
         }
@@ -463,6 +516,26 @@ pub(in crate::wasm::bytecode) fn around_invoke<R: Read + Seek>(
                 lifecycle: callback.lifecycle,
                 bindings,
             });
+        }
+    }
+    let position = position.unwrap_or(result.len());
+    if constructor_checks != 0 {
+        let name = [
+            "javawcBeforeConstruction",
+            "javawcAfterConstruction",
+            "javawcAroundConstruction",
+        ][constructor_checks as usize - 1];
+        let mut stage = validation::stage(name, vec![], linker)?;
+        stage.lifecycle = Some(Lifecycle::AroundConstruct);
+        stage.bindings = construction;
+        result.insert(position, stage);
+    }
+    for (name, targets) in ["javawcBefore", "javawcAfter", "javawcAround"]
+        .into_iter()
+        .zip(validated)
+    {
+        if !targets.is_empty() {
+            result.insert(position, validation::stage(name, targets, linker)?);
         }
     }
     Ok(result)

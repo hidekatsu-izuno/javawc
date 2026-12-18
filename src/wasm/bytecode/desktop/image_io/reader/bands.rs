@@ -50,7 +50,17 @@ pub(super) fn arguments<R: Read + Seek>(
         W::I32Or,
         W::I32Eqz,
         W::BrIf(1),
-        W::I32Const(1),
+    ]);
+    // Four-component JPEGs copy raw samples into the supplied raster
+    // even without explicit band lists. Send its offset and stride.
+    field(class, 12, 0, b);
+    b.extend([
+        literal("jpeg", l),
+        W::Call(l.string_equals()),
+        W::I32Eqz,
+        W::LocalGet(3),
+        W::RefIsNull,
+        W::I32Or,
         W::End,
     ]);
     field(param, 5, 2, b);

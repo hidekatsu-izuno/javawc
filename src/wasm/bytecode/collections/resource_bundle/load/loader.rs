@@ -30,6 +30,33 @@ const TTL: u32 = 13;
 const FORMAT: u32 = 14;
 const RELOAD: u32 = 15;
 const TIME: u32 = 16;
+const INITIAL_HEAD: u32 = 17;
+const INITIAL_VALUE: u32 = 18;
+
+// The entry is the owner of the host soft reference. A null handle
+// denotes a negative lookup. A live handle returning null was cleared
+// under pressure and must be reloaded, even with an unlimited TTL.
+fn cached<R: Read + Seek>(
+    entry: u32,
+    row: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend(get(entry, CACHE_VALUE, row));
+    code.push(W::Call(linker.import(Import::WeakGet)));
+}
+
+fn cache_value<R: Read + Seek>(entry: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(ENTRY),
+        cast(entry),
+        W::LocalGet(FOUND),
+        W::LocalGet(ENTRY),
+        W::RefNull(wasm_encoder::HeapType::EXTERN),
+        W::Call(linker.import(Import::SoftReference)),
+        set(entry, CACHE_VALUE),
+    ]);
+}
 
 pub(super) fn clear<R: Read + Seek>(
     scope: Scope,
@@ -173,8 +200,25 @@ pub(super) fn exact_hit<R: Read + Seek>(
     let cache = linker.loader_bundle_cache(entry);
     let bundle = linker.classes.load_builtin(BUNDLE);
     let caller = concat::word("", linker);
+    let locale = linker.classes.load_builtin(LOCALE);
+    code.push(W::Block(BlockType::Empty));
+    // A script-only candidate can also be an intermediate node in a
+    // regional lookup, with a different parent (sr_Latn -> sr_ME).
+    // Recompute the candidate path in this case. Individual entries remain
+    // reusable when their parent matches, including implied Chinese regions.
+    code.extend(get(locale, 1, 1)); // script
     code.extend([
-        W::Block(BlockType::Empty),
+        W::Call(caller), // empty string
+        W::Call(linker.string_equals()),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(locale, 2, 1)); // country
+    code.extend([
+        W::Call(caller),
+        W::Call(linker.string_equals()),
+        W::BrIf(1),
+        W::End,
         W::GlobalGet(cache),
         W::LocalSet(ROW),
         W::Loop(BlockType::Empty),
@@ -187,7 +231,7 @@ pub(super) fn exact_hit<R: Read + Seek>(
     ]);
     matches_key(entry, caller, [ROW, 2, 0, 1], linker, code)?;
     code.push(W::Else);
-    code.extend(get(entry, CACHE_VALUE, ROW));
+    cached(entry, ROW, linker, code);
     code.extend([
         W::LocalGet(TARGET),
         W::RefEq,
@@ -212,7 +256,7 @@ pub(super) fn exact_hit<R: Read + Seek>(
         W::RefIsNull,
         W::If(BlockType::Empty),
     ]);
-    code.extend(get(entry, CACHE_VALUE, ROW));
+    cached(entry, ROW, linker, code);
     code.extend([
         W::LocalTee(RESULT),
         W::RefIsNull,
@@ -239,6 +283,81 @@ pub(super) fn exact_hit<R: Read + Seek>(
     Ok(())
 }
 
+// Class initialization and Control callbacks can yield to another task,
+// or recursively load the same candidate on this thread. Do not hold a
+// lock across application code. Preserve the first published live value.
+// No application callback or scheduler yield occurs between this check
+// and publication under the cooperative scheduler.
+fn check_publication<R: Read + Seek>(
+    entry: u32,
+    cache: u32,
+    caller: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // Reuse the dead class and stream temporaries.
+    const ROW: u32 = CLASS;
+    const WINNER: u32 = STREAM;
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::LocalGet(TTL),
+        W::I64Const(-1),
+        W::I64Eq,
+        W::BrIf(0),
+        W::GlobalGet(cache),
+        W::LocalTee(ROW),
+        W::LocalGet(INITIAL_HEAD),
+        W::RefEq,
+        W::If(BlockType::Empty),
+        W::LocalGet(ENTRY),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::LocalGet(ENTRY),
+        W::LocalSet(ROW),
+        W::Else,
+        // clearCache may also have unlinked an expired row.
+        W::RefNull(NULL_REF),
+        W::LocalSet(ENTRY),
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(ROW),
+        W::RefIsNull,
+        W::BrIf(3),
+    ]);
+    matches_key(
+        entry,
+        caller,
+        [ROW, LOADER, BASE_NAME_ARG, LOCALE_ARG],
+        linker,
+        code,
+    )?;
+    code.push(W::BrIf(1));
+    code.extend(get(entry, CACHE_NEXT, ROW));
+    code.extend([
+        W::LocalSet(ROW),
+        W::Br(0),
+        W::End,
+        W::End,
+        W::LocalGet(ROW),
+        W::LocalSet(ENTRY),
+        W::End,
+    ]);
+    cached(entry, ROW, linker, code);
+    code.extend([
+        W::LocalTee(WINNER),
+        W::RefIsNull,
+        W::BrIf(0),
+        W::LocalGet(WINNER),
+        W::LocalGet(INITIAL_VALUE),
+        W::RefEq,
+        W::BrIf(0),
+        W::LocalGet(WINNER),
+        W::Return,
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     scope: Scope,
     linker: &mut Linker<R>,
@@ -254,6 +373,7 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     let mut code = vec![
         W::Block(BlockType::Empty),
         W::GlobalGet(cache),
+        W::LocalTee(INITIAL_HEAD),
         W::LocalSet(ENTRY),
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -278,11 +398,34 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     } else {
         None
     };
-    if let Some(now) = clock {
-        check_expiration(entry, bundle, now, controlled, linker, &mut code)?;
-    }
+    cached(entry, ENTRY, linker, &mut code);
+    code.extend([W::LocalTee(INITIAL_VALUE), W::LocalTee(FOUND), W::RefIsNull]);
     code.extend(get(entry, CACHE_VALUE, ENTRY));
-    code.extend([W::Return, W::End]);
+    code.extend([W::RefIsNull, W::I32Eqz, W::I32And, W::BrIf(2)]);
+    // Named modules have no TTL, but still need the same parent check.
+    // Rebuild a mismatched child rather than mutating a published bundle.
+    code.extend([
+        W::LocalGet(FOUND),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(get(bundle, BUNDLE_PARENT, FOUND));
+    code.extend([
+        W::LocalGet(PARENT),
+        W::RefEq,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::RefNull(NULL_REF),
+        W::LocalSet(FOUND),
+        W::Br(4),
+        W::End,
+        W::End,
+    ]);
+    if let Some(now) = clock {
+        check_expiration(entry, now, controlled, linker, &mut code)?;
+    }
+    code.extend([W::LocalGet(FOUND), W::Return, W::End]);
     code.extend(get(entry, CACHE_NEXT, ENTRY));
     code.extend([W::LocalSet(ENTRY), W::Br(0), W::End, W::End]);
 
@@ -386,20 +529,17 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     } else {
         code.extend([W::I64Const(-2), W::LocalSet(TTL)]);
     }
-    if clock.is_some() {
+    check_publication(entry, cache, caller, linker, &mut code)?;
+    {
         code.extend([
             W::LocalGet(ENTRY),
             W::RefIsNull,
             W::I32Eqz,
             W::If(BlockType::Empty),
         ]);
-        // Replace the expired row in place, preserving the cache chain.
-        for (field, local) in [
-            (CACHE_VALUE, FOUND),
-            (CACHE_FORMAT, FORMAT),
-            (CACHE_TIME, TIME),
-            (CACHE_TTL, TTL),
-        ] {
+        // Replace an expired or reclaimed row in place, preserving the cache chain.
+        cache_value(entry, linker, &mut code);
+        for (field, local) in [(CACHE_FORMAT, FORMAT), (CACHE_TIME, TIME), (CACHE_TTL, TTL)] {
             code.extend([
                 W::LocalGet(ENTRY),
                 cast(entry),
@@ -423,14 +563,17 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
     code.extend([
         W::LocalGet(BASE_NAME_ARG),
         W::LocalGet(LOCALE_ARG),
-        W::LocalGet(FOUND),
+        W::RefNull(wasm_encoder::HeapType::EXTERN),
         W::GlobalGet(cache),
         W::LocalGet(LOADER),
         W::Call(caller),
     ]);
     code.extend([W::LocalGet(FORMAT), W::LocalGet(TIME), W::LocalGet(TTL)]);
+    code.extend([W::StructNew(entry), W::LocalSet(ENTRY)]);
+    cache_value(entry, linker, &mut code);
     code.extend([
-        W::StructNew(entry),
+        W::LocalGet(ENTRY),
+        cast(entry),
         W::GlobalSet(cache),
         W::LocalGet(FOUND),
         W::End,
@@ -442,6 +585,8 @@ pub(in crate::wasm::bytecode) fn candidate<R: Read + Seek>(
         PAYLOAD,
         ValType::I32,
         ValType::I64,
+        PAYLOAD,
+        PAYLOAD,
     ]);
     let (first, second) = if controlled {
         (
@@ -857,7 +1002,6 @@ fn try_formats<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>
 // the candidate and branch 3 retains the bundle and renews its lifetime.
 fn check_expiration<R: Read + Seek>(
     entry: u32,
-    bundle: u32,
     now: u32,
     controlled: bool,
     linker: &mut Linker<R>,
@@ -865,25 +1009,6 @@ fn check_expiration<R: Read + Seek>(
 ) -> Result<()> {
     use super::super::control::{CONTROL, NEEDS_RELOAD};
     let check = virtual_call(CONTROL, "needsReload", NEEDS_RELOAD, linker)?;
-    code.extend(get(entry, CACHE_VALUE, ENTRY));
-    code.extend([
-        W::LocalTee(FOUND),
-        W::RefIsNull,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-    ]);
-    code.extend(get(bundle, BUNDLE_PARENT, FOUND));
-    code.extend([
-        W::LocalGet(PARENT),
-        W::RefEq,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::RefNull(NULL_REF),
-        W::LocalSet(FOUND),
-        W::Br(4),
-        W::End,
-        W::End,
-    ]);
     code.extend(get(entry, CACHE_TTL, ENTRY));
     code.extend([
         W::LocalTee(TTL),

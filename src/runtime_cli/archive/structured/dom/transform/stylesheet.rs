@@ -3,6 +3,7 @@
 mod expression;
 mod fragment;
 mod keys;
+mod modules;
 mod sort;
 use super::*;
 use expression::{AttributeValue, Select};
@@ -53,6 +54,10 @@ impl From<XPathResult> for Binding {
 
 #[derive(Default)]
 struct Sheet {
+    base: Option<String>,
+    module_bases: HashMap<Id, String>,
+    policy: String,
+    import_starts: Vec<usize>,
     output: Values,
     needs_source: bool,
     space: space::Space,
@@ -68,6 +73,7 @@ struct Sheet {
 // single Transformer, even when multiple instances share one Templates.
 #[derive(Default)]
 struct Translet {
+    documents: modules::Documents,
     positions: pattern::Positions,
     counters: [Option<f64>; 3],
 }
@@ -127,9 +133,9 @@ impl ConstructedName {
             )?));
         }
         Some(Self::Dynamic(
-            AttributeValue::parse(&name)?,
+            AttributeValue::parse(tree, id, &name)?,
             match namespace {
-                Some(s) => Some(AttributeValue::parse(&s)?),
+                Some(s) => Some(AttributeValue::parse(tree, id, &s)?),
                 None => None,
             },
             bindings,
@@ -187,6 +193,7 @@ enum Instruction {
     Each(Selection, Vec<Instruction>),
     Choose(Vec<(Option<Select>, Vec<Instruction>)>),
     Apply(Selection, String, Arguments),
+    ApplyImports,
     Bind(String, Initializer, bool),
     Call(String, Arguments),
 }
@@ -246,7 +253,9 @@ fn binding(
         return None;
     }
     let value = match attr(tree, id, "select") {
-        Some(s) if children(tree, id).next().is_none() => Initializer::Value(Select::parse(&s)?),
+        Some(s) if children(tree, id).next().is_none() => {
+            Initializer::Value(Select::parse(tree, id, &s)?)
+        }
         Some(_) => return None,
         None => {
             let mut ops = body(tree, id, depth + 1, index)?;
@@ -329,7 +338,7 @@ fn literal_element(tree: &Tree, id: Id, depth: usize, index: &sets::Index) -> Op
                 _ => return None,
             }
         } else {
-            attrs.push((name.clone(), AttributeValue::parse(&v)?));
+            attrs.push((name.clone(), AttributeValue::parse(tree, id, &v)?));
         }
     }
     let nested = body(tree, id, depth + 1, index)?;
@@ -361,7 +370,7 @@ fn body(tree: &Tree, parent: Id, depth: usize, index: &sets::Index) -> Option<Ve
         {
             continue;
         }
-        let select = |key| Select::parse(&attr(tree, id, key)?);
+        let select = |key| Select::parse(tree, id, &attr(tree, id, key)?);
         let nested = || body(tree, id, depth + 1, index);
         let text = || Some(Instruction::Text(String::from_utf16(&tree.text(id)?).ok()?));
         let op = match instruction(tree, id) {
@@ -378,6 +387,9 @@ fn body(tree: &Tree, parent: Id, depth: usize, index: &sets::Index) -> Option<Ve
                 let (name, value) = binding(tree, id, depth, index)?;
                 Instruction::Bind(name, value, parameter)
             }
+            Some("apply-imports") if children(tree, id).next().is_none() => {
+                Instruction::ApplyImports
+            }
             Some("call-template") => Instruction::Call(
                 pattern::expanded(tree, id, &attr(tree, id, "name")?, false)?,
                 arguments(tree, id, depth, index)?,
@@ -385,7 +397,7 @@ fn body(tree: &Tree, parent: Id, depth: usize, index: &sets::Index) -> Option<Ve
             Some("text") => text()?,
             Some("comment") => Instruction::Comment(nested()?),
             Some("processing-instruction") => Instruction::ProcessingInstruction(
-                AttributeValue::parse(&attr(tree, id, "name")?)?,
+                AttributeValue::parse(tree, id, &attr(tree, id, "name")?)?,
                 nested()?,
             ),
 
@@ -416,7 +428,7 @@ fn body(tree: &Tree, parent: Id, depth: usize, index: &sets::Index) -> Option<Ve
                         return None;
                     }
                     let test = match instruction(tree, branch)? {
-                        "when" => Some(Select::parse(&attr(tree, branch, "test")?)?),
+                        "when" => Some(Select::parse(tree, id, &attr(tree, branch, "test")?)?),
                         "otherwise" if !alternatives.is_empty() => {
                             done = true;
                             None
@@ -434,7 +446,11 @@ fn body(tree: &Tree, parent: Id, depth: usize, index: &sets::Index) -> Option<Ve
                 Selection::compile(
                     tree,
                     id,
-                    Select::parse(&attr(tree, id, "select").unwrap_or_else(|| "node()".into()))?,
+                    Select::parse(
+                        tree,
+                        id,
+                        &attr(tree, id, "select").unwrap_or_else(|| "node()".into()),
+                    )?,
                 )?,
                 mode(tree, id)?,
                 arguments(tree, id, depth, index)?,
@@ -459,110 +475,125 @@ impl Sheet {
             } else {
                 at.id
             };
-            let mut sheet = Self::default();
-            for (name, value) in attributes(tree, root) {
-                if name.prefix() == Some("xmlns") {
-                    sheet.namespaces.insert(name.local()?.into(), value);
-                }
+            let declarations: Vec<_> = children(tree, root).map(|id| (id, 0)).collect();
+            Self::compile_tree(tree, root, &declarations)
+        })
+    }
+
+    fn compile_tree(tree: &Tree, root: Id, declarations: &[(Id, usize)]) -> Option<Self> {
+        let mut sheet = Self::default();
+        for (name, value) in attributes(tree, root) {
+            if name.prefix() == Some("xmlns") {
+                sheet.namespaces.insert(name.local()?.into(), value);
             }
-            if instruction(tree, root).is_none() {
-                if !attributes(tree, root).any(|(name, value)| {
-                    name.namespace.as_deref() == Some(XSL)
-                        && name.local() == Some("version")
-                        && value == "1.0"
-                }) {
-                    return None;
-                }
-                let ops: Arc<[Instruction]> =
-                    vec![literal_element(tree, root, 0, &sets::Index::new())?].into();
-                sheet.needs_source = copies_nodes(&ops);
-                let rules = sheet.templates.entry(String::new()).or_default();
-                rules.add(tree, root, 0, "/", None, 0, &ops)?;
-                rules.prepare();
-                return Some(sheet);
-            }
-            if !matches!(instruction(tree, root)?, "stylesheet" | "transform")
-                || attr(tree, root, "version")? != "1.0"
-            {
+        }
+        if instruction(tree, root).is_none() {
+            if !attributes(tree, root).any(|(name, value)| {
+                name.namespace.as_deref() == Some(XSL)
+                    && name.local() == Some("version")
+                    && value == "1.0"
+            }) {
                 return None;
             }
-            let index = sets::index(tree, root)?;
-            sheet.sets.resize_with(index.len(), Vec::new);
-            for (order, id) in children(tree, root).enumerate() {
-                match instruction(tree, id)? {
-                    kind @ ("strip-space" | "preserve-space") => {
-                        sheet.space.declare(tree, id, kind == "strip-space")?
+            let ops: Arc<[Instruction]> =
+                vec![literal_element(tree, root, 0, &sets::Index::new())?].into();
+            sheet.needs_source = copies_nodes(&ops);
+            let rules = sheet.templates.entry(String::new()).or_default();
+            rules.add(tree, root, 0, "/", None, 0, 0, &ops)?;
+            rules.prepare();
+            return Some(sheet);
+        }
+        if !matches!(instruction(tree, root)?, "stylesheet" | "transform")
+            || attr(tree, root, "version")? != "1.0"
+        {
+            return None;
+        }
+        let index = sets::index(tree, declarations)?;
+        sheet.sets.resize_with(index.len(), Vec::new);
+        let mut named_precedence = HashMap::new();
+        for (order, &(id, precedence)) in declarations.iter().enumerate() {
+            if let Some(module) = tree.nodes[id].parent
+                && module != root
+            {
+                for (name, value) in attributes(tree, module) {
+                    if name.prefix() == Some("xmlns") {
+                        sheet
+                            .namespaces
+                            .entry(name.local()?.into())
+                            .or_insert(value);
                     }
-                    "key" => {
-                        let (name, declaration) = keys::Declaration::compile(tree, id)?;
-                        sheet.keys.entry(name).or_default().push(declaration);
-                    }
-                    "attribute-set" => {
-                        let slot = *index.get(&sets::name(tree, id)?)?;
-                        let ops = body(tree, id, 0, &index)?;
-                        sheet.needs_source |= copies_nodes(&ops);
-                        sheet.sets[slot].extend(ops);
-                    }
-                    "output" => {
-                        for (name, v) in attributes(tree, id) {
-                            let key = &*name.qualified;
-                            Options::standard(key)?;
-                            if key == "method" && !matches!(v.as_str(), "xml" | "text") {
-                                return None;
-                            }
-                            sheet.output.insert(key.into(), v);
-                        }
-                    }
-                    kind @ ("param" | "variable") => {
-                        let (name, value) = binding(tree, id, 0, &index)?;
-                        sheet.needs_source |= value.needs_source();
-                        sheet.declarations.push((name, value, kind == "param"));
-                    }
-                    "template" => {
-                        let mode = mode(tree, id)?;
-                        let priority = match attr(tree, id, "priority") {
-                            Some(value) => {
-                                Some(value.trim().parse::<f64>().ok().filter(|p| p.is_finite())?)
-                            }
-                            None => None,
-                        };
-                        let ops: Arc<[Instruction]> = body(tree, id, 0, &index)?.into();
-                        sheet.needs_source |= copies_nodes(&ops);
-                        let name = attr(tree, id, "name");
-                        let pattern = attr(tree, id, "match");
-                        if pattern.is_none()
-                            && (name.is_none() || !mode.is_empty() || priority.is_some())
-                        {
-                            return None;
-                        }
-                        if let Some(name) = name
-                            && sheet
-                                .named
-                                .insert(pattern::expanded(tree, id, &name, false)?, ops.clone())
-                                .is_some()
-                        {
-                            return None;
-                        }
-                        if let Some(pattern) = pattern {
-                            let rules = sheet.templates.entry(mode).or_default();
-                            for (branch, key) in
-                                pattern::branches(&pattern)?.into_iter().enumerate()
-                            {
-                                rules.add(tree, id, branch, key, priority, order, &ops)?;
-                            }
-                        }
-                    }
-                    _ => return None,
                 }
             }
-            sets::validate(&sheet.sets)?;
-            for rules in sheet.templates.values_mut() {
-                rules.prepare();
+            match instruction(tree, id)? {
+                kind @ ("strip-space" | "preserve-space") => {
+                    sheet.space.declare(tree, id, kind == "strip-space")?
+                }
+                "key" => {
+                    let (name, declaration) = keys::Declaration::compile(tree, id)?;
+                    sheet.keys.entry(name).or_default().push(declaration);
+                }
+                "attribute-set" => {
+                    let slot = *index.get(&sets::name(tree, id)?)?;
+                    let ops = body(tree, id, 0, &index)?;
+                    sheet.needs_source |= copies_nodes(&ops);
+                    sheet.sets[slot].extend(ops);
+                }
+                "output" => {
+                    for (name, v) in attributes(tree, id) {
+                        let key = &*name.qualified;
+                        Options::standard(key)?;
+                        if key == "method" && !matches!(v.as_str(), "xml" | "text") {
+                            return None;
+                        }
+                        sheet.output.insert(key.into(), v);
+                    }
+                }
+                kind @ ("param" | "variable") => {
+                    let (name, value) = binding(tree, id, 0, &index)?;
+                    sheet.needs_source |= value.needs_source();
+                    sheet.declarations.push((name, value, kind == "param"));
+                }
+                "template" => {
+                    let mode = mode(tree, id)?;
+                    let priority = match attr(tree, id, "priority") {
+                        Some(value) => {
+                            Some(value.trim().parse::<f64>().ok().filter(|p| p.is_finite())?)
+                        }
+                        None => None,
+                    };
+                    let ops: Arc<[Instruction]> = body(tree, id, 0, &index)?.into();
+                    sheet.needs_source |= copies_nodes(&ops);
+                    let name = attr(tree, id, "name");
+                    let pattern = attr(tree, id, "match");
+                    if pattern.is_none()
+                        && (name.is_none() || !mode.is_empty() || priority.is_some())
+                    {
+                        return None;
+                    }
+                    if let Some(name) = name {
+                        let name = pattern::expanded(tree, id, &name, false)?;
+                        if named_precedence.insert(name.clone(), precedence) == Some(precedence) {
+                            return None;
+                        }
+                        sheet.named.insert(name, ops.clone());
+                    }
+                    if let Some(pattern) = pattern {
+                        let rules = sheet.templates.entry(mode).or_default();
+                        for (branch, key) in pattern::branches(&pattern)?.into_iter().enumerate() {
+                            rules.add(tree, id, branch, key, priority, order, precedence, &ops)?;
+                        }
+                    }
+                }
+                _ => return None,
             }
-            // A stylesheet with no explicit match still uses the built-in
-            // document, element and text rules.
-            Some(sheet)
-        })
+        }
+        sets::validate(&sheet.sets)?;
+        for rules in sheet.templates.values_mut() {
+            rules.prepare();
+        }
+        // A stylesheet with no explicit match still uses the built-in
+        // document, element and text rules.
+        Some(sheet)
     }
     #[cfg(test)]
     fn apply(&self, xml: &Xml, supplied: &Parameters) -> Option<Xml> {
@@ -586,6 +617,7 @@ impl Sheet {
         // Only copy operations need the original DOM to remain stable during evaluation.
         if self.needs_source {
             return xml.with_tree(|at, tree| {
+                state.documents.input_uri.clone_from(&tree.metadata.uri);
                 let omitted = self.space.omitted(tree, at.id);
                 let (doc, ids, key, _) =
                     xpath::snapshot_excluding(at, tree, (!omitted.is_empty()).then_some(&omitted))?;
@@ -601,6 +633,7 @@ impl Sheet {
             });
         }
         let (doc, _, key, _) = xml.with_tree(|at, tree| {
+            state.documents.input_uri.clone_from(&tree.metadata.uri);
             let omitted = self.space.omitted(tree, at.id);
             xpath::snapshot_excluding(at, tree, (!omitted.is_empty()).then_some(&omitted))
         })?;
@@ -631,8 +664,31 @@ impl Sheet {
             globals: Parameters::new(),
             locals: Parameters::new(),
             sheet: self,
+            module: Default::default(),
             current: Default::default(),
+            active_rule: None,
             keys: keys::Keys::new(self),
+            external: state
+                .documents
+                .snapshots()
+                .map(|s| {
+                    let mut eval = XPathEvaluator::new(&s.doc);
+                    eval.register_namespace("xml", XML_NS);
+                    for (prefix, uri) in &self.namespaces {
+                        eval.register_namespace(prefix, uri);
+                    }
+                    (
+                        s.order,
+                        External {
+                            matches: Default::default(),
+                            numbers: Default::default(),
+                            eval,
+                            keys: keys::Keys::new(self),
+                        },
+                    )
+                })
+                .collect(),
+            documents: &state.documents,
             matches: pattern::Matches::new(&mut state.positions),
             counters: &mut state.counters,
             numbers: numbering::Index::default(),
@@ -667,7 +723,16 @@ struct Context<'a> {
     position: usize,
     size: usize,
 }
+struct External<'a> {
+    matches: pattern::Matches<'a>,
+    numbers: numbering::Index,
+    eval: XPathEvaluator<'a>,
+    keys: keys::Keys,
+}
 struct Run<'a> {
+    external: HashMap<usize, External<'a>>,
+    active_rule: Option<(&'a str, usize)>,
+    documents: &'a modules::Documents,
     locale: &'a sort::Locale,
     doc: &'a fastxml::XmlDocument,
     source: Option<(&'a Tree, HashMap<usize, Id>)>,
@@ -675,6 +740,7 @@ struct Run<'a> {
     globals: Parameters,
     locals: Parameters,
     sheet: &'a Sheet,
+    module: std::cell::Cell<Id>,
     current: std::cell::RefCell<Option<XmlNode>>,
     keys: keys::Keys,
     matches: pattern::Matches<'a>,
@@ -717,8 +783,12 @@ impl Run<'_> {
         match c.node.get_type() {
             NodeType::Document => self.execute(body, c, parent, depth + 1),
             NodeType::Element => {
-                let (tree, ids) = self.source.as_ref()?;
-                let source = *ids.get(&c.node.id())?;
+                let (tree, source) = if let Some(other) = self.documents.owner(c.node) {
+                    (&other.tree, *other.ids.get(&c.node.id())?)
+                } else {
+                    let (tree, ids) = self.source.as_ref()?;
+                    (*tree, *ids.get(&c.node.id())?)
+                };
                 let Kind::Element(name, attrs) = &tree.nodes[source].kind else {
                     return None;
                 };
@@ -743,19 +813,22 @@ impl Run<'_> {
             self.text(parent, &value.to_string_value());
             return Some(());
         };
-        let (tree, ids) = self.source.as_mut()?;
-        if nodes.iter().any(|node| !ids.contains_key(&node.id())) {
-            xpath::index_attributes(ids, tree, &self.eval, self.doc)?;
-        }
+        let empty = std::collections::HashSet::new();
         for node in nodes {
-            let id = *ids.get(&node.id())?;
+            let (tree, id, omitted) = if let Some(other) = self.documents.owner(&node) {
+                (&other.tree, *other.ids.get(&node.id())?, &empty)
+            } else {
+                let (tree, ids) = self.source.as_mut()?;
+                if !ids.contains_key(&node.id()) {
+                    xpath::index_attributes(ids, tree, &self.eval, self.doc)?;
+                }
+                (*tree, *ids.get(&node.id())?, &self.omitted)
+            };
             match &tree.nodes[id].kind {
                 Kind::Document | Kind::Fragment => {
                     for child in tree.children(id) {
                         if !matches!(tree.nodes[child].kind, Kind::Dtd(_)) {
-                            let copy =
-                                self.output
-                                    .copy_subtree_excluding(tree, child, &self.omitted);
+                            let copy = self.output.copy_subtree_excluding(tree, child, omitted);
                             self.output.insert(parent, copy, None);
                         }
                     }
@@ -766,11 +839,11 @@ impl Run<'_> {
                     {
                         return None;
                     }
-                    let copy = self.output.copy_subtree_excluding(tree, id, &self.omitted);
+                    let copy = self.output.copy_subtree_excluding(tree, id, omitted);
                     self.output.attach_attribute(parent, copy, true).ok()?;
                 }
                 _ => {
-                    let copy = self.output.copy_subtree_excluding(tree, id, &self.omitted);
+                    let copy = self.output.copy_subtree_excluding(tree, id, omitted);
                     self.output.insert(parent, copy, None);
                 }
             }
@@ -803,13 +876,36 @@ impl Run<'_> {
         mode: &str,
         args: &Parameters,
     ) -> Option<()> {
+        self.match_template(c, parent, depth, mode, args, 0..usize::MAX)
+    }
+
+    fn match_template(
+        &mut self,
+        c: Context,
+        parent: Id,
+        depth: usize,
+        mode: &str,
+        args: &Parameters,
+        ranks: std::ops::Range<usize>,
+    ) -> Option<()> {
         if depth > 64 {
             return None;
         }
-        if let Some(rules) = self.sheet.templates.get(mode)
-            && let Some(rule) = rules.select(c.node, self.doc, &mut self.matches)?
+        let (doc, cache) = if let Some(other) = self.documents.owner(c.node) {
+            (
+                &other.doc,
+                &mut self.external.get_mut(&other.order)?.matches,
+            )
+        } else {
+            (self.doc, &mut self.matches)
+        };
+        if let Some((mode_name, rules)) = self.sheet.templates.get_key_value(mode)
+            && let Some((rule, rank)) = rules.select(c.node, doc, cache, ranks)?
         {
-            return self.invoke(rule, args, c, parent, depth + 1);
+            let saved = self.active_rule.replace((mode_name, rank));
+            let result = self.invoke(rule, args, c, parent, depth + 1);
+            self.active_rule = saved;
+            return result;
         }
         match c.node.get_type() {
             NodeType::Document | NodeType::Element => {
@@ -882,6 +978,18 @@ impl Run<'_> {
                 Bind(key, expr, false) => {
                     let value = expr.binding(self, c, depth)?;
                     shadowed.push((key, self.locals.insert(key.clone(), value)));
+                }
+                ApplyImports => {
+                    let (mode, rank) = self.active_rule?;
+                    let first = self.sheet.import_starts.get(rank).copied().unwrap_or(0);
+                    self.match_template(
+                        c,
+                        parent,
+                        depth + 1,
+                        mode,
+                        &Parameters::new(),
+                        first..rank,
+                    )?;
                 }
                 Call(name, bindings) => {
                     let template = self.sheet.named.get(name)?;
@@ -1033,6 +1141,7 @@ impl Run<'_> {
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    modules::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::XmlStylesheetCompile.name(),

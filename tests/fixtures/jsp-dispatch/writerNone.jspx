@@ -1,0 +1,1 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" version="2.3"><jsp:directive.page contentType="text/plain;charset=UTF-8" session="false" buffer="none"/><jsp:text>direct:${pageContext.out.bufferSize}:${pageContext.out.remaining}:${pageContext.out.autoFlush}</jsp:text></jsp:root>

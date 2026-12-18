@@ -80,6 +80,20 @@ impl Method {
             .chain(cursor::Method::operation_signatures(class))
     }
 
+    pub(super) fn since(self) -> u16 {
+        match self {
+            Self::View(
+                views::Method::OwnerCall(..)
+                | views::Method::Size(true)
+                | views::Method::Iterator(_, true),
+            )
+            | Self::Cursor(
+                cursor::Method::RangeProjection(_) | cursor::Method::Delegate(_, _, 0),
+            ) => 8,
+            _ => 21,
+        }
+    }
+
     pub(super) fn access(self) -> u16 {
         if matches!(self, Self::Bridge) {
             PUBLIC | BRIDGE | SYNTHETIC

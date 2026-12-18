@@ -168,14 +168,87 @@ def probe(command, cases):
                 proc.wait()
 
 
+validation = modules[:1] == ["--validation"]
+if validation:
+    modules = modules[1:]
+    contract = []
+    requests = [
+        ("GET", "/api/check", {}, 400),
+        ("GET", "/api/check?name=%20", {}, 400),
+        ("GET", "/api/check?name=A&page=0", {}, 400),
+        ("GET", "/api/check?name=B&page=10", {}, 400),
+        ("GET", "/api/check?name=C", {"X-Code": "a"}, 400),
+        ("GET", "/api/check/count", {}, 200),
+        ("GET", "/api/check?name=Alice", {}, 200),
+        ("GET", "/api/check?name=B&page=9", {"X-Code": "ok"}, 200),
+        ("POST", "/api/check", {"Content-Type":"text/plain"}, 400, b"xy"),
+        ("POST", "/api/check", {"Content-Type":"text/plain"}, 200, b"xyz"),
+        ("GET", "/api/check/bad", {}, 500),
+        ("GET", "/api/check/short", {}, 500),
+        ("GET", "/api/check/range?from=5&to=2", {}, 400),
+        ("GET", "/api/check/range?from=2&to=5", {}, 200),
+        ("GET", "/api/check/key/x", {}, 400),
+        ("GET", "/api/check/key/xy", {}, 200),
+        ("GET", "/api/broken", {}, 400),
+        ("GET", "/api/check/parent?q=%20", {}, 400),
+        ("GET", "/api/check/parent?q=ok", {}, 200),
+        ("GET", "/api/check/interface?q=x", {}, 400),
+        ("GET", "/api/check/interface?q=ok", {}, 200),
+        ("GET", "/api/check/generic", {}, 400),
+        ("GET", "/api/check/generic?q=value", {}, 200),
+        ("GET", "/api/check/parent-return", {}, 500),
+        ("GET", "/api/parent-broken", {}, 400),
+        ("GET", "/api/execution/class", {}, 200),
+        ("GET", "/api/execution/all", {}, 400),
+        ("GET", "/api/execution/implicit", {}, 500),
+        ("GET", "/api/execution/getter", {}, 200),
+        ("GET", "/api/execution/methods", {}, 400),
+        ("GET", "/api/enabled/default", {}, 500),
+        ("GET", "/api/enabled/none", {}, 200),
+        ("GET", "/api/check/count", {}, 200),
+    ]
+
+if modules[:1] == ["--validation-mapped"]:
+    modules = modules[1:]
+    contract = []
+    requests = [
+        ("GET", "/api/check/mapped", {}, 400),
+        ("GET", "/api/check/mapped?q=x", {}, 500),
+        ("GET", "/api/check/mapped?q=ok", {}, 200),
+        ("GET", "/api/check/short", {}, 500),
+        ("GET", "/api/broken", {}, 200),
+        ("GET", "/api/check/count", {}, 200),
+    ]
+
+if modules[:1] in (["--validation-disabled"], ["--validation-none"]):
+    disabled = modules[0] == "--validation-disabled"
+    modules = modules[1:]
+    contract = []
+    requests = [
+        ("GET", "/api/check/parent?q=%20", {}, 200),
+        ("GET", "/api/check/short", {}, 200),
+        ("GET", "/api/check/interface?q=x", {}, 200),
+        ("GET", "/api/broken", {}, 400),
+        ("GET", "/api/parent-broken", {}, 400),
+        ("GET", "/api/execution/all", {}, 200 if disabled else 400),
+        ("GET", "/api/execution/implicit", {}, 200 if disabled else 500),
+        ("GET", "/api/enabled/default", {}, 200 if disabled else 500),
+        ("GET", "/api/enabled/none", {}, 200),
+    ]
+
 expected = probe(["java", "-cp", classpath, "Reference"], requests)
+if validation:
+    # Rejected input never reaches the resource. Invalid return values
+    # count as calls but must not escape into the response body.
+    assert expected[5] == ("text/plain", b"0"), expected[5]
+    assert expected[-1] == ("text/plain", b"11"), expected[-1]
 cases = requests + [request for request, _ in contract]
 for request, body in contract:
     status = request[3]
     media = "application/json" if request[1].endswith("/format") else "text/plain"
     expected.append((media, body) if status == 200 else (status, None))
 for wasm in modules:
-    actual = probe([cli, "serve", "--addr", "127.0.0.1:0", wasm], cases)
+    actual = probe([cli, "serve", "--listen", "127.0.0.1:0", wasm], cases)
     for request, want, got in zip(cases, expected, actual, strict=True):
         if want != got:
             raise AssertionError((request[:4], str(want)[:200], str(got)[:200]))

@@ -125,8 +125,17 @@ impl TypeAccess {
     }
 }
 
+struct BootLoaderType {
+    id: u32,
+    name: String,
+    modifiers: u16,
+}
+
 pub(super) struct Classes<R> {
     archive: BinaryArchive<R>,
+    boot_loader_types: Vec<BootLoaderType>,
+    validation_xml: Option<Option<Rc<crate::wasm::validation_xml::Settings>>>,
+    pub(super) validation_getters: Option<Rc<super::bean_validation::GetterIndex>>,
     pub(super) stripped_assertions: bool,
     class_sources: Option<ClassIndex>,
     module_names: Vec<String>,
@@ -151,6 +160,7 @@ pub(super) struct Classes<R> {
     shared_prefix: usize,
     throwable_prefix: usize,
     defined: HashMap<String, TypeIdentity>,
+    pub(super) browser_names: Option<std::sync::Arc<HashMap<String, String>>>,
     linked_names: LinkedNames,
     archive_namespace: Option<[u8; 32]>,
     archive_keys: BTreeMap<String, [u8; 32]>,
@@ -209,6 +219,9 @@ impl<R: Read + Seek> Classes<R> {
         }
         let mut classes = Self {
             archive,
+            boot_loader_types: Vec::new(),
+            validation_xml: None,
+            validation_getters: None,
             stripped_assertions: false,
             class_sources: None,
             module_names,
@@ -244,6 +257,7 @@ impl<R: Read + Seek> Classes<R> {
             shared_prefix: 0,
             throwable_prefix: 0,
             defined: HashMap::new(),
+            browser_names: None,
             linked_names: LinkedNames::default(),
             archive_namespace: None,
             archive_keys: BTreeMap::new(),
@@ -257,7 +271,41 @@ impl<R: Read + Seek> Classes<R> {
             dynamic_array: None,
         };
         classes.share_bootstrap_types();
+        // The prelinked child loader replaces the loader supplied by the
+        // outer archive. Bind its mirror only for the matching Boot layout.
+        if classes.separate_application_loader()
+            && let Some(launcher) = classes.boot_launcher()
+        {
+            let name = if launcher.starts_with("org/springframework/boot/loader/launch/") {
+                "org/springframework/boot/loader/launch/LaunchedClassLoader"
+            } else {
+                "org/springframework/boot/loader/LaunchedURLClassLoader"
+            };
+            if let Some((file, origin)) = classes.launcher_definition(name) {
+                const JAR_LOADER: &str =
+                    "org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader";
+                if file.super_class.as_deref() == Some(JAR_LOADER)
+                    && let Some((parent, source)) = classes.launcher_definition(JAR_LOADER)
+                    && parent.super_class.as_deref() == Some(Builtin::UrlClassLoader.name())
+                    && parent.access & (FINAL | INTERFACE) == 0
+                {
+                    classes.bind_boot_loader(Builtin::BootJarUrlClassLoader, parent, source);
+                }
+                classes.bind_boot_loader(Builtin::BootClassLoader, file, origin);
+            }
+        }
         classes
+    }
+
+    fn bind_boot_loader(&mut self, builtin: Builtin, file: ClassFile, origin: (usize, usize)) {
+        let id = self.load_builtin(builtin);
+        self.indices.insert(file.name.clone(), id);
+        self.origins.insert(file.name.clone(), origin);
+        self.boot_loader_types.push(BootLoaderType {
+            id,
+            modifiers: file.reflected_class_modifiers(),
+            name: file.name,
+        });
     }
 
     fn share_bootstrap_types(&mut self) {
@@ -325,6 +373,22 @@ impl<R: Read + Seek> Classes<R> {
 
     pub fn defined_identity(&self, class: u32) -> Option<TypeIdentity> {
         self.defined.get(self.name(class)).copied()
+    }
+
+    // A dynamically resolved class literal does not itself emit Task::Mirror.
+    // Keep the already linked declaration visible to reflection, respecting
+    // loader-specific aliases without requesting any new class resolutions.
+    pub(super) fn linked_archive_literal(&self, owner: u32, name: &str) -> Option<u32> {
+        let linked = self.linked_names.sources.get(self.name(owner))
+            .and_then(|names| names.get(name))
+            .map_or(name, String::as_str);
+        let class = self.loaded(linked)?;
+        self.defined_identity(class)?.archive?;
+        Some(class)
+    }
+
+    pub(super) fn has_runtime_definitions(&self) -> bool {
+        !self.defined.is_empty()
     }
 
     pub fn has_linked_archive_types(&self) -> bool {
@@ -423,6 +487,10 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn launcher_file(&mut self, name: &str) -> Option<ClassFile> {
+        self.launcher_definition(name).map(|(file, _)| file)
+    }
+
+    fn launcher_definition(&mut self, name: &str) -> Option<(ClassFile, (usize, usize))> {
         if self.runtime_class(name).is_some() {
             return None;
         }
@@ -438,6 +506,7 @@ impl<R: Read + Seek> Classes<R> {
         ClassFile::read(&bytes, self.target, self.preview)
             .ok()
             .filter(|file| file.name == name)
+            .map(|file| (file, (unit, index)))
     }
 
     pub fn boot_classes_path(&self) -> Option<&str> {
@@ -1266,7 +1335,10 @@ impl<R: Read + Seek> Classes<R> {
     }
 
     pub(super) fn declares_service(&self, service: Builtin) -> bool {
-        let name = service.name();
+        self.declares_named_service(service.name())
+    }
+
+    pub(super) fn declares_named_service(&self, name: &str) -> bool {
         self.archive
             .has_classpath_resource(&format!("META-INF/services/{}", name.replace('/', ".")))
             || self
@@ -1337,7 +1409,7 @@ impl<R: Read + Seek> Classes<R> {
         }
         let requires_lookup = |file: &ClassFile| {
             let parent = file.super_class.as_deref();
-            (provider.is_some() && parent == provider)
+            provider.is_some_and(|spi| parent == Some(spi) || file.interfaces.iter().any(|i| i == spi))
                 || matches!(
                     parent,
                     Some(
@@ -1353,6 +1425,17 @@ impl<R: Read + Seek> Classes<R> {
         } else {
             self.read(name).as_ref().map_or(true, requires_lookup)
         }
+    }
+
+    /// Small closed deployments without an SPI implementation cannot instantiate
+    /// one through Provider.Service. Keep dynamic and split deployments open.
+    pub(super) fn may_supply_spi(&mut self, spi: &str) -> bool {
+        if !self.archive_linkage_enabled() || crate::wasm::split::enabled() {
+            return true;
+        }
+        let names = self.classpath_class_names();
+        names.is_empty() || names.len() > 128
+            || names.into_iter().any(|name| self.requires_class_lookup(&name, Some(spi)))
     }
 
     pub(super) fn can_configure_json_provider(&mut self) -> bool {
@@ -1472,6 +1555,19 @@ impl<R: Read + Seek> Classes<R> {
                 self.load_builtin(builtin);
             }
         }
+    }
+
+    pub(super) fn has_validation_xml(&self) -> bool {
+        self.archive.has_classpath_resource(crate::wasm::validation_xml::PATH)
+    }
+
+    pub(super) fn validation_xml(&mut self) -> Result<Option<Rc<crate::wasm::validation_xml::Settings>>> {
+        if let Some(cached) = &self.validation_xml {
+            return Ok(cached.clone());
+        }
+        let settings = crate::wasm::validation_xml::read(&mut self.archive)?.map(Rc::new);
+        self.validation_xml = Some(settings.clone());
+        Ok(settings)
     }
 
     pub fn resource_names(&self) -> std::collections::BTreeMap<Vec<u16>, ResourceNames> {
@@ -2272,7 +2368,7 @@ impl<R: Read + Seek> Classes<R> {
                 self.preview,
                 self.remap_servlet,
                 self.jakarta_aliases.clone(),
-                self.linked_names.sources.get(class).cloned(),
+                self.linked_names.sources.get(class).cloned().or_else(|| self.browser_names.clone()),
                 hidden_name,
             )
             .map_err(|error| {
@@ -2556,6 +2652,10 @@ impl<R> Classes<R> {
 }
 
 impl<R> Classes<R> {
+    fn boot_loader_type(&self, class: u32) -> Option<&BootLoaderType> {
+        self.boot_loader_types.iter().find(|ty| ty.id == class)
+    }
+
     fn define_nominal_type_marker(&mut self, identity: &str) {
         let digest = openssl::sha::sha256(identity.as_bytes());
         let marker = self.define_type_marker(digest.into_iter().take(16).flat_map(|byte| {
@@ -2598,7 +2698,17 @@ impl<R> Classes<R> {
         if let Some(&id) = self.indices.get(builtin.name()) {
             return id;
         }
-        let parent = self.load_builtin(builtin.parent().expect("Object is registered first"));
+        // Use the intermediate URL loader only for a matching archive.
+        let parent = if builtin == Builtin::BootClassLoader
+            && let Some(ty) = self
+                .boot_loader_types
+                .iter()
+                .find(|ty| self.builtin(ty.id) == Some(Builtin::BootJarUrlClassLoader))
+        {
+            ty.id
+        } else {
+            self.load_builtin(builtin.parent().expect("Object is registered first"))
+        };
         let interfaces: Vec<_> = super::declarations::interfaces(builtin, self.target.release())
             .into_iter()
             .map(|interface| self.load_builtin(interface))
@@ -2654,7 +2764,7 @@ impl<R> Classes<R> {
                 PAYLOAD,
             ],
             Builtin::RecordComponent => super::reflection::RECORD_COMPONENT_FIELDS,
-            Builtin::Date => &[ValType::I64],
+            Builtin::Date => super::date::FIELDS,
             Builtin::Instant => super::instant::FIELDS,
             Builtin::Period => super::period::FIELDS,
             Builtin::DateTimeParseException => super::temporal::PARSE_FIELDS,
@@ -2767,6 +2877,7 @@ impl<R> Classes<R> {
             Builtin::ClassLoader => super::resource::LOADER_FIELDS,
             Builtin::SecureClassLoader => super::resource::url_loader::SECURE_FIELDS,
             Builtin::UrlClassLoader => super::resource::url_loader::FIELDS,
+            Builtin::BootClassLoader => &[PAYLOAD],
             Builtin::UrlLoaderResources => super::resource::url_loader::RESOURCE_CURSOR_FIELDS,
             Builtin::FilterOutputStream => super::resource::output::FILTER_FIELDS,
             Builtin::BufferedOutputStream => super::resource::output::BUFFER_FIELDS,
@@ -2777,7 +2888,7 @@ impl<R> Classes<R> {
             Builtin::UrlConnection => super::resource::URL_CONNECTION_FIELDS,
             Builtin::HttpUrlConnection => super::resource::HTTP_URL_CONNECTION_FIELDS,
             Builtin::HttpRetryException => super::resource::HTTP_RETRY_FIELDS,
-            Builtin::JarUrlConnection => &[PAYLOAD, PAYLOAD],
+            Builtin::JarUrlConnection => &[PAYLOAD, PAYLOAD, PAYLOAD],
             Builtin::ArchiveJarUrlConnection => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
             Builtin::DefaultFileNameMap if self.target.release() == 8 => &[PAYLOAD, ValType::I32],
             Builtin::LiveHttpUrlConnection => &[
@@ -2854,6 +2965,7 @@ impl<R> Classes<R> {
             Builtin::CdiLiteral(class) => class.fields(),
             Builtin::CdiSpi(class) => class.fields(),
             Builtin::Cdi(class) => class.fields(),
+            Builtin::BeanValidation(class) => class.fields(),
             Builtin::JndiName(class) => class.fields(),
             Builtin::JndiDir(class) => class.fields(),
             Builtin::Jndi(class) => class.fields(),
@@ -2993,6 +3105,9 @@ impl<R> Classes<R> {
 
     pub fn name(&self, class: u32) -> &str {
         let layout = &self.layouts[class as usize];
+        if let Some(ty) = self.boot_loader_type(class) {
+            return &ty.name;
+        }
         if let Some(kind) = &layout.verification_type {
             return &kind.name;
         }
@@ -3017,6 +3132,27 @@ impl<R> Classes<R> {
 
     pub fn binary_name(&self, class: u32) -> String {
         let name = self.name(class);
+        // Resolve hidden identity before descriptor rewriting removes the
+        // private linker alias. Java diagnostics must match Class.getName().
+        if !self.defined.is_empty() {
+            let mut leaf = class;
+            let mut rank = 0;
+            while let Some(Component::Reference(component)) = self.component(leaf) {
+                leaf = component;
+                rank += 1;
+            }
+            if let Some(identity) = self.defined.get(self.name(leaf))
+                && self.linked_names.is_hidden(identity.id)
+            {
+                let original = &self.linked_names.originals[self.name(leaf)];
+                let hidden = crate::wasm::dynamic_class::hidden_binary_name(original, identity.id);
+                return if rank == 0 {
+                    hidden
+                } else {
+                    format!("{}L{hidden};", &name[..rank])
+                };
+            }
+        }
         let mut name = if name.starts_with('[') {
             self.original_descriptor(name).replace('/', ".")
         } else {
@@ -3067,6 +3203,9 @@ impl<R> Classes<R> {
     }
 
     pub fn access(&self, class: u32) -> u16 {
+        if let Some(ty) = self.boot_loader_type(class) {
+            return ty.modifiers;
+        }
         if let Some(builtin) = self.builtin(class) {
             return super::declarations::access(builtin, self.target.release());
         }
@@ -3090,6 +3229,9 @@ impl<R> Classes<R> {
     }
 
     pub fn reflected_modifiers(&self, class: u32) -> u16 {
+        if let Some(ty) = self.boot_loader_type(class) {
+            return ty.modifiers;
+        }
         use super::resource::class_type::{
             ARRAY_ACCESS_MODIFIERS, ARRAY_MODIFIERS, PRIMITIVE_MODIFIERS,
         };

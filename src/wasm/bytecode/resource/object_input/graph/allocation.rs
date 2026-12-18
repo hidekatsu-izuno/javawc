@@ -184,16 +184,18 @@ pub(in crate::wasm::bytecode) fn factory<R: Read + Seek>(
             }
             code.push(W::LocalSet(instance));
             if let Some(parent) = parent {
-                invoke_parent(wire, parent, instance, message, linker, &mut code);
+                invoke_parent(wire, parent, instance, linker, &mut code);
             } else {
                 code.push(W::LocalGet(instance));
             }
         }
         Constructor::Invalid(reason) => {
-            creation_message(wire, 0, reason, message, linker, &mut code);
-            exceptions::throw_new_with_message(
-                linker.exception(INVALID_CLASS),
-                W::LocalGet(message),
+            invalid_class(
+                wire,
+                0,
+                null(),
+                W::Call(concat::word(reason, linker)),
+                linker,
                 &mut code,
             );
         }
@@ -298,7 +300,6 @@ fn invoke_parent<R: Read + Seek>(
     wire: u32,
     parent: u32,
     instance: u32,
-    message: u32,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -318,31 +319,31 @@ fn invoke_parent<R: Read + Seek>(
         true,
     ));
     code.push(W::LocalSet(instance));
-    creation_message(wire, 0, "unable to create instance", message, linker, code);
-    code.extend(exceptions::new_throwable(
-        linker.exception(INVALID_CLASS),
+    invalid_class(
+        wire,
+        0,
         W::LocalGet(instance),
-        W::LocalGet(message),
-        true,
-    ));
-    code.push(W::Throw(exceptions::TAG));
+        W::Call(concat::word("unable to create instance", linker)),
+        linker,
+        code,
+    );
 }
 
-pub(super) fn creation_message<R: Read + Seek>(
+pub(super) fn invalid_class<R: Read + Seek>(
     wire: u32,
     descriptor: u32,
-    reason: &str,
-    message: u32,
+    cause: W<'static>,
+    reason: W<'static>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    field(wire, NAME, descriptor, code);
-    let text = format!("; {reason}");
-    code.extend([
-        W::Call(concat::word(&text, linker)),
-        W::Call(linker.concatenate_strings(2)),
-        W::LocalSet(message),
-    ]);
+    exceptions::throw_with_field(
+        linker.exception(INVALID_CLASS),
+        cause,
+        reason,
+        |c| field(wire, NAME, descriptor, c),
+        code,
+    );
 }
 
 pub(super) fn incompatible_uid<R: Read + Seek>(
@@ -363,9 +364,8 @@ pub(super) fn incompatible_uid<R: Read + Seek>(
         },
         false,
     )?;
-    field(wire, NAME, 0, code);
     code.push(W::Call(concat::word(
-        "; local class incompatible: stream classdesc serialVersionUID = ",
+        "local class incompatible: stream classdesc serialVersionUID = ",
         linker,
     )));
     code.extend(expected);
@@ -374,9 +374,9 @@ pub(super) fn incompatible_uid<R: Read + Seek>(
         W::Call(concat::word(", local class serialVersionUID = ", linker)),
         actual,
         W::Call(number),
-        W::Call(linker.concatenate_strings(5)),
+        W::Call(linker.concatenate_strings(4)),
         W::LocalSet(message),
     ]);
-    exceptions::throw_new_with_message(linker.exception(INVALID_CLASS), W::LocalGet(message), code);
+    invalid_class(wire, 0, null(), W::LocalGet(message), linker, code);
     Ok(())
 }

@@ -73,6 +73,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Binary(i32),
     Test,
     Calculate,
+    ArithmeticText,
     ScalarText,
 }
 impl Method {
@@ -95,6 +96,7 @@ impl Method {
         (AttributeExp,"apply",VAL)=>Self::ApplyAttr,
         (PredicateExp,"apply",PRED)=>Self::Test,
         (ArithmeticExp,"apply",VAL)=>Self::Calculate,
+        (ArithmeticExp,"toString",TEXT)=>Self::ArithmeticText,
         (QueryApi,"attr","(Ljava/lang/String;)Ljavax/management/AttributeValueExp;")=>Self::Attr(1),
         (QueryApi,"attr","(Ljava/lang/String;Ljava/lang/String;)Ljavax/management/AttributeValueExp;")=>Self::Attr(2),
         (QueryApi,"classattr","()Ljavax/management/AttributeValueExp;")=>Self::Attr(0),
@@ -264,6 +266,7 @@ impl Method {
             Self::Binary(op) => tree(op, 2, ArithmeticExp, l, c),
             Self::Test => return predicate(class, l, c),
             Self::Calculate => return arithmetic(class, l, c),
+            Self::ArithmeticText => return arithmetic_text(class, l, c),
         }
         Ok(vec![])
     }
@@ -438,6 +441,60 @@ fn integral<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
     test(LEFT, Builtin::Wrapper(P::Int), l, c);
     c.push(I32Or);
 }
+// Query factories store +, -, *, / as 0..3, so the high bit gives precedence.
+// Preserve grouping on the right even for equal precedence (floating point).
+fn arithmetic_text<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<Vec<ValType>> {
+    const CHILD: u32 = 1;
+    const RENDERED: u32 = 3;
+    const PREFIX: u32 = 4;
+    let text = call(Builtin::Object, "toString", TEXT, l)?;
+    let concat = call(S, "concat", CONCAT, l)?;
+    field(class, 0, 0, c);
+    c.push(LocalSet(OP));
+    for index in [1, 2] {
+        field(class, index, 0, c);
+        c.extend([LocalTee(CHILD), Call(text), LocalSet(RENDERED)]);
+        test(CHILD, builtin(ArithmeticExp), l, c);
+        c.push(If(E));
+        field(class, 0, CHILD, c);
+        c.extend([
+            I32Const(1),
+            I32ShrU,
+            LocalGet(OP),
+            I32Const(1),
+            I32ShrU,
+            if index == 1 { I32LtU } else { I32LeU },
+            If(E),
+            Call(word("(", l)),
+            LocalGet(RENDERED),
+            Call(concat),
+            Call(word(")", l)),
+            Call(concat),
+            LocalSet(RENDERED),
+            End,
+            End,
+        ]);
+        if index == 1 {
+            for (op, symbol) in [" + ", " - ", " * ", " / "].into_iter().enumerate() {
+                is(op as i32, c);
+                c.extend([
+                    LocalGet(RENDERED),
+                    Call(word(symbol, l)),
+                    Call(concat),
+                    LocalSet(PREFIX),
+                    End,
+                ]);
+            }
+        }
+    }
+    c.extend([LocalGet(PREFIX), LocalGet(RENDERED), Call(concat)]);
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD])
+}
+
 fn arithmetic<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Code) -> Result<Vec<ValType>> {
     field(class, 0, 0, c);
     c.push(LocalSet(OP));

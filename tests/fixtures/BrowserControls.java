@@ -1,0 +1,60 @@
+package demo;
+
+import java.awt.*;
+
+public class BrowserControls {
+    public static void main(String[] args) {
+        EventQueue.invokeLater(BrowserControls::open);
+    }
+    private static void open() {
+        if (!EventQueue.isDispatchThread()) throw new AssertionError();
+        Frame frame = new Frame("Controls");
+        frame.setLayout(new GridLayout(0, 2, 6, 4));
+        Label result = new Label("Waiting");
+        Choice color = new Choice();
+        color.getAccessibleContext().setAccessibleName("Color");
+        color.add("Red");
+        color.add("Blue");
+        color.addItemListener(e -> result.setText(e.getItem() + " " + color.getSelectedIndex()));
+        frame.add(color);
+        List list = new List(3, true);
+        list.getAccessibleContext().setAccessibleName("Items");
+        list.add("First");
+        list.add("Second");
+        list.select(0);
+        list.addItemListener(e -> result.setText("Selected " + list.getSelectedItems().length + " " + e.getStateChange()));
+        frame.add(list);
+
+        CheckboxGroup group = new CheckboxGroup();
+        Checkbox a = new Checkbox("A", group, true);
+        Checkbox b = new Checkbox("B", group, false);
+        b.addItemListener(e -> result.setText(group.getSelectedCheckbox().getLabel() + " " + a.getState()));
+        frame.add(a);
+        frame.add(b);
+        TextArea notes = new TextArea("memo", 3, 18);
+        notes.getAccessibleContext().setAccessibleName("Notes");
+        notes.append("!");
+        notes.addTextListener(e -> result.setText("Edit " + notes.getText().length()));
+        frame.add(notes);
+
+        Scrollbar bar = new Scrollbar(Scrollbar.HORIZONTAL, 30, 10, 0, 100);
+        bar.getAccessibleContext().setAccessibleName("Volume");
+        bar.addAdjustmentListener(e -> result.setText("Level " + e.getValue()));
+        frame.add(bar);
+        Button remove = new Button("Remove");
+        remove.addActionListener(e -> {
+            frame.remove(notes);
+            result.setText("Remaining " + frame.getComponentCount());
+        });
+        frame.add(remove);
+        frame.add(result);
+        frame.addWindowListener(new java.awt.event.WindowAdapter() {
+            public void windowOpened(java.awt.event.WindowEvent e) { System.out.println("opened"); }
+            public void windowClosing(java.awt.event.WindowEvent e) { System.out.println("closing"); }
+            public void windowClosed(java.awt.event.WindowEvent e) { System.out.println("closed"); }
+        });
+        frame.setSize(new Dimension(480, 320));
+        if (frame.getBounds().width != 480 || frame.getSize().height != 320) throw new AssertionError();
+        frame.setVisible(true);
+    }
+}

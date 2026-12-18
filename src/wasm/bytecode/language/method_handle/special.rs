@@ -16,7 +16,14 @@ pub(super) const CONFLICT_FLAGS: i32 = (PUBLIC | BRIDGE | SYNTHETIC) as i32;
 
 pub(super) fn is_conflict(handle: u32, local: u32, code: &mut Vec<W<'static>>) {
     field(handle, KIND, local, code);
-    code.extend([W::I32Const(member::SPECIAL_METHOD), W::I32Eq]);
+    // Both virtual and special conflicts carry [declaration, symbolic owner].
+    // Only the special form bypasses a receiver override.
+    code.extend([
+        W::I32Const(member::VIRTUAL_METHOD),
+        W::I32Sub,
+        W::I32Const(member::SPECIAL_METHOD - member::VIRTUAL_METHOD),
+        W::I32LeU,
+    ]);
     field(handle, TARGET, local, code);
     code.extend([
         W::RefTestNonNull(crate::wasm::bytecode::arrays::ARRAY_HEAP),

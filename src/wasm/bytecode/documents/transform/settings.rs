@@ -77,6 +77,9 @@ pub(super) fn parameter<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     nonnull(1, linker, code);
+    if factory {
+        access::attribute(class, write, linker, code);
+    }
     if write {
         super::super::nonnull_with(2, ARGUMENT, linker, code);
         if !factory {

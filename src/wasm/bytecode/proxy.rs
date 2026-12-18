@@ -2,6 +2,8 @@
 
 pub(super) mod defaults;
 mod metadata;
+mod rejection;
+pub(super) use rejection::invalid;
 mod type_resolution;
 
 use std::{
@@ -372,7 +374,7 @@ impl Plan {
             );
         }
         let mut unique = HashSet::new();
-        signatures
+        let mut methods: Vec<_> = signatures
             .into_iter()
             .filter(|signature| unique.insert(signature.clone()))
             .map(|(name, descriptor)| {
@@ -385,8 +387,63 @@ impl Plan {
                     },
                 )
             })
-            .collect()
+            .collect();
+        if linker.classes.target_release() >= 16 {
+            methods.push((
+                PRIVATE | STATIC,
+                MethodRef {
+                    class: linker.classes.name(class).into(),
+                    name: "proxyClassLookup".into(),
+                    descriptor: LOOKUP_DESCRIPTOR.into(),
+                },
+            ));
+        }
+        methods
     }
+}
+
+pub(super) const LOOKUP_DESCRIPTOR: &str =
+    "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/invoke/MethodHandles$Lookup;";
+
+pub(super) fn is_lookup(method: &MethodRef) -> bool {
+    method.name == "proxyClassLookup" && method.descriptor == LOOKUP_DESCRIPTOR
+}
+
+// The generated helper is never dispatched to the application's handler.
+// Reflective access to the method alone must not confer proxy privileges.
+pub(super) fn class_lookup<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<Body> {
+    use super::language::lookup;
+    let mut code = Vec::new();
+    nonnull(0, linker, &mut code);
+    let base = linker.classes.load_builtin(Builtin::Proxy);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            lookup::BUILTIN,
+            "lookupClass",
+            "()Ljava/lang/Class;",
+            linker,
+        )?),
+        W::Call(linker.class_mirror(base).1),
+        W::RefEq,
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            lookup::BUILTIN,
+            "hasFullPrivilegeAccess",
+            "()Z",
+            linker,
+        )?),
+        W::I32And,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::IllegalAccessException),
+    ));
+    code.push(W::End);
+    lookup::original(class, linker, &mut code);
+    code.push(W::End);
+    Ok(Body::new([], code))
 }
 
 fn interface_methods<'a, R: Read + Seek>(
@@ -579,8 +636,15 @@ pub(super) struct Layout {
     invalid: u32,
     unknown: u32,
     not_proxy: u32,
+    limit: Option<InterfaceLimit>,
     runtime: Option<RuntimeFactory>,
     check_interfaces_access: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+enum InterfaceLimit {
+    Legacy(u32),
+    WithCount { prefix: u32, number: u32, join: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -609,6 +673,29 @@ impl Layout {
                 .then(|| {
                     linker.import(crate::wasm::archive_runtime::Import::CheckProxyInterfacesAccess)
                 });
+        let limit = if matches!(method, Method::Class | Method::New | Method::Allocate) {
+            if linker.classes.target_release() == 8 {
+                Some(InterfaceLimit::Legacy(concat::word(
+                    "interface limit exceeded",
+                    linker,
+                )))
+            } else {
+                let number = super::instant::static_call(
+                    0,
+                    Builtin::String,
+                    "valueOf",
+                    "(I)Ljava/lang/String;",
+                    linker,
+                )?;
+                Some(InterfaceLimit::WithCount {
+                    prefix: concat::word("interface limit exceeded: ", linker),
+                    number,
+                    join: linker.concatenate_strings(2),
+                })
+            }
+        } else {
+            None
+        };
         Ok(Self {
             class: linker.classes.load_builtin(Builtin::Class),
             proxy: linker.classes.load_builtin(Builtin::Proxy),
@@ -624,6 +711,7 @@ impl Layout {
             invalid: linker.exception(Builtin::IllegalArgumentException),
             unknown: concat::word("interface list has no linked proxy class", linker),
             not_proxy: concat::word("not a proxy instance", linker),
+            limit,
             runtime,
             check_interfaces_access,
         })
@@ -708,6 +796,35 @@ impl Layout {
                     W::End,
                     W::End,
                 ]);
+                // Reject before collecting guest references in the host.
+                code.extend([
+                    W::LocalGet(length),
+                    W::I32Const(i32::from(u16::MAX)),
+                    W::I32GtU,
+                    W::If(BlockType::Empty),
+                ]);
+                match self.limit.expect("proxy factory") {
+                    InterfaceLimit::WithCount {
+                        prefix,
+                        number,
+                        join,
+                    } => {
+                        exceptions::throw_new_with_detail(
+                            self.invalid,
+                            [
+                                W::Call(prefix),
+                                W::LocalGet(length),
+                                W::Call(number),
+                                W::Call(join),
+                            ],
+                            &mut code,
+                        );
+                    }
+                    InterfaceLimit::Legacy(prefix) => {
+                        exceptions::throw_new_with_message(self.invalid, W::Call(prefix), &mut code)
+                    }
+                }
+                code.push(W::End);
                 let mut arities = BTreeMap::<_, Vec<_>>::new();
                 for ((interfaces, _), shape) in &plan.shapes {
                     arities

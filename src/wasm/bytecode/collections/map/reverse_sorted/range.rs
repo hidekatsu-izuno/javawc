@@ -228,7 +228,7 @@ fn scan<R: Read + Seek>(
     let next = virtual_method(class, Iterator, "next", NEXT, linker)?;
     let key = virtual_method(class, MapEntry, "getKey", NEXT, linker)?;
     let value = virtual_method(class, MapEntry, "getValue", NEXT, linker)?;
-    cursor::range(Projection::Entry, class, 0, linker, code);
+    cursor::range(class, 0, linker, code);
     if matches!(kind, Scan::First) {
         code.extend([W::Call(next), W::Call(key)]);
         return Ok(vec![]);

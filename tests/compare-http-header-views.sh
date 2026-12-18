@@ -7,11 +7,17 @@ version=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-javac --release 11 -Xlint:-options -d "$work/classes" tests/fixtures/HttpHeaderViewsProbe.java
-jar cfe "$work/app.jar" HttpHeaderViewsProbe -C "$work/classes" .
-"$java" -jar "$work/app.jar" >"$work/ref"
+probe=HttpHeaderViewsProbe
+runner=()
+if [[ ${1:-} == --loopback ]]; then
+    probe=HttpHeadersProbe
+    runner=(python3 tests/fixtures/cross_image_http.py)
+fi
+javac --release 11 -Xlint:-options -d "$work/classes" "tests/fixtures/$probe.java"
+jar cfe "$work/app.jar" "$probe" -C "$work/classes" .
+"${runner[@]}" "$java" -jar "$work/app.jar" >"$work/ref"
 "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
 mv "$work/app.jar" "$work/saved.jar"
-"$cli" run "$work/app.wasm" >"$work/out"
+"${runner[@]}" "$cli" run "$work/app.wasm" -- >"$work/out"
 diff -u "$work/ref" "$work/out"
-echo "PASS HttpHeaderViewsProbe (Java $version)"
+echo "PASS $probe (Java $version)"

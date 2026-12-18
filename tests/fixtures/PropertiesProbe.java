@@ -46,6 +46,9 @@ public class PropertiesProbe {
     }
     static void check(boolean truth) { if (!truth) throw new AssertionError(); }
     public static void main(String[] args) throws Exception {
+        java.lang.reflect.Field field = Properties.class.getDeclaredField("defaults");
+        check(field.getType() == Properties.class);
+        System.out.println(java.lang.reflect.Modifier.toString(field.getModifiers()));
         Dictionary<String, Integer> legacy = new TrackedTable();
         legacy.put("abc", 1);
         legacy.put("def", 2);

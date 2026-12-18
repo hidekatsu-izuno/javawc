@@ -5,10 +5,10 @@ use crate::wasm::bytecode::{
     boxing::Primitive, collections, concat, instant::static_call, link::NULL_REF,
 };
 
-const FD: u32 = 0;
-const ADDRESS: u32 = 1;
-const REMOTE_PORT: u32 = 2;
-const LOCAL_PORT: u32 = 3;
+pub(super) const FD: u32 = 0;
+pub(super) const ADDRESS: u32 = 1;
+pub(super) const REMOTE_PORT: u32 = 2;
+pub(super) const LOCAL_PORT: u32 = 3;
 const DATAGRAM_PORT: u32 = 1;
 const INET: &str = "()Ljava/net/InetAddress;";
 const OPTIONS: &str = "()Ljava/util/Set;";

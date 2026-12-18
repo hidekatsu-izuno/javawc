@@ -384,15 +384,10 @@ pub(super) fn invalid_field<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
-    field(wire, NAME, descriptor, code);
-    let reason = format!("; {reason}");
-    code.push(W::Call(concat::word(&reason, linker)));
+    code.push(W::Call(concat::word(reason, linker)));
     if let Some(name) = name {
-        code.push(W::LocalGet(name));
+        code.extend([W::LocalGet(name), W::Call(linker.concatenate_strings(2))]);
     }
-    code.extend([
-        W::Call(linker.concatenate_strings(2 + u32::from(name.is_some()))),
-        W::LocalSet(message),
-    ]);
-    exceptions::throw_new_with_message(linker.exception(INVALID_CLASS), W::LocalGet(message), code);
+    code.push(W::LocalSet(message));
+    allocation::invalid_class(wire, descriptor, null(), W::LocalGet(message), linker, code);
 }

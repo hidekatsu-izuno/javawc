@@ -24,10 +24,22 @@ public class DefinedConflictProbe {
     }
 
     static void test(MethodHandles.Lookup lookup, Class<?> owner, Object receiver, String name) {
+        test(lookup, owner, receiver, name, false);
+        test(lookup, owner, receiver, name, true);
+    }
+
+    static void test(MethodHandles.Lookup lookup, Class<?> owner, Object receiver,
+                     String name, boolean virtual) {
         String stage = "lookup";
         try {
-            MethodHandle handle = lookup.findSpecial(owner, name,
-                MethodType.methodType(int.class), lookup.lookupClass());
+            MethodType type = MethodType.methodType(int.class);
+            MethodHandle handle;
+            if (virtual) {
+                handle = name.equals("value") ? lookup.findVirtual(owner, "value", type)
+                    : lookup.findVirtual(owner, "unique", type);
+            } else {
+                handle = lookup.findSpecial(owner, name, type, lookup.lookupClass());
+            }
             stage = "reveal";
             MethodHandleInfo info = lookup.revealDirect(handle);
             System.out.println(info.getDeclaringClass().getName() + "/" + info.getReferenceKind()

@@ -57,6 +57,7 @@ pub(in crate::wasm::bytecode) const SUBSTITUTION_ENABLED: u32 = 12;
 const SUBSTITUTE: &str = "(Ljava/lang/Object;)Ljava/lang/Object;";
 const INITIALIZE: &str = "(Ljava/io/OutputStream;)V";
 const VOID: &str = "()V";
+const WRITE_DESCRIPTOR: &str = "(Ljava/io/ObjectStreamClass;)V";
 const CLASS_ARG: &str = "(Ljava/lang/Class;)V";
 const OBJECT: &str = "(Ljava/lang/Object;)V";
 const INT: &str = "(I)V";
@@ -68,6 +69,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Init(bool),
     Header,
     AnnotateClass,
+    WriteDescriptor,
     EnableSubstitution,
     Substitute,
     Write(bool),
@@ -91,6 +93,11 @@ impl Method {
         ("replaceObject", SUBSTITUTE, Self::Substitute),
         ("<init>", VOID, Self::Init(true)),
         ("writeStreamHeader", VOID, Self::Header),
+        (
+            "writeClassDescriptor",
+            WRITE_DESCRIPTOR,
+            Self::WriteDescriptor,
+        ),
         ("annotateClass", CLASS_ARG, Self::AnnotateClass),
         ("annotateProxyClass", CLASS_ARG, Self::AnnotateClass),
         ("writeObject", OBJECT, Self::Write(true)),
@@ -154,6 +161,7 @@ impl Method {
             Self::EnableSubstitution | Self::Substitute => PROTECTED,
             Self::Init(true)
             | Self::Header
+            | Self::WriteDescriptor
             | Self::AnnotateClass
             | Self::Override
             | Self::Drain => PROTECTED,
@@ -202,6 +210,7 @@ impl Method {
             Self::DefaultFields => graph::callback::default_fields(stream, linker, &mut code)?,
             Self::PutFields => graph::named_fields::create(stream, linker, &mut code)?,
             Self::WriteFields => graph::named_fields::write(stream, linker, &mut code)?,
+            Self::WriteDescriptor => graph::write_descriptor(stream, linker, &mut code)?,
             Self::Override | Self::AnnotateClass => vec![],
             Self::RawArray => {
                 let bytes = linker.classes.load("[B")?;

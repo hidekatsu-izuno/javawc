@@ -135,3 +135,99 @@ pub(super) fn emit<R: Read + Seek>(
     ]);
     Ok(vec![PAYLOAD; if provider { 3 } else { 2 }])
 }
+
+// The tag library chooses its diagnostic bundle using the default locale,
+// independently of the request locale used to parse dates and numbers.
+// Arguments are the original value, tag, and invalid attribute name. A null
+// value denotes a missing locale and a null attribute denotes a parse error.
+pub(super) fn format_message<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let locale = Builtin::Collections(C::Locale);
+    let concat = virtual_call(
+        Builtin::String,
+        "concat",
+        "(Ljava/lang/String;)Ljava/lang/String;",
+        l,
+    )?;
+    c.extend([
+        W::Call(static_call(
+            class,
+            locale,
+            "getDefault",
+            "()Ljava/util/Locale;",
+            l,
+        )?),
+        W::Call(virtual_call(
+            locale,
+            "getLanguage",
+            "()Ljava/lang/String;",
+            l,
+        )?),
+        W::Call(word("ja", l)),
+        W::Call(l.string_equals()),
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    for japanese in [true, false] {
+        if !japanese {
+            c.push(W::Else);
+        }
+        let (prefix, missing, invalid, suffix, parse, number) = if japanese {
+            (
+                "&lt;",
+                "&gt; 内で、解析されたロケールを確定できません",
+                "&gt; で、無効な ",
+                " 属性です: \"",
+                "&gt; 内にある、value 属性を解析できません: \"",
+                "&gt; 内にある、value 属性を java.lang.Number 型で解析できません: \"",
+            )
+        } else {
+            (
+                "In &lt;",
+                "&gt;, a parse locale can not be established",
+                "&gt;, invalid ",
+                " attribute: \"",
+                "&gt;, value attribute can not be parsed: \"",
+                "&gt;, value attribute can not be parsed into java.lang.Number: \"",
+            )
+        };
+        c.extend([
+            W::Call(word(prefix, l)),
+            W::LocalGet(1),
+            W::Call(concat),
+            W::LocalGet(0),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word(missing, l)),
+            W::Else,
+            W::LocalGet(2),
+            W::RefIsNull,
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(1),
+            W::Call(word("formatNumber", l)),
+            W::Call(l.string_equals()),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word(number, l)),
+            W::Else,
+            W::Call(word(parse, l)),
+            W::End,
+            W::Else,
+            W::Call(word(invalid, l)),
+            W::LocalGet(2),
+            W::Call(concat),
+            W::Call(word(suffix, l)),
+            W::Call(concat),
+            W::End,
+            W::LocalGet(0),
+            W::Call(concat),
+            W::Call(word("\"", l)),
+            W::Call(concat),
+            W::End,
+            W::Call(concat),
+        ]);
+    }
+    c.push(W::End);
+    Ok(())
+}

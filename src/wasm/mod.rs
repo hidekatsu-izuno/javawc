@@ -9,6 +9,7 @@ mod checksum;
 mod component;
 mod console;
 mod deployment_xml;
+mod validation_xml;
 pub mod datagram_address;
 pub mod dynamic_class;
 mod environment;
@@ -41,7 +42,7 @@ pub(crate) use bytecode::declarations::{
 };
 pub use bytecode::lifetime;
 pub use bytecode::{
-    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_command,
+    compile_binary_archive, compile_binary_archive_with_namespace, compile_binary_browser, compile_binary_command,
     compile_binary_command_with_namespace, compile_binary_entry, compile_binary_servlet,
     compile_binary_web_archive,
 };

@@ -29,6 +29,33 @@ use string_search::{Search, Start};
 
 const VALUE: u32 = 0;
 
+/// Read the launcher snapshot, independent of later System.setProperty calls.
+pub(super) fn startup_property<R: Read + Seek>(
+    key: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.runtime_string();
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        W::Block(BlockType::Result(PAYLOAD)),
+        W::Block(BlockType::Empty),
+        W::Call(concat::word(key, linker)),
+    ]);
+    code.extend(backing(string, chars));
+    code.extend([
+        W::Call(linker.import(Import::StartupProperty)),
+        W::BrOnNull(0),
+        super::documents::cast(chars),
+        W::StructNew(string),
+        W::Br(1),
+        W::End,
+        W::RefNull(NULL_REF),
+        W::End,
+    ]);
+    Ok(())
+}
+
 pub(super) fn literal(
     chars: u32,
     string: u32,

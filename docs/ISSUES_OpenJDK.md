@@ -15,8 +15,69 @@ tools/low-load bash tests/probe-openjdk-issues.sh
 | 対象 | 確認した OpenJDK |
 | --- | --- |
 | GIF・BMP・JPEG の 2 成分出力 | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
-| TIFF | 11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
-| XSLT | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
+| TIFF・JRT | 11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
+| ZipFS・XSD・XSLT | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
+
+<a id="bundle-script-parent"></a>
+
+## ResourceBundle で直前に使った地域の親バンドルが残る
+
+[再現コード](../tests/fixtures/ValidationBundleCache.java) は [地域別プロパティ](../tests/fixtures/ValidationScriptProbe/) を使い、同じ文字体系のまま地域を変更してから元に戻す。OpenJDK 17.0.21.1、21.0.2、25.0.2 のすべてで以下の値を観測した。Jakarta Validation を使わずに再現する。
+
+| ロケール | 初回の `region` | 途中で指定するロケール | 元に戻した後の `region` |
+| --- | --- | --- | --- |
+| `sr-Latn` | `-` | `sr-Latn-ME` | `sr_ME` |
+| `zh-Hans` | `zh_CN` | `zh-Hans-TW` | `zh_TW` |
+
+javawc はロケールに地域がなく文字体系がある場合、今回の候補順から親を確認してキャッシュを使う。地域を戻した後は `sr-Latn` で `-`、`zh-Hans` で `zh_CN` になる。すでに呼び出し元へ返したバンドルの親は変更しない。[回帰テスト](../tests/compare-bundle-script-parent.sh)では javawc のキャッシュを地域変更時に消去せず、毎回キャッシュを消去した OpenJDK 8・11・17・21・25 の結果と照合した。
+
+[Validation の候補選択テスト](../tests/fixtures/ValidationScriptProbe.java) は地域を省略した 2 例を別の JVM で実行し、ロケールの照合とキャッシュの影響を分けて確認する。
+
+<a id="zip-uri-8"></a>
+
+## OpenJDK 8 で ZIP 名に空白があると URI から元の Path に戻せない
+
+[再現コード](../tests/fixtures/ZipUriRoundTripProbe.java) は同じ内容の `plain.zip` と `sample files.zip` を `jar:` URI で開き、同一マウント内で `Paths.get(path.toUri())` を呼ぶ。実行には `tools/low-load bash tests/probe-zip-uri.sh` に各版の java 実行ファイルを指定する。
+
+| ZIP 名 | 内部パス | 8u514 | 11.0.33.1・17.0.21.1・21.0.2・25.0.2 |
+| --- | --- | --- | --- |
+| `plain.zip` | `/one` と `/hello world` | 元のパスと一致 | 元のパスと一致 |
+| `sample files.zip` | `/one` と `/hello world` | `FileSystemNotFoundException` | 元のパスと一致 |
+
+ZIP 内の名前だけに空白があっても再現しない。正常時は元のファイルシステムと同一のオブジェクトが返る。Java 8 では既にエスケープされたファイル URI を再度エスケープするため、空白は `%2520` になる。javawc でも Java 8 設定ではこの動作を再現する。リテラルの `%20` と `#` を含む ZIP 名についても確認した。
+
+<a id="jrt-uri-11"></a>
+
+## OpenJDK 11 の JRT リソース URI と Path の変換
+
+[再現コード](../tests/fixtures/JrtFileSystemProbe.java) は `String.class.getResource("String.class").toURI()` と同じ URI を `Paths.get` に渡し、実在するパスからの逆変換も調べる。JDK 11 以上を使い、`tools/low-load bash tests/probe-jrt-filesystem.sh` に確認したい各版の java 実行ファイルを指定する。
+
+| OpenJDK | `Paths.get(URI.create("jrt:/java.base/java/lang/String.class"))` | 存在 | 実在するファイルの `toUri()` |
+|---|---|---|---|
+| 11.0.33.1 | `/java.base/java/lang/String.class` | なし | `jrt:/modules/java.base/java/lang/String.class` |
+| 17.0.21.1・21.0.2・25.0.2 | `/modules/java.base/java/lang/String.class` | あり | `jrt:/java.base/java/lang/String.class` |
+
+javawc では Java 11 の設定でも 17 以降と同じ変換を採用する。公開対象はアプリの仮想リソースにあるモジュールとクラスに限る。
+
+全版でクラスのリソース URI は `jrt:/java.base/java/lang/String.class` だった。11 ではその URI を変換したパスから属性を読むと `NoSuchFileException` が発生する。全版で `/modules/java.base/java/lang/String.class` を直接開くと先頭の 4 バイトは `CA FE BA BE` となった。
+
+<a id="xsd-required-attribute"></a>
+
+## OpenJDK 11 で XSD の必須属性エラーが二度通知される
+
+[XmlValidationEventsProbe](../tests/fixtures/XmlValidationEventsProbe.java) で、必須の `id` 属性を省略した `r` 要素の開始を `ValidatorHandler` に一度だけ通知する。`ErrorHandler.error` が例外を投げずに戻ると、OpenJDK 11.0.33.1 では同じ行番号 7 と同じ診断 `cvc-complex-type.4` が、出力先の `startElement` より前に二度届いた。8u514、17.0.21.1、21.0.2、25.0.2 では一度だけ届いた。javawc は Java 11 設定を含む全バージョンで、不足した必須属性ごとに一度だけ通知する。別の要素で同じ属性が不足した場合は、それぞれ通知する。
+
+[複数の要素での比較](../tests/fixtures/DomSchemaErrorsProbe.java)では、必須属性が欠けた要素が3個ある文書に対して、DocumentBuilder と Validator はいずれも OpenJDK 11 で6回、OpenJDK 17 と javawc の Java 11・17 設定で3回通知した。Java 11 設定の比較では、[影響を受ける5本](../tests/xsd-reference.sh)に限り、参照用の Java に 17 以降を使う。比較スクリプトの引数か PATH に該当する Java がない場合は `JAVAWC_XSD_REFERENCE_JAVA` に実行ファイルのパスを指定する。
+
+<a id="validation-dom-stax"></a>
+
+## XSD 検証の DOM 出力と StAX 部分木
+
+OpenJDK 8・11・17・21・25 の標準プロバイダーで以下の結果を確認した。
+
+[XmlValidationIdProbe](../tests/fixtures/XmlValidationIdProbe.java) は `<entry key='a'/>` の `key` を `xs:ID` と宣言する。出力先を指定しない検証では入力の属性は ID にならない。入力文書そのものを `DOMResult` に指定すると `Attr.isId()` が真になり、`getElementById("a")` で要素を取得できる。一方、引数なしの `DOMResult` と、別の空文書を渡した `DOMResult` では共に `DOMException.NOT_FOUND_ERR`（コード 8）になる。OpenJDK 25 のスタックでは `DOMResultBuilder.startElement` から呼ばれる `ElementImpl.setIdAttributeNode` が例外を送出した。
+
+[XmlValidationStaxProbe](../tests/fixtures/XmlValidationStaxProbe.java) の `subtree` は親要素を読み、次の `order` 開始イベントを残した `XMLEventReader` を `StAXSource` に渡す。`<order><count/></order>` は文書全体または `XMLStreamReader` の部分木なら検証に成功する。同じ部分木をイベントリーダーで検証すると `SAXException` となり、直後の `peek()` は `END_ELEMENT`（2）を返す。8・11 の診断では、子要素 `count` を期待した位置に再び `order` が現れたと報告される。
 
 ## XSLT 1.0 のテンプレート照合、結果ツリー断片、採番、キー検索
 
@@ -58,6 +119,22 @@ OpenJDK 25 の XSLTC の `compiler/Text.java` は直近の親のリテラル結�
 
 同じ親の下の 3 個の i 要素について、各回で `<xsl:number format="(001)"/>` と `<xsl:number value="position()+25" format="A"/>` を順に実行する。兄弟の順番と英字を独立に計算すると `(001)Z(002)AA(003)AB` になる。5 版とも 2 個目と 3 個目に直前の英字に対応する 26 と 27 が出た。Transformer の再利用や並べ替えは不要。OpenJDK 25 の XSLTC は count と from を省略した場合に同じ level の NodeCounter を共有する。setStartNode を呼んでも setValue で指定した値が残る。javawc でも同じ範囲で明示値を保持する。[再現コード](../tests/fixtures/OpenJdkXsltIssues.java) の numbers を参照。
 
+### 外部文書の xsl:number で文書境界を越える
+
+[複数文書の比較コード](../tests/fixtures/XmlDocumentSetProbe.java) は `document(r/src)` で複数の文書を読み、`v` の子の `item` に対して `level="any" count="item"` を実行する。OpenJDK 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 は次の結果になった。
+
+| from の指定 | 結果 |
+| --- | --- |
+| `v` | 各文書の先頭の item は 1 |
+| 省略 | `ArrayIndexOutOfBoundsException` を原因とする `TransformerException` |
+| `/` | XSLTC が生成した matchesFrom の検証で `VerifyError` |
+
+OpenJDK 25 の AnyNodeCounter はノード番号を減らしながら from に一致するノードか主文書の先頭まで調べる。from を省略した再現例では SAX2DTM2 の getExpandedTypeID2 で配列境界を越えた。from に存在しない要素名を指定しても同様だった。from にスラッシュを指定した場合は、生成されたメソッドのオペランドスタックが空というエラーになる。javawc は外部文書を採番する際に同じ例外型と原因を再現する。実際に不正なコードを生成したり、配列の範囲外にアクセスしたりする必要はない。
+
+### xsl:key の match に属性を指定しても検索結果が空になる
+
+[比較コード](../tests/fixtures/XmlStylesheetProbe.java) の attrKeys では `@a` を対象に `use="."` を指定した。同じ値の属性が 2 個あっても `count(key('v','2'))` は 0 になる。同名のキーを要素と属性に対して宣言した例では要素だけが返り、OpenJDK 8・11・17・21・25 の出力は `attrkeys=0:j3:3` だった。OpenJDK 25 の XSLTC は索引の構築時に子孫軸をたどるため、属性を照合しない。javawc でもこの挙動を維持する。
+
 ### key() の検索結果で count() が反復件数と一致しない
 
 [再現コード](../tests/fixtures/OpenJdkXsltIssues.java) で、属性 v が順に a、b、a の 3 要素に対し、検索値を含むノード集合を `key('k',r/find)` に渡す。検索値が b、a の場合も b、a、b の場合も、xsl:for-each は文書順に 1、2、3 の 3 要素を出力する。同じ式を count() に渡すと、入力に存在する i 要素の総数を超える 4 が返る。上記 5 版で再現した。OpenJDK 25 の KeyIndexIterator は複数回ヒットした場合にヒープを使う。getLast が reset 後に数えると、先頭の初期値も 1 件に含まれる。javawc では直接の count(key(...)) だけにこの差を反映する。反復時は文書順に重複を除いた結果を返す。
@@ -80,7 +157,7 @@ OpenJDK 25 の XSLTC の `compiler/Text.java` は直近の親のリテラル結�
 java.lang.IllegalArgumentException: Illegal data type Short for tag "NewSubfileType"
 ```
 
-javawc で LONG 型に補正するかは確認待ち。タグを保持したい場合は標準ツリーへの変換を避け、TIFF 固有のツリーを使う。
+javawc は標準ツリーからの復元時にタグ 254 を LONG 型で格納する。対象は ReducedResolution（1）、SinglePage（2）、TransparencyMask（4）。[TiffNodeProbe](../tests/fixtures/TiffNodeProbe.java) で Java 11・17・21・25 設定の各値を標準ツリー経由で復元し、元の LONG 型、要素数 1、値が一致することを確認した。複数のフラグを同時に保持するには TIFF 固有のツリーを使う。
 
 ## GIF のインターレース読み込み
 
@@ -165,3 +242,8 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 ## 独自の暦で種類が未定義だと文字による日付解析に失敗する
 
 `Chronology.getCalendarType()` は対応する Unicode 暦種別がないときに `null` を返せる。[OpenJdkNullCalendarType](../tests/fixtures/OpenJdkNullCalendarType.java) と [ChronologyDefaultsProbe](../tests/fixtures/ChronologyDefaultsProbe.java) を組み合わせ、米国英語の `DateTimeFormatter.withChronology` で確認した。OpenJDK 8・11・17・21・25 のいずれも数値の月（`MM` の `02`）は解析できたが、`EEE` の `Mon`、`MMM` の `Feb`、`G` の `AD`、`a` の `AM` は `NullPointerException` を原因とする `DateTimeParseException` になった。原因例外には 8・11 ではメッセージが付かない。17 では `<parameter1>`、21・25 では `requestID` への参照を示す。`bash tests/compare-runtime.sh --provider-parse` で比較する。
+
+<a id="keytab-hole"></a>
+## KeyTab の大きな削除済み領域
+
+[KerberosKeyTabProbe](../tests/fixtures/KerberosKeyTabProbe.java) の `hole` は形式 0x0502 のファイルで、正常な鍵の間に長さ −33,000 とゼロ 33,000 バイトの削除済み領域を挿入する。OpenJDK 8u514 では `exists()` は真だが `getKeys()` は空だった。11・17・21・25 では対象の4件が版番号 300、300、4、1 の順で返った。Java 8 設定の javawc も新しい版に合わせてこの領域を読み飛ばす。[比較スクリプト](../tests/compare-keytab.sh) はこの入力だけ Java 8 の比較先をビルド用 JDK に切り替える。

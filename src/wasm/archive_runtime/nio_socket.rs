@@ -22,6 +22,7 @@ pub const TRAFFIC_CLASS: i32 = 7;
 pub const MULTICAST_LOOP: i32 = 9;
 pub const REUSE_PORT: i32 = 10;
 pub const QUICK_ACK: i32 = 11;
+pub const MULTICAST_IF: i32 = 12;
 
 pub const PORTABLE_OPTIONS: i32 = (1 << RECEIVE_BUFFER) | (1 << SEND_BUFFER) | (1 << KEEP_ALIVE);
 pub const LINUX_OPTIONS: i32 =

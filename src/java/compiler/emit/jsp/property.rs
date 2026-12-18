@@ -73,6 +73,29 @@ pub(super) fn set(
     code.op(&[0x57], 1, 0)
 }
 
+// JSP action values use EL coercion to the setter's formal type. In
+// particular, null passed to a String setter becomes the empty string.
+pub(super) fn set_jsp(
+    id: &str,
+    key: &str,
+    value: &Value,
+    pool: &mut Pool,
+    code: &mut Code,
+    h: &mut Helpers<'_>,
+) -> Result<()> {
+    Value::Lookup(id.into()).emit_raw(pool, code, h)?;
+    literal(pool, code, key)?;
+    value.emit_raw(pool, code, h)?;
+    h.properties.jsp_keys.insert((true, key.into()));
+    code.indexed(
+        0xb8,
+        pool.member(10, h.name, "setJspProperty", WRITE)?,
+        3,
+        1,
+    )?;
+    code.op(&[0x57], 1, 0)
+}
+
 fn map_call(pool: &mut Pool, code: &mut Code, method: &str) -> Result<()> {
     code.op(&[0x2a], 0, 1)?;
     code.indexed(0xc0, pool.class(MAP)?, 1, 1)?;
@@ -108,6 +131,7 @@ fn helper(
     code: &mut Code,
     locals: &mut [Type],
     write: bool,
+    mut jsp: Option<&mut Helpers<'_>>,
 ) -> Result<()> {
     locals[0] = Type::Object(pool.class(OBJECT)?);
     if write {
@@ -147,7 +171,7 @@ fn helper(
         };
         let candidates = beans
             .filter(|_| properties.keys.contains(entry))
-            .and_then(|beans| beans.0.get(entry));
+            .and_then(|beans| beans.accessors.get(entry));
         let mut named = Code::default();
         if properties.servlet && !write && properties.keys.contains(entry) {
             for getter in servlet_properties::named(key) {
@@ -193,7 +217,14 @@ fn helper(
             } else {
                 1
             };
-            if write {
+            if let Some(h) = jsp.as_deref_mut() {
+                tag_function::Kind(candidate.ty.clone()).emit(
+                    &Value::Saved(2),
+                    pool,
+                    &mut matched,
+                    h,
+                )?;
+            } else if write {
                 matched.op(&[0x2c], 0, 1)?;
                 if let Some((wrapper, method)) = primitive {
                     matched.indexed(
@@ -489,12 +520,20 @@ impl Accessor {
 }
 
 #[derive(Default)]
-pub(crate) struct Beans(BTreeMap<(bool, String), Vec<Accessor>>);
+pub(crate) struct Beans {
+    accessors: BTreeMap<(bool, String), Vec<Accessor>>,
+    parents: BTreeMap<String, String>,
+}
 
 impl Beans {
     pub(crate) fn add(&mut self, class: ClassFile) {
         if class.access & (PUBLIC | INTERFACE) != PUBLIC {
             return;
+        }
+        if let Some(parent) = class.super_class
+            && parent != "java/lang/Object"
+        {
+            self.parents.insert(class.name.clone(), parent);
         }
         let mut methods = BTreeMap::<(bool, String), Vec<Accessor>>::new();
         for method in class.methods {
@@ -562,7 +601,10 @@ impl Beans {
                 list.retain(|a| reads.get(&key) == Some(&a.ty));
             }
             if list.len() == 1 {
-                self.0.entry((setter, key)).or_default().append(&mut list);
+                self.accessors
+                    .entry((setter, key))
+                    .or_default()
+                    .append(&mut list);
             }
         }
     }
@@ -570,11 +612,13 @@ impl Beans {
 
 #[derive(Default)]
 pub(super) struct Properties {
+    bindings: BTreeMap<String, String>,
     pub read: bool,
     pub write: bool,
     pub cookies: bool,
     pub servlet: bool,
     keys: BTreeSet<(bool, String)>,
+    jsp_keys: BTreeSet<(bool, String)>,
     cookie_keys: BTreeSet<(bool, String)>,
 }
 
@@ -640,26 +684,39 @@ impl Properties {
     }
 
     pub(super) fn needs_beans(&self) -> bool {
-        !self.keys.is_empty()
+        !self.keys.is_empty() || !self.jsp_keys.is_empty() || !self.bindings.is_empty()
     }
 
     pub(super) fn emit(
-        &self,
+        mut self,
         pool: &mut Pool,
         beans: Option<&Beans>,
-        methods: &mut Vec<Member>,
+        helpers: &mut Helpers<'_>,
     ) -> Result<()> {
-        for (enabled, write, name, desc) in [
-            (self.read, false, "readProperty", READ),
-            (self.write, true, "writeProperty", WRITE),
+        let jsp = Properties {
+            keys: std::mem::take(&mut self.jsp_keys),
+            ..Default::default()
+        };
+        for (enabled, write, name, desc, action) in [
+            (!jsp.keys.is_empty(), true, "setJspProperty", WRITE, true),
+            (self.read, false, "readProperty", READ, false),
+            (self.write, true, "writeProperty", WRITE, false),
         ] {
             if !enabled {
                 continue;
             }
             let mut code = Code::default();
             let mut locals = vec![Type::Object(pool.class(STRING)?); if write { 3 } else { 2 }];
-            helper(self, beans, pool, &mut code, &mut locals, write)?;
-            methods.push(Member {
+            helper(
+                if action { &jsp } else { &self },
+                beans,
+                pool,
+                &mut code,
+                &mut locals,
+                write,
+                action.then_some(&mut *helpers),
+            )?;
+            helpers.methods.push(Member {
                 name: name.into(),
                 descriptor: desc.into(),
                 access: PRIVATE | STATIC,
@@ -673,3 +730,6 @@ impl Properties {
         Ok(())
     }
 }
+
+mod bean;
+pub(super) use bean::{emit_parameters, parameter, parameters, use_bean};

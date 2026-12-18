@@ -4,25 +4,84 @@ use std::{
     pin::Pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     task::{Context, Poll, ready},
 };
 
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
+    net::{TcpStream, UdpSocket},
     sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
 };
 
+use tokio_openssl::SslStream;
+
+// Tokio splits the channel after the handshake. Sample SSL_pending while the
+// read half has exclusive access so available() never blocks on another read.
+pub(super) struct TlsChannel {
+    pub(super) stream: SslStream<Wire>,
+    pub(super) pending: Arc<AtomicI32>,
+}
+
+impl AsyncRead for TlsChannel {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let result = ready!(Pin::new(&mut self.stream).poll_read(cx, buf));
+        let remaining = if result.is_ok() {
+            self.stream.ssl().pending() as i32
+        } else {
+            0
+        };
+        self.pending.store(remaining, Ordering::Relaxed);
+        Poll::Ready(result)
+    }
+}
+
+impl AsyncWrite for TlsChannel {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+// The deprecated Socket(..., false) exposes a connected UDP socket
+// through InputStream and OutputStream up to the Java 21 target.
+enum Stream {
+    Tcp(TcpStream),
+    Datagram(UdpSocket),
+}
+
 pub(super) struct Transport {
-    stream: TcpStream,
+    stream: Stream,
     plain: Arc<RwLock<()>>,
     read_eof: AtomicBool,
 }
 
 impl Transport {
     pub(super) fn new(stream: TcpStream) -> Self {
+        Self::from_stream(Stream::Tcp(stream))
+    }
+
+    pub(super) fn datagram(socket: UdpSocket) -> Self {
+        Self::from_stream(Stream::Datagram(socket))
+    }
+
+    fn from_stream(stream: Stream) -> Self {
         Self {
             stream,
             plain: Arc::new(RwLock::new(())),
@@ -30,11 +89,18 @@ impl Transport {
         }
     }
 
+    pub(super) fn is_datagram(&self) -> bool {
+        matches!(self.stream, Stream::Datagram(_))
+    }
+
     pub(super) fn open_plain(&self) -> Option<OwnedRwLockReadGuard<()>> {
         Arc::clone(&self.plain).try_read_owned().ok()
     }
 
     pub(super) fn open_layer(&self) -> Option<OwnedRwLockWriteGuard<()>> {
+        if self.is_datagram() {
+            return None;
+        }
         Arc::clone(&self.plain).try_write_owned().ok()
     }
 
@@ -43,9 +109,52 @@ impl Transport {
     }
 
     pub(super) fn shutdown_direction(&self, direction: Shutdown) -> io::Result<()> {
-        match socket2::SockRef::from(&self.stream).shutdown(direction) {
+        match self.socket_ref().shutdown(direction) {
             Err(error) if error.kind() == io::ErrorKind::NotConnected => Ok(()),
             result => result,
+        }
+    }
+
+    pub(super) async fn send_urgent(&self, byte: u8) -> io::Result<()> {
+        let Stream::Tcp(stream) = &self.stream else {
+            return Err(io::ErrorKind::Unsupported.into());
+        };
+        stream
+            .async_io(tokio::io::Interest::WRITABLE, || {
+                match self.socket_ref().send_out_of_band(&[byte])? {
+                    1 => Ok(()),
+                    _ => Err(io::ErrorKind::WriteZero.into()),
+                }
+            })
+            .await
+    }
+
+    #[cfg(unix)]
+    pub(super) fn available(&self) -> io::Result<i32> {
+        use std::os::fd::AsRawFd;
+        let mut count = 0i32;
+        // SAFETY: self owns the socket and FIONREAD writes one int.
+        let status =
+            unsafe { libc::ioctl(self.socket_ref().as_raw_fd(), libc::FIONREAD, &mut count) };
+        if status == 0 {
+            Ok(count)
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn available(&self) -> io::Result<i32> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{FIONREAD, ioctlsocket};
+        let mut count = 0u32;
+        // SAFETY: the socket remains live and count is a writable u_long.
+        let status =
+            unsafe { ioctlsocket(self.socket_ref().as_raw_socket() as _, FIONREAD, &mut count) };
+        if status == 0 {
+            Ok(i32::try_from(count).unwrap_or(i32::MAX))
+        } else {
+            Err(io::Error::last_os_error())
         }
     }
 
@@ -54,7 +163,10 @@ impl Transport {
     }
 
     pub(super) fn socket_ref(&self) -> socket2::SockRef<'_> {
-        socket2::SockRef::from(&self.stream)
+        match &self.stream {
+            Stream::Tcp(stream) => socket2::SockRef::from(stream),
+            Stream::Datagram(socket) => socket2::SockRef::from(socket),
+        }
     }
 }
 
@@ -89,9 +201,13 @@ impl AsyncRead for Wire {
             }
             return Poll::Ready(Ok(()));
         }
+        let stream = match &self.tcp.stream {
+            Stream::Datagram(socket) => return socket.poll_recv(context, target),
+            Stream::Tcp(stream) => stream,
+        };
         loop {
-            ready!(self.tcp.stream.poll_read_ready(context))?;
-            match self.tcp.stream.try_read_buf(target) {
+            ready!(stream.poll_read_ready(context))?;
+            match stream.try_read_buf(target) {
                 Ok(count) => {
                     if count == 0 {
                         self.tcp.read_eof.store(true, Ordering::Relaxed);
@@ -111,9 +227,13 @@ impl AsyncWrite for Wire {
         context: &mut Context<'_>,
         input: &[u8],
     ) -> Poll<io::Result<usize>> {
+        let stream = match &self.tcp.stream {
+            Stream::Datagram(socket) => return socket.poll_send(context, input),
+            Stream::Tcp(stream) => stream,
+        };
         loop {
-            ready!(self.tcp.stream.poll_write_ready(context))?;
-            match self.tcp.stream.try_write(input) {
+            ready!(stream.poll_write_ready(context))?;
+            match stream.try_write(input) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 result => return Poll::Ready(result),
             }

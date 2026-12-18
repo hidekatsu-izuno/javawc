@@ -184,6 +184,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
             Some(&["UNDECIDED", "ALLOWED", "REJECTED"])
         }
         super::language::comparator::order::NATURAL => Some(&["INSTANCE"]),
+        Builtin::Formatter(super::formatter::Class::LayoutForm) => {
+            Some(&["SCIENTIFIC", "DECIMAL_FLOAT"])
+        }
         Builtin::LocalDate(class) => class.enum_names(),
         Builtin::Text(super::text::Class::ListType) if release >= 22 => Some(&["STANDARD", "OR", "UNIT"]),
         Builtin::Text(super::text::Class::ListStyle) if release >= 22 => Some(&["FULL", "SHORT", "NARROW"]),
@@ -231,6 +234,11 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::Language(super::language::Class::Management(
             super::language::management::Class::MemoryType,
         )) => Some(super::language::management::memory_pool::TYPES),
+        Builtin::Crypto(super::crypto::Class::CryptoPrimitive) => Some(&[
+            "MESSAGE_DIGEST", "SECURE_RANDOM", "BLOCK_CIPHER", "STREAM_CIPHER",
+            "MAC", "KEY_WRAP", "PUBLIC_KEY_ENCRYPTION", "SIGNATURE",
+            "KEY_ENCAPSULATION", "KEY_AGREEMENT",
+        ]),
         Builtin::Crypto(super::crypto::Class::EngineStatus) => {
             Some(super::crypto::engine::STATUSES)
         }
@@ -285,6 +293,9 @@ pub(super) fn constants(builtin: Builtin, release: u16) -> Option<&'static [&'st
         Builtin::NioPath(super::filesystem::path::Class::AccessMode) => {
             Some(super::filesystem::path::access::NAMES)
         }
+        Builtin::NioPath(super::filesystem::path::Class::AclType) => Some(&["ALLOW", "DENY", "AUDIT", "ALARM"]),
+        Builtin::NioPath(super::filesystem::path::Class::AclFlag) => Some(super::filesystem::path::acl::FLAGS),
+        Builtin::NioPath(super::filesystem::path::Class::AclPermission) => Some(super::filesystem::path::acl::permissions()),
         Builtin::NioPath(super::filesystem::path::Class::PosixPermission) => {
             Some(super::filesystem::path::attributes::PERMISSIONS)
         }
@@ -356,9 +367,18 @@ pub(super) fn value_of<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let class = linker.classes.load_builtin(builtin);
-    code.extend([W::Call(linker.initialize(class)), W::LocalGet(0)]);
-    exceptions::check_nonnull(code, 0, linker.exception(Builtin::NullPointerException));
-    code.push(W::Drop);
+    code.extend([
+        W::Call(linker.initialize(class)),
+        W::LocalGet(0),
+        W::RefIsNull,
+        W::If(BlockType::Empty),
+    ]);
+    exceptions::throw_new_with_message(
+        linker.exception(Builtin::NullPointerException),
+        W::Call(super::concat::word("Name is null", linker)),
+        code,
+    );
+    code.push(W::End);
     let equals = linker.string_equals();
     let names = constants(builtin, linker.classes.target_release()).expect("built-in enum");
     let mut entries = Vec::with_capacity(names.len());
@@ -370,7 +390,11 @@ pub(super) fn value_of<R: Read + Seek>(
         entries.push((name, index));
     }
     name_index::emit(&entries, linker, 0, equals, code);
-    code.extend(exceptions::throw_new(
+    let canonical = builtin.name().replace(['/', '$'], ".");
+    let prefix = super::concat::word(&format!("No enum constant {canonical}."), linker);
+    exceptions::throw_new_with_detail(
         linker.exception(Builtin::IllegalArgumentException),
-    ));
+        [W::Call(prefix), W::LocalGet(0), W::Call(linker.concatenate_strings(2))],
+        code,
+    );
 }

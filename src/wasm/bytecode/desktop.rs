@@ -143,6 +143,7 @@ pub(super) enum Class {
     Paint,
     ColorSpace,
     IccColorSpace,
+    SimpleCmykColorSpace,
     PackedColorModel,
     DirectColorModel,
     ComponentColorModel,
@@ -245,6 +246,7 @@ impl Class {
         Self::Paint,
         Self::ColorSpace,
         Self::IccColorSpace,
+        Self::SimpleCmykColorSpace,
         Self::PackedColorModel,
         Self::DirectColorModel,
         Self::ComponentColorModel,
@@ -351,6 +353,7 @@ impl Class {
             Self::Paint => "java/awt/Paint",
             Self::ColorSpace => "java/awt/color/ColorSpace",
             Self::IccColorSpace => "java/awt/color/ICC_ColorSpace",
+            Self::SimpleCmykColorSpace => "com/sun/imageio/plugins/common/SimpleCMYKColorSpace",
             Self::PackedColorModel => "java/awt/image/PackedColorModel",
             Self::DirectColorModel => "java/awt/image/DirectColorModel",
             Self::ComponentColorModel => "java/awt/image/ComponentColorModel",
@@ -413,7 +416,7 @@ impl Class {
                 Builtin::Desktop(Self::ColorModel)
             }
             Self::DirectColorModel => Builtin::Desktop(Self::PackedColorModel),
-            Self::IccColorSpace => Builtin::Desktop(Self::ColorSpace),
+            Self::IccColorSpace | Self::SimpleCmykColorSpace => Builtin::Desktop(Self::ColorSpace),
             Self::RasterFormatException => Builtin::RuntimeException,
             Self::WritableRaster => Builtin::Desktop(Self::Raster),
             Self::SunWritableRaster => Builtin::Desktop(Self::WritableRaster),
@@ -547,6 +550,7 @@ impl Class {
                 | Self::TextHitInfo
                 | Self::TextLayout
                 | Self::HeadlessEnvironment
+                | Self::SimpleCmykColorSpace
                 | Self::ImageColors => FINAL,
                 // PrinterGraphics preserves this surface and attaches its PrinterJob.
                 Self::SunGraphics2D => 0,

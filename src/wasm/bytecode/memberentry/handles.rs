@@ -15,7 +15,7 @@ const LOOKUP: u32 = 3;
 const INVOKE: u32 = 4;
 const CLASS_ARRAY: &str = "[Ljava/lang/constant/ClassDesc;";
 pub(super) const FIELD: &str = "(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
-pub(super) const METHOD_FACTORY: &str = "(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
+pub(in crate::wasm::bytecode) const METHOD_FACTORY: &str = "(Ljava/lang/constant/DirectMethodHandleDesc$Kind;Ljava/lang/constant/ClassDesc;Ljava/lang/String;Ljava/lang/constant/MethodTypeDesc;)Ljava/lang/constant/DirectMethodHandleDesc;";
 const TYPE_FACTORY: &str = "(Ljava/lang/constant/ClassDesc;[Ljava/lang/constant/ClassDesc;)Ljava/lang/constant/MethodTypeDesc;";
 const RESOLVE: &str = "(Ljava/lang/invoke/MethodHandles$Lookup;)Ljava/lang/Object;";
 const OBJECT_EQ: &str = "(Ljava/lang/Object;)Z";
@@ -43,14 +43,18 @@ fn reject<Rd: Read + Seek>(l: &mut Linker<Rd>, c: &mut Code) {
     throw(BAD, l, c);
     c.push(End);
 }
-fn check_name<Rd: Read + Seek>(l: &mut Linker<Rd>, c: &mut Code) -> Result<()> {
-    nonnull(NAME, l, c);
-    c.extend([LocalGet(NAME), call(STRING, "isEmpty", "()Z", l)?]);
+pub(super) fn check_name<Rd: Read + Seek>(
+    slot: u32,
+    l: &mut Linker<Rd>,
+    c: &mut Code,
+) -> Result<()> {
+    nonnull(slot, l, c);
+    c.extend([LocalGet(slot), call(STRING, "isEmpty", "()Z", l)?]);
     reject(l, c);
     let index = virtual_call(STRING, "indexOf", "(I)I", l)?;
     for ch in ".;[/".bytes() {
         c.extend([
-            LocalGet(NAME),
+            LocalGet(slot),
             I32Const(i32::from(ch)),
             Call(index),
             I32Const(0),
@@ -60,7 +64,7 @@ fn check_name<Rd: Read + Seek>(l: &mut Linker<Rd>, c: &mut Code) -> Result<()> {
     }
     for ch in "<>".bytes() {
         c.extend([
-            LocalGet(NAME),
+            LocalGet(slot),
             I32Const(i32::from(ch)),
             Call(index),
             I32Const(0),
@@ -69,7 +73,7 @@ fn check_name<Rd: Read + Seek>(l: &mut Linker<Rd>, c: &mut Code) -> Result<()> {
         ]);
         for name in ["<init>", "<clinit>"] {
             c.extend([
-                LocalGet(NAME),
+                LocalGet(slot),
                 Call(concat::word(name, l)),
                 Call(l.string_equals()),
                 I32Eqz,
@@ -160,7 +164,7 @@ fn factory<Rd: Read + Seek>(
             End,
         ]);
     }
-    check_name(l, c)?;
+    check_name(NAME, l, c)?;
     nonnull(LOOKUP, l, c);
     let is_void = |c: &mut Code, l: &mut Linker<Rd>| -> Result<()> {
         c.extend([
@@ -322,6 +326,9 @@ pub(super) fn emit<Rd: Read + Seek>(
     l: &mut Linker<Rd>,
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
+    if m.owner == AsTypeSymbol || m.name == "asType" {
+        return adapt(m, id, l, c);
+    }
     match m.name {
         "of" | "ofMethod" | "ofField" | "ofConstructor" => return factory(m, id, l, c),
         "resolveConstantDesc" => return resolve(id, l, c),
@@ -398,6 +405,102 @@ pub(super) fn emit<Rd: Read + Seek>(
                 field(id, slot, 0, c);
                 c.extend([Call(hash), I32Add]);
             }
+        }
+        _ => unreachable!(),
+    }
+    Ok(vec![])
+}
+
+// Keep the symbolic operands in the bootstrap argument array itself. Resolution
+// is lookup-dependent and must not run while constructing the descriptor.
+fn adapt<Rd: Read + Seek>(
+    m: Method,
+    id: u32,
+    l: &mut Linker<Rd>,
+    c: &mut Code,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::bytecode::documents::cast;
+    use class_file::constants::{ARRAY_ARGUMENTS, OWNER as DESCS};
+    let args = l.classes.load("[Ljava/lang/constant/ConstantDesc;")?;
+    let operand = |index, c: &mut Code| {
+        field(id, 3, 0, c);
+        c.extend([cast(args), I32Const(index), ArrayGet(args)]);
+    };
+    match m.name {
+        "asType" => {
+            nonnull(1, l, c);
+            c.extend([
+                LocalGet(0),
+                call(
+                    HANDLE,
+                    "invocationType",
+                    "()Ljava/lang/constant/MethodTypeDesc;",
+                    l,
+                )?,
+                LocalGet(1),
+                call(Builtin::Object, "equals", OBJECT_EQ, l)?,
+                If(E),
+                LocalGet(0),
+                Return,
+                End,
+                Call(concat::word("_", l)),
+            ]);
+            constant(DESCS, "CD_MethodHandle", l, c);
+            constant(DESCS, "BSM_INVOKE", l, c);
+            constant(KIND, "VIRTUAL", l, c);
+            constant(DESCS, "CD_MethodHandle", l, c);
+            c.push(Call(concat::word("asType", l)));
+            constant(DESCS, "CD_MethodHandle", l, c);
+            constant(DESCS, "CD_MethodType", l, c);
+            c.extend([
+                ArrayNewFixed {
+                    array_type_index: l.classes.load(CLASS_ARRAY)?,
+                    array_size: 1,
+                },
+                Call(static_call(id, METHOD, "of", TYPE_FACTORY, l)?),
+                Call(static_call(id, HANDLE, "ofMethod", METHOD_FACTORY, l)?),
+                LocalGet(0),
+                LocalGet(1),
+                ArrayNewFixed {
+                    array_type_index: args,
+                    array_size: 3,
+                },
+                I32Const(ARRAY_ARGUMENTS),
+                StructNew(AsTypeSymbol.ty(l)),
+            ]);
+        }
+        "invocationType" => operand(2, c),
+        "toString" => {
+            operand(1, c);
+            c.extend([
+                call(Builtin::Object, "toString", TEXT, l)?,
+                Call(concat::word(".asType", l)),
+            ]);
+            operand(2, c);
+            c.extend([
+                call(METHOD, "displayDescriptor", TEXT, l)?,
+                Call(l.concatenate_strings(3)),
+            ]);
+        }
+        "resolveConstantDesc" => {
+            for index in [1, 2] {
+                operand(index, c);
+                c.extend([
+                    LocalGet(1),
+                    call(
+                        contract("java/lang/constant/ConstantDesc"),
+                        "resolveConstantDesc",
+                        RESOLVE,
+                        l,
+                    )?,
+                ]);
+            }
+            c.push(call(
+                contract("java/lang/invoke/MethodHandle"),
+                "asType",
+                "(Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+                l,
+            )?);
         }
         _ => unreachable!(),
     }

@@ -11,6 +11,7 @@ use super::super::{
     Body, Signature, Value,
     arrays::ARRAY_HEAP,
     classes::OBJECT,
+    concat::word,
     documents::{cast, field, nonnull, virtual_call},
     exceptions::{self, Builtin, PAYLOAD, TAG},
     link::{Linker, NULL_REF},
@@ -62,10 +63,27 @@ pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
     field(class, CLASS_KIND, PROXY_CLASS, &mut code);
     super::proxy_kind(&mut code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(invalid));
+    exceptions::throw_new_with_message(
+        invalid,
+        W::Call(word("'proxy' is not a proxy instance", linker)),
+        &mut code,
+    );
     code.extend([W::End, W::LocalGet(METHOD), W::Call(default)]);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
-    code.extend(exceptions::throw_new(invalid));
+    let display = virtual_call(Builtin::Method, "toString", "()Ljava/lang/String;", linker)?;
+    let quote = word("\"", linker);
+    let join = linker.concatenate_strings(3);
+    exceptions::throw_new_with_detail(
+        invalid,
+        [
+            W::Call(quote),
+            W::LocalGet(METHOD),
+            W::Call(display),
+            W::Call(word("\" is not a default method", linker)),
+            W::Call(join),
+        ],
+        &mut code,
+    );
     code.extend([
         W::End,
         W::LocalGet(METHOD),
@@ -126,7 +144,32 @@ pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    code.extend(exceptions::throw_new(invalid));
+    // Only format the method on the failing path. If the proxy implements
+    // the declaring interface, a more specific declaration hid this default.
+    exceptions::throw_new_with_detail(
+        invalid,
+        [
+            W::Call(quote),
+            W::LocalGet(METHOD),
+            W::Call(display),
+            W::LocalGet(PROXY_CLASS),
+            W::LocalGet(DECLARING),
+            W::Call(linker.class_assignable()),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::Call(word(
+                "\" is overridden directly or indirectly by the proxy interfaces",
+                linker,
+            )),
+            W::Else,
+            W::Call(word(
+                "\" is not a method declared in the proxy class",
+                linker,
+            )),
+            W::End,
+            W::Call(join),
+        ],
+        &mut code,
+    );
     code.extend([W::End, W::End]);
     Ok(Body::new([PAYLOAD; 2], code))
 }

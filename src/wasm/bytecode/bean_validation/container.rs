@@ -1,0 +1,719 @@
+//! Compile type-use constraints to extractor loops. No generic signatures or
+//! annotations have to be parsed by the guest validation code.
+use super::index::{CONVERT, CONVERT_LIST, CURRENT, PREFIX, VALID, flatten};
+use super::*;
+use crate::java::classfile::{
+    ClassFile, RuntimeAnnotation, TypeAnnotationTarget as Target, TypePathStep as Step,
+    signatures::{self, Argument, Type},
+};
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) struct TargetRules {
+    pub steps: Vec<(String, u8)>,
+    pub ty: String,
+    pub constraints: Vec<RuntimeAnnotation>,
+}
+
+pub(super) fn descriptor(t: &Type) -> String {
+    match t {
+        Type::Class { name, .. } => format!("L{name};"),
+        Type::Array(t) => format!("[{}", descriptor(t)),
+        Type::Primitive(p) => p.to_string(),
+        Type::Variable(_) => "Ljava/lang/Object;".into(),
+    }
+}
+
+pub(super) fn extract(
+    custom: &custom::Registry,
+    file: &ClassFile,
+    bytes: Option<&[u8]>,
+    signature: Option<&str>,
+    getter: bool,
+) -> Result<Vec<TargetRules>> {
+    extract_at(
+        custom,
+        file,
+        bytes,
+        signature,
+        if getter {
+            Target::Return
+        } else {
+            Target::Field
+        },
+    )
+}
+
+pub(super) fn extract_at(
+    custom: &custom::Registry,
+    file: &ClassFile,
+    bytes: Option<&[u8]>,
+    signature: Option<&str>,
+    target: Target,
+) -> Result<Vec<TargetRules>> {
+    let mut targets: Vec<TargetRules> = Vec::new();
+    let Some(signature) = signature else {
+        return Ok(targets);
+    };
+    let Some(bytes) = bytes else {
+        return Ok(targets);
+    };
+    let mut parsed = None;
+    'annotation: for a in file.type_annotations(Some(bytes))? {
+        if a.target != target || a.path.is_empty() {
+            continue;
+        }
+        let d = a.annotation.descriptor.as_str();
+        if !custom.contains(d)
+            && !d.starts_with(PREFIX)
+            && !matches!(d, VALID | CONVERT | CONVERT_LIST)
+        {
+            continue;
+        }
+        let Some(mut ty) = parsed
+            .get_or_insert_with(|| match target {
+                Target::Return => signatures::method(signature).map(|m| m.result),
+                Target::Parameter(n) => signatures::method(signature)?
+                    .formals
+                    .into_iter()
+                    .nth(n as usize),
+                _ => signatures::field(signature),
+            })
+            .as_ref()
+        else {
+            continue;
+        };
+        let mut steps = Vec::new();
+        for step in a.path {
+            if matches!(step, Step::Wildcard | Step::Inner) {
+                continue;
+            }
+            let (
+                Step::Argument(n),
+                Type::Class {
+                    name, arguments, ..
+                },
+            ) = (step, ty)
+            else {
+                continue 'annotation;
+            };
+            let Some(Argument::Exact(inner) | Argument::Extends(inner) | Argument::Super(inner)) =
+                arguments.get(n as usize)
+            else {
+                continue 'annotation;
+            };
+            steps.push((name.clone(), n));
+            ty = inner;
+        }
+        if steps.is_empty() {
+            continue;
+        }
+        let constraints = flatten(custom, vec![a.annotation]);
+        if let Some(existing) = targets.iter_mut().find(|x| x.steps == steps) {
+            existing.constraints.extend(constraints);
+        } else {
+            targets.push(TargetRules {
+                steps,
+                ty: descriptor(ty),
+                constraints,
+            });
+        }
+    }
+    Ok(targets)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    List,
+    Array,
+    Iterable,
+    Key,
+    Value,
+    Optional,
+    Custom(Option<u8>, u32),
+}
+use Kind::*;
+const OPT: Builtin = Builtin::Http(super::super::http::Class::Optional);
+impl Kind {
+    pub(super) fn resolve<R: Read + Seek>(
+        name: &str,
+        index: u8,
+        l: &mut Linker<R>,
+    ) -> Result<Option<Self>> {
+        if name.starts_with("[L") {
+            return Ok(Some(Array));
+        }
+        let owner = l.classes.load(name)?;
+        for (base, kind) in [
+            (OPT, Optional),
+            (J(C::Map), if index == 0 { Key } else { Value }),
+            (J(C::List), List),
+            (J(C::Iterable), Iterable),
+        ] {
+            let target = l.classes.load_builtin(base);
+            if l.classes.is_assignable(owner, target) {
+                return Ok(Some(kind));
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Layer {
+    pub kind: Kind,
+    pub source: u32,
+    pub class: u32,
+    pub key: u32,
+    pub index: u32,
+}
+const FIRST: u32 = index::EL_RIGHT + 1;
+impl Layer {
+    fn open<R: Read + Seek>(
+        kind: Kind,
+        depth: usize,
+        class: u32,
+        l: &mut Linker<R>,
+        c: &mut Code,
+    ) -> Result<Self> {
+        let source = FIRST + 4 * depth as u32;
+        let iter = source + 1;
+        let key = source + 2;
+        let index = source + 3;
+        c.extend([
+            W::LocalGet(CURRENT),
+            W::LocalTee(source),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(EMPTY),
+            W::LocalGet(source),
+        ]);
+        if kind == Array {
+            // The actual array can have a narrower component than the
+            // declared type. Keep the declared class for path metadata.
+            let heap = l.classes.reference_array().unwrap();
+            c.extend([
+                W::Drop,
+                W::I32Const(0),
+                W::LocalSet(index),
+                W::Block(EMPTY),
+                W::Loop(EMPTY),
+                W::LocalGet(index),
+                W::LocalGet(source),
+                cast(heap),
+                W::ArrayLen,
+                W::I32GeU,
+                W::BrIf(1),
+                W::LocalGet(source),
+                cast(heap),
+                W::LocalGet(index),
+                W::ArrayGet(heap),
+                W::LocalSet(CURRENT),
+            ]);
+        } else if kind == Optional {
+            c.extend([
+                W::RefNull(NULL_REF),
+                W::Call(virtual_call(
+                    OPT,
+                    "orElse",
+                    "(Ljava/lang/Object;)Ljava/lang/Object;",
+                    l,
+                )?),
+                W::LocalSet(CURRENT),
+            ]);
+        } else {
+            if matches!(kind, Key | Value) {
+                c.push(W::Call(virtual_call(
+                    J(C::Map),
+                    "entrySet",
+                    "()Ljava/util/Set;",
+                    l,
+                )?));
+            }
+            c.extend([
+                W::Call(virtual_call(
+                    J(C::Iterable),
+                    "iterator",
+                    "()Ljava/util/Iterator;",
+                    l,
+                )?),
+                W::LocalSet(iter),
+                W::I32Const(0),
+                W::LocalSet(index),
+                W::Block(EMPTY),
+                W::Loop(EMPTY),
+                W::LocalGet(iter),
+                W::Call(virtual_call(J(C::Iterator), "hasNext", "()Z", l)?),
+                W::I32Eqz,
+                W::BrIf(1),
+                W::LocalGet(iter),
+                W::Call(virtual_call(J(C::Iterator), "next", OBJECT, l)?),
+                W::LocalSet(CURRENT),
+            ]);
+            if matches!(kind, Key | Value) {
+                c.extend([
+                    W::LocalGet(CURRENT),
+                    W::Call(virtual_call(J(C::MapEntry), "getKey", OBJECT, l)?),
+                    W::LocalSet(key),
+                ]);
+                if kind == Value {
+                    c.extend([
+                        W::LocalGet(CURRENT),
+                        W::Call(virtual_call(J(C::MapEntry), "getValue", OBJECT, l)?),
+                    ]);
+                } else {
+                    c.push(W::LocalGet(key));
+                }
+                c.push(W::LocalSet(CURRENT));
+            }
+        }
+        Ok(Self {
+            kind,
+            source,
+            key,
+            index,
+            class,
+        })
+    }
+    fn close(self, c: &mut Code) {
+        if self.kind != Optional {
+            if matches!(self.kind, List | Array) {
+                c.extend([
+                    W::LocalGet(self.index),
+                    W::I32Const(1),
+                    W::I32Add,
+                    W::LocalSet(self.index),
+                ]);
+            }
+            c.extend([W::Br(0), W::End, W::End]);
+        }
+        c.extend([W::End, W::LocalGet(self.source), W::LocalSet(CURRENT)]);
+    }
+}
+
+pub(super) fn legacy<R: Read + Seek>(ty: &str, l: &mut Linker<R>) -> Result<Option<(String, u8)>> {
+    if ty.starts_with("[L") {
+        return Ok(Some((ty.to_owned(), 0)));
+    }
+    let Some(name) = ty.strip_prefix('L').and_then(|n| n.strip_suffix(';')) else {
+        return Ok(None);
+    };
+    Ok(Kind::resolve(name, 1, l)?.map(|k| (name.into(), if k == Value { 1 } else { 0 })))
+}
+
+pub(super) fn enter<R: Read + Seek>(
+    rules: &TargetRules,
+    custom: &custom::Registry,
+    depth: &mut usize,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<(Vec<Layer>, Vec<extractor::Resume>)> {
+    let mut layers = Vec::new();
+    let mut resumes = Vec::new();
+    for (name, arg) in &rules.steps {
+        if let Some(provider) = custom.extractors.find(name, *arg) {
+            let source = FIRST + 4 * layers.len() as u32;
+            let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
+            resumes.push(custom.extractors.start(
+                provider,
+                None,
+                custom.executable,
+                &layers,
+                source,
+                l,
+                c,
+            )?);
+            layers.push(Layer {
+                kind: Custom(Some(*arg), receiver),
+                source,
+                class: l.classes.load(name)?,
+                key: source + 2,
+                index: source + 3,
+            });
+            continue;
+        }
+        let Some(kind) = Kind::resolve(name, *arg, l)? else {
+            throw(B(DeclarationException), l, c);
+            break;
+        };
+        let class = l.classes.load(name)?;
+        let mut layer = Layer::open(kind, layers.len(), class, l, c)?;
+        if kind == Array {
+            layer.class = l.classes.load("[Ljava/lang/Object;")?;
+        }
+        layers.push(layer);
+    }
+    *depth = (*depth).max(layers.len());
+    Ok((layers, resumes))
+}
+
+pub(super) fn leave(
+    layers: Vec<Layer>,
+    mut resumes: Vec<extractor::Resume>,
+    custom: &custom::Registry,
+    c: &mut Code,
+) {
+    for layer in layers.into_iter().rev() {
+        if matches!(layer.kind, Custom(..)) {
+            custom
+                .extractors
+                .finish(resumes.pop().expect("custom receiver"), c);
+        } else {
+            layer.close(c);
+        }
+    }
+}
+
+pub(super) fn locals(depth: usize) -> impl Iterator<Item = ValType> {
+    (0..depth).flat_map(|_| [PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+}
+
+pub(super) fn path<R: Read + Seek>(
+    key: PathName,
+    layers: &[Layer],
+    cascade: bool,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<()> {
+    let path = l.builtin_instance(B(BeanPath));
+    // Executable validation keeps provider names on the method node.
+    // Preserve them through a container or cascade without calling the provider again.
+    let mut parameter = Code::new();
+    if let PathName::Parameter(index) = key {
+        field(l.builtin_instance(B(Frame)), 2, 6, &mut parameter);
+        parameter.extend([
+            cast(path),
+            W::StructGet {
+                struct_type_index: path,
+                field_index: 5,
+            },
+            W::I32Const(index),
+            W::Call(virtual_call(J(C::List), "get", "(I)Ljava/lang/Object;", l)?),
+        ]);
+    }
+    let mut name = key;
+    let mut element = false;
+    let mut dynamic = None;
+    let emit_name = |name, dynamic: Option<(u32, u32)>, c: &mut Code| {
+        if let Some((ty, source)) = dynamic {
+            field(ty, extractor::NAME, source, c);
+        } else {
+            match name {
+                PathName::Literal(id) => c.push(W::Call(id)),
+                PathName::Parameter(_) => c.extend(parameter.iter().cloned()),
+            }
+        }
+    };
+    for layer in layers.iter().filter(|step| step.kind != Optional) {
+        let concat = virtual_call(
+            Builtin::String,
+            "concat",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+            l,
+        )?;
+        let boxed = static_call(
+            0,
+            Builtin::Wrapper(Primitive::Int),
+            "valueOf",
+            "(I)Ljava/lang/Integer;",
+            l,
+        )?;
+        // A transparent outer extractor contributes no path segment. If
+        // there is another layer, that layer supplies the previous suffix.
+        let inherited_kind = if let Some((receiver, source)) = dynamic {
+            use super::index::{INDEX, TEMP};
+            let next_name = source + 1;
+            c.push(W::LocalSet(TEMP));
+            field(receiver, extractor::NAME, source, c);
+            c.extend([
+                W::LocalTee(next_name),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            field(path, 1, TEMP, c);
+            c.push(W::LocalSet(next_name));
+            field(path, 7, TEMP, c);
+            c.push(W::LocalSet(INDEX));
+            field(path, 0, TEMP, c);
+            c.extend([
+                W::Else,
+                W::I32Const(1),
+                W::LocalSet(INDEX),
+                W::LocalGet(TEMP),
+                W::End,
+                W::LocalGet(next_name),
+                W::LocalGet(next_name),
+            ]);
+            true
+        } else {
+            emit_name(name, None, c);
+            emit_name(name, None, c);
+            false
+        };
+        if let Custom(arg, receiver) = layer.kind {
+            extractor::location(
+                receiver,
+                layer.source,
+                layer.class,
+                arg,
+                concat,
+                boxed,
+                l,
+                c,
+            )?;
+            if inherited_kind {
+                c.push(W::LocalGet(super::index::INDEX));
+            } else if element {
+                c.push(W::I32Const(1));
+            } else {
+                cascade::kind(l, c);
+            }
+            field(receiver, extractor::MODE, layer.source, c);
+            c.extend([W::I32Eqz, W::I32Eqz, W::StructNew(path)]);
+            dynamic = Some((receiver, layer.source));
+            element = true;
+            continue;
+        }
+        dynamic = None;
+        c.extend([
+            W::Call(concat::word(
+                if layer.kind == Key { "<K>[" } else { "[" },
+                l,
+            )),
+            W::Call(concat),
+        ]);
+        match layer.kind {
+            List | Array => c.extend([
+                W::LocalGet(layer.index),
+                W::Call(static_call(
+                    0,
+                    Builtin::String,
+                    "valueOf",
+                    "(I)Ljava/lang/String;",
+                    l,
+                )?),
+                W::Call(concat),
+            ]),
+            Key | Value => c.extend([
+                W::LocalGet(layer.key),
+                W::RefIsNull,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::Call(concat::word("", l)),
+                W::Else,
+                W::LocalGet(layer.key),
+                W::Call(virtual_call(Builtin::Object, "toString", STRING, l)?),
+                W::End,
+                W::Call(concat),
+            ]),
+            _ => {}
+        }
+        c.extend([W::Call(concat::word("]", l)), W::Call(concat)]);
+        if matches!(layer.kind, List | Array) {
+            c.extend([W::LocalGet(layer.index), W::Call(boxed)])
+        } else {
+            c.push(W::RefNull(NULL_REF))
+        }
+        c.push(if matches!(layer.kind, Key | Value) {
+            W::LocalGet(layer.key)
+        } else {
+            W::RefNull(NULL_REF)
+        });
+        c.push(W::Call(l.class_mirror(layer.class).1));
+        if layer.kind == Array {
+            c.push(W::RefNull(NULL_REF));
+        } else {
+            c.extend([W::I32Const(i32::from(layer.kind == Value)), W::Call(boxed)]);
+        }
+        if inherited_kind {
+            c.push(W::LocalGet(super::index::INDEX));
+        } else if element {
+            c.push(W::I32Const(1));
+        } else {
+            cascade::kind(l, c);
+        }
+        c.extend([W::I32Const(1), W::StructNew(path)]);
+        name = PathName::Literal(concat::word(
+            match layer.kind {
+                List => "<list element>",
+                Array => "<array element>",
+                Key => "<map key>",
+                Value => "<map value>",
+                Iterable => "<iterable element>",
+                Optional | Custom(..) => unreachable!(),
+            },
+            l,
+        ));
+        element = true;
+    }
+    // Cascading replaces the final synthetic element with the child's property.
+    if !cascade || !element {
+        // A null node name denotes a transparent, single-value container.
+        if dynamic.is_some() {
+            emit_name(name, dynamic, c);
+            // The path currently on the stack must survive both branches.
+            c.extend([
+                W::RefIsNull,
+                W::LocalSet(super::index::INDEX),
+                W::LocalSet(super::index::TEMP),
+                W::LocalGet(super::index::INDEX),
+                W::If(BlockType::Result(PAYLOAD)),
+                W::LocalGet(super::index::TEMP),
+                W::Else,
+                W::LocalGet(super::index::TEMP),
+            ]);
+        }
+        emit_name(name, dynamic, c);
+        emit_name(name, dynamic, c);
+        c.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
+        if cascade && layers.last().is_some_and(|step| step.kind == Optional) {
+            let ty = l.classes.load_builtin(OPT);
+            c.extend([
+                W::Call(l.class_mirror(ty).1),
+                W::I32Const(0),
+                W::Call(static_call(
+                    0,
+                    Builtin::Wrapper(Primitive::Int),
+                    "valueOf",
+                    "(I)Ljava/lang/Integer;",
+                    l,
+                )?),
+            ]);
+        } else {
+            c.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
+        }
+        if element {
+            c.push(W::I32Const(1));
+        } else {
+            cascade::kind(l, c);
+        }
+        c.extend([W::I32Const(0), W::StructNew(path)]);
+        if dynamic.is_some() {
+            c.push(W::End);
+        }
+    }
+    Ok(())
+}
+
+// The three primitive Optional extractors are implicitly unwrapped. Empty
+// optionals contribute a null value, distinct from an absent container.
+pub(super) fn unwrap_value<'a, R: Read + Seek>(
+    ty: &'a str,
+    a: &RuntimeAnnotation,
+    layers: &mut Vec<Layer>,
+    key: PathName,
+    resumes: &mut Vec<extractor::Resume>,
+    custom: &'a custom::Registry,
+    depth: &mut usize,
+    l: &mut Linker<R>,
+    c: &mut Code,
+) -> Result<&'a str> {
+    use super::super::streams::Class as S;
+    use crate::java::classfile::AnnotationValue as A;
+    let has = |marker: &str| match a.elements.get("payload") {
+        Some(A::Array(values)) => values
+            .iter()
+            .any(|value| matches!(value,A::Class(d) if d==marker)),
+        _ => false,
+    };
+    let unwrap = has("Ljakarta/validation/valueextraction/Unwrapping$Unwrap;");
+    if has("Ljakarta/validation/valueextraction/Unwrapping$Skip;") {
+        if unwrap {
+            throw(B(DeclarationException), l, c);
+        }
+        return Ok(ty);
+    }
+    match custom.extractors.unwrapping(ty, unwrap) {
+        Ok(Some((provider, arg, extracted))) => {
+            let source = FIRST + 4 * layers.len() as u32;
+            let receiver = l.builtin_instance(B(extractor::receiver(custom.executable)));
+            let fallback = if !unwrap && provider >= custom.extractors.services {
+                let mut body = Vec::new();
+                custom.emit(a, ty, Some(key), layers, l, &mut body)?;
+                Some(body)
+            } else {
+                None
+            };
+            resumes.push(custom.extractors.start(
+                provider,
+                fallback,
+                custom.executable,
+                layers,
+                source,
+                l,
+                c,
+            )?);
+            layers.push(Layer {
+                kind: Custom(arg, receiver),
+                source,
+                class: l.classes.load(&ty[1..ty.len() - 1])?,
+                key: source + 2,
+                index: source + 3,
+            });
+            *depth = (*depth).max(layers.len());
+            return Ok(extracted);
+        }
+        Err(()) => {
+            throw(B(DeclarationException), l, c);
+            return Ok(ty);
+        }
+        Ok(None) => {}
+    }
+    let (kind, get, desc, p, result) = match ty {
+        "Ljava/util/OptionalInt;" => (S::OptionalInt, "getAsInt", "()I", Primitive::Int, "I"),
+        "Ljava/util/OptionalLong;" => (S::OptionalLong, "getAsLong", "()J", Primitive::Long, "J"),
+        "Ljava/util/OptionalDouble;" => (
+            S::OptionalDouble,
+            "getAsDouble",
+            "()D",
+            Primitive::Double,
+            "D",
+        ),
+        _ if unwrap => {
+            if let Some((name, _)) = legacy(ty, l)?
+                && let Some(kind) = Kind::resolve(&name, 0, l)?
+                && kind != Key
+            {
+                let class = l.classes.load(&name)?;
+                layers.push(Layer::open(kind, layers.len(), class, l, c)?);
+                *depth = (*depth).max(layers.len());
+                return Ok("Ljava/lang/Object;");
+            }
+            throw(B(DeclarationException), l, c);
+            return Ok(ty);
+        }
+        _ => return Ok(ty),
+    };
+    let source = FIRST + 4 * layers.len() as u32;
+    let b = Builtin::Streams(kind);
+    c.extend([
+        W::LocalGet(CURRENT),
+        W::LocalTee(source),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(EMPTY),
+        W::LocalGet(source),
+        W::Call(virtual_call(b, "isPresent", "()Z", l)?),
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(source),
+        W::Call(virtual_call(b, get, desc, l)?),
+        W::Call(static_call(
+            0,
+            Builtin::Wrapper(p),
+            "valueOf",
+            &p.factory_descriptor(),
+            l,
+        )?),
+        W::Else,
+        W::RefNull(NULL_REF),
+        W::End,
+        W::LocalSet(CURRENT),
+    ]);
+    layers.push(Layer {
+        source,
+        class: l.classes.load_builtin(b),
+        kind: Optional,
+        key: source + 2,
+        index: source + 3,
+    });
+    *depth = (*depth).max(layers.len());
+    Ok(result)
+}

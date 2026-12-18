@@ -6,6 +6,7 @@ use super::{
 };
 use anyhow::{Result, bail};
 
+const OUT: &str = "jakarta/servlet/jsp/JspWriter";
 const PAGE: &str = "jakarta/servlet/Servlet";
 const CONFIG: &str = "jakarta/servlet/ServletConfig";
 const TEXT: &str = "Ljava/lang/String;";
@@ -25,6 +26,11 @@ macro_rules! getters {
     }
 }
 const GETTERS: &[Getter] = getters! {
+    OUT => {
+        bufferSize: getBufferSize => "I",
+        autoFlush: isAutoFlush => "Z",
+        remaining: getRemaining => "I",
+    }
     PAGE => {
         servletInfo: getServletInfo => TEXT,
         servletConfig: getServletConfig => "Ljakarta/servlet/ServletConfig;",
@@ -114,6 +120,7 @@ impl Value {
     pub(crate) fn servlet_property(base: &str, key: &str) -> Result<Option<Self>> {
         let owner = match base {
             "pageContext.page" if matches!(key, "servletInfo" | "servletConfig") => PAGE,
+            "pageContext.out" => OUT,
             "pageContext.request" => REQ,
             "pageContext.response" => RES,
             "pageContext.session" => SESSION,
@@ -147,6 +154,12 @@ impl Getter {
         helpers: &mut Helpers<'_>,
     ) -> Result<()> {
         match self.owner {
+            OUT => {
+                helpers.load_input(code, 3, false)?;
+                if helpers.captures.is_some() {
+                    code.indexed(0xc0, pool.class(OUT)?, 1, 1)?;
+                }
+            }
             PAGE => code.op(&[0x2a], 0, 1)?,
             REQ => code.op(&[0x2b], 0, 1)?,
             RES => {
@@ -192,12 +205,17 @@ impl Getter {
 
     pub(super) fn invoke(&self, pool: &mut Pool, code: &mut Code) -> Result<()> {
         let width = if self.ty == "J" { 2 } else { 1 };
-        interface(
-            code,
-            pool.member(11, self.owner, self.name, &format!("(){}", self.ty))?,
-            1,
-            width,
-        )?;
+        let desc = format!("(){}", self.ty);
+        if self.owner == OUT {
+            code.indexed(0xb6, pool.member(10, OUT, self.name, &desc)?, 1, width)?;
+        } else {
+            interface(
+                code,
+                pool.member(11, self.owner, self.name, &desc)?,
+                1,
+                width,
+            )?;
+        }
         let wrapper = match self.ty {
             "I" => "java/lang/Integer",
             "J" => "java/lang/Long",

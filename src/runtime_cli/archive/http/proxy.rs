@@ -1,5 +1,7 @@
 //! Endpoints selected by Java ProxySelector callbacks and the default selector.
 
+pub(in crate::runtime_cli) mod socks;
+
 use std::collections::HashMap;
 
 use javawc::wasm::archive_runtime::{Import, MODULE, http_proxy};
@@ -197,6 +199,7 @@ impl AuthenticationRules {
 }
 
 pub(in crate::runtime_cli) struct Endpoint {
+    pub(in crate::runtime_cli) socks: Option<Box<socks::Route>>,
     host: String,
     port: u16,
 }
@@ -204,6 +207,7 @@ pub(in crate::runtime_cli) struct Endpoint {
 impl Endpoint {
     pub(super) fn new(host: &str, port: u16) -> Self {
         Self {
+            socks: None,
             host: host.to_owned(),
             port,
         }
@@ -227,6 +231,7 @@ impl Endpoint {
             .payload_field(store.as_context_mut(), 1)?
             .unwrap_i32();
         Ok(Self {
+            socks: None,
             host,
             port: u16::try_from(port).context("invalid HTTP proxy port")?,
         })

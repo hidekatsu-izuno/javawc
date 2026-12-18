@@ -4,6 +4,7 @@ mod detector;
 mod matcher;
 mod principal;
 mod providers;
+pub(super) mod zip;
 
 pub(super) use matcher::ErrorMethod;
 use providers::{UriDispatch, UriOperation};
@@ -88,7 +89,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Select(UriDispatch),
     OpenPath { env: bool, loader: bool },
     ProviderUri(UriOperation),
+    Archive(zip::Op),
     PathUri,
+}
+
+pub(super) fn zip_signatures(
+    class: Class,
+) -> impl std::iter::Iterator<Item = (&'static str, &'static str)> {
+    zip::Op::signatures(class)
 }
 
 pub(super) fn pattern_error_signatures(
@@ -147,6 +155,20 @@ impl Method {
         (WasiFileSystem, "getPath", PATH_FACTORY) => Self::MakePath,
         (WasiFileSystem, "getPathMatcher", PATH_MATCHER) => Self::Matcher,
         (Provider, "getScheme", STRING) => Self::Abstract,
+        (JrtAttributes, "isOther", BOOL) => Self::Boolean(false),
+        (ZipAttributes, "isSymbolicLink" | "isOther", BOOL) => Self::Boolean(false),
+        (ZipView, "name", STRING) => Self::String("basic"),
+        (ZipPosixView, "name", STRING) => Self::String("posix"),
+        (ZipOwnerView, "name", STRING) => Self::String("owner"),
+        (ZipProvider | JrtProvider, "isHidden", "(Ljava/nio/file/Path;)Z") => Self::Boolean(false),
+        (JrtProvider, "getScheme", STRING) => Self::String("jrt"),
+        (ZipProvider, "getScheme", STRING) => Self::String("jar"),
+        (ZipSystem | JrtSystem, "getSeparator", STRING) => Self::String(ROOT),
+        (ZipStore,"type",STRING)=>Self::String("zipfs"),
+        (ZipSystem | JrtSystem | ZipStore, "isReadOnly", BOOL) => Self::Boolean(true),
+        (ZipSystem | JrtSystem, "getPathMatcher", PATH_MATCHER) => Self::Matcher,
+        (ZipSystem | JrtSystem, "newWatchService", "()Ljava/nio/file/WatchService;") => Self::Unsupported,
+        (ZipSystem | JrtSystem, "getUserPrincipalLookupService", "()Ljava/nio/file/attribute/UserPrincipalLookupService;") => Self::Unsupported,
         (WasiProvider, "getScheme", STRING) => Self::String("file"),
         (Provider, "installedProviders", LIST) => Self::Installed,
         (Provider, "getPath", URI_PATH) => Self::Abstract,
@@ -162,6 +184,7 @@ impl Method {
 
     pub fn find(class: Class, name: &str, descriptor: &str) -> Option<Self> {
         Self::operation(class, name, descriptor)
+            .or_else(|| zip::Op::find(class, name, descriptor).map(Self::Archive))
             .or_else(|| matcher::ErrorMethod::find(class, name, descriptor).map(Self::PatternError))
     }
 
@@ -246,6 +269,7 @@ impl Method {
             Self::PatternError(method) => method.emit(linker, &mut code)?,
             Self::OpenPath { env, loader } => providers::open_path(env, loader, linker, &mut code)?,
             Self::Select(dispatch) => providers::select(dispatch, linker, &mut code)?,
+            Self::Archive(op) => op.emit(linker, &mut code)?,
             Self::ProviderUri(operation) => providers::local_uri(operation, linker, &mut code)?,
             Self::PathUri => providers::path_uri(linker, &mut code)?,
         };

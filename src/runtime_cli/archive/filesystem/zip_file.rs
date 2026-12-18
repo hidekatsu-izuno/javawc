@@ -33,6 +33,7 @@ use crate::runtime_cli::{
 type Handle = Rooted<ExternRef>;
 type SharedFile = Arc<Mutex<Option<Backing>>>;
 mod directory;
+mod release;
 use directory::Directory;
 mod signed;
 mod url_cache;
@@ -179,21 +180,33 @@ pub(super) fn link<T: 'static>(
             copy_parts(&mut caller, &dest, transfer)
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::ResourceZipOpen.name(),
-        move |mut caller: Caller<'_, T>, key: i64| {
-            let store = runtime(caller.data_mut()).defined_classes.resources();
-            let file = store
-                .open(key)
-                .map_err(|e| wasmtime::format_err!("{e:#}"))?;
-            let length = file.length() as u64;
-            match Archive::from_backing(Backing::Packed(file), length, Encoding::Utf8) {
-                Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
-                Err(status) => Ok((None, status)),
-            }
-        },
-    )?;
+    for (import, boot_nested) in [
+        (Import::ResourceZipOpen, false),
+        (Import::ResourceZipOpenNested, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>, key: i64| {
+                let store = runtime(caller.data_mut()).defined_classes.resources();
+                let file = store
+                    .open(key)
+                    .map_err(|e| wasmtime::format_err!("{e:#}"))?;
+                let length = file.length() as u64;
+                match Archive::from_backing(
+                    Backing::Packed(file),
+                    length,
+                    Encoding::Utf8,
+                    boot_nested,
+                ) {
+                    Ok((archive, count)) => {
+                        Ok((Some(ExternRef::new(&mut caller, archive)?), count))
+                    }
+                    Err(status) => Ok((None, status)),
+                }
+            },
+        )?;
+    }
     linker.func_wrap(
         MODULE,
         Import::ZipFileOpen.name(),
@@ -246,7 +259,8 @@ pub(super) fn link<T: 'static>(
             let source = GuestBytes::new(&caller, &data, 0, length)?;
             let mut bytes = vec![0; source.len()];
             source.copy_to(&mut caller, 0, &mut bytes)?;
-            match Archive::from_backing(Backing::Bytes(bytes), length as u64, Encoding::Utf8) {
+            match Archive::from_backing(Backing::Bytes(bytes), length as u64, Encoding::Utf8, false)
+            {
                 Ok((archive, count)) => Ok((Some(ExternRef::new(&mut caller, archive)?), count)),
                 Err(status) => Ok((None, status)),
             }
@@ -261,6 +275,63 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::ZipFsPermissions.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, name: GuestArray| {
+            let name = String::from_utf16_lossy(&units(&mut caller, &name)?);
+            let zip = archive(&caller, &handle)?;
+            let guard = zip.entries.lock().unwrap();
+            let entries = guard.as_ref().context("closed ZIP metadata")?;
+            // getEntry already resolved any version alias and directory suffix.
+            let index = match &zip.decoded_names {
+                Some(names) => names.get(&name).copied(),
+                None => entries.index_for_name_raw(name.as_bytes()),
+            };
+            let Some(entry) = index.and_then(|i| entries.by_index_data(i).ok()) else {
+                return Ok(-1);
+            };
+            // DOS attributes must not be synthesized into Unix permissions.
+            if entry.system() != zip::System::Unix {
+                return Ok(-1);
+            }
+            Ok(((entry.external_attributes() >> 16) & 0o777) as i32)
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipFsRelease.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, target: i32, kind: i32, value: GuestArray| {
+            let value = String::from_utf16_lossy(&units(&mut caller, &value)?);
+            Ok(release::configure(archive(&caller, &handle)?, target, kind, &value))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipFsAliases.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let aliases = {
+                let guard = archive(&caller, &handle)?.entries.lock().unwrap();
+                guard.as_ref().and_then(|entries| entries.view.as_ref()).map(|view| view.aliases())
+            };
+            aliases.map(|map| ExternRef::new(&mut caller, map)).transpose()
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZipFsUriPath.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, chars: GuestArray| {
+            let path = String::from_utf16_lossy(&units(&mut caller, &chars)?);
+            let aliases = handle.data(&caller)?
+                .and_then(|data| data.downcast_ref::<Arc<release::Aliases>>())
+                .context("invalid ZipFS alias table")?;
+            let Some((_, version)) = path.strip_prefix('/').and_then(|name| aliases.get(name)) else {
+                return Ok(None);
+            };
+            let physical = format!("/META-INF/versions/{version}{path}");
+            Ok(Some(char_array(&mut caller, &chars, physical.encode_utf16())?))
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::ZipFileLookup.name(),
         |mut caller: Caller<'_, T>, handle: Handle, name: GuestArray, directories: i32| {
             let units = units(&mut caller, &name)?;
@@ -270,6 +341,11 @@ pub(super) fn link<T: 'static>(
             let zip = archive(&caller, &handle)?;
             let guard = zip.entries.lock().unwrap();
             let entries = guard.as_ref().context("closed ZIP metadata")?;
+            if let Some(view) = &entries.view
+                && let Some(index) = view.lookup(&name, directories != 0)
+            {
+                return Ok(index as i32);
+            }
             // Java 8 and 11 getEntry encode the query before searching raw
             // names. An enumerated entry can still be opened by its UTF-8 name.
             if directories == abi::LOOKUP_ENCODED && zip.decoded_names.is_some() {
@@ -753,13 +829,14 @@ impl Archive {
             return Err(abi::OPEN_DIRECTORY);
         };
         let length = wasi.file.metadata().map_err(|_| abi::OPEN_IO)?.len();
-        Self::from_backing(Backing::File(wasi.file), length, encoding)
+        Self::from_backing(Backing::File(wasi.file), length, encoding.for_release(release), false)
     }
 
     fn from_backing(
         backing: Backing,
         length: u64,
         encoding: Encoding,
+        boot_nested: bool,
     ) -> std::result::Result<(Self, i32), i32> {
         if length == 0 {
             return Err(abi::OPEN_EMPTY);
@@ -774,7 +851,7 @@ impl Archive {
             length,
             position: 0,
         };
-        let entries = Directory::new(source).map_err(|_| abi::OPEN_BAD)?;
+        let entries = Directory::new(source, boot_nested).map_err(|_| abi::OPEN_BAD)?;
         let count = i32::try_from(entries.len()).map_err(|_| abi::OPEN_BAD)?;
         // Keep the existing raw index for UTF-8 archives, including all JARs.
         let mut decoded_names = (!matches!(encoding, Encoding::Utf8)).then(HashMap::new);
@@ -877,15 +954,17 @@ impl Archive {
     fn metadata(&self, index: usize) -> Result<Metadata> {
         let mut entries = self.entries.lock().unwrap();
         let archive = entries.as_mut().context("closed ZIP metadata")?;
+        let logical = index.checked_sub(archive.len()).and_then(|i| archive.view.as_ref()?.extra(i));
+        let index = logical.as_ref().map_or(index, |(_, physical)| *physical);
         // A damaged entry must not trap the Wasm module during enumeration.
         // The stream open reports BAD_ENTRY if no declaration can be built.
         let declaration = self.declaration(archive, index).ok().flatten();
         let entry = archive.by_index_data(index)?;
         let codec = entry_encoding(entry.flags().as_u16(), self.encoding);
-        let name = codec
-            .decode_strict(entry.name_raw())
-            .context("invalid ZIP name")?
-            .into_owned();
+        let name = match logical {
+            Some((name, _)) => name,
+            None => codec.decode_strict(entry.name_raw()).context("invalid ZIP name")?.into_owned(),
+        };
         let comment = (!entry.comment_raw().is_empty())
             .then(|| codec.decode(entry.comment_raw()).into_owned());
         let (dos, extra) = self.central_metadata(entry.central_header_start())?;

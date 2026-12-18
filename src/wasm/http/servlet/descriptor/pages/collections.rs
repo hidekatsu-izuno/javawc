@@ -9,10 +9,12 @@ impl Page<'_> {
             .rsplit(|c: char| !c.is_alphanumeric() && c != '_')
             .next()
             .unwrap();
-        self.libraries.get(prefix) == Some(&Library::Functions)
-            && text[i + 1..]
-                .split_once('(')
-                .is_some_and(|(name, _)| super::super::super::java_identifier(name.trim_end()))
+        matches!(
+            self.libraries.get(prefix),
+            Some(Library::Functions | Library::Custom(_))
+        ) && text[i + 1..]
+            .split_once('(')
+            .is_some_and(|(name, _)| super::super::super::java_identifier(name.trim_end()))
     }
 
     pub(super) fn collection(&self, body: &str, list: bool, depth: usize) -> Result<Value> {

@@ -87,6 +87,10 @@ impl CipherSuites {
         self.0.iter().map(|cipher| cipher.standard)
     }
 
+    pub fn disable_dhe(&mut self) {
+        self.0.retain(|suite| !suite.standard.starts_with("TLS_DHE_"));
+    }
+
     pub fn protocols(&self) -> i32 {
         self.0
             .iter()

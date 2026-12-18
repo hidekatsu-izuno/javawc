@@ -267,8 +267,13 @@ struct Basic {
     utf8: bool,
 }
 
-pub(super) fn basic_origin_challenge(fields: &HeaderMap) -> Option<(Option<String>, bool)> {
-    challenge(fields, hyper::header::WWW_AUTHENTICATE).map(|basic| (basic.realm, basic.utf8))
+pub(super) fn basic_challenge(fields: &HeaderMap, proxy: bool) -> Option<(Option<String>, bool)> {
+    let name = if proxy {
+        header::PROXY_AUTHENTICATE
+    } else {
+        header::WWW_AUTHENTICATE
+    };
+    challenge(fields, name).map(|basic| (basic.realm, basic.utf8))
 }
 
 fn challenge(fields: &HeaderMap, name: hyper::header::HeaderName) -> Option<Basic> {
@@ -313,7 +318,7 @@ fn challenge(fields: &HeaderMap, name: hyper::header::HeaderName) -> Option<Basi
     })
 }
 
-pub(super) struct Password(Vec<u16>);
+pub(super) struct Password(Vec<u16>, usize);
 
 impl Password {
     pub(super) fn decode(store: &mut impl AsContextMut, value: Rooted<EqRef>) -> Result<Self> {
@@ -331,10 +336,27 @@ impl Password {
                 "null".encode_utf16().collect()
             };
         let password = array_field(store.as_context_mut(), &authentication, 1)?;
+        let split = username.len();
         let mut text = username;
         text.push(u16::from(b':'));
         text.extend(units(store, &password)?);
-        Ok(Self(text))
+        Ok(Self(text, split))
+    }
+
+    // RFC 1929 uses length-prefixed ISO-8859-1 fields. Preserve colons
+    // within either field instead of splitting the HTTP Basic string.
+    pub(super) fn socks_packet(&self) -> Option<Vec<u8>> {
+        let mut packet = vec![1];
+        for units in [&self.0[..self.1], &self.0[self.1 + 1..]] {
+            let offset = packet.len();
+            packet.push(0);
+            packet.extend(
+                char::decode_utf16(units.iter().copied())
+                    .map(|ch| u8::try_from(ch.unwrap_or('?')).unwrap_or(b'?')),
+            );
+            packet[offset] = u8::try_from(packet.len() - offset - 1).ok()?;
+        }
+        Some(packet)
     }
 
     pub(super) fn header(&self, utf8: bool) -> std::result::Result<HeaderValue, Error> {

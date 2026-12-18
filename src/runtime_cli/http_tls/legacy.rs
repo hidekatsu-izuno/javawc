@@ -22,35 +22,92 @@ impl Timeouts {
 }
 
 pub(in crate::runtime_cli) struct Connection {
-    transport: Transport,
+    // Hyper's upgraded tunnel is Send but not Sync. The exchange owns the
+    // transport exclusively and consumes it before any asynchronous send.
+    transport: std::sync::Mutex<Transport>,
     read_timeout: Option<Duration>,
     peer: Option<std::net::IpAddr>,
 }
 
+trait TunnelIo: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> TunnelIo for T {}
+
 enum Transport {
-    Plain(TcpStream),
-    Tls(SslStream<RecordIo<TcpStream>>, Session),
+    Plain(TcpStream, bool),
+    Tls(SslStream<RecordIo<Box<dyn TunnelIo>>>, Session),
+}
+
+pub(in crate::runtime_cli) enum Attempt {
+    Connected(Connection),
+    SocksPassword(Option<std::net::IpAddr>),
+    Challenge(HeaderMap, Option<std::net::IpAddr>),
 }
 
 impl Connection {
     pub(in crate::runtime_cli) async fn connect(
         uri: &Uri,
         timeouts: Timeouts,
-    ) -> Result<Self, Error> {
+        proxy: Option<&Endpoint>,
+        authorization: Option<header::HeaderValue>,
+    ) -> Result<Attempt, Error> {
         let authority = uri.authority().ok_or(Error::HttpRequestUriInvalid)?;
         let tls = uri.scheme_str() == Some("https");
         let host = tls::host_name(authority.host());
         let port = authority.port_u16().unwrap_or(if tls { 443 } else { 80 });
-        let connect = local_address::connect(host, port, None);
-        let socket = if let Some(delay) = timeouts.connect {
-            time::timeout(delay, connect)
-                .await
-                .map_err(|_| Error::ConnectionTimeout)??
+        let socks = proxy.is_some_and(|endpoint| endpoint.socks.is_some());
+        let http_proxy = proxy.is_some() && !socks;
+        let socket = if let Some(endpoint) = proxy
+            && let Some(route) = &endpoint.socks
+        {
+            use crate::runtime_cli::archive::http::proxy::socks::Outcome;
+            match route
+                .connect(endpoint, host, port, timeouts.connect)
+                .await?
+            {
+                Outcome::Ready(stream) => stream,
+                Outcome::Password(peer) => return Ok(Attempt::SocksPassword(peer)),
+            }
         } else {
-            connect.await?
+            let connect = async {
+                match proxy {
+                    Some(endpoint) => endpoint.connect(None).await,
+                    None => local_address::connect(host, port, None).await,
+                }
+            };
+            if let Some(delay) = timeouts.connect {
+                time::timeout(delay, connect)
+                    .await
+                    .map_err(|_| Error::ConnectionTimeout)??
+            } else {
+                connect.await?
+            }
         };
         let peer = socket.peer_addr().ok().map(|address| address.ip());
         let transport = if tls {
+            let socket: Box<dyn TunnelIo> = if http_proxy {
+                let mut headers = HeaderMap::new();
+                if let Some(value) = authorization {
+                    headers.insert(header::PROXY_AUTHORIZATION, value);
+                }
+                let tunnel = connect_tunnel(socket, authority.host(), port, headers, true);
+                let tunnel = match timeouts.read {
+                    Some(delay) => time::timeout(delay, tunnel)
+                        .await
+                        .map_err(|_| Error::HttpResponseTimeout)??,
+                    None => tunnel.await?,
+                };
+                match tunnel {
+                    Tunnel::Established(stream) => Box::new(stream),
+                    Tunnel::Rejected(response)
+                        if response.status() == StatusCode::PROXY_AUTHENTICATION_REQUIRED =>
+                    {
+                        return Ok(Attempt::Challenge(response.into_parts().0.headers, peer));
+                    }
+                    Tunnel::Rejected(_) => return Err(Error::HttpProtocolError),
+                }
+            } else {
+                Box::new(socket)
+            };
             let timeout = ReadTimeout::new(timeouts.read);
             let config = ClientTls::default();
             let (mut socket, session) = secure_stream(
@@ -72,13 +129,13 @@ impl Connection {
             socket.get_mut().finish_timeout();
             Transport::Tls(socket, session)
         } else {
-            Transport::Plain(socket)
+            Transport::Plain(socket, http_proxy)
         };
-        Ok(Self {
-            transport,
+        Ok(Attempt::Connected(Self {
+            transport: std::sync::Mutex::new(transport),
             read_timeout: timeouts.read,
             peer,
-        })
+        }))
     }
 
     pub(in crate::runtime_cli) fn peer(&self) -> Option<std::net::IpAddr> {
@@ -94,9 +151,10 @@ impl Connection {
         mut request: Request<WasiBody>,
         gate: Option<ReadGate>,
     ) -> Result<(Response<WasiBody>, Driver, Option<Session>), Error> {
-        prepare_http1(&mut request, false)?;
-        match self.transport {
-            Transport::Plain(socket) => {
+        let transport = self.transport.into_inner().expect("URL transport");
+        prepare_http1(&mut request, matches!(transport, Transport::Plain(_, true)))?;
+        match transport {
+            Transport::Plain(socket, _) => {
                 let (response, driver) = send(socket, request, self.read_timeout, gate).await?;
                 Ok((response, driver, None))
             }

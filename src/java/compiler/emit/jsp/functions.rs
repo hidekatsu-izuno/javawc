@@ -29,6 +29,29 @@ pub(crate) enum Function {
 }
 
 impl Value {
+    pub(super) fn emit_integer_argument(
+        &self,
+        pool: &mut Pool,
+        code: &mut Code,
+        helpers: &mut Helpers<'_>,
+    ) -> Result<()> {
+        if let Some(value) = constants::index(self) {
+            return code.indexed(0x13, pool.integer(value)?, 0, 1);
+        }
+        self.emit_raw(pool, code, helpers)?;
+        code.indexed(
+            0xb8,
+            pool.member(
+                10,
+                "javawc/internal/ElIndex",
+                "integerArgument",
+                "(Ljava/lang/Object;)I",
+            )?,
+            1,
+            1,
+        )
+    }
+
     pub(crate) fn function(name: &str, mut args: Vec<Value>) -> Result<Self> {
         use Function::*;
         let (function, count) = match name {
@@ -155,6 +178,13 @@ pub(super) struct Helpers<'a> {
     pub request_maps: std::collections::BTreeSet<super::RequestMap>,
     pub page_array: Option<u16>,
     pub page_map: Option<u16>,
+    pub custom_tags: bool,
+    pub(super) tag_variables: Option<super::tag_file::Bindings>,
+    pub script_beans: std::collections::BTreeMap<String, u16>,
+    pub tag_body: Option<u16>,
+    pub tag_fragments: std::collections::BTreeMap<String, u16>,
+    pub fragment_parent: Option<(u16, bool)>,
+    pub classic_tags: &'a std::collections::BTreeSet<String>,
     pub slots: std::collections::BTreeMap<String, u16>,
     pub captures: Option<Vec<super::logical::Input>>,
     pub session: bool,
@@ -231,6 +261,10 @@ impl Function {
             );
         }
         for (i, arg) in args.iter().enumerate() {
+            if self == Substring && i > 0 {
+                arg.emit_integer_argument(pool, code, helpers)?;
+                continue;
+            }
             if self == Join && i == 0 {
                 arg.emit_raw(pool, code, helpers)?;
             } else {
@@ -238,10 +272,6 @@ impl Function {
             }
             if self == IgnoreCase {
                 string_method(pool, code, "toUpperCase", UNARY, 1)?;
-            }
-            if self == Substring && i > 0 {
-                // EL converts missing/empty numeric arguments to zero.
-                helpers.call(pool, code, "index", "(Ljava/lang/String;)I", 1)?;
             }
         }
         let (method, desc) =
@@ -417,8 +447,8 @@ impl Helpers<'_> {
                     self.name,
                     pool,
                     "fmtStyle",
-                    "(Ljava/lang/String;)I",
-                    1,
+                    super::formatting::STYLE_DESC,
+                    3,
                 )?);
             }
             let arithmetic = super::arithmetic::is_helper(name);
@@ -563,21 +593,6 @@ pub(super) fn helper(
         "length" | "empty" | "join" => {
             locals[0] = Type::Object(pool.class("java/lang/Object")?);
             objects::emit(pool, &mut code, &locals, name)?;
-        }
-        "index" => {
-            code.op(&[0x2a], 0, 1)?;
-            string_method(pool, &mut code, "isEmpty", "()Z", 1)?;
-            fallback.op(&[0x03], 0, 1)?;
-            fallback.op(&[0xac], 1, 0)?;
-            skip(&mut code, 0x99, &locals, fallback)?;
-            code.op(&[0x2a], 0, 1)?;
-            code.indexed(
-                0xb8,
-                pool.member(10, "java/lang/Integer", "parseInt", "(Ljava/lang/String;)I")?,
-                1,
-                1,
-            )?;
-            code.op(&[0xac], 1, 0)?;
         }
         "before" | "after" => {
             code.op(&[0x2a, 0x2b], 0, 2)?;

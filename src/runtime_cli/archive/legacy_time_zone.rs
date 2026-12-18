@@ -1,5 +1,7 @@
 //! Rule state and host operations for java.util.TimeZone and Calendar.
 
+mod simple;
+
 use std::sync::{Arc, Mutex};
 
 use javawc::wasm::archive_runtime::{
@@ -29,6 +31,8 @@ pub(super) struct Rules {
     pub(super) adjustment: i32,
     // The profile and host may use different releases of the IANA database.
     profile_raw: Option<i32>,
+    profile_id: Option<&'static str>,
+    simple: Option<Box<simple::Simple>>,
 }
 
 impl Rules {
@@ -42,6 +46,8 @@ impl Rules {
             zone,
             adjustment: 0,
             profile_raw: None,
+            profile_id: None,
+            simple: None,
         }
     }
 
@@ -94,7 +100,15 @@ impl Rules {
             .wrapping_add(self.adjustment)
     }
 
+    pub(super) fn is_simple(&self) -> bool {
+        self.simple.is_some()
+    }
+
     pub(super) fn offsets(&self, time: i64) -> [i64; 2] {
+        if let Some(simple) = &self.simple {
+            let raw = self.raw_offset();
+            return [i64::from(raw), simple.daylight(time, raw)];
+        }
         let time = time.wrapping_sub(i64::from(self.adjustment));
         if time < TRANSITION_START {
             return [i64::from(self.raw_offset()), 0];
@@ -104,6 +118,9 @@ impl Rules {
     }
 
     fn savings(&self) -> i32 {
+        if let Some(simple) = &self.simple {
+            return simple.savings();
+        }
         let time = calendar::timestamp(Timestamp::now().as_millisecond() + FUTURE_CYCLE);
         self.zone
             .following(time)
@@ -128,6 +145,12 @@ impl Rules {
     pub(super) fn same_rules(&self, other: &Self) -> bool {
         if self.raw_offset() != other.raw_offset() {
             return false;
+        }
+        if let Some(simple) = &self.simple {
+            return other.simple.as_ref().is_some_and(|rhs| simple.same(rhs));
+        }
+        if other.is_simple() {
+            return self.savings() == 0 && other.savings() == 0;
         }
         if self.zone == other.zone {
             return true;
@@ -307,6 +330,31 @@ pub(super) fn link<T: 'static>(
     linker: &mut Linker<T>,
     runtime: fn(&mut T) -> &mut Runtime,
 ) -> Result<()> {
+    simple::link(linker)?;
+    linker.func_wrap(
+        MODULE,
+        Import::ZoneInfoText.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, release: i32, chars: GuestArray| {
+            let zone = state(&caller, &handle)?;
+            let zone = zone.lock().unwrap();
+            let id = String::from_utf16_lossy(&zone.id);
+            let raw = zone.raw_offset();
+            let key = format!("zone/{}", zone.profile_id.unwrap_or(&id));
+            let details = super::locale::description_data(release, [""; 4], &key)?
+                .unwrap_or("dstSavings=0,useDaylight=false,transitions=0,lastRule=null]")
+                .replace("{offset}", &raw.to_string()).replace("{id}", &id);
+            let text = format!("sun.util.calendar.ZoneInfo[id=\"{id}\",offset={raw},{details}");
+            char_array(&mut caller, &chars, text.encode_utf16())
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
+        Import::LegacyZoneOffsetName.name(),
+        |mut caller: Caller<'_, T>, chars: GuestArray, offset: i32| {
+            let name = custom_id(offset / 60_000 * 60, false);
+            char_array(&mut caller, &chars, name.encode_utf16())
+        },
+    )?;
     linker.func_wrap(
         MODULE,
         Import::LegacyZoneIds.name(),
@@ -348,10 +396,11 @@ pub(super) fn link<T: 'static>(
                 }
                 lookup(&text)
             };
-            if value.profile_raw.is_none() && !entries.is_empty() {
+            if !value.is_simple() && value.profile_raw.is_none() && !entries.is_empty() {
                 let id = String::from_utf16_lossy(&value.id);
                 if let Ok(i) = entries.binary_search_by_key(&id.as_str(), |e| e.id) {
                     value.profile_raw = Some(entries[i].raw);
+                    value.profile_id = Some(entries[i].id);
                 }
             }
             let id = char_array(&mut caller, &input, value.id.iter().copied())?;
@@ -393,6 +442,8 @@ pub(super) fn link<T: 'static>(
             let zone = state(&caller, &handle)?;
             let mut zone = zone.lock().unwrap();
             Ok(match operation {
+                abi::IS_SIMPLE => i32::from(zone.is_simple()),
+                abi::SIMPLE_HASH => zone.simple.as_ref().context("expected SimpleTimeZone")?.hash(&zone, value),
                 abi::RAW => zone.raw_offset(),
                 abi::SET_RAW => {
                     let raw = zone.raw_offset().wrapping_sub(zone.adjustment);
@@ -464,23 +515,39 @@ pub(super) fn link<T: 'static>(
                 1 => i64::from(year),
                 _ => return Ok((0, 1)),
             };
+            let zone = state(&caller, &handle)?;
+            let zone = zone.lock().unwrap();
+            let raw = if zone.is_simple() {
+                zone.raw_offset()
+            } else {
+                zone.raw_offset().wrapping_sub(zone.adjustment)
+            };
+            let year = match year {
+                y if zone.is_simple() && y >= 292278994 => 2800 + y % 2800,
+                y if zone.is_simple() && y <= -292269054 => y.rem_euclid(28),
+                y => y,
+            };
             if !(0..12).contains(&month)
                 || !(1..=7).contains(&weekday)
                 || !(0..DAY_MILLIS as i32).contains(&millis)
-                || !(1..=calendar::civil::month_length(year, i64::from(month + 1), true) as i32)
-                    .contains(&day)
             {
                 return Ok((0, 1));
             }
-            let days =
-                calendar::civil::on_calendar(year, i64::from(month + 1), i64::from(day), true);
-            let zone = state(&caller, &handle)?;
-            let zone = zone.lock().unwrap();
-            let raw = zone.raw_offset().wrapping_sub(zone.adjustment);
-            let instant = days
-                .wrapping_mul(DAY_MILLIS)
-                .wrapping_add(i64::from(millis))
-                .wrapping_sub(i64::from(raw));
+            let month = i64::from(month + 1);
+            let instant = |gregorian| {
+                calendar::civil::on_calendar(year, month, i64::from(day), gregorian)
+                    .wrapping_mul(DAY_MILLIS)
+                    .wrapping_add(i64::from(millis))
+                    .wrapping_sub(i64::from(raw))
+            };
+            let gregorian = !zone.is_simple() || instant(true) >= calendar::civil::CUTOVER * DAY_MILLIS;
+            if !(1..=calendar::civil::month_length(year, month, gregorian) as i32).contains(&day) {
+                return Ok((0, 1));
+            }
+            if era == 0 && zone.is_simple() {
+                return Ok((raw, 0));
+            }
+            let instant = instant(gregorian);
             let [raw, dst] = zone.offsets(instant);
             Ok(((raw + dst) as i32, 0))
         },

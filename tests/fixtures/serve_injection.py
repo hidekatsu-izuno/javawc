@@ -1,6 +1,6 @@
 import http.client, os, re, subprocess, sys, tempfile, time
 with tempfile.TemporaryFile() as log:
-    server = subprocess.Popen([sys.argv[1], "serve", "--addr", "127.0.0.1:0", sys.argv[2]],
+    server = subprocess.Popen([sys.argv[1], "serve", "--listen", "127.0.0.1:0", sys.argv[2]],
                               stdout=log, stderr=subprocess.STDOUT)
     try:
         deadline = time.monotonic() + float(os.environ.get("JAVAWC_STARTUP_TIMEOUT", "30"))

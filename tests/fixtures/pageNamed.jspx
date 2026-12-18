@@ -1,0 +1,8 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:app="urn:javawc:mapped" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <app:greet>
+    <jsp:attribute name="text" trim="false"><jsp:text> ${param.q} </jsp:text></jsp:attribute>
+  </app:greet>
+  <app:repeat><jsp:body><jsp:text>[${result}]</jsp:text></jsp:body></app:repeat>
+</jsp:root>

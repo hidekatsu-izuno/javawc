@@ -1,4 +1,4 @@
-//! JVM frem/drem via exact integer reduction of binary significands.
+//! Checked integer remainder and exact reduction of binary significands for frem/drem.
 use super::{BlockType, Body, Signature, ValType, Value, W};
 
 pub(super) fn emit(kind: Value) -> (Signature, Body) {
@@ -184,5 +184,20 @@ pub(super) fn emit(kind: Value) -> (Signature, Body) {
             result: Some(kind),
         },
         Body::new([ValType::I64; 5], code),
+    )
+}
+
+// Evaluate both operands exactly once. Wasm traps on a zero divisor,
+// whereas Java code can catch the arithmetic exception.
+pub(super) fn checked_long(error: u32) -> (Signature, Body) {
+    let mut code = vec![W::LocalGet(1), W::I64Eqz, W::If(BlockType::Empty)];
+    code.extend(super::exceptions::throw_new(error));
+    code.extend([W::End, W::LocalGet(0), W::LocalGet(1), W::I64RemS, W::End]);
+    (
+        Signature {
+            params: vec![Value::Long, Value::Long],
+            result: Some(Value::Long),
+        },
+        Body::new([], code),
     )
 }

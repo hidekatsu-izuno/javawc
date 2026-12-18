@@ -285,7 +285,7 @@ fn initialize<R: Read + Seek>(
         code.push(W::I32Const(8));
     }
     code.push(W::LocalSet(feature_number));
-    same_property(class, ENABLE_MR, "force", linker, code)?;
+    same_property("force", linker, code)?;
     code.extend([
         W::Call(runtime),
         W::LocalTee(selected),
@@ -322,7 +322,7 @@ pub(in crate::wasm::bytecode) fn url_version<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
     code.push(W::LocalGet(runtime_flag));
-    same_property(caller, ENABLE_MR, "force", linker, code)?;
+    same_property("force", linker, code)?;
     code.extend([
         W::I32Or,
         W::If(BlockType::Result(PAYLOAD)),
@@ -364,13 +364,6 @@ fn version<R: Read + Seek>(
     )?;
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
     if runtime {
-        let read = static_call(
-            class,
-            Builtin::System,
-            "getProperty",
-            "(Ljava/lang/String;)Ljava/lang/String;",
-            linker,
-        )?;
         let parse_int = static_call(
             class,
             Builtin::Wrapper(Primitive::Int),
@@ -379,9 +372,8 @@ fn version<R: Read + Seek>(
             linker,
         )?;
         let target = i32::from(linker.classes.target_release());
+        standard::startup_property(JAR_VERSION, linker, code)?;
         code.extend([
-            W::Call(word(JAR_VERSION, linker)),
-            W::Call(read),
             W::LocalTee(0),
             W::RefIsNull,
             W::If(BlockType::Result(ValType::I32)),
@@ -438,7 +430,7 @@ fn multi_release<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    same_property(class, ENABLE_MR, "false", linker, code)?;
+    same_property("false", linker, code)?;
     code.extend([W::If(BlockType::Empty), W::I32Const(0), W::Return, W::End]);
     // The final JarFile method inspects the containing deployment.
     if linker.classes.separate_application_loader() {
@@ -538,27 +530,17 @@ fn multi_release<R: Read + Seek>(
     Ok(vec![ValType::I32, PAYLOAD, PAYLOAD])
 }
 
+// The launcher opens the application JAR before main. JarFile therefore
+// captures its version and enablement before any application property writes.
 fn same_property<R: Read + Seek>(
-    class: u32,
-    key: &str,
     expected: &str,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let property = static_call(
-        class,
-        Builtin::System,
-        "getProperty",
-        "(Ljava/lang/String;)Ljava/lang/String;",
-        linker,
-    )?;
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", linker)?;
-    code.extend([
-        W::Call(word(expected, linker)),
-        W::Call(word(key, linker)),
-        W::Call(property),
-        W::Call(equals),
-    ]);
+    code.push(W::Call(word(expected, linker)));
+    standard::startup_property(ENABLE_MR, linker, code)?;
+    code.push(W::Call(equals));
     Ok(())
 }
 

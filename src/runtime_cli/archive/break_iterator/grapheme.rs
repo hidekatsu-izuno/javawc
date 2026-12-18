@@ -48,6 +48,13 @@ impl Grapheme {
         self.scan(text, start, &mut None)
     }
 
+    // Java 11 regex boundaries use just the two adjacent code points.
+    pub fn pair_boundary(&self, left: u32, right: u32) -> bool {
+        let row = usize::from(self.flags(left) & 15);
+        let column = usize::from(self.flags(right) & 15);
+        self.rules[row * self.types + column] != 0
+    }
+
     fn scan(&self, text: &[u16], start: usize, lookahead: &mut Option<(u8, usize)>) -> usize {
         // BreakIterator walks adjacent clusters. The regex engine can start at
         // arbitrary positions, so its single-step calls carry no lookahead.

@@ -55,7 +55,7 @@ pub(super) fn parse<R: Read + Seek>(
     finish(READER, 1, SINK, 14, ERROR, l, c)
 }
 
-fn start<R: Read + Seek>(local: u32, validating: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+pub(super) fn start<R: Read + Seek>(local: u32, validating: bool, l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
     let sink = instance(SchemaEventSink, l);
     let event = l.import(Import::XmlSchemaEvent);
     c.extend([

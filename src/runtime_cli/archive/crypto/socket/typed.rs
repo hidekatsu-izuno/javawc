@@ -7,6 +7,85 @@ use javawc::wasm::archive_runtime::http_layout;
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         abi::MODULE,
+        Import::SocketOpenDatagram.name(),
+        |mut caller: Caller<'_, T>, address: Rooted<StructRef>, port: i32| {
+            let Ok(port) = u16::try_from(port) else {
+                return Ok((op::ARGUMENT, None));
+            };
+            let mut peer = socket_address(&mut caller, &address)?;
+            peer.set_port(port);
+            let object = address.to_owned_rooted(&mut caller)?;
+            let result = in_tokio(async {
+                let local = if peer.is_ipv4() {
+                    SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+                } else {
+                    SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+                };
+                let udp = tokio::net::UdpSocket::bind(local)
+                    .await
+                    .map_err(|_| op::BIND)?;
+                udp.connect(peer).await.map_err(|_| op::CONNECT)?;
+                let local = udp.local_addr().map_err(io_status)?;
+                let socket = Socket::new(Configuration {
+                    tls: None,
+                    client: true,
+                });
+                *socket.endpoints.lock().expect("socket addresses") = Some(Endpoints {
+                    host: peer.ip().to_string(),
+                    peer_name: None,
+                    peer_object: Some(Arc::new(object)),
+                    peer,
+                    local,
+                    tcp: Some(Arc::new(Transport::datagram(udp))),
+                });
+                *socket.phase.lock().await = Phase::Connected(Vec::new());
+                Ok::<_, i32>(Endpoint::Socket(Arc::new(socket)))
+            });
+            match result {
+                Ok(endpoint) => Ok((0, Some(ExternRef::new(&mut caller, endpoint)?))),
+                Err(status) => Ok((status, None)),
+            }
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
+        Import::SocketBindAddress.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, local: Option<Rooted<StructRef>>, port: i32| {
+            let Ok(port) = u16::try_from(port) else {
+                return Ok(op::ARGUMENT);
+            };
+            let mut address = match local {
+                Some(addr) => socket_address(&mut caller, &addr)?,
+                None => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            };
+            address.set_port(port);
+            let socket = endpoint(&caller, &handle)?.socket()?;
+            let result = in_tokio(async {
+                let mut phase = socket.phase.lock().await;
+                if socket.common.is_closed() {
+                    return Err(op::CLOSED);
+                }
+                if !matches!(*phase, Phase::Fresh) {
+                    return Err(op::BIND);
+                }
+                let tcp = socket
+                    .common
+                    .tcp_options
+                    .lock()
+                    .expect("TCP options")
+                    .open(address, false)
+                    .map_err(io_status)?;
+                tcp.bind(address).map_err(|_| op::BIND)?;
+                let assigned = tcp.local_addr().map_err(io_status)?;
+                socket.bound.set(assigned).map_err(|_| op::BIND)?;
+                *phase = Phase::Bound(tcp);
+                Ok(())
+            });
+            Ok(result.err().unwrap_or_default())
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::SocketConnectAddress.name(),
         |mut caller: Caller<'_, T>,
          handle: Handle,
@@ -58,8 +137,13 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             let socket = endpoint(&caller, &handle)?.socket()?;
             let result = in_tokio(socket.common.waiting(timeout, async {
                 let mut phase = socket.phase.lock().await;
-                if !matches!(*phase, Phase::Fresh) {
+                if !matches!(*phase, Phase::Fresh | Phase::Bound(_)) {
                     return Err(op::CONNECT);
+                }
+                if let Some(proxy) = socket.proxy.get() {
+                    return proxy
+                        .connect(socket, &mut phase, &name, port, Some((peer, object)))
+                        .await;
                 }
                 socket
                     .connect_candidates(
@@ -93,7 +177,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     Ok(())
 }
 
-fn socket_address<T>(
+pub(super) fn socket_address<T>(
     caller: &mut Caller<'_, T>,
     address: &Rooted<StructRef>,
 ) -> Result<SocketAddr> {

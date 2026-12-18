@@ -267,7 +267,9 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
     let mut max_locales = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--addr") => addr = Some(args.next().ok_or("--addr requires an address")?),
+            Some(option) if runtime_cli::is_listen_option(option) => {
+                runtime_cli::parse_listen(option, &mut args, &mut addr)?;
+            }
             Some("--max-locales") if max_locales.is_none() => {
                 max_locales = Some(runtime_cli::parse_max_locales(args.next())?);
             }
@@ -285,7 +287,7 @@ fn serve(app: &'static Application) -> Result<ExitCode, String> {
             }
             Some("--help" | "-h") => {
                 println!(
-                    "Usage: <server> [--addr ADDRESS] [--context-path PATH] [--max-locales COUNT]"
+                    "Usage: <server> [--listen ADDRESS] [--context-path PATH] [--max-locales COUNT]"
                 );
                 return Ok(ExitCode::SUCCESS);
             }

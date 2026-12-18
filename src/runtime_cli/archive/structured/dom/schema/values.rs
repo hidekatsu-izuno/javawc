@@ -28,7 +28,7 @@ fn builtin(local: &str) -> WhiteSpace {
     }
 }
 
-fn simple(ty: Option<&TypeDef>) -> Option<&SimpleType> {
+pub(super) fn simple(ty: Option<&TypeDef>) -> Option<&SimpleType> {
     match ty {
         Some(TypeDef::Simple(s)) => Some(s),
         _ => None,
@@ -57,7 +57,7 @@ fn mode<'a>(schema: &'a Schema, n: &NsName, mut ty: Option<&'a SimpleType>) -> W
     WhiteSpace::Preserve
 }
 
-fn accepts(schema: &Schema, n: &NsName, ty: Option<&SimpleType>, value: &str) -> bool {
+pub(super) fn accepts(schema: &Schema, n: &NsName, ty: Option<&SimpleType>, value: &str) -> bool {
     let primitive = if n.namespace_uri.as_ref() == XSD {
         PrimitiveKind::from_type_name(&n.local_name)
     } else {

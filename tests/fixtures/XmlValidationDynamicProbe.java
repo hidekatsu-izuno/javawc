@@ -40,9 +40,38 @@ public class XmlValidationDynamicProbe implements LSResourceResolver {
             System.out.println(e.getMessage());
         }
     }
+    static void handler(SchemaFactory f, LSResourceResolver resolver) throws Exception {
+        ValidatorHandler h = f.newSchema().newValidatorHandler();
+        h.setResourceResolver(resolver);
+        String xsi = XMLConstants.W3C_XML_SCHEMA_INSTANCE_NS_URI;
+        org.xml.sax.helpers.AttributesImpl attrs = new org.xml.sax.helpers.AttributesImpl();
+        attrs.addAttribute(xsi, "schemaLocation", "i:schemaLocation", "CDATA", "urn:handler main.xsd");
+        for (String value : new String[] {"23", "xx", "8"}) {
+            org.xml.sax.helpers.LocatorImpl locator = new org.xml.sax.helpers.LocatorImpl();
+            locator.setSystemId("file:/doc/events.xml");
+            locator.setLineNumber(12);
+            h.setDocumentLocator(locator);
+            h.startDocument();
+            h.startPrefixMapping("i", xsi);
+            h.startPrefixMapping("p", "urn:handler");
+            h.startElement("urn:handler", "n", "p:n", attrs);
+            h.characters(value.toCharArray(), 0, value.length());
+            try {
+                h.endElement("urn:handler", "n", "p:n");
+                h.endPrefixMapping("p");
+                h.endPrefixMapping("i");
+                h.endDocument();
+                System.out.println("handler valid");
+            } catch (SAXParseException e) {
+                System.out.println("handler invalid " + e.getSystemId() + " " + e.getLineNumber());
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         SchemaFactory f = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
         XmlValidationDynamicProbe h = new XmlValidationDynamicProbe();
+        handler(f, h);
         Schema schema = f.newSchema();
         Validator v = schema.newValidator();
         v.setResourceResolver(h);

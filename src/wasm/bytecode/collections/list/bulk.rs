@@ -22,7 +22,12 @@ impl Operation {
     ) -> Result<Body> {
         code.extend([W::LocalGet(0), W::LocalGet(1), W::I32Const(0)]);
         code.extend(get(class, SIZE, 0));
-        code.push(W::Call(linker.list_helper(Helper::Range(self))));
+        let helper = if linker.classes.builtin(class) == Some(Builtin::Collections(Vector)) {
+            Helper::VectorRange(self)
+        } else {
+            Helper::Range(self)
+        };
+        code.push(W::Call(linker.list_helper(helper)));
         if self != Self::ForEach {
             increment(class, MOD_COUNT, 0, &mut code);
         }
@@ -218,4 +223,161 @@ fn check_modification<R: Read + Seek>(
         linker.exception(Builtin::ConcurrentModificationException),
     ));
     code.push(W::End);
+}
+
+pub(super) fn remove_range<R: Read + Seek>(
+    class: u32,
+    vector: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    if !vector && linker.classes.target_release() >= 11 {
+        code.extend([
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::I32GtS,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::IndexOutOfBoundsException),
+        ));
+        code.push(W::End);
+    }
+    increment(class, MOD_COUNT, 0, &mut code);
+    code.extend([W::LocalGet(1), W::LocalGet(2), W::I32GtU, W::LocalGet(2)]);
+    code.extend(get(class, SIZE, 0));
+    code.extend([W::I32GtU, W::I32Or, W::If(BlockType::Empty)]);
+    code.extend(exceptions::throw_new(
+        linker.exception(Builtin::ArrayIndexOutOfBoundsException),
+    ));
+    code.extend([W::End, W::LocalGet(0)]);
+    code.extend(get(class, ELEMENTS, 0));
+    code.extend([
+        W::LocalGet(1),
+        W::LocalGet(2),
+        W::Call(linker.list_helper(if vector {
+            Helper::VectorCloseGap
+        } else {
+            Helper::CloseGap
+        })),
+        W::End,
+    ]);
+    Ok(Body::new([], code))
+}
+
+// ArrayList compares its own backing array even if a subclass overrides iterator().
+pub(super) fn compare<R: Read + Seek>(
+    class: u32,
+    equals: bool,
+    linker: &mut Linker<R>,
+    mut code: Vec<W<'static>>,
+) -> Result<Body> {
+    const STORAGE: u32 = 2;
+    const OTHER: u32 = 3;
+    const EXPECTED: u32 = 4;
+    const END: u32 = 5;
+    const INDEX: u32 = 6;
+    const RESULT: u32 = 7;
+    if equals {
+        code.extend([
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::RefEq,
+            W::If(BlockType::Empty),
+            W::I32Const(1),
+            W::Return,
+            W::End,
+            W::LocalGet(1),
+        ]);
+        let list = linker.classes.load_builtin(Builtin::Collections(List));
+        linker.type_test(list, &mut code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::I32Const(0),
+            W::Return,
+            W::End,
+        ]);
+    }
+    code.extend(get(class, MOD_COUNT, 0));
+    code.push(W::LocalSet(EXPECTED));
+    code.extend(get(class, ELEMENTS, 0));
+    code.push(W::LocalSet(STORAGE));
+    code.extend(get(class, SIZE, 0));
+    code.extend([W::LocalSet(END), W::I32Const(1), W::LocalSet(RESULT)]);
+    let array = arrays(linker)?;
+    if equals {
+        code.extend([
+            W::LocalGet(1),
+            W::Call(call(linker, List, "iterator", ITERATOR)?),
+            W::LocalSet(OTHER),
+        ]);
+    }
+    code.extend([
+        W::Block(BlockType::Empty),
+        W::Loop(BlockType::Empty),
+        W::LocalGet(INDEX),
+        W::LocalGet(END),
+        W::I32GeS,
+        W::BrIf(1),
+    ]);
+    if equals {
+        code.extend([
+            W::LocalGet(OTHER),
+            W::Call(call(linker, Iterator, "hasNext", "()Z")?),
+            W::LocalTee(RESULT),
+            W::I32Eqz,
+            W::BrIf(1),
+        ]);
+    }
+    code.extend([
+        W::LocalGet(STORAGE),
+        cast(array),
+        W::LocalGet(INDEX),
+        W::ArrayGet(array),
+    ]);
+    if equals {
+        code.extend([
+            W::LocalGet(OTHER),
+            W::Call(call(linker, Iterator, "next", ELEMENT)?),
+            W::Call(super::super::map::objects_equal(class, linker)?),
+            W::LocalTee(RESULT),
+            W::I32Eqz,
+            W::BrIf(1),
+        ]);
+    } else {
+        code.extend([
+            W::LocalSet(OTHER),
+            W::LocalGet(RESULT),
+            W::I32Const(31),
+            W::I32Mul,
+        ]);
+        super::super::map::raw_hash(OTHER, linker, &mut code)?;
+        code.extend([W::I32Add, W::LocalSet(RESULT)]);
+    }
+    code.extend([
+        W::LocalGet(INDEX),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INDEX),
+        W::Br(0),
+        W::End,
+        W::End,
+    ]);
+    if equals {
+        code.extend([
+            W::LocalGet(RESULT),
+            W::If(BlockType::Empty),
+            W::LocalGet(OTHER),
+            W::Call(call(linker, Iterator, "hasNext", "()Z")?),
+            W::I32Eqz,
+            W::LocalSet(RESULT),
+            W::End,
+        ]);
+    }
+    check_modification(class, 0, EXPECTED, linker, &mut code);
+    code.extend([W::LocalGet(RESULT), W::End]);
+    let mut locals = vec![PAYLOAD; if equals { 2 } else { 3 }];
+    locals.extend([ValType::I32; 4]);
+    Ok(Body::new(locals, code))
 }

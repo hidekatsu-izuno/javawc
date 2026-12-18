@@ -1,0 +1,44 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <bean class="ValidationMappingContainerProbe$Order">
+    <class>
+      <group-sequence>
+        <value>ValidationMappingContainerProbe$Order</value>
+        <value>ValidationMappingContainerProbe$Later</value>
+      </group-sequence>
+    </class>
+    <field name="items">
+      <container-element-type type-argument-index="0">
+        <constraint annotation="jakarta.validation.constraints.NotBlank"/>
+      </container-element-type>
+      <container-element-type type-argument-index="1">
+        <container-element-type>
+          <constraint annotation="jakarta.validation.constraints.Positive"/>
+        </container-element-type>
+      </container-element-type>
+    </field>
+    <field name="child">
+      <valid/>
+      <convert-group to="ValidationMappingContainerProbe$Later"/>
+    </field>
+    <field name="code">
+      <constraint annotation="jakarta.validation.constraints.Pattern">
+        <groups><value>ValidationMappingContainerProbe$Later</value></groups>
+        <element name="regexp">ABC</element>
+        <element name="flags"><value>CASE_INSENSITIVE</value></element>
+      </constraint>
+    </field>
+    <method name="update">
+      <parameter type="java.util.List">
+        <container-element-type>
+          <constraint annotation="jakarta.validation.constraints.NotEmpty"/>
+        </container-element-type>
+      </parameter>
+      <return-value>
+        <container-element-type>
+          <constraint annotation="jakarta.validation.constraints.NotNull"/>
+        </container-element-type>
+      </return-value>
+    </method>
+  </bean>
+</constraint-mappings>

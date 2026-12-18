@@ -19,6 +19,11 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          position: i64,
          count: i64,
          from: i32| {
+            if super::Standard::number(&caller, &receiver)?.is_some()
+                || super::Standard::number(&caller, &peer)?.is_some()
+            {
+                return Ok(abi::TRANSFER_FALLBACK);
+            }
             let receiver = channel(&caller, &receiver)?;
             let peer = channel(&caller, &peer)?;
             if Arc::ptr_eq(receiver, peer) {

@@ -63,6 +63,7 @@ pub(super) enum Method {
     Roots,
     ToPath,
     ToUri,
+    ToUrl,
     FromUri,
     ResolveFile(bool),
     CanonicalPath,
@@ -229,6 +230,7 @@ impl Method {
         ),
         ("listRoots", FILE_ARRAY, Self::Roots),
         ("toPath", "()Ljava/nio/file/Path;", Self::ToPath),
+        ("toURL", "()Ljava/net/URL;", Self::ToUrl),
         ("toURI", "()Ljava/net/URI;", Self::ToUri),
         (
             "createTempFile",
@@ -349,6 +351,7 @@ impl Method {
                 code.extend([W::End, W::LocalGet(1)]);
                 locals.push(PAYLOAD);
             }
+            Self::ToUrl => locals = uri::to_url(&layout, linker, &mut code)?,
             Self::ToUri => locals = uri::from_file(&layout, linker, &mut code)?,
             Self::FromUri => locals = uri::to_file(&layout, linker, &mut code)?,
             Self::Text(operation, file) => {

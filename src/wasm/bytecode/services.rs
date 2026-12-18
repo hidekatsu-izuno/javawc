@@ -1,6 +1,7 @@
 //! Service discovery and per-loader provider caches.
 
 mod catalogue;
+pub(super) mod mounted;
 
 pub(super) use catalogue::{Catalogue, Helper};
 
@@ -31,6 +32,10 @@ const GENERATION: u32 = 4;
 const DESCRIPTORS: u32 = 5;
 const DESCRIPTOR_POSITION: u32 = 6;
 const SERVICE: u32 = 7;
+const SOURCE: u32 = 8;
+const NAMES: u32 = 9;
+const CONFIGS: u32 = 10;
+const SEEN: u32 = 11;
 
 const OWNER: u32 = 0;
 const CURSOR: u32 = 1;
@@ -46,6 +51,8 @@ const CLASS_ID: u32 = 3;
 const ITERATOR: &str = "()Ljava/util/Iterator;";
 const ELEMENT: &str = "()Ljava/lang/Object;";
 const BOOT_LAYER: u8 = 4;
+const PLATFORM_MODULES: u8 = 5;
+const BOOTSTRAP_MODULES: u8 = 6;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Class {
@@ -85,6 +92,10 @@ impl Class {
                 ValType::I32,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
+                PAYLOAD,
                 PAYLOAD,
             ],
             Self::Iterator | Self::ProviderIterator => &[PAYLOAD, ValType::I32, ValType::I32],
@@ -231,6 +242,9 @@ impl Method {
                         set(class, DESCRIPTOR_POSITION),
                     ]);
                 }
+                for slot in [NAMES, CONFIGS, SEEN] {
+                    code.extend([W::LocalGet(0), cast(class), W::RefNull(NULL_REF), set(class, slot)]);
+                }
                 for field in [POSITION, GENERATION] {
                     code.extend([W::LocalGet(0), cast(class)]);
                     if field == POSITION {
@@ -286,7 +300,12 @@ impl Method {
             }
             Self::ProviderGet => {
                 code.extend(get(class, PROVIDER_ID, 0));
-                code.push(W::Call(linker.service_helper(Helper::Instantiate)));
+                code.extend([W::I32Const(-1), W::I32Eq, W::If(BlockType::Result(PAYLOAD))]);
+                code.extend(get(class, PROVIDER_TYPE, 0));
+                code.extend(get(class, PROVIDER_SERVICE, 0));
+                code.extend([W::Call(linker.service_helper(Helper::Construct)), W::Else]);
+                code.extend(get(class, PROVIDER_ID, 0));
+                code.extend([W::Call(linker.service_helper(Helper::Instantiate)), W::End]);
                 Vec::new()
             }
             Self::ProviderEquals => {
@@ -379,12 +398,13 @@ pub(super) fn module_loader<R: Read + Seek>(
     code.extend(get(mirror, CLASS_NAME, scratch));
     code.extend(get(mirror, CLASS_ID, scratch));
     code.push(W::I32Const(i32::from(SYSTEM)));
-    finish_loader(scratch, class, linker, code);
+    finish_loader(scratch, class, None, linker, code);
 }
 
 fn finish_loader<R: Read + Seek>(
     service: u32,
     class: u32,
+    source: Option<u32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) {
@@ -401,6 +421,10 @@ fn finish_loader<R: Read + Seek>(
         },
         W::I32Const(0),
         W::LocalGet(service),
+        source.map_or(W::RefNull(NULL_REF), W::LocalGet),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::StructNew(class),
     ]);
 }
@@ -526,16 +550,69 @@ fn load<R: Read + Seek>(
                 W::I32Const(i32::from(SYSTEM)),
                 W::Else,
             ]);
+            if linker.classes.target_release() >= 9 {
+                let url = linker.classes.load_builtin(Builtin::UrlClassLoader);
+                code.extend([
+                    W::LocalGet(scratch),
+                    W::RefTestNonNull(HeapType::Concrete(url)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                module_scope(loader, scratch, scratch + 1, code);
+                code.push(W::Else);
+            }
             code.extend(get(loader, 0, scratch));
+            if linker.classes.target_release() >= 9 {
+                code.push(W::End);
+            }
             code.push(W::End);
         }
     }
-    finish_loader(service, class, linker, code);
-    if caller.is_some() || matches!(choice, LoaderChoice::Context | LoaderChoice::Explicit) {
+    let source = matches!(choice, LoaderChoice::Context | LoaderChoice::Explicit).then_some(scratch);
+    finish_loader(service, class, source, linker, code);
+    if source.is_some() && linker.classes.target_release() >= 9 {
+        Ok(vec![PAYLOAD; 2])
+    } else if caller.is_some() || source.is_some() {
         Ok(vec![PAYLOAD])
     } else {
         Ok(vec![])
     }
+}
+
+// A URL loader obtains classpath resources through getResources, including
+// parent resources. Only prepend providers declared in visible named modules.
+fn module_scope(loader: u32, source: u32, parent: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::LocalGet(source),
+        W::LocalSet(parent),
+        W::Block(BlockType::Result(ValType::I32)),
+        W::Loop(BlockType::Empty),
+    ]);
+    code.extend(get(loader, super::resource::LOADER_PARENT, parent));
+    code.extend([
+        W::LocalSet(parent),
+        W::I32Const(i32::from(BOOTSTRAP_MODULES)),
+        W::LocalGet(parent),
+        W::RefIsNull,
+        W::BrIf(1),
+        W::Drop,
+    ]);
+    code.extend(get(loader, 0, parent));
+    code.extend([
+        W::I32Eqz,
+        W::BrIf(0),
+        W::I32Const(i32::from(PLATFORM_MODULES)),
+        W::I32Const(i32::from(BOOT_LAYER)),
+    ]);
+    code.extend(get(loader, 0, parent));
+    code.extend([
+        W::I32Const(i32::from(PLATFORM)),
+        W::I32Eq,
+        W::Select,
+        W::Br(1),
+        W::End,
+        W::Unreachable,
+        W::End,
+    ]);
 }
 
 fn throw_service_error<R: Read + Seek>(
@@ -574,6 +651,7 @@ fn iterator<R: Read + Seek>(
     const INDEX: u32 = 2;
     const RESULT: u32 = 3;
     const DESCRIPTOR_ID: u32 = 4;
+    const LINKED_COUNT: u32 = 5;
 
     let descriptors = linker.classes.builtin(class) == Some(Builtin::Services(ProviderIterator));
     let (cache, position) = if descriptors {
@@ -604,9 +682,9 @@ fn iterator<R: Read + Seek>(
             W::I32Const(1),
             W::Else,
         ]);
-        pending(loader, position, array, LOADER, code);
+        pending(loader, position, array, LOADER, LINKED_COUNT, linker, code);
         code.push(W::End);
-        return Ok(vec![PAYLOAD, ValType::I32]);
+        return Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32]);
     }
 
     code.push(W::If(BlockType::Result(PAYLOAD)));
@@ -616,7 +694,7 @@ fn iterator<R: Read + Seek>(
         W::Call(cache_method(linker, "get", "(I)Ljava/lang/Object;")?),
     ]);
     code.push(W::Else);
-    pending(loader, position, array, LOADER, code);
+    pending(loader, position, array, LOADER, LINKED_COUNT, linker, code);
     code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(
         linker.exception(Builtin::NoSuchElementException),
@@ -624,6 +702,10 @@ fn iterator<R: Read + Seek>(
     code.extend([W::End, W::LocalGet(LOADER), cast(loader)]);
     code.extend(get(loader, position, LOADER));
     code.extend([W::I32Const(1), W::I32Add, set(loader, position)]);
+    // Descriptor and instance iterators can be in different parts of the
+    // sequence. Each uses its own position, independent of discovery state.
+    code.extend(get(loader, position, LOADER));
+    code.extend([W::LocalGet(LINKED_COUNT), W::I32LeU, W::If(BlockType::Result(PAYLOAD))]);
     code.extend(get(loader, PROVIDERS, LOADER));
     code.push(cast(array));
     code.extend(get(loader, position, LOADER));
@@ -640,6 +722,34 @@ fn iterator<R: Read + Seek>(
     } else {
         code.push(W::Call(linker.service_helper(Helper::Instantiate)));
     }
+    code.push(W::Else);
+    if descriptors {
+        code.push(W::I32Const(-1));
+        code.extend(get(loader, SERVICE, LOADER));
+    }
+    code.push(W::LocalGet(LOADER));
+    code.extend(get(loader, position, LOADER));
+    code.extend([
+        W::I32Const(1),
+        W::I32Sub,
+        W::LocalGet(LINKED_COUNT),
+        W::I32Sub,
+        W::Call(linker.service_helper(Helper::Resolve)),
+        W::LocalTee(RESULT),
+        W::RefTestNonNull(HeapType::Concrete(linker.exception(Builtin::ServiceConfigurationError))),
+        W::If(BlockType::Empty),
+        W::LocalGet(RESULT),
+        W::Throw(exceptions::TAG),
+        W::End,
+        W::LocalGet(RESULT),
+    ]);
+    if descriptors {
+        code.push(W::StructNew(linker.builtin_instance(Builtin::Services(Provider))));
+    } else {
+        code.extend(get(loader, SERVICE, LOADER));
+        code.push(W::Call(linker.service_helper(Helper::Construct)));
+    }
+    code.push(W::End);
     code.push(W::LocalSet(RESULT));
     code.extend(get(loader, cache, LOADER));
     code.extend([
@@ -655,16 +765,37 @@ fn iterator<R: Read + Seek>(
         W::I32Add,
         set(class, CURSOR),
     ]);
-    let locals = [PAYLOAD, ValType::I32, PAYLOAD]
-        .into_iter()
-        .chain(descriptors.then_some(ValType::I32));
-    Ok(locals.collect())
+    Ok(vec![PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32])
 }
 
-fn pending(loader: u32, position: u32, array: u32, local: u32, code: &mut Vec<W<'static>>) {
+fn pending<R: Read + Seek>(
+    loader: u32,
+    position: u32,
+    array: u32,
+    local: u32,
+    count: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     code.extend(get(loader, position, local));
     code.extend(get(loader, PROVIDERS, local));
-    code.extend([cast(array), W::ArrayLen, W::I32LtU]);
+    code.extend([
+        cast(array),
+        W::ArrayLen,
+        W::LocalTee(count),
+        W::I32LtU,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+        W::LocalGet(local),
+    ]);
+    code.extend(get(loader, position, local));
+    code.extend([
+        W::LocalGet(count),
+        W::I32Sub,
+        W::Call(linker.service_helper(Helper::Discover)),
+        W::End,
+    ]);
 }
 
 fn cache_method<R: Read + Seek>(

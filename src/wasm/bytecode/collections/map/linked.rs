@@ -2,7 +2,7 @@
 
 use super::*;
 mod sequence;
-pub(super) use sequence::{delegate, end_entry, position, reverse, reverse_view, traverse};
+pub(super) use sequence::{delegate, end_entry, position, reverse, reverse_view};
 
 const HEAD: u32 = super::FIELDS.len() as u32;
 const TAIL: u32 = HEAD + 1;

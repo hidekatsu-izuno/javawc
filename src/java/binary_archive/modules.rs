@@ -212,9 +212,12 @@ impl<R: Read + Seek> BinaryArchive<R> {
                 path,
                 bytes,
             } = jar?;
-            let mut archive =
-                BinaryArchive::open_class_path(Cursor::new(Bytes::from(bytes)), target)
-                    .with_context(|| path.clone())?;
+            let mut archive = BinaryArchive::from_class_path(
+                zip::ZipArchive::new(Cursor::new(Bytes::from(bytes)))?,
+                target,
+                self.jar_view,
+            )
+            .with_context(|| path.clone())?;
             let file = Path::new(&path)
                 .file_name()
                 .context("missing module JAR name")?

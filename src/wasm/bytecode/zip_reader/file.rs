@@ -31,8 +31,8 @@ const ZIP: Builtin = Builtin::ZipReader(Class::File);
 const ZIP_ERROR: Builtin = Builtin::ZipReader(Class::Error);
 
 const NAME: u32 = 0;
-const HANDLE: u32 = 1;
-const COUNT: u32 = 2;
+pub(in crate::wasm::bytecode) const HANDLE: u32 = 1;
+pub(in crate::wasm::bytecode) const COUNT: u32 = 2;
 const ZIP_FILE: u32 = 0;
 const NEXT: u32 = 1;
 const STREAM_HANDLE: u32 = 0;
@@ -245,32 +245,19 @@ impl Method {
                         W::End,
                     ]);
                 }
-                zip_handle(class, 0, code);
                 if stream {
-                    let entry = linker
-                        .classes
-                        .load_builtin(Builtin::ZipReader(Class::Entry));
-                    field(entry, entry::NAME, 1, code);
+                    stream_index(class, linker, code)?;
                 } else {
+                    zip_handle(class, 0, code);
                     code.push(W::LocalGet(1));
-                }
-                let string = linker.classes.load_builtin(Builtin::String);
-                let chars = linker.classes.load("[C")?;
-                code.extend([
-                    cast(string),
-                    W::StructGet {
-                        struct_type_index: string,
-                        field_index: 0,
-                    },
-                    cast(chars),
-                    W::I32Const(if !stream && linker.classes.target_release() <= 11 {
+                    let mode = if linker.classes.target_release() <= 11 {
                         abi::LOOKUP_ENCODED
                     } else {
-                        i32::from(!stream)
-                    }),
-                    W::Call(linker.import(Import::ZipFileLookup)),
-                    W::LocalSet(2),
-                ]);
+                        1
+                    };
+                    lookup(mode, linker, code)?;
+                }
+                code.push(W::LocalSet(2));
                 if versioned {
                     code.push(W::End);
                 }
@@ -662,6 +649,72 @@ fn file_error<R: Read + Seek>(
     );
 }
 
+// The ZIP handle and the entry name are on the stack.
+fn lookup<R: Read + Seek>(
+    mode: i32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let string = linker.classes.load_builtin(Builtin::String);
+    let chars = linker.classes.load("[C")?;
+    code.extend([
+        cast(string),
+        W::StructGet {
+            struct_type_index: string,
+            field_index: 0,
+        },
+        cast(chars),
+        W::I32Const(mode),
+        W::Call(linker.import(Import::ZipFileLookup)),
+    ]);
+    Ok(())
+}
+
+// A nested JarEntry retains its physical record even after iteration advances.
+// Copies and entries from another archive still require a name lookup.
+pub(super) fn stream_index<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let boot = linker.classes.separate_application_loader();
+    if boot {
+        let jar = linker.classes.load_builtin(JAR);
+        let item = linker
+            .classes
+            .load_builtin(Builtin::ZipReader(Class::JarEntry));
+        code.extend([W::Block(BlockType::Result(ValType::I32)), W::LocalGet(1)]);
+        linker.type_test(item, code);
+        code.push(W::If(BlockType::Empty));
+        field(item, super::jar::ENTRY_OWNER, 1, code);
+        code.extend([W::LocalGet(0), W::RefEq, W::If(BlockType::Empty)]);
+        // Only JarFile metadata stores a file owner. JarInputStream stores
+        // manifest attributes instead, which cannot equal the receiver.
+        field(jar, super::jar::URL_FILE, 0, code);
+        code.extend([
+            W::I32Const(7),
+            W::I32And,
+            W::I32Const(2),
+            W::I32Sub,
+            W::I32Const(1),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+        ]);
+        field(item, super::jar::PHYSICAL_INDEX, 1, code);
+        code.extend([W::Br(3), W::End, W::End, W::End]);
+    }
+    zip_handle(class, 0, code);
+    let entry = linker
+        .classes
+        .load_builtin(Builtin::ZipReader(Class::Entry));
+    field(entry, entry::NAME, 1, code);
+    lookup(0, linker, code)?;
+    if boot {
+        code.push(W::End);
+    }
+    Ok(())
+}
+
 pub(super) fn metadata<R: Read + Seek>(
     zip: u32,
     file: u32,
@@ -715,7 +768,11 @@ pub(super) fn metadata<R: Read + Seek>(
     if jar {
         code.push(W::LocalGet(file));
         code.push(logical_name.map_or(W::RefNull(NULL_REF), W::LocalGet));
-        code.extend([W::RefNull(NULL_REF), W::RefNull(NULL_REF)]);
+        code.extend([
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+            W::LocalGet(index),
+        ]);
     }
     code.extend([W::StructNew(entry), W::LocalSet(comment)]);
     entry::times::decode(entry, comment, extra, time, linker, code)?;

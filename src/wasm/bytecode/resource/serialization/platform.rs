@@ -6,6 +6,7 @@ use crate::wasm::bytecode::{
     collections::enum_set::wire as enum_set,
     collections::{self, Class as Collection, uuid},
     concurrent::Class as Atomic,
+    crypto::Class as CryptoClass,
     desktop::point,
     exceptions::io,
     language::{
@@ -119,6 +120,8 @@ pub(in crate::wasm::bytecode) fn slot(builtin: Builtin, name: &str) -> Option<u3
         }
         (Builtin::IoException(io::Class::OptionalData), "eof") => io::OPTIONAL_EOF,
         (Builtin::IoException(io::Class::OptionalData), "length") => io::OPTIONAL_LENGTH,
+        (Builtin::Crypto(CryptoClass::InterruptedIo), "bytesTransferred") => io::BYTES_TRANSFERRED,
+        (Builtin::IoException(io::Class::InvalidClass), "classname") => io::INVALID_CLASS_NAME,
         (Builtin::IoException(io::Class::WriteAborted), "detail") => io::ABORT_DETAIL,
         _ => return None,
     })
@@ -157,9 +160,11 @@ pub(in crate::wasm::bytecode) fn descriptor(builtin: Builtin, release: u16) -> O
             (350520924977331825, &[], false)
         }
         Language(LanguageClass::Management(Management::Rmi(k))) => return rmi_wire::descriptor(k),
-        Crypto(crate::wasm::bytecode::crypto::Class::SslRmiClient) => {
-            (-8310631444933958385, &[], false)
+        Crypto(CryptoClass::InterruptedIo) => {
+            (4020568460727500567, &[("bytesTransferred", "I")], false)
         }
+        Crypto(CryptoClass::SocketTimeout) => (-8846654841826352300, &[], false),
+        Crypto(CryptoClass::SslRmiClient) => (-8310631444933958385, &[], false),
         OBJECT_NAME => (1081892073854801359, &[], true),
         ATTRIBUTE => (
             2484220110589082382,

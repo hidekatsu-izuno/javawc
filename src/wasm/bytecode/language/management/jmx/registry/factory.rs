@@ -1,5 +1,9 @@
 //! Local server lifecycle and the always-present server delegate.
 use super::*;
+pub(super) mod descriptor;
+mod platform;
+mod properties;
+mod usage;
 use crate::java::classfile::STATIC;
 use crate::wasm::bytecode::{
     Value,
@@ -62,6 +66,7 @@ impl Method {
         {
             return standard::emit(self, class, l, c);
         }
+        platform::emit(self, class, l, c)?;
         match self {
             Self::Create(keep, domain) => {
                 create(class, domain.then_some(0), keep, false, None, l, c)?;
@@ -163,6 +168,7 @@ impl Method {
                         W::End,
                     ]);
                 }
+                usage::get(class, l, c)?;
                 equals(1, "ObjectName", l, c)?;
                 name_value(class, "java.lang:type=Memory", l, c)?;
                 c.extend([W::Return, W::End, W::Else]);
@@ -197,6 +203,7 @@ impl Method {
                 c.extend(exceptions::throw_new(
                     l.exception(builtin(AttributeNotFound)),
                 ));
+                return Ok(vec![PAYLOAD; properties::LOCALS]);
             }
             Self::Set => {
                 field(class, 0, 0, c);
@@ -227,44 +234,21 @@ impl Method {
                 c.extend(exceptions::throw_new(
                     l.exception(builtin(AttributeNotFound)),
                 ));
-                return Ok(vec![PAYLOAD]);
+                return Ok(vec![PAYLOAD; standard::SET_LOCALS]);
             }
-            Self::Invoke => {
-                field(class, 0, 0, c);
-                c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-                equals(1, "gc", l, c)?;
-                c.extend([
-                    W::LocalGet(3),
-                    W::RefIsNull,
-                    W::If(BlockType::Result(ValType::I32)),
-                    W::I32Const(0),
-                    W::Else,
-                    W::LocalGet(3),
-                    cast(l.classes.load("[Ljava/lang/String;")?),
-                    W::ArrayLen,
-                    W::End,
-                    W::I32Eqz,
-                    W::If(BlockType::Empty),
-                ]);
-                memory(class, l, c)?;
-                c.extend([
-                    W::Call(virtual_call(MEMORY, "gc", "()V", l)?),
-                    W::RefNull(NULL_REF),
-                    W::Return,
-                    W::End,
-                    W::End,
-                    W::End,
-                ]);
-                c.extend(exceptions::throw_new(
-                    l.exception(builtin(ReflectionException)),
-                ));
-            }
+            Self::Invoke => return standard::platform_invoke(class, l, c),
             Self::Info => {
                 field(class, 0, 0, c);
                 c.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
                 info(
                     MEMORY_CLASS,
-                    &["Verbose", "ObjectPendingFinalizationCount", "ObjectName"],
+                    &[
+                        "Verbose",
+                        "ObjectPendingFinalizationCount",
+                        "HeapMemoryUsage",
+                        "NonHeapMemoryUsage",
+                        "ObjectName",
+                    ],
                     l,
                     c,
                 )?;
@@ -273,10 +257,10 @@ impl Method {
                 names.extend(DELEGATE_TEXT.map(|entry| entry.0));
                 info(DELEGATE_CLASS, &names, l, c)?;
                 c.push(W::End);
+                return Ok(vec![PAYLOAD; properties::LOCALS + 1]);
             }
             Self::List(set) => return attributes(class, set, l, c),
         }
-        Ok(vec![])
     }
 }
 pub(in crate::wasm::bytecode::language::management::jmx) const DELEGATE_TEXT: [(&str, &str); 6] = [
@@ -293,24 +277,40 @@ fn info<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
+    let attributes: Vec<_> = attrs
+        .iter()
+        .map(|&attr| {
+            let ty = match attr {
+                "Verbose" => "boolean",
+                "ObjectPendingFinalizationCount" => "int",
+                "HeapMemoryUsage" | "NonHeapMemoryUsage" => {
+                    "javax.management.openmbean.CompositeData"
+                }
+                "ObjectName" => "javax.management.ObjectName",
+                _ => "java.lang.String",
+            };
+            (attr, ty, attr == "Verbose", attr == "Verbose")
+        })
+        .collect();
+    metadata(
+        name,
+        &attributes,
+        (name == MEMORY_CLASS).then_some(Management::MemoryBean),
+        l,
+        c,
+    )
+}
+
+fn metadata<R: Read + Seek>(
+    name: &str,
+    attrs: &[(&str, &str, bool, bool)],
+    bean: Option<Management>,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.extend([W::Call(word(name, l)), W::Call(word(name, l))]);
     for &attr in attrs {
-        let ty = match attr {
-            "Verbose" => "boolean",
-            "ObjectPendingFinalizationCount" => "int",
-            "ObjectName" => "javax.management.ObjectName",
-            _ => "java.lang.String",
-        };
-        c.extend([
-            W::Call(word(attr, l)),
-            W::Call(word(attr, l)),
-            W::RefNull(NULL_REF),
-            W::Call(word(ty, l)),
-            W::I32Const(1),
-            W::I32Const(i32::from(attr == "Verbose")),
-            W::I32Const(i32::from(attr == "Verbose")),
-            W::StructNew(l.builtin_instance(builtin(AttributeInfo))),
-        ]);
+        descriptor::attribute(bean, attr, l, c)?;
     }
     c.extend([
         W::ArrayNewFixed {
@@ -318,11 +318,22 @@ fn info<R: Read + Seek>(
             array_size: attrs.len() as u32,
         },
         W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::StructNew(l.builtin_instance(builtin(Info))),
     ]);
+    standard::platform_info(bean, l, c)?;
+    if matches!(
+        bean,
+        Some(Management::MemoryBean | Management::CollectorBean)
+    ) {
+        crate::wasm::bytecode::language::management::memory::notifications(
+            bean == Some(Management::CollectorBean),
+            l,
+            c,
+        )?;
+    } else {
+        c.push(W::RefNull(NULL_REF));
+    }
+    descriptor::bean(bean, l, c)?;
+    c.push(W::StructNew(l.builtin_instance(builtin(Info))));
     Ok(())
 }
 
@@ -346,7 +357,11 @@ fn equals<R: Read + Seek>(
     Ok(())
 }
 
-fn memory<R: Read + Seek>(class: u32, l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+pub(super) fn memory<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
     c.push(W::Call(static_method(
         class,
         FACTORY,
@@ -455,7 +470,7 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn create<R: Read + See
         W::LocalGet(1),
         W::StructNew(l.builtin_instance(builtin(RepoImpl))),
         supplied.map_or(W::RefNull(NULL_REF), |(delegate, _)| W::LocalGet(delegate)),
-        W::I64Const(if platform { 2 } else { 1 }),
+        W::I64Const(1),
         supplied.map_or(W::RefNull(NULL_REF), |(_, outer)| W::LocalGet(outer)),
         W::StructNew(l.builtin_instance(SERVER)),
         W::LocalSet(3),
@@ -493,7 +508,13 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn create<R: Read + See
             },
             W::StructNew(l.builtin_instance(builtin(PlatformAdapter))),
             W::LocalSet(0),
-            W::LocalGet(supplied.map_or(0, |(delegate, _)| delegate)),
+        ]);
+        if name == DELEGATE {
+            c.push(W::LocalGet(supplied.map_or(0, |(delegate, _)| delegate)));
+        } else {
+            memory(class, l, c)?;
+        }
+        c.extend([
             W::LocalGet(4),
             W::Call(word(ty, l)),
             W::StructNew(l.builtin_instance(builtin(Instance))),
@@ -503,6 +524,9 @@ pub(in crate::wasm::bytecode::language::management::jmx) fn create<R: Read + See
             W::Call(virtual_call(MAP, "put", PUT, l)?),
             W::Drop,
         ]);
+    }
+    if platform {
+        platform::register(class, l, c)?;
     }
     if let Some((delegate, _)) = supplied {
         listeners::delegate_event(class, delegate, true, 4, 0, l, c)?;

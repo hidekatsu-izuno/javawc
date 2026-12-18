@@ -215,6 +215,7 @@ pub(super) fn cause<R: Read + Seek>(
         W::StructNewDefault(revoked),
         W::LocalTee(CAUSE),
         W::LocalGet(DATE_MS),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(linker.builtin_instance(Builtin::Date)),
         W::Call(reasons),
         cast(reason_array),

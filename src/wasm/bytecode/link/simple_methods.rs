@@ -58,7 +58,13 @@ enum Effect {
     Empty,
     Single(Term),
     Expression(Box<[Term]>),
-    Write(u32, u32, &'static str),
+    Write {
+        owner: u32,
+        field: u32,
+        descriptor: &'static str,
+        argument: u32,
+        result: Option<u32>,
+    },
 }
 
 impl Summary {
@@ -85,9 +91,16 @@ impl Summary {
         if operations.is_empty() {
             return Some(Self(Effect::Empty));
         }
+        // A setter can return this or an unchanged parameter. Keep both
+        // parameter indices in the summary so overrides writing the same
+        // field but returning different objects retain distinct cases.
+        let (write, result) = match operations {
+            [write @ .., W::LocalGet(index)] if (*index as usize) < arity => (write, Some(*index)),
+            _ => (operations, None),
+        };
         if let [
             W::LocalGet(0),
-            W::LocalGet(1),
+            W::LocalGet(argument),
             conversion @ ..,
             W::LocalSet(value),
             W::RefCastNonNull(HeapType::Concrete(owner)),
@@ -96,11 +109,11 @@ impl Summary {
                 struct_type_index,
                 field_index,
             },
-        ] = operations
-            && arity == 2
+        ] = write
+            && (*argument as usize) < arity
             && owner == struct_type_index
             && value == source
-            && *value >= 2
+            && (*value as usize) >= arity
         {
             let descriptor = match conversion {
                 [] => "",
@@ -110,7 +123,13 @@ impl Summary {
                 [W::I32Extend16S] => "S",
                 _ => return None,
             };
-            return Some(Self(Effect::Write(*owner, *field_index, descriptor)));
+            return Some(Self(Effect::Write {
+                owner: *owner,
+                field: *field_index,
+                descriptor,
+                argument: *argument,
+                result,
+            }));
         }
         // Limit duplication in polymorphic dispatchers. A receiver read costs
         // three instructions and may only cast the already checked receiver.
@@ -166,17 +185,24 @@ impl Summary {
                     term.emit(code);
                 }
             }
-            &Effect::Write(owner, index, descriptor) => {
+            &Effect::Write {
+                owner,
+                field,
+                descriptor,
+                argument,
+                result,
+            } => {
                 code.extend([
                     W::LocalGet(0),
                     W::RefCastNonNull(HeapType::Concrete(owner)),
-                    W::LocalGet(1),
+                    W::LocalGet(argument),
                 ]);
                 code.extend(narrow(descriptor));
                 code.push(W::StructSet {
                     struct_type_index: owner,
-                    field_index: index,
+                    field_index: field,
                 });
+                code.extend(result.map(W::LocalGet));
             }
         }
     }

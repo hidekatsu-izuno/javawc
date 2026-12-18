@@ -15,6 +15,8 @@ use crate::wasm::{
 };
 
 pub(super) const SET: &str = "(Ljava/net/SocketOption;Ljava/lang/Object;)Ljava/net/Socket;";
+pub(super) const SET_SERVER: &str =
+    "(Ljava/net/SocketOption;Ljava/lang/Object;)Ljava/net/ServerSocket;";
 pub(super) const GET: &str = "(Ljava/net/SocketOption;)Ljava/lang/Object;";
 pub(super) const SUPPORTED: &str = "()Ljava/util/Set;";
 
@@ -24,6 +26,7 @@ pub(super) fn option<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    let server = linker.classes.builtin(class) == Some(Builtin::Crypto(ServerSocket));
     let key = 2 + u32::from(set);
     let boolean = key + 1;
     let value = key + 2;
@@ -36,7 +39,7 @@ pub(super) fn option<R: Read + Seek>(
     code.extend([
         W::LocalGet(0),
         W::Call(virtual_call(
-            Builtin::Crypto(Socket),
+            Builtin::Crypto(if server { ServerSocket } else { Socket }),
             "isClosed",
             "()Z",
             linker,
@@ -61,7 +64,7 @@ pub(super) fn option<R: Read + Seek>(
     code.push(W::End);
     load_key(linker, code);
     code.extend([W::LocalTee(key), W::I32Const(0), W::I32LtS]);
-    mask(linker, code);
+    mask(server, linker, code);
     code.extend([
         W::I32Const(1),
         W::LocalGet(key),
@@ -222,7 +225,13 @@ fn unbox<R: Read + Seek>(
     if legacy {
         throw_message(
             Builtin::Crypto(SocketException),
-            "bad parameter for SO_SNDBUF or SO_RCVBUF",
+            if kind == Primitive::Boolean
+                && linker.classes.builtin(class) == Some(Builtin::Crypto(ServerSocket))
+            {
+                "bad parameter for SO_REUSEADDR"
+            } else {
+                "bad parameter for SO_SNDBUF or SO_RCVBUF"
+            },
             linker,
             code,
         );
@@ -309,7 +318,7 @@ fn throw_message<R: Read + Seek>(
     exceptions::throw_new_with_message(linker.exception(error), message, code);
 }
 
-fn mask<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
+fn mask<R: Read + Seek>(server: bool, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     code.extend([
         NULL_HANDLE,
         W::I32Const(-1),
@@ -317,9 +326,15 @@ fn mask<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
         W::I32Const(0),
         W::Call(linker.import(Import::SocketGenericOption)),
     ]);
+    if server {
+        // The host reports TCP capabilities common to both endpoint kinds.
+        let allowed = abi::SERVER_OPTIONS | (1 << abi::TRAFFIC_CLASS) | (1 << abi::QUICK_ACK);
+        code.extend([W::I32Const(allowed), W::I32And]);
+    }
 }
 
 pub(super) fn supported<R: Read + Seek>(
+    server: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -337,7 +352,7 @@ pub(super) fn supported<R: Read + Seek>(
         .expect("HashSet()");
     let add = virtual_call(SET, "add", "(Ljava/lang/Object;)Z", linker)?;
     code.extend([W::GlobalGet(cache), W::RefIsNull, W::If(BlockType::Empty)]);
-    mask(linker, code);
+    mask(server, linker, code);
     code.extend([
         W::LocalSet(1),
         W::Call(linker.initialize(class)),
@@ -360,10 +375,15 @@ pub(super) fn supported<R: Read + Seek>(
         let owner_id = linker.classes.load_builtin(owner);
         code.push(W::Call(linker.initialize(owner_id)));
         for (key, name) in names.iter().enumerate() {
+            let key = if owner == OPTION_OWNER {
+                option::standard_key(key)
+            } else {
+                first + key as i32
+            };
             let option = linker.object_constant(owner, name);
             code.extend([
                 W::LocalGet(1),
-                W::I32Const(1 << (first + key as i32)),
+                W::I32Const(1 << key),
                 W::I32And,
                 W::If(BlockType::Empty),
                 W::LocalGet(2),

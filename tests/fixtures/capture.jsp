@@ -7,3 +7,5 @@ start<c:set var="result">
 <c:set var="buffer"><c:out value="${null}" escapeXml="false"><c:if test="${not empty param.x}" var="has"> ${param.x} </c:if><c:remove var="mark"/></c:out></c:set>[${buffer}]:${empty mark}:${has}
 <c:set var="ignored"><c:if test="false">discard</c:if></c:set>empty=${ignored == null}|${f:length(ignored)}
 <c:out value="${param.x}"> ${param.y} </c:out>|<c:out value="${null}">  <span>&</span>  </c:out>
+<c:set var="captured">x<jsp:include page="/WEB-INF/writerChild.jsp" flush="true"/>y</c:set>include=[${captured}]:${pageContext.response.committed}
+<c:if test="${param.go}">discard<c:set var="part">before<jsp:forward page="/WEB-INF/writerChild.jsp"/>after</c:set>unreachable</c:if>

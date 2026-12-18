@@ -48,13 +48,12 @@ pub(super) fn install(mut request: Request<WasiBody>, fallback: bool) -> Request
         .entry(header::EXPECT)
         .or_insert(HeaderValue::from_static("100-Continue"));
     request.extensions_mut().insert(Expectation);
-    if request.body().is_end_stream() {
-        return request;
-    }
-
+    // Even a zero-length POST can receive a final head before 100 Continue.
+    // Track the decision without wrapping its already-complete body.
+    let empty = request.body().is_end_stream();
     let (wake, ready) = oneshot::channel();
     let permit = Permit(Arc::new(Mutex::new(State {
-        finished: false,
+        finished: empty,
         response_reader: None,
         decision: Decision::Waiting,
         wake: Some(wake),
@@ -66,6 +65,9 @@ pub(super) fn install(mut request: Request<WasiBody>, fallback: bool) -> Request
             signal.allow();
         }
     });
+    if empty {
+        return request;
+    }
     request.map(|body| {
         GatedBody {
             body,

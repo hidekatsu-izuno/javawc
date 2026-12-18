@@ -11,7 +11,11 @@ for release in "$@"; do
     probes=(JndiLdapControlsProbe JndiDirectoryManagerProbe)
     for probe in "${probes[@]}"; do
         classes="$work/$release/$probe"
-        javac --release "$release" -d "$classes" "tests/fixtures/$probe.java"
+        sources=("tests/fixtures/$probe.java")
+        if [[ $probe == JndiDirectoryManagerProbe ]]; then
+            sources+=(tests/fixtures/deployment/demo/demoURLContextFactory.java)
+        fi
+        javac --release "$release" -d "$classes" "${sources[@]}"
         jar cfe "$work/app.jar" "$probe" -C "$classes" .
         "$java" -jar "$work/app.jar" >"$work/expected"
         "$cli" compile --java-version "$release" "$work/app.jar" -o "$work/$probe.wasm"

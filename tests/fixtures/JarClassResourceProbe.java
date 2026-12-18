@@ -58,6 +58,13 @@ public class JarClassResourceProbe extends ClassLoader {
         while (urls.hasMoreElements()) {
             URL url = urls.nextElement();
             origins.add(url.toExternalForm());
+            JarURLConnection signed = (JarURLConnection) url.openConnection();
+            signed.setUseCaches(false);
+            if (signed.getCertificates() != null) throw new AssertionError("premature URL signer");
+            try (InputStream stream = signed.getInputStream()) {
+                while (stream.read() != -1) {}
+                if (signed.getCertificates() == null) throw new AssertionError("missing URL signer");
+            }
             JarURLConnection connection = (JarURLConnection) url.openConnection();
             connection.setUseCaches(false);
             try (JarFile file = connection.getJarFile()) {

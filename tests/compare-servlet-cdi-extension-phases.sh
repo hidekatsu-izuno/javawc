@@ -91,7 +91,7 @@ grep -q 'invalid extension' "$work/rejected.err"
 grep -Fxq 'validation continued' "$work/rejected.out"
 jar cf "$work/rejected.war" -C "$work/app" .
 "$cli" compile "$work/rejected.war" -o "$work/rejected.wasm"
-if timeout "${JAVAWC_STARTUP_TIMEOUT:-600}" "$cli" serve --addr 127.0.0.1:0 "$work/rejected.wasm" >"$work/start.log" 2>&1; then
+if timeout "${JAVAWC_STARTUP_TIMEOUT:-600}" "$cli" serve --listen 127.0.0.1:0 "$work/rejected.wasm" >"$work/start.log" 2>&1; then
     echo "javawc started an invalid deployment" >&2
     exit 1
 fi

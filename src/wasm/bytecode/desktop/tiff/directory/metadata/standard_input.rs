@@ -107,6 +107,7 @@ pub(in super::super) fn emit<R: Read + Seek>(
                 ]);
             }
         };
+    let longs = l.classes.load("[J")?;
     let mapped = |key: &str,
                   tag,
                   entries: &[(&str, i32)],
@@ -117,7 +118,24 @@ pub(in super::super) fn emit<R: Read + Seek>(
         c.extend([W::I32Const(0), W::LocalSet(VALUE)]);
         map(entries, VALUE, compare, l, c);
         c.extend([W::LocalGet(VALUE), W::If(BlockType::Empty)]);
-        store(W::I32Const(tag), 0, c);
+        // NewSubfileType permits LONG only. The scalar constructor chooses
+        // SHORT for these small values, so provide a typed one-element array.
+        if tag == 254 {
+            c.extend([
+                W::LocalGet(VALUE),
+                W::I64ExtendI32U,
+                W::ArrayNewFixed {
+                    array_type_index: longs,
+                    array_size: 1,
+                },
+                W::LocalSet(DATA),
+                W::I32Const(1),
+                W::LocalSet(COUNT),
+            ]);
+            store(W::I32Const(tag), 4, c);
+        } else {
+            store(W::I32Const(tag), 0, c);
+        }
         c.extend([W::End, W::End]);
     };
     c.extend([
@@ -700,7 +718,7 @@ pub(in super::super) fn emit<R: Read + Seek>(
             W::I64TruncSatF32S,
             W::I64Const(if pos { 100000 } else { 10000 }),
             W::ArrayNewFixed {
-                array_type_index: l.classes.load("[J")?,
+                array_type_index: longs,
                 array_size: 2,
             },
             W::ArrayNewFixed {

@@ -17,6 +17,7 @@ const WRITE: u32 = 10;
 
 pub(in crate::wasm::bytecode::collections::list) fn emit_range<R: Read + Seek>(
     layout: Layout,
+    membership: Option<bool>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -28,7 +29,11 @@ pub(in crate::wasm::bytecode::collections::list) fn emit_range<R: Read + Seek>(
         offset: OFFSET,
         word: WORD,
     };
-    let test = invoke(linker, "java/util/function/Predicate", "test", ADD, true)?;
+    let test = if membership.is_some() {
+        call(linker, Collection, "contains", ADD)?
+    } else {
+        invoke(linker, "java/util/function/Predicate", "test", ADD, true)?
+    };
     let java8 = linker.classes.target_release() == 8;
     nonnull(PREDICATE, linker, code);
     code.extend(get(class, MOD_COUNT, ROOT));
@@ -51,8 +56,11 @@ pub(in crate::wasm::bytecode::collections::list) fn emit_range<R: Read + Seek>(
         W::LocalGet(READ),
         W::ArrayGet(array),
         W::Call(test),
-        W::If(BlockType::Empty),
     ]);
+    if membership == Some(true) {
+        code.push(W::I32Eqz);
+    }
+    code.push(W::If(BlockType::Empty));
     marks.mark(READ, END, code);
     code.push(W::End);
     advance(READ, code);
@@ -102,7 +110,13 @@ pub(in crate::wasm::bytecode::collections::list) fn emit_range<R: Read + Seek>(
         W::LocalGet(STORAGE),
         W::LocalGet(WRITE),
         W::LocalGet(END),
-        W::Call(linker.list_helper(Helper::CloseGap)),
+        W::Call(linker.list_helper(
+            if linker.classes.builtin(class) == Some(Builtin::Collections(Vector)) {
+                Helper::VectorCloseGap
+            } else {
+                Helper::CloseGap
+            },
+        )),
     ]);
     if java8 {
         increment(class, MOD_COUNT, ROOT, code);

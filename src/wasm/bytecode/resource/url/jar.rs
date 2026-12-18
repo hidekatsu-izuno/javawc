@@ -24,12 +24,14 @@ const FILE_METHOD: &str = "()Ljava/util/jar/JarFile;";
 const ENTRY_METHOD: &str = "()Ljava/util/jar/JarEntry;";
 const FIND_ENTRY: &str = "(Ljava/lang/String;)Ljava/util/jar/JarEntry;";
 const MANIFEST_METHOD: &str = "()Ljava/util/jar/Manifest;";
+const CERTIFICATES: &str = "()[Ljava/security/cert/Certificate;";
 const ATTRIBUTES: &str = "()Ljava/util/jar/Attributes;";
 const INPUT: &str = "()Ljava/io/InputStream;";
 
 const ARCHIVE_URL: u32 = super::connection::FIELDS.len() as u32;
 const ENTRY: u32 = ARCHIVE_URL + 1;
-const FILE: u32 = ENTRY + 1;
+pub(super) const DELEGATE: u32 = ENTRY + 1;
+const FILE: u32 = DELEGATE + 1;
 const MIME: u32 = FILE + 1;
 const RESOLVED_ENTRY: u32 = MIME + 1;
 const ARCHIVE_LENGTH: u32 = RESOLVED_ENTRY + 1;
@@ -46,6 +48,7 @@ pub(in crate::wasm::bytecode) enum Method {
     ConnectedEntry,
     Manifest,
     Attributes(bool),
+    Certificates,
     OpenFile,
     Connect,
     Stream,
@@ -64,6 +67,7 @@ impl Method {
         ("getManifest", MANIFEST_METHOD, Self::Manifest),
         ("getMainAttributes", ATTRIBUTES, Self::Attributes(true)),
         ("getAttributes", ATTRIBUTES, Self::Attributes(false)),
+        ("getCertificates", CERTIFICATES, Self::Certificates),
     ];
     const LIVE_METHODS: &[(&str, &str, Self)] = &[
         ("getJarFile", FILE_METHOD, Self::OpenFile),
@@ -158,7 +162,8 @@ impl Method {
                 )?));
                 vec![]
             }
-            Self::Attributes(main) => {
+            Self::Attributes(_) | Self::Certificates => {
+                let main = matches!(self, Self::Attributes(true));
                 let (name, descriptor, owner) = if main {
                     ("getManifest", MANIFEST_METHOD, MANIFEST)
                 } else {
@@ -178,12 +183,16 @@ impl Method {
                     W::LocalGet(1),
                     W::Call(virtual_call(
                         owner,
-                        if main {
-                            "getMainAttributes"
-                        } else {
-                            "getAttributes"
+                        match self {
+                            Self::Certificates => "getCertificates",
+                            Self::Attributes(true) => "getMainAttributes",
+                            _ => "getAttributes",
                         },
-                        ATTRIBUTES,
+                        if matches!(self, Self::Certificates) {
+                            CERTIFICATES
+                        } else {
+                            ATTRIBUTES
+                        },
                         linker,
                     )?),
                 ]);
@@ -743,13 +752,36 @@ fn open_file<R: Read + Seek>(
         W::End,
         W::LocalGet(EMBEDDED),
         W::If(BlockType::Empty),
+    ]);
+    if boot {
+        // URL_FILE kinds 2 and 3 are nested libraries, with or without
+        // multi-release lookup. Bit 3 belongs to the enclosing archive.
+        code.extend([
+            W::LocalGet(EMBEDDED),
+            W::I32Const(7),
+            W::I32And,
+            W::I32Const(2),
+            W::I32Sub,
+            W::I32Const(1),
+            W::I32LeU,
+            W::If(BlockType::Empty),
+            W::LocalGet(RESOURCE),
+            W::Call(linker.import(Import::ResourceZipOpenNested)),
+            W::LocalSet(COUNT),
+            W::LocalSet(NATIVE),
+            W::Else,
+        ]);
+    }
+    code.extend([
         W::LocalGet(RESOURCE),
         W::Call(linker.import(Import::ResourceZipOpen)),
         W::LocalSet(COUNT),
-        W::LocalTee(NATIVE),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
+        W::LocalSet(NATIVE),
     ]);
+    if boot {
+        code.push(W::End);
+    }
+    code.extend([W::LocalGet(NATIVE), W::RefIsNull, W::If(BlockType::Empty)]);
     io_error("cannot open embedded JAR", linker, code);
     code.extend([
         W::End,

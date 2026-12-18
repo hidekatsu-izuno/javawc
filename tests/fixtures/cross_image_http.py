@@ -7,6 +7,15 @@ from threading import Event, Thread
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/header-views":
+            # Omit the generated Date so send and sendAsync can compare snapshots.
+            self.send_response_only(200)
+            self.send_header("X-Multi", "first, comma")
+            self.send_header("x-mULTI", "second")
+            self.send_header("X-Number", "17")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.path.startswith("/first/") or self.path == "/echo":
             length = self.headers.get("Content-Length")
             payload = self.rfile.read(int(length or 0))

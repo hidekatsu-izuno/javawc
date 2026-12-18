@@ -9,7 +9,7 @@ use crate::{
     },
 };
 
-pub(super) const NANOS: u32 = date::TIME + 1;
+pub(super) const NANOS: u32 = date::PENDING + 1;
 const GET_TIME: &str = "()J";
 const SET_TIME: &str = "(J)V";
 const INSTANT: &str = "()Ljava/time/Instant;";
@@ -89,6 +89,16 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(
+            self,
+            Self::SetTime(_)
+                | Self::TimestampTime
+                | Self::ToInstant
+                | Self::Display(_)
+                | Self::ToLocal(_)
+        ) {
+            date::commit(class, code);
+        }
         match self {
             Self::SetTime(false) => set(class, date::TIME, W::LocalGet(1), code),
             Self::SetTime(true) => {
@@ -314,7 +324,7 @@ fn parse_value<R: Read + Seek>(
     );
     code.extend([W::End, W::LocalGet(STATUS), W::If(BlockType::Empty)]);
     date_format_error(kind, false, linker, code);
-    code.extend([W::End, W::LocalGet(TIME)]);
+    code.extend([W::End, W::LocalGet(TIME), date::EMPTY_PENDING]);
     if kind == abi::TIMESTAMP {
         code.push(W::LocalGet(PART));
     }
@@ -386,7 +396,10 @@ fn from_local<R: Read + Seek>(
             ]);
         }
     }
-    code.push(W::Call(linker.import(Import::SqlDateTimeCompose)));
+    code.extend([
+        W::Call(linker.import(Import::SqlDateTimeCompose)),
+        date::EMPTY_PENDING,
+    ]);
     if kind == abi::TIMESTAMP {
         code.extend([
             W::LocalGet(0),
@@ -568,6 +581,7 @@ fn compare_date<R: Read + Seek>(
     timestamp_parts(2, 3, code);
     code.extend([
         W::LocalGet(2),
+        date::EMPTY_PENDING,
         W::LocalGet(3),
         W::StructNew(class),
         W::End,
@@ -588,6 +602,7 @@ fn from_instant<R: Read + Seek>(
         code.extend([W::I64Const(MILLIS_PER_SECOND), W::I64Mul, W::LocalSet(1)]);
         timestamp_parts(1, 2, code);
         code.push(W::LocalGet(1));
+        code.push(date::EMPTY_PENDING);
         field(instant, crate::wasm::bytecode::instant::NANOS, 0, code);
         code.push(W::StructNew(class));
         return Ok(vec![ValType::I64, ValType::I32]);
@@ -602,6 +617,7 @@ fn from_instant<R: Read + Seek>(
     exceptions::open_catch(code);
     field(instant, crate::wasm::bytecode::instant::SECONDS, 0, code);
     code.extend([W::I64Const(MILLIS_PER_SECOND), W::Call(multiply)]);
+    code.push(date::EMPTY_PENDING);
     field(instant, crate::wasm::bytecode::instant::NANOS, 0, code);
     code.extend([W::StructNew(class), W::Return]);
     exceptions::close_catch(code);

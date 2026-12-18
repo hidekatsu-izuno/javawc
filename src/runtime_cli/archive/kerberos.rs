@@ -1,8 +1,10 @@
 //! Kerberos name normalization and RFC 3962 AES string-to-key. Credentials
 //! and default realm settings are never taken from the host environment.
+mod keytab;
 use super::http::{GuestArray, char_array, string, units};
 use crate::runtime_cli::http_io::bytes_array;
 use javawc::wasm::archive_runtime::{self as abi, Import};
+pub(super) use keytab::KeyTabConfig;
 use openssl::{
     hash::MessageDigest,
     pkcs5,
@@ -130,7 +132,11 @@ fn derive(user: &str, password: &str, etype: i32) -> Option<Zeroizing<Vec<u8>>> 
     }
     Some(key)
 }
-pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+pub(super) fn link<T: 'static>(
+    linker: &mut Linker<T>,
+    runtime: fn(&mut T) -> &mut super::Runtime,
+) -> Result<()> {
+    keytab::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::KerberosText.name(),

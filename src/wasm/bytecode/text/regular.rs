@@ -64,6 +64,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Split(bool, bool),
     Quote(i32),
     Pattern,
+    MatcherText,
     Step(i32),
     Control(i32, bool),
     Property(i32),
@@ -106,6 +107,7 @@ impl Method {
         (RegexPattern, "namedGroups", GROUP_MAP) => Self::NamedGroups(true),
         (RegexMatcher | ImmutableMatchResult, "namedGroups", GROUP_MAP) => Self::NamedGroups(false),
         (RegexMatcher, "quoteReplacement", STR_STR) => Self::Quote(abi::QUOTE_REPLACEMENT),
+        (RegexMatcher, "toString", STRING) => Self::MatcherText,
         (RegexMatcher, "pattern", PATTERN_REF) => Self::Pattern,
         (RegexMatcher, "find", BOOL) => Self::Step(abi::FIND),
         (RegexMatcher, "find", INT_BOOL) => Self::Step(abi::FIND_AT),
@@ -199,6 +201,7 @@ impl Method {
             }
             Self::Quote(mode) => quote(mode, linker, code)?,
             Self::Pattern => read(class, 0, PATTERN, code),
+            Self::MatcherText => matcher_text(class, linker, code)?,
             Self::Step(operation) => return step(class, operation, linker, code),
             Self::Control(operation, new_input) => {
                 control(class, operation, new_input, linker, code)?
@@ -529,6 +532,52 @@ fn query<R: Read + Seek>(
     ]);
 }
 
+fn matcher_text<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use super::super::{boxing::Primitive, instant::static_call};
+    let number = static_call(
+        class,
+        Builtin::Wrapper(Primitive::Int),
+        "toString",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    let group = call_virtual(RegexMatcher.builtin(), "group", STRING, linker)?;
+    code.push(W::Call(concat::word("java.util.regex.Matcher[pattern=", linker)));
+    read(class, 0, PATTERN, code);
+    code.push(W::Call(call_virtual(RegexPattern.builtin(), "pattern", STRING, linker)?));
+    for (label, property) in [(" region=", abi::REGION_START), (",", abi::REGION_END)] {
+        code.push(W::Call(concat::word(label, linker)));
+        query(class, property, linker, code);
+        code.push(W::Call(number));
+    }
+    code.push(W::Call(concat::word(" lastmatch=", linker)));
+    query(class, abi::HAS_MATCH, linker, code);
+    // usePattern clears the groups but can leave the last match position.
+    // The two group reads are observable for user-defined CharSequences.
+    code.extend([
+        W::If(BlockType::Result(PAYLOAD)),
+        W::LocalGet(0),
+        W::Call(group),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::Call(concat::word("", linker)),
+        W::Else,
+        W::LocalGet(0),
+        W::Call(group),
+        W::End,
+        W::Else,
+        W::Call(concat::word("", linker)),
+        W::End,
+        W::Call(concat::word("]", linker)),
+        W::Call(linker.concatenate_strings(9)),
+    ]);
+    Ok(())
+}
+
 fn offsets<R: Read + Seek>(
     class: u32,
     kind: i32,
@@ -540,11 +589,10 @@ fn offsets<R: Read + Seek>(
     let start = if argument { 2 } else { 1 };
     let end = start + 1;
     let chars = linker.classes.load("[C")?;
-    let string = linker.runtime_string();
     handles(class, linker, code);
     if kind == abi::NAME {
         nonnull(1, linker, code);
-        code.extend(standard::text(1, string, chars));
+        code.extend(standard::text(1, linker.runtime_string(), chars));
     } else {
         code.push(W::RefNull(HeapType::Concrete(chars)));
     }
@@ -560,7 +608,7 @@ fn offsets<R: Read + Seek>(
         W::LocalSet(start),
     ]);
     check_status(start, linker, code);
-    let mut locals = vec![ValType::I32; 2];
+    let locals = vec![ValType::I32; 2];
     if result == 2 {
         code.extend([
             W::LocalGet(start),
@@ -571,44 +619,15 @@ fn offsets<R: Read + Seek>(
             W::Return,
             W::End,
         ]);
-        let (input, source, output) = (end + 1, end + 2, end + 3);
-        input_chars(class, input, end + 4, linker, code)?;
+        // Use the live input's subsequence implementation. Snapshots already
+        // hold an immutable String and use the same CharSequence contract.
+        read(class, 0, INPUT, code);
         code.extend([
-            W::LocalTee(source),
-            cast(chars),
-            W::ArrayLen,
+            W::LocalGet(start),
             W::LocalGet(end),
-            W::I32LtU,
-            W::If(BlockType::Empty),
+            W::Call(call_virtual(CHAR_SEQUENCE, "subSequence", "(II)Ljava/lang/CharSequence;", linker)?),
+            W::Call(call_virtual(CHAR_SEQUENCE, "toString", STRING, linker)?),
         ]);
-        code.extend(exceptions::throw_new(
-            linker.exception(Builtin::IndexOutOfBoundsException),
-        ));
-        code.extend([
-            W::End,
-            W::LocalGet(end),
-            W::LocalGet(start),
-            W::I32Sub,
-            W::ArrayNewDefault(chars),
-            W::LocalTee(output),
-            cast(chars),
-            W::I32Const(0),
-            W::LocalGet(source),
-            cast(chars),
-            W::LocalGet(start),
-            W::LocalGet(end),
-            W::LocalGet(start),
-            W::I32Sub,
-            W::ArrayCopy {
-                array_type_index_dst: chars,
-                array_type_index_src: chars,
-            },
-            W::LocalGet(output),
-            cast(chars),
-            W::StructNew(string),
-        ]);
-        locals.extend([PAYLOAD; 3]);
-        locals.extend(sequence_locals());
     } else {
         code.push(W::LocalGet(if result == 0 { start } else { end }));
     }

@@ -465,7 +465,9 @@ compare_probe() {
     local dir="$work/$name"
     local -a runner=() vm_options=() compiler_options=()
     mkdir -p "$dir/classes"
-    if [[ $name == VarHandleModeInitializationProbe ]]; then
+    if [[ $name == CustomServerProbe || $name == CustomSocketStreamProbe ]]; then
+        javac --release "$release" -d "$dir/classes" -Xlint:-options tests/fixtures/CustomSocketProbe.java "tests/fixtures/$name.java"
+    elif [[ $name == VarHandleModeInitializationProbe ]]; then
         java tests/fixtures/GenerateVarHandleModes.java "$dir/$name.java"
         javac --release "$release" -d "$dir/classes" "$dir/$name.java"
     elif [[ $name == ConcatTypeProbe || $name == ConcatRecipeProbe ]]; then
@@ -953,6 +955,11 @@ PYJMX
         grep -aq 'encode-object-array-block' "$dir/app.wasm"
         grep -aq 'decode-object-array-block' "$dir/app.wasm"
     fi
+    if [[ $name == BundleSoftProbe ]]; then
+        grep -aq 'soft-reference' "$dir/app.wasm"
+        "$cli" run "$dir/app.wasm" -- require-pressure >"$dir/pressure"
+        diff -u "$dir/reference" "$dir/pressure"
+    fi
     if [[ $name == PackedBundleProbe ]]; then
         grep -aq 'packed-bundle-entries' "$dir/app.wasm"
     fi
@@ -1112,14 +1119,125 @@ if [[ ${1:-} == --url-conditional ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --multicast-options ]]; then
+    release=8 compare_probe MulticastSendProbe
+    if (( version >= 11 )); then release=11 compare_probe MulticastInterfaceProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --inet-address-factories ]]; then
+    release=8 compare_probe ScopedAddressProbe
+    if (( version >= 25 )); then release=25 compare_probe AddressLiteralProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --inet-reachability ]]; then
+    release=8 compare_probe InetReachabilityProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --map-storage ]]; then
+    release=8 compare_probe ConcurrentHashMapProbe
+    release=8 compare_probe IdentityHashMapProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --util-constructors ]]; then
+    release=8 compare_probe UtilConstructorProbe
+    if (( version >= 17 )); then release=17 compare_probe NoSuchElementCauseProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --format-errors ]]; then
+    release=8 compare_probe FormatExceptionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --map-traversal ]]; then
+    release=8 compare_probe MapTraversalProbe
+    release=8 compare_probe HashMapProbe
+    release=8 compare_probe LinkedHashMapProbe
+    release=8 compare_probe EnumMapProbe
+    if (( version >= 21 )); then release=21 compare_probe SequencedMapProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --vector-bulk ]]; then
+    release=8 compare_probe VectorBulkProbe
+    release=8 compare_probe VectorStackProbe
+    release=8 compare_probe ArrayListBulkProbe
+    release=8 compare_probe ArrayListSpliteratorProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --abstract-maps ]]; then
+    release=8 compare_probe AbstractMapProbe
+    release=8 compare_probe AbstractCollectionsProbe
+    release=8 compare_probe ConcurrentMapDefaultsProbe
+    if (( version >= 21 )); then release=21 compare_probe SortedMapReversedProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --tree-updates ]]; then
+    release=8 compare_probe TreeMapUpdateProbe
+    if (( version >= 11 )); then release=11 compare_probe TreeMapHeaderProbe; fi
+    if (( version >= 21 )); then release=21 compare_probe TreeMapSequencedProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --custom-sockets ]]; then
+    release=8 compare_probe CustomSocketProbe
+    release=8 compare_probe CustomSocketStreamProbe
+    if (( version >= 17 )); then release=17 compare_probe CustomServerProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --datagram-impl ]]; then
+    release=8 compare_probe DatagramImplProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --legacy-sockets ]]; then
+    release=8 compare_probe LegacySocketProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --urgent-data ]]; then
+    release=8 compare_probe SocketUrgentProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --socket-factories ]]; then
+    release=8 compare_probe PlainSocketFactoryProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --listener-options ]]; then
+    release=8 compare_probe SocketTrafficProbe
+    release=8 compare_probe SocketBindProbe
+    release=8 compare_probe SocketImplAcceptProbe
+    if (( version >= 11 )); then release=11 compare_probe ServerSocketOptionsProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --network-endpoint-values ]]; then
+    release=8 compare_probe NetworkEndpointValuesProbe
+    if (( version >= 21 )); then release=21 compare_probe UrlOfProbe; fi
+    exit 0
+fi
+
 if [[ ${1:-} == --url-connection-state ]]; then
+    release=8 compare_probe UrlHeaderValuesProbe
     release=8 compare_probe UrlConnectionStateProbe
+    release=8 compare_probe HttpUrlDefaultsProbe
     release=8 compare_probe UrlConnectionCacheDefaultsProbe
+    release=8 compare_probe JarConnectionFieldsProbe
     exit 0
 fi
 
 if [[ ${1:-} == --handle-invoker ]]; then
     release=8 compare_probe MethodHandleInvokerProbe
+    release=8 compare_probe PolymorphicLookupProbe
     exit 0
 fi
 
@@ -1473,6 +1591,36 @@ if [[ ${1:-} == --varargs-handle ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --platform-management ]]; then
+    release=8
+    compare_probe PlatformManagementProbe
+    compare_probe PlatformLoggingMXBeanProbe
+    compare_probe PlatformProxyProbe
+    compare_probe PlatformConnectionProbe
+    compare_probe PlatformQueriesProbe
+    compare_probe JmxServerSignaturesProbe
+    compare_probe JmxGenericSignaturesProbe
+    compare_probe JmxOpenSignaturesProbe
+    compare_probe PlatformMappingProbe
+    compare_probe JmxMemoryProxyProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --management-permission ]]; then
+    release=8
+    compare_probe ManagementPermissionProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --memory-composite ]]; then
+    release=8
+    compare_probe MemoryCompositeProbe
+    compare_probe LockCompositeProbe
+    compare_probe MonitorCompositeProbe
+    compare_probe ThreadCompositeProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --constructor-literal ]]; then
     release=8
     compare_probe ConstructorHandleLiteralProbe
@@ -1482,6 +1630,14 @@ fi
 if [[ ${1:-} == --constructor-handle ]]; then
     release=8
     compare_probe ConstructorHandleProbe
+    compare_probe MemberLookupWrapperProbe
+    exit 0
+fi
+
+# Unknown Class arguments retain the full dynamic constructor table.
+if [[ ${1:-} == --constructor-targets ]]; then
+    release=8
+    compare_probe ConstructorHandleTargetsProbe
     exit 0
 fi
 
@@ -1628,6 +1784,7 @@ fi
 
 if [[ ${1:-} == --var-handle-invoker ]]; then
     release=11 compare_probe VarHandleInvokerProbe
+    release=11 compare_probe VarHandleLookupInvokerProbe
     if (( version >= 17 )); then
         release=17 compare_probe ExactVarHandleInvokerProbe
     fi
@@ -1733,6 +1890,8 @@ fi
 
 if [[ ${1:-} == --bundle-cache ]]; then
     release=8 compare_probe BundleCacheProbe
+    release=8 compare_probe BundleSoftProbe
+    release=8 compare_probe BundleInitProbe
     release=8 compare_probe PackedBundleProbe
     exit 0
 fi
@@ -1797,9 +1956,15 @@ if [[ ${1:-} == --thread-text ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --initialization-reentry ]]; then
+    release=8 compare_probe InitializationReentryProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --initialization-failure ]]; then
     release=8
     compare_probe InitializationFailureProbe
+    compare_probe InitializationReentryProbe
     compare_probe ThrowableCauseProbe
     if (( version >= 11 )); then
         release=11
@@ -2012,6 +2177,12 @@ fi
 if [[ ${1:-} == --available-locales ]]; then
     release=8
     compare_probe AvailableLocalesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --proxy-private ]]; then
+    release=8
+    compare_probe ProxyPrivateMembersProbe
     exit 0
 fi
 
@@ -2234,8 +2405,40 @@ if [[ ${1:-} == --url-properties ]]; then
     exit 0
 fi
 
+if [[ ${1:-} == --simple-zone ]]; then
+    release=8 compare_probe SimpleTimeZoneProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --util-descriptions ]]; then
+    release=8 compare_probe UtilDescriptionsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-protected ]]; then
+    release=8 compare_probe CalendarProtectedProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-display ]]; then
+    release=8 compare_probe CalendarDisplayProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --locale-display ]]; then
+    release=8 compare_probe LocaleQualifiersProbe
+    release=8 compare_probe LocaleDisplayNamesProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --zone-display ]]; then
+    release=8 compare_probe TimeZoneDisplayProbe
+    exit 0
+fi
+
 if [[ ${1:-} == --abstract-split ]]; then
     release=8 compare_probe AbstractSplitProbe
+    release=8 compare_probe PrimitiveAbstractSplitProbe
     exit 0
 fi
 
@@ -2369,6 +2572,11 @@ fi
 
 if [[ ${1:-} == --double-byte ]]; then
     release=8 compare_probe DoubleByteProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --charset-containment ]]; then
+    release=8 compare_probe CharsetContainmentProbe
     exit 0
 fi
 
@@ -2888,12 +3096,62 @@ if [[ ${1:-} == --method-handle ]]; then
     compare_probe MethodHandleProbe
     compare_probe HandleConversionProbe
     compare_probe MethodHandleLookupProbe
+    compare_probe InheritedLookupProbe
+    compare_probe InterfaceObjectLookupProbe
+    compare_probe ArrayCloneLookupProbe
+    compare_probe DirectLookupProbe
+    compare_probe DirectLookupArgumentsProbe
+    compare_probe DirectLookupReuseProbe
+    compare_probe DirectLookupReferenceProbe
+    compare_probe DirectLookupExpressionProbe
+    compare_probe DirectLookupOwnersProbe
+    compare_probe DirectLookupVirtualProbe
+    compare_probe DirectLookupForwardProbe
+    compare_probe DirectLookupPositionsProbe
     exit 0
 fi
 
 if [[ ${1:-} == --decimal-sum ]]; then
     release=8
     compare_probe DecimalSumProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --empty-stream-fields ]]; then
+    release=8 compare_probe EmptyStreamFieldsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --io-exceptions ]]; then
+    release=8 compare_probe IoExceptionProbe
+    if (( version >= 21 )); then release=21 compare_probe IoExceptionCauseProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --input-fields ]]; then
+    release=8 compare_probe InputFieldsProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --byte-input ]]; then
+    release=8 compare_probe ByteInputMethodsProbe
+    if (( version >= 11 )); then release=11 compare_probe ByteInputBulkProbe; fi
+    exit 0
+fi
+
+if [[ ${1:-} == --integer-prime ]]; then
+    release=8 compare_probe IntegerPrimeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --decimal-context ]]; then
+    release=8 compare_probe DecimalContextProbe
+    if (( version >= 11 )); then
+        release=11 compare_probe DecimalSqrtProbe
+    fi
+    if (( version >= 21 )); then
+        release=21 compare_probe IntegerParallelProductProbe
+    fi
     exit 0
 fi
 
@@ -3012,6 +3270,14 @@ if [[ ${1:-} == --date-zone-names ]]; then
     release=8
     compare_probe DateFormatParseProbe
     compare_probe HttpCookieParseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --date-fields ]]; then
+    release=8
+    compare_probe LegacyDateFieldsProbe
+    compare_probe LegacyDateParseProbe
+    compare_probe SqlDateTimeProbe
     exit 0
 fi
 
@@ -3205,6 +3471,12 @@ fi
 if [[ ${1:-} == --calendar-parse ]]; then
     release=8
     compare_probe CalendarParseProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --calendar-builder ]]; then
+    release=8 compare_probe CalendarBuilderProbe
+    release=8 compare_probe CalendarProbe
     exit 0
 fi
 
@@ -3468,12 +3740,25 @@ if [[ ${1:-} == --object-input-stream ]]; then
     exit 0
 fi
 
+compare_composed_filters() {
+    local release=17
+    compare_probe ComposedFilterProbe
+    compare_probe SerialFactoryProbe
+    compare_probe SerialFactoryLockProbe
+}
+
+if [[ ${1:-} == --composed-filter ]]; then
+    compare_composed_filters
+    exit 0
+fi
+
 if [[ ${1:-} == --object-filter ]]; then
     compare_probe ObjectInputFilterProbe
     compare_probe CollectionFilterProbe
     compare_probe GlobalFilterProbe
     compare_probe PatternFilterProbe
     compare_probe StartupFilterProbe
+    if (( version >= 17 )); then compare_composed_filters; fi
     exit 0
 fi
 
@@ -3579,6 +3864,16 @@ if [[ ${1:-} == --jmx || ${1:-} == --jmx-model || ${1:-} == --jmx-monitor || ${1
     compare_probe JmxModelAttributeProbe
     compare_probe JmxRmiContractProbe
     compare_probe JmxFactoryProbe
+    compare_probe JmxMemoryUsageProbe
+    compare_probe JmxPlatformAttributesProbe
+    compare_probe JmxPlatformDescriptorProbe
+    compare_probe JmxPlatformOperationsProbe
+    compare_probe JmxOperationDescriptorProbe
+    compare_probe JmxThreadSnapshotProbe
+    compare_probe JmxLoggingProxyProbe
+    compare_probe JmxSystemPropertiesProbe
+    compare_probe JmxPoolsProbe
+    compare_probe JmxPoolThresholdProbe
     compare_probe JmxLoadingProbe
     compare_probe JmxTimerProbe
     compare_probe JmxServiceURLProbe
@@ -3752,6 +4047,16 @@ if [[ ${1:-} == --regex-ascii ]]; then
     release=8
     compare_probe RegexAsciiProbe
     compare_probe RegexSearchProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-unicode-escapes ]]; then
+    release=8 compare_probe RegexUnicodeEscapeProbe
+    exit 0
+fi
+
+if [[ ${1:-} == --regex-matcher-text ]]; then
+    release=8 compare_probe RegexMatcherTextProbe
     exit 0
 fi
 

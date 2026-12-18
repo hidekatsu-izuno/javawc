@@ -620,6 +620,7 @@ impl Class {
         Self::Management(management::Class::MemoryContract),
         Self::Management(management::Class::MemoryBean),
         Self::Management(management::Class::MemoryUsage),
+        Self::Management(management::Class::MemoryNotificationInfo),
         Self::Management(management::Class::MemoryPoolContract),
         Self::Management(management::Class::MemoryPoolBean),
         Self::Management(management::Class::MemoryType),

@@ -460,6 +460,11 @@ pub(super) fn installed<R: Read + Seek>(
     let (set, init_set) = constructor(Builtin::Collections(HashSet), "()V", linker)?;
     let add_list = virtual_call(Builtin::Collections(List), "add", ADD, linker)?;
     let add_set = virtual_call(Builtin::Collections(Set), "add", ADD, linker)?;
+    let (mounts, init_mounts) = constructor(
+        Builtin::Collections(collections::Class::HashMap),
+        "()V",
+        linker,
+    )?;
     let class = linker.classes.load_builtin(provider);
     let mirror = linker.class_mirror(class).1;
     code.extend([
@@ -479,6 +484,32 @@ pub(super) fn installed<R: Read + Seek>(
         W::Call(concat::word("file", linker)),
         W::Call(add_set),
         W::Drop,
+        W::StructNewDefault(mounts),
+        W::LocalTee(ENTRY),
+        W::Call(init_mounts),
+        W::LocalGet(RESULT),
+        W::LocalGet(ENTRY),
+        W::StructNew(linker.builtin_instance(Builtin::NioPath(ZipProvider))),
+        W::Call(add_list),
+        W::Drop,
+        W::LocalGet(SCHEMES),
+        W::Call(concat::word("jar", linker)),
+        W::Call(add_set),
+        W::Drop,
+    ]);
+    if linker.classes.target_release() >= 11 {
+        code.extend([
+            W::LocalGet(RESULT),
+            W::StructNewDefault(linker.builtin_instance(Builtin::NioPath(JrtProvider))),
+            W::Call(add_list),
+            W::Drop,
+            W::LocalGet(SCHEMES),
+            W::Call(concat::word("jrt", linker)),
+            W::Call(add_set),
+            W::Drop,
+        ]);
+    }
+    code.extend([
         W::Call(mirror),
         W::Call(linker.loader(resource::SYSTEM)),
         W::Call(static_call(loader, "load", LOAD, linker)?),

@@ -7,7 +7,7 @@ use std::io::{Read, Seek};
 use anyhow::Result;
 use wasm_encoder::{BlockType, HeapType, Instruction as W, ValType};
 
-use crate::java::classfile::{ABSTRACT, FINAL, INTERFACE, MethodRef, PUBLIC, VARARGS};
+use crate::java::classfile::{ABSTRACT, ENUM, FINAL, INTERFACE, MethodRef, PUBLIC, STATIC, VARARGS};
 
 use super::{
     Body,
@@ -32,14 +32,16 @@ pub(super) enum Class {
     Formattable,
     Flags,
     Closed,
+    LayoutForm,
 }
 
 impl Class {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Formatter,
         Self::Formattable,
         Self::Flags,
         Self::Closed,
+        Self::LayoutForm,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,6 +49,7 @@ impl Class {
             Self::Formatter => "java/util/Formatter",
             Self::Formattable => "java/util/Formattable",
             Self::Flags => "java/util/FormattableFlags",
+            Self::LayoutForm => "java/util/Formatter$BigDecimalLayoutForm",
             Self::Closed => "java/util/FormatterClosedException",
         }
     }
@@ -58,6 +61,7 @@ impl Class {
     pub fn parent(self) -> Builtin {
         match self {
             Self::Closed => Builtin::IllegalStateException,
+            Self::LayoutForm => Builtin::Enum,
             _ => Builtin::Object,
         }
     }
@@ -67,6 +71,7 @@ impl Class {
             Self::Formatter | Self::Flags => PUBLIC | FINAL,
             Self::Formattable => PUBLIC | INTERFACE | ABSTRACT,
             Self::Closed => PUBLIC,
+            Self::LayoutForm => PUBLIC | ENUM | FINAL,
         }
     }
 
@@ -89,6 +94,8 @@ pub(super) enum Method {
     Flush,
     Close,
     Callback,
+    LayoutValues,
+    LayoutValueOf,
 }
 
 impl Method {
@@ -120,6 +127,8 @@ impl Method {
         (Class::Formatter, "ioException", "()Ljava/io/IOException;") => Self::LastException,
         (Class::Formatter, "flush", "()V") => Self::Flush,
         (Class::Formatter, "close", "()V") => Self::Close,
+        (Class::LayoutForm, "values", "()[Ljava/util/Formatter$BigDecimalLayoutForm;") => Self::LayoutValues,
+        (Class::LayoutForm, "valueOf", "(Ljava/lang/String;)Ljava/util/Formatter$BigDecimalLayoutForm;") => Self::LayoutValueOf,
         (Class::Formattable, "formatTo", "(Ljava/util/Formatter;III)V") => Self::Callback,
     }
 
@@ -135,6 +144,7 @@ impl Method {
             | match self {
                 Self::Format(_) => VARARGS,
                 Self::Callback => ABSTRACT,
+                Self::LayoutValues | Self::LayoutValueOf => STATIC,
                 _ => 0,
             }
     }
@@ -170,6 +180,14 @@ impl Method {
             }
             Self::Flush => complete(class, false, linker, &mut code)?,
             Self::Close => complete(class, true, linker, &mut code)?,
+            Self::LayoutValues => {
+                super::enums::values(Class::LayoutForm.builtin(), linker, &mut code)?;
+                Vec::new()
+            }
+            Self::LayoutValueOf => {
+                super::enums::value_of(Class::LayoutForm.builtin(), linker, &mut code);
+                Vec::new()
+            }
             Self::Callback => {
                 code.push(W::Unreachable);
                 Vec::new()

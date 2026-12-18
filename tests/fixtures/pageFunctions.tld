@@ -1,0 +1,108 @@
+<taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="4.0">
+  <tlib-version>1.0</tlib-version>
+  <short-name>app</short-name>
+  <uri>urn:javawc:functions</uri>
+  <tag>
+    <name>greet</name>
+    <tag-class>fixture.PageGreeting</tag-class>
+    <body-content>empty</body-content>
+    <attribute><name>text</name><required>true</required><rtexprvalue>true</rtexprvalue></attribute>
+    <attribute><name>number</name><rtexprvalue>true</rtexprvalue><type>int</type></attribute>
+  </tag>
+  <tag>
+    <name>repeat</name>
+    <tag-class>fixture.PageRepeat</tag-class>
+    <body-content>scriptless</body-content>
+    <attribute><name>header</name><fragment>true</fragment></attribute>
+    <attribute><name>skip</name><rtexprvalue>true</rtexprvalue><type>boolean</type></attribute>
+    <attribute><name>stop</name><rtexprvalue>true</rtexprvalue><type>boolean</type></attribute>
+    <dynamic-attributes>true</dynamic-attributes>
+  </tag>
+  <tag>
+    <name>classic</name>
+    <tag-class>fixture.PageClassic</tag-class>
+    <body-content>JSP</body-content>
+    <attribute><name>mode</name><required>true</required><rtexprvalue>true</rtexprvalue></attribute>
+  </tag>
+  <tag-file><name>chip</name><path>/WEB-INF/tags/badge.tagx</path></tag-file>
+  <function>
+    <name>decorate</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String mark(java.lang.String, int)</function-signature>
+  </function>
+  <function>
+    <name>units</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>int units(java.lang.String)</function-signature>
+  </function>
+  <function>
+    <name>present</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>boolean present(java.lang.Object)</function-signature>
+  </function>
+  <function>
+    <name>missing</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String missing()</function-signature>
+  </function>
+  <function>
+    <name>twice</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>long twice(long)</function-signature>
+  </function>
+  <function>
+    <name>plus</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>double plus(long, double)</function-signature>
+  </function>
+  <function>
+    <name>small</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>byte small(byte)</function-signature>
+  </function>
+  <function>
+    <name>medium</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>short medium(short)</function-signature>
+  </function>
+  <function>
+    <name>first</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>char first(char)</function-signature>
+  </function>
+  <function>
+    <name>glyph</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>int glyph(char)</function-signature>
+  </function>
+  <function>
+    <name>real</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>float real(float)</function-signature>
+  </function>
+  <function>
+    <name>boxed</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String boxed(java.lang.Integer)</function-signature>
+  </function>
+  <function>
+    <name>decimal</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.math.BigDecimal decimal(java.math.BigDecimal)</function-signature>
+  </function>
+  <function>
+    <name>pair</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String[] pair(java.lang.String, java.lang.String)</function-signature>
+  </function>
+  <function>
+    <name>joined</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String joined(java.lang.String[])</function-signature>
+  </function>
+  <function>
+    <name>rounding</name>
+    <function-class>fixture.PageFunctions</function-class>
+    <function-signature>java.lang.String rounding(java.math.RoundingMode)</function-signature>
+  </function>
+</taglib>

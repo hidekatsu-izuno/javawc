@@ -13,7 +13,9 @@ pub(super) fn candidates<R: Read + Seek>(
     // A field owner named only in an annotation string has no classfile
     // reference. Keep its mirror reachable for reflective field lookup.
     let mut owners = std::collections::BTreeSet::new();
+    let mut mutable_accessors = false;
     let mut children = l.classes.bean_subtypes(|file| {
+        mutable_accessors = mutable_accessors || file.may_change_bean_accessors();
         if let Ok(members) = file.annotated_members("Ljava/beans/BeanProperty;") {
             for member in members {
                 let Ok(annotations) =
@@ -68,6 +70,9 @@ pub(super) fn candidates<R: Read + Seek>(
             }
             parents.push(name);
         }
+    }
+    if mutable_accessors || !candidates.is_empty() {
+        l.use_custom_bean_accessors();
     }
     Ok(candidates)
 }

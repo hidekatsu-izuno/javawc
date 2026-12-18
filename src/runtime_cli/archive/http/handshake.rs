@@ -42,6 +42,7 @@ struct Request {
 struct Callbacks {
     engine: TypedFunc<(Reference, Reference, i32), Reference>,
     run: TypedFunc<Reference, ()>,
+    constraints: Option<TypedFunc<(Reference, Reference), ()>>,
 }
 
 pub(in crate::runtime_cli::archive) struct Queue {
@@ -63,6 +64,7 @@ enum Action {
 pub(in crate::runtime_cli) struct Source {
     id: u64,
     queue: Weak<Queue>,
+    pub(in crate::runtime_cli) constrained: bool,
 }
 
 impl Handshakes {
@@ -131,7 +133,20 @@ pub(super) fn register<T>(
         return Ok(None);
     };
     let context = struct_field(caller, &client, http_layout::CLIENT_SSL_CONTEXT)?;
-    if reference_field(&mut *caller, &context, jca::SSL_CONTEXT_KEYS)?.is_none()
+    let constraints = if let Some(callback) = caller
+        .get_export(abi::HTTP_TLS_CONSTRAINTS)
+        .and_then(Extern::into_func)
+    {
+        let params = struct_field(caller, &client, http_layout::CLIENT_SSL_PARAMETERS)?;
+        reference_field(&mut *caller, &params, jca::PARAMETERS_CONSTRAINTS as u32)?
+            .map(|_| callback.typed(&*caller))
+            .transpose()?
+    } else {
+        None
+    };
+    let constrained = constraints.is_some();
+    if !constrained
+        && reference_field(&mut *caller, &context, jca::SSL_CONTEXT_KEYS)?.is_none()
         && reference_field(&mut *caller, &context, jca::SSL_CONTEXT_TRUST)?.is_none()
     {
         return Ok(None);
@@ -143,6 +158,7 @@ pub(super) fn register<T>(
     let callbacks = Callbacks {
         engine: engine.typed(&*caller)?,
         run: run.typed(&*caller)?,
+        constraints,
     };
     let client = client.to_owned_rooted(&mut *caller)?;
     let chars = chars.to_owned_rooted(&mut *caller)?;
@@ -169,6 +185,7 @@ pub(super) fn register<T>(
     Ok(Some(Arc::new(Source {
         id,
         queue: Arc::downgrade(queue),
+        constrained,
     })))
 }
 
@@ -247,6 +264,7 @@ fn run<T: 'static>(
         .get(&id)
         .context("missing request for HTTP TLS callback")?;
     let callbacks = request.callbacks.clone();
+    let client = request.client.clone();
     let existing = request
         .engine
         .as_ref()
@@ -255,7 +273,6 @@ fn run<T: 'static>(
     let object = if let Some(existing) = existing {
         existing.to_rooted(&mut *store)
     } else {
-        let client = request.client.clone();
         let template = request.chars.clone();
         let client = client.to_rooted(&mut *store);
         let template = template.to_rooted(&mut *store);
@@ -281,7 +298,18 @@ fn run<T: 'static>(
         }
         object
     };
-    match callbacks.run.call(&mut *store, Some(object.to_eqref())) {
+    let result = if let Some(check) = callbacks.constraints
+        && engine.constraints().is_none()
+    {
+        let client = client.to_rooted(&mut *store);
+        check.call(
+            &mut *store,
+            (Some(object.to_eqref()), Some(client.to_eqref())),
+        )
+    } else {
+        callbacks.run.call(&mut *store, Some(object.to_eqref()))
+    };
+    match result {
         Ok(()) => Ok(()),
         Err(error) if error.is::<ThrownException>() => {
             let thrown = store

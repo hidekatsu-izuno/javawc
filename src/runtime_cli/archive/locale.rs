@@ -12,6 +12,7 @@ use super::{
 mod builder;
 pub(super) mod currency;
 mod display;
+pub(super) use display::{calendar_names, description_data};
 mod iso;
 mod language_tag;
 mod matching;
@@ -180,11 +181,17 @@ pub(super) fn link<T: 'static>(
          source: Object,
          display: Object,
          chars: Array,
-         country: i32,
+         part: i32,
          release: i32| {
-            let component = component(&mut caller, &source, if country != 0 { 2 } else { 0 })?;
             let display_locale = read_locale(&mut caller, &display)?;
-            let name = display::name(component, display_locale, country != 0, release)?;
+            let name = match part {
+                abi::locale_display::LANGUAGE | abi::locale_display::COUNTRY => {
+                    let country = part == abi::locale_display::COUNTRY;
+                    let value = component(&mut caller, &source, if country { 2 } else { 0 })?;
+                    display::name(value, display_locale, country, release)?
+                }
+                _ => display::qualified(read_locale(&mut caller, &source)?, display_locale, part, release)?,
+            };
             char_array(&mut caller, &chars, name)
         },
     )?;
@@ -710,6 +717,11 @@ fn unicode_names(extensions: Option<&str>, attributes: bool) -> impl Iterator<It
 
 fn unicode_value<'a>(extensions: Option<&'a str>, expected: &str) -> Option<&'a str> {
     extension_value(extension_value(extensions, "u"), expected)
+}
+
+pub(super) fn calendar_type<T>(caller: &mut Caller<'_, T>, locale: &Object) -> Result<Option<String>> {
+    let extensions = read_extensions(caller, locale)?;
+    Ok(unicode_value(extensions.as_deref(), "ca").map(str::to_owned))
 }
 
 fn region_override(locale: &Locale, release: i32) -> Option<String> {

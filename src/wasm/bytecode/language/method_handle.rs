@@ -61,6 +61,7 @@ const VOID: Type = Type::Primitive(Primitive::Void);
 pub(in crate::wasm::bytecode) struct Features {
     defined_special: bool,
     conflicting_special: bool,
+    conflicting_virtual: bool,
     binding: bool,
     permute: bool,
     guard: bool,
@@ -949,7 +950,7 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
 }
 
 pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
-    caller: u32,
+    site: u32,
     reference: &MethodRef,
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
@@ -962,7 +963,6 @@ pub(in crate::wasm::bytecode) fn invoke<R: Read + Seek>(
     let mut params = vec![Value::Ref(handle)];
     let mut code = Vec::new();
     nonnull(0, linker, &mut code);
-    let site = linker.method_type_constant(caller, &reference.descriptor)?;
     if reference.name == "invokeExact" {
         field(handle, TYPE, 0, &mut code);
         code.extend([W::Call(site), W::RefEq, W::I32Eqz, W::If(BlockType::Empty)]);

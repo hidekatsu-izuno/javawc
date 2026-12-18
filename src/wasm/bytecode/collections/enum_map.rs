@@ -1,5 +1,6 @@
 //! Enum maps with one WasmGC slot per enum ordinal.
 
+mod comparison;
 mod views;
 pub(in crate::wasm::bytecode) mod wire;
 
@@ -78,6 +79,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Lookup(Lookup),
     BridgePut,
     ValuesContains,
+    Equals,
+    Hash,
     Clear,
     PutAll,
     View(Projection),
@@ -93,6 +96,8 @@ impl Method {
         (EnumMap, "<init>", ENUM_MAP | MAP) => Self::CopyInit(descriptor == MAP),
         (EnumMap, "clone", "()Ljava/util/EnumMap;") => Self::Clone(false),
         (EnumMap, "clone", NEXT) => Self::Clone(true),
+        (EnumMap, "equals", QUERY) => Self::Equals,
+        (EnumMap, "hashCode", "()I") => Self::Hash,
         (EnumMap, "size", "()I") => Self::Size,
         (EnumMap, "get", LOOKUP) => Self::Lookup(Lookup::Get),
         (EnumMap, "containsKey", QUERY) => Self::Lookup(Lookup::Contains),
@@ -175,6 +180,8 @@ impl Method {
             }
             Self::Lookup(op) => layout.lookup(op, linker, &mut code)?,
             Self::BridgePut => layout.bridge_put(linker, &mut code)?,
+            Self::Equals => comparison::equals(layout, linker, &mut code)?,
+            Self::Hash => comparison::hash(layout, linker, &mut code)?,
             Self::ValuesContains => layout.find_value(0, 1, 2, false, linker, &mut code)?,
             Self::Clear => {
                 layout.clear(0, &mut code);

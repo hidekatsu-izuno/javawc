@@ -237,5 +237,14 @@ pub(super) fn reflect<R: Read + Seek>(
             field_index,
         });
     }
-    Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])
+    let mut locals = vec![PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32];
+    locals.extend(super::descriptor::annotations::collect(
+        class,
+        Builtin::Method,
+        &[GET, SET],
+        9,
+        l,
+        c,
+    )?);
+    Ok(locals)
 }

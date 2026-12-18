@@ -16,7 +16,7 @@ mod sublist;
 pub(in crate::wasm::bytecode) mod vector;
 
 use abstract_methods::REMOVE_RANGE;
-pub(super) use spliterator::FIELDS as SPLITERATOR_FIELDS;
+pub(super) use spliterator::{FIELDS as SPLITERATOR_FIELDS, VECTOR_SPLIT_FIELDS};
 use sublist::SUB_LIST;
 
 use std::io::{Read, Seek};
@@ -72,6 +72,8 @@ pub(in crate::wasm::bytecode) enum Method {
     BaseAddAllAt,
     BaseClear,
     BaseRemoveRange,
+    ArrayRemoveRange,
+    ArrayCompare(bool),
     BaseIndex(bool),
     BaseIterator,
     BaseListIterator(bool),
@@ -126,19 +128,19 @@ impl Method {
         class, name, descriptor => Self;
         (Iterable, "iterator", ITERATOR) => Self::Abstract,
         (Iterable, "forEach", EACH) => Self::ForEach,
-        (Collection | List, "iterator", ITERATOR) => Self::Abstract,
-        (Collection | List, "size", "()I") => Self::Abstract,
-        (Collection | List, "isEmpty", "()Z") => Self::Abstract,
-        (Collection | List, "contains" | "add" | "remove", ADD) => Self::Abstract,
-        (Collection | List, "addAll", ADD_ALL) => Self::Abstract,
-        (Collection | List, "removeAll" | "retainAll", ADD_ALL) => Self::Abstract,
-        (Collection | List, "containsAll", ADD_ALL) => Self::Abstract,
-        (Collection | List, "clear", "()V") => Self::Abstract,
-        (Collection | List, "toArray", TO_ARRAY | TYPED_ARRAY) => Self::Abstract,
+        (Collection | List | Set | Deque | AbstractCollection, "iterator", ITERATOR) => Self::Abstract,
+        (Collection | List | Set | Deque | AbstractCollection, "size", "()I") => Self::Abstract,
+        (Collection | List | Set, "isEmpty", "()Z") => Self::Abstract,
+        (Collection | List | Set, "contains" | "add" | "remove", ADD) => Self::Abstract,
+        (Collection | List | Set | Deque, "addAll", ADD_ALL) => Self::Abstract,
+        (Collection | List | Set, "removeAll" | "retainAll", ADD_ALL) => Self::Abstract,
+        (Collection | List | Set, "containsAll", ADD_ALL) => Self::Abstract,
+        (Collection | List | Set, "clear", "()V") => Self::Abstract,
+        (Collection | List | Set, "toArray", TO_ARRAY | TYPED_ARRAY) => Self::Abstract,
         (Collection, "toArray", GENERATED_ARRAY) => Self::ToArrayWithGenerator,
         (Collection, "removeIf", REMOVE_IF) => Self::RemoveIf,
-        (List, "equals", ADD) => Self::Abstract,
-        (List, "hashCode", "()I") => Self::Abstract,
+        (Collection | Set | List, "equals", ADD) => Self::Abstract,
+        (Collection | Set | List, "hashCode", "()I") => Self::Abstract,
         (List, "get" | "remove", GET) => Self::Abstract,
         (List, "set", SET) => Self::Abstract,
         (List, "add", ADD_AT) => Self::Abstract,
@@ -148,6 +150,9 @@ impl Method {
         (List, "addAll", ADD_ALL_AT) => Self::Abstract,
         (List, "replaceAll", REPLACE_ALL) => Self::ReplaceAll,
         (List, "sort", SORT) => Self::Sort,
+        (Deque, "contains" | "remove", ADD) => Self::Abstract,
+        (ListIterator, "hasNext", "()Z") => Self::Abstract,
+        (ListIterator, "next", ELEMENT) => Self::Abstract,
         (ListIterator, "hasPrevious", "()Z") => Self::Abstract,
         (ListIterator, "previous", ELEMENT) => Self::Abstract,
         (ListIterator, "nextIndex" | "previousIndex", "()I") => Self::Abstract,
@@ -203,6 +208,9 @@ impl Method {
         (ArrayList, "contains", ADD) => Self::Contains,
         (ArrayList, "indexOf", QUERY) => Self::Index(false),
         (ArrayList, "lastIndexOf", QUERY) => Self::Index(true),
+        (ArrayList, "removeRange", REMOVE_RANGE) => Self::ArrayRemoveRange,
+        (ArrayList, "equals", ADD) => Self::ArrayCompare(true),
+        (ArrayList, "hashCode", "()I") => Self::ArrayCompare(false),
         (ArrayList, "clear", "()V") => Self::Clear,
         (ArrayList, "forEach", EACH) => Self::ArrayListBulk(bulk::Operation::ForEach),
         (ArrayList, "replaceAll", REPLACE_ALL) => Self::ArrayListBulk(bulk::Operation::ReplaceAll),
@@ -271,7 +279,7 @@ impl Method {
     pub fn access(self, release: u16) -> u16 {
         match self {
             Self::Abstract | Self::Abstract21 => PUBLIC | ABSTRACT,
-            Self::BaseConstructor | Self::BaseRemoveRange => PROTECTED,
+            Self::BaseConstructor | Self::BaseRemoveRange | Self::ArrayRemoveRange => PROTECTED,
             Self::Vector(method) => method.access(release),
             Self::Linked(method) => method.access(),
             Self::Reverse(method) => method.access(),
@@ -286,7 +294,7 @@ impl Method {
     pub fn since(self) -> u16 {
         match self {
             Self::Abstract21 | Self::End(..) | Self::Reverse(_) => 21,
-            Self::ToArrayWithGenerator => 11,
+            Self::ToArrayWithGenerator | Self::ArrayCompare(_) => 11,
             Self::Vector(method) => method.since(),
             Self::Linked(method) => method.since(),
             Self::SubList(method) => method.since(),
@@ -326,6 +334,8 @@ impl Method {
             }
             Self::BaseAddAllAt => return abstract_methods::add_all_at(linker, code),
             Self::BaseClear => return abstract_methods::clear(class, linker, code),
+            Self::ArrayCompare(equals) => return bulk::compare(class, equals, linker, code),
+            Self::ArrayRemoveRange => return bulk::remove_range(class, false, linker, code),
             Self::BaseRemoveRange => return abstract_methods::remove_range(linker, code),
             Self::BaseIndex(reverse) => return abstract_methods::index(reverse, linker, code),
             Self::BaseIterator | Self::BaseListIterator(true) => {
@@ -707,6 +717,9 @@ pub(in crate::wasm::bytecode) enum Helper {
     Shift,
     Remove,
     Search(bool),
+    VectorRange(bulk::Operation),
+    VectorFilter(Option<bool>),
+    VectorCloseGap,
     Range(bulk::Operation),
     RemoveIfRange,
     MembershipRange(bool),
@@ -726,7 +739,11 @@ impl Helper {
             return reverse::array::reverse(linker);
         }
         let backing = match self {
-            Self::GrowVector | Self::RemoveVector(_) => Vector,
+            Self::GrowVector
+            | Self::RemoveVector(_)
+            | Self::VectorRange(_)
+            | Self::VectorFilter(_)
+            | Self::VectorCloseGap => Vector,
             _ => ArrayList,
         };
         let class = linker.classes.load_builtin(Builtin::Collections(backing));
@@ -776,12 +793,17 @@ impl Helper {
                     vec![PAYLOAD, ValType::I32, ValType::I32],
                 )
             }
-            Self::Range(operation) => {
+            Self::Range(operation) | Self::VectorRange(operation) => {
                 let locals = operation.emit_range(layout, linker, &mut code)?;
                 (vec![list, reference, Value::Int, Value::Int], None, locals)
             }
-            Self::RemoveIfRange => {
-                let locals = bulk::remove_if::emit_range(layout, linker, &mut code)?;
+            Self::RemoveIfRange | Self::VectorFilter(_) => {
+                let membership = if let Self::VectorFilter(kind) = self {
+                    kind
+                } else {
+                    None
+                };
+                let locals = bulk::remove_if::emit_range(layout, membership, linker, &mut code)?;
                 (
                     vec![list, reference, Value::Int, Value::Int],
                     Some(Value::Int),
@@ -793,7 +815,7 @@ impl Helper {
                 Some(Value::Int),
                 bulk::membership::emit_range(layout, retain, linker, &mut code)?,
             ),
-            Self::CloseGap => (
+            Self::CloseGap | Self::VectorCloseGap => (
                 vec![list, Value::Ref(array), Value::Int, Value::Int],
                 None,
                 bulk::close_gap(layout, linker, &mut code),

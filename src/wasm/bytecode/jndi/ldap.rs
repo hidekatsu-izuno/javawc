@@ -403,34 +403,136 @@ pub(super) fn emit<R: Read + Seek>(
             field(class, 3, 0, c);
             c.extend([W::LocalTee(1), W::I32Eqz, W::If(E), NIL, W::Return, W::End]);
             use Naming::*;
-            for (n, error) in [
-                (1, NamingException),
-                (3, TimeLimitExceededException),
-                (4, SizeLimitExceededException),
-                (11, LimitExceededException),
-                (16, NoSuchAttributeException),
-                (18, InvalidSearchFilterException),
-                (50, NoPermissionException),
-                (51, ServiceUnavailableException),
-                (52, ServiceUnavailableException),
-                (53, OperationNotSupportedException),
-                (0, NamingException),
+            for (n, error, detail) in [
+                (1, NamingException, "Operations Error"),
+                (2, CommunicationException, "Protocol Error"),
+                (3, TimeLimitExceededException, "Timelimit Exceeded"),
+                (4, SizeLimitExceededException, "Sizelimit Exceeded"),
+                (5, NamingException, "Compare False"),
+                (6, NamingException, "Compare True"),
+                (
+                    7,
+                    AuthenticationNotSupportedException,
+                    "Authentication Method Not Supported",
+                ),
+                (
+                    8,
+                    AuthenticationNotSupportedException,
+                    "Strong Authentication Required",
+                ),
+                (10, NamingException, "Referral"),
+                (11, LimitExceededException, "Administrative Limit Exceeded"),
+                (
+                    12,
+                    OperationNotSupportedException,
+                    "Unavailable Critical Extension",
+                ),
+                (
+                    13,
+                    AuthenticationNotSupportedException,
+                    "Confidentiality Required",
+                ),
+                (14, AuthenticationException, "SASL Bind In Progress"),
+                (16, NoSuchAttributeException, "No Such Attribute"),
+                (
+                    17,
+                    InvalidAttributeIdentifierException,
+                    "Undefined Attribute Type",
+                ),
+                (18, InvalidSearchFilterException, "Inappropriate Matching"),
+                (19, InvalidAttributeValueException, "Constraint Violation"),
+                (20, AttributeInUseException, "Attribute Or Value Exists"),
+                (
+                    21,
+                    InvalidAttributeValueException,
+                    "Invalid Attribute Syntax",
+                ),
+                (32, NameNotFoundException, "No Such Object"),
+                (33, NamingException, "Alias Problem"),
+                (34, InvalidNameException, "Invalid DN Syntax"),
+                (36, NamingException, "Alias Dereferencing Problem"),
+                (
+                    48,
+                    AuthenticationNotSupportedException,
+                    "Inappropriate Authentication",
+                ),
+                (49, AuthenticationException, "Invalid Credentials"),
+                (50, NoPermissionException, "Insufficient Access Rights"),
+                (51, ServiceUnavailableException, "Busy"),
+                (52, ServiceUnavailableException, "Unavailable"),
+                (53, OperationNotSupportedException, "Unwilling To Perform"),
+                (54, NamingException, "Loop Detect"),
+                (64, InvalidNameException, "Naming Violation"),
+                (65, SchemaViolationException, "Object Class Violation"),
+                (66, ContextNotEmptyException, "Not Allowed On Non-leaf"),
+                (67, SchemaViolationException, "Not Allowed On RDN"),
+                (68, NameAlreadyBoundException, "Entry Already Exists"),
+                (
+                    69,
+                    SchemaViolationException,
+                    "Object Class Modifications Prohibited",
+                ),
+                (71, NamingException, "Affects Multiple DSAs"),
+                (80, NamingException, "Other"),
             ] {
-                if n != 0 {
-                    c.extend([W::LocalGet(1), W::I32Const(n), W::I32Eq, W::If(E)]);
-                }
-                let (ty, init) = collections::constructor(class, Builtin::Naming(error), "()V", l)?;
+                let (ty, init) = collections::constructor(
+                    class,
+                    Builtin::Naming(error),
+                    "(Ljava/lang/String;)V",
+                    l,
+                )?;
                 c.extend([
+                    W::LocalGet(1),
+                    W::I32Const(n),
+                    W::I32Eq,
+                    W::If(E),
                     W::StructNewDefault(ty),
                     W::LocalTee(2),
+                    W::Call(word(&format!("[LDAP: error code {n} - {detail}]"), l)),
                     W::Call(init),
                     W::LocalGet(2),
                     W::Return,
+                    W::End,
                 ]);
-                if n != 0 {
-                    c.push(W::End);
-                }
             }
+            // OpenJDK omits the closing bracket for reserved table entries.
+            let (ty, init) = collections::constructor(
+                class,
+                Builtin::Naming(NamingException),
+                "(Ljava/lang/String;)V",
+                l,
+            )?;
+            let concat = call(
+                Builtin::String,
+                "concat",
+                "(Ljava/lang/String;)Ljava/lang/String;",
+                l,
+            )?;
+            c.extend([
+                W::StructNewDefault(ty),
+                W::LocalTee(2),
+                W::Call(word("[LDAP: error code ", l)),
+                W::LocalGet(1),
+                W::Call(static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(I)Ljava/lang/String;",
+                    l,
+                )?),
+                W::Call(concat),
+                W::LocalGet(1),
+                W::I32Const(90),
+                W::I32GtU,
+                W::If(BlockType::Result(PAYLOAD)),
+                W::Call(word("]", l)),
+                W::Else,
+                W::Call(word("", l)),
+                W::End,
+                W::Call(concat),
+                W::Call(init),
+                W::LocalGet(2),
+            ]);
             return Ok(vec![ValType::I32, PAYLOAD]);
         }
         (StartTlsResponse | StartTlsRequest, "<init>") => {}
@@ -658,7 +760,6 @@ fn sort<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let stream = Builtin::by_name("java/io/ByteArrayOutputStream").unwrap();
     let (ty, init) = collections::constructor(class, stream, "()V", l)?;
-    nonnull(1, l, c);
     c.extend([W::StructNewDefault(ty), W::LocalTee(3), W::Call(init)]);
     let keys = d.contains("SortKey;");
     let array = if d.starts_with("([") {
@@ -671,6 +772,7 @@ fn sort<R: Read + Seek>(
         None
     };
     if let Some(a) = array {
+        nonnull(1, l, c);
         c.extend([
             W::Block(E),
             W::Loop(E),
@@ -689,8 +791,8 @@ fn sort<R: Read + Seek>(
     } else {
         c.extend([W::LocalGet(1), W::LocalSet(5)]);
     }
-    nonnull(5, l, c);
     if keys {
+        nonnull(5, l, c);
         c.extend([
             W::LocalGet(5),
             W::Call(call(
@@ -713,6 +815,16 @@ fn sort<R: Read + Seek>(
             W::LocalSet(5),
         ]);
     }
+    // A null attribute ID is encoded as an empty BER octet string.
+    // The SortKey object itself and the input array must still be non-null.
+    c.extend([
+        W::LocalGet(5),
+        W::RefIsNull,
+        W::If(E),
+        W::Call(word("", l)),
+        W::LocalSet(5),
+        W::End,
+    ]);
     begin(
         SORT_KEY,
         if keys { W::LocalGet(7) } else { W::I32Const(1) },

@@ -184,7 +184,13 @@ fn read_error<R: Read + Seek>(
 fn throw_timeout<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {
     let timeout = linker.exception(Builtin::Crypto(super::super::crypto::Class::SocketTimeout));
     let message = super::super::concat::word("Read timed out", linker);
-    exceptions::throw_new_with_message(timeout, W::Call(message), code);
+    exceptions::throw_with_field(
+        timeout,
+        W::RefNull(super::super::link::NULL_REF),
+        W::Call(message),
+        |c| c.push(W::I32Const(0)),
+        code,
+    );
 }
 
 fn throw_closed<R: Read + Seek>(stream: u32, linker: &mut Linker<R>, code: &mut Vec<W<'static>>) {

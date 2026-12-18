@@ -7,9 +7,10 @@ use std::collections::{HashSet, hash_map::Entry as CacheEntry};
 type Branch = (usize, usize);
 pub(super) type Positions = HashMap<Branch, HashSet<(usize, usize)>>;
 
+#[derive(Default)]
 pub(super) struct Matches<'a> {
     local: HashMap<Branch, HashSet<usize>>,
-    positions: &'a mut Positions,
+    positions: Option<&'a mut Positions>,
     handles: Vec<usize>,
 }
 
@@ -17,7 +18,7 @@ impl<'a> Matches<'a> {
     pub(super) fn new(positions: &'a mut Positions) -> Self {
         Self {
             local: HashMap::new(),
-            positions,
+            positions: Some(positions),
             handles: Vec::new(),
         }
     }
@@ -123,7 +124,8 @@ impl Filter {
         cache: &mut Matches<'_>,
     ) -> Option<bool> {
         let key = (order, self.branch);
-        if let Expr::Path(path) = &self.path
+        if cache.positions.is_some()
+            && let Expr::Path(path) = &self.path
             && let Some(last) = path.steps.last()
             && matches!(last.axis, Axis::Child)
             && matches!(
@@ -135,7 +137,7 @@ impl Filter {
             let handles = &cache.handles;
             let pair =
                 |n: &XmlNode| Some((*handles.get(n.get_parent()?.id())?, *handles.get(n.id())?));
-            let positions = match cache.positions.entry(key) {
+            let positions = match cache.positions.as_deref_mut()?.entry(key) {
                 CacheEntry::Occupied(hit) => hit.into_mut(),
                 CacheEntry::Vacant(slot) => {
                     slot.insert(self.nodes(doc)?.iter().map(pair).collect::<Option<_>>()?)
@@ -188,6 +190,7 @@ pub(super) struct Rules(HashMap<String, Vec<Rule>>);
 struct Rule {
     parents: Vec<String>,
     filter: Option<Box<Filter>>,
+    precedence: usize,
     priority: f64,
     order: usize,
     body: Arc<[Instruction]>,
@@ -317,6 +320,7 @@ impl Rules {
         pattern: &str,
         priority: Option<f64>,
         order: usize,
+        precedence: usize,
         body: &Arc<[Instruction]>,
     ) -> Option<()> {
         if pattern.contains('[') || pattern.contains("//") {
@@ -324,6 +328,7 @@ impl Rules {
             self.0.entry(key).or_default().push(Rule {
                 parents: Vec::new(),
                 filter: Some(Box::new(filter)),
+                precedence,
                 priority: priority.unwrap_or(0.5),
                 order,
                 body: body.clone(),
@@ -351,6 +356,7 @@ impl Rules {
         rules.push(Rule {
             parents,
             filter: None,
+            precedence,
             priority,
             order,
             body: body.clone(),
@@ -362,16 +368,21 @@ impl Rules {
         for rules in self.0.values_mut() {
             // Priorities are finite. Ties go to the last declaration.
             rules.sort_unstable_by(|a, b| {
-                (b.priority, b.order)
-                    .partial_cmp(&(a.priority, a.order))
+                (b.precedence, b.priority, b.order)
+                    .partial_cmp(&(a.precedence, a.priority, a.order))
                     .unwrap()
             });
-            if let Some(i) = rules
-                .iter()
-                .position(|r| r.parents.is_empty() && r.filter.is_none())
-            {
-                rules.truncate(i + 1);
-            }
+            // An unconditional rule shadows only its own import level.
+            let mut hidden = None;
+            rules.retain(|rule| {
+                if hidden == Some(rule.precedence) {
+                    return false;
+                }
+                if rule.parents.is_empty() && rule.filter.is_none() {
+                    hidden = Some(rule.precedence);
+                }
+                true
+            });
         }
     }
 
@@ -380,13 +391,20 @@ impl Rules {
         node: &XmlNode,
         doc: &fastxml::XmlDocument,
         cache: &mut Matches<'_>,
-    ) -> Option<Option<&[Instruction]>> {
+        ranks: std::ops::Range<usize>,
+    ) -> Option<Option<(&[Instruction], usize)>> {
         let mut failed = false;
         let mut best: Option<&Rule> = None;
         candidates(node, |key| {
             if let Some(rules) = self.0.get(key) {
                 for rule in rules {
-                    if best.is_some_and(|r| (r.priority, r.order) >= (rule.priority, rule.order)) {
+                    if !ranks.contains(&rule.precedence) {
+                        continue;
+                    }
+                    if best.is_some_and(|r| {
+                        (r.precedence, r.priority, r.order)
+                            >= (rule.precedence, rule.priority, rule.order)
+                    }) {
                         break;
                     }
                     let matched = match &rule.filter {
@@ -406,6 +424,6 @@ impl Rules {
                 }
             }
         });
-        (!failed).then(|| best.map(|rule| rule.body.as_ref()))
+        (!failed).then(|| best.map(|rule| (rule.body.as_ref(), rule.precedence)))
     }
 }

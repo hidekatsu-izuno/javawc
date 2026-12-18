@@ -171,6 +171,7 @@ pub(super) fn to<R: Read + Seek>(
         W::Call(clear),
         W::LocalGet(result),
         W::I64Const(i64::MIN),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
         W::StructNew(l.builtin_instance(Builtin::Date)),
         W::Call(virtual_call(
             GREG,

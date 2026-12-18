@@ -73,6 +73,8 @@ pub(super) enum Op {
     CharsetDefault,
     CharsetAvailable,
     CharsetName,
+    CharsetRegistered,
+    CharsetContains,
     CharsetInit,
     CharsetAliases,
     CharsetSupported,
@@ -112,6 +114,9 @@ impl Op {
         (Charset, "isSupported", "(Ljava/lang/String;)Z") => Self::CharsetSupported,
         (Charset, "name" | "displayName" | "toString", STRING) => Self::CharsetName,
         (Charset, "<init>", "(Ljava/lang/String;[Ljava/lang/String;)V") => Self::CharsetInit,
+        (Charset, "displayName", "(Ljava/util/Locale;)Ljava/lang/String;") => Self::CharsetName,
+        (Charset, "isRegistered", "()Z") => Self::CharsetRegistered,
+        (Charset, "contains", "(Ljava/nio/charset/Charset;)Z") => Self::CharsetContains,
         (Charset, "aliases", "()Ljava/util/Set;") => Self::CharsetAliases,
         (Charset, "equals", "(Ljava/lang/Object;)Z") => Self::CharsetEquals,
         (Charset, "compareTo", "(Ljava/nio/charset/Charset;)I" | "(Ljava/lang/Object;)I") => Self::CharsetCompare(descriptor == "(Ljava/lang/Object;)I"),
@@ -153,6 +158,7 @@ impl Op {
                 Self::CharsetCompare(false)
                 | Self::CharsetEquals
                 | Self::CharsetHash
+                | Self::CharsetRegistered
                 | Self::CharsetAliases
                 | Self::CharsetTransfer(_, _) => FINAL,
                 _ => 0,
@@ -290,6 +296,8 @@ impl Op {
             Self::CharsetAvailable => return charset_names::available(class, linker, code),
             Self::CharsetDefault => return charset_names::default_charset(linker, code),
             Self::CharsetName => field(class, 0, 0, code),
+            Self::CharsetRegistered => charset_names::registered(class, linker, code)?,
+            Self::CharsetContains => return charset_names::contains(class, linker, code),
             Self::CharsetInit => return charset_names::construct(class, linker, code),
             Self::CharsetAliases => return charset_names::aliases(class, linker, code),
             Self::CharsetCompare(bridge) => {

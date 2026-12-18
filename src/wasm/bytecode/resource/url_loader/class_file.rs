@@ -170,8 +170,44 @@ pub(super) fn find<R: Read + Seek>(
         W::LocalSet(PACKAGE),
     ]);
     field(cursor, resource_cursor::ROOT, CURSOR, code);
+    code.push(W::RefIsNull);
+    // Boot treats a jar:nested:...!/ search root as an archive, even
+    // though URLClassLoader normally treats trailing slashes as directories.
+    // Its own manifest takes precedence over an exploded loader's fallback.
+    if let Some(boot) = linker.classes.loaded(Builtin::BootJarUrlClassLoader.name()) {
+        code.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(boot)),
+            W::LocalGet(CONNECTION),
+            W::RefTestNonNull(HeapType::Concrete(linker.classes.load_builtin(JAR_CONNECTION))),
+            W::I32And,
+            W::If(BlockType::Result(ValType::I32)),
+            W::LocalGet(CODE_SOURCE),
+            W::Call(virtual_call(Builtin::Url, "getFile", STRING, linker)?),
+            W::Call(concat::word("nested:", linker)),
+            W::Call(virtual_call(
+                Builtin::String,
+                "startsWith",
+                "(Ljava/lang/String;)Z",
+                linker,
+            )?),
+            W::LocalGet(CODE_SOURCE),
+            W::Call(virtual_call(Builtin::Url, "getFile", STRING, linker)?),
+            W::Call(concat::word("!/", linker)),
+            W::Call(virtual_call(
+                Builtin::String,
+                "endsWith",
+                "(Ljava/lang/String;)Z",
+                linker,
+            )?),
+            W::I32And,
+            W::Else,
+            W::I32Const(0),
+            W::End,
+            W::I32Or,
+        ]);
+    }
     code.extend([
-        W::RefIsNull,
         W::If(BlockType::Empty),
         W::LocalGet(CONNECTION),
         W::Call(virtual_call(

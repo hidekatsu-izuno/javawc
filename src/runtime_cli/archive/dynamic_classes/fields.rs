@@ -51,12 +51,15 @@ pub(super) fn link<T: 'static>(
               flags: GuestArray,
               refs: GuestArray,
               chars: GuestArray| {
-            let definition = state(caller.data_mut())
-                .defined_classes
-                .classes
-                .get(&id)
+            let classes = &mut state(caller.data_mut()).defined_classes;
+            let definition = classes.classes.get_mut(&id)
                 .context("unknown class for field reflection")?;
             let class = definition.class.clone();
+            // An archive normally uses local metadata. Allocate runtime field
+            // IDs only if a different image actually reflects on this class.
+            if definition.archive_key.is_some() && definition.field_ids.is_empty() {
+                definition.field_ids = register(&mut classes.fields, id, class.fields().len())?;
+            }
             let ids = definition.field_ids.clone();
             let mut metadata = Vec::new();
             let mut types = Vec::new();

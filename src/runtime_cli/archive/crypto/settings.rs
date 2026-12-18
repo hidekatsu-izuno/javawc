@@ -10,11 +10,15 @@ use openssl::{
 use wasmtime::{ArrayRef, Caller, Result, Rooted, StructRef, error::Context};
 
 use super::{GuestArray, session::sni, string, strings};
-use crate::runtime_cli::tls::{self, ApplicationProtocols, CipherSuites, ServerName};
+use crate::runtime_cli::tls::{
+    self, ApplicationProtocols, CipherSuites, HandshakeAlgorithms, ServerName,
+};
 
 #[derive(Clone)]
 pub(super) struct Settings {
     context: SslContext,
+    algorithms: HandshakeAlgorithms,
+    pub(super) constrained: Option<(i32, CipherSuites, HandshakeAlgorithms)>,
     default_protocols: i32,
     pub(super) protocols: i32,
     pub(super) ciphers: Option<CipherSuites>,
@@ -22,6 +26,7 @@ pub(super) struct Settings {
     pub(super) alpn_selector: bool,
     verify_endpoint: bool,
     pub(super) client_auth: i32,
+    pub(super) enable_session_creation: bool,
     pub(super) prefer_local_cipher_order: bool,
     server_names: Option<Arc<[ServerName]>>,
     sni_matchers: bool,
@@ -32,6 +37,8 @@ impl Settings {
     pub(super) fn new(context: SslContext, protocols: i32) -> Self {
         Self {
             context,
+            algorithms: HandshakeAlgorithms::default(),
+            constrained: None,
             default_protocols: protocols,
             protocols,
             ciphers: None,
@@ -39,6 +46,7 @@ impl Settings {
             alpn_selector: false,
             verify_endpoint: false,
             client_auth: jca::CLIENT_AUTH_NONE,
+            enable_session_creation: true,
             prefer_local_cipher_order: false,
             server_names: None,
             sni_matchers: false,
@@ -46,12 +54,20 @@ impl Settings {
         }
     }
 
-    pub(super) fn ssl(&self, peer: Option<&str>, port: i32, client: bool) -> io::Result<Ssl> {
+    pub(super) fn ssl(
+        &self,
+        peer: Option<&str>,
+        port: i32,
+        client: bool,
+        check_peer_key: bool,
+    ) -> io::Result<Ssl> {
         let invalid_peer = peer.is_some_and(|host| host.contains('\0'));
-        let protocols = self
-            .ciphers
-            .as_ref()
-            .map_or(self.protocols, |suites| self.protocols & suites.protocols());
+        // A handshake snapshot must not change the public enabled lists.
+        let (enabled, ciphers, algorithms) = match &self.constrained {
+            Some((mask, suites, algorithms)) => (self.protocols & mask, Some(suites), algorithms),
+            None => (self.protocols, self.ciphers.as_ref(), &self.algorithms),
+        };
+        let protocols = ciphers.map_or(enabled, |suites| enabled & suites.protocols());
         if protocols == 0 || client && invalid_peer {
             return Err(io::Error::other("invalid TLS configuration"));
         }
@@ -68,8 +84,17 @@ impl Settings {
         tls::identity::prepare(&mut ssl)?;
         tls::protocols(&mut ssl, protocols)?;
         tls::configure_packet_size(&mut ssl, self.packet_size)?;
-        if let Some(ciphers) = &self.ciphers {
+        if let Some(ciphers) = ciphers {
             ciphers.apply(&mut ssl, protocols)?;
+        }
+        algorithms.apply(&mut ssl)?;
+        if check_peer_key && !client {
+            tls::track_exchange(&ssl);
+            if protocols & jca::TLS_1_3 != 0
+                && let Some(groups) = &algorithms.groups
+            {
+                tls::shares::prepare(&mut ssl, groups)?;
+            }
         }
         ApplicationProtocols::configure(&mut ssl, client, alpn.clone())?;
         if client {
@@ -89,12 +114,21 @@ impl Settings {
                     port,
                     self.verify_endpoint,
                     protocols,
-                    self.ciphers.as_ref(),
+                    ciphers,
+                    algorithms,
                     &alpn,
                 );
             }
         } else {
             ssl.set_accept_state();
+            if protocols & jca::TLS_1_2 != 0
+                && ciphers.is_none_or(|list| list.names().any(|s| s.starts_with("TLS_DHE_")))
+                && let Some(pem) = algorithms.finite_field()
+            {
+                let params = openssl::dh::Dh::params_from_pem(pem)?;
+                ssl.set_tmp_dh(&params)?;
+            }
+            tls::identity::prepare_server(&mut ssl)?;
             tls::set_option(
                 &mut ssl,
                 SslOptions::CIPHER_SERVER_PREFERENCE,
@@ -118,9 +152,13 @@ impl Settings {
                 &mut ssl,
                 self.client_auth,
                 protocols,
-                self.ciphers.as_ref(),
+                ciphers,
+                algorithms,
                 &alpn,
             );
+        }
+        if !self.enable_session_creation {
+            tls::require_resumption(&mut ssl)?;
         }
         Ok(ssl)
     }
@@ -182,6 +220,7 @@ impl Settings {
 }
 
 pub(super) struct Update {
+    algorithms: Option<HandshakeAlgorithms>,
     endpoint: Option<String>,
     ciphers: Option<Vec<Option<String>>>,
     alpn: Option<Vec<String>>,
@@ -195,11 +234,29 @@ pub(super) struct Update {
 impl Update {
     pub(super) fn decode<T>(
         caller: &mut Caller<'_, T>,
-        parameters: bool,
+        mode: i32,
         endpoint: Option<GuestArray>,
         ciphers: Option<GuestArray>,
         alpn: Option<GuestArray>,
     ) -> Result<Option<Self>> {
+        // Constraint snapshots use the same three array slots for groups, ciphers and schemes.
+        let algorithms = if mode == jca::OPTIONS_CONSTRAINED {
+            Some(HandshakeAlgorithms {
+                groups: endpoint
+                    .as_ref()
+                    .map(|array| strings(caller, array))
+                    .transpose()?
+                    .map(HandshakeAlgorithms::groups),
+                schemes: alpn
+                    .as_ref()
+                    .map(|array| strings(caller, array))
+                    .transpose()?
+                    .map(HandshakeAlgorithms::schemes),
+            })
+        } else {
+            None
+        };
+        let parameters = mode == 1;
         let endpoint = endpoint
             .filter(|_| parameters)
             .map(|units| string(caller, &units))
@@ -222,6 +279,7 @@ impl Update {
             None
         };
         Ok(Some(Self {
+            algorithms,
             endpoint,
             ciphers,
             alpn,
@@ -254,9 +312,25 @@ impl Update {
             .flatten();
         let ciphers = array_field(caller, parameters, jca::PARAMETERS_CIPHERS)?;
         let alpn = array_field(caller, parameters, jca::PARAMETERS_APPLICATION_PROTOCOLS)?;
-        let Some(mut update) = Self::decode(caller, true, endpoint, ciphers, alpn)? else {
+        let Some(mut update) = Self::decode(caller, 1, endpoint, ciphers, alpn)? else {
             return Ok(None);
         };
+        // Older compiled modules have a shorter SSLParameters layout.
+        if parameters
+            .ty(&*caller)?
+            .payload_field(jca::PARAMETERS_GROUPS)
+            .is_some()
+        {
+            let mut names = |field| -> Result<_> {
+                array_field(caller, parameters, field)?
+                    .map(|array| strings(caller, &array))
+                    .transpose()
+            };
+            update.algorithms = Some(HandshakeAlgorithms {
+                groups: names(jca::PARAMETERS_GROUPS)?.map(HandshakeAlgorithms::groups),
+                schemes: names(jca::PARAMETERS_SCHEMES)?.map(HandshakeAlgorithms::schemes),
+            });
+        }
         update.server_names = server_names(caller, parameters)?;
         update.packet_size = packet_size(caller, parameters)?;
         if parameters
@@ -290,10 +364,34 @@ impl Update {
         Ok(Some(update))
     }
 
+    pub(super) fn constrain(self, settings: &mut Settings, mask: i32) -> i32 {
+        let Some(mut suites) = self
+            .ciphers
+            .and_then(|names| settings.suites(false).ok()?.select(&names))
+        else {
+            return jca::TLS_STATE_ERROR;
+        };
+        let algorithms = self.algorithms.unwrap_or_default();
+        // TLS 1.2 clients cannot rely on supported_groups to prevent a
+        // server from choosing DHE. Remove those suites before advertising.
+        if algorithms.finite_field().is_none() {
+            suites.disable_dhe();
+        }
+        settings.constrained = Some((mask, suites, algorithms));
+        jca::ENGINE_OK
+    }
+
     pub(super) fn apply(self, settings: &mut Settings, protocols: i32) -> i32 {
         let status =
             settings.set_options(protocols, self.endpoint.as_deref(), self.ciphers, self.alpn);
         if status == jca::ENGINE_OK {
+            if let Some(algorithms) = self.algorithms {
+                // JSSE resets null groups but leaves prior schemes in place.
+                settings.algorithms.groups = algorithms.groups;
+                if algorithms.schemes.is_some() {
+                    settings.algorithms.schemes = algorithms.schemes;
+                }
+            }
             if let Some(size) = self.packet_size {
                 settings.packet_size = size;
             }

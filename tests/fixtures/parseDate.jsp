@@ -12,7 +12,9 @@ epoch=${date.time}
 <fmt:parseDate value="Jan 02, 1970" parseLocale="en_US" pattern="MMM dd, yyyy" timeZone="UTC" var="us"/>
 us=${us.time}|<fmt:formatDate value="${us}" pattern="MMMM d"/>
 <c:catch var="failure"><fmt:parseDate var="date" value="${param.input}" pattern="yyyy-MM-dd" timeZone="UTC"/></c:catch>
-input=${not empty failure}:${not empty failure.cause}:${empty date}:${date.time}
+input=${not empty failure}:${not empty failure.cause}:${failure.message}:${empty date}:${date.time}
 <fmt:parseDate var="nested" scope="request">  </fmt:parseDate>removed=${empty requestScope.nested}
-<c:catch var="badStyle"><fmt:formatDate value="${us}" type="${param.kind}" dateStyle="${param.style}" timeStyle="short" timeZone="UTC"/></c:catch>badStyle=${not empty badStyle}
-<c:catch var="badDate"><fmt:formatDate value="${us}" type="date" dateStyle="${param.style}"/></c:catch>badDate=${not empty badDate}
+<c:catch var="badStyle"><fmt:formatDate value="${us}" type="${param.kind}" dateStyle="${param.style}" timeStyle="short" timeZone="UTC"/></c:catch>badStyle=${not empty badStyle}:${badStyle.message}
+<c:catch var="badDate"><fmt:formatDate value="${us}" type="date" dateStyle="${param.style}"/></c:catch>badDate=${not empty badDate}:${badDate.message}
+<c:catch var="parseStyle"><fmt:parseDate value="12:34" type="time" timeStyle="${param.style}" var="clock"/></c:catch>time=${parseStyle.message}
+<c:catch var="parseType"><fmt:parseDate value="12:34" type="${param.kind}" var="clock"/></c:catch>type=${parseType.message}

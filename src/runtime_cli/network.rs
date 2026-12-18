@@ -5,6 +5,7 @@ pub(super) mod lookup;
 mod ports;
 mod proxy;
 mod reachability;
+pub(super) use reachability::probe;
 pub(super) mod reverse;
 
 use std::cell::OnceCell;

@@ -66,8 +66,22 @@ struct Instance {
     ignored: HashSet<usize>,
 }
 
+// Retain the source builder only while a dynamic SAX document with
+// open content is being parsed. A child binding belongs to that document.
+pub(in super::super) struct EventSources {
+    sources: Sources,
+    seen: HashSet<(String, String)>,
+    pub(in super::super) expand: bool,
+}
+impl EventSources {
+    pub(in super::super) fn namespaces(&self) -> &HashSet<String> {
+        &self.sources.namespaces
+    }
+}
+
 #[derive(Default)]
 struct Compilation {
+    event_child: Option<(bool, Arc<Grammar>, usize)>,
     pool: Option<Arc<Pool>>,
     cached: Option<Arc<Grammar>>,
     root_key: Option<HintKey>,
@@ -395,17 +409,51 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     0,
                 ));
             }
+            if op == 8 {
+                let state = state.context("missing active grammar")?;
+                let sink = source.context("missing SAX event sink")?;
+                let grammar = data::<Arc<Grammar>, _>(&caller, &state)?.clone();
+                let Some((saved, namespace, location)) =
+                    dom::schema_event::next_schema(&caller, &sink, &grammar)?
+                else {
+                    return Ok((Some(state), 0));
+                };
+                let base = id.map(|a| string(&mut caller, &a)).transpose()?;
+                let location = if saved.expand {
+                    location.map(|s| system_id(base.as_deref(), &s))
+                } else {
+                    location
+                };
+                let batch = Compilation {
+                    event_child: Some((saved.expand, grammar, saved.sources.namespaces.len())),
+                    sources: saved.sources,
+                    seen: saved.seen,
+                    requests: vec![Request {
+                        include: false,
+                        namespace,
+                        location,
+                        base,
+                    }],
+                    ..Compilation::default()
+                };
+                return Ok((Some(ExternRef::new(&mut caller, Mutex::new(batch))?), 1));
+            }
             if matches!(op, 3 | 5) {
                 let pool =
                     data::<Arc<Pool>, _>(&caller, &state.context("missing schema pool")?)?.clone();
                 let base = id.map(|a| string(&mut caller, &a)).transpose()?;
-                let Some(Node::Xml(xml)) = source
-                    .as_ref()
-                    .context("missing validation input")?
-                    .data(&caller)?
-                    .and_then(|v| v.downcast_ref::<Node>())
-                else {
-                    return Ok((None, 0));
+                let handle = source.as_ref().context("missing validation input")?;
+                let snapshot;
+                let xml = match handle.data(&caller)?.and_then(|v| v.downcast_ref::<Node>()) {
+                    Some(Node::Xml(xml)) => xml,
+                    Some(_) => return Ok((None, 0)),
+                    None => {
+                        snapshot = dom::schema_event::root_snapshot(&caller, handle)?;
+                        let Some(xml) = snapshot.as_ref() else {
+                            return Ok((None, 0));
+                        };
+                        xml
+                    }
                 };
                 let Some((namespace, location)) = xml.schema_hint() else {
                     return Ok((None, 0));
@@ -457,6 +505,16 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     i32::from(pending),
                 ));
             }
+            // An unchanged SAX child already has a compiled grammar.
+            if op == 2
+                && source.is_some()
+                && let Some(handle) = state.as_ref()
+                && handle
+                    .data(&caller)?
+                    .is_some_and(|v| v.is::<Arc<Grammar>>())
+            {
+                return Ok((state, 0));
+            }
             let mut batch = if let Some(state) = state {
                 std::mem::take(
                     &mut *data::<Mutex<Compilation>, _>(&caller, &state)?
@@ -467,6 +525,29 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 Compilation::default()
             };
             if op == 2 {
+                // An unresolved child keeps the previous bindings. The
+                // element step handles strict vs lax wildcard diagnostics.
+                if let (Some(sink), Some((expand, grammar, original))) =
+                    (source.as_ref(), batch.event_child.as_ref())
+                    && batch.requests.len() == 1
+                    && !batch.requests[0].include
+                    && !batch
+                        .sources
+                        .namespaces
+                        .contains(batch.requests[0].namespace.as_deref().unwrap_or_default())
+                    && batch.sources.namespaces.len() == *original
+                {
+                    dom::schema_event::save_sources(
+                        &caller,
+                        sink,
+                        EventSources {
+                            sources: batch.sources,
+                            seen: batch.seen,
+                            expand: *expand,
+                        },
+                    )?;
+                    return Ok((Some(ExternRef::new(&mut caller, grammar.clone())?), 0));
+                }
                 // Do not publish a partially resolved schema on a null LSInput.
                 if !batch.requests.is_empty() && !batch.sources.namespaces.is_empty() {
                     return Ok((None, 0));
@@ -474,7 +555,41 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 if let Some(cached) = batch.cached {
                     return Ok((Some(ExternRef::new(&mut caller, cached)?), 0));
                 }
-                let schema = if batch.sources.namespaces.is_empty() {
+                let stream = source.as_ref().and_then(|sink| {
+                    let expand = batch.event_child.as_ref().map(|v| v.0).or_else(|| {
+                        batch
+                            .instance
+                            .as_ref()
+                            .filter(|i| i.wildcard)
+                            .map(|i| i.expand)
+                    })?;
+                    Some((sink, expand))
+                });
+                let schema = if let Some((sink, expand)) = stream {
+                    let Some(mut schema) = batch
+                        .compiled
+                        .take()
+                        .or_else(|| batch.sources.builder.clone().resolve().ok())
+                    else {
+                        return Ok((None, 0));
+                    };
+                    if batch.event_child.is_some() {
+                        install_any_type(&mut schema);
+                    }
+                    let Some(grammar) = batch.sources.facets.clone().finish(schema) else {
+                        return Ok((None, 0));
+                    };
+                    dom::schema_event::save_sources(
+                        &caller,
+                        sink,
+                        EventSources {
+                            sources: std::mem::take(&mut batch.sources),
+                            seen: batch.seen,
+                            expand,
+                        },
+                    )?;
+                    grammar
+                } else if batch.sources.namespaces.is_empty() {
                     Grammar::builtin()
                 } else if let Some(schema) = batch
                     .compiled
@@ -489,7 +604,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 let schema = Arc::new(schema);
                 if let (Some(pool), Some(key)) = (batch.pool, batch.root_key)
-                    && !batch.sources.namespaces.is_empty()
+                    && (stream.is_some() || !batch.sources.namespaces.is_empty())
                 {
                     if let Some(root) = batch.open_root {
                         pool.definitions

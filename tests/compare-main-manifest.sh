@@ -14,7 +14,9 @@ public class Main {
     public static void main(String[] args) { System.out.println(args[0]); }
 }
 JAVA
-javac --release 8 -Xlint:-options -d "$work" "$work/Main.java"
+mkdir "$work/demo"
+sed '1i package demo;' "$work/Main.java" >"$work/demo/Main.java"
+javac --release 8 -Xlint:-options -d "$work" "$work/Main.java" "$work/demo/Main.java"
 mkdir -p "$work/BOOT-INF/classes"
 cp "$work/Main.class" "$work/BOOT-INF/classes/"
 
@@ -57,13 +59,15 @@ printf 'keep this file\n' >"$work/app.wasm"
 if "$cli" compile "$input" -o "$work/app.wasm" 2>"$work/err"; then exit 1; fi
 printf 'keep this file\n' | cmp - "$work/app.wasm"
 
-printf 'Main-Class:  Main  \n' >"$work/manifest"
-jar cfm "$work/valid.jar" "$work/manifest" -C "$work" Main.class
-"$java" -jar "$work/valid.jar" argument >"$work/expected"
-"$cli" run --java-version "$version" "$work/valid.jar" -- argument >"$work/actual"
-diff -u "$work/expected" "$work/actual"
-"$cli" compile --java-version "$version" "$work/valid.jar" -o "$work/app.wasm"
-mv "$work/valid.jar" "$work/original.jar"
-"$cli" run "$work/app.wasm" -- argument >"$work/actual"
-diff -u "$work/expected" "$work/actual"
-echo "PASS trimmed Main-Class (Java $version)"
+for name in Main demo.Main demo/Main; do
+    printf 'Main-Class:  %s  \n' "$name" >"$work/manifest"
+    jar cfm "$work/valid.jar" "$work/manifest" -C "$work" "${name//.//}.class"
+    "$java" -jar "$work/valid.jar" argument >"$work/expected"
+    "$cli" run --java-version "$version" "$work/valid.jar" -- argument >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    "$cli" compile --java-version "$version" "$work/valid.jar" -o "$work/app.wasm"
+    mv "$work/valid.jar" "$work/original.jar"
+    "$cli" run "$work/app.wasm" -- argument >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS trimmed Main-Class $name (Java $version)"
+done

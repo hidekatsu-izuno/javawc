@@ -10,7 +10,7 @@ if (( $# == 0 )); then set -- 25; fi
 reference_release=$("$java" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
 for release in "$@"; do
-    probes=(XPathProbe XPathBindingsProbe XmlDatatypeProbe XmlDatatypeCalendarProbe XmlDatatypePrecisionProbe JgssProbe)
+    probes=(XPathProbe XPathBindingsProbe XmlDatatypeProbe XmlDatatypeCalendarProbe XmlDatatypePrecisionProbe JgssProbe JgssTokenProbe)
     # XPathTypedProbe uses XPathFactory.setProperty, available since Java 18.
     if (( release >= 18 )); then probes+=(XPathTypedProbe); fi
     for probe in "${probes[@]}"; do

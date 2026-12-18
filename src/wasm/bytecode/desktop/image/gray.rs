@@ -3,6 +3,7 @@
 use std::sync::OnceLock;
 
 use super::*;
+use crate::wasm::archive_runtime::Import;
 
 pub(super) use crate::wasm::archive_runtime::image_storage::{GRAY_ALPHA8, GRAY_ALPHA16};
 pub(super) const BYTE_GRAY: i32 = 10;
@@ -17,6 +18,17 @@ pub(super) fn emit<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    code.extend([
+        W::LocalGet(1),
+        W::I32Const(crate::wasm::archive_runtime::image_storage::CMYK8),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+        W::LocalGet(0),
+        W::I32Const(i32::from(set)),
+        W::Call(linker.import(Import::ImageCmyk)),
+        W::Return,
+        W::End,
+    ]);
     if set {
         encode(linker, code)
     } else {

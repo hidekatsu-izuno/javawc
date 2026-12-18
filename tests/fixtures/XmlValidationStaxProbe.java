@@ -39,6 +39,18 @@ public class XmlValidationStaxProbe {
 
     public static void main(String[] args) throws Exception {
         SchemaFactory sf = SchemaFactory.newInstance(XMLConstants.W3C_XML_SCHEMA_NS_URI);
+        if (args.length > 0 && "subtree".equals(args[0])) {
+            Validator validator = sf.newSchema(source(XSD, true, false)).newValidator();
+            StAXSource subtree = source(XML, true, true);
+            try {
+                validator.validate(subtree);
+                System.out.println("subtree valid");
+            } catch (SAXException ex) {
+                System.out.println("subtree " + ex.getClass().getName());
+            }
+            position(subtree);
+            return;
+        }
         for (boolean events : new boolean[] {false,true}) {
             Validator validator = sf.newSchema(source(XSD, events, false)).newValidator();
             for (boolean nested : new boolean[] {false,true}) {

@@ -1,6 +1,7 @@
 //! Connected Java streams over host TCP and OpenSSL.
 
 mod options;
+mod proxy;
 mod typed;
 mod wire;
 
@@ -109,14 +110,19 @@ pub(in crate::runtime_cli::archive) struct Socket {
     common: Common,
     phase: Mutex<Phase>,
     endpoints: SyncMutex<Option<Endpoints>>,
+    // Keep the assigned local port visible even after dropping an unconnected socket.
+    bound: OnceLock<SocketAddr>,
+    proxy: OnceLock<proxy::Proxy>,
     layer: SyncMutex<Option<Layer>>,
     session: SyncMutex<Option<Arc<tls::Session>>>,
     handshake_session: SyncMutex<Option<Arc<tls::Session>>>,
     empty_session: OnceLock<Arc<tls::Session>>,
+    tls_pending: OnceLock<Arc<AtomicI32>>,
     input: watch::Sender<InputState>,
     output_shutdown: AtomicBool,
     close_sent: AtomicBool,
     handshake_started: AtomicBool,
+    peer_check: SyncMutex<PeerCheck>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -124,6 +130,12 @@ enum InputState {
     Open,
     PeerClosed,
     Shutdown,
+}
+
+enum PeerCheck {
+    Off,
+    Required,
+    Pending(openssl::pkey::PKey<openssl::pkey::Public>),
 }
 
 struct Layer {
@@ -164,6 +176,7 @@ struct Endpoints {
 
 enum Phase {
     Fresh,
+    Bound(tokio::net::TcpSocket),
     Connected(Vec<u8>),
     Handshake(SslStream<Wire>),
     Verifying(VerificationStep),
@@ -207,15 +220,19 @@ impl Socket {
         Self {
             common: Common::new(configuration),
             phase: Mutex::new(Phase::Fresh),
+            bound: OnceLock::new(),
+            proxy: OnceLock::new(),
             endpoints: SyncMutex::new(None),
             layer: SyncMutex::new(None),
             session: SyncMutex::new(None),
             handshake_session: SyncMutex::new(None),
             empty_session: OnceLock::new(),
+            tls_pending: OnceLock::new(),
             input: watch::channel(InputState::Open).0,
             output_shutdown: AtomicBool::new(false),
             close_sent: AtomicBool::new(false),
             handshake_started: AtomicBool::new(false),
+            peer_check: SyncMutex::new(PeerCheck::Off),
         }
     }
 
@@ -227,6 +244,18 @@ impl Socket {
         peer_object: Option<OwnedRooted<StructRef>>,
     ) -> SocketResult<()> {
         let peer = stream.peer_addr().map_err(io_status)?;
+        self.install_peer(phase, stream, host, peer_object, peer, Vec::new())
+    }
+
+    fn install_peer(
+        &self,
+        phase: &mut Phase,
+        stream: TcpStream,
+        host: String,
+        peer_object: Option<OwnedRooted<StructRef>>,
+        peer: SocketAddr,
+        consumed: Vec<u8>,
+    ) -> SocketResult<()> {
         let local = stream.local_addr().map_err(io_status)?;
         let tcp = Some(Arc::new(Transport::new(stream)));
         let numeric = host
@@ -244,7 +273,7 @@ impl Socket {
             local,
             tcp,
         });
-        *phase = Phase::Connected(Vec::new());
+        *phase = Phase::Connected(consumed);
         Ok(())
     }
 
@@ -332,8 +361,11 @@ impl Socket {
         self.common
             .waiting(timeout, async {
                 let mut phase = self.phase.lock().await;
-                if !matches!(*phase, Phase::Fresh) {
+                if !matches!(*phase, Phase::Fresh | Phase::Bound(_)) {
                     return Err(op::CONNECT);
+                }
+                if let Some(proxy) = self.proxy.get() {
+                    return proxy.connect(self, &mut phase, host, port, None).await;
                 }
                 let addresses = lookup_host((tls::host_name(host), port))
                     .await
@@ -352,20 +384,45 @@ impl Socket {
         host: &str,
         peer_object: Option<OwnedRooted<StructRef>>,
     ) -> SocketResult<()> {
+        let stream = self.dial(phase, addresses, local).await?;
+        self.install(phase, stream, host.to_owned(), peer_object)
+    }
+
+    async fn dial(
+        &self,
+        phase: &mut Phase,
+        addresses: impl Iterator<Item = SocketAddr>,
+        local: Option<SocketAddr>,
+    ) -> SocketResult<TcpStream> {
         let mut failure = op::BAD_HOST;
         for address in addresses {
-            let socket = self
-                .common
-                .tcp_options
-                .lock()
-                .expect("TCP options")
-                .open(address, false)
-                .map_err(io_status)?;
-            if let Some(local) = local {
-                socket.bind(local).map_err(|_| op::BIND)?;
-            }
+            let socket = if let Some(bound) = self.bound.get() {
+                if bound.is_ipv4() != address.is_ipv4() {
+                    failure = op::CONNECT;
+                    continue;
+                }
+                // Move the actual descriptor into connect(), retaining both the
+                // port reservation and any options applied after bind().
+                let Phase::Bound(socket) = std::mem::replace(phase, Phase::Failed(op::CONNECT))
+                else {
+                    return Err(op::CONNECT);
+                };
+                socket
+            } else {
+                let socket = self
+                    .common
+                    .tcp_options
+                    .lock()
+                    .expect("TCP options")
+                    .open(address, false)
+                    .map_err(io_status)?;
+                if let Some(local) = local {
+                    socket.bind(local).map_err(|_| op::BIND)?;
+                }
+                socket
+            };
             match socket.connect(address).await {
-                Ok(stream) => return self.install(phase, stream, host.to_owned(), peer_object),
+                Ok(stream) => return Ok(stream),
                 Err(error) => {
                     failure = if error.kind() == io::ErrorKind::TimedOut {
                         op::TIMEOUT
@@ -409,6 +466,10 @@ impl Socket {
                             .as_ref()
                             .map_or(-1, |endpoint| i32::from(endpoint.peer.port())),
                         configuration.client,
+                        matches!(
+                            *self.peer_check.lock().expect("peer key"),
+                            PeerCheck::Required
+                        ),
                     )
                     .map_err(|_| op::HANDSHAKE)
                 };
@@ -427,8 +488,22 @@ impl Socket {
                 *phase = Phase::Open(Streams::new(Box::new(wire), None));
             }
         }
+        if matches!(
+            *self.peer_check.lock().expect("peer key"),
+            PeerCheck::Pending(_)
+        ) {
+            // Reentrant I/O must not skip or repeat the outstanding Java decision.
+            return Err(op::HANDSHAKE);
+        }
         if let Some(result) = self.drive_handshake(&mut phase).await? {
             if let Err(error) = result {
+                if error.code() == ErrorCode::WANT_CLIENT_HELLO_CB
+                    && let Phase::Handshake(stream) = &*phase
+                    && let Some(key) = tls::shares::pending(stream.ssl())
+                {
+                    *self.peer_check.lock().expect("peer key") = PeerCheck::Pending(key);
+                    return Err(op::PEER_KEY_TASK);
+                }
                 if error.code() == ErrorCode::WANT_CLIENT_HELLO_CB
                     || tls::identity::paused(error.code())
                     || tls::verification::paused(error.code())
@@ -439,6 +514,23 @@ impl Socket {
                 self.invalidate_handshake();
                 self.abort_layer();
                 return Err(op::HANDSHAKE);
+            }
+            if let Phase::Handshake(stream) = &*phase {
+                let mut check = self.peer_check.lock().expect("peer key");
+                if matches!(*check, PeerCheck::Required) {
+                    if let Some(key) = tls::peer_key(stream.ssl()) {
+                        if !tls::shares::checked(stream.ssl(), &key) {
+                            *check = PeerCheck::Pending(key);
+                            return Err(op::PEER_KEY_TASK);
+                        }
+                    } else if tls::requires_peer_key(stream.ssl()) {
+                        *phase = Phase::Failed(op::HANDSHAKE);
+                        self.invalidate_handshake();
+                        self.abort_layer();
+                        return Err(op::HANDSHAKE);
+                    }
+                    *check = PeerCheck::Off;
+                }
             }
             let (host, port) = self
                 .endpoints
@@ -470,7 +562,9 @@ impl Socket {
                     }
                 };
             *self.session.lock().expect("TLS session") = Some(Arc::clone(&session));
-            *phase = Phase::Open(Streams::new(Box::new(stream), Some(session)));
+            let pending = Arc::clone(self.tls_pending.get_or_init(Default::default));
+            let channel = wire::TlsChannel { stream, pending };
+            *phase = Phase::Open(Streams::new(Box::new(channel), Some(session)));
         }
         match &*phase {
             Phase::Open(streams) => Ok(Arc::clone(streams)),
@@ -601,6 +695,24 @@ impl Socket {
         })
     }
 
+    fn available(&self) -> SocketResult<i32> {
+        if self.common.is_closed() {
+            return if self.secure() { Ok(0) } else { Err(op::CLOSED) };
+        }
+        if *self.input.borrow() != InputState::Open {
+            return Ok(0);
+        }
+        if self.secure() {
+            // Do not initiate a handshake or expose encrypted transport bytes.
+            return Ok(self
+                .tls_pending
+                .get()
+                .map_or(0, |n| n.load(Ordering::Relaxed)));
+        }
+        let _guard = self.plain_io()?;
+        self.transport()?.available().map_err(|_| op::IO)
+    }
+
     fn stream_status(&self, direction: i32) -> i32 {
         if self.common.is_closed() {
             return op::CLOSED;
@@ -725,7 +837,10 @@ impl Socket {
         Ok(())
     }
 
-    pub(in crate::runtime_cli::archive) async fn read(&self, buffer: &mut [u8]) -> SocketResult<usize> {
+    pub(in crate::runtime_cli::archive) async fn read(
+        &self,
+        buffer: &mut [u8],
+    ) -> SocketResult<usize> {
         self.common
             .waiting(self.common.timeout(), async {
                 let _plain = self.plain_io()?;
@@ -764,6 +879,33 @@ impl Socket {
                     }
                 }
                 result
+            })
+            .await
+    }
+
+    async fn send_urgent(&self, byte: u8) -> SocketResult<()> {
+        if self.secure() {
+            return Err(op::TLS);
+        }
+        let status = self.stream_status(1);
+        if status != 0 {
+            return Err(status);
+        }
+        let tcp = self.transport()?;
+        let _plain = tcp.open_plain().ok_or(op::LAYER_BUSY)?;
+        // Serialize the urgent byte with ordinary writes without feeding it
+        // through the stream encoder or permitting a concurrent TLS upgrade.
+        self.common
+            .waiting(0, async {
+                let streams = self.open().await?;
+                let _writer = streams.writer.lock().await;
+                if self.output_closed() {
+                    return Err(op::SHUTDOWN);
+                }
+                tcp.send_urgent(byte).await.map_err(|err| match err.kind() {
+                    io::ErrorKind::BrokenPipe => op::SHUTDOWN,
+                    _ => io_status(err),
+                })
             })
             .await
     }
@@ -998,6 +1140,9 @@ impl Endpoint {
         let common = self.common();
         if op::is_tcp_option(operation) {
             let (key, set) = op::tcp_option(operation);
+            if key == op::OOB_INLINE && self.socket()?.secure() {
+                return Ok(op::TLS);
+            }
             if set && matches!(key, op::RECEIVE_BUFFER | op::SEND_BUFFER) && value <= 0 {
                 return Ok(op::ARGUMENT);
             }
@@ -1018,6 +1163,37 @@ impl Endpoint {
                 }
                 0
             }
+            op::CHECK_PEER_KEY => {
+                let socket = self.socket()?;
+                if !socket.handshake_started.load(Ordering::Relaxed) {
+                    *socket.peer_check.lock().expect("peer key") = PeerCheck::Required;
+                }
+                0
+            }
+            op::ACCEPT_PEER_KEY | op::DECLINE_SHARE | op::REJECT_PEER_KEY => {
+                let socket = self.socket()?;
+                let mut phase = in_tokio(socket.phase.lock());
+                let mut check = socket.peer_check.lock().expect("peer key");
+                if !matches!(*check, PeerCheck::Pending(_)) {
+                    return Ok(op::HANDSHAKE);
+                }
+                if operation != op::REJECT_PEER_KEY
+                    && let Phase::Handshake(stream) = &*phase
+                    && tls::shares::decide(stream.ssl(), operation == op::ACCEPT_PEER_KEY)
+                {
+                    *check = PeerCheck::Required;
+                    return Ok(0);
+                }
+                *check = PeerCheck::Off;
+                if operation != op::ACCEPT_PEER_KEY {
+                    *phase = Phase::Failed(op::HANDSHAKE);
+                    socket.invalidate_handshake();
+                    socket.abort_layer();
+                    op::HANDSHAKE
+                } else {
+                    0
+                }
+            }
             op::IS_CLOSED => i32::from(common.is_closed()),
             op::IS_CONNECTED => i32::from(
                 self.socket()?
@@ -1027,9 +1203,10 @@ impl Endpoint {
                     .is_some(),
             ),
             op::IS_BOUND => match self {
-                Self::Socket(socket) => {
-                    i32::from(socket.endpoints.lock().expect("socket addresses").is_some())
-                }
+                Self::Socket(socket) => i32::from(
+                    socket.bound.get().is_some()
+                        || socket.endpoints.lock().expect("socket addresses").is_some(),
+                ),
                 Self::Listener(listener) => {
                     i32::from(listener.local.lock().expect("listener address").is_some())
                 }
@@ -1040,7 +1217,10 @@ impl Endpoint {
                     .lock()
                     .expect("socket addresses")
                     .as_ref()
-                    .map_or(-1, |address| i32::from(address.local.port())),
+                    .map_or_else(
+                        || socket.bound.get().map_or(-1, |a| i32::from(a.port())),
+                        |address| i32::from(address.local.port()),
+                    ),
                 Self::Listener(listener) => listener
                     .local
                     .lock()
@@ -1060,7 +1240,11 @@ impl Endpoint {
                 common.timeout.store(value, Ordering::Relaxed);
                 0
             }
+            op::SEND_URGENT => in_tokio(self.socket()?.send_urgent(value as u8))
+                .err()
+                .unwrap_or_default(),
             op::STREAM => self.socket()?.stream_status(value),
+            op::AVAILABLE => self.socket()?.available().unwrap_or_else(|status| status),
             op::IS_INPUT_SHUTDOWN => i32::from(self.socket()?.is_input_shutdown()),
             op::IS_OUTPUT_SHUTDOWN => i32::from(self.socket()?.is_output_shutdown()),
             op::SHUTDOWN_INPUT => self.socket()?.shutdown_input().err().unwrap_or_default(),
@@ -1078,7 +1262,7 @@ impl Endpoint {
             op::SET_CLIENT_MODE => {
                 if let Self::Socket(socket) = self {
                     let phase = in_tokio(socket.phase.lock());
-                    if !matches!(*phase, Phase::Fresh | Phase::Connected(_)) {
+                    if !matches!(*phase, Phase::Fresh | Phase::Bound(_) | Phase::Connected(_)) {
                         return Ok(op::ARGUMENT);
                     }
                     common.configuration.lock().expect("socket settings").client = value != 0;
@@ -1087,17 +1271,28 @@ impl Endpoint {
                 }
                 0
             }
-            op::GET_PROTOCOLS
+            op::CONSTRAINT_PROTOCOLS
+                if self.socket()?.handshake_started.load(Ordering::Relaxed) =>
+            {
+                -1
+            }
+            op::CONSTRAINT_PROTOCOLS
+            | op::GET_PROTOCOLS
             | op::GET_CLIENT_AUTH
             | op::GET_CIPHER_ORDER
             | op::SET_CLIENT_AUTH
+            | op::SET_SESSION_CREATION
             | op::SET_ALPN_SELECTOR => {
                 let mut configuration = common.configuration.lock().expect("socket settings");
                 let settings = configuration.tls.as_mut().context("SSL socket settings")?;
                 match operation {
-                    op::GET_PROTOCOLS => settings.protocols,
+                    op::CONSTRAINT_PROTOCOLS | op::GET_PROTOCOLS => settings.protocols,
                     op::GET_CLIENT_AUTH => settings.client_auth,
                     op::GET_CIPHER_ORDER => i32::from(settings.prefer_local_cipher_order),
+                    op::SET_SESSION_CREATION => {
+                        settings.enable_session_creation = value != 0;
+                        0
+                    }
                     op::SET_ALPN_SELECTOR => {
                         settings.alpn_selector = value != 0;
                         0
@@ -1132,7 +1327,10 @@ impl Endpoint {
         };
         match self {
             Self::Socket(socket) => {
-                let _phase = socket.phase.lock().await;
+                let phase = socket.phase.lock().await;
+                if let Phase::Bound(bound) = &*phase {
+                    return apply(Some(socket2::SockRef::from(bound)), false);
+                }
                 let live = socket.transport().ok();
                 apply(live.as_deref().map(Transport::socket_ref), false)
             }
@@ -1156,7 +1354,11 @@ fn endpoint<'a, T>(caller: &'a Caller<'_, T>, handle: &Handle) -> Result<&'a End
 pub(in crate::runtime_cli::archive) struct TlsClient(Configuration);
 
 impl TlsClient {
-    pub(in crate::runtime_cli::archive) async fn connect(&self, host: &str, port: u16) -> Option<Socket> {
+    pub(in crate::runtime_cli::archive) async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> Option<Socket> {
         let socket = Socket::new(self.0.clone());
         socket.connect(host, port, 5000).await.ok()?;
         Some(socket)
@@ -1170,7 +1372,12 @@ pub(in crate::runtime_cli::archive) fn tls_client<T>(
     let Endpoint::Socket(socket) = endpoint(caller, handle)? else {
         wasmtime::bail!("expected connected TLS socket");
     };
-    let configuration = socket.common.configuration.lock().expect("socket settings").clone();
+    let configuration = socket
+        .common
+        .configuration
+        .lock()
+        .expect("socket settings")
+        .clone();
     if !configuration.client || configuration.tls.is_none() {
         wasmtime::bail!("expected TLS client configuration");
     }
@@ -1223,6 +1430,7 @@ pub(super) fn link<T: 'static>(
     runtime: fn(&mut T) -> &mut crate::runtime_cli::archive::Runtime,
 ) -> Result<()> {
     typed::link(linker)?;
+    proxy::link(linker, runtime)?;
     linker.func_wrap(
         abi::MODULE,
         Import::SocketOpen.name(),
@@ -1353,6 +1561,21 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::SocketPeerKey.name(),
+        |mut caller: Caller<'_, T>, handle: Handle| {
+            let key = {
+                let socket = endpoint(&caller, &handle)?.socket()?;
+                let check = socket.peer_check.lock().expect("peer key");
+                let PeerCheck::Pending(key) = &*check else {
+                    wasmtime::bail!("missing TLS socket peer key");
+                };
+                key.clone()
+            };
+            ExternRef::new(&mut caller, key)
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::SocketControl.name(),
         |caller: Caller<'_, T>, handle: Handle, operation: i32, value: i32| {
             endpoint(&caller, &handle)?.control(operation, value)
@@ -1407,21 +1630,26 @@ pub(super) fn link<T: 'static>(
                         let Some(endpoint) = endpoints.as_ref() else {
                             return Ok((None, -1, 0, None));
                         };
-                        (
-                            endpoint.peer,
-                            i32::from(endpoint.peer.port()),
-                            endpoint.peer_name.clone(),
-                        )
+                        let unresolved = socket.proxy.get().is_some_and(|p| p.socks)
+                            && endpoint.peer_object.is_none();
+                        if unresolved && peer == 2 {
+                            return Ok((None, -1, 0, None));
+                        }
+                        let name = if unresolved {
+                            Some("0.0.0.0".to_owned())
+                        } else {
+                            endpoint.peer_name.clone()
+                        };
+                        (endpoint.peer, i32::from(endpoint.peer.port()), name)
                     } else {
-                        let port = endpoints
+                        let local = endpoints
                             .as_ref()
-                            .map_or(-1, |address| i32::from(address.local.port()));
-                        let address = endpoints
-                            .as_ref()
-                            .filter(|endpoint| {
-                                !socket.common.is_closed() && !endpoint.local.ip().is_unspecified()
-                            })
-                            .map_or(SocketAddr::new(wildcard, 0), |endpoint| endpoint.local);
+                            .map(|e| e.local)
+                            .or_else(|| socket.bound.get().copied());
+                        let port = local.map_or(-1, |a| i32::from(a.port()));
+                        let address = local
+                            .filter(|a| !socket.common.is_closed() && !a.ip().is_unspecified())
+                            .unwrap_or(SocketAddr::new(wildcard, 0));
                         (address, port, None)
                     }
                 }
@@ -1448,17 +1676,26 @@ pub(super) fn link<T: 'static>(
          array: Option<GuestArray>,
          offset: i32,
          length: i32| {
-            let mut bytes = [0; BLOCK];
+            let mut block = [0; BLOCK];
             let range = array
                 .as_ref()
                 .map(|array| GuestBytes::new(&caller, array, offset, length))
                 .transpose()?;
-            let length = range.as_ref().map_or(1, |range| range.len().min(BLOCK));
+            let length = range.as_ref().map_or(1, GuestBytes::len);
             if length == 0 {
                 return Ok(0);
             }
             let socket = endpoint(&caller, &handle)?.socket()?;
-            match in_tokio(socket.read(&mut bytes[..length])) {
+            // A short UDP read discards the rest of the datagram. Keep the
+            // stack buffer for TCP and allocate only for a large packet.
+            let mut packet;
+            let bytes = if length > BLOCK && socket.transport().is_ok_and(|s| s.is_datagram()) {
+                packet = vec![0; length.min(u16::MAX as usize)];
+                packet.as_mut_slice()
+            } else {
+                &mut block[..length.min(BLOCK)]
+            };
+            match in_tokio(socket.read(bytes)) {
                 Ok(0) => Ok(-1),
                 Ok(count) => {
                     if let Some(range) = range {
@@ -1507,8 +1744,7 @@ pub(super) fn link<T: 'static>(
          name: Option<GuestArray>,
          ciphers: Option<GuestArray>,
          alpn: Option<GuestArray>| {
-            let Some(update) = Update::decode(&mut caller, params != 0, name, ciphers, alpn)?
-            else {
+            let Some(update) = Update::decode(&mut caller, params, name, ciphers, alpn)? else {
                 return Ok(jca::TLS_STATE_ERROR);
             };
             let mut configuration = endpoint(&caller, &handle)?
@@ -1516,10 +1752,12 @@ pub(super) fn link<T: 'static>(
                 .configuration
                 .lock()
                 .expect("socket settings");
-            Ok(update.apply(
-                configuration.tls.as_mut().context("SSL socket settings")?,
-                protocols,
-            ))
+            let settings = configuration.tls.as_mut().context("SSL socket settings")?;
+            Ok(if params == jca::OPTIONS_CONSTRAINED {
+                update.constrain(settings, protocols)
+            } else {
+                update.apply(settings, protocols)
+            })
         },
     )?;
     linker.func_wrap(

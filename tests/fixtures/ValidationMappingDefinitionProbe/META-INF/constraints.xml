@@ -1,0 +1,23 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <constraint-definition annotation="ValidationMappingDefinitionProbe$Code">
+    <validated-by include-existing-validators="false">
+      <value>ValidationMappingDefinitionProbe$NewCode</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="ValidationMappingDefinitionProbe$Allowed">
+    <validated-by>
+      <value>ValidationMappingDefinitionProbe$Text</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="ValidationMappingDefinitionProbe$Clash">
+    <validated-by include-existing-validators="true">
+      <value>ValidationMappingDefinitionProbe$Second</value>
+    </validated-by>
+  </constraint-definition>
+  <constraint-definition annotation="jakarta.validation.constraints.Size">
+    <validated-by include-existing-validators="false">
+      <value>ValidationMappingDefinitionProbe$Exact</value>
+    </validated-by>
+  </constraint-definition>
+</constraint-mappings>

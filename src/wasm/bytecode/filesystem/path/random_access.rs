@@ -376,7 +376,7 @@ fn descriptor_state<R: Read + Seek>(
     host_state(
         descriptor,
         descriptor::CHANNEL,
-        if sync { abi::FORCE } else { abi::POSITION },
+        if sync { abi::FORCE } else { abi::VALID },
         W::I64Const(1),
         linker,
         code,

@@ -50,6 +50,9 @@ impl Fetch {
 }
 
 struct Connection {
+    proxy: Option<Arc<proxy::Endpoint>>,
+    proxy_basic: bool,
+    tunnel_basic: bool,
     redirect_limit: usize,
     redirects: url_input::Redirects,
     strict_post: Arc<std::sync::atomic::AtomicBool>,
@@ -57,6 +60,7 @@ struct Connection {
     release: i32,
     method: Method,
     request_headers: HeaderMap,
+    allow_restricted_headers: bool,
     if_modified_since: i64,
     request_header_names: HashMap<header::HeaderName, String>,
     follow: bool,
@@ -99,7 +103,55 @@ fn request_date(millis: i64) -> HeaderValue {
     HeaderValue::from_str(&date).expect("ASCII date")
 }
 
+// HttpURLConnection ignores restricted header writes. HeaderName has
+// already normalized ASCII case, including the Sec- prefix.
+fn restricted(name: &header::HeaderName, value: &HeaderValue) -> bool {
+    match name.as_str() {
+        "connection" => !value.as_bytes().eq_ignore_ascii_case(b"close"),
+        "access-control-request-headers"
+        | "access-control-request-method"
+        | "content-length"
+        | "content-transfer-encoding"
+        | "host"
+        | "keep-alive"
+        | "origin"
+        | "trailer"
+        | "transfer-encoding"
+        | "upgrade"
+        | "via" => true,
+        other => other.starts_with("sec-"),
+    }
+}
+
 impl Connection {
+    fn socks(&self) -> Option<&proxy::socks::Route> {
+        self.proxy.as_ref()?.socks.as_deref()
+    }
+
+    fn pending_proxy(&self) -> Option<(&str, u16)> {
+        if self.socks().is_some_and(|route| route.pending()) {
+            return Some(self.proxy.as_ref()?.address());
+        }
+        self.auth.pending_proxy()
+    }
+
+    fn proxy_header(&self) -> Option<HeaderValue> {
+        if self.proxy.as_ref()?.socks.is_some() {
+            return None;
+        }
+        if self.is_https() {
+            return self
+                .tunnel_basic
+                .then(|| self.auth.proxy_header())
+                .flatten();
+        }
+        self.auth.proxy_header().or_else(|| {
+            self.request_headers
+                .get(header::PROXY_AUTHORIZATION)
+                .cloned()
+        })
+    }
+
     // Synthesize the date only when sending. getRequestProperty sees only
     // explicit headers, which also take precedence over this setting.
     fn outgoing_headers(&self) -> HeaderMap {
@@ -176,6 +228,8 @@ impl Connection {
                 }
                 let timeouts = self.timeouts();
                 let prepared = self.prepared.take();
+                let proxy = self.proxy.clone();
+                let proxy_header = self.proxy_header();
                 output::Output::streaming(framing, |body, gate| {
                     runtime::spawn(async move {
                         fetch_async(
@@ -186,6 +240,8 @@ impl Connection {
                             follow,
                             user_agent,
                             Some(Legacy {
+                                proxy,
+                                proxy_header,
                                 redirects: Default::default(),
                                 remaining,
                                 strict_post,
@@ -211,12 +267,26 @@ impl Connection {
         http_tls::legacy::Timeouts::new(self.connect_timeout, self.read_timeout)
     }
 
+    fn is_https(&self) -> bool {
+        self.address
+            .split_once(':')
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https"))
+    }
+
     fn establish(&mut self) -> i32 {
         if self.connected {
             return 0;
         }
-        match connect(&self.address, self.release, self.timeouts()) {
-            Ok(connection) => {
+        match connect(
+            &self.address,
+            self.release,
+            self.timeouts(),
+            self.proxy.as_deref(),
+            self.proxy_header(),
+        ) {
+            Ok(http_tls::legacy::Attempt::SocksPassword(_)) => op::SOCKS_FAILURE,
+            Ok(http_tls::legacy::Attempt::Challenge(_, _)) => abi::HTTP_IO_ERROR,
+            Ok(http_tls::legacy::Attempt::Connected(connection)) => {
                 self.prepared = Some(connection);
                 self.response = None;
                 self.connected = true;
@@ -296,6 +366,8 @@ impl Connection {
             follow: self.follow,
             user_agent: self.user_agent.clone(),
             legacy: Legacy {
+                proxy: self.proxy.clone(),
+                proxy_header: self.proxy_header(),
                 redirects: self.redirects.clone(),
                 remaining: self.redirect_limit.saturating_sub(self.auth.attempts),
                 strict_post: self.strict_post.clone(),
@@ -309,6 +381,12 @@ impl Connection {
 
     fn number(&mut self, operation: i32, value: i32) -> Result<i64> {
         Ok(match operation {
+            op::CANCEL_SOCKS_AUTH => {
+                if let Some(route) = self.socks() {
+                    route.reset();
+                }
+                0
+            }
             op::DISCONNECT => {
                 if let Some(Ok(response)) = self.response.take() {
                     response.body.close();
@@ -319,6 +397,9 @@ impl Connection {
                 }
                 self.connected = false;
                 self.receiving = false;
+                if let Some(route) = self.socks() {
+                    route.reset();
+                }
                 self.auth = auth::State::default();
                 self.redirects = Default::default();
                 0
@@ -371,6 +452,14 @@ impl Connection {
                 self.follow = value != 0;
                 0
             }
+            // Java 8/11 consult the established HTTP client. Later releases
+            // also report an explicitly configured proxy before connect().
+            op::USING_PROXY => i64::from(
+                self.proxy.is_some()
+                    && self.socks().is_none()
+                    && (self.release >= 17 || self.connected),
+            ),
+            op::AUTH_PROXY_PORT => self.pending_proxy().map_or(-1, |(_, port)| i64::from(port)),
             op::GET_FOLLOW => i64::from(self.follow),
             _ => wasmtime::bail!("unknown HTTP URL connection operation {operation}"),
         })
@@ -383,6 +472,7 @@ impl Connection {
         value: Option<&str>,
     ) -> Result<(i32, Option<String>)> {
         match operation {
+            op::AUTH_PROXY_HOST => Ok((0, self.pending_proxy().map(|(host, _)| host.to_owned()))),
             op::REQUEST_METHOD => Ok((0, Some(self.method.as_str().to_owned()))),
             op::REDIRECT_LOCATION => Ok((0, self.redirect_location.take())),
             op::RESPONSE_MESSAGE => Ok((
@@ -430,13 +520,18 @@ impl Connection {
                 let Ok(value) = HeaderValue::from_str(value.unwrap_or_default()) else {
                     return Ok((op::BAD_HEADER, None));
                 };
+                if !self.allow_restricted_headers && restricted(&name, &value) {
+                    return Ok((op::IGNORED_HEADER, None));
+                }
                 if operation == op::SET_REQUEST_HEADER
-                    && let header::Entry::Occupied(mut entry) = self.request_headers.entry(name.clone())
+                    && let header::Entry::Occupied(mut entry) =
+                        self.request_headers.entry(name.clone())
                     && let Some(last) = entry.iter_mut().last()
                 {
                     *last = value;
                 } else {
-                    self.request_header_names.insert(name.clone(), key.to_owned());
+                    self.request_header_names
+                        .insert(name.clone(), key.to_owned());
                     self.request_headers.append(name, value);
                 }
                 Ok((0, None))
@@ -451,8 +546,8 @@ impl Connection {
                         !name.eq_ignore_ascii_case("Authorization")
                             && !name.eq_ignore_ascii_case("Proxy-Authorization")
                     })
-                        .and_then(|key| self.request_headers.get_all(key).iter().last())
-                        .map(header_text),
+                    .and_then(|key| self.request_headers.get_all(key).iter().last())
+                    .map(header_text),
                 ))
             }
             op::RESPONSE_HEADER => {
@@ -518,6 +613,44 @@ pub(super) fn link<T: 'static>(
 ) -> Result<()> {
     auth::link(linker, runtime)?;
     cookie_stream::link(linker, runtime)?;
+    for (import, supports_proxy_auth) in [
+        (Import::HttpUrlProxy, false),
+        (Import::HttpUrlAuthenticatedProxy, true),
+        (Import::HttpUrlSocksProxy, false),
+    ] {
+        linker.func_wrap(
+            abi::MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  reference: Rooted<ExternRef>,
+                  address: Option<Rooted<wasmtime::EqRef>>| {
+                let mut endpoint = proxy::Endpoint::decode(
+                    &mut caller,
+                    address.context("missing URL proxy address")?,
+                )?;
+                if matches!(import, Import::HttpUrlSocksProxy) {
+                    let route = Box::<proxy::socks::Route>::default();
+                    let state = runtime(caller.data_mut());
+                    let key = format!("{}user.name", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+                    let user = state
+                        .environment
+                        .get(&key)
+                        .map_or(javawc::java::properties::GUEST_USER, String::as_str);
+                    route.set_user(user);
+                    endpoint.socks = Some(route);
+                }
+                // Older Wasm callers can only issue SERVER callbacks.
+                let rules = proxy::AuthenticationRules::new(&runtime(caller.data_mut()).properties);
+                let mut state = connection(&caller, &reference)?
+                    .lock()
+                    .expect("HTTP URL connection");
+                state.proxy = Some(Arc::new(endpoint));
+                state.proxy_basic = supports_proxy_auth && rules.allows(false, b"Basic");
+                state.tunnel_basic = supports_proxy_auth && rules.allows(true, b"Basic");
+                Ok(())
+            },
+        )?;
+    }
     linker.func_wrap(
         abi::MODULE,
         Import::NewHttpUrlConnection.name(),
@@ -526,11 +659,21 @@ pub(super) fn link<T: 'static>(
             let state = runtime(caller.data_mut());
             let user_agent = request_headers::url_user_agent(state, release);
             let redirect_limit = redirect::url_limit(state, release) as usize;
+            let allow_restricted_headers =
+                *state.url_allow_restricted_headers.get_or_insert_with(|| {
+                    state
+                        .properties
+                        .get("sun.net.http.allowRestrictedHeaders")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+                });
             state.refresh_post_redirect();
             let strict_post = state.strict_post_redirect.clone();
             ExternRef::new(
                 &mut caller,
                 Mutex::new(Connection {
+                    proxy: None,
+                    proxy_basic: false,
+                    tunnel_basic: false,
                     redirect_limit,
                     redirects: Default::default(),
                     strict_post,
@@ -538,6 +681,7 @@ pub(super) fn link<T: 'static>(
                     release,
                     method: Method::GET,
                     request_headers: HeaderMap::new(),
+                    allow_restricted_headers,
                     if_modified_since: 0,
                     request_header_names: HashMap::new(),
                     follow: true,

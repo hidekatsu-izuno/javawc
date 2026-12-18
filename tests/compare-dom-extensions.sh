@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source tests/xsd-reference.sh
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -11,7 +12,8 @@ for probe in XmlCharsetMappingProbe DomSchemaEncodingProbe DomSchemaEndProbe Dom
     for java in "$@"; do
         version=$("$java" -XshowSettings:properties -version 2>&1 |
             awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
-        "$java" -jar "$work/$probe.jar" >"$work/expected"
+        reference=$(xsd_reference_java "$probe" "$version" "$java" "$@")
+        "$reference" -jar "$work/$probe.jar" >"$work/expected"
         "$cli" compile --java-version "$version" "$work/$probe.jar" -o "$work/$probe.wasm"
         "$cli" run "$work/$probe.wasm" >"$work/actual"
         diff -u "$work/expected" "$work/actual"

@@ -39,6 +39,7 @@ pub(in super::super) fn numeric(
     missing.op(&[0x01], 0, 1)?;
     missing.op(&[0xb0], 1, 0)?;
     skip(code, 0x99, locals, missing)?;
+    let start = code.position();
     code.op(&[0x2a, 0x10, b'.'], 0, 2)?;
     code.indexed(0xb6, pool.member(10, STRING, "indexOf", "(I)I")?, 2, 1)?;
     let mut decimal = Code::default();
@@ -68,7 +69,36 @@ pub(in super::super) fn numeric(
         1,
         1,
     )?;
-    code.op(&[0xb0], 1, 0)
+    code.op(&[0xb0], 1, 0)?;
+    let end = code.position();
+    super::super::catching::typed(
+        pool,
+        code,
+        locals,
+        start,
+        end,
+        "java/lang/NumberFormatException",
+    )?;
+    let error = "jakarta/servlet/jsp/JspException";
+    code.indexed(0xbb, pool.class(error)?, 0, 1)?;
+    // Retain the original cause underneath the arguments for the message.
+    code.op(&[0x5a, 0x5f, 0x2a], 2, 4)?;
+    super::literal(pool, code, "formatNumber")?;
+    code.op(&[0x01], 0, 1)?;
+    super::message(pool, code)?;
+    code.op(&[0x5f], 2, 2)?;
+    code.indexed(
+        0xb7,
+        pool.member(
+            10,
+            error,
+            "<init>",
+            "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+        )?,
+        3,
+        0,
+    )?;
+    code.op(&[0xbf], 1, 0)
 }
 
 impl NumberOptions {
@@ -110,12 +140,17 @@ impl NumberOptions {
         } else if let Some(ty) = &self.dynamic {
             ty.emit(pool, code, helpers)?;
             code.local(0x19, locale, 0, 1)?;
+            super::literal(
+                pool,
+                code,
+                if parse { "parseNumber" } else { "formatNumber" },
+            )?;
             helpers.call(
                 pool,
                 code,
                 "fmtNumberFactory",
-                "(Ljava/lang/String;Ljava/util/Locale;)Ljava/text/NumberFormat;",
-                2,
+                "(Ljava/lang/String;Ljava/util/Locale;Ljava/lang/String;)Ljava/text/NumberFormat;",
+                3,
             )?;
         } else {
             code.local(0x19, locale, 0, 1)?;
@@ -193,8 +228,7 @@ impl NumberOptions {
                 value.test(pool, code, helpers)?;
                 "(Z)V"
             } else {
-                value.emit(pool, code, helpers)?;
-                helpers.call(pool, code, "index", "(Ljava/lang/String;)I", 1)?;
+                value.emit_integer_argument(pool, code, helpers)?;
                 "(I)V"
             };
             code.indexed(0xb6, pool.member(10, FORMAT, setter, desc)?, 2, 0)?;

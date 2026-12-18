@@ -1,6 +1,6 @@
 //! JSON-P and JAXP entry points backed by native document handles.
 
-mod array_reader;
+pub(super) mod array_reader;
 mod buffered_reader;
 mod builders;
 pub(super) mod dom;
@@ -1590,10 +1590,11 @@ impl Class {
             SchemaEntityResolver => &[PAYLOAD],
             SchemaImpl => &[EXTERN, ValType::I32, PAYLOAD, ValType::I32],
             SchemaOptions => &[ValType::I32],
-            ValidatorHandlerImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            ValidatorHandlerImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, EXTERN],
+            TypeInfoProviderImpl | DomTypeImpl => &[EXTERN, ValType::I32],
             SchemaEventSink => &[EXTERN, PAYLOAD, ValType::I32],
             ValidatorImpl => &[PAYLOAD, EXTERN, PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD],
-            TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
+            TransformFactory => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD],
             DomSource => &[PAYLOAD; 2],
             DomResult | StreamResult => &[PAYLOAD; 3],
             StreamSource | InputSource => &[PAYLOAD; 5],
@@ -2960,7 +2961,8 @@ fn string_reader_range<R: Read + Seek>(
         W::LocalGet(POSITION),
         W::I32Sub,
         W::LocalTee(COUNT),
-        W::I32Eqz,
+        W::I32Const(0),
+        W::I32LeS,
         W::If(BlockType::Empty),
         W::I32Const(-1),
         W::Return,
@@ -2972,6 +2974,14 @@ fn string_reader_range<R: Read + Seek>(
         W::I32LtU,
         W::Select,
         W::LocalSet(COUNT),
+    ]);
+    if limit.is_some() {
+        // A CharArrayReader subclass can replace buf independently of count.
+        code.extend([W::LocalGet(SOURCE), cast(chars), W::ArrayLen, W::LocalSet(3)]);
+        super::resource::check_buffer(POSITION, COUNT, 3,
+            linker.exception(Builtin::ArrayIndexOutOfBoundsException), code);
+    }
+    code.extend([
         W::LocalGet(1),
         cast(chars),
         W::LocalGet(2),

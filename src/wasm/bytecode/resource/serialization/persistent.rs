@@ -217,9 +217,11 @@ pub(in crate::wasm::bytecode) fn check<R: Read + Seek>(
         W::I32Eqz,
         W::If(BlockType::Empty),
     ]);
-    exceptions::throw_new_with_message(
+    exceptions::throw_with_field(
         linker.exception(Builtin::IoException(exceptions::io::Class::InvalidClass)),
+        null(),
         W::LocalGet(message),
+        |c| field(class, NAME, descriptor, c),
         code,
     );
     code.push(W::End);

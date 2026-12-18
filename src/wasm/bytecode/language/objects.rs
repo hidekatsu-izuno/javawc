@@ -100,9 +100,9 @@ impl Method {
     }
 
     pub(super) fn signatures() -> impl Iterator<Item = (&'static str, &'static str)> {
-        Self::METHODS
-            .iter()
-            .map(|&(name, descriptor, _)| (name, descriptor))
+        // The single-argument overload is lowered directly by the linker.
+        std::iter::once(("requireNonNull", "(Ljava/lang/Object;)Ljava/lang/Object;"))
+            .chain(Self::METHODS.iter().map(|&(name, descriptor, _)| (name, descriptor)))
     }
 
     pub(super) fn since(self) -> u16 {

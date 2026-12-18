@@ -288,39 +288,6 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
-    if matches!(
-        owner,
-        "javax/management/MBeanServer" | "javax/management/MBeanServerConnection"
-    ) {
-        let remote = owner.ends_with("Connection");
-        match name {
-            "addNotificationListener" => {
-                return Some(if remote {
-                    &[
-                        "javax/management/InstanceNotFoundException",
-                        "java/io/IOException",
-                    ]
-                } else {
-                    &["javax/management/InstanceNotFoundException"]
-                });
-            }
-            "removeNotificationListener" => {
-                return Some(if remote {
-                    &[
-                        "javax/management/InstanceNotFoundException",
-                        "javax/management/ListenerNotFoundException",
-                        "java/io/IOException",
-                    ]
-                } else {
-                    &[
-                        "javax/management/InstanceNotFoundException",
-                        "javax/management/ListenerNotFoundException",
-                    ]
-                });
-            }
-            _ => {}
-        }
-    }
     matches!(
         (owner, name, descriptor),
         (

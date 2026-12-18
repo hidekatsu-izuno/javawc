@@ -311,11 +311,11 @@ impl Method {
         (PrintWriter, "setError" | "clearError", "()V") => Op::SetError(i32::from(name == "setError")),
         (Appendable, "append", "(C)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;" | "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::Abstract,
         (Writer, "append", "(C)Ljava/io/Writer;") => Op::Append { unit: true, range: false },
-        (Writer, "append", APPEND_SEQUENCE) => Op::Append { unit: false, range: false },
-        (Writer, "append", "(Ljava/lang/CharSequence;II)Ljava/io/Writer;") => Op::Append { unit: false, range: true },
+        (Writer | OutputStreamWriter, "append", APPEND_SEQUENCE) => Op::Append { unit: false, range: false },
+        (Writer | OutputStreamWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/io/Writer;") => Op::Append { unit: false, range: true },
         (Writer, "append", "(C)Ljava/lang/Appendable;") => Op::AppendBridge("(C)Ljava/io/Writer;"),
-        (Writer, "append", "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;") => Op::AppendBridge(APPEND_SEQUENCE),
-        (Writer, "append", "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::AppendBridge("(Ljava/lang/CharSequence;II)Ljava/io/Writer;"),
+        (Writer | OutputStreamWriter, "append", "(Ljava/lang/CharSequence;)Ljava/lang/Appendable;") => Op::AppendBridge(APPEND_SEQUENCE),
+        (Writer | OutputStreamWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/lang/Appendable;") => Op::AppendBridge("(Ljava/lang/CharSequence;II)Ljava/io/Writer;"),
         (PrintWriter, "append", "(C)Ljava/io/PrintWriter;") => Op::Append { unit: true, range: false },
         (PrintWriter, "append", PRINT_APPEND_SEQUENCE) => Op::Append { unit: false, range: false },
         (PrintWriter, "append", "(Ljava/lang/CharSequence;II)Ljava/io/PrintWriter;") => Op::Append { unit: false, range: true },
@@ -340,6 +340,11 @@ impl Method {
     }
 
     pub fn since(self) -> u16 {
+        if self.owner == OutputStreamWriter
+            && matches!(self.op, Op::Append { .. } | Op::AppendBridge(_))
+        {
+            return 9;
+        }
         if let Op::ConsoleBase(since, _) = self.op {
             return since;
         }
@@ -395,7 +400,10 @@ impl Method {
             // The JDK Console base class has no I/O provider. A headless
             // deployment exposes no ProxyingConsole instance.
             Op::ConsoleBase(_, _) => {
-                let message = concat::word("Console class itself does not provide implementation", linker);
+                let message = concat::word(
+                    "Console class itself does not provide implementation",
+                    linker,
+                );
                 exceptions::throw_new_with_message(
                     linker.exception(Builtin::UnsupportedOperationException),
                     W::Call(message),
@@ -455,7 +463,7 @@ impl Method {
                     buffered::write(class, matches!(input, Input::TextRange), linker, &mut code)?
                 }
                 (ServletWriter, Input::CharRange) => servlet_write(class, linker, &mut code)?,
-                _ => forward(class, input, linker, &mut code)?,
+                _ => forward(class, self.owner, input, linker, &mut code)?,
             },
             Op::Change(change) => match self.owner {
                 FilterWriter => {
@@ -941,8 +949,32 @@ fn write_buffer<R: Read + Seek>(
     Ok(())
 }
 
+// OutputStreamWriter's int, String and CharSequence overloads write through
+// the encoder without invoking a subclass's char[] override.
+fn char_range_target<R: Read + Seek>(
+    class: u32,
+    owner: Class,
+    linker: &mut Linker<R>,
+) -> Result<u32> {
+    if owner != OutputStreamWriter {
+        return writer(class, "write", CHAR_RANGE, linker);
+    }
+    Ok(linker
+        .special_call(
+            class,
+            &MethodRef {
+                class: owner.name().into(),
+                name: "write".into(),
+                descriptor: CHAR_RANGE.into(),
+            },
+            false,
+        )?
+        .0)
+}
+
 fn forward<R: Read + Seek>(
     class: u32,
+    owner: Class,
     input: Input,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
@@ -977,7 +1009,7 @@ fn forward<R: Read + Seek>(
         }
         Input::CharRange => unreachable!("direct character range method"),
     }
-    code.push(W::Call(writer(class, "write", CHAR_RANGE, linker)?));
+    code.push(W::Call(char_range_target(class, owner, linker)?));
     Ok(locals)
 }
 
@@ -1058,17 +1090,29 @@ fn append<R: Read + Seek>(
             return Ok(Vec::new());
         }
     }
-    code.extend([
-        W::Call(call(
-            class,
-            char_sequence,
-            "toString",
-            "()Ljava/lang/String;",
-            linker,
-        )?),
-        W::Call(writer(class, "write", TEXT, linker)?),
-        W::LocalGet(0),
-    ]);
+    code.extend([W::Call(call(
+        class,
+        char_sequence,
+        "toString",
+        "()Ljava/lang/String;",
+        linker,
+    )?)]);
+    if owner == OutputStreamWriter {
+        let write = char_range_target(class, owner, linker)?;
+        let chars = linker.classes.load("[C")?;
+        code.extend([
+            W::Call(call(class, Builtin::String, "toCharArray", "()[C", linker)?),
+            W::LocalTee(1),
+            W::I32Const(0),
+            W::LocalGet(1),
+            cast(chars),
+            W::ArrayLen,
+            W::Call(write),
+        ]);
+    } else {
+        code.push(W::Call(writer(class, "write", TEXT, linker)?));
+    }
+    code.push(W::LocalGet(0));
     Ok(Vec::new())
 }
 

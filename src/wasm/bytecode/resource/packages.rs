@@ -90,6 +90,8 @@ impl CallerQuery {
 pub(in crate::wasm::bytecode) enum Method {
     Define,
     DefineManifest,
+    BootDefine,
+    BootManifest,
     Find { parents: bool },
     List { parents: bool },
 }
@@ -99,6 +101,8 @@ impl Method {
         [pub(super) fn] class, name, descriptor => Self;
         (Class::ClassLoader, "definePackage", ARGUMENTS) => Self::Define,
         (Class::UrlClassLoader, "definePackage", MANIFEST_ARGUMENTS) => Self::DefineManifest,
+        (Class::BootClassLoader, "definePackage", ARGUMENTS) => Self::BootDefine,
+        (Class::BootClassLoader, "definePackage", MANIFEST_ARGUMENTS) => Self::BootManifest,
         (Class::ClassLoader, "getPackage", BY_NAME) => Self::Find { parents: true },
         (Class::ClassLoader, "getDefinedPackage", BY_NAME) => Self::Find { parents: false },
         (Class::ClassLoader, "getDefinedPackages", ALL) => Self::List { parents: false },
@@ -116,6 +120,8 @@ impl Method {
         match self {
             Self::Define
             | Self::DefineManifest
+            | Self::BootDefine
+            | Self::BootManifest
             | Self::Find { parents: true }
             | Self::List { parents: true } => PROTECTED,
             _ => PUBLIC | FINAL,
@@ -129,7 +135,9 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         match self {
             Self::Define => define(linker, code),
-            Self::DefineManifest => define_manifest(linker, code),
+            Self::DefineManifest => define_manifest(linker, code, false),
+            Self::BootDefine => boot_define(linker, code),
+            Self::BootManifest => define_manifest(linker, code, true),
             Self::Find { parents } => find(parents, linker, code),
             Self::List { parents: false } => list(linker, code),
             Self::List { parents: true } => list_with_parents(linker, code),
@@ -290,7 +298,7 @@ pub(in crate::wasm::bytecode) fn agent_manifest<R: Read + Seek>(
     linker: &mut Linker<R>,
 ) -> Result<(Signature, Body)> {
     let mut code = Vec::new();
-    let locals = define_manifest(linker, &mut code)?;
+    let locals = define_manifest(linker, &mut code, false)?;
     code.push(W::End);
     Ok((
         Signature {
@@ -306,9 +314,83 @@ pub(in crate::wasm::bytecode) fn agent_manifest<R: Read + Seek>(
     ))
 }
 
+// An exploded Boot loader consults its root only for the attributes
+// overload. The manifest overload already has a source for the attributes.
+fn boot_define<R: Read + Seek>(
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const ARCHIVE: &str = "org/springframework/boot/loader/launch/Archive";
+    const TEMP: u32 = 9;
+    let loader = linker.classes.load_builtin(Builtin::BootClassLoader);
+    if linker.classes.launcher_file(ARCHIVE).is_some() {
+        let get = linker
+            .virtual_call(
+                loader,
+                &MethodRef {
+                    class: ARCHIVE.into(),
+                    name: "getManifest".into(),
+                    descriptor: "()Ljava/util/jar/Manifest;".into(),
+                },
+                true,
+            )?
+            .0;
+        let owner = linker.classes.name(loader).to_owned();
+        let manifest = linker
+            .virtual_call(
+                loader,
+                &MethodRef {
+                    class: owner,
+                    name: "definePackage".into(),
+                    descriptor: MANIFEST_ARGUMENTS.into(),
+                },
+                false,
+            )?
+            .0;
+        field(loader, super::url_loader::EXPLODED_ROOT, 0, code);
+        code.extend([
+            W::LocalTee(TEMP),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::Block(BlockType::Empty),
+        ]);
+        exceptions::open_catch(code);
+        code.extend([W::LocalGet(TEMP), W::Call(get), W::LocalSet(TEMP), W::Br(2)]);
+        exceptions::close_catch(code);
+        code.push(W::LocalTee(TEMP));
+        let io = linker.exception(Builtin::IOException);
+        linker.type_test(io, code);
+        code.extend([
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(TEMP),
+            W::Throw(exceptions::TAG),
+            W::End,
+            W::RefNull(NULL_REF),
+            W::LocalSet(TEMP),
+            W::End,
+            W::LocalGet(TEMP),
+            W::RefIsNull,
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+            W::LocalGet(0),
+            W::LocalGet(1),
+            W::LocalGet(TEMP),
+            W::LocalGet(8),
+            W::Call(manifest),
+            W::Return,
+            W::End,
+            W::End,
+        ]);
+    }
+    define(linker, code)
+}
+
 fn define_manifest<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
+    boot: bool,
 ) -> Result<Vec<ValType>> {
     const SECTION: u32 = 4;
     const MAIN: u32 = 5;
@@ -384,13 +466,25 @@ fn define_manifest<R: Read + Seek>(
         W::Else,
         W::RefNull(NULL_REF),
         W::End,
-        W::Call(virtual_call(
-            Builtin::ClassLoader,
-            "definePackage",
-            ARGUMENTS,
-            linker,
-        )?),
     ]);
+    // Avoid re-entering the root lookup while expanding a manifest.
+    let define = if boot {
+        let loader = linker.classes.load_builtin(Builtin::BootClassLoader);
+        linker
+            .special_call(
+                loader,
+                &MethodRef {
+                    class: Builtin::ClassLoader.name().into(),
+                    name: "definePackage".into(),
+                    descriptor: ARGUMENTS.into(),
+                },
+                false,
+            )?
+            .0
+    } else {
+        virtual_call(Builtin::ClassLoader, "definePackage", ARGUMENTS, linker)?
+    };
+    code.push(W::Call(define));
     Ok(vec![PAYLOAD; 2 + values.len()])
 }
 

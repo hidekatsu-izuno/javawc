@@ -10,6 +10,7 @@ mod cert_selector;
 mod cert_store;
 mod cert_verify;
 mod cipher;
+mod constraints;
 mod digest;
 pub(super) mod engine;
 mod factory;
@@ -18,6 +19,7 @@ mod key_selection;
 mod interface_specs;
 mod cipher_specs;
 mod jsse;
+mod jsse_provider;
 mod jce;
 mod security_interfaces;
 mod key_specs;
@@ -276,6 +278,7 @@ pub(super) enum Class {
     SslEngine,
     SslEngineImpl,
     EngineResult,
+    CryptoPrimitive,
     EngineStatus,
     HandshakeStatus,
     SslSession,
@@ -400,6 +403,7 @@ pub(super) enum Class {
     SecureRandomSpi,
     SecureRandomParameters,
     Socket,
+    SocketState,
     SocketImpl,
     SocketImplFactory,
     DatagramSocketImpl,
@@ -410,12 +414,14 @@ pub(super) enum Class {
     SslRmiClient,
     SslRmiServer,
     SocketFactory,
+    PlainSocketFactory,
     SslSocketFactory,
     SslSocketFactoryImpl,
     ServerSocket,
     SslServerSocket,
     SslServerSocketImpl,
     ServerSocketFactory,
+    PlainServerSocketFactory,
     SslServerSocketFactory,
     SslServerSocketFactoryImpl,
     SocketAddress,
@@ -650,6 +656,7 @@ impl Class {
         SslEngine,
         SslEngineImpl,
         EngineResult,
+        CryptoPrimitive,
         EngineStatus,
         HandshakeStatus,
         SslSession,
@@ -774,6 +781,7 @@ impl Class {
         SecureRandomSpi,
         SecureRandomParameters,
         Socket,
+        SocketState,
         SocketImpl,
         SocketImplFactory,
         DatagramSocketImpl,
@@ -784,12 +792,14 @@ impl Class {
         SslRmiClient,
         SslRmiServer,
         SocketFactory,
+        PlainSocketFactory,
         SslSocketFactory,
         SslSocketFactoryImpl,
         ServerSocket,
         SslServerSocket,
         SslServerSocketImpl,
         ServerSocketFactory,
+        PlainServerSocketFactory,
         SslServerSocketFactory,
         SslServerSocketFactoryImpl,
         SocketAddress,
@@ -1020,6 +1030,7 @@ impl Class {
             SslEngine => "javax/net/ssl/SSLEngine",
             SslEngineImpl => "javawc/internal/OpenSslEngine",
             EngineResult => "javax/net/ssl/SSLEngineResult",
+            CryptoPrimitive => "java/security/CryptoPrimitive",
             EngineStatus => "javax/net/ssl/SSLEngineResult$Status",
             HandshakeStatus => "javax/net/ssl/SSLEngineResult$HandshakeStatus",
             SslSession => "javax/net/ssl/SSLSession",
@@ -1144,6 +1155,7 @@ impl Class {
             SecureRandomSpi => "java/security/SecureRandomSpi",
             SecureRandomParameters => "java/security/SecureRandomParameters",
             Socket => "java/net/Socket",
+            SocketState => "javawc/internal/SocketState",
             SocketImpl => "java/net/SocketImpl",
             SocketImplFactory => "java/net/SocketImplFactory",
             DatagramSocketImpl => "java/net/DatagramSocketImpl",
@@ -1153,12 +1165,14 @@ impl Class {
             SslSocketImpl => "javawc/internal/OpenSslSocket",
             SslRmiClient => "javax/rmi/ssl/SslRMIClientSocketFactory",
             SslRmiServer => "javax/rmi/ssl/SslRMIServerSocketFactory",
+            PlainSocketFactory => "javawc/internal/PlainSocketFactory",
             SocketFactory => "javax/net/SocketFactory",
             SslSocketFactory => "javax/net/ssl/SSLSocketFactory",
             SslSocketFactoryImpl => "javawc/internal/OpenSslSocketFactory",
             ServerSocket => "java/net/ServerSocket",
             SslServerSocket => "javax/net/ssl/SSLServerSocket",
             SslServerSocketImpl => "javawc/internal/OpenSslServerSocket",
+            PlainServerSocketFactory => "javawc/internal/PlainServerSocketFactory",
             ServerSocketFactory => "javax/net/ServerSocketFactory",
             SslServerSocketFactory => "javax/net/ssl/SSLServerSocketFactory",
             SslServerSocketFactoryImpl => "javawc/internal/OpenSslServerSocketFactory",
@@ -1212,7 +1226,7 @@ impl Class {
             TrustManagerImpl | PkixTrustManager => Api(X509ExtendedTrustManager),
             InvalidParameter => Builtin::IllegalArgumentException,
             HandshakeEvent | SslSessionBindingEvent => Builtin::Beans(super::beans::Class::EventObject),
-            EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
             | CrlReason => Builtin::Enum,
             SslException => Builtin::IOException,
             SslProtocolException | HandshakeException | PeerUnverifiedException | SslKeyException => Api(SslException),
@@ -1248,11 +1262,11 @@ impl Class {
             NoMechanism | ProviderException => Builtin::RuntimeException,
             SslSocket => Api(Socket),
             SslSocketImpl => Api(SslSocket),
-            SslSocketFactory => Api(SocketFactory),
+            PlainSocketFactory | SslSocketFactory => Api(SocketFactory),
             SslSocketFactoryImpl => Api(SslSocketFactory),
             SslServerSocket => Api(ServerSocket),
             SslServerSocketImpl => Api(SslServerSocket),
-            SslServerSocketFactory => Api(ServerSocketFactory),
+            PlainServerSocketFactory | SslServerSocketFactory => Api(ServerSocketFactory),
             SslServerSocketFactoryImpl => Api(SslServerSocketFactory),
             InetSocketAddress => Api(SocketAddress),
             SocketInput => Builtin::InputStream,
@@ -1368,7 +1382,7 @@ impl Class {
             | SocketImpl | DatagramSocketImpl | SocketAddress
             | MessageDigestSpi
             | SecureRandomSpi => PUBLIC | ABSTRACT,
-            EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
+            CryptoPrimitive | EngineStatus | HandshakeStatus | RoundingMode | CertPathBasicReason | PkixReason
             | CrlReason => PUBLIC | FINAL | ENUM,
             X500Principal
             | SniHostName
@@ -1398,9 +1412,11 @@ impl Class {
             PublicKeyImpl | PrivateKeyImpl => 0,
             TlsTask => ABSTRACT,
             SessionImpl => 0,
-            SocketInput
+            SocketState | SocketInput
             | SocketOutput
             | SslSocketImpl
+            | PlainSocketFactory
+            | PlainServerSocketFactory
             | SslSocketFactoryImpl
             | SslServerSocketImpl
             | SslServerSocketFactoryImpl => FINAL,
@@ -1553,6 +1569,7 @@ impl Class {
 
     pub fn fields(self) -> &'static [ValType] {
         match self {
+            InterruptedIo => &[ValType::I32],
             HttpsConnection => &[PAYLOAD; 2],
             Signature => &[EXTERN, PAYLOAD],
             DsaParameterSpec | EcParameterSpec | EcPoint | EcField | EcFieldFp | EllipticCurve
@@ -1589,7 +1606,7 @@ impl Class {
             XmlDomContext => &[PAYLOAD, PAYLOAD, EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             XmlDomSign => &[PAYLOAD, PAYLOAD],
             XmlDomVerify => &[PAYLOAD],
-            SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
+            SslContext => &[EXTERN, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             SessionContextImpl => &[EXTERN],
             KeyStore => &[EXTERN, PAYLOAD, PAYLOAD],
             TrustedCertificateEntry => &[PAYLOAD; 2],
@@ -1608,6 +1625,7 @@ impl Class {
             PkixParameters => pkix_parameters::FIELDS,
             PkixBuilderParameters => &[ValType::I32],
             CertPathBuilder => &[PAYLOAD; 3],
+            PkixBuilderSpi => &[EXTERN],
             PkixBuilderResult => &[PAYLOAD],
             CertPathValidator => validator::FACTORY_FIELDS,
             PkixValidatorResult => validator::RESULT_FIELDS,
@@ -1616,7 +1634,7 @@ impl Class {
             PkixNamedAnchor => validator::named::FIELDS,
             CertPathValidatorError => pkix_error::FIELDS,
             X509CertPath => cert_path::X509_FIELDS,
-            TrustFactory | KeyFactory => &[PAYLOAD, PAYLOAD],
+            TrustFactory | KeyFactory => &[PAYLOAD; 4],
             CertPathTrustManagerParameters => &[PAYLOAD],
             PkixTrustManager => &[PAYLOAD, PAYLOAD],
             TrustManagerImpl | KeyManagerImpl | PrivateKeyImpl | X500Principal => &[EXTERN],
@@ -1710,7 +1728,7 @@ impl Class {
             ],
             SslRmiServer => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
             ServerSocket => &[EXTERN],
-            SocketInput | SocketOutput => &[EXTERN, PAYLOAD],
+            SocketInput | SocketOutput => &[EXTERN, PAYLOAD, PAYLOAD],
             SslServerSocket => &[
                 PAYLOAD,
                 PAYLOAD,
@@ -1726,6 +1744,7 @@ impl Class {
             ],
             SslSocketFactoryImpl | SslServerSocketFactoryImpl => &[PAYLOAD],
             SslEngineImpl | SslSocketImpl | SslServerSocketImpl => &[ValType::I32], // session creation
+            SocketState => &[PAYLOAD, ValType::I32],
             SocketImpl => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             DatagramSocketImpl => &[PAYLOAD, ValType::I32],
             InetSocketAddress => &[PAYLOAD, ValType::I32, PAYLOAD],
@@ -1756,7 +1775,10 @@ enum Op {
     XmlDigest,
     XmlParameters,
     Feature,
-    TlsOpen,
+    TlsOpen(u8),
+    TlsConstruct,
+    TlsProvider,
+    KeyParameters,
     TlsDefault,
     TlsSetDefault,
     TlsInit,
@@ -1852,7 +1874,20 @@ impl Method {
         (XmlStructure, "isFeatureSupported", "(Ljava/lang/String;)Z") => Op::Abstract,
         (XmlDigest, "getParameterSpec", "()Ljava/security/spec/AlgorithmParameterSpec;") => Op::XmlParameters,
         (XmlDigest, "isFeatureSupported", "(Ljava/lang/String;)Z") => Op::Feature,
-        (SslContext, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;") => Op::TlsOpen,
+        (SslContext, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;") => Op::TlsOpen(0),
+        (SslContext, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/net/ssl/SSLContext;") => Op::TlsOpen(1),
+        (SslContext, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/net/ssl/SSLContext;") => Op::TlsOpen(2),
+        (SslContext, "<init>", "(Ljavax/net/ssl/SSLContextSpi;Ljava/security/Provider;Ljava/lang/String;)V") => Op::TlsConstruct,
+        (KeyFactory, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/KeyManagerFactory;") => Op::TlsOpen(0),
+        (KeyFactory, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/net/ssl/KeyManagerFactory;") => Op::TlsOpen(1),
+        (KeyFactory, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/net/ssl/KeyManagerFactory;") => Op::TlsOpen(2),
+        (KeyFactory, "<init>", "(Ljavax/net/ssl/KeyManagerFactorySpi;Ljava/security/Provider;Ljava/lang/String;)V") => Op::TlsConstruct,
+        (TrustFactory, "getInstance", "(Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;") => Op::TlsOpen(0),
+        (TrustFactory, "getInstance", "(Ljava/lang/String;Ljava/lang/String;)Ljavax/net/ssl/TrustManagerFactory;") => Op::TlsOpen(1),
+        (TrustFactory, "getInstance", "(Ljava/lang/String;Ljava/security/Provider;)Ljavax/net/ssl/TrustManagerFactory;") => Op::TlsOpen(2),
+        (TrustFactory, "<init>", "(Ljavax/net/ssl/TrustManagerFactorySpi;Ljava/security/Provider;Ljava/lang/String;)V") => Op::TlsConstruct,
+        (SslContext | KeyFactory | TrustFactory, "getProvider", "()Ljava/security/Provider;") => Op::TlsProvider,
+        (KeyFactory, "init", "(Ljavax/net/ssl/ManagerFactoryParameters;)V") => Op::KeyParameters,
         (SslContext, "getDefault", "()Ljavax/net/ssl/SSLContext;") => Op::TlsDefault,
         (SslContext, "setDefault", "(Ljavax/net/ssl/SSLContext;)V") => Op::TlsSetDefault,
         (SslContext, "getProtocol", STRING) => Op::Algorithm,
@@ -2102,11 +2137,17 @@ impl Method {
                 flags: socket.flags(),
             });
         };
+        if matches!(op, Op::TlsConstruct) {
+            return Some(Self { op, flags: crate::java::classfile::PROTECTED });
+        }
         let flags = PUBLIC
             | match op {
+                Op::TlsOpen(_) if class == SslContext => STATIC,
+                Op::TlsOpen(_) => STATIC | FINAL,
+                Op::TlsInit | Op::TlsParameters(_) | Op::Algorithm if class == SslContext => FINAL,
+                Op::TlsProvider | Op::KeyParameters => FINAL,
                 Op::DigestOpen(_)
                 | Op::XmlFactory(_)
-                | Op::TlsOpen
                 | Op::TlsDefault
                 | Op::TlsSetDefault => STATIC,
                 Op::Abstract => ABSTRACT,
@@ -2162,6 +2203,7 @@ impl Method {
         match self.op {
             Op::Jsse(jsse::Op::HttpsSession) => 12,
             Op::KeyEntry(trust::key_entry::Method::StoreAttributes) => 18,
+            Op::Socket(socket::Op::CustomInit(true)) => 12,
             Op::SocketImplOp(method) => method.since(),
             Op::Session(operation) => operation.since(),
             Op::PacketParameter(..) => 9,
@@ -2170,6 +2212,7 @@ impl Method {
             Op::SecurityInterfaces(operation) => operation.since(),
             Op::KeySpecs(key_specs::Op::DefaultParams | key_specs::Op::Bridge) => 25,
             Op::BigInteger(operation) => operation.since(),
+            Op::BigDecimal(big_decimal::Op::Context(crate::wasm::archive_runtime::big_decimal::SQRT)) => 9,
             Op::Engine(
                 engine::Op::Selector(_) | engine::Op::ResultInit(true) | engine::Op::ResultSequence,
             )
@@ -2198,6 +2241,9 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         let mac = owner == Mac;
+        if matches!(owner, SslContext | TrustFactory | KeyFactory) {
+            jsse_provider::dispatch(self.op, owner, class, linker, &mut code)?;
+        }
         if owner == MessageDigest {
             digest::dispatch(self.op, class, linker, &mut code)?;
         }
@@ -2491,23 +2537,26 @@ impl Method {
                 nonnull(1, linker, &mut code);
                 code.push(W::I32Const(0));
             }
-            Op::TlsOpen => {
-                locals.extend([ValType::I32, EXTERN]);
-                nonnull(0, linker, &mut code);
-                open_tls(linker, &mut code)?;
+            Op::TlsOpen(mode) => {
+                locals.extend(jsse_provider::open(owner, mode, class, linker, &mut code)?);
+            }
+            Op::TlsConstruct => jsse_provider::construct(owner, class, &mut code),
+            Op::TlsProvider => field(class, jsse_provider::provider_field(owner), 0, &mut code),
+            Op::KeyParameters => {
+                // The native SunX509 manager accepts a KeyStore and password.
+                throw(Builtin::Crypto(InvalidParameters), linker, &mut code);
             }
             Op::TlsDefault => {
-                locals.extend([PAYLOAD, ValType::I32, EXTERN]);
                 let default = linker.ssl_default();
+                let open = super::instant::static_call(
+                    class, Builtin::Crypto(SslContext), "getInstance",
+                    "(Ljava/lang/String;)Ljavax/net/ssl/SSLContext;", linker,
+                )?;
                 code.extend([
-                    W::GlobalGet(default),
-                    W::RefIsNull,
-                    W::If(BlockType::Empty),
-                    literal("Default", linker),
-                    W::LocalSet(0),
+                    W::GlobalGet(default), W::RefIsNull, W::If(BlockType::Empty),
+                    literal("Default", linker), W::Call(open), cast(class),
+                    W::GlobalSet(default), W::End, W::GlobalGet(default),
                 ]);
-                open_tls(linker, &mut code)?;
-                code.extend([W::GlobalSet(default), W::End, W::GlobalGet(default)]);
             }
             Op::TlsSetDefault => {
                 nonnull(0, linker, &mut code);
@@ -2757,28 +2806,6 @@ fn open_digest<R: Read + Seek>(
         W::LocalSet(length),
     ]);
     nonnull_with(handle, Builtin::Crypto(NoAlgorithm), linker, code);
-    Ok(())
-}
-
-fn open_tls<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Result<()> {
-    text(0, linker, code)?;
-    code.extend([
-        W::I32Const(i32::from(default_cipher_order(linker))),
-        W::Call(linker.import(Import::TlsOpenWithCipherOrder)),
-        W::LocalSet(2),
-        W::LocalSet(1),
-        W::LocalGet(1),
-    ]);
-    fail_if(Builtin::Crypto(NoAlgorithm), linker, code);
-    code.extend([
-        W::LocalGet(2),
-        W::LocalGet(0),
-        W::RefNull(RefType::EQREF.heap_type),
-        W::RefNull(RefType::EQREF.heap_type),
-        W::RefNull(RefType::EQREF.heap_type),
-        W::RefNull(RefType::EQREF.heap_type),
-        W::StructNew(instance(SslContext, linker)),
-    ]);
     Ok(())
 }
 

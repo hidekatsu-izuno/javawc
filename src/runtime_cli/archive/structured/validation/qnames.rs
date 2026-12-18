@@ -14,7 +14,7 @@ use std::{
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema";
 type Choices = HashSet<Vec<NsName>>;
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Facets(HashMap<(String, String), Vec<Option<Vec<NsName>>>>);
 
 fn expand(node: &XmlRoNode, word: &str) -> Option<NsName> {

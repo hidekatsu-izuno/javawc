@@ -43,7 +43,7 @@ const fn format(
     }
 }
 
-const FORMATS: [Format; 18] = [
+const FORMATS: [Format; 19] = [
     format(IntegerInterleavedRaster, 3, 1, RGB),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
     format(IntegerInterleavedRaster, 3, 1, RGBA),
@@ -62,6 +62,7 @@ const FORMATS: [Format; 18] = [
     format(ByteInterleavedRaster, 0, 2, &[(0, 8), (16, 8)]),
     format(ShortInterleavedRaster, 1, 2, &[(0, 16), (16, 16)]),
     format(ByteInterleavedRaster, 0, 1, &[(0, 8)]),
+    format(ByteInterleavedRaster, 0, 4, RGBA),
 ];
 
 #[derive(Clone, Copy)]

@@ -260,18 +260,49 @@ fn insert<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) -> Vec<ValType> {
     let current = 2 + u32::from(layout.map);
+    locate(layout, current, linker, code);
+    code.extend([
+        W::LocalGet(current),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
+    if layout.map {
+        code.extend(get(layout.node, MAP_VALUE, current));
+        write(layout.node, MAP_VALUE, current, W::LocalGet(2), code);
+    } else {
+        code.push(W::I32Const(0));
+    }
+    code.extend([W::Return, W::End]);
+    append(layout, current, 2, linker, code);
+    code.push(if layout.map {
+        W::RefNull(NULL_REF)
+    } else {
+        W::I32Const(1)
+    });
+    vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
+}
+
+// State and key occupy locals 0 and 1. Keep the last parent and comparison
+// so a missing key can be attached without repeating user comparator calls.
+pub(in crate::wasm::bytecode::collections) fn locate<R: Read + Seek>(
+    layout: Layout,
+    current: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
     let parent = current + 1;
     let comparison = current + 2;
     let expected = current + 3;
-    let compare = linker.tree_set_helper(Helper::Compare);
     code.extend(get(layout.state, VERSION, 0));
     code.push(W::LocalSet(expected));
     code.extend(get(layout.state, ROOT, 0));
-    code.extend([W::LocalTee(current), W::RefIsNull, W::If(BlockType::Empty)]);
-    code.extend(get(layout.state, ORDERING, 0));
-    code.extend([W::LocalGet(1), W::LocalGet(1), W::Call(compare), W::Drop]);
-    check_version(layout, 0, expected, linker, code);
-    code.push(W::Else);
+    code.extend([
+        W::LocalTee(current),
+        W::RefIsNull,
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+    ]);
     code.extend(get(layout.state, ORDERING, 0));
     code.extend([W::RefIsNull, W::If(BlockType::Empty)]);
     nonnull(1, linker, code);
@@ -282,16 +313,8 @@ fn insert<R: Read + Seek>(
         W::LocalSet(parent),
     ]);
     compare_current(layout, current, comparison, expected, linker, code);
-    code.extend([W::LocalGet(comparison), W::I32Eqz, W::If(BlockType::Empty)]);
-    if layout.map {
-        code.extend(get(layout.node, MAP_VALUE, current));
-        write(layout.node, MAP_VALUE, current, W::LocalGet(2), code);
-    } else {
-        code.push(W::I32Const(0));
-    }
+    code.extend([W::LocalGet(comparison), W::I32Eqz, W::BrIf(1)]);
     code.extend([
-        W::Return,
-        W::End,
         W::LocalGet(comparison),
         W::I32Const(0),
         W::I32LtS,
@@ -309,7 +332,25 @@ fn insert<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+}
 
+// Validate the first key only once a mapping is actually going to be added.
+pub(in crate::wasm::bytecode::collections) fn append<R: Read + Seek>(
+    layout: Layout,
+    current: u32,
+    value: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    let parent = current + 1;
+    let comparison = current + 2;
+    let expected = current + 3;
+    let compare = linker.tree_set_helper(Helper::Compare);
+    code.extend([W::LocalGet(parent), W::RefIsNull, W::If(BlockType::Empty)]);
+    code.extend(get(layout.state, ORDERING, 0));
+    code.extend([W::LocalGet(1), W::LocalGet(1), W::Call(compare), W::Drop]);
+    check_version(layout, 0, expected, linker, code);
+    code.push(W::End);
     code.extend([
         W::LocalGet(1),
         W::RefNull(NULL_REF),
@@ -318,7 +359,7 @@ fn insert<R: Read + Seek>(
         W::I32Const(1),
     ]);
     if layout.map {
-        code.push(W::LocalGet(2));
+        code.push(W::LocalGet(value));
     }
     code.extend([
         W::StructNew(layout.node),
@@ -347,12 +388,6 @@ fn insert<R: Read + Seek>(
     ]);
     bump(layout.state, SIZE, 0, 1, code);
     bump(layout.state, VERSION, 0, 1, code);
-    code.push(if layout.map {
-        W::RefNull(NULL_REF)
-    } else {
-        W::I32Const(1)
-    });
-    vec![PAYLOAD, PAYLOAD, ValType::I32, ValType::I32]
 }
 
 fn compare_current<R: Read + Seek>(
@@ -373,7 +408,7 @@ fn compare_current<R: Read + Seek>(
     check_version(layout, 0, version, linker, code);
 }
 
-pub(super) fn check_version<R: Read + Seek>(
+pub(in crate::wasm::bytecode::collections) fn check_version<R: Read + Seek>(
     layout: Layout,
     state: u32,
     version: u32,

@@ -44,11 +44,11 @@ impl Declaration {
         let mut paths = vec![];
         for (i, branch) in pattern::branches(&pattern)?.into_iter().enumerate() {
             let (kind, filter) = pattern::Filter::compile(tree, id, branch, i)?;
-            // Attribute IDs reflect the order of queries, not source order.
-            if kind.starts_with('@') {
-                return None;
+            // XSLTC builds a key over the descendant axis. Attribute
+            // patterns are valid but do not contribute any entries.
+            if !kind.starts_with('@') {
+                paths.push(filter);
             }
-            paths.push(filter);
         }
         Some((
             name,
@@ -107,6 +107,7 @@ impl Keys {
     pub(super) fn find(
         &self,
         run: &Run,
+        doc: &fastxml::XmlDocument,
         name: String,
         value: XPathResult,
     ) -> Option<(Cow<'_, [XmlNode]>, bool)> {
@@ -118,7 +119,7 @@ impl Keys {
         if slot.get().is_none() {
             let mut index = Index::new();
             for declaration in run.sheet.keys.get(&name)? {
-                declaration.populate(run.doc, &mut index)?;
+                declaration.populate(doc, &mut index)?;
             }
             for nodes in index.values_mut() {
                 unique(nodes);

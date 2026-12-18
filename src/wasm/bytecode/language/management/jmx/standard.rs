@@ -221,7 +221,13 @@ impl Method {
             }
             Self::Impact => c.extend([
                 LocalGet(1),
+                RefIsNull,
+                If(BlockType::Result(ValType::I32)),
+                I32Const(3), // MBeanOperationInfo.UNKNOWN
+                Else,
+                LocalGet(1),
                 Call(virtual_call(builtin(OperationInfo), "getImpact", "()I", l)?),
+                End,
             ]),
             Self::Constructors => c.extend([
                 LocalGet(2),
@@ -277,9 +283,22 @@ impl Method {
                 field(id, 4, 0, c);
                 l.type_test(support, c);
                 c.extend([I32Eqz, If(E)]);
-                c.extend(exceptions::throw_new(
+                c.push(Call(word(
+                    "Cannot sendNotification when emitter is not an instance of NotificationBroadcasterSupport: ",
+                    l,
+                )));
+                field(id, 4, 0, c);
+                c.extend([
+                    Call(l.object_class_function()),
+                    Call(virtual_call(Builtin::Class, "getName", TEXT, l)?),
+                    Call(l.concatenate_strings(2)),
+                    LocalSet(1),
+                ]);
+                exceptions::throw_new_with_message(
                     l.exception(Builtin::ClassCastException),
-                ));
+                    LocalGet(1),
+                    c,
+                );
                 c.push(End);
                 field(id, 4, 0, c);
                 c.extend([

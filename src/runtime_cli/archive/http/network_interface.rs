@@ -277,6 +277,7 @@ fn address<T>(
                     Val::I32(scoped_id(interface, address.scope_id()) as i32),
                     NULL,
                     structure(node.clone()),
+                    Val::I32(0),
                 ],
             )
             .map(structure)

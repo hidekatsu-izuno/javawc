@@ -1,0 +1,5 @@
+<jsp:root xmlns:jsp="http://java.sun.com/JSP/Page" xmlns:w="urn:jsptagdir:/WEB-INF/tags" version="3.1">
+  <jsp:directive.page contentType="text/plain;charset=UTF-8" session="false"/>
+  <jsp:output omit-xml-declaration="true"/>
+  <w:badge name="${param.q}"><w:badge name="two"><jsp:text>${param.q}</jsp:text></w:badge></w:badge>
+</jsp:root>

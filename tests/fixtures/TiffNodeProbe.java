@@ -338,7 +338,27 @@ public class TiffNodeProbe {
             System.out.println("unchanged " + original.getNumTIFFFields() + "/" + original.getTagSets().length);
         }
     }
+    // OpenJDK rejects the standard tree it emits for this LONG-only tag.
+    // Compare javawc's restored field to the original explicitly typed field.
+    static void newSubfileType(boolean restore) throws Exception {
+        var tags = BaselineTIFFTagSet.getInstance();
+        int tag = BaselineTIFFTagSet.TAG_NEW_SUBFILE_TYPE;
+        String format = "javax_imageio_1.0";
+        for (long bit : new long[]{1, 2, 4}) {
+            var source = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+            var field = new TIFFField(tags.getTag(tag), TIFFTag.TIFF_LONG, 1, new long[]{bit});
+            source.addTIFFField(field);
+            Node tree = source.getAsMetadata().getAsTree(format);
+            if (restore) {
+                var target = new TIFFDirectory(new TIFFTagSet[]{tags}, null).getAsMetadata();
+                target.mergeTree(format, tree);
+                field = TIFFDirectory.createFromMetadata(target).getTIFFField(tag);
+            }
+            System.out.println(field.getType() + "/" + field.getCount() + "/" + field.getAsLongs()[0]);
+        }
+    }
     public static void main(String[] args) throws Exception {
+        newSubfileType(args.length > 0 && args[0].equals("restore"));
         TIFFTag any = new TIFFTag("Any", 60000, 0x3ffe);
         Object[] data = {new byte[] {-1}, new String[] {"a,b"}, new char[] {65535},
                 new long[] {4294967295L}, new long[][] {{123L, 3L}}, new byte[] {-128},

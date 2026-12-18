@@ -54,6 +54,11 @@ public class JmxQueryProbe {
         System.out.println(s.queryNames(all, Query.in(label, new ValueExp[] {
             Query.value("bb-42"), Query.value("absent")})).size());
         ValueExp total = Query.plus(Query.times(count, Query.value(2)), Query.value(1));
+        System.out.println(total.toString());
+        System.out.println(Query.times(total, Query.div(count, Query.value(2))).toString());
+        System.out.println(Query.minus(count, Query.plus(count, Query.value(3))).toString());
+        System.out.println(Query.div(Query.times(count, count), Query.minus(count, count)).toString());
+        System.out.println(Query.plus(count, Query.times(count, count)).toString());
         System.out.println(s.queryNames(all, Query.eq(total, Query.value(15))).contains(b));
         System.out.println(s.queryNames(all, Query.leq(Query.div(Query.value(14.0), count), Query.value(2))).size());
         QueryExp missing = Query.eq(Query.attr("Missing"), Query.value(0));

@@ -2,6 +2,8 @@
 
 mod descending;
 mod iteration;
+mod update;
+use update::Update;
 
 use std::io::{Read, Seek};
 
@@ -95,6 +97,10 @@ pub(in crate::wasm::bytecode) enum Lookup {
 pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Init(Init),
+    RejectEndpoint,
+    Replace(bool),
+    Visit(bool),
+    Update(Update),
     Put,
     PutAll,
     Lookup(Lookup),
@@ -150,6 +156,16 @@ impl Method {
         (TreeMap | TreeMapRange, "subMap", SORTED_RANGE | NAV_RANGE) =>
             Self::Range(range::Kind::Both, descriptor == NAV_RANGE),
         (TreeMapRange, "isEmpty", "()Z") => Self::EmptyRange,
+        (TreeMap, "putFirst" | "putLast", PAIR) => Self::RejectEndpoint,
+        (TreeMap, "replace", PAIR) => Self::Replace(false),
+        (TreeMap, "replace", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z") => Self::Replace(true),
+        (TreeMap, "forEach", "(Ljava/util/function/BiConsumer;)V") => Self::Visit(false),
+        (TreeMap, "replaceAll", "(Ljava/util/function/BiFunction;)V") => Self::Visit(true),
+        (TreeMap, "putIfAbsent", PAIR) => Self::Update(Update::PutIfAbsent),
+        (TreeMap, "computeIfAbsent", "(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;") => Self::Update(Update::Absent),
+        (TreeMap, "computeIfPresent", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Update(Update::Present),
+        (TreeMap, "compute", "(Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Update(Update::Compute),
+        (TreeMap, "merge", "(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/function/BiFunction;)Ljava/lang/Object;") => Self::Update(Update::Merge),
         (TreeMap | TreeMapRange, "put", PAIR) => Self::Put,
         (TreeMap | TreeMapRange, "putAll", COPY) => Self::PutAll,
         (TreeMap | TreeMapRange, "get", QUERY) => Self::Lookup(Lookup::Get),
@@ -215,10 +231,10 @@ impl Method {
     }
 
     pub(super) fn since(self) -> u16 {
-        if matches!(self, Self::Reversed(_)) {
-            21
-        } else {
-            8
+        match self {
+            Self::Reversed(_) | Self::RejectEndpoint => 21,
+            Self::Update(_) => 17,
+            _ => 8,
         }
     }
 
@@ -236,6 +252,15 @@ impl Method {
                 Vec::new()
             }
             Self::Init(init) => initialize(layout, init, linker, &mut code)?,
+            Self::RejectEndpoint => {
+                code.extend(exceptions::throw_new(
+                    linker.exception(Builtin::UnsupportedOperationException),
+                ));
+                Vec::new()
+            }
+            Self::Replace(conditional) => update::replace(layout, conditional, linker, &mut code)?,
+            Self::Visit(replace) => update::visit(layout, replace, linker, &mut code)?,
+            Self::Update(op) => op.emit(layout, linker, &mut code)?,
             Self::Put => {
                 if bounded {
                     range::miss(

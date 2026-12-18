@@ -17,6 +17,9 @@ public class RowSetConnectionProbe implements InvocationHandler, Driver {
         return new DriverPropertyInfo[0];
     }
 
+    // Exercise an archive static in both directions across a JDBC callback.
+    private static RowSetFactory factory;
+    private static Object fromCallback;
     int closes;
     boolean fail;
     Object proxy(Class<?> type) {
@@ -35,7 +38,10 @@ public class RowSetConnectionProbe implements InvocationHandler, Driver {
         if (name.equals("executeQuery")) {
             System.out.println(name);
             if (fail) throw new SQLException("query failed");
-            CachedRowSet r=RowSetProvider.newFactory().createCachedRowSet();
+            System.out.println(factory.getClass().getName());
+            CachedRowSet r=factory.createCachedRowSet();
+            System.out.println("empty slot=" + (fromCallback == null));
+            fromCallback = new java.util.ArrayDeque<String>();
             RowSetMetaDataImpl m=new RowSetMetaDataImpl();
             m.setColumnCount(2);
             m.setColumnName(1,"id");
@@ -61,7 +67,7 @@ public class RowSetConnectionProbe implements InvocationHandler, Driver {
     }
 
     public static void main(String[] args) throws Exception {
-        RowSetFactory factory=RowSetProvider.newFactory();
+        factory=RowSetProvider.newFactory();
         RowSetConnectionProbe driver=new RowSetConnectionProbe();
         Connection con=(Connection)driver.proxy(Connection.class);
         CachedRowSet rows=factory.createCachedRowSet();
@@ -77,6 +83,7 @@ public class RowSetConnectionProbe implements InvocationHandler, Driver {
         rows.setEscapeProcessing(false);
         System.out.println(Arrays.toString(RowIdLifetime.values()));
         rows.execute(con);
+        System.out.println(fromCallback.getClass().getName());
         System.out.println("borrowed=" + (((RowSetInternal)rows).getConnection()==con));
         System.out.println(rows.size()+":"+rows.next()+":"+rows.getInt("id")+":"+rows.getString(2)+":"+rows.rowInserted());
         rows.commit();

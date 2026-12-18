@@ -201,3 +201,87 @@ pub(super) fn from_file<R: Read + Seek>(
     ]);
     Ok(vec![PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD])
 }
+
+/// File.toURL preserves the raw path, including spaces and URL delimiters.
+pub(super) fn to_url<R: Read + Seek>(
+    layout: &Layout,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    const PATH_LOCAL: u32 = 1;
+    const RESULT: u32 = 2;
+    let malformed = linker.exception(Builtin::MalformedURLException);
+    code.extend(layout.path(0));
+    code.extend([
+        W::I32Const(0),
+        W::Call(virtual_call(Builtin::String, "indexOf", "(I)I", linker)?),
+        W::I32Const(0),
+        W::I32GeS,
+    ]);
+    reject_if(malformed, "Invalid file path", linker, code);
+    code.extend([
+        W::LocalGet(0),
+        W::Call(virtual_call(
+            Builtin::File,
+            "getAbsolutePath",
+            STRING,
+            linker,
+        )?),
+        W::LocalSet(PATH_LOCAL),
+        W::LocalGet(0),
+        W::Call(virtual_call(Builtin::File, "isDirectory", BOOLEAN, linker)?),
+        W::LocalSet(3),
+    ]);
+    nonnull(PATH_LOCAL, linker, code);
+    let slash = concat::word("/", linker);
+    for (predicate, prefix) in [("startsWith", true), ("endsWith", false)] {
+        code.extend([
+            W::LocalGet(PATH_LOCAL),
+            W::Call(slash),
+            W::Call(virtual_call(
+                Builtin::String,
+                predicate,
+                "(Ljava/lang/String;)Z",
+                linker,
+            )?),
+            W::I32Eqz,
+        ]);
+        if !prefix {
+            code.extend([W::LocalGet(3), W::I32And]);
+        }
+        code.push(W::If(BlockType::Empty));
+        if prefix {
+            code.extend([W::Call(slash), W::LocalGet(PATH_LOCAL)]);
+        } else {
+            code.extend([W::LocalGet(PATH_LOCAL), W::Call(slash)]);
+        }
+        code.extend([
+            W::Call(linker.concatenate_strings(2)),
+            W::LocalSet(PATH_LOCAL),
+            W::End,
+        ]);
+    }
+    let url = linker.builtin_instance(Builtin::Url);
+    let constructor = linker
+        .construct(
+            layout.class,
+            &MethodRef {
+                class: "java/net/URL".into(),
+                name: "<init>".into(),
+                descriptor: "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V".into(),
+            },
+            url,
+            url,
+        )?
+        .context("missing URL constructor")?;
+    code.extend([
+        W::StructNewDefault(url),
+        W::LocalTee(RESULT),
+        W::Call(concat::word("file", linker)),
+        W::Call(concat::word("", linker)),
+        W::LocalGet(PATH_LOCAL),
+        W::Call(constructor),
+        W::LocalGet(RESULT),
+    ]);
+    Ok(vec![PAYLOAD, PAYLOAD, ValType::I32])
+}

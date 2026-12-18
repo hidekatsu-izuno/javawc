@@ -41,6 +41,10 @@ pub(in crate::wasm::bytecode) struct Discovery {
     pub(super) decorators: Vec<String>,
     pub(super) xml_decorators: std::collections::HashMap<usize, Vec<String>>,
     pub(super) active: bool,
+    pub(super) validation_services: bool,
+    pub(super) constraints: bool,
+    pub(super) validation_methods:
+        Option<std::rc::Rc<crate::wasm::bytecode::bean_validation::MethodChecks>>,
     // Only registrations guaranteed by the observer's entry block may
     // participate in ahead-of-time binding. Runtime role queries are separate.
     pub(super) portable_scopes: std::collections::HashMap<String, (bool, bool)>,
@@ -167,6 +171,11 @@ impl Discovery {
 
     // Retain standalone Jakarta Inject support for applications without CDI.
     pub(super) fn observe(&mut self, file: &crate::java::classfile::ClassFile, bean: Option<u32>) {
+        if !self.validation_services || !self.constraints {
+            let (service, constraints) = file.validation_references();
+            self.validation_services |= service;
+            self.constraints |= constraints;
+        }
         let role = |d: &str| matches!(d, decorator::DECORATOR | interceptor::INTERCEPTOR);
         let mut roles = file.runtime_annotations(role).unwrap_or_default();
         if let Some(extra) = bean.and_then(|id| self.enhanced.get(&id)) {

@@ -1,0 +1,424 @@
+//! Resolve mapping declarations at link time. Do not link an incomplete set of
+//! constraints if any document, member or annotation element is invalid.
+use super::*;
+use crate::java::classfile::ENUM;
+use crate::java::classfile::signatures::{self, Argument, Type};
+use crate::wasm::validation_xml::{
+    Settings,
+    mappings::{Attributes, Input, Site, qualify},
+};
+use std::collections::BTreeMap;
+
+pub(in crate::wasm::bytecode::bean_validation) struct Bound {
+    pub ignore: bool,
+    pub class_rules: Vec<RuntimeAnnotation>,
+    pub fields: BTreeMap<String, Declared>,
+    pub getters: BTreeMap<String, Declared>,
+    pub ignore_class: bool,
+    pub sequence: Option<Vec<String>>,
+    pub methods: BTreeMap<String, Executable>,
+}
+
+pub(in crate::wasm::bytecode::bean_validation) struct Declared {
+    pub ignore: bool,
+    pub rules: Vec<RuntimeAnnotation>,
+    targets: Vec<container::TargetRules>,
+}
+impl Declared {
+    pub(super) fn merge_targets(
+        &self,
+        custom: &custom::Registry,
+        targets: &mut Vec<container::TargetRules>,
+    ) {
+        for target in &self.targets {
+            let constraints = flatten(custom, target.constraints.clone());
+            if let Some(existing) = targets.iter_mut().find(|t| t.steps == target.steps) {
+                existing.constraints.extend(constraints);
+            } else {
+                targets.push(container::TargetRules {
+                    steps: target.steps.clone(),
+                    ty: target.ty.clone(),
+                    constraints,
+                });
+            }
+        }
+    }
+}
+
+fn declared(
+    site: &Site,
+    ty: Option<&Type>,
+    rules: &mut impl FnMut(&Site) -> Option<Vec<RuntimeAnnotation>>,
+) -> Option<Declared> {
+    let mut targets = vec![];
+    let mut todo = vec![(site, ty, vec![])];
+    while let Some((parent, ty, path)) = todo.pop() {
+        let mut seen = std::collections::BTreeSet::new();
+        for (index, child) in &parent.containers {
+            let Type::Class {
+                name, arguments, ..
+            } = ty?
+            else {
+                return None;
+            };
+            let index = match index {
+                Some(i) => *i,
+                None if arguments.len() == 1 => 0,
+                _ => return None,
+            };
+            if !seen.insert(index) {
+                return None;
+            }
+            let inner = match arguments.get(index as usize)? {
+                Argument::Exact(t) | Argument::Extends(t) | Argument::Super(t) => t,
+                Argument::Any => return None,
+            };
+            let mut steps = path.clone();
+            steps.push((name.clone(), index));
+            if !child.rules.is_empty() {
+                targets.push(container::TargetRules {
+                    steps: steps.clone(),
+                    ty: container::descriptor(inner),
+                    constraints: rules(child)?,
+                });
+            }
+            todo.push((child, Some(inner), steps));
+        }
+    }
+    Some(Declared {
+        ignore: site.ignore,
+        rules: rules(site)?,
+        targets,
+    })
+}
+pub(in crate::wasm::bytecode::bean_validation) struct Executable {
+    pub ignore: bool,
+    pub parameters: Vec<Declared>,
+    pub cross: Option<Declared>,
+    pub result: Option<Declared>,
+}
+
+fn scalar<R: Read + Seek>(ty: &str, input: &Input, package: &str, l: &mut Linker<R>) -> Option<A> {
+    let raw = match input {
+        Input::Text(s) => s,
+        Input::Annotation(attrs) => {
+            let name = ty.strip_prefix('L')?.strip_suffix(';')?;
+            return Some(A::Annotation(bind(name, attrs, package, true, l)?));
+        }
+    };
+    let value = raw.trim();
+    Some(match ty {
+        "Ljava/lang/String;" => A::String(raw.encode_utf16().collect()),
+        "Ljava/lang/Class;" => {
+            let name = qualify(package, value);
+            if Builtin::by_name(&name).is_none() {
+                l.classes.bean_file(&name)?;
+            }
+            A::Class(format!("L{name};"))
+        }
+        "B" => A::Narrow(b'B', i32::from(value.parse::<i8>().ok()?)),
+        "S" => A::Narrow(b'S', i32::from(value.parse::<i16>().ok()?)),
+        "C" => {
+            let mut chars = raw.encode_utf16();
+            let ch = chars.next()?;
+            if chars.next().is_some() {
+                return None;
+            }
+            A::Narrow(b'C', i32::from(ch))
+        }
+        "I" => A::Integer(value.parse().ok()?),
+        "J" => A::Long(value.parse().ok()?),
+        "F" => A::Float(value.parse::<f32>().ok()?.to_bits()),
+        "D" => A::Double(value.parse::<f64>().ok()?.to_bits()),
+        "Z" => A::Boolean(value.parse().ok()?),
+        _ if ty.starts_with('L') && ty.ends_with(';') => {
+            let name = &ty[1..ty.len() - 1];
+            let valid = if let Some(Builtin::Annotation(annotation::Class::Jakarta(kind))) =
+                Builtin::by_name(name)
+            {
+                kind.constants()?.contains(&value)
+            } else {
+                let file = l.classes.bean_file(name)?;
+                file.access & ENUM != 0
+                    && file
+                        .fields
+                        .iter()
+                        .any(|f| f.access & ENUM != 0 && f.name == value)
+            };
+            if !valid {
+                return None;
+            }
+            A::Enum {
+                descriptor: ty.into(),
+                name: value.into(),
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn bind<R: Read + Seek>(
+    name: &str,
+    attributes: &Attributes,
+    package: &str,
+    nested: bool,
+    l: &mut Linker<R>,
+) -> Option<RuntimeAnnotation> {
+    let descriptor = format!("L{name};");
+    let mut schema = BTreeMap::new();
+    if matches!(descriptor.as_str(), VALID | CONVERT) || descriptor.starts_with(PREFIX) {
+        let Builtin::Annotation(annotation::Class::Jakarta(kind)) = Builtin::by_name(name)? else {
+            return None;
+        };
+        if descriptor.starts_with(PREFIX)
+            && (!kind.signatures().any(|(n, _)| n == "message") || name.contains('$'))
+        {
+            return None;
+        }
+        for (key, ty) in kind.signatures() {
+            schema.insert(
+                key.to_owned(),
+                (ty.to_owned(), kind.default_value(key).is_none()),
+            );
+        }
+    } else {
+        let file = l.classes.bean_file(name)?;
+        if file.access & crate::java::classfile::ANNOTATION == 0
+            || !nested
+                && file
+                    .runtime_annotations(|d| d == "Ljakarta/validation/Constraint;")
+                    .ok()?
+                    .is_empty()
+        {
+            return None;
+        }
+        for method in &file.methods {
+            if method.access & (STATIC | SYNTHETIC) != 0 {
+                continue;
+            }
+            schema.insert(
+                method.name.clone(),
+                (
+                    method.descriptor.clone(),
+                    file.annotation_default(method).ok()?.is_none(),
+                ),
+            );
+        }
+    }
+    let mut a = RuntimeAnnotation {
+        descriptor,
+        elements: Default::default(),
+    };
+    for (key, values) in attributes {
+        let (method, _) = schema.remove(key)?;
+        let ty = method.strip_prefix("()")?;
+        let value = if let Some(inner) = ty.strip_prefix('[') {
+            A::Array(
+                values
+                    .iter()
+                    .map(|s| scalar(inner, s, package, l))
+                    .collect::<Option<_>>()?,
+            )
+        } else {
+            let [s] = values.as_slice() else {
+                return None;
+            };
+            scalar(ty, s, package, l)?
+        };
+        a.elements.insert(key.clone(), value);
+    }
+    if schema.values().any(|(_, required)| *required) {
+        return None;
+    }
+    Some(a)
+}
+
+// An invalid definition fails when the configured factory is built,
+// without loading or initializing the validator in an annotation-only app.
+pub(in crate::wasm::bytecode::bean_validation) fn definition_error<R: Read + Seek>(
+    spec: &Settings,
+    l: &mut Linker<R>,
+) -> Option<Builtin> {
+    for (name, definition) in &spec.definitions {
+        for class in &definition.validators {
+            let Some(sig) = custom::generics::resolve(class, l) else {
+                return Some(ERROR);
+            };
+            if sig.annotation.is_some_and(|a| a != format!("L{name};")) {
+                return Some(B(DefinitionException));
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn configured<R: Read + Seek>(
+    registry: &mut custom::Registry,
+    l: &mut Linker<R>,
+) -> Result<BTreeMap<String, Bound>> {
+    if let Some(spec) = l.classes.validation_xml()?
+        && definition_error(&spec, l).is_none()
+        && let Some(bindings) = resolve(&spec, l)
+    {
+        registry.apply_definitions(&spec);
+        return Ok(bindings);
+    }
+    Ok(BTreeMap::new())
+}
+
+pub(in crate::wasm::bytecode::bean_validation) fn resolve<R: Read + Seek>(
+    settings: &Settings,
+    l: &mut Linker<R>,
+) -> Option<BTreeMap<String, Bound>> {
+    for (name, definition) in &settings.definitions {
+        if name.starts_with("jakarta/validation/constraints/") {
+            // Explicit replacement needs no provider-specific implementation
+            // classes. Extending the built-in validator list does.
+            let Builtin::Annotation(annotation::Class::Jakarta(kind)) = Builtin::by_name(name)?
+            else {
+                return None;
+            };
+            if definition.include
+                || name.contains('$')
+                || !kind.signatures().any(|(n, _)| n == "message")
+            {
+                return None;
+            }
+        } else {
+            let file = l.classes.bean_file(name)?;
+            if file.access & crate::java::classfile::ANNOTATION == 0
+                || file
+                    .runtime_annotations(|d| d == "Ljakarta/validation/Constraint;")
+                    .ok()?
+                    .is_empty()
+            {
+                return None;
+            }
+        }
+    }
+    let mut result = BTreeMap::new();
+    for (name, bean) in settings.beans.as_ref()? {
+        let file = l.classes.bean_file(name)?;
+        if let Some(order) = &bean.sequence {
+            if file.access & INTERFACE != 0 {
+                return None;
+            }
+            for group in order {
+                if Builtin::by_name(group).is_none() {
+                    l.classes.bean_file(group)?;
+                }
+            }
+        }
+        let mut rules = |site: &Site| {
+            site.rules
+                .iter()
+                .map(|rule| bind(&rule.name, &rule.attributes, &bean.package, false, l))
+                .collect::<Option<Vec<_>>>()
+        };
+        let mut bound = Bound {
+            ignore: bean.ignore,
+            sequence: bean.sequence.clone(),
+            ignore_class: bean.class.as_ref().map_or(bean.ignore, |site| site.ignore),
+            class_rules: if let Some(site) = &bean.class {
+                rules(site)?
+            } else {
+                vec![]
+            },
+            fields: BTreeMap::new(),
+            getters: BTreeMap::new(),
+            methods: BTreeMap::new(),
+        };
+        for (key, site) in &bean.fields {
+            let f = file
+                .fields
+                .iter()
+                .find(|f| f.access & (STATIC | SYNTHETIC) == 0 && f.name == *key)?;
+            let ty = f.signature.as_deref().and_then(signatures::field);
+            bound
+                .fields
+                .insert(key.clone(), declared(site, ty.as_ref(), &mut rules)?);
+        }
+        for (key, site) in &bean.getters {
+            let m = file.methods.iter().find(|m| {
+                m.access & (STATIC | SYNTHETIC) == 0
+                    && property(&m.name, &m.descriptor).as_ref() == Some(key)
+            })?;
+            let signature = m.signature.as_deref().and_then(signatures::method);
+            bound.getters.insert(
+                key.clone(),
+                declared(site, signature.as_ref().map(|s| &s.result), &mut rules)?,
+            );
+        }
+        for (key, method) in &bean.methods {
+            let (method_name, params) = key.split_once('(')?;
+            let m = file.methods.iter().find(|m| {
+                m.access & (STATIC | SYNTHETIC) == 0
+                    && m.name == method_name
+                    && m.descriptor
+                        .strip_prefix('(')
+                        .is_some_and(|d| d.starts_with(params))
+            })?;
+            if property(&m.name, &m.descriptor).is_some_and(|p| bean.getters.contains_key(&p)) {
+                return None;
+            }
+            let signature = m.signature.as_deref().and_then(signatures::method);
+            let parameters = method
+                .parameters
+                .iter()
+                .enumerate()
+                .map(|(i, site)| {
+                    declared(
+                        site,
+                        signature.as_ref().and_then(|s| s.formals.get(i)),
+                        &mut rules,
+                    )
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let cross = if let Some(site) = &method.cross {
+                Some(declared(site, None, &mut rules)?)
+            } else {
+                None
+            };
+            let result = if let Some(site) = &method.result {
+                Some(declared(
+                    site,
+                    signature.as_ref().map(|s| &s.result),
+                    &mut rules,
+                )?)
+            } else {
+                None
+            };
+            bound.methods.insert(
+                key.clone(),
+                Executable {
+                    ignore: method.ignore,
+                    parameters,
+                    cross,
+                    result,
+                },
+            );
+        }
+        result.insert(name.clone(), bound);
+    }
+    Some(result)
+}
+
+impl Bound {
+    pub(super) fn merge(&self, custom: &custom::Registry, member: &mut Member) {
+        let site = match member.source {
+            Source::Field(_) => self.fields.get(&member.name),
+            Source::Getter(..) => self.getters.get(&member.name),
+            Source::Supplied => return,
+        };
+        if site.map_or(self.ignore, |s| s.ignore) {
+            member.constraints.clear();
+            member.targets.clear();
+        }
+        if let Some(site) = site {
+            member
+                .constraints
+                .extend(flatten(custom, site.rules.clone()));
+            site.merge_targets(custom, &mut member.targets);
+        }
+    }
+}

@@ -3,6 +3,18 @@ use super::*;
 use std::path::{Path, PathBuf};
 use url::Url;
 
+// Only explicit launcher switches become startup defaults. Never capture
+// the entire process environment or unrelated application properties.
+pub const BOOT_PROPERTIES: &[&str] = &[
+    "loader.home",
+    "loader.config.location",
+    "loader.config.name",
+    "loader.path",
+    "loader.main",
+    "loader.args",
+    "loader.system",
+];
+
 #[derive(Default)]
 pub(super) struct Launch {
     pub main: Option<String>,
@@ -23,6 +35,7 @@ pub(super) fn load<R: Read + Seek>(
     parents: &mut [(Unit, Dependency)],
     manifest: &Manifest,
     release: u16,
+    jar_view: JarView,
     mut system: HashMap<String, String>,
     env: &HashMap<String, String>,
     local_config: bool,
@@ -76,6 +89,18 @@ pub(super) fn load<R: Read + Seek>(
                     continue;
                 }
             }
+            Location::Jar(url) => {
+                if !local_config {
+                    continue;
+                }
+                let force = system.get(ENABLE_MULTI_RELEASE).is_some_and(|s| s == "force");
+                let Some(bytes) = jar_config(&url, release, jar_view, force)
+                    .with_context(|| format!("reading Boot configuration {url}"))?
+                else {
+                    continue;
+                };
+                (url, bytes)
+            }
             Location::Local(path) => {
                 if !local_config || !path.is_file() {
                     continue;
@@ -89,14 +114,22 @@ pub(super) fn load<R: Read + Seek>(
             .with_context(|| format!("reading Boot launcher settings in {name}"))?;
         break;
     }
-    let config = Command {
+    let mut config = Command {
+        jar: JarSettings::read(&system),
+        jar_only: false,
+        startup: BOOT_PROPERTIES
+            .iter()
+            .filter_map(|&key| system.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect(),
         release: Some(release),
         properties,
         args: attribute("Loader-Args").map(str::to_owned),
         system: attribute("Loader-System").map(str::to_owned),
     };
+    // Preserve unresolved values so each Wasm launch uses its own environment.
+    let command = serde_json::to_vec(&config)?;
     let explicit_paths = setting("loader.path", &system, env).is_some();
-    config.publish(&mut system, env)?;
+    config.prepare(&mut system, env)?;
     let lookup = |key: &str| config.lookup(key, &system, env);
     let resolve = |value: &str| expand(value, &lookup, &mut Vec::new());
     let main = lookup("loader.main")
@@ -106,21 +139,30 @@ pub(super) fn load<R: Read + Seek>(
     let configured = lookup("loader.path")
         .or_else(|| attribute("Loader-Path"))
         .map(resolve)
-        .transpose()?
-        .unwrap_or_default();
+        .transpose()?;
     let mut paths = Vec::new();
     // Split before decoding so an encoded comma belongs to the filename.
-    for part in configured.split(',') {
-        let part = part.trim();
+    let mut parts = configured
+        .as_deref()
+        .into_iter()
+        .flat_map(comma_list)
+        .peekable();
+    // PropertiesLauncher falls back to lib if split discarded every element.
+    if configured.is_some() && parts.peek().is_none() {
+        paths.push("lib/".to_owned());
+    }
+    for part in parts {
+        let part = part.trim_matches(|c| c <= ' ');
+        let part = part.strip_prefix("./").unwrap_or(part);
         let part = if part.starts_with("jar:file:") && part.contains('!') {
             &part[4..]
         } else {
             part
         };
         let path = file_path(part)?;
-        let path = path.trim();
+        let path = path.trim_matches(|c| c <= ' ');
         let path = path.strip_prefix("./").unwrap_or(path);
-        if path.is_empty() || path.contains(':') {
+        if path.contains(':') {
             continue;
         }
         paths.push(if archive_name(path) || path.ends_with('/') {
@@ -139,7 +181,7 @@ pub(super) fn load<R: Read + Seek>(
         .then(|| fs::canonicalize(home_dir).ok())
         .flatten();
     for (priority, path) in paths.iter().enumerate() {
-        if path.contains('!') || Path::new(path).is_absolute() {
+        if path.contains('!') || (path != "/" && Path::new(path).is_absolute()) {
             continue;
         }
         if local_config
@@ -154,8 +196,6 @@ pub(super) fn load<R: Read + Seek>(
         }
         embedded_prefixes.push(priority);
     }
-    // Keep runtime overrides out of the compiled code and AOT cache key.
-    let command = serde_json::to_vec(&config)?;
     Ok(Launch {
         main,
         command,
@@ -199,6 +239,7 @@ fn parent_resource(
 }
 
 enum Location {
+    Jar(String),
     Local(PathBuf),
     Archive(String),
 }
@@ -218,11 +259,18 @@ fn file_path(value: &str) -> Result<Cow<'_, str>> {
     let Some(path) = value.strip_prefix("file:") else {
         return Ok(Cow::Borrowed(value));
     };
+    let decoded = decode_url(path, true)?;
+    Ok(Cow::Owned(
+        decoded.strip_prefix("//").unwrap_or(&decoded).to_owned(),
+    ))
+}
+
+fn decode_url(path: &str, form: bool) -> Result<String> {
     let mut bytes = path.bytes();
     let mut decoded = Vec::with_capacity(path.len());
     while let Some(byte) = bytes.next() {
         decoded.push(match byte {
-            b'+' => b' ',
+            b'+' if form => b' ',
             b'%' => {
                 let mut digit = || {
                     bytes
@@ -235,10 +283,35 @@ fn file_path(value: &str) -> Result<Cow<'_, str>> {
             other => other,
         });
     }
-    let decoded = String::from_utf8_lossy(&decoded);
-    Ok(Cow::Owned(
-        decoded.strip_prefix("//").unwrap_or(&decoded).to_owned(),
-    ))
+    Ok(String::from_utf8_lossy(&decoded).into_owned())
+}
+
+// PropertiesLauncher first applies URLDecoder to the whole setting. The
+// resulting jar: URL then decodes its paths, preserving literal plus signs.
+fn jar_config(url: &str, release: u16, view: JarView, force: bool) -> Result<Option<Vec<u8>>> {
+    let decoded = decode_url(url, true)?;
+    let (location, fragment) = decoded.split_once('#').unwrap_or((&decoded, ""));
+    let (archive, member) = location.strip_prefix("jar:")
+        .and_then(|s| s.split_once("!/"))
+        .context("missing !/ in Boot configuration JAR URL")?;
+    let archive = Url::parse(archive)?;
+    ensure!(archive.scheme() == "file" && archive.host().is_none(), "expected a local configuration JAR");
+    let path = archive.to_file_path().map_err(|_| anyhow::anyhow!("invalid configuration JAR path"))?;
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let member = decode_url(member, false)?;
+    let mut jar = ZipArchive::new(fs::File::open(path)?)?;
+    let mut index = jar.index_for_name(&member);
+    if (force || fragment == "runtime") && release >= 9 && !view.disabled
+        && !member.starts_with("META-INF/") && multi_release(&manifest(&mut jar, release)?)
+    {
+        let (entries, _) = index_for_loader(&jar, u32::from(release), view, false, true, |name| {
+            (name == member || name.starts_with("META-INF/versions/")).then_some(name)
+        })?;
+        index = entries.iter().find(|entry| entry.name == member).map(|entry| entry.index);
+    }
+    index.map(|index| read(&mut jar, index)).transpose()
 }
 
 // These values select the properties file, so placeholders here only
@@ -249,6 +322,14 @@ fn bootstrap_value(
     env: &HashMap<String, String>,
 ) -> Result<String> {
     expand(value, &|name| setting(name, system, env), &mut Vec::new())
+}
+
+// Java String.split(",") drops trailing empty elements, but an empty
+// input without a delimiter still yields a single empty string.
+fn comma_list(value: &str) -> impl Iterator<Item = &str> {
+    let list = value.trim_end_matches(',');
+    list.split(',')
+        .filter(move |_| value.is_empty() || !list.is_empty())
 }
 
 fn locations<'a>(
@@ -265,6 +346,10 @@ fn locations<'a>(
                 name.trim_start_matches('/').to_owned(),
             )]);
         }
+        // Only caller-supplied settings can select an absolute archive.
+        if explicit.is_some() && location.starts_with("jar:file://") {
+            return Ok(vec![Location::Jar(location)]);
+        }
         // An explicit file location is relative to the working directory,
         // whereas the default search begins under loader.home.
         let path = file_path(&location)?;
@@ -277,7 +362,7 @@ fn locations<'a>(
     let names = setting("loader.config.name", system, env)
         .or_else(|| attribute("Loader-Config-Name"))
         .unwrap_or("loader");
-    for name in bootstrap_value(names, system, env)?.split(',') {
+    for name in comma_list(&bootstrap_value(names, system, env)?) {
         let file = format!("{name}.properties");
         if relative(&file) {
             locations.push(Location::Local(home.join(&file)));
@@ -298,8 +383,35 @@ fn parse(bytes: &[u8], release: u16) -> Result<BTreeMap<String, String>> {
         .collect())
 }
 
+// Persist only settings that determine the linked JAR view. Other system
+// properties can include secrets and belong to the runtime environment.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct JarSettings {
+    version: Option<String>,
+    enabled: Option<String>,
+}
+
+impl JarSettings {
+    fn read(system: &HashMap<String, String>) -> Self {
+        Self {
+            version: system.get(JAR_VERSION).cloned(),
+            enabled: system.get(ENABLE_MULTI_RELEASE).cloned(),
+        }
+    }
+
+    fn empty(&self) -> bool {
+        self.version.is_none() && self.enabled.is_none()
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Command {
+    #[serde(default, skip_serializing_if = "JarSettings::empty")]
+    jar: JarSettings,
+    #[serde(default)]
+    jar_only: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    startup: BTreeMap<String, String>,
     // Older artifacts carry no target release in this section.
     #[serde(default)]
     release: Option<u16>,
@@ -331,7 +443,7 @@ fn setting<'a>(
         .get(key)
         .or_else(|| env.get(key))
         .or_else(|| env.get(&alias))
-        .or_else(|| env.get(&alias.to_ascii_uppercase()))
+        .or_else(|| env.get(&alias.to_uppercase()))
         .map(String::as_str)
 }
 
@@ -345,11 +457,19 @@ impl Command {
         setting(key, system, env).or_else(|| self.properties.get(key).map(String::as_str))
     }
 
-    fn publish(
-        &self,
+    fn prepare(
+        &mut self,
         system: &mut HashMap<String, String>,
         env: &HashMap<String, String>,
     ) -> Result<()> {
+        // Boot resolves every loaded property, including unused entries,
+        // before checking loader.system or selecting a class path.
+        let lookup = |key: &str| self.lookup(key, system, env);
+        self.properties = self
+            .properties
+            .iter()
+            .map(|(key, value)| Ok((key.clone(), expand(value, &lookup, &mut Vec::new())?)))
+            .collect::<Result<_>>()?;
         let lookup = |key: &str| self.lookup(key, system, env);
         let publish = lookup("loader.system")
             .or(self.system.as_deref())
@@ -357,13 +477,7 @@ impl Command {
             .transpose()?
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         if publish {
-            // Resolve all values against the original properties before publishing any.
-            let resolved = self
-                .properties
-                .iter()
-                .map(|(key, value)| Ok((key.clone(), expand(value, &lookup, &mut Vec::new())?)))
-                .collect::<Result<Vec<_>>>()?;
-            system.extend(resolved);
+            system.extend(self.properties.clone());
         }
         Ok(())
     }
@@ -375,11 +489,43 @@ pub fn boot_arguments(
     system: &mut HashMap<String, String>,
     env: &HashMap<String, String>,
 ) -> Result<Vec<String>> {
-    let command: Command = serde_json::from_slice(data).context("invalid Boot command metadata")?;
+    Ok(boot_launch(data, system, env)?.0)
+}
+
+/// Return the argument prefix and startup properties to restore on a Java
+/// property reset. Values published later by loader.system are transient.
+pub fn boot_launch(
+    data: &[u8],
+    system: &mut HashMap<String, String>,
+    env: &HashMap<String, String>,
+) -> Result<(Vec<String>, BTreeMap<String, String>)> {
+    let mut command: Command =
+        serde_json::from_slice(data).context("invalid Boot command metadata")?;
+    let mut startup = BTreeMap::new();
+    for (key, value) in [
+        (JAR_VERSION, command.jar.version.take()),
+        (ENABLE_MULTI_RELEASE, command.jar.enabled.take()),
+    ] {
+        if let Some(value) = value {
+            startup.insert(key.to_owned(), value.clone());
+            system.insert(key.to_owned(), value);
+        }
+    }
+    if command.jar_only {
+        return Ok((Vec::new(), startup));
+    }
+    for &key in BOOT_PROPERTIES {
+        if let Some(value) = command.startup.remove(key)
+            && !system.contains_key(key)
+        {
+            startup.insert(key.to_owned(), value.clone());
+            system.insert(key.to_owned(), value);
+        }
+    }
     if let Some(release) = command.release {
         add_profile_defaults(system, release);
     }
-    command.publish(system, env)?;
+    command.prepare(system, env)?;
     let lookup = |key: &str| command.lookup(key, system, env);
     let mut args = Vec::new();
     if let Some(value) = lookup("loader.args").or(command.args.as_deref()) {
@@ -396,7 +542,7 @@ pub fn boot_arguments(
                 .map(str::to_owned),
         );
     }
-    Ok(args)
+    Ok((args, startup))
 }
 
 fn expand<'a>(
@@ -427,27 +573,27 @@ fn expand<'a>(
         let rest = &tail[end + 1..];
         output.push_str(before);
         ensure!(stack.len() < 64, "launcher property nesting too deep");
+        ensure!(
+            !stack.iter().any(|k| k == name),
+            "recursive launcher property {name}"
+        );
         stack.push(name.to_owned());
         let expanded = expand(name, lookup, stack)?;
-        stack.pop();
-        let (key, default) = expanded
-            .split_once(':')
-            .map_or((expanded.as_str(), None), |(k, v)| (k, Some(v)));
-        if let Some(value) = lookup(key) {
-            ensure!(
-                !stack.iter().any(|k| k == key),
-                "recursive launcher property {key}"
-            );
-            stack.push(key.to_owned());
+        // Boot tries the entire expanded property name first. A colon only
+        // introduces a default when that exact property is absent.
+        let value = lookup(&expanded).or_else(|| {
+            expanded
+                .split_once(':')
+                .map(|(key, default)| lookup(key).unwrap_or(default))
+        });
+        if let Some(value) = value {
             output.push_str(&expand(value, lookup, stack)?);
-            stack.pop();
-        } else if let Some(value) = default {
-            output.push_str(value);
         } else {
             output.push_str("${");
             output.push_str(name);
             output.push('}');
         }
+        stack.pop();
         ensure!(
             output.len() <= 1 << 20,
             "expanded launcher property is too large"
@@ -465,12 +611,32 @@ fn archive_name(path: &str) -> bool {
 }
 
 impl Launch {
+    pub(super) fn with_jar_settings(system: &HashMap<String, String>) -> Result<Self> {
+        let jar = JarSettings::read(system);
+        let mut launch = Self::default();
+        if !jar.empty() {
+            launch.command = serde_json::to_vec(&Command {
+                jar,
+                jar_only: true,
+                startup: BTreeMap::new(),
+                release: None,
+                properties: BTreeMap::new(),
+                args: None,
+                system: None,
+            })?;
+        }
+        Ok(launch)
+    }
+
     pub fn priority(&self, name: &str) -> Option<usize> {
         if self.paths.is_empty() || !(name.ends_with('/') || archive_name(name)) {
             return None;
         }
         self.embedded_prefixes.iter().copied().find(|&priority| {
-            let prefix = &self.paths[priority];
+            let prefix = match self.paths[priority].as_str() {
+                "/" | "./" => "",
+                path => path,
+            };
             name == prefix || (!name.ends_with('/') && name.starts_with(prefix))
         })
     }
@@ -540,6 +706,10 @@ impl<R: Read + Seek> BinaryArchive<R> {
         };
 
         for (priority, configured) in self.launch.paths.iter().enumerate() {
+            // "/" selects nested archives only, never the filesystem root.
+            if configured == "/" {
+                continue;
+            }
             let (outer, prefix) = match configured.split_once('!') {
                 Some((file, prefix)) => (file, Some(prefix.trim_start_matches('/'))),
                 None => (configured.as_str(), None),
@@ -818,6 +988,7 @@ impl NestedPaths<'_> {
                     Unit {
                         path: String::new(),
                         index: Arc::new(UnitIndex {
+                            boot_members: Default::default(),
                             entries,
                             version_resources,
                             manifest: Arc::clone(&container.attributes),

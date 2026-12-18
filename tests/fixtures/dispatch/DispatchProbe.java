@@ -3,6 +3,8 @@ import dispatch.Cell;
 public class DispatchProbe {
     static int effects;
     static class Signed extends Cell implements Cell.Format {
+        public Cell link(long ignored, Cell n, Cell result) { next = n; return this; }
+        public Cell withValue(int n) { value = n; return this; }
         public int width() { return 8; }
         public int low(int x) { return x & 255; }
         public int mask(int x) { return x & 255; }
@@ -13,6 +15,7 @@ public class DispatchProbe {
     }
 
     static class Unsigned extends Cell implements Cell.Format {
+        public Cell link(long ignored, Cell n, Cell result) { next = n; return n; }
         public int width() { return 8; }
         public int low(int x) { return x & 255; }
         public int mask(int x) { return x & 255; }
@@ -32,6 +35,17 @@ public class DispatchProbe {
     }
 
     static int rhs(int n) { effects++; return n - 1; }
+
+    static int link(Cell current, Cell next, Cell result, int x) {
+        try {
+            Cell returned = current.link(rhs(x), next, result);
+            long value = current.remember(5000000000L * x);
+            return (current.next() == next ? 3 : 11) + (current.wide() == value ? 13 : 19)
+                    + (returned == result ? 23 : returned == next ? 31 : 37) + (int) (value >>> 32);
+        } catch (NullPointerException expected) {
+            return 41;
+        }
+    }
 
     static int chain(Cell cell, int x) {
         try {
@@ -232,6 +246,8 @@ public class DispatchProbe {
             result += 79;
         }
         result += chain(s, x) + chain(u, x) + chain(new Observed(), x) + chain(null, x);
+        result += link(new Cell(), s, u, x) + link(s, u, null, x)
+                + link(u, null, s, x) + link(null, s, u, x);
         return result + nullChecks(x) + 1009 * effects;
     }
 

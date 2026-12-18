@@ -33,7 +33,7 @@ pub(in crate::wasm::bytecode) const FIELDS: &[ValType] = &[
     ValType::I32,
     PAYLOAD,
 ];
-const FILTER: u32 = 7;
+pub(super) const FILTER: u32 = 7;
 const FILTER_SET: u32 = 8;
 const DEPTH: u32 = 9;
 const REFERENCES: u32 = 10;
@@ -59,6 +59,7 @@ const SINGLE: &str = "()I";
 const RANGE: &str = "([BII)I";
 const FULLY: &str = "([BII)V";
 const RESOLVE_PROXY_CLASS: &str = "([Ljava/lang/String;)Ljava/lang/Class;";
+const READ_DESCRIPTOR: &str = "()Ljava/io/ObjectStreamClass;";
 const RESOLVE_CLASS: &str = "(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;";
 const HEADER: &str = "readStreamHeader";
 const OVERRIDE_METHOD: &str = "readObjectOverride";
@@ -70,6 +71,7 @@ pub(in crate::wasm::bytecode) enum Method {
     RegisterValidation,
     Init(bool),
     Header,
+    ReadDescriptor,
     ResolveClass,
     ResolveProxyClass,
     EnableSubstitution,
@@ -105,6 +107,7 @@ impl Method {
         ("resolveObject", SUBSTITUTE, Self::Substitute),
         ("<init>", VOID, Self::Init(true)),
         (HEADER, VOID, Self::Header),
+        ("readClassDescriptor", READ_DESCRIPTOR, Self::ReadDescriptor),
         ("resolveClass", RESOLVE_CLASS, Self::ResolveClass),
         (
             "resolveProxyClass",
@@ -177,6 +180,7 @@ impl Method {
             Self::Init(true)
             | Self::Header
             | Self::Override
+            | Self::ReadDescriptor
             | Self::ResolveClass
             | Self::ResolveProxyClass => PROTECTED,
             Self::GetFilter | Self::SetFilter | Self::Object { shared: true } => PUBLIC | FINAL,
@@ -194,6 +198,7 @@ impl Method {
             Self::Header => &["java/io/IOException", "java/io/StreamCorruptedException"],
             Self::Object { .. }
             | Self::Override
+            | Self::ReadDescriptor
             | Self::ResolveClass
             | Self::ResolveProxyClass
             | Self::DefaultFields
@@ -210,7 +215,24 @@ impl Method {
     ) -> Result<Body> {
         if matches!(self, Self::Init(_)) && linker.classes.target_release() >= 9 {
             let get = super::serialization::get_serial_filter(class, linker)?;
-            put(class, FILTER, 0, [W::Call(get)], &mut code);
+            if linker.classes.target_release() >= 17 {
+                let temp = if matches!(self, Self::Init(true)) {
+                    1
+                } else {
+                    2
+                };
+                let mut value = Vec::new();
+                super::serialization::filter_factory::apply(
+                    class,
+                    Some(get),
+                    temp,
+                    linker,
+                    &mut value,
+                )?;
+                put(class, FILTER, 0, value, &mut code);
+            } else {
+                put(class, FILTER, 0, [W::Call(get)], &mut code);
+            }
         }
         let locals = match self {
             Self::RegisterValidation => validation::register(class, linker, &mut code),
@@ -248,6 +270,8 @@ impl Method {
                 code.push(W::End);
                 put(class, FILTER_SET, 0, [W::I32Const(1)], &mut code);
                 if linker.classes.target_release() >= 17 {
+                    super::serialization::filter_factory::apply(class, None, 1, linker, &mut code)?;
+                    code.push(W::LocalSet(1));
                     field(class, FILTER, 0, &mut code);
                     code.extend([
                         W::RefIsNull,
@@ -271,8 +295,9 @@ impl Method {
             Self::Init(false) => initialize(class, linker, &mut code)?,
             Self::Init(true) => {
                 put(class, OVERRIDE, 0, [W::I32Const(1)], &mut code);
-                vec![]
+                vec![PAYLOAD]
             }
+            Self::ReadDescriptor => graph::read_descriptor(class, linker, &mut code)?,
             Self::ResolveClass => graph::resolve_class(linker, &mut code)?,
             Self::ResolveProxyClass => graph::proxy::resolve(class, linker, &mut code)?,
             Self::Header => read_header(class, linker, &mut code)?,
@@ -766,5 +791,15 @@ fn fail<R: Read + Seek>(
     code: &mut Vec<W<'static>>,
 ) {
     let message = concat::word(message, linker);
-    exceptions::throw_new_with_message(linker.exception(class), W::Call(message), code);
+    if class == Builtin::IoException(exceptions::io::Class::InvalidClass) {
+        exceptions::throw_with_field(
+            linker.exception(class),
+            null(),
+            W::Call(message),
+            |c| c.push(null()),
+            code,
+        );
+    } else {
+        exceptions::throw_new_with_message(linker.exception(class), W::Call(message), code);
+    }
 }

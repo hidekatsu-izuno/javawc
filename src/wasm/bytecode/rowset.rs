@@ -104,6 +104,14 @@ impl Class {
             ],
         }
     }
+    pub(super) fn for_contract(name: &str) -> Option<Self> {
+        match name {
+            FACTORY => Some(Factory),
+            _ => [Cached, Jdbc, Web, Filtered, Join]
+                .into_iter()
+                .find(|class| class.interface() == name),
+        }
+    }
     fn interface(self) -> &'static str {
         match self {
             Jdbc => "javax/sql/rowset/JdbcRowSet",

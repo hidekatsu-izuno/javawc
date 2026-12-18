@@ -145,6 +145,11 @@ impl FormatSpec {
         let FormatKind::Date { ty, date, time, .. } = &self.options else {
             unreachable!()
         };
+        let tag = if self.parse {
+            "parseDate"
+        } else {
+            "formatDate"
+        };
         if let Some(ty) = ty {
             ty.emit(pool, code, helpers)?;
             date.as_ref()
@@ -154,15 +159,19 @@ impl FormatSpec {
                 .expect("dynamic time style")
                 .emit(pool, code, helpers)?;
             code.local(0x19, locale, 0, 1)?;
-            helpers.call(pool, code, "fmtDateFactory", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Locale;)Ljava/text/DateFormat;", 4)?;
+            literal(pool, code, tag)?;
+            helpers.call(pool, code, "fmtDateFactory", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Locale;Ljava/lang/String;)Ljava/text/DateFormat;", 5)?;
         } else {
             let mut count = 1;
-            for style in [date.as_ref(), time.as_ref()].into_iter().flatten() {
+            for (attr, style) in [("dateStyle", date), ("timeStyle", time)] {
+                let Some(style) = style else { continue };
                 if let Value::Integer(index @ 0..=3) = style {
                     code.op(&[0x03 + *index as u8], 0, 1)?;
                 } else {
                     style.emit(pool, code, helpers)?;
-                    helpers.call(pool, code, "fmtStyle", "(Ljava/lang/String;)I", 1)?;
+                    literal(pool, code, tag)?;
+                    literal(pool, code, attr)?;
+                    helpers.call(pool, code, "fmtStyle", super::STYLE_DESC, 3)?;
                 }
                 count += 1;
             }
@@ -364,14 +373,35 @@ impl FormatSpec {
         code.local(0x3a, result_slot, 1, 0)?;
         let formatted = jump(code)?;
         if self.parse {
-            super::super::catching::wrap(
+            super::super::catching::typed(
                 pool,
                 code,
                 &state[..locals.len() + 2],
-                formatting_start..formatted,
+                formatting_start,
+                formatted,
                 "java/text/ParseException",
-                "jakarta/servlet/jsp/JspException",
             )?;
+            // The input slot still holds the evaluated string on failure.
+            // Preserve the original cause without evaluating the EL again.
+            code.local(0x3a, locale, 1, 0)?;
+            let error = "jakarta/servlet/jsp/JspException";
+            code.indexed(0xbb, pool.class(error)?, 0, 1)?;
+            code.op(&[0x59], 1, 2)?;
+            code.local(0x19, result_slot, 0, 1)?;
+            parse_message(pool, code, numeric)?;
+            code.local(0x19, locale, 0, 1)?;
+            code.indexed(
+                0xb7,
+                pool.member(
+                    10,
+                    error,
+                    "<init>",
+                    "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+                )?,
+                3,
+                0,
+            )?;
+            code.op(&[0xbf], 1, 0)?;
         }
         code.patch_jump(plain, plain + 1, code.position())?;
         frame(code, &state[..locals.len() + 2]);
@@ -380,7 +410,8 @@ impl FormatSpec {
             let error = "jakarta/servlet/jsp/JspException";
             code.indexed(0xbb, pool.class(error)?, 0, 1)?;
             code.op(&[0x59], 1, 2)?;
-            literal(pool, code, "No parsing locale")?;
+            code.op(&[0x01], 0, 1)?;
+            parse_message(pool, code, numeric)?;
             code.indexed(
                 0xb7,
                 pool.member(10, error, "<init>", "(Ljava/lang/String;)V")?,
@@ -451,4 +482,14 @@ fn clear_empty(pool: &mut Pool, code: &mut Code, state: &[Type], slot: u16) -> R
     clear.local(0x3a, slot, 1, 0)?;
     skip(code, 0x99, state, clear)?;
     Ok(())
+}
+
+fn parse_message(pool: &mut Pool, code: &mut Code, numeric: bool) -> Result<()> {
+    literal(
+        pool,
+        code,
+        if numeric { "parseNumber" } else { "parseDate" },
+    )?;
+    code.op(&[0x01], 0, 1)?;
+    super::message(pool, code)
 }

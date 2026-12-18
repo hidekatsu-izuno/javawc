@@ -83,7 +83,10 @@ impl Method {
             }
             Self::Date(after) => {
                 certificate_date(class, after, linker, code);
-                code.push(W::StructNew(linker.builtin_instance(Builtin::Date)));
+                code.extend([
+                    crate::wasm::bytecode::date::EMPTY_PENDING,
+                    W::StructNew(linker.builtin_instance(Builtin::Date)),
+                ]);
             }
             Self::Binary(tbs) => {
                 native(class, code);
@@ -188,6 +191,7 @@ fn validity<R: Read + Seek>(
             W::If(BlockType::Empty),
             W::Call(word(label, linker)),
             W::LocalGet(bound),
+            crate::wasm::bytecode::date::EMPTY_PENDING,
             W::StructNew(date),
             W::Call(format),
             W::Call(concat),

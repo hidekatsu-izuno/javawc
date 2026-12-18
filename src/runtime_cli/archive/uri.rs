@@ -386,7 +386,10 @@ pub(super) fn http_target(
 
 /// Validate the Java URI before formatting the HTTP/1.1 upgrade request.
 /// Preserve the source URI for the proxy selector and handshake response.
-pub(super) fn websocket_target(text: &str) -> Result<(String, String), String> {
+pub(super) fn websocket_target(
+    text: &str,
+    include_address: impl FnOnce() -> bool,
+) -> Result<(String, String), String> {
     let parsed = parse(text).map_err(|_| format!("invalid URI: {text}"))?;
     let scheme = parsed.scheme.unwrap_or("null");
     let http = if scheme.eq_ignore_ascii_case("ws") {
@@ -396,11 +399,17 @@ pub(super) fn websocket_target(text: &str) -> Result<(String, String), String> {
     } else {
         return Err(format!("invalid URI scheme: {scheme}"));
     };
-    if parsed.server.is_none() {
-        return Err(format!("URI must contain a host: {text}"));
-    }
-    if parsed.fragment.is_some() {
-        return Err(format!("URI must not contain a fragment: {text}"));
+    if parsed.server.is_none() || parsed.fragment.is_some() {
+        let reason = if parsed.server.is_none() {
+            "URI must contain a host"
+        } else {
+            "URI must not contain a fragment"
+        };
+        return Err(if include_address() {
+            format!("{reason}: {text}")
+        } else {
+            reason.to_owned()
+        });
     }
     let (target, _) =
         transport_target(&parsed, http, None).map_err(|_| format!("invalid URI: {text}"))?;

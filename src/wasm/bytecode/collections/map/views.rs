@@ -524,14 +524,6 @@ pub(super) fn remove<R: Read + Seek>(
     find_mapping(class, projection, true, iteration, linker, code)
 }
 
-pub(super) fn contains_value<R: Read + Seek>(
-    class: u32,
-    linker: &mut Linker<R>,
-    code: &mut Vec<W<'static>>,
-) -> Result<Vec<ValType>> {
-    search_value(class, 0, false, Iteration::Hash, linker, code)
-}
-
 fn search_value<R: Read + Seek>(
     class: u32,
     map_local: u32,

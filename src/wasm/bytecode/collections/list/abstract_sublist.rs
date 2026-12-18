@@ -103,7 +103,7 @@ impl Method {
     }
 }
 
-fn create<R: Read + Seek>(
+pub(super) fn create<R: Read + Seek>(
     class: u32,
     root: u32,
     nested: bool,

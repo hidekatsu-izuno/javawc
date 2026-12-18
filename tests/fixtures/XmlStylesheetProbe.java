@@ -181,6 +181,69 @@ public class XmlStylesheetProbe {
             + "<i k='a' n='10'>D</i><i k='a' n='2'>E</i></r>"), new StreamResult(textOrder));
         System.out.println("words=" + textOrder);
 
+        Transformer byCase = factory.newTransformer(source(
+            "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+            + "<xsl:output method='text'/><xsl:param name='preference' select=\"'upper-first'\"/>"
+            + "<xsl:template match='/'>"
+            + "<xsl:for-each select='r/i'><xsl:sort select='@k' lang='en' case-order='{$preference}'/>"
+            + "<xsl:value-of select='.'/></xsl:for-each>:"
+            + "<xsl:for-each select='r/i'><xsl:sort select='@k' lang='en' case-order='lower-first'/>"
+            + "<xsl:value-of select='.'/></xsl:for-each>:"
+            + "<xsl:apply-templates select='r/i'><xsl:sort select='@k' lang='en' order='descending' "
+            + "case-order='upper-first'/></xsl:apply-templates>:"
+            + "<xsl:for-each select='r/t'><xsl:sort select='@k' lang='tr' case-order='upper-first'/>"
+            + "<xsl:value-of select='.'/></xsl:for-each></xsl:template></xsl:stylesheet>"));
+        StringWriter cases = new StringWriter();
+        byCase.transform(source("<r><i k='ab'>a</i><i k='aB'>b</i><i k='AB'>c</i><i k='Ab'>d</i>"
+            + "<i k='áB'>e</i><i k='ÁB'>f</i><i k='Ab'>g</i><i k='aa'>h</i>"
+            + "<t k='ı'>1</t><t k='i'>2</t><t k='I'>3</t><t k='İ'>4</t></r>"), new StreamResult(cases));
+        System.out.println("case=" + cases);
+
+        Transformer attrKeys = factory.newTransformer(source(
+            "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+            + "<xsl:output method='text'/>"
+            + "<xsl:key name='k' match='i/@b|i/@a' use='../@g'/>"
+            + "<xsl:key name='k' match='j' use='@g'/>"
+            + "<xsl:key name='v' match='@a' use='.'/>"
+            + "<xsl:template match='/'>"
+            + "<xsl:value-of select=\"count(key('v','2'))\"/>:"
+            + "<xsl:for-each select=\"key('k','x')\"><xsl:value-of select='name()'/>"
+            + "<xsl:value-of select='.'/></xsl:for-each>:"
+            + "<xsl:for-each select=\"key('k',r/find)\"><xsl:value-of select='.'/></xsl:for-each>"
+            + "</xsl:template></xsl:stylesheet>"));
+        StringWriter attrValues = new StringWriter();
+        attrKeys.transform(source("<r><find>y</find><find>x</find><i g='x' a='2' b='1'/>"
+            + "<j g='x'>3</j><i g='y' b='4' a='5'/><i g='x' b='6' a='2'/></r>"),
+            new StreamResult(attrValues));
+        System.out.println("attrkeys=" + attrValues);
+
+        Transformer numbering = factory.newTransformer(source(
+            "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+            + "<xsl:output method='text'/><xsl:param name='letters' select=\"'alphabetic'\"/>"
+            + "<xsl:template match='/'>"
+            + "<xsl:number value='2' format='i' letter-value='{$letters}'/>:"
+            + "<xsl:number value='19' format='I' letter-value='traditional'/>:"
+            + "<xsl:number value='26' lang='el' format='α'/>:"
+            + "<xsl:number value='12345' lang='ar' format='٠٠٠٠٠١' grouping-separator='.' grouping-size='3'/>:"
+            + "<xsl:number value='2' format='01' lang='ja'/>:"
+            + "<xsl:number value='0.3' format='001'/>:"
+            + "<xsl:number value='-1.5' format='001'/>:"
+            + "<xsl:for-each select='r/i/@*'><xsl:number level='any'/>/"
+            + "<xsl:number level='any' count='@*'/>/"
+            + "<xsl:number level='any' count='@a' from='i'/>;"
+            + "</xsl:for-each></xsl:template></xsl:stylesheet>"));
+        StringWriter numberedAttributes = new StringWriter();
+        String attributeInput = "<r><i a='1' b='2'/><i b='3' a='4'/></r>";
+        numbering.transform(source(attributeInput), new StreamResult(numberedAttributes));
+        System.out.println("numbering=" + numberedAttributes);
+        javax.xml.parsers.DocumentBuilderFactory domFactory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        domFactory.setNamespaceAware(true);
+        org.w3c.dom.Document attributeDoc = domFactory.newDocumentBuilder().parse(
+            new org.xml.sax.InputSource(new StringReader(attributeInput)));
+        StringWriter numberedDom = new StringWriter();
+        numbering.transform(new javax.xml.transform.dom.DOMSource(attributeDoc), new StreamResult(numberedDom));
+        System.out.println("numberingDOM=" + numberedDom);
+
         Transformer paths = factory.newTransformer(source(
             "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:p='urn:data'>"
             + "<xsl:output method='text'/><xsl:template match='/rows/group/p:i'>root</xsl:template>"

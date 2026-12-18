@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# The API JAR is available only to javac and to the reference VM.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+repo="${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}"
+api="$repo/jakarta/validation/jakarta.validation-api/3.1.1/jakarta.validation-api-3.1.1.jar"
+hv="$repo/org/hibernate/validator/hibernate-validator/9.1.6.Final/hibernate-validator-9.1.6.Final.jar"
+deps="$api:$hv:$repo/com/fasterxml/classmate/1.8.0/classmate-1.8.0.jar:$repo/org/jboss/logging/jboss-logging/3.6.3.Final/jboss-logging-3.6.3.Final.jar"
+deps="$deps:$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
+probes=(ValidationBeanProbe ValidationCascadeProbe ValidationContainerProbe ValidationViolationProbe ValidationLinkedProbe ValidationCompositionProbe ValidationPathProbe ValidationDefaultSequenceProbe ValidationDescriptorProbe ValidationNumericTextProbe ValidationBeanInfoProbe ValidationMessagesProbe ValidationFinderProbe ValidationProviderProbe ValidationGenericProbe ValidationExecutableInfoProbe ValidationExecutableProbe ValidationArgumentProbe ValidationOverrideProbe ValidationBridgeProbe ValidationInheritedProbe ValidationOverrideErrorProbe ValidationTargetProbe ValidationLocaleProbe ValidationScriptProbe ValidationCallbackProbe ValidationEmailProbe ValidationExtractorProbe ValidationUnwrapProbe ValidationContextProbe ValidationClockProbe ValidationInterpolationProbe ValidationFormatProbe ValidationPropertyProbe ValidationExpressionProbe ValidationArithmeticProbe ValidationCalculationProbe ValidationConfigurationProbe ValidationNamesProbe ValidationFactoryProbe ValidationServiceIdentity ValidationInterpolatorProbe ValidationDelegateProbe ValidationConcatProbe ValidationEmptyProbe ValidationXmlProbe ValidationXmlErrorProbe ValidationXmlConstructorProbe ValidationMappingProbe ValidationMappingErrorProbe ValidationMappingMethodsProbe ValidationMappingContainerProbe ValidationMappingCustomProbe ValidationMappingDefinitionProbe ValidationMappingMismatchProbe ValidationValidatorTypeProbe ValidationDynamicPropertyProbe ValidationIndexedPropertyProbe ValidationBigNumberProbe ValidationComparisonProbe)
+if [[ -n ${VALIDATION_PROBE:-} ]]; then probes=("$VALIDATION_PROBE"); fi
+if (($# == 0)); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
+compare_probe() {
+    local main=$1 flags=$2
+    shift 2
+    javac ${flags:+"$flags"} --release 17 -cp "$api" -d "$work/$main" "tests/fixtures/$main.java"
+    if compgen -G "tests/fixtures/$main/ValidationMessages*.properties" >/dev/null; then
+        cp "tests/fixtures/$main/"ValidationMessages*.properties "$work/$main/"
+    fi
+    if [[ -d tests/fixtures/$main/META-INF ]]; then
+        cp -R "tests/fixtures/$main/META-INF" "$work/$main/"
+    fi
+    local entry="$main"
+    if [[ $main == ValidationMapping* ]]; then entry="example.$main"; fi
+    jar cfe "$work/app.jar" "$entry" -C "$work/$main" .
+    for java in "$@"; do
+        version=$("$java" -XshowSettings:properties -version 2>&1 |
+            awk '/java.specification.version =/ {print $3}')
+        "$java" -cp "$deps:$work/app.jar" "$entry" > "$work/expected"
+        "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" "$work/app.jar" > "$work/actual"
+        if [[ "$main" == ValidationScriptProbe ]]; then
+            # The parent of a script bundle can persist across region changes
+            # in the reference VM. Test script-only requests in a fresh VM.
+            "$java" -cp "$deps:$work/app.jar" "$entry" sr-Latn zh-Hans >> "$work/expected"
+            "${JAVAWC_CLI:-target/debug/javawc-cli}" run --java-version "$version" "$work/app.jar" -- sr-Latn zh-Hans >> "$work/actual"
+        fi
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $main${flags:+ $flags} Java $version"
+    done
+}
+for main in "${probes[@]}"; do
+    compare_probe "$main" "" "$@"
+    if [[ "$main" == ValidationNamesProbe || "$main" == ValidationProviderProbe || "$main" == ValidationExecutableInfoProbe || "$main" == ValidationExecutableProbe || "$main" == ValidationOverrideProbe || "$main" == ValidationBridgeProbe || "$main" == ValidationExtractorProbe ]]; then
+        compare_probe "$main" -parameters "$@"
+    fi
+done

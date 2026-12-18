@@ -14,7 +14,7 @@ use super::{
     Body, Signature, Value,
     boxing::{self, Primitive, exact::Conversion},
     documents::virtual_call,
-    exceptions::{self, Builtin},
+    exceptions::{self, Builtin, LinkageFailure},
     link::Linker,
 };
 
@@ -46,6 +46,8 @@ pub(super) fn check_bootstrap(site: &DynamicCall<'_>) -> Result<()> {
 }
 
 enum Label {
+    UnmatchedEnum,
+    EnumResolutionFailure(Vec<W<'static>>),
     Type(u32),
     Primitive(Primitive),
     String(Vec<u16>),
@@ -122,21 +124,39 @@ pub(super) fn compile<R: Read + Seek>(
     } else {
         None
     };
-    let labels = site
-        .arguments
-        .iter()
-        .map(|&index| {
-            label(
-                caller,
-                file,
-                index,
-                enum_selector,
-                primitive_patterns,
-                linker,
-            )
-        })
-        .collect::<Result<Vec<_>>>()?;
     let mut code = Vec::new();
+    let mut labels = Vec::with_capacity(site.arguments.len());
+    for &index in site.arguments {
+        match label(
+            caller,
+            file,
+            index,
+            enum_selector,
+            primitive_patterns,
+            linker,
+        ) {
+            Ok(label) => labels.push(label),
+            Err(error) if error.is::<LinkageFailure>() => {
+                // Class literals are resolved before testing any selector,
+                // even null. EnumDesc labels have separate late lookup rules.
+                let Ok(Literal::Class(symbol)) = file.literal(index) else {
+                    return Err(error);
+                };
+                super::lower::emit_resolution_error(
+                    linker,
+                    error,
+                    Some((caller, &symbol)),
+                    0,
+                    signature.result,
+                    true,
+                    &mut code,
+                )?;
+                code.push(W::End);
+                return Ok((signature, Body::new([], code)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     let null_first = enum_selector.is_some()
         && !labels.is_empty()
         && labels
@@ -261,12 +281,56 @@ fn label<R: Read + Seek>(
             return Ok(label);
         }
         let (class, name) = enum_label(file, &constant)?;
-        let owner = linker.classes.load(&class)?;
-        linker.check_class_access(caller, owner)?;
-        ensure!(
-            linker.classes.access(owner) & ENUM != 0,
-            "switch label class {class} is not an enum"
-        );
+        // A qualified case uses an EnumDesc. SwitchBootstraps treats failed
+        // reflective lookup as a non-match, unlike a class literal. Preserve
+        // the slot for guard restarts and propagate broken dependencies of
+        // an existing definition rather than hiding their linkage errors.
+        let owner = match linker.classes.load(&class) {
+            Ok(owner) => owner,
+            Err(error)
+                if error
+                    .downcast_ref::<LinkageFailure>()
+                    .is_some_and(|failure| {
+                        failure.class == Builtin::NoClassDefFoundError
+                            && failure.definitions.direct.is_none()
+                            && failure.message.as_deref() == Some(class.as_str())
+                    }) =>
+            {
+                return Ok(Label::UnmatchedEnum);
+            }
+            Err(error) => {
+                // EnumDesc is resolved inside the generated predicate. A
+                // linkage failure escapes it and is retried on the next match.
+                let mut failure = Vec::new();
+                super::lower::emit_resolution_error(
+                    linker,
+                    error,
+                    Some((caller, &class)),
+                    0,
+                    None,
+                    false,
+                    &mut failure,
+                )?;
+                return Ok(Label::EnumResolutionFailure(failure));
+            }
+        };
+        if let Err(error) = linker.check_class_access(caller, owner) {
+            if error
+                .downcast_ref::<LinkageFailure>()
+                .is_some_and(|failure| {
+                    matches!(
+                        failure.class,
+                        Builtin::IllegalAccessError | Builtin::NoClassDefFoundError
+                    )
+                })
+            {
+                return Ok(Label::UnmatchedEnum);
+            }
+            return Err(error);
+        }
+        if linker.classes.access(owner) & ENUM == 0 {
+            return Ok(Label::UnmatchedEnum);
+        }
         return Ok(Label::Enum(owner, name));
     }
     Ok(match file.literal(index)? {
@@ -414,6 +478,15 @@ fn test<R: Read + Seek>(
         }
     };
     match label {
+        Label::UnmatchedEnum => code.push(W::I32Const(0)),
+        Label::EnumResolutionFailure(failure) => {
+            let enum_class = linker.classes.load_builtin(Builtin::Enum);
+            code.push(W::LocalGet(0));
+            linker.type_test(enum_class, code);
+            code.push(W::If(BlockType::Empty));
+            code.extend_from_slice(failure);
+            code.extend([W::End, W::I32Const(0)]);
+        }
         Label::Primitive(target) => {
             if let Some(source) = wrapper {
                 Conversion::new(source, *target).emit(UNBOXED, code);

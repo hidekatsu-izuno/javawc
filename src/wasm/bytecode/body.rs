@@ -55,6 +55,7 @@ impl FunctionTarget {
 pub(super) struct Emission<'a> {
     pub targets: &'a [FunctionTarget],
     pub globals: Option<&'a [u32]>,
+    pub imported_references: &'a std::collections::BTreeMap<u32, (i32, u32)>,
     pub ticks: [Option<u32>; 2],
     pub thread_types: Option<u32>,
     pub local_mirror_index: Option<(u32, u32)>,
@@ -433,16 +434,33 @@ impl Writer<'_> {
                 W::Call(target.index)
             }
             W::RefFunc(logical) => W::RefFunc(self.emission.targets[logical as usize].direct()),
-            W::GlobalGet(logical) => W::GlobalGet(
-                self.emission
+            W::GlobalGet(logical) | W::GlobalSet(logical) => {
+                let index = self
+                    .emission
                     .globals
-                    .map_or(logical, |indices| indices[logical as usize]),
-            ),
-            W::GlobalSet(logical) => W::GlobalSet(
-                self.emission
-                    .globals
-                    .map_or(logical, |indices| indices[logical as usize]),
-            ),
+                    .map_or(logical, |indices| indices[logical as usize]);
+                let read = matches!(instruction, W::GlobalGet(_));
+                if let Some(&(owner, transfer)) = self.emission.imported_references.get(&logical) {
+                    // A read is classified by the exporting archive. On a
+                    // write the object still belongs to the calling image.
+                    if read {
+                        self.function.instruction(&W::GlobalGet(index));
+                    }
+                    self.function
+                        .instruction(&W::I32Const(if read { owner } else { 0 }));
+                    self.function
+                        .instruction(&W::Call(self.emission.targets[transfer as usize].direct()));
+                    if !read {
+                        self.function.instruction(&W::GlobalSet(index));
+                    }
+                    return;
+                }
+                if read {
+                    W::GlobalGet(index)
+                } else {
+                    W::GlobalSet(index)
+                }
+            }
             instruction => self.identity.instruction(instruction),
         };
         let instruction = if let Some(base) = self.emission.thread_types {
@@ -533,6 +551,7 @@ mod tests {
             let emission = Emission {
                 targets: &targets,
                 globals: None,
+                imported_references: &Default::default(),
                 ticks: [enabled.then_some(3), enabled.then_some(4)],
                 thread_types: enabled.then_some(1024),
                 local_mirror_index: enabled.then_some((1, 100)),

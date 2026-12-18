@@ -9,6 +9,12 @@ version=$("$reference" -XshowSettings:properties -version 2>&1 |
     awk '/java.specification.version =/ {print $3}')
 measure=()
 mode=${2:-}
+view=()
+if [[ $mode == --jar-view ]]; then
+    view=(-Djdk.util.jar.version=17)
+elif [[ $mode == --base-view ]]; then
+    view=(-Djdk.util.jar.enableMultiRelease=false)
+fi
 if [[ $mode == --payload || $mode == --split-payload ]]; then
     measure=(/usr/bin/time -f 'compile peak RSS %M KiB')
 fi
@@ -76,7 +82,7 @@ MANIFEST
     if [[ $mode == --signed ]]; then
         jarsigner -keystore "$work/test.p12" -storepass changeit "$archive" test >/dev/null
     fi
-    "$reference" -jar "$archive" "$path" >"$work/expected"
+    "$reference" "${view[@]}" -jar "$archive" "$path" >"$work/expected"
     if (( ${#measure[@]} )); then
         [[ $(grep -c '^bulk .* 262144 ' "$work/expected") == 3 ]]
     fi
@@ -84,7 +90,7 @@ MANIFEST
     if [[ $mode == --split-payload ]]; then
         flags=(--split-jar vendor=b.jar --split-report "$archive.json")
     fi
-    "${measure[@]}" "$cli" compile --java-version "$version" "$archive" "${flags[@]}" -o "$archive.wasm"
+    "${measure[@]}" "$cli" compile --java-version "$version" "${view[@]}" "$archive" "${flags[@]}" -o "$archive.wasm"
     if [[ $mode == --split-payload ]]; then
         python3 - "$archive" "$path" <<'PYTHON'
 import hashlib, json, pathlib, sys
@@ -116,7 +122,7 @@ with zipfile.ZipFile(archive + ".removed") as source, zipfile.ZipFile(archive, "
             data = data[:-2] + b"\x01\x00x"
         target.writestr(entry, data)
 PYTHON
-        if "$cli" compile --java-version "$version" "$archive" -o "$work/invalid.wasm" >"$work/log" 2>&1; then
+        if "$cli" compile --java-version "$version" "${view[@]}" "$archive" -o "$work/invalid.wasm" >"$work/log" 2>&1; then
             echo "Accepted a modified signed nested library" >&2
             exit 1
         fi

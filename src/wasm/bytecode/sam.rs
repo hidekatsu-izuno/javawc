@@ -138,6 +138,12 @@ pub(super) const BI_CONSUMER: Sam = function!(
     "accept",
     "(Ljava/lang/Object;Ljava/lang/Object;)V"
 );
+pub(super) const BINARY_OPERATOR: Sam = function!(
+    "BinaryOperator",
+    "apply",
+    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+    "BiFunction"
+);
 pub(super) const BI_FUNCTION: Sam = function!(
     "BiFunction",
     "apply",
@@ -172,12 +178,7 @@ const INTERFACES: &[Sam] = &[
         "test",
         "(Ljava/lang/Object;Ljava/lang/Object;)Z"
     ),
-    function!(
-        "BinaryOperator",
-        "apply",
-        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-        "BiFunction"
-    ),
+    BINARY_OPERATOR,
     function!("BooleanSupplier", "getAsBoolean", "()Z"),
     CONSUMER,
     function!("DoubleBinaryOperator", "applyAsDouble", "(DD)D"),

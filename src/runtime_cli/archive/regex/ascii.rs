@@ -150,6 +150,7 @@ fn emit(node: &Node, out: &mut String, repeated: bool) -> Option<()> {
             min,
             max,
             greedy: true,
+            ..
         } if *min > 0 => {
             out.push_str("(?:");
             emit(node, out, true)?;

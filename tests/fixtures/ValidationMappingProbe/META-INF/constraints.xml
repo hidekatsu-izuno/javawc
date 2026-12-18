@@ -1,0 +1,25 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <bean class="ValidationMappingProbe$Plain">
+    <field name="code">
+      <constraint annotation="jakarta.validation.constraints.Size">
+        <message>need {min}, got ${validatedValue}</message>
+        <element name="min">3</element>
+      </constraint>
+    </field>
+    <field name="amount">
+      <constraint annotation="jakarta.validation.constraints.Min">
+        <groups><value>ValidationMappingProbe$Later</value></groups>
+        <element name="value">5</element>
+      </constraint>
+    </field>
+    <getter name="name"><constraint annotation="jakarta.validation.constraints.NotBlank"/></getter>
+  </bean>
+  <bean class="ValidationMappingProbe$Mixed">
+    <field name="retained" ignore-annotations="false"/>
+    <field name="value">
+      <constraint annotation="jakarta.validation.constraints.Size"><element name="min">2</element></constraint>
+    </field>
+    <field name="child"><valid/></field>
+  </bean>
+</constraint-mappings>

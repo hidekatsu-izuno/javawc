@@ -1,0 +1,1 @@
+<%@ page contentType="text/plain;charset=UTF-8" session="false" buffer="1kb" %>abc<jsp:include page="/WEB-INF/writerChild.jsp" flush="false"/>${pageContext.out.remaining}:${pageContext.response.committed}|<jsp:include page="/WEB-INF/writerChild.jsp" flush="true"/>${pageContext.out.remaining}:${pageContext.response.committed}

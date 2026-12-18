@@ -1,6 +1,7 @@
 //! JSSE trust checks using a defensive snapshot of PKIX builder parameters.
 
 mod supplied_path;
+pub(super) use supplied_path::NEEDS_BUILDER;
 
 use std::io::{Read, Seek};
 
@@ -71,6 +72,10 @@ pub(super) fn verify<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    // The checker reuses slots 9..16. Keep the search and cloned inputs
+    // alive outside that scratch space, local to this handshake.
+    const BUILDER_INSTANCE: u32 = 17;
+    const SAVED_PARAMS: u32 = 18;
     let chain = linker.classes.load(CERTIFICATES)?;
     let prepared = 3 + u32::from(connection.is_some());
     let parameters = prepared + 5;
@@ -146,8 +151,18 @@ pub(super) fn verify<R: Read + Seek>(
     );
     code.push(W::End);
 
+    if connection.is_some() {
+        code.push(W::Loop(BlockType::Empty));
+    }
     code.push(W::Block(BlockType::Empty));
     exceptions::open_catch(code);
+    if connection.is_some() {
+        code.extend([
+            W::LocalGet(BUILDER_INSTANCE),
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+        ]);
+    }
     let clone = virtual_call(PKIX_PARAMETERS, "clone", "()Ljava/lang/Object;", linker)?;
     field(class, PARAMETER_FIELD, 0, code);
     code.extend([W::Call(clone), W::LocalSet(parameters)]);
@@ -166,6 +181,15 @@ pub(super) fn verify<R: Read + Seek>(
         linker,
         code,
     )?;
+    if connection.is_some() {
+        code.extend([
+            W::Else,
+            W::LocalGet(SAVED_PARAMS),
+            W::LocalSet(parameters),
+            W::I32Const(NEEDS_BUILDER),
+            W::End,
+        ]);
+    }
     let path_status = prepared + 1;
     code.extend([
         W::LocalTee(path_status),
@@ -173,7 +197,28 @@ pub(super) fn verify<R: Read + Seek>(
         W::I32Eq,
         W::If(BlockType::Result(ValType::I32)),
     ]);
+    let spi = instance(Class::PkixBuilderSpi, linker);
+    if connection.is_some() {
+        code.extend([
+            W::LocalGet(BUILDER_INSTANCE),
+            W::RefIsNull,
+            W::If(BlockType::Empty),
+        ]);
+    }
     add_certificates(class, parameters, prepared, linker, code)?;
+    if connection.is_some() {
+        code.extend([
+            W::LocalGet(parameters),
+            W::LocalSet(SAVED_PARAMS),
+            W::Call(linker.import(Import::CertificatePathSearch)),
+            W::StructNew(spi),
+            W::LocalSet(BUILDER_INSTANCE),
+            W::End,
+            W::LocalGet(BUILDER_INSTANCE),
+        ]);
+    } else {
+        code.push(W::StructNewDefault(spi));
+    }
 
     let build = virtual_call(
         BUILDER,
@@ -185,11 +230,14 @@ pub(super) fn verify<R: Read + Seek>(
     let path_certs = virtual_call(PATH, "getCertificates", "()Ljava/util/List;", linker)?;
     let path_empty = virtual_call(LIST, "isEmpty", "()Z", linker)?;
     code.extend([
-        W::StructNewDefault(instance(Class::PkixBuilderSpi, linker)),
         W::LocalGet(parameters),
         W::Call(build),
+        // Retain the chosen anchor and the actual built path, which can
+        // contain issuers missing from the peer-provided certificates.
+        W::LocalTee(leaf),
         W::Call(path),
         W::Call(path_certs),
+        W::LocalTee(selector),
         W::Call(path_empty),
         W::I32Eqz,
         W::Else,
@@ -239,6 +287,19 @@ pub(super) fn verify<R: Read + Seek>(
     let mut locals = vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, EXTERN];
     locals.extend([PAYLOAD; 4]);
     if let Some(connection) = connection {
+        locals.extend(super::constraints::verify(
+            class,
+            connection,
+            super::constraints::Path::Pkix {
+                list: selector,
+                result: leaf,
+                status: path_status,
+            },
+            linker,
+            code,
+        )?);
+        locals.extend([PAYLOAD; 2]);
+        code.extend([W::End, W::End]);
         endpoint::validate(
             connection,
             3,
@@ -248,7 +309,6 @@ pub(super) fn verify<R: Read + Seek>(
             linker,
             code,
         )?;
-        locals.extend([PAYLOAD; 3]);
     }
     Ok(locals)
 }

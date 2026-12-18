@@ -42,7 +42,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     InitPermission,
     InitBasic(bool),
-    InitLink(bool),
+    InitNamed { actions: bool, management: bool },
     Name,
     Guard,
     Implies,
@@ -71,7 +71,10 @@ impl Method {
         (Class::Permission, "getActions", TEXT) => Self::Abstract,
         (Class::Permission, "toString", TEXT) => Self::Text,
         (Class::Permission, "newPermissionCollection", COLLECTION) => Self::NewCollection(false),
-        (Class::LinkPermission, "<init>", STRING | STRINGS) => Self::InitLink(descriptor == STRINGS),
+        (Class::LinkPermission | Class::ManagementPermission, "<init>", STRING | STRINGS) => Self::InitNamed {
+            actions: descriptor == STRINGS,
+            management: class == Class::ManagementPermission,
+        },
         (Class::BasicPermission | Class::RuntimePermission | Class::NetPermission | Class::SslPermission | Class::SerializablePermission, "<init>", STRING | STRINGS) => Self::InitBasic(descriptor == STRINGS),
         (Class::BasicPermission, "implies", IMPLIES) => Self::Implies,
         (Class::BasicPermission, "equals", EQUALS) => Self::Equals,
@@ -119,9 +122,17 @@ impl Method {
             Self::Abstract => code.push(W::Unreachable),
             Self::InitPermission => store(class, NAME, 0, W::LocalGet(1), code),
             Self::InitBasic(actions) => return initialize_basic(class, actions, linker, code),
-            Self::InitLink(actions) => {
+            Self::InitNamed {
+                actions,
+                management,
+            } => {
                 let locals = initialize_basic(class, actions, linker, code)?;
-                for allowed in ["hard", "symbolic"] {
+                let names = if management {
+                    ["control", "monitor"]
+                } else {
+                    ["hard", "symbolic"]
+                };
+                for allowed in names {
                     code.extend([
                         W::LocalGet(1),
                         W::Call(concat::word(allowed, linker)),
@@ -129,12 +140,7 @@ impl Method {
                     ]);
                 }
                 code.extend([W::I32Or, W::I32Eqz, W::If(BlockType::Empty)]);
-                error(
-                    Builtin::IllegalArgumentException,
-                    "invalid link permission name",
-                    linker,
-                    code,
-                );
+                named_error(management, 1, "name", linker, code);
                 code.push(W::End);
                 if actions {
                     let length = virtual_call(Builtin::String, "length", "()I", linker)?;
@@ -147,12 +153,7 @@ impl Method {
                         W::Call(length),
                         W::If(BlockType::Empty),
                     ]);
-                    error(
-                        Builtin::IllegalArgumentException,
-                        "invalid link permission actions",
-                        linker,
-                        code,
-                    );
+                    named_error(management, 2, "actions", linker, code);
                     code.extend([W::End, W::End]);
                 }
                 return Ok(locals);
@@ -226,6 +227,33 @@ fn reject_different_class<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec
         W::Return,
         W::End,
     ]);
+}
+
+fn named_error<R: Read + Seek>(
+    management: bool,
+    argument: u32,
+    label: &str,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) {
+    if management {
+        exceptions::throw_new_with_detail(
+            linker.exception(Builtin::IllegalArgumentException),
+            [
+                W::Call(concat::word(&format!("{label}: "), linker)),
+                W::LocalGet(argument),
+                W::Call(linker.concatenate_strings(2)),
+            ],
+            code,
+        );
+    } else {
+        error(
+            Builtin::IllegalArgumentException,
+            &format!("invalid link permission {label}"),
+            linker,
+            code,
+        );
+    }
 }
 
 pub(in crate::wasm::bytecode) fn initialize_basic<R: Read + Seek>(

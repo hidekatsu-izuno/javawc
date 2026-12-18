@@ -25,7 +25,12 @@ impl Sink {
             Self::Discard => code.op(&[0x57], 1, 0),
             Self::Response => code.indexed(
                 0xb6,
-                pool.member(10, "java/io/PrintWriter", "write", "(Ljava/lang/String;)V")?,
+                pool.member(
+                    10,
+                    "jakarta/servlet/jsp/JspWriter",
+                    "write",
+                    "(Ljava/lang/String;)V",
+                )?,
                 2,
                 0,
             ),
@@ -153,7 +158,7 @@ pub(super) fn rendered(
         code.local(0x3a, slot, 1, 0)?;
         let mut buffered = locals.to_vec();
         buffered.push(VerificationType::Object(builder));
-        render(
+        if !render(
             pool,
             code,
             helpers,
@@ -161,7 +166,11 @@ pub(super) fn rendered(
             &buffered,
             max_locals,
             Sink::Buffer(slot),
-        )?;
+        )? {
+            // An unconditional forward has returned from the whole page.
+            // The unused conversion starts a separate verifier block.
+            frame(code, &buffered);
+        }
         code.local(0x19, slot, 0, 1)?;
         code.indexed(
             0xb6,

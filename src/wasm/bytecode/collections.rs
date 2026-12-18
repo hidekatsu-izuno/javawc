@@ -240,6 +240,9 @@ pub(super) enum Class {
     Spliterator,
     Spliterators,
     AbstractSpliterator,
+    AbstractIntSpliterator,
+    AbstractLongSpliterator,
+    AbstractDoubleSpliterator,
     SpliteratorIterator,
     LongSpliteratorIterator,
     DoubleSpliteratorIterator,
@@ -263,14 +266,14 @@ pub(super) enum Class {
     ReverseSortedMapKeys,
     ReverseSortedMapValues,
     ReverseSortedMapEntries,
-    ReverseSortedMapRangeKeys,
-    ReverseSortedMapRangeValues,
+    AbstractMapKeys,
+    AbstractMapValues,
     ReverseSortedMapRangeEntries,
     ReverseSortedMapKeyIterator,
     ReverseSortedMapValueIterator,
     ReverseSortedMapEntryIterator,
-    ReverseSortedMapRangeKeyIterator,
-    ReverseSortedMapRangeValueIterator,
+    AbstractMapKeyIterator,
+    AbstractMapValueIterator,
     ReverseSortedMapRangeIterator,
     ReverseSortedMapEntry,
     ArraySpliterator,
@@ -306,6 +309,7 @@ pub(super) enum Class {
     CopyOnWriteIterator,
     ArrayListSubList,
     ArrayListSubListIterator,
+    VectorSpliterator,
     ArrayListSpliterator,
     ArrayListSubListSpliterator,
     ReversedList,
@@ -614,6 +618,9 @@ impl Class {
         Self::Spliterator,
         Self::Spliterators,
         Self::AbstractSpliterator,
+        Self::AbstractIntSpliterator,
+        Self::AbstractLongSpliterator,
+        Self::AbstractDoubleSpliterator,
         Self::SpliteratorIterator,
         Self::LongSpliteratorIterator,
         Self::DoubleSpliteratorIterator,
@@ -637,14 +644,14 @@ impl Class {
         Self::ReverseSortedMapKeys,
         Self::ReverseSortedMapValues,
         Self::ReverseSortedMapEntries,
-        Self::ReverseSortedMapRangeKeys,
-        Self::ReverseSortedMapRangeValues,
+        Self::AbstractMapKeys,
+        Self::AbstractMapValues,
         Self::ReverseSortedMapRangeEntries,
         Self::ReverseSortedMapKeyIterator,
         Self::ReverseSortedMapValueIterator,
         Self::ReverseSortedMapEntryIterator,
-        Self::ReverseSortedMapRangeKeyIterator,
-        Self::ReverseSortedMapRangeValueIterator,
+        Self::AbstractMapKeyIterator,
+        Self::AbstractMapValueIterator,
         Self::ReverseSortedMapRangeIterator,
         Self::ReverseSortedMapEntry,
         Self::ArraySpliterator,
@@ -680,6 +687,7 @@ impl Class {
         Self::CopyOnWriteIterator,
         Self::ArrayListSubList,
         Self::ArrayListSubListIterator,
+        Self::VectorSpliterator,
         Self::ArrayListSpliterator,
         Self::ArrayListSubListSpliterator,
         Self::ReversedList,
@@ -1000,6 +1008,9 @@ impl Class {
             Self::Spliterator => "java/util/Spliterator",
             Self::Spliterators => "java/util/Spliterators",
             Self::AbstractSpliterator => "java/util/Spliterators$AbstractSpliterator",
+            Self::AbstractIntSpliterator => "java/util/Spliterators$AbstractIntSpliterator",
+            Self::AbstractLongSpliterator => "java/util/Spliterators$AbstractLongSpliterator",
+            Self::AbstractDoubleSpliterator => "java/util/Spliterators$AbstractDoubleSpliterator",
             Self::SpliteratorIterator => "java/util/Spliterators$1Adapter",
             Self::IntSpliteratorIterator => "java/util/Spliterators$2Adapter",
             Self::DoubleSpliteratorIterator => "java/util/Spliterators$4Adapter",
@@ -1024,14 +1035,14 @@ impl Class {
             Self::ReverseSortedMapKeys => "java/util/ReverseOrderSortedMapView$1",
             Self::ReverseSortedMapValues => "java/util/ReverseOrderSortedMapView$2",
             Self::ReverseSortedMapEntries => "java/util/ReverseOrderSortedMapView$3",
-            Self::ReverseSortedMapRangeKeys => "java/util/AbstractMap$1",
-            Self::ReverseSortedMapRangeValues => "java/util/AbstractMap$2",
+            Self::AbstractMapKeys => "java/util/AbstractMap$1",
+            Self::AbstractMapValues => "java/util/AbstractMap$2",
             Self::ReverseSortedMapRangeEntries => "java/util/ReverseOrderSortedMapView$Submap$2",
             Self::ReverseSortedMapKeyIterator => "java/util/ReverseOrderSortedMapView$4",
             Self::ReverseSortedMapValueIterator => "java/util/ReverseOrderSortedMapView$5",
             Self::ReverseSortedMapEntryIterator => "java/util/ReverseOrderSortedMapView$6",
-            Self::ReverseSortedMapRangeKeyIterator => "java/util/AbstractMap$1$1",
-            Self::ReverseSortedMapRangeValueIterator => "java/util/AbstractMap$2$1",
+            Self::AbstractMapKeyIterator => "java/util/AbstractMap$1$1",
+            Self::AbstractMapValueIterator => "java/util/AbstractMap$2$1",
             Self::ReverseSortedMapRangeIterator => "java/util/ReverseOrderSortedMapView$Submap$1",
             Self::ReverseSortedMapEntry => "java/util/ReverseOrderSortedMapView$ViewEntry",
             Self::ArraySpliterator => "java/util/Spliterators$ArraySpliterator",
@@ -1068,6 +1079,7 @@ impl Class {
             Self::CopyOnWriteIterator => "java/util/concurrent/CopyOnWriteArrayList$COWIterator",
             Self::ArrayListSubList => "java/util/ArrayList$SubList",
             Self::ArrayListSubListIterator => "java/util/ArrayList$SubList$1",
+            Self::VectorSpliterator => "java/util/Vector$VectorSpliterator",
             Self::ArrayListSpliterator => "java/util/ArrayList$ArrayListSpliterator",
             Self::ArrayListSubListSpliterator => "java/util/ArrayList$SubList$2",
             Self::ReversedList => "java/util/ReverseOrderListView",
@@ -1319,14 +1331,10 @@ impl Class {
                 | Self::ReverseSortedMapKeys
                 | Self::ReverseSortedMapValues
                 | Self::ReverseSortedMapEntries
-                | Self::ReverseSortedMapRangeKeys
-                | Self::ReverseSortedMapRangeValues
                 | Self::ReverseSortedMapRangeEntries
                 | Self::ReverseSortedMapKeyIterator
                 | Self::ReverseSortedMapValueIterator
                 | Self::ReverseSortedMapEntryIterator
-                | Self::ReverseSortedMapRangeKeyIterator
-                | Self::ReverseSortedMapRangeValueIterator
                 | Self::ReverseSortedMapRangeIterator
                 | Self::ReverseSortedMapEntry
         ) {
@@ -1462,7 +1470,10 @@ impl Class {
             | Self::LongArraySpliterator => FINAL,
             Self::Spliterators | Self::Uuid => PUBLIC | FINAL,
             Self::EmptySpliterator => ABSTRACT,
-            Self::AbstractSpliterator => PUBLIC | ABSTRACT,
+            Self::AbstractSpliterator
+            | Self::AbstractIntSpliterator
+            | Self::AbstractLongSpliterator
+            | Self::AbstractDoubleSpliterator => PUBLIC | ABSTRACT,
             Self::EmptyReferenceSpliterator
             | Self::EmptyIntSpliterator
             | Self::EmptyLongSpliterator
@@ -1496,14 +1507,14 @@ impl Class {
             | Self::ReverseSortedMapKeys
             | Self::ReverseSortedMapValues
             | Self::ReverseSortedMapEntries
-            | Self::ReverseSortedMapRangeKeys
-            | Self::ReverseSortedMapRangeValues
+            | Self::AbstractMapKeys
+            | Self::AbstractMapValues
             | Self::ReverseSortedMapRangeEntries
             | Self::ReverseSortedMapKeyIterator
             | Self::ReverseSortedMapValueIterator
             | Self::ReverseSortedMapEntryIterator
-            | Self::ReverseSortedMapRangeKeyIterator
-            | Self::ReverseSortedMapRangeValueIterator
+            | Self::AbstractMapKeyIterator
+            | Self::AbstractMapValueIterator
             | Self::ReverseSortedMapRangeIterator
             | Self::ReverseSortedMapEntry
             | Self::IteratorEnumeration => 0,
@@ -1623,6 +1634,7 @@ impl Class {
                 0
             }
             Self::ArrayDequeSpliterator
+            | Self::VectorSpliterator
             | Self::ArrayListSpliterator
             | Self::CopyOnWriteIterator => FINAL,
             Self::TreeMapEntry | Self::TreeMapAscendingRange | Self::TreeMapDescendingRange => {
@@ -1703,9 +1715,9 @@ impl Class {
             Self::ReverseSortedMap | Self::ReverseSortedMapRange => Self::AbstractMap,
             Self::ReverseSortedMapKeys
             | Self::ReverseSortedMapEntries
-            | Self::ReverseSortedMapRangeKeys
+            | Self::AbstractMapKeys
             | Self::ReverseSortedMapRangeEntries => Self::AbstractSet,
-            Self::ReverseSortedMapValues | Self::ReverseSortedMapRangeValues => {
+            Self::ReverseSortedMapValues | Self::AbstractMapValues => {
                 Self::AbstractCollection
             }
             Self::UnmodifiableEntrySet => Self::AbstractSet,
@@ -1911,8 +1923,8 @@ impl Class {
             | Self::ReverseSortedMapKeyIterator
             | Self::ReverseSortedMapValueIterator
             | Self::ReverseSortedMapEntryIterator
-            | Self::ReverseSortedMapRangeKeyIterator
-            | Self::ReverseSortedMapRangeValueIterator
+            | Self::AbstractMapKeyIterator
+            | Self::AbstractMapValueIterator
             | Self::ReverseSortedMapRangeIterator
             | Self::UnmodifiableIterator => &[Collections(Self::Iterator)],
             Self::TreeSetRangeIterator | Self::TreeSetDescendingRangeIterator => {
@@ -1923,13 +1935,16 @@ impl Class {
             )],
             Self::IntBoxedConsumer => &[Builtin::Sam(super::sam::INT_CONSUMER)],
             Self::DoubleBoxedConsumer => &[Builtin::Sam(super::sam::DOUBLE_CONSUMER)],
-            Self::IntIteratorSpliterator
+            Self::AbstractIntSpliterator
+            | Self::IntIteratorSpliterator
             | Self::EmptyIntSpliterator
             | Self::IntArraySpliterator => &[Collections(Self::IntSpliterator)],
-            Self::DoubleIteratorSpliterator
+            Self::AbstractDoubleSpliterator
+            | Self::DoubleIteratorSpliterator
             | Self::EmptyDoubleSpliterator
             | Self::DoubleArraySpliterator => &[Collections(Self::DoubleSpliterator)],
-            Self::LongIteratorSpliterator
+            Self::AbstractLongSpliterator
+            | Self::LongIteratorSpliterator
             | Self::EmptyLongSpliterator
             | Self::LongArraySpliterator => {
                 &[Builtin::Streams(super::streams::Class::LongSpliterator)]
@@ -2019,6 +2034,7 @@ impl Class {
             | Self::TreeSetSpliterator
             | Self::TreeSetDescendingSpliterator
             | Self::LinkedListSpliterator
+            | Self::VectorSpliterator
             | Self::ArrayListSpliterator
             | Self::ArrayListSubListSpliterator
             | Self::SingletonSetSpliterator
@@ -2325,7 +2341,7 @@ impl Class {
             Self::BundleCacheEntry => &[
                 PAYLOAD,
                 PAYLOAD,
-                PAYLOAD,
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -2359,11 +2375,11 @@ impl Class {
             Self::ReverseSortedMapKeys
             | Self::ReverseSortedMapValues
             | Self::ReverseSortedMapEntries
-            | Self::ReverseSortedMapRangeKeys
-            | Self::ReverseSortedMapRangeValues
+            | Self::AbstractMapKeys
+            | Self::AbstractMapValues
             | Self::ReverseSortedMapRangeEntries
-            | Self::ReverseSortedMapRangeKeyIterator
-            | Self::ReverseSortedMapRangeValueIterator => map::reverse_sorted::VIEW_FIELDS,
+            | Self::AbstractMapKeyIterator
+            | Self::AbstractMapValueIterator => map::reverse_sorted::VIEW_FIELDS,
             Self::ReverseSortedMapKeyIterator => map::reverse_sorted::KEY_FIELDS,
             Self::ReverseSortedMapValueIterator | Self::ReverseSortedMapEntryIterator => {
                 map::reverse_sorted::PROJECTED_FIELDS
@@ -2386,6 +2402,7 @@ impl Class {
             Self::PriorityQueueSpliterator => priority_queue::SPLITERATOR_FIELDS,
             Self::ArrayDequeIterator | Self::ArrayDequeDescendingIterator => deque::ITERATOR_FIELDS,
             Self::ArrayDequeSpliterator => deque::SPLITERATOR_FIELDS,
+            Self::VectorSpliterator => list::VECTOR_SPLIT_FIELDS,
             Self::ArrayListSpliterator | Self::ArrayListSubListSpliterator => {
                 list::SPLITERATOR_FIELDS
             }
@@ -2393,7 +2410,10 @@ impl Class {
             Self::IntSpliteratorIterator => &[PAYLOAD, ValType::I32, ValType::I32],
             Self::DoubleSpliteratorIterator => &[PAYLOAD, ValType::F64, ValType::I32],
             Self::LongSpliteratorIterator => &[PAYLOAD, ValType::I64, ValType::I32],
-            Self::AbstractSpliterator => &[ValType::I64, ValType::I32, ValType::I32],
+            Self::AbstractSpliterator
+            | Self::AbstractIntSpliterator
+            | Self::AbstractLongSpliterator
+            | Self::AbstractDoubleSpliterator => &[ValType::I64, ValType::I32, ValType::I32],
             Self::IteratorSpliterator
             | Self::IntIteratorSpliterator
             | Self::LongIteratorSpliterator
@@ -2542,7 +2562,8 @@ impl Method {
         (Enumeration, "asIterator", ITERATOR) => Self::AsIterator,
         (ArrayEnumeration, "hasMoreElements", HAS_NEXT) => Self::HasMore,
         (ArrayEnumeration, "nextElement", NEXT) => Self::NextElement,
-        (Iterable, "iterator", ITERATOR) => Self::Abstract,
+        (AbstractList, "get", "(I)Ljava/lang/Object;") => Self::Abstract,
+        (Iterable | NavigableSet, "iterator", ITERATOR) => Self::Abstract,
         (Iterator, "hasNext", HAS_NEXT) => Self::Abstract,
         (Iterator, "next", NEXT) => Self::Abstract,
         (Iterator, "remove", "()V") => Self::Remove,
@@ -2646,6 +2667,12 @@ impl Method {
             .chain(unmodifiable::Method::operation_signatures(class))
             .chain(utility::Method::operation_signatures(class))
             .chain(random::Method::signatures(class))
+    }
+
+    // Vector's public filter methods delegate to a synchronized private method
+    // since Java 9. Preserve their reflection flags while locking the receiver.
+    pub fn locks_receiver(self) -> bool {
+        matches!(self,Self::List(list::Method::Vector(list::vector::Method::Filter(_))))
     }
 
     pub fn backing_monitor(self) -> Option<u32> {
@@ -2803,6 +2830,9 @@ impl Method {
         }
         if let Self::SortedSet(method) = self {
             return method.since();
+        }
+        if let Self::TreeSet(tree_set::Method::RejectEndpoint) = self {
+            return 21;
         }
         if let Self::TreeMap(method) = self {
             return method.since();

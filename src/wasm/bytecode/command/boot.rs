@@ -68,6 +68,7 @@ impl Phase {
             }
             (Self::Reject, _) => {
                 let (exception, message) = match launch {
+                    Launch::InvalidBootName(name) => (Builtin::ClassNotFoundException, W::Call(name)),
                     Launch::Missing { class, args } => {
                         let name = linker.classes.name(class).replace('/', ".");
                         let params = if args { "[Ljava.lang.String;" } else { "" };
@@ -180,6 +181,9 @@ impl Phase {
                     }),
                 );
                 (frames, "getDeclaredMethod", true)
+            }
+            Launch::InvalidBootName(_) => {
+                (resource::lookup::lookup_frames(release, true), "forName", false)
             }
             Launch::Unresolved { definitions, .. } => {
                 let mut frames = definition_frames(classes, definitions, resource::APPLICATION);

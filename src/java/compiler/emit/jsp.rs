@@ -7,6 +7,11 @@ mod arithmetic;
 mod assignment;
 pub(crate) use arithmetic::Arithmetic;
 mod capture;
+mod fragment;
+mod tag_file;
+mod tag_function;
+pub(crate) use tag_file::{BodyInvocation, TagFile, TagVariable, Visibility};
+pub(crate) use tag_function::{CustomTag, TagFunction};
 mod catching;
 mod closure;
 mod collection;
@@ -58,12 +63,21 @@ pub(crate) enum Capture {
     Output(Option<Value>, Value),
 }
 
-pub(crate) enum DispatchValue {
+pub(crate) enum ActionValue {
     Direct(Value),
     Body(Vec<Part>),
 }
 
 pub(crate) enum Part {
+    Script(usize, Vec<(String, String)>),
+    UseBean(String, Scope, Option<String>, String, Vec<Part>),
+    GetProperty(String, String),
+    SetProperty(String, String, Value),
+    AllProperties(String, String),
+    ParameterProperty(String, String, String),
+    CustomTag(Box<CustomTag>),
+    TagFile(Box<TagFile>),
+    DoBody(BodyInvocation),
     Transaction(Option<Value>, Option<Value>, Vec<Part>),
     SqlUpdate(Box<Update>, Vec<Part>),
     SqlParam(Option<Value>, Vec<Part>),
@@ -120,7 +134,7 @@ pub(crate) enum Part {
         otherwise: Option<(Vec<Part>, Vec<Part>)>,
     },
     Dispatch {
-        page: DispatchValue,
+        page: ActionValue,
         params: Vec<(String, Value)>,
         forward: bool,
         flush: bool,
@@ -160,6 +174,7 @@ pub(crate) enum Value {
     Math(Arithmetic, Box<Value>, Box<Value>),
     Negate(Box<Value>),
     Function(Function, Vec<Value>),
+    TagFunction(Box<TagFunction>, Vec<Value>),
     Output {
         value: Box<Value>,
         default: Option<Box<Value>>,
@@ -187,10 +202,14 @@ pub(crate) enum Value {
     ServletProperty(&'static servlet_properties::Getter),
 }
 
+const PAGE_WRITER: &str = "javawc/internal/PageWriter";
 const BASE: &str = "javawc/internal/HttpJspBase";
 const CONTEXT: &str = "jakarta/servlet/ServletContext";
 pub(crate) struct PageSettings<'a> {
+    pub script_parent: Option<&'a str>,
     pub content_type: &'a str,
+    pub buffer: i32,
+    pub auto_flush: bool,
     pub info: Option<&'a str>,
     pub error_page: Option<&'a str>,
     pub is_error_page: bool,
@@ -198,6 +217,8 @@ pub(crate) struct PageSettings<'a> {
     pub session: bool,
     pub dynamic_page: bool,
     pub page_map: bool,
+    pub custom_tags: bool,
+    pub classic_tags: &'a std::collections::BTreeSet<String>,
     pub invocation: bool,
 }
 
@@ -211,7 +232,10 @@ pub(crate) fn servlet(
     scan: impl FnOnce() -> Result<Beans>,
 ) -> Result<Vec<u8>> {
     let PageSettings {
+        script_parent,
         content_type,
+        buffer,
+        auto_flush,
         info,
         error_page,
         is_error_page,
@@ -219,6 +243,8 @@ pub(crate) fn servlet(
         session,
         dynamic_page,
         page_map,
+        custom_tags,
+        classic_tags,
         invocation,
     } = settings;
     let mut helpers = Helpers {
@@ -233,6 +259,13 @@ pub(crate) fn servlet(
         request_maps: Default::default(),
         page_array: None,
         page_map: None,
+        custom_tags,
+        fragment_parent: None,
+        script_beans: Default::default(),
+        tag_body: None,
+        tag_fragments: Default::default(),
+        tag_variables: None,
+        classic_tags,
         captures: None,
         loops: vec![],
         zone: None,
@@ -281,23 +314,35 @@ pub(crate) fn servlet(
         )?;
         get.op(&[0x57], 1, 0)?;
     }
-    get.op(&[0x2c], 0, 1)?;
+    get.indexed(0xbb, pool.class(PAGE_WRITER)?, 0, 1)?;
+    get.op(&[0x59], 1, 2)?;
+    get.indexed(0x13, pool.integer(buffer)?, 0, 1)?;
+    get.op(&[if auto_flush { 0x04 } else { 0x03 }, 0x2c], 0, 2)?;
     interface(
         &mut get,
         pool.member(11, RES, "getWriter", "()Ljava/io/PrintWriter;")?,
         1,
         1,
     )?;
+    get.indexed(
+        0xb7,
+        pool.member(10, PAGE_WRITER, "<init>", "(IZLjava/io/Writer;)V")?,
+        4,
+        0,
+    )?;
     get.op(&[0x4e], 1, 0)?;
-    let locals = [name, REQ, RES, "java/io/PrintWriter"]
-        .map(|class| pool.class(class).map(VerificationType::Object));
+    let locals =
+        [name, REQ, RES, PAGE_WRITER].map(|class| pool.class(class).map(VerificationType::Object));
     let mut locals = locals.into_iter().collect::<Result<Vec<_>>>()?;
     if page_map {
         if !classes.contains_key(page_map::VIEW) {
             classes.insert(page_map::VIEW.into(), page_map::generate(release)?);
         }
         helpers.properties.servlet = true;
-        helpers.init_page_map(&mut pool, &mut get, &mut locals, error_context)?;
+        helpers.init_page_map(&mut pool, &mut get, &mut locals, error_context, custom_tags)?;
+        if custom_tags {
+            tag_function::init_context(&mut pool, &mut get, &mut helpers, &mut locals)?;
+        }
     } else {
         helpers.allocate_slots(parts, dynamic_page, &mut pool, &mut get, &mut locals)?;
     }
@@ -306,6 +351,19 @@ pub(crate) fn servlet(
             classes.insert(closure::CONTEXT.into(), closure::context(release)?);
         }
         helpers.init_invocation(&mut pool, &mut get, &mut locals)?;
+    }
+    for part in parts {
+        if let Part::Script(_, bindings) = part {
+            for (id, ty) in bindings {
+                if !helpers.script_beans.contains_key(id) {
+                    let slot = u16::try_from(locals.len())?;
+                    helpers.script_beans.insert(id.clone(), slot);
+                    get.op(&[0x01], 0, 1)?;
+                    get.local(0x3a, slot, 1, 0)?;
+                    locals.push(VerificationType::Object(pool.class(ty)?));
+                }
+            }
+        }
     }
     let mut max_locals = u16::try_from(locals.len())?;
     let render_start = get.position();
@@ -318,6 +376,24 @@ pub(crate) fn servlet(
         &mut max_locals,
         Sink::Response,
     )? {
+        get.op(&[0x2d], 0, 1)?;
+        get.indexed(0xb6, pool.member(10, PAGE_WRITER, "drain", "()V")?, 1, 0)?;
+        get.op(&[0xb1], 0, 0)?;
+    }
+    if custom_tags {
+        // A handler may stop the page without discarding its buffered text.
+        // Inner c:catch and cleanup handlers precede this one.
+        let end = get.position();
+        catching::typed(
+            &mut pool,
+            &mut get,
+            &locals[..4],
+            render_start,
+            end,
+            "jakarta/servlet/jsp/SkipPageException",
+        )?;
+        get.op(&[0x57, 0x2d], 1, 1)?;
+        get.indexed(0xb6, pool.member(10, PAGE_WRITER, "drain", "()V")?, 1, 0)?;
         get.op(&[0xb1], 0, 0)?;
     }
     if let Some(target) = error_page {
@@ -338,6 +414,22 @@ pub(crate) fn servlet(
         classes.insert(wide::CLASS.into(), wide::generate(release)?);
     }
     classes.append(&mut helpers.generated);
+    if custom_tags {
+        // Make the views available to TagContext.getELContext. The linker
+        // includes them only when an application reaches these getters.
+        helpers.request_maps.extend([
+            RequestMap::Request,
+            RequestMap::Application,
+            RequestMap::Session,
+            RequestMap::Sessionless,
+            RequestMap::Parameter,
+            RequestMap::ParameterValues,
+            RequestMap::Header,
+            RequestMap::HeaderValues,
+            RequestMap::InitParameter,
+        ]);
+        helpers.cookie_map = true;
+    }
     for view in &helpers.request_maps {
         if !classes.contains_key(view.class()) {
             classes.insert(view.class().into(), view.generate(release)?);
@@ -349,9 +441,10 @@ pub(crate) fn servlet(
     if helpers.properties.needs_beans() && beans.is_none() {
         *beans = Some(scan()?);
     }
-    helpers
-        .properties
-        .emit(&mut pool, beans.as_ref(), &mut helpers.methods)?;
+    if let Some(beans) = beans.as_ref() {
+        property::emit_parameters(beans, &mut pool, &mut helpers)?;
+    }
+    std::mem::take(&mut helpers.properties).emit(&mut pool, beans.as_ref(), &mut helpers)?;
     if let Some(info) = info {
         let mut body = Code::default();
         literal(&mut pool, &mut body, info)?;
@@ -373,10 +466,11 @@ pub(crate) fn servlet(
         "jakarta/servlet/ServletException".into(),
         "java/io/IOException".into(),
     ];
+    let parent = script_parent.unwrap_or(BASE);
     helpers
         .methods
-        .extend([subclass_constructor(&mut pool, BASE)?, service]);
-    finish_class(pool, name, BASE, release, &[], &helpers.methods)
+        .extend([subclass_constructor(&mut pool, parent)?, service]);
+    finish_class(pool, name, parent, release, &[], &helpers.methods)
 }
 
 fn jump(code: &mut Code) -> Result<usize> {
@@ -405,6 +499,65 @@ fn render(
 ) -> Result<bool> {
     for part in parts {
         match part {
+            Part::UseBean(id, scope, class, ty, body) => property::use_bean(
+                id,
+                *scope,
+                class.as_deref(),
+                ty,
+                body,
+                pool,
+                get,
+                helpers,
+                locals,
+                max_locals,
+                sink,
+            )?,
+            Part::AllProperties(id, owner) => property::parameters(id, owner, pool, get, helpers)?,
+            Part::SetProperty(id, key, value) => {
+                property::set_jsp(id, key, value, pool, get, helpers)?
+            }
+            Part::GetProperty(id, key) => {
+                sink.load(get)?;
+                property::read(helpers, pool, get, &Value::Lookup(id.clone()), key)?;
+                get.indexed(
+                    0xb8,
+                    pool.member(
+                        10,
+                        "java/lang/String",
+                        "valueOf",
+                        "(Ljava/lang/Object;)Ljava/lang/String;",
+                    )?,
+                    1,
+                    1,
+                )?;
+                sink.write(pool, get)?;
+            }
+            Part::ParameterProperty(id, key, param) => {
+                property::parameter(id, key, param, pool, get, helpers, locals, max_locals)?
+            }
+            Part::Script(id, bindings) => {
+                get.op(&[0x2a, 0x2b, 0x2c, 0x2d], 0, 4)?;
+                get.local(0x19, helpers.page_map.expect("script context") + 2, 0, 1)?;
+                let mut desc = String::from(
+                    "(Ljakarta/servlet/http/HttpServletRequest;Ljakarta/servlet/http/HttpServletResponse;Ljakarta/servlet/jsp/JspWriter;Ljakarta/servlet/jsp/PageContext;",
+                );
+                for (name, ty) in bindings {
+                    get.local(0x19, helpers.script_beans[name], 0, 1)?;
+                    desc.push_str(&format!("L{ty};"));
+                }
+                desc.push_str(")V");
+                get.indexed(
+                    0xb6,
+                    pool.member(
+                        10,
+                        &format!("{}Scripts", helpers.name),
+                        &format!("_jwcBlock{id}"),
+                        &desc,
+                    )?,
+                    5 + u16::try_from(bindings.len())?,
+                    0,
+                )?;
+            }
             Part::SqlDate(value, kind) => sql::date(value, kind, pool, get, helpers)?,
             Part::Transaction(source, level, body) => {
                 if !sql::transaction(
@@ -585,6 +738,17 @@ fn render(
             Part::RequestEncoding(encoding) => {
                 formatting::request_encoding(pool, get, helpers, locals, encoding.as_ref())?;
             }
+            Part::TagFile(tag) => {
+                if !tag.emit(pool, get, helpers, locals, max_locals, sink)? {
+                    return Ok(false);
+                }
+            }
+            Part::DoBody(var) => {
+                tag_file::do_body(pool, get, helpers, locals, max_locals, sink, var)?
+            }
+            Part::CustomTag(tag) => {
+                tag.emit(pool, get, helpers, locals, max_locals, sink)?;
+            }
             Part::Text(text) => {
                 // Bound the modified UTF-8 length without splitting a scalar.
                 let mut rest = text.as_str();
@@ -597,6 +761,7 @@ fn render(
                 }
             }
             Part::Expression(value) => {
+                tag_function::evaluated_expression(pool, get, helpers, locals)?;
                 sink.load(get)?;
                 value.emit(pool, get, helpers)?;
                 sink.write(pool, get)?;
@@ -608,15 +773,15 @@ fn render(
                 flush,
             } => {
                 anyhow::ensure!(
-                    matches!(sink, Sink::Response),
-                    "JSP dispatch inside a buffered JSTL body is unsupported"
+                    !*forward || !matches!(sink, Sink::Discard),
+                    "JSP forward inside a discarded JSTL body is unsupported"
                 );
                 // Evaluate the target and all parameters before committing
                 // the response. An EL exception can still be caught here.
                 let saved;
                 let page = match page {
-                    DispatchValue::Direct(value) => value,
-                    DispatchValue::Body(body) => {
+                    ActionValue::Direct(value) => value,
+                    ActionValue::Body(body) => {
                         saved = match body.as_slice() {
                             [] => Value::Literal(String::new()),
                             [Part::Text(s)] if s.len() <= 30000 => Value::Literal(s.clone()),
@@ -630,41 +795,31 @@ fn render(
                         &saved
                     }
                 };
-                get.op(&[0x2b], 0, 1)?;
-                dispatch::target(pool, get, helpers, page, params)?;
-                if *flush {
-                    get.op(&[0x2d], 0, 1)?;
+                if *forward && helpers.fragment_parent.is_some() {
+                    get.local(0x19, helpers.page_map.expect("tag context") + 2, 0, 1)?;
+                    dispatch::target(pool, get, helpers, page, params)?;
                     get.indexed(
                         0xb6,
-                        pool.member(10, "java/io/PrintWriter", "flush", "()V")?,
-                        1,
+                        pool.member(
+                            10,
+                            "jakarta/servlet/jsp/PageContext",
+                            "forward",
+                            "(Ljava/lang/String;)V",
+                        )?,
+                        2,
                         0,
                     )?;
+                    // A return would only leave the generated fragment method.
+                    let stop = "jakarta/servlet/jsp/SkipPageException";
+                    get.indexed(0xbb, pool.class(stop)?, 0, 1)?;
+                    get.op(&[0x59], 1, 2)?;
+                    get.indexed(0xb7, pool.member(10, stop, "<init>", "()V")?, 1, 0)?;
+                    get.op(&[0xbf], 1, 0)?;
+                    return Ok(false);
                 }
-                interface(
-                    get,
-                    pool.member(
-                        11,
-                        REQ,
-                        "getRequestDispatcher",
-                        "(Ljava/lang/String;)Ljakarta/servlet/RequestDispatcher;",
-                    )?,
-                    2,
-                    1,
-                )?;
-                get.op(&[0x2b, 0x2c], 0, 2)?;
-                let method = if *forward { "forward" } else { "include" };
-                interface(
-                    get,
-                    pool.member(
-                        11,
-                        "jakarta/servlet/RequestDispatcher",
-                        method,
-                        "(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)V",
-                    )?,
-                    3,
-                    0,
-                )?;
+                get.op(&[0x2b], 0, 1)?;
+                dispatch::target(pool, get, helpers, page, params)?;
+                dispatch::invoke(pool, get, *forward, *flush, sink, locals, max_locals)?;
                 if *forward {
                     imports::close_before_return(pool, get, helpers)?;
                     get.op(&[0xb1], 0, 0)?;
@@ -786,6 +941,7 @@ impl Value {
         matches!(
             self,
             Self::Null
+                | Self::TagFunction(..)
                 | Self::SqlLookup(_)
                 | Self::Assign(..)
                 | Self::Closure(..)
@@ -884,6 +1040,7 @@ impl Value {
             Self::XPath(path) => return path.emit(pool, code, helpers),
             Self::TimeZone(value) => return formatting::time_zone(pool, code, helpers, value),
             Self::Cookie(key) => return cookies::emit(pool, code, helpers, Some(key)),
+            Self::TagFunction(function, args) => return function.emit(args, pool, code, helpers),
             Self::Function(function, args) if self.tokens() => {
                 return function.emit(args, pool, code, helpers, true);
             }
@@ -1006,6 +1163,7 @@ impl Value {
             | Self::SqlSource(_)
             | Self::Saved(_)
             | Self::Function(..)
+            | Self::TagFunction(..)
             | Self::Output { .. }
             | Self::Double(_)
             | Self::Integer(_)

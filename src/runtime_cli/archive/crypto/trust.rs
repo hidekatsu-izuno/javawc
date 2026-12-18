@@ -128,7 +128,7 @@ impl Trust {
             .collect())
     }
 
-    fn accepts(&self, chain: Vec<X509>, client: bool) -> Result<bool> {
+    fn verify(&self, chain: Vec<X509>, client: bool, path: Option<&mut Vec<X509>>) -> Result<bool> {
         let mut certificates = chain.into_iter();
         let Some(leaf) = certificates.next() else {
             return Ok(false);
@@ -146,7 +146,11 @@ impl Trust {
         store.set_purpose(purpose)?;
         let mut context = X509StoreContext::new()?;
         Ok(context.init(&store.build(), &leaf, &others, |verify| {
-            verify.verify_cert()
+            let valid = verify.verify_cert()?;
+            if valid && let Some(path) = path && let Some(verified) = verify.chain() {
+                path.extend(verified.iter().map(|cert| cert.to_owned()));
+            }
+            Ok(valid)
         })?)
     }
 }
@@ -659,9 +663,25 @@ pub(super) fn link<T: 'static>(
                 return Ok(jca::FAILED);
             };
             let accepted = manager(&caller, &handle)?
-                .accepts(chain, client != 0)
+                .verify(chain, client != 0, None)
                 .unwrap_or(false);
             Ok(if accepted { jca::OK } else { jca::FAILED })
+        },
+    )?;
+    // Return the verified path including the selected trust anchor. An
+    // empty array is a validation failure, never a successful empty chain.
+    linker.func_wrap(
+        abi::MODULE,
+        Import::TlsTrustPath.name(),
+        |mut caller: Caller<'_, T>, handle: Handle, chain: GuestArray, client: i32,
+         template: Rooted<StructRef>| {
+            let mut path = Vec::new();
+            if let Some(input) = certificates(&mut caller, &chain)?
+                && !manager(&caller, &handle)?.verify(input, client != 0, Some(&mut path)).unwrap_or(false)
+            {
+                path.clear();
+            }
+            certificate_array(&mut caller, &chain, &template, path)
         },
     )?;
     linker.func_wrap(

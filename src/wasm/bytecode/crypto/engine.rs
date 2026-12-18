@@ -132,6 +132,8 @@ impl Op {
         (EngineResult, "bytesConsumed" | "bytesProduced", "()I") => Self::ResultCount(if name == "bytesConsumed" { 2 } else { 3 }),
         (EngineResult, "sequenceNumber", "()J") => Self::ResultSequence,
         (EngineResult, "toString", STRING) => Self::ResultText,
+        (CryptoPrimitive, "values", "()[Ljava/security/CryptoPrimitive;") => Self::Values,
+        (CryptoPrimitive, "valueOf", "(Ljava/lang/String;)Ljava/security/CryptoPrimitive;") => Self::ValueOf,
         (EngineStatus, "values", "()[Ljavax/net/ssl/SSLEngineResult$Status;") => Self::Values,
         (HandshakeStatus, "values", "()[Ljavax/net/ssl/SSLEngineResult$HandshakeStatus;") => Self::Values,
         (EngineStatus, "valueOf", "(Ljava/lang/String;)Ljavax/net/ssl/SSLEngineResult$Status;") => Self::ValueOf,
@@ -231,6 +233,7 @@ impl Op {
             }
             Self::Control(op, output) => {
                 if op == jca::ENGINE_BEGIN {
+                    super::constraints::check(class, 0, true, 2, linker, code)?;
                     super::matcher::snapshot(class, 0, SNI_MATCHERS, HANDSHAKE_MATCHERS, code);
                     super::matcher::snapshot(class, 0, ALPN_SELECTOR, HANDSHAKE_SELECTOR, code);
                 }
@@ -243,6 +246,9 @@ impl Op {
                     locals.push(ValType::I32);
                     code.push(W::LocalSet(1));
                     check_error(1, linker, code);
+                    if op == jca::ENGINE_BEGIN {
+                        locals.extend(super::constraints::LOCALS);
+                    }
                 }
             }
             Self::SetMode => {
@@ -446,6 +452,8 @@ impl Op {
                 fail_if(Builtin::IllegalArgumentException, linker, code);
                 let buffer = nio::Layout::load(linker)?;
                 buffer.require_writable(2, linker, code);
+                super::constraints::check(class, 0, true, 12, linker, code)?;
+                locals.extend(super::constraints::LOCALS);
                 super::matcher::snapshot(class, 0, SNI_MATCHERS, HANDSHAKE_MATCHERS, code);
                 super::matcher::snapshot(class, 0, ALPN_SELECTOR, HANDSHAKE_SELECTOR, code);
                 native(class, code);
@@ -461,6 +469,7 @@ impl Op {
                     W::LocalSet(4),
                     W::LocalSet(3),
                 ]);
+                super::constraints::peer_key(class, linker, code)?;
                 Connection::Engine.refresh(
                     0,
                     HandshakeLocals {
@@ -630,7 +639,10 @@ fn finish_engine<R: Read + Seek>(
     field(context, jca::SSL_CONTEXT_TRUST, receiver, code);
     code.extend([W::I32Const(super::DEFAULT_TLS_PACKET_SIZE), W::I32Const(0)]);
     code.extend((0..3).map(|_| W::RefNull(RefType::EQREF.heap_type)));
-    code.extend([W::I32Const(1), W::StructNew(instance(SslEngineImpl, linker))]);
+    code.extend([
+        W::I32Const(1),
+        W::StructNew(instance(SslEngineImpl, linker)),
+    ]);
 }
 
 pub(in crate::wasm::bytecode) fn http_engine<R: Read + Seek>(
@@ -653,12 +665,43 @@ pub(in crate::wasm::bytecode) fn http_engine<R: Read + Seek>(
     Ok(())
 }
 
+// The host has attached the live HTTP engine handle before invoking this callback.
+pub(in crate::wasm::bytecode) fn http_constraints<R: Read + Seek>(
+    client: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    use crate::wasm::archive_runtime::http_layout::CLIENT_SSL_PARAMETERS;
+    let engine = instance(SslEngineImpl, linker);
+    let params = instance(SslParameters, linker);
+    field(client, CLIENT_SSL_PARAMETERS, 1, code);
+    code.extend([W::LocalSet(2), W::LocalGet(0), cast(engine)]);
+    field(params, jca::PARAMETERS_CONSTRAINTS as u32, 2, code);
+    code.push(W::StructSet {
+        struct_type_index: engine,
+        field_index: super::ENGINE_SECURITY,
+    });
+    super::constraints::check(engine, 0, true, 3, linker, code)?;
+    let mut locals = vec![PAYLOAD];
+    locals.extend(super::constraints::LOCALS);
+    Ok(locals)
+}
+
 pub(in crate::wasm::bytecode) fn http_tls_task<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
     const TASK: u32 = 1;
     const ERROR: u32 = 2;
+    let engine = instance(SslEngineImpl, linker);
+    native(engine, code);
+    code.extend([
+        W::I32Const(jca::ENGINE_HAS_PEER_KEY),
+        W::Call(linker.import(Import::TlsEngineControl)),
+        W::If(BlockType::Empty),
+    ]);
+    super::constraints::decide_peer_key(engine, None, 3, linker, code)?;
+    code.extend([W::Drop, W::Return, W::End]);
     let delegated = super::virtual_call(
         Builtin::Crypto(SslEngine),
         "getDelegatedTask",
@@ -677,7 +720,7 @@ pub(in crate::wasm::bytecode) fn http_tls_task<R: Read + Seek>(
         W::Call(super::matcher::run_method(linker)?),
     ]);
     super::matcher::throw_failure(TASK, ERROR, linker, code);
-    Ok(vec![PAYLOAD, PAYLOAD])
+    Ok(vec![PAYLOAD, PAYLOAD, EXTERN])
 }
 
 const ARRAY: RefType = RefType {

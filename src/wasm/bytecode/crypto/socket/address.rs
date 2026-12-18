@@ -200,3 +200,172 @@ pub(super) fn check_port<R: Read + Seek>(
     code.push(W::End);
     Ok(())
 }
+
+// A resolved endpoint compares only the address bytes and port. Comparing
+// unresolved names must never cause a lookup, even for a numeric host.
+pub(super) fn equals<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let names = virtual_call(
+        Builtin::String,
+        "equalsIgnoreCase",
+        "(Ljava/lang/String;)Z",
+        linker,
+    )?;
+    let addresses = virtual_call(INET, "equals", "(Ljava/lang/Object;)Z", linker)?;
+    code.extend([
+        W::LocalGet(1),
+        W::RefTestNonNull(HeapType::Concrete(class)),
+        W::I32Eqz,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, PORT, 0, code);
+    field(class, PORT, 1, code);
+    code.extend([
+        W::I32Ne,
+        W::If(BlockType::Empty),
+        W::I32Const(0),
+        W::Return,
+        W::End,
+    ]);
+    field(class, INET_ADDRESS, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+    field(class, INET_ADDRESS, 1, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+    field(class, HOST, 0, code);
+    field(class, HOST, 1, code);
+    code.extend([W::Call(names), W::Else, W::I32Const(0), W::End, W::Else]);
+    field(class, INET_ADDRESS, 0, code);
+    field(class, INET_ADDRESS, 1, code);
+    code.extend([W::Call(addresses), W::End]);
+    Ok(())
+}
+
+pub(super) fn hash<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, INET_ADDRESS, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Result(ValType::I32))]);
+    field(class, HOST, 0, code);
+    // Earlier releases use the default locale, observable for Turkish I.
+    let descriptor = if linker.classes.target_release() >= 21 {
+        let root = linker.object_constant(
+            Builtin::Collections(crate::wasm::bytecode::collections::Class::Locale),
+            "ROOT",
+        );
+        code.extend([
+            W::Call(linker.initialize(root.owner)),
+            W::GlobalGet(root.index),
+        ]);
+        "(Ljava/util/Locale;)Ljava/lang/String;"
+    } else {
+        STRING
+    };
+    code.extend([
+        W::Call(virtual_call(
+            Builtin::String,
+            "toLowerCase",
+            descriptor,
+            linker,
+        )?),
+        W::Call(virtual_call(Builtin::String, "hashCode", "()I", linker)?),
+        W::Else,
+    ]);
+    field(class, INET_ADDRESS, 0, code);
+    code.extend([
+        W::Call(virtual_call(INET, "hashCode", "()I", linker)?),
+        W::End,
+    ]);
+    field(class, PORT, 0, code);
+    code.push(W::I32Add);
+    Ok(())
+}
+
+pub(super) fn text<R: Read + Seek>(
+    class: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let integer = static_call(
+        class,
+        Builtin::Wrapper(crate::wasm::bytecode::boxing::Primitive::Int),
+        "toString",
+        "(I)Ljava/lang/String;",
+        linker,
+    )?;
+    let render = virtual_call(INET, "toString", STRING, linker)?;
+    let modern = linker.classes.target_release() >= 17;
+    field(class, INET_ADDRESS, 0, code);
+    code.extend([
+        W::LocalTee(1),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+    ]);
+    field(class, HOST, 0, code);
+    if modern {
+        code.extend([
+            W::Call(word("/<unresolved>", linker)),
+            W::Call(linker.concatenate_strings(2)),
+        ]);
+    }
+    code.extend([W::Else, W::LocalGet(1), W::Call(render)]);
+    if modern {
+        // Preserve the cached hostname and scope suffix in Inet6Address.toString().
+        let ipv6 = linker
+            .classes
+            .load_builtin(Builtin::Http(http::Class::Inet6Address));
+        let slash = virtual_call(Builtin::String, "lastIndexOf", "(I)I", linker)?;
+        let prefix = virtual_call(
+            Builtin::String,
+            "substring",
+            "(II)Ljava/lang/String;",
+            linker,
+        )?;
+        let suffix = virtual_call(
+            Builtin::String,
+            "substring",
+            "(I)Ljava/lang/String;",
+            linker,
+        )?;
+        code.extend([
+            W::LocalSet(2),
+            W::LocalGet(1),
+            W::RefTestNonNull(HeapType::Concrete(ipv6)),
+            W::If(BlockType::Result(PAYLOAD)),
+            W::LocalGet(2),
+            W::I32Const(47),
+            W::Call(slash),
+            W::I32Const(1),
+            W::I32Add,
+            W::LocalSet(3),
+            W::LocalGet(2),
+            W::I32Const(0),
+            W::LocalGet(3),
+            W::Call(prefix),
+            W::Call(word("[", linker)),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(suffix),
+            W::Call(word("]", linker)),
+            W::Call(linker.concatenate_strings(4)),
+            W::Else,
+            W::LocalGet(2),
+            W::End,
+        ]);
+    }
+    code.extend([W::End, W::Call(word(":", linker))]);
+    field(class, PORT, 0, code);
+    code.extend([W::Call(integer), W::Call(linker.concatenate_strings(3))]);
+    Ok(if modern {
+        vec![PAYLOAD, PAYLOAD, ValType::I32]
+    } else {
+        vec![PAYLOAD]
+    })
+}

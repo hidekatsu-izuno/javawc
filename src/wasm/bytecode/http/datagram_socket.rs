@@ -1,4 +1,5 @@
 //! Datagram sockets keep address snapshots after close, with live I/O in Datagrams.
+mod custom;
 use super::{
     Class,
     Class::{DatagramSocket, MulticastSocket},
@@ -12,7 +13,7 @@ use crate::wasm::{
         collections,
         crypto::Class as Net,
         documents::{self, virtual_call},
-        exceptions::{Builtin, PAYLOAD},
+        exceptions::{self, Builtin, PAYLOAD},
         instant::static_call,
         link::{Linker, NULL_REF},
     },
@@ -31,7 +32,9 @@ const TIMEOUT: u32 = 5;
 const INTERFACE: u32 = 6;
 const INTERFACE_ADDRESS: u32 = 7;
 const NETWORK: Builtin = Builtin::Http(Class::NetworkInterface);
-pub(super) const FIELDS: &[ValType] = &[I32, PAYLOAD, I32, PAYLOAD, I32, I32, PAYLOAD, PAYLOAD];
+pub(super) const FIELDS: &[ValType] = &[
+    I32, PAYLOAD, I32, PAYLOAD, I32, I32, PAYLOAD, PAYLOAD, PAYLOAD, I32, I32,
+];
 const SOCKET: Builtin = Builtin::Http(DatagramSocket);
 const INET: Builtin = Builtin::Http(Class::InetAddress);
 const ISA: Builtin = Builtin::Crypto(Net::InetSocketAddress);
@@ -44,6 +47,8 @@ const SEND: &str = "(Ljava/net/DatagramPacket;)V";
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
+    Direct,
+    Factory,
     Init(bool, u32),
     Endpoint(bool, bool),
     Disconnect,
@@ -56,6 +61,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Socket(bool),
     Channel,
     Transfer(bool),
+    SendWithTtl,
     Option(i32, i32, bool),
     Group(bool, bool, bool),
     Timeout(bool),
@@ -65,6 +71,8 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
     [pub(super) fn] class,name,descriptor=>Self;
+    (DatagramSocket,"<init>","(Ljava/net/DatagramSocketImpl;)V")=>Self::Direct,
+    (DatagramSocket,"setDatagramSocketImplFactory","(Ljava/net/DatagramSocketImplFactory;)V")=>Self::Factory,
     (DatagramSocket|MulticastSocket,"<init>","()V")=>Self::Init(class==MulticastSocket,0),
     (DatagramSocket|MulticastSocket,"<init>","(I)V")=>Self::Init(class==MulticastSocket,1),
     (DatagramSocket,"<init>","(ILjava/net/InetAddress;)V")=>Self::Init(false,2),
@@ -96,6 +104,7 @@ impl Method {
     (MulticastSocket,"setInterface","(Ljava/net/InetAddress;)V")=>Self::Interface(true,true),
     (MulticastSocket,"getNetworkInterface","()Ljava/net/NetworkInterface;")=>Self::Interface(false,false),
     (MulticastSocket,"getInterface",ADDRESS)=>Self::Interface(false,true),
+    (MulticastSocket,"send","(Ljava/net/DatagramPacket;B)V")=>Self::SendWithTtl,
     (MulticastSocket,"setTimeToLive","(I)V")=>Self::Option(0,33,true),
     (MulticastSocket,"getTimeToLive","()I")=>Self::Option(0,33,false),
     (MulticastSocket,"setTTL","(B)V")=>Self::Option(0,-33,true),
@@ -122,7 +131,14 @@ impl Method {
     ) -> Result<Vec<ValType>> {
         let ty = l.classes.load_builtin(SOCKET);
         let mut locals = vec![];
+        custom::before(self, ty, l, c)?;
         match self {
+            Self::Factory => custom::register(l, c),
+            Self::Direct => {
+                nonnull(1, l, c);
+                assign(ty, custom::SLOT, W::LocalGet(1), c);
+                assign(ty, REMOTE, W::I32Const(-1), c);
+            }
             Self::Init(multi, kind) => {
                 let tmp = match kind {
                     0 => 1,
@@ -137,6 +153,7 @@ impl Method {
                 if kind == 3 {
                     check_socket(1, true, l, c)?;
                 }
+                custom::init(ty, multi, kind, tmp, l, c)?;
                 c.extend([
                     W::I32Const(multi as i32),
                     W::Call(l.import(Import::DatagramOpen)),
@@ -209,6 +226,9 @@ impl Method {
                     ]);
                 }
                 if matches!(self, Self::Address(_)) {
+                    if local {
+                        locals.push(PAYLOAD);
+                    }
                     c.extend(get(ty, addr, 0));
                 } else if matches!(self, Self::Port(_)) {
                     c.extend(get(ty, port, 0));
@@ -224,8 +244,17 @@ impl Method {
                         W::StructNewDefault(a),
                         W::LocalTee(1),
                     ]);
-                    c.extend(get(ty, addr, 0));
-                    c.extend(get(ty, port, 0));
+                    if local {
+                        c.extend([
+                            W::LocalGet(0),
+                            W::Call(virtual_call(SOCKET, "getLocalAddress", ADDRESS, l)?),
+                            W::LocalGet(0),
+                            W::Call(virtual_call(SOCKET, "getLocalPort", "()I", l)?),
+                        ]);
+                    } else {
+                        c.extend(get(ty, addr, 0));
+                        c.extend(get(ty, port, 0));
+                    }
                     c.extend([W::Call(init), W::LocalGet(1), W::End]);
                     locals.push(PAYLOAD);
                 }
@@ -342,6 +371,10 @@ impl Method {
                     }
                     c.push(W::End);
                 }
+                if !connect {
+                    locals.push(PAYLOAD);
+                }
+                custom::endpoint(ty, connect, tmp, l, c)?;
                 c.extend(get(ty, FD, 0));
                 c.push(W::I32Const(connect as i32));
                 raw(tmp + 1, l, c)?;
@@ -386,24 +419,7 @@ impl Method {
                     } else {
                         c.extend([W::LocalGet(1), W::LocalSet(2)]);
                     }
-                    c.extend([
-                        W::LocalGet(2),
-                        W::Call(virtual_call(NETWORK, "getIndex", "()I", l)?),
-                        W::LocalSet(3),
-                    ]);
-                    control(ty, -3, 0, W::LocalGet(3), l, c);
-                    reject(ERROR, l, c);
-                    assign(ty, INTERFACE, W::LocalGet(2), c);
-                    assign(
-                        ty,
-                        INTERFACE_ADDRESS,
-                        if address {
-                            W::LocalGet(1)
-                        } else {
-                            W::RefNull(NULL_REF)
-                        },
-                        c,
-                    );
+                    set_interface(ty, address, l, c)?;
                     locals.extend([PAYLOAD, I32]);
                 } else {
                     if address {
@@ -420,39 +436,11 @@ impl Method {
                     }
                     c.extend(get(ty, INTERFACE, 0));
                     c.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
-                    let interface = l.builtin_instance(NETWORK);
-                    let addresses = l.classes.load("[Ljava/net/InetAddress;")?;
-                    let bindings = l.classes.load("[Ljava/net/InterfaceAddress;")?;
-                    let children = l.classes.load("[Ljava/net/NetworkInterface;")?;
-                    let bytes = l.classes.load("[B")?;
-                    c.extend([
-                        W::Call(crate::wasm::bytecode::concat::word("0.0.0.0", l)),
-                        W::RefNull(NULL_REF),
-                        W::I32Const(0),
-                        W::I32Const(4),
-                        W::ArrayNewDefault(bytes),
-                        W::Call(static_call(
-                            class,
-                            INET,
-                            "getByAddress",
-                            "([B)Ljava/net/InetAddress;",
-                            l,
-                        )?),
-                        W::ArrayNewFixed {
-                            array_type_index: addresses,
-                            array_size: 1,
-                        },
-                        W::I32Const(0),
-                        W::ArrayNewDefault(bindings),
-                        W::I32Const(0),
-                        W::ArrayNewDefault(children),
-                        W::RefNull(NULL_REF),
-                        W::I32Const(0),
-                        W::StructNew(interface),
-                        W::LocalSet(1),
-                        W::End,
-                    ]);
+                    default_interface(class, false, l, c)?;
+                    c.extend([W::LocalSet(1), W::End]);
                     if address {
+                        let interface = l.builtin_instance(NETWORK);
+                        let addresses = l.classes.load("[Ljava/net/InetAddress;")?;
                         c.extend(get(
                             interface,
                             crate::wasm::archive_runtime::network_interface::ADDRESSES,
@@ -464,6 +452,42 @@ impl Method {
                     }
                     locals.push(PAYLOAD);
                 }
+            }
+            Self::SendWithTtl => {
+                closed(ty, c);
+                reject(ERROR, l, c);
+                let multi = Builtin::Http(MulticastSocket);
+                locals.extend([I32, PAYLOAD]);
+                c.extend([
+                    W::LocalGet(0),
+                    W::Call(virtual_call(multi, "getTimeToLive", "()I", l)?),
+                    W::LocalSet(3),
+                ]);
+                exceptions::open_catch(c);
+                c.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(2),
+                    W::Call(virtual_call(multi, "setTTL", "(B)V", l)?),
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(SOCKET, "send", SEND, l)?),
+                    W::RefNull(NULL_REF),
+                    W::Br(1),
+                ]);
+                exceptions::close_catch(c);
+                c.extend([
+                    W::LocalSet(4),
+                    W::LocalGet(0),
+                    W::LocalGet(3),
+                    W::Call(virtual_call(multi, "setTimeToLive", "(I)V", l)?),
+                    W::LocalGet(4),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(BlockType::Empty),
+                    W::LocalGet(4),
+                    W::Throw(exceptions::TAG),
+                    W::End,
+                ]);
             }
             Self::Transfer(receive) => return transfer(class, ty, receive, l, c),
             Self::Group(join, legacy, _) => {
@@ -533,6 +557,78 @@ fn closed(ty: u32, c: &mut Vec<W<'static>>) {
     c.extend(get(ty, FD, 0));
     c.extend([W::I32Const(0), W::I32LtS]);
 }
+// Java 11's typed getter exposes the native placeholder. The legacy
+// getter wraps the wildcard address in a named interface with index 0.
+fn default_interface<R: Read + Seek>(
+    class: u32,
+    typed: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let interface = l.builtin_instance(NETWORK);
+    let addresses = l.classes.load("[Ljava/net/InetAddress;")?;
+    let bindings = l.classes.load("[Ljava/net/InterfaceAddress;")?;
+    let children = l.classes.load("[Ljava/net/NetworkInterface;")?;
+    let bytes = l.classes.load("[B")?;
+    c.extend([
+        W::Call(crate::wasm::bytecode::concat::word(
+            if typed { "" } else { "0.0.0.0" },
+            l,
+        )),
+        W::RefNull(NULL_REF),
+        W::I32Const(if typed { -1 } else { 0 }),
+        W::I32Const(4),
+        W::ArrayNewDefault(bytes),
+        W::Call(static_call(
+            class,
+            INET,
+            "getByAddress",
+            "([B)Ljava/net/InetAddress;",
+            l,
+        )?),
+        W::ArrayNewFixed {
+            array_type_index: addresses,
+            array_size: 1,
+        },
+        W::I32Const(0),
+        W::ArrayNewDefault(bindings),
+        W::I32Const(0),
+        W::ArrayNewDefault(children),
+        W::RefNull(NULL_REF),
+        W::I32Const(0),
+        W::StructNew(interface),
+    ]);
+    Ok(())
+}
+
+// Both setter paths put the selected interface in local 2.
+fn set_interface<R: Read + Seek>(
+    ty: u32,
+    address: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    c.extend([
+        W::LocalGet(2),
+        W::Call(virtual_call(NETWORK, "getIndex", "()I", l)?),
+        W::LocalSet(3),
+    ]);
+    control(ty, -3, 0, W::LocalGet(3), l, c);
+    reject(ERROR, l, c);
+    assign(ty, INTERFACE, W::LocalGet(2), c);
+    assign(
+        ty,
+        INTERFACE_ADDRESS,
+        if address {
+            W::LocalGet(1)
+        } else {
+            W::RefNull(NULL_REF)
+        },
+        c,
+    );
+    Ok(())
+}
+
 fn control<R: Read + Seek>(
     ty: u32,
     level: i32,
@@ -688,6 +784,7 @@ fn transfer<R: Read + Seek>(
         c.extend(get(p, packet::ADDRESS, 1));
         c.push(W::LocalSet(5));
     }
+    custom::transfer(ty, receive, l, c)?;
     c.extend(get(ty, PORT, 0));
     c.extend([
         W::I32Eqz,
@@ -790,16 +887,64 @@ fn options<R: Read + Seek>(
         None
     };
     c.push(W::Call(l.initialize(owner)));
+    // Before the Java 15 datagram implementation change, multicast options
+    // were only available on MulticastSocket.
+    let legacy = l.classes.target_release() < 15;
+    let multi = Builtin::Http(MulticastSocket);
+    if legacy {
+        let multicast = l.classes.load_builtin(multi);
+        c.extend([
+            W::LocalGet(0),
+            W::RefTestNonNull(HeapType::Concrete(multicast)),
+            W::If(BlockType::Empty),
+        ]);
+    }
+    let interface = l.object_constant(OPTION_OWNER, "IP_MULTICAST_IF").index;
+    c.extend([W::LocalGet(1), W::GlobalGet(interface)]);
+    if let Some(add) = add {
+        c.extend([W::Call(add), W::Drop]);
+    } else {
+        c.extend([W::RefEq, W::If(BlockType::Empty)]);
+        closed(ty, c);
+        reject(ERROR, l, c);
+        if set == Some(true) {
+            let network = l.classes.load_builtin(NETWORK);
+            c.extend([
+                W::LocalGet(2),
+                W::RefTestNonNull(HeapType::Concrete(network)),
+                W::I32Eqz,
+            ]);
+            reject(ARG, l, c);
+            set_interface(ty, false, l, c)?;
+            c.push(W::LocalGet(0));
+        } else if legacy {
+            c.extend(get(ty, INTERFACE, 0));
+            c.extend([W::RefIsNull, W::If(BlockType::Result(PAYLOAD))]);
+            default_interface(class, true, l, c)?;
+            c.push(W::Else);
+            c.extend(get(ty, INTERFACE, 0));
+            c.push(W::End);
+        } else {
+            c.extend(get(ty, INTERFACE, 0));
+        }
+        c.extend([W::Return, W::End]);
+    }
     for (name, level, key, boolean) in [
+        ("IP_MULTICAST_TTL", 0, 33, false),
+        ("IP_MULTICAST_LOOP", 0, 34, true),
         ("SO_RCVBUF", 1, 8, false),
         ("SO_SNDBUF", 1, 7, false),
         ("SO_REUSEADDR", 1, 2, true),
         ("SO_BROADCAST", 1, 6, true),
         ("IP_TOS", 0, 1, false),
-        ("IP_MULTICAST_TTL", 0, 33, false),
-        ("IP_MULTICAST_LOOP", 0, 34, true),
         ("SO_REUSEPORT", 1, 15, true),
     ] {
+        if legacy && name == "SO_RCVBUF" {
+            c.push(W::End);
+        }
+        if legacy && name == "SO_BROADCAST" && add.is_some() {
+            continue;
+        }
         let field = l.object_constant(OPTION_OWNER, name).index;
         c.extend([W::LocalGet(1), W::GlobalGet(field)]);
         if let Some(add) = add {
@@ -823,6 +968,9 @@ fn options<R: Read + Seek>(
             ]);
             reject(ARG, l, c);
             c.extend(get(wrapper, 0, 2));
+            if legacy && key == 34 {
+                c.push(W::I32Eqz);
+            }
             c.push(W::LocalSet(status));
             if !boolean {
                 c.push(W::LocalGet(status));
@@ -842,7 +990,11 @@ fn options<R: Read + Seek>(
         if set == Some(true) {
             c.push(W::LocalGet(0));
         } else {
-            c.extend([W::LocalGet(status), W::Call(l.wrapper_factory(primitive))]);
+            c.push(W::LocalGet(status));
+            if legacy && key == 34 {
+                c.push(W::I32Eqz);
+            }
+            c.push(W::Call(l.wrapper_factory(primitive)));
         }
         c.extend([W::Return, W::End]);
     }

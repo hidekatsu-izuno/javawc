@@ -10,10 +10,15 @@ import javax.security.auth.Subject;
 
 @SuppressWarnings({"deprecation", "removal"})
 public class JmxRmiServerProbe {
+    static final class Stub implements RMIServer, Serializable {
+        public String getVersion() { return "local"; }
+        public RMIConnection newClient(Object credentials) { return null; }
+    }
+
     static final class Local extends RMIServerImpl {
         int closed;
         Local() { super(null); }
-        public Remote toStub() { return this; }
+        public Remote toStub() { return new Stub(); }
         protected String getProtocol() { return "local"; }
         protected void export() {}
         protected RMIConnection makeClient(String id, Subject subject) {
@@ -46,6 +51,7 @@ public class JmxRmiServerProbe {
         public void readExternal(ObjectInput in) {}
     }
 
+    @SuppressWarnings({"unchecked", "rawtypes"})
     public static void main(String[] args) throws Exception {
         Local local = new Local();
         try { local.newClient(null); }
@@ -73,14 +79,52 @@ public class JmxRmiServerProbe {
         try { new RMIJRMPServerImpl(-1, null, null, null); }
         catch (IllegalArgumentException e) { System.out.println("bad port"); }
         JMXServiceURL url = new JMXServiceURL("service:jmx:rmi://localhost:9999");
+        for (Object key : new Object[] {42, null}) {
+            Map invalid = new java.util.HashMap();
+            invalid.put(key, "bad");
+            try { new RMIConnectorServer(url, invalid); }
+            catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+        }
         RMIConnectorServer connector = new RMIConnectorServer(url, Map.of("probe.key", "value"), server);
         System.out.println(connector.getMBeanServer() == server);
         System.out.println(connector.getAttributes().get("probe.key"));
+        Map<String, Object> raw = new java.util.HashMap<>();
+        raw.put("bad", new Object());
+        raw.put("nested", new Object[]{new Object()});
+        raw.put("number", 7);
+        raw.put("null", null);
+        Map<String, ?> filtered = new RMIConnectorServer(url, raw).getAttributes();
+        System.out.println(filtered.containsKey("bad") + "/" + filtered.containsKey("nested")
+                + "/" + filtered.get("number") + "/" + filtered.containsKey("null") + "/" + raw.size());
+        try { new RMIConnectorServer(url, Map.of("jmx.remote.x.hidden.attributes", 1)).getAttributes(); }
+        catch (ClassCastException e) { System.out.println("invalid hidden attributes"); }
+        Map<String, ?> attrs = new RMIConnectorServer(url, Map.of(
+                "jmx.remote.x.hidden.attributes", "secret.*  exact",
+                "secret.key", "hidden", "exact", "hidden", "exact.more", "visible",
+                "java.naming.security.principal", "hidden"), server).getAttributes();
+        System.out.println(attrs.containsKey("secret.key") + "/" + attrs.containsKey("exact")
+                + "/" + attrs.get("exact.more") + "/" + attrs.containsKey("java.naming.security.principal"));
+        Map<String, ?> replaced = new RMIConnectorServer(url, Map.of(
+                "jmx.remote.x.hidden.attributes", "=custom",
+                "custom", "hidden", "jmx.remote.context", "visible"), server).getAttributes();
+        System.out.println(replaced.containsKey("custom") + "/" + replaced.get("jmx.remote.context"));
         System.out.println(connector.getAddress() + "/" + connector.isActive());
         try { connector.toJMXConnector(null); }
         catch (IllegalStateException e) { System.out.println(e.getMessage()); }
         connector.stop();
         connector.stop();
+
+        RMIConnectorServer active = new RMIConnectorServer(url,
+                Map.of("probe.key", "original"), new Local(), server);
+        active.start();
+        try {
+            try { active.toJMXConnector((Map) Map.of(1, "bad")); }
+            catch (IllegalArgumentException e) { System.out.println(e.getMessage()); }
+            System.out.println(active.toJMXConnector(Map.of("probe.key", "override")) != null);
+            System.out.println(active.getAttributes().get("probe.key"));
+        } finally {
+            active.stop();
+        }
 
         Reference ref = new Reference();
         System.out.println(new RMIServerImpl_Stub(ref).getVersion());

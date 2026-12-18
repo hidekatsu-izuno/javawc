@@ -519,7 +519,8 @@ impl Class {
             }
             LazyHandle => &[PAYLOAD, PAYLOAD, I, PAYLOAD],
             HandleView => &[PAYLOAD, I, PAYLOAD],
-            View => &[PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD],
+            // Slot 6 retains the typed view before an implicit @Default.
+            View => &[PAYLOAD, I, I, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             HandleCursor | Cursor => &[PAYLOAD, I, I, PAYLOAD],
         }
     }
@@ -1377,6 +1378,18 @@ impl Method {
             (View, "select") => {
                 nonnull(1, l, c);
                 let extras = l.classes.load("[Ljava/lang/annotation/Annotation;")?;
+                // A subsequent explicit selection replaces an implicit
+                // @Default, but keeps the type restriction of its parent.
+                field(class, 6, 0, c);
+                c.extend([
+                    W::LocalTee(3),
+                    W::RefIsNull,
+                    W::I32Eqz,
+                    W::If(E),
+                    W::LocalGet(3),
+                    W::LocalSet(0),
+                    W::End,
+                ]);
                 let qualifier_only = descriptor.starts_with("([");
                 let literal = descriptor.starts_with("(Ljakarta/enterprise/util/");
                 // Keep the reflected selection type separate from the literal
@@ -1561,7 +1574,49 @@ impl Method {
                     W::LocalGet(11),
                 ]);
                 field(class, 5, 0, c);
-                c.push(W::StructNew(class));
+                c.extend([W::RefNull(super::link::NULL_REF), W::StructNew(class)]);
+                // An injected Instance carries its injection point qualifiers
+                // (including explicit @Any). Only programmatic lookup starts
+                // with an empty history. Apply @Default to that result without
+                // excluding qualified beans from a later select(@Any).
+                c.extend([
+                    W::LocalSet(3),
+                    W::LocalGet(10),
+                    cast(extras),
+                    W::ArrayLen,
+                    W::I32Eqz,
+                    W::If(E),
+                    W::LocalGet(3),
+                ]);
+                super::cdiliteral::emit_constant(
+                    super::cdiliteral::Class::DefaultLiteral,
+                    "INSTANCE",
+                    l,
+                    c,
+                )?;
+                c.extend([
+                    W::ArrayNewFixed {
+                        array_type_index: extras,
+                        array_size: 1,
+                    },
+                    W::Call(virtual_call(
+                        B(Instance),
+                        "select",
+                        "([Ljava/lang/annotation/Annotation;)Ljakarta/enterprise/inject/Instance;",
+                        l,
+                    )?),
+                    W::LocalTee(6),
+                    cast(class),
+                    W::LocalGet(3),
+                    W::StructSet {
+                        struct_type_index: class,
+                        field_index: 6,
+                    },
+                    W::LocalGet(6),
+                    W::Return,
+                    W::End,
+                    W::LocalGet(3),
+                ]);
             }
             _ => unreachable!(),
         }

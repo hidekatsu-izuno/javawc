@@ -14,10 +14,14 @@ mod assignment;
 mod collections;
 mod conditional;
 mod lambda;
+mod scripting;
+mod tag_file;
+mod tld;
 mod xml;
 
 pub(super) fn translate<R: Read + Seek>(
     archive: &mut BinaryArchive<R>,
+    libraries: &super::Libraries,
     deployment: &mut Deployment,
     web: &mut web::Resources,
     classes: &mut BTreeMap<String, Vec<u8>>,
@@ -63,38 +67,24 @@ pub(super) fn translate<R: Read + Seek>(
             pages.entry(path.clone()).or_default().push(index);
         }
     }
+    let mut scripts = scripting::Sources::default();
     let mut beans = None;
+    let mut catalog = tld::Catalog::default();
     for (id, (path, indices)) in pages.into_iter().enumerate() {
         web.files
             .get_mut(&path)
             .with_context(|| format!("missing jsp-file {path}"))?
             .static_file = false;
         let name = format!("javawc/pages/Page{id}");
-        let mut page = Page {
-            charsets: archive_runtime::charsets::registry(archive.target_release()),
+        let mut page = Page::new(
+            archive_runtime::charsets::registry(archive.target_release()),
             web,
-            config: &deployment.jsp_config,
-            libraries: BTreeMap::new(),
-            open: vec![],
-            parts: vec![],
-            stack: vec![],
-            content_type: None,
-            info: None,
-            error_page: None,
-            is_error_page: None,
-            error_context: Default::default(),
-            encoding: None,
-            xml_output: Default::default(),
-            session: true,
-            parameters: Default::default(),
-            invocation: Default::default(),
-            dynamic_page: Default::default(),
-            page_map: Default::default(),
-            ignore_el: false,
-            trim: false,
-            total: 0,
-        };
+            &deployment.jsp_config,
+            &mut catalog,
+            libraries,
+        );
         for group in groups(&deployment.jsp_config, &path) {
+            page.scripts.disabled |= group.properties[3].as_deref() == Some("true");
             page.ignore_el |= group.properties[0].as_deref() == Some("true");
             page.trim |= group.properties[6].as_deref() == Some("true");
             if page.content_type.is_none() {
@@ -120,6 +110,19 @@ pub(super) fn translate<R: Read + Seek>(
                 open.tag
             );
         }
+        let buffer = match page.buffer {
+            Some(size) => size,
+            None => groups(&deployment.jsp_config, &path)
+                .find_map(|g| g.properties[8].as_deref())
+                .map(buffer_size)
+                .transpose()?
+                .unwrap_or(8192),
+        };
+        let auto_flush = page.auto_flush.unwrap_or(true);
+        ensure!(
+            buffer != 0 || auto_flush,
+            "{path}: buffer=none requires autoFlush=true"
+        );
         let mut content = page.content_type.unwrap_or_else(|| "text/html".into());
         if !content.to_ascii_lowercase().contains("charset=") {
             content.push_str(";charset=");
@@ -128,18 +131,25 @@ pub(super) fn translate<R: Read + Seek>(
         if let Some(header) = page.xml_output.header(&content) {
             page.parts.insert(0, Part::Text(header));
         }
+        page.catalog.validate(archive)?;
+        let script_parent = scripts.add(&name, &path, page.scripts, page.session);
         let bytecode = servlet(
             &name,
             archive.target_release(),
             PageSettings {
+                script_parent: script_parent.as_deref(),
                 content_type: &content,
+                buffer,
+                auto_flush,
                 info: page.info.as_deref(),
                 error_page: page.error_page.as_deref(),
                 is_error_page: page.is_error_page.unwrap_or(false),
                 error_context: page.error_context.get(),
                 session: page.session,
                 dynamic_page: page.dynamic_page.get(),
-                page_map: page.page_map.get(),
+                page_map: page.page_map.get() || page.custom_tags,
+                custom_tags: page.custom_tags,
+                classic_tags: &page.catalog.classic,
                 invocation: page.invocation.get(),
             },
             &page.parts,
@@ -153,7 +163,7 @@ pub(super) fn translate<R: Read + Seek>(
             deployment.servlets[i].class = name.replace('/', ".");
         }
     }
-    Ok(())
+    scripts.compile(archive, classes)
 }
 
 fn groups<'a>(
@@ -174,6 +184,7 @@ enum Library {
     Xml,
     Sql,
     Functions,
+    Custom(usize),
 }
 
 impl Library {
@@ -191,8 +202,27 @@ impl Library {
     }
 }
 
+fn buffer_size(value: &str) -> Result<i32> {
+    if value == "none" {
+        return Ok(0);
+    }
+    value
+        .strip_suffix("kb")
+        .and_then(|n| n.trim().parse::<i32>().ok())
+        .filter(|n| *n >= 0)
+        .and_then(|n| n.checked_mul(1024))
+        .context("invalid JSP buffer size")
+}
+
 struct Page<'a> {
+    bean_types: BTreeMap<String, String>,
+    scripts: scripting::Scripts,
+    tag_file: Option<tag_file::Declaration>,
+    tag_jar: Option<&'a super::fragments::Library>,
     libraries: BTreeMap<String, Library>,
+    catalog: &'a mut tld::Catalog,
+    tag_libraries: &'a super::Libraries,
+    custom_tags: bool,
     charsets: &'static archive_runtime::charsets::Registry,
     web: &'a web::Resources,
     config: &'a JspConfig,
@@ -200,6 +230,8 @@ struct Page<'a> {
     parts: Vec<Part>,
     stack: Vec<String>,
     content_type: Option<String>,
+    buffer: Option<i32>,
+    auto_flush: Option<bool>,
     info: Option<String>,
     error_page: Option<String>,
     is_error_page: Option<bool>,
@@ -216,13 +248,63 @@ struct Page<'a> {
     total: usize,
 }
 
-impl Page<'_> {
+impl<'a> Page<'a> {
+    fn new(
+        charsets: &'static archive_runtime::charsets::Registry,
+        web: &'a web::Resources,
+        config: &'a JspConfig,
+        catalog: &'a mut tld::Catalog,
+        tag_libraries: &'a super::Libraries,
+    ) -> Self {
+        Self {
+            bean_types: Default::default(),
+            scripts: Default::default(),
+            tag_file: None,
+            tag_jar: None,
+            charsets,
+            web,
+            config,
+            libraries: BTreeMap::new(),
+            catalog,
+            tag_libraries,
+            custom_tags: false,
+            open: vec![],
+            parts: vec![],
+            stack: vec![],
+            content_type: None,
+            buffer: None,
+            auto_flush: None,
+            info: None,
+            error_page: None,
+            is_error_page: None,
+            error_context: Default::default(),
+            encoding: None,
+            xml_output: Default::default(),
+            session: true,
+            parameters: Default::default(),
+            invocation: Default::default(),
+            dynamic_page: Default::default(),
+            page_map: Default::default(),
+            ignore_el: false,
+            trim: false,
+            total: 0,
+        }
+    }
+
     fn include(&mut self, file: &str, primary: bool) -> Result<()> {
         let mut path = Vec::new();
         if !file.starts_with('/')
             && let Some(parent) = self.stack.last()
         {
-            path.extend(parent[1..].split('/'));
+            let parent = if self.tag_jar.is_some() {
+                parent
+                    .split_once("!/")
+                    .map(|(_, name)| name)
+                    .unwrap_or(&parent[1..])
+            } else {
+                &parent[1..]
+            };
+            path.extend(parent.split('/'));
             path.pop();
         }
         for segment in file.split('/') {
@@ -238,27 +320,52 @@ impl Page<'_> {
             }
         }
         let path = format!("/{}", path.join("/"));
-        ensure!(!self.stack.contains(&path), "cyclic JSP include {path}");
-        ensure!(self.stack.len() < 64, "too many nested includes at {path}");
-        let file = self
-            .web
-            .files
-            .get(&path)
-            .with_context(|| format!("missing JSP resource {path}"))?;
-        self.total += file.bytes.len() + 1;
+        let source = if let Some(jar) = self.tag_jar {
+            format!("/{}!{path}", jar.path)
+        } else {
+            path.clone()
+        };
+        ensure!(!self.stack.contains(&source), "cyclic JSP include {source}");
+        ensure!(
+            self.stack.len() < 64,
+            "too many nested includes at {source}"
+        );
+        let bytes: &[u8] = if let Some(jar) = self.tag_jar {
+            ensure!(
+                path.starts_with("/META-INF/tags/")
+                    && super::fragments::web_resource_path(&path[1..]),
+                "invalid tag file include {source}"
+            );
+            let entries = &jar.archive.resources;
+            entries
+                .binary_search_by(|entry| entry.path.as_str().cmp(&path[1..]))
+                .ok()
+                .map(|index| entries[index].bytes.as_slice())
+        } else {
+            self.web.files.get(&path).map(|file| &file.bytes[..])
+        }
+        .with_context(|| format!("missing JSP resource {source}"))?;
+        self.total += bytes.len() + 1;
         ensure!(
             self.total <= 16 * 1024 * 1024,
             "expanded JSP exceeds 16 MiB: {path}"
         );
         let xml = path.ends_with(".jspx")
+            || path.ends_with(".tagx")
             || groups(self.config, &path).any(|g| g.properties[4].as_deref() == Some("true"));
         let default = groups(self.config, &path).find_map(|g| g.properties[2].as_deref());
-        let raw = String::from_utf8_lossy(&file.bytes);
+        let raw = String::from_utf8_lossy(bytes);
         let encoding = raw
             .split("<%@")
             .skip(1)
             .filter_map(|s| s.split_once("%>"))
-            .filter_map(|(s, _)| s.trim().strip_prefix("page"))
+            .filter_map(|(s, _)| {
+                s.trim().strip_prefix(if self.tag_file.is_some() {
+                    "tag"
+                } else {
+                    "page"
+                })
+            })
             .filter_map(|s| attributes(s).ok())
             .find_map(|attrs| {
                 attrs.get("pageEncoding").copied().or_else(|| {
@@ -269,7 +376,7 @@ impl Page<'_> {
                 })
             })
             .or(default)
-            .unwrap_or(if xml || file.bytes.starts_with(&[239, 187, 191]) {
+            .unwrap_or(if xml || bytes.starts_with(&[239, 187, 191]) {
                 "UTF-8"
             } else {
                 "ISO-8859-1"
@@ -279,27 +386,27 @@ impl Page<'_> {
             std::borrow::Cow::Owned(
                 codec
                     .decoder()
-                    .decode_text(&file.bytes, true)
+                    .decode_text(bytes, true)
                     .with_context(invalid)?,
             )
         } else if let Some(codec) = self.charsets.single_byte(encoding) {
             let table = codec.mapping();
             std::borrow::Cow::Owned(
-                file.bytes
+                bytes
                     .iter()
                     .map(|&b| table.decode(b).and_then(|u| char::from_u32(u as u32)))
                     .collect::<Option<String>>()
                     .with_context(invalid)?,
             )
         } else if self.charsets.canonical(encoding) == Some("ISO-8859-1") {
-            std::borrow::Cow::Owned(file.bytes.iter().copied().map(char::from).collect())
+            std::borrow::Cow::Owned(bytes.iter().copied().map(char::from).collect())
         } else if self.charsets.canonical(encoding) == Some("US-ASCII") {
-            ensure!(file.bytes.is_ascii(), "{}", invalid());
-            std::str::from_utf8(&file.bytes)?.into()
+            ensure!(bytes.is_ascii(), "{}", invalid());
+            std::str::from_utf8(bytes)?.into()
         } else {
             let charset = encoding_rs::Encoding::for_label(encoding.as_bytes())
                 .with_context(|| format!("{path}: unknown page encoding {encoding}"))?;
-            let (text, _, errors) = charset.decode(&file.bytes);
+            let (text, _, errors) = charset.decode(bytes);
             ensure!(!errors, "{}", invalid());
             text
         };
@@ -307,7 +414,7 @@ impl Page<'_> {
         if primary {
             self.encoding = Some(encoding.to_owned());
         }
-        self.stack.push(path.clone());
+        self.stack.push(source);
         if xml {
             self.xml(&text, &path, primary)?;
         } else {
@@ -366,8 +473,19 @@ impl Page<'_> {
                 if let Some((prefix, body)) = self.tag(rest) {
                     return self.library_tag(prefix, body, rest.starts_with("</"), path, line);
                 }
-                if rest.starts_with("<%") {
-                    bail!("unsupported JSP scripting or action");
+                if let Some(body) = rest.strip_prefix("<%") {
+                    let (body, tail) = body
+                        .split_once("%>")
+                        .context("unclosed JSP scripting element")?;
+                    let (kind, body) = if let Some(text) = body.strip_prefix('!') {
+                        ("declaration", text)
+                    } else if let Some(text) = body.strip_prefix('=') {
+                        ("expression", text)
+                    } else {
+                        ("scriptlet", body)
+                    };
+                    self.script(kind, &body.replace("%\\>", "%>"))?;
+                    return Ok(tail);
                 }
                 let end = rest
                     .match_indices('<')
@@ -392,7 +510,7 @@ impl Page<'_> {
 
     fn taglib(&mut self, attrs: BTreeMap<&str, &str>) -> Result<()> {
         let prefix = *attrs.get("prefix").context("missing taglib prefix")?;
-        let uri = *attrs.get("uri").context("missing taglib URI")?;
+        let uri = attrs.get("uri");
         ensure!(
             attrs.len() == 2
                 && super::super::java_identifier(prefix)
@@ -402,8 +520,14 @@ impl Page<'_> {
                 ),
             "invalid taglib prefix or attributes"
         );
-        let library =
-            Library::from_uri(uri).with_context(|| format!("unsupported taglib URI {uri}"))?;
+        let library = if let Some(uri) = uri {
+            self.library(uri)?
+                .with_context(|| format!("unsupported taglib URI {uri}"))?
+        } else if let Some(dir) = attrs.get("tagdir") {
+            self.directory(dir)?
+        } else {
+            bail!("missing taglib URI")
+        };
         ensure!(
             self.libraries
                 .insert(prefix.into(), library)
@@ -599,18 +723,24 @@ impl Page<'_> {
             return self.collection(body, false, depth + 1);
         }
         if let Some((prefix, call)) = expr.split_once(':')
-            && self.libraries.get(prefix) == Some(&Library::Functions)
+            && let Some(lib @ (Library::Functions | Library::Custom(_))) =
+                self.libraries.get(prefix)
         {
             let (name, body) = call
                 .strip_suffix(')')
                 .and_then(|s| s.split_once('('))
                 .context("invalid JSTL function call")?;
             let fields = self.fields(body, false)?;
-            ensure!(fields.len() <= 3, "too many JSTL function arguments");
+            if *lib == Library::Functions {
+                ensure!(fields.len() <= 3, "too many JSTL function arguments");
+            }
             let args = fields
                 .into_iter()
                 .map(|(_, arg)| self.argument(arg, depth + 1))
                 .collect::<Result<Vec<_>>>()?;
+            if let Library::Custom(id) = lib {
+                return self.catalog.call(*id, name.trim_end(), args);
+            }
             return Value::function(name.trim_end(), args);
         }
         if expr == "pageContext" {
@@ -707,7 +837,7 @@ impl Page<'_> {
             self.libraries[prefix],
             name.clone(),
             kind,
-            attributes(attrs)?,
+            ordered_attributes(attrs)?,
             path,
             line,
         )?;
@@ -732,9 +862,28 @@ impl Page<'_> {
             ensure!(attrs.len() == 1, "invalid include directive");
             return self.include(attrs.get("file").context("missing include file")?, false);
         }
+        if self.tag_file.is_some() {
+            return self.file_directive(kind, attrs);
+        }
         ensure!(kind == "page", "unsupported JSP directive {kind}");
         for (name, value) in attrs {
             match name {
+                "buffer" => {
+                    let size = buffer_size(value)?;
+                    ensure!(
+                        self.buffer.is_none_or(|old| old == size),
+                        "conflicting JSP buffer"
+                    );
+                    self.buffer = Some(size);
+                }
+                "autoFlush" => {
+                    let flag = value.parse::<bool>().context("invalid autoFlush")?;
+                    ensure!(
+                        self.auto_flush.is_none_or(|old| old == flag),
+                        "conflicting autoFlush"
+                    );
+                    self.auto_flush = Some(flag);
+                }
                 "errorPage" => {
                     ensure!(
                         !value.is_empty() && !value.contains("${"),
@@ -760,6 +909,18 @@ impl Page<'_> {
                         "conflicting page info"
                     );
                     self.info = Some(value.into());
+                }
+                "language" if value == "java" => {}
+                "import" => {
+                    for name in value.split(',').map(str::trim) {
+                        ensure!(
+                            name.trim_end_matches(".*")
+                                .split('.')
+                                .all(super::super::java_identifier),
+                            "invalid JSP import {name}"
+                        );
+                        self.scripts.imports.push(name.into());
+                    }
                 }
                 "session" => self.session = value.parse()?,
                 "contentType" => self.content_type = Some(value.into()),

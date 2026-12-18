@@ -1,6 +1,8 @@
 //! Keep encoded bytes and straight-alpha RGBA on the host only for the duration
 //! of one codec call. Java retains the resulting packed pixels in WasmGC.
 mod bmp;
+mod cmyk;
+use javawc::wasm::archive_runtime::image_storage::CMYK8;
 mod gif_codec;
 mod gray_png;
 mod jpeg;
@@ -40,6 +42,7 @@ fn samples(origin: i32, extent: i32, limit: i32, offset: i32, step: i32) -> Opti
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(MODULE, Import::ImageCmyk.name(), cmyk::convert)?;
     reader::link(linker)?;
     jpeg::link(linker)?;
     gray_png::link(linker)?;
@@ -83,47 +86,67 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             {
                 return samples.into_guest(&mut caller, template);
             }
-            let image = if tiff {
-                match tiff::decode(bytes, 0) {
-                    Some(tiff::Decoded::Samples(samples)) => {
-                        return samples.into_guest(&mut caller, template);
+            let jpeg_channels = (format == ImageFormat::Jpeg)
+                .then(|| jpeg::components(bytes))
+                .flatten();
+            let image;
+            let planes;
+            let (rgba, width, height, kind) = if jpeg_channels == Some(4) {
+                let Some((w, h)) = get_image_dimensions(bytes).ok() else {
+                    return Ok((template, 0, 0, -1));
+                };
+                let Some(data) = cmyk::decode(bytes, w, h) else {
+                    return Ok((template, 0, 0, -1));
+                };
+                planes = data;
+                (planes.as_slice(), w, h, CMYK8)
+            } else {
+                let decoded = if tiff {
+                    match tiff::decode(bytes, 0) {
+                        Some(tiff::Decoded::Samples(samples)) => {
+                            return samples.into_guest(&mut caller, template);
+                        }
+                        Some(tiff::Decoded::Color(image)) => Some(image),
+                        None => None,
                     }
-                    Some(tiff::Decoded::Color(image)) => Some(image),
-                    None => None,
+                } else {
+                    get_image_dimensions(bytes)
+                        .ok()
+                        .filter(|&(w, h)| valid_size(w, h))
+                        .and_then(|_| decode_image(bytes).ok())
+                };
+                let Some(decoded) = decoded else {
+                    return Ok((template, 0, 0, -1));
+                };
+                image = decoded;
+                let (width, height) = image.dimensions();
+                let Some(rgba) = image.peek_pixels() else {
+                    return Ok((template, 0, 0, -1));
+                };
+                if image.color_type() != ColorType::Rgba8888
+                    || !valid_size(width, height)
+                    || rgba.len() != width as usize * height as usize * 4
+                {
+                    return Ok((template, 0, 0, -1));
                 }
-            } else {
-                get_image_dimensions(bytes)
-                    .ok()
-                    .filter(|&(w, h)| valid_size(w, h))
-                    .and_then(|_| decode_image(bytes).ok())
-            };
-            let Some(image) = image else {
-                return Ok((template, 0, 0, -1));
-            };
-            let (width, height) = image.dimensions();
-            let Some(rgba) = image.peek_pixels() else {
-                return Ok((template, 0, 0, -1));
-            };
-            if image.color_type() != ColorType::Rgba8888
-                || !valid_size(width, height)
-                || rgba.len() != width as usize * height as usize * 4
-            {
-                return Ok((template, 0, 0, -1));
-            }
-            // BufferedImage stores TYPE_3BYTE_BGR and TYPE_4BYTE_ABGR as
-            // packed 0x00RRGGBB and 0xAARRGGBB values, respectively.
-            let kind = if format == ImageFormat::Jpeg && jpeg::components(bytes) == Some(1) {
-                10
-            } else if tiff && image.alpha_type() == AlphaType::Premul {
-                7
-            } else if format == ImageFormat::Wbmp {
-                12 // TYPE_BYTE_BINARY stores palette indices.
-            } else if format == ImageFormat::Png && matches!(bytes.get(24..26), Some([8, 2 | 6])) {
-                reader::png_default(bytes[25], !image.is_opaque(), release == 8)
-            } else if image.is_opaque() {
-                5
-            } else {
-                6
+                // BufferedImage stores TYPE_3BYTE_BGR and TYPE_4BYTE_ABGR as
+                // packed 0x00RRGGBB and 0xAARRGGBB values, respectively.
+                let kind = if jpeg_channels == Some(1) {
+                    10
+                } else if tiff && image.alpha_type() == AlphaType::Premul {
+                    7
+                } else if format == ImageFormat::Wbmp {
+                    12 // TYPE_BYTE_BINARY stores palette indices.
+                } else if format == ImageFormat::Png
+                    && matches!(bytes.get(24..26), Some([8, 2 | 6]))
+                {
+                    reader::png_default(bytes[25], !image.is_opaque(), release == 8)
+                } else if image.is_opaque() {
+                    5
+                } else {
+                    6
+                };
+                (rgba, width, height, kind)
             };
             let ty = template.ty(&caller)?;
             let pre = ArrayRefPre::new(&mut caller, ty);

@@ -2,11 +2,12 @@
 
 pub(in crate::wasm::bytecode) mod access;
 pub(in crate::wasm::bytecode) mod attributes;
+pub(in crate::wasm::bytecode) mod acl;
 mod basic;
 pub(in crate::wasm::bytecode) mod channel;
 mod contents;
 mod defaults;
-mod descriptor;
+pub(in crate::wasm::bytecode) mod descriptor;
 mod directory;
 mod file_input;
 mod file_output;
@@ -65,6 +66,22 @@ pub(in crate::wasm::bytecode) enum Class {
     FileTypeDetector,
     WasiFileSystem,
     WasiProvider,
+    JrtProvider,
+    ZipProvider,
+    JrtSystem,
+    ZipSystem,
+    JrtPath,
+    ZipPath,
+    JrtChannel,
+    ZipChannel,
+    JrtAttributes,
+    ZipAttributes,
+    ZipView,
+    ZipPosixAttributes,
+    ZipPosixView,
+    ZipOwnerView,
+    ZipDirectory,
+    ZipStore,
     UserPrincipal,
     GroupPrincipal,
     PrincipalLookup,
@@ -89,6 +106,11 @@ pub(in crate::wasm::bytecode) enum Class {
     ExtendedCopyOption,
     ExtendedWatchEventModifier,
     SensitivityWatchEventModifier,
+    AclEntry,
+    AclBuilder,
+    AclType,
+    AclPermission,
+    AclFlag,
     PosixPermission,
     PosixPermissions,
     PosixPermissionAttribute,
@@ -145,6 +167,22 @@ impl Class {
         Self::FileTypeDetector,
         Self::WasiFileSystem,
         Self::WasiProvider,
+        Self::JrtProvider,
+        Self::ZipProvider,
+        Self::JrtSystem,
+        Self::ZipSystem,
+        Self::JrtPath,
+        Self::ZipPath,
+        Self::JrtChannel,
+        Self::ZipChannel,
+        Self::JrtAttributes,
+        Self::ZipAttributes,
+        Self::ZipView,
+        Self::ZipPosixAttributes,
+        Self::ZipPosixView,
+        Self::ZipOwnerView,
+        Self::ZipDirectory,
+        Self::ZipStore,
         Self::UserPrincipal,
         Self::GroupPrincipal,
         Self::PrincipalLookup,
@@ -169,6 +207,11 @@ impl Class {
         Self::ExtendedCopyOption,
         Self::ExtendedWatchEventModifier,
         Self::SensitivityWatchEventModifier,
+        Self::AclEntry,
+        Self::AclBuilder,
+        Self::AclType,
+        Self::AclPermission,
+        Self::AclFlag,
         Self::PosixPermission,
         Self::PosixPermissions,
         Self::PosixPermissionAttribute,
@@ -212,6 +255,7 @@ impl Class {
         Self::FileStore(file_store::Kind::StoreAttribute),
         Self::FileStore(file_store::Kind::Basic),
         Self::FileStore(file_store::Kind::Owner),
+        Self::FileStore(file_store::Kind::Acl),
         Self::FileStore(file_store::Kind::Posix),
         Self::FileStore(file_store::Kind::Dos),
         Self::FileStore(file_store::Kind::User),
@@ -357,6 +401,22 @@ impl Class {
             Self::FileTypeDetector => "java/nio/file/spi/FileTypeDetector",
             Self::WasiFileSystem => "javawc/internal/WasiFileSystem",
             Self::WasiProvider => "javawc/internal/WasiFileSystemProvider",
+            Self::JrtProvider => "javawc/internal/JrtProvider",
+            Self::ZipProvider => "javawc/internal/ZipFileSystemProvider",
+            Self::JrtSystem => "javawc/internal/JrtSystem",
+            Self::ZipSystem => "javawc/internal/ZipFileSystem",
+            Self::JrtPath => "javawc/internal/JrtPath",
+            Self::ZipPath => "javawc/internal/ZipPath",
+            Self::JrtChannel => "javawc/internal/JrtChannel",
+            Self::ZipChannel => "javawc/internal/ZipChannel",
+            Self::JrtAttributes => "javawc/internal/JrtAttributes",
+            Self::ZipAttributes => "javawc/internal/ZipFileAttributes",
+            Self::ZipView => "javawc/internal/ZipFileAttributeView",
+            Self::ZipPosixAttributes => "javawc/internal/ZipPosixAttributes",
+            Self::ZipPosixView => "javawc/internal/ZipPosixView",
+            Self::ZipOwnerView => "javawc/internal/ZipOwnerView",
+            Self::ZipDirectory => "javawc/internal/ZipDirectoryStream",
+            Self::ZipStore => "javawc/internal/ZipFileStore",
             Self::UserPrincipal => "java/nio/file/attribute/UserPrincipal",
             Self::GroupPrincipal => "java/nio/file/attribute/GroupPrincipal",
             Self::PrincipalLookup => "java/nio/file/attribute/UserPrincipalLookupService",
@@ -381,6 +441,11 @@ impl Class {
             Self::ExtendedCopyOption => "com/sun/nio/file/ExtendedCopyOption",
             Self::ExtendedWatchEventModifier => "com/sun/nio/file/ExtendedWatchEventModifier",
             Self::SensitivityWatchEventModifier => "com/sun/nio/file/SensitivityWatchEventModifier",
+            Self::AclEntry => "java/nio/file/attribute/AclEntry",
+            Self::AclBuilder => "java/nio/file/attribute/AclEntry$Builder",
+            Self::AclType => "java/nio/file/attribute/AclEntryType",
+            Self::AclPermission => "java/nio/file/attribute/AclEntryPermission",
+            Self::AclFlag => "java/nio/file/attribute/AclEntryFlag",
             Self::PosixPermission => "java/nio/file/attribute/PosixFilePermission",
             Self::PosixPermissions => "java/nio/file/attribute/PosixFilePermissions",
             Self::PosixPermissionAttribute => "java/nio/file/attribute/PosixFilePermissions$1",
@@ -435,11 +500,26 @@ impl Class {
             | Self::ExtendedCopyOption
             | Self::ExtendedWatchEventModifier
             | Self::SensitivityWatchEventModifier
+            | Self::AclType | Self::AclPermission | Self::AclFlag
             | Self::PosixPermission => PUBLIC | FINAL | ENUM,
-            Self::UnixPath | Self::PosixPermissionAttribute => 0,
+            Self::UnixPath | Self::JrtAttributes | Self::ZipAttributes | Self::PosixPermissionAttribute => 0,
             Self::WasiOutput => FINAL,
             Self::Iterator
             | Self::WasiFileSystem
+            | Self::JrtSystem
+            | Self::ZipSystem
+            | Self::JrtProvider
+            | Self::ZipProvider
+            | Self::JrtPath
+            | Self::ZipPath
+            | Self::JrtChannel
+            | Self::ZipChannel
+            | Self::ZipPosixAttributes
+            | Self::ZipPosixView
+            | Self::ZipOwnerView
+            | Self::ZipView
+            | Self::ZipDirectory
+            | Self::ZipStore
             | Self::WasiProvider
             | Self::WasiLookup
             | Self::WasiUser
@@ -457,6 +537,7 @@ impl Class {
             | Self::FileSystems
             | Self::Files
             | Self::FileTime
+            | Self::AclEntry | Self::AclBuilder
             | Self::PosixPermissions => PUBLIC | FINAL,
             Self::FileSystem | Self::PrincipalLookup | Self::Provider | Self::FileTypeDetector => {
                 PUBLIC | ABSTRACT
@@ -490,6 +571,7 @@ impl Class {
             | Self::ExtendedCopyOption
             | Self::ExtendedWatchEventModifier
             | Self::SensitivityWatchEventModifier
+            | Self::AclType | Self::AclPermission | Self::AclFlag
             | Self::PosixPermission => Builtin::Enum,
             Self::WasiOutput | Self::FileOutput => Builtin::OutputStream,
             Self::FileInput => Builtin::InputStream,
@@ -507,8 +589,10 @@ impl Class {
             }
             Self::WasiLookup => Builtin::NioPath(Self::PrincipalLookup),
             Self::PrincipalMissing => Builtin::IOException,
-            Self::WasiFileSystem => Builtin::NioPath(Self::FileSystem),
-            Self::WasiProvider => Builtin::NioPath(Self::Provider),
+            Self::ZipPosixAttributes => Builtin::NioPath(Self::ZipAttributes),
+            Self::ZipStore => Builtin::NioPath(Self::FileStore(file_store::Kind::Store)),
+            Self::WasiFileSystem | Self::JrtSystem | Self::ZipSystem => Builtin::NioPath(Self::FileSystem),
+            Self::WasiProvider | Self::JrtProvider | Self::ZipProvider => Builtin::NioPath(Self::Provider),
             _ => Builtin::Object,
         }
     }
@@ -526,7 +610,13 @@ impl Class {
                 Builtin::Collections(collections::Class::Iterable),
                 Builtin::NioPath(Self::Watchable),
             ],
-            Self::UnixPath => &[Builtin::NioPath(Self::Path)],
+            Self::UnixPath | Self::JrtPath | Self::ZipPath => &[Builtin::NioPath(Self::Path)],
+            Self::JrtChannel | Self::ZipChannel => &[Builtin::NioPath(Self::Channel(channel::Kind::Seekable))],
+            Self::JrtAttributes | Self::ZipAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::Attributes))],
+            Self::ZipView => &[basic::BASIC_VIEW],
+            Self::ZipPosixAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::PosixAttributes))],
+            Self::ZipPosixView => &[basic::posix::VIEW_TYPE],
+            Self::ZipOwnerView => &[basic::owner::VIEW_TYPE],
             Self::Iterator | Self::DirectoryIterator | Self::DirectoryListIterator => {
                 &[Builtin::Collections(collections::Class::Iterator)]
             }
@@ -539,7 +629,7 @@ impl Class {
                 Builtin::Closeable,
                 Builtin::Collections(collections::Class::Iterable),
             ],
-            Self::WasiDirectoryStream | Self::SecureDirectoryStream => &[Builtin::NioPath(Self::DirectoryStream)],
+            Self::WasiDirectoryStream | Self::ZipDirectory | Self::SecureDirectoryStream => &[Builtin::NioPath(Self::DirectoryStream)],
             Self::SimpleFileVisitor => &[Builtin::NioPath(Self::FileVisitor)],
             Self::AcceptAllDirectoryFilter | Self::GlobDirectoryFilter => {
                 &[Builtin::NioPath(Self::DirectoryFilter)]
@@ -578,7 +668,20 @@ impl Class {
             Self::BasicFile(class) => class.fields(),
             Self::Random(class) => class.fields(),
             Self::WasiUser | Self::WasiGroup => &[PAYLOAD, ValType::I32],
-            Self::UnixPath | Self::PrincipalMissing => &[PAYLOAD],
+            Self::UnixPath | Self::PrincipalMissing | Self::JrtProvider | Self::ZipProvider => &[PAYLOAD],
+            Self::ZipAttributes | Self::ZipView | Self::ZipPosixView | Self::ZipOwnerView => &[PAYLOAD],
+            Self::ZipPosixAttributes => &[PAYLOAD; 3],
+            Self::ZipStore => &[PAYLOAD; 2],
+            Self::JrtSystem => &[PAYLOAD, ValType::I32, PAYLOAD],
+            Self::JrtAttributes => &[ValType::I32, ValType::I32, PAYLOAD],
+            Self::JrtChannel => &[PAYLOAD, ValType::I64, PAYLOAD, PAYLOAD, ValType::I64],
+            Self::ZipSystem => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+            ],
+            Self::ZipDirectory => &[PAYLOAD; 3],
+            Self::JrtPath | Self::ZipPath => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::ZipChannel => &[PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I64],
             Self::Iterator | Self::InvalidPath => &[PAYLOAD, ValType::I32],
             Self::PatternSyntax => &[PAYLOAD, PAYLOAD, ValType::I32],
             Self::WasiMatcher | Self::WasiOutput => &[system::EXTERN],
@@ -598,6 +701,8 @@ impl Class {
             Self::WalkFrame => &[PAYLOAD; 4],
             Self::DirectoryListIterator | Self::FileStreamClose => &[PAYLOAD],
             Self::GlobDirectoryFilter => &[PAYLOAD],
+            Self::AclBuilder => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::AclEntry => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32, ValType::I32],
             Self::PosixPermissionAttribute => &[PAYLOAD],
             _ => &[],
         }
@@ -629,6 +734,7 @@ pub(in crate::wasm::bytecode) enum Method {
     SensitivitySeconds,
     Channel(channel::Method),
     Attributes(attributes::Method),
+    Acl(acl::Method),
     PosixPermissions(posix_permissions::Method),
     Contents(contents::Method),
     Store(file_store::Method),
@@ -822,6 +928,9 @@ impl Method {
         if let Some(method) = attributes::Method::operation(class, name, descriptor) {
             return Some(Self::Attributes(method));
         }
+        if let Some(method) = acl::Method::operation(class, name, descriptor) {
+            return Some(Self::Acl(method));
+        }
         if let Some(method) = posix_permissions::Method::operation(class, name, descriptor) {
             return Some(Self::PosixPermissions(method));
         }
@@ -886,7 +995,11 @@ impl Method {
         Self::operations(class)
             .iter()
             .find(|&&(method, signature, _)| (method, signature) == (name, descriptor))
-            .map(|&(_, _, method)| match (class, method) {
+            .map(|&(name, descriptor, method)| match (class, method) {
+                (Class::JrtPath | Class::ZipPath, Self::Iter) => Self::Iter,
+                (Class::JrtPath | Class::ZipPath, _) => Self::System(system::Method::Archive(
+                    system::zip::Op::Lexical(class, name, descriptor),
+                )),
                 (Class::Path, Self::RealPath(_)) => Self::RealPath(false),
                 (Class::Path, _) => Self::Abstract,
                 _ => method,
@@ -904,7 +1017,7 @@ impl Method {
             };
         }
         match class {
-            Class::Path | Class::UnixPath => Self::PATH_METHODS,
+            Class::Path | Class::UnixPath | Class::JrtPath | Class::ZipPath => Self::PATH_METHODS,
             Class::Iterator => Self::ITER_METHODS,
             Class::InvalidPath => Self::INVALID_METHODS,
             Class::LinkOption => Self::LINK_OPTIONS,
@@ -940,6 +1053,7 @@ impl Method {
             .chain(watch::Method::operation_signatures(class))
             .chain(access::Method::operation_signatures(class))
             .chain(attributes::Method::operation_signatures(class))
+            .chain(acl::Method::operation_signatures(class))
             .chain(posix_permissions::Method::operation_signatures(class))
             .chain(channel::Method::signatures(class))
             .chain(random_access::Method::signatures(class))
@@ -957,6 +1071,7 @@ impl Method {
             .chain(move_file::Method::operation_signatures(class))
             .chain(temporary::Method::operation_signatures(class))
             .chain(system::Method::operation_signatures(class))
+            .chain(system::zip_signatures(class))
             .chain(system::pattern_error_signatures(class))
     }
 
@@ -971,6 +1086,9 @@ impl Method {
             return method.access();
         }
         if let Self::Attributes(method) = self {
+            return method.access();
+        }
+        if let Self::Acl(method) = self {
             return method.access();
         }
         if let Self::PosixPermissions(method) = self {
@@ -1057,6 +1175,9 @@ impl Method {
         if let Self::Access(method) = self {
             return method.emit(linker, code);
         }
+        if let Self::Acl(method) = self {
+            return method.emit(linker, code);
+        }
         if let Self::PosixPermissions(method) = self {
             return method.emit(linker, code);
         }
@@ -1122,6 +1243,7 @@ impl Method {
             | Self::RealPath(false)
             | Self::Access(_)
             | Self::Attributes(_)
+            | Self::Acl(_)
             | Self::PosixPermissions(_)
             | Self::Channel(_)
             | Self::Random(_)
@@ -1370,6 +1492,7 @@ pub(in crate::wasm::bytecode) fn signature(
         .or_else(|| contents::signature(owner, name, descriptor))
         .or_else(|| output::signature(owner, name, descriptor))
         .or_else(|| file_store::signature(owner, name, descriptor))
+        .or_else(|| acl::signature(owner, name, descriptor))
         .or_else(|| attributes::signature(owner, name, descriptor))
         .or_else(|| posix_permissions::signature(owner, name, descriptor))
         .or_else(|| basic::signature(owner, name, descriptor))

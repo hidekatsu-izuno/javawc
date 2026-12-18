@@ -160,6 +160,11 @@ public final class ServletPageObjects extends HttpServlet {
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse res)
             throws IOException, ServletException {
+        if (req.getParameter("contextApi") != null) {
+            res.setContentType("text/plain;charset=UTF-8");
+            ServletPageContext.check(req, res.getWriter());
+            return;
+        }
         if (req.getParameter("pageApi") != null) {
             res.setContentType("text/plain;charset=UTF-8");
             req.getRequestDispatcher("/WEB-INF/pageApi.jsp").include(req, res);

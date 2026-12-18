@@ -97,6 +97,7 @@ pub(in crate::wasm::bytecode) mod kinds;
 pub(in crate::wasm::bytecode) mod lookup;
 mod qualifiers;
 mod selection;
+mod validation;
 use qualifiers::Qualifiers;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -1331,6 +1332,7 @@ fn instance_for<R: Read + Seek>(
     code.extend([
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::StructNew(view),
     ]);
     Ok(code)
@@ -1404,6 +1406,8 @@ pub(in crate::wasm::bytecode) fn build<R: Read + Seek>(
     } else if let Some(member) = bean.producer.clone() {
         producer::factory(bean, &member, linker)
             .with_context(|| format!("linking producer {}.{}", member.class, member.name))
+    } else if validation::supported(bean.class, linker) {
+        validation::factory(bean, linker)
     } else {
         factory(bean, linker)
     };
@@ -1434,6 +1438,7 @@ impl Bean {
         }
         match &base.producer {
             Some(member) => producer::scope(member, linker),
+            None if validation::supported(base.class, linker) => Ok(BeanScope::Application),
             None => bean_scope(base.class, linker),
         }
     }

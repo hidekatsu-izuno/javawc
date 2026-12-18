@@ -1,6 +1,7 @@
 use crate::runtime_cli::archive::object::PayloadAllocator;
 
 mod character_names;
+pub(super) use character_names::named_code_point;
 mod distribution;
 mod fdlibm;
 mod native_library;
@@ -169,6 +170,16 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         abi::MODULE,
+        Import::ServiceProviderNameError.name(),
+        |mut caller: Caller<'_, T>, input: super::http::GuestArray, release: i32| {
+            let name = super::http::string(&mut caller, &input)?;
+            javawc::java::services::provider_name_error(&name, release)
+                .map(|message| char_array(&mut caller, &input, message.encode_utf16()))
+                .transpose()
+        },
+    )?;
+    linker.func_wrap(
+        abi::MODULE,
         Import::IdentifierFlags.name(),
         identifier_flags,
     )?;
@@ -222,6 +233,23 @@ pub(super) fn link<T: 'static>(
                 .ok_or_else(|| wasmtime::Error::msg("invalid Java source name query"))?;
             let units = units(&mut caller, &text)?;
             Ok(query.check(&units, runtime, language).map_or(-1, i32::from))
+        },
+    )?;
+    // Use the same launch snapshot as System.setProperties(null), even if
+    // application code has replaced the live Properties object.
+    linker.func_wrap(
+        abi::MODULE,
+        Import::StartupProperty.name(),
+        move |mut caller: Caller<'_, T>, key: Rooted<ArrayRef>| {
+            let name = String::from_utf16(&units(&mut caller, &key)?)?;
+            let key_name = format!("{}{name}", javawc::wasm::SYSTEM_PROPERTY_ENV_PREFIX);
+            let value = runtime(caller.data_mut())
+                .environment
+                .get(&key_name)
+                .map(|value| value.encode_utf16().collect::<Vec<_>>());
+            value
+                .map(|value| char_array(&mut caller, &key, value))
+                .transpose()
         },
     )?;
     linker.func_wrap(

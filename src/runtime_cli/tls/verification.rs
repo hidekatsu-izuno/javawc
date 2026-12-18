@@ -289,6 +289,9 @@ unsafe fn verify_peer(store: *mut ffi::X509_STORE_CTX) -> c_int {
         return REJECTED;
     }
     let ssl = unsafe { SslRef::from_ptr(raw.cast()) };
+    if !ssl.is_server() && super::resumption::required(ssl) {
+        return REJECTED;
+    }
     let Some(gate) = gate(ssl) else {
         return REJECTED;
     };

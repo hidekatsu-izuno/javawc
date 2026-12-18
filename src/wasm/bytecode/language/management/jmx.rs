@@ -875,6 +875,12 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     name: &str,
     descriptor: &str,
 ) -> Option<&'static [&'static str]> {
+    if owner == "java/lang/management/ManagementFactory"
+        && descriptor.starts_with("(Ljavax/management/MBeanServerConnection;")
+        && matches!(name, "getPlatformMXBean" | "getPlatformMXBeans" | "newPlatformMXBeanProxy")
+    {
+        return Some(&["java/io/IOException"]);
+    }
     if matches!(
         (owner, name),
         (
@@ -896,6 +902,11 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
     }
     if matches!(owner, "javax/management/StandardMBean" | "javax/management/StandardEmitterMBean") {
         return standard::checked(name, descriptor);
+    }
+    if matches!(owner,"javax/management/MBeanServer" | "javax/management/MBeanServerConnection")
+        && name != "deserialize"
+    {
+        return registry::checked(owner.ends_with("Connection"),name,descriptor);
     }
     if owner == "javax/management/MBeanServer" && name == "deserialize" {
         return Some(match descriptor {
@@ -995,14 +1006,6 @@ pub(in crate::wasm::bytecode) fn checked_exceptions(
             | "javax/management/loading/ClassLoaderRepository",
             "loadClass" | "loadClassWithout" | "loadClassBefore",
         ) => Some(&["java/lang/ClassNotFoundException"]),
-        ("javax/management/MBeanServerConnection", "isInstanceOf") => Some(&[
-            "javax/management/InstanceNotFoundException",
-            "java/io/IOException",
-        ]),
-        (
-            "javax/management/MBeanServer",
-            "getClassLoader" | "getClassLoaderFor" | "isInstanceOf",
-        ) => Some(&["javax/management/InstanceNotFoundException"]),
         _ => notifications::checked_exceptions(owner, name, descriptor),
     }
 }

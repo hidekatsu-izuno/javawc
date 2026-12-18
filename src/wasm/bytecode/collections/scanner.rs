@@ -28,6 +28,9 @@ mod numeric;
 mod pipeline;
 const MOD_COUNT: u32 = 15;
 const WINDOW: u32 = 16;
+const SOURCE_CLOSED: u32 = 17;
+const NEED_INPUT: u32 = 18;
+const SKIPPED: u32 = 19;
 pub(super) const STREAM_FIELDS: &[ValType] = &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32];
 use numeric::{Kind, Number};
 
@@ -80,6 +83,9 @@ pub(super) const FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
     PAYLOAD,
+    ValType::I32,
+    ValType::I32,
+    ValType::I32,
 ];
 
 #[derive(Clone, Copy)]
@@ -113,6 +119,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Stream(Source, Stream),
     Readable,
     ReadInput,
+    Description,
     Init,
     Scan { line: bool, consume: bool },
     Pattern(bool),
@@ -145,6 +152,7 @@ impl Method {
         (Class::Scanner, "<init>", "(Ljava/nio/channels/ReadableByteChannel;Ljava/lang/String;)V") => Self::Stream(Source::Channel, Stream::Name),
         (Class::Scanner, "<init>", "(Ljava/nio/channels/ReadableByteChannel;Ljava/nio/charset/Charset;)V") => Self::Stream(Source::Channel, Stream::Charset),
         (Class::Scanner, "<init>", "(Ljava/lang/Readable;)V") => Self::Readable,
+        (Class::Scanner, "toString", STRING) => Self::Description,
         (Class::Scanner, "radix", "()I") => Self::Radix(false),
         (Class::Scanner, "useRadix", "(I)Ljava/util/Scanner;") => Self::Radix(true),
         (Class::Scanner, "locale", "()Ljava/util/Locale;") => Self::Locale(false),
@@ -267,6 +275,28 @@ impl Method {
                 }
                 Vec::new()
             }
+            Self::Description => {
+                let string = linker.runtime_string();
+                let chars = linker.classes.load("[C")?;
+                field(class, DELIMITER, 0, &mut code);
+                code.push(W::Call(static_call(class, Builtin::String, "valueOf", "(Ljava/lang/Object;)Ljava/lang/String;", linker)?));
+                code.extend(standard::backing(string, chars));
+                field(class, POSITION, 0, &mut code);
+                field(class, LAST_MATCH, 0, &mut code);
+                code.push(W::RefIsNull);
+                field(class, PLAIN_KIND, 0, &mut code);
+                code.extend([W::I32Eqz, W::I32And, W::I32Eqz]);
+                field(class, SOURCE_CLOSED, 0, &mut code);
+                for (bit, slot) in [(1, NEED_INPUT), (2, SKIPPED)] {
+                    field(class, slot, 0, &mut code);
+                    code.extend([W::I32Const(bit), W::I32Shl, W::I32Or]);
+                }
+                field(class, LOCALE, 0, &mut code);
+                code.extend([cast(linker.classes.load("java/util/Locale")?),
+                    W::I32Const(i32::from(linker.classes.target_release())),
+                    W::Call(linker.import(Import::ScannerText)), W::StructNew(string)]);
+                Vec::new()
+            }
             Self::ReadInput => read_input(class, linker, &mut code)?,
             Self::Stream(..) | Self::Readable => {
                 nonnull(1, linker, &mut code);
@@ -373,6 +403,7 @@ impl Method {
                 code.extend([W::If(BlockType::Empty), W::Return, W::End]);
                 set_field(class, CLOSED, &mut code, |code| code.push(W::I32Const(1)));
                 close_input(class, linker, &mut code)?;
+                set_field(class, SOURCE_CLOSED, &mut code, |code| code.push(W::I32Const(1)));
                 set_field(class, WINDOW, &mut code, |code| {
                     code.push(W::RefNull(NULL_REF))
                 });
@@ -431,6 +462,24 @@ fn read_call<R: Read + Seek>(class: u32, linker: &mut Linker<R>) -> Result<u32> 
         )?
         .0;
     Ok(read)
+}
+
+fn observe_end<R: Read + Seek>(
+    class: u32,
+    end: u32,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<()> {
+    // A String source is already buffered. Report EOF only when the
+    // equivalent StringReader would have needed an additional read.
+    field(class, READABLE, 0, code);
+    code.extend([W::RefIsNull, W::If(BlockType::Empty), W::LocalGet(end)]);
+    field(class, SOURCE, 0, code);
+    code.extend(standard::backing(linker.runtime_string(), linker.classes.load("[C")?));
+    code.extend([W::ArrayLen, W::I32GeU, W::If(BlockType::Empty)]);
+    set_field(class, SOURCE_CLOSED, code, |code| code.push(W::I32Const(1)));
+    code.extend([W::End, W::End]);
+    Ok(())
 }
 
 fn search<R: Read + Seek>(
@@ -499,6 +548,9 @@ fn search<R: Read + Seek>(
             W::Call(read),
             W::Br(1),
             W::End,
+        ]);
+        observe_end(class, END, linker, code)?;
+        code.extend([
             W::LocalGet(END),
             W::LocalGet(BEGIN),
             W::I32LeS,
@@ -545,10 +597,7 @@ fn search<R: Read + Seek>(
         W::Call(virtual_call(MATCHER, method, "()Z", linker)?),
         W::If(BlockType::Empty),
     ]);
-    field(class, OPEN, 0, code);
     code.extend([
-        W::I32Eqz,
-        W::BrIf(2),
         W::LocalGet(MATCH),
         W::Call(virtual_call(MATCHER, "hitEnd", "()Z", linker)?),
         W::I32Eqz,
@@ -567,11 +616,17 @@ fn search<R: Read + Seek>(
             W::End,
         ]);
     }
-    code.push(W::Else);
+    // A match that needs more input and an unsuccessful unbounded
+    // search both probe for EOF, even when the source was a String.
+    field(class, OPEN, 0, code);
+    code.extend([W::I32Eqz, W::If(BlockType::Empty)]);
+    set_field(class, SOURCE_CLOSED, code, |code| code.push(W::I32Const(1)));
+    code.extend([W::Br(3), W::End, W::Else]);
     field(class, OPEN, 0, code);
     code.push(W::I32Eqz);
     if skip {
         code.push(W::If(BlockType::Empty));
+        set_field(class, SOURCE_CLOSED, code, |code| code.push(W::I32Const(1)));
         code.extend(exceptions::throw_new(
             linker.exception(Builtin::NoSuchElementException),
         ));
@@ -580,6 +635,13 @@ fn search<R: Read + Seek>(
             W::LocalGet(LIMITED),
             W::I32Or,
             W::If(BlockType::Empty),
+            W::LocalGet(LIMITED),
+            W::I32Eqz,
+            W::If(BlockType::Empty),
+        ]);
+        set_field(class, SOURCE_CLOSED, code, |code| code.push(W::I32Const(1)));
+        code.extend([
+            W::End,
             W::RefNull(NULL_REF),
             W::Return,
         ]);
@@ -719,6 +781,7 @@ fn scan<R: Read + Seek>(
         code.extend([W::LocalGet(after), W::Else, W::I32Const(0), W::End]);
     }
     code.extend([W::Call(read), W::Br(1), W::End, W::End]);
+    observe_end(class, end, linker, code)?;
     if consume {
         set_field(class, POSITION, code, |code| code.push(W::LocalGet(after)));
         if legacy {
@@ -1299,6 +1362,10 @@ fn read_input<R: Read + Seek>(
         W::LocalSet(CAPACITY),
     ]);
     set_field(class, WINDOW, code, |code| code.push(W::LocalGet(BUF)));
+    set_field(class, NEED_INPUT, code, |code| code.push(W::I32Const(1)));
+    set_field(class, SKIPPED, code, |code| {
+        code.extend([W::LocalGet(HINT), W::I32Const(abi::REFILL_TOKEN), W::I32Eq]);
+    });
     // A short read need not cause a full snapshot or regex search. Stop at
     // the first possible boundary, EOF, exception, zero read or full buffer.
     code.extend([
@@ -1423,8 +1490,11 @@ fn read_input<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     set_field(class, OPEN, code, |code| code.push(W::I32Const(0)));
+    set_field(class, SOURCE_CLOSED, code, |code| code.push(W::I32Const(1)));
     set_field(class, WINDOW, code, |code| code.push(W::RefNull(NULL_REF)));
     code.push(W::End);
+    set_field(class, NEED_INPUT, code, |code| code.push(W::I32Const(0)));
+    set_field(class, SKIPPED, code, |code| code.push(W::I32Const(0)));
     let mut locals = vec![PAYLOAD; 3];
     locals.extend([ValType::I32; 6]);
     Ok(locals)

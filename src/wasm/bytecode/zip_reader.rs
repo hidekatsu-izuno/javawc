@@ -5,6 +5,7 @@ mod checksum;
 mod codec;
 mod entry;
 mod file;
+pub(super) use file::{COUNT as ZIP_COUNT, HANDLE as ZIP_HANDLE};
 pub(super) mod gzip_input;
 pub(super) mod inflating;
 mod input;

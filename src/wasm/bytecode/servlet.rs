@@ -18,6 +18,11 @@ mod input;
 mod listeners;
 mod escape_xml;
 mod format_locale;
+mod page_writer;
+mod jsp_factory;
+mod jsp_tags;
+mod classic_tags;
+mod tag_context;
 mod sql_control;
 mod sql_result;
 mod sql_source;
@@ -84,7 +89,39 @@ pub(super) enum Class {
     Http,
     JspPage,
     HttpJspPage,
+    JspFactory,
+    JspEngineInfo,
+    JspApplicationContext,
+    PageFactory,
+    PageEngineInfo,
+    PageApplication,
     JspBase,
+    JspWriter,
+    BodyContent,
+    PageBody,
+    JspTag,
+    SimpleTag,
+    Tag,
+    IterationTag,
+    BodyTag,
+    TryCatchFinally,
+    DynamicAttributes,
+    JspContext,
+    PageContext,
+    TagContext,
+    PageEl,
+    PageResolver,
+    PageVariables,
+    PageFunctions,
+    JspFragment,
+    TextFragment,
+    CompiledFragment,
+    SimpleTagSupport,
+    TagAdapter,
+    TagSupport,
+    BodyTagSupport,
+    PageWriter,
+    PageIncludeResponse,
     JspErrorData,
     Config,
     ConfigImpl,
@@ -196,6 +233,7 @@ pub(super) enum Class {
     Exception,
     JspException,
     JspTagException,
+    SkipPageException,
     ElContext,
     ElContextEvent,
     ElContextListener,
@@ -214,6 +252,9 @@ pub(super) enum Class {
     ElEvaluationListener,
     ElFunctionMapper,
     ElVariableMapper,
+    ElFactory,
+    ElFactoryImpl,
+    ElLiteral,
     ElExpression,
     ElMethodExpression,
     ElValueExpression,
@@ -242,7 +283,39 @@ impl Class {
             Self::Http => "jakarta/servlet/http/HttpServlet",
             Self::JspPage => "jakarta/servlet/jsp/JspPage",
             Self::HttpJspPage => "jakarta/servlet/jsp/HttpJspPage",
+            Self::JspFactory => "jakarta/servlet/jsp/JspFactory",
+            Self::JspEngineInfo => "jakarta/servlet/jsp/JspEngineInfo",
+            Self::JspApplicationContext => "jakarta/servlet/jsp/JspApplicationContext",
+            Self::PageFactory => "javawc/internal/PageFactory",
+            Self::PageEngineInfo => "javawc/internal/PageEngineInfo",
+            Self::PageApplication => "javawc/internal/PageApplication",
             Self::JspBase => "javawc/internal/HttpJspBase",
+            Self::JspWriter => "jakarta/servlet/jsp/JspWriter",
+            Self::PageBody => "javawc/internal/PageBody",
+            Self::BodyContent => "jakarta/servlet/jsp/tagext/BodyContent",
+            Self::JspTag => "jakarta/servlet/jsp/tagext/JspTag",
+            Self::SimpleTag => "jakarta/servlet/jsp/tagext/SimpleTag",
+            Self::Tag => "jakarta/servlet/jsp/tagext/Tag",
+            Self::IterationTag => "jakarta/servlet/jsp/tagext/IterationTag",
+            Self::BodyTag => "jakarta/servlet/jsp/tagext/BodyTag",
+            Self::TryCatchFinally => "jakarta/servlet/jsp/tagext/TryCatchFinally",
+            Self::DynamicAttributes => "jakarta/servlet/jsp/tagext/DynamicAttributes",
+            Self::JspContext => "jakarta/servlet/jsp/JspContext",
+            Self::PageContext => "jakarta/servlet/jsp/PageContext",
+            Self::TagContext => "javawc/internal/TagContext",
+            Self::PageEl => "javawc/internal/PageELContext",
+            Self::PageResolver => "javawc/internal/PageResolver",
+            Self::PageVariables => "javawc/internal/PageVariables",
+            Self::PageFunctions => "javawc/internal/PageFunctions",
+            Self::JspFragment => "jakarta/servlet/jsp/tagext/JspFragment",
+            Self::TextFragment => "javawc/internal/TextFragment",
+            Self::CompiledFragment => "javawc/internal/CompiledFragment",
+            Self::SimpleTagSupport => "jakarta/servlet/jsp/tagext/SimpleTagSupport",
+            Self::TagAdapter => "jakarta/servlet/jsp/tagext/TagAdapter",
+            Self::TagSupport => "jakarta/servlet/jsp/tagext/TagSupport",
+            Self::BodyTagSupport => "jakarta/servlet/jsp/tagext/BodyTagSupport",
+            Self::PageWriter => "javawc/internal/PageWriter",
+            Self::PageIncludeResponse => "javawc/internal/PageIncludeResponse",
             Self::JspErrorData => "jakarta/servlet/jsp/ErrorData",
             Self::Config => "jakarta/servlet/ServletConfig",
             Self::ConfigImpl => "javawc/internal/ArchiveServletConfig",
@@ -354,6 +427,7 @@ impl Class {
             Self::Exception => "jakarta/servlet/ServletException",
             Self::JspException => "jakarta/servlet/jsp/JspException",
             Self::JspTagException => "jakarta/servlet/jsp/JspTagException",
+            Self::SkipPageException => "jakarta/servlet/jsp/SkipPageException",
             Self::ElContext => "jakarta/el/ELContext",
             Self::ElContextEvent => "jakarta/el/ELContextEvent",
             Self::ElContextListener => "jakarta/el/ELContextListener",
@@ -372,6 +446,9 @@ impl Class {
             Self::ElEvaluationListener => "jakarta/el/EvaluationListener",
             Self::ElFunctionMapper => "jakarta/el/FunctionMapper",
             Self::ElVariableMapper => "jakarta/el/VariableMapper",
+            Self::ElFactory => "jakarta/el/ExpressionFactory",
+            Self::ElFactoryImpl => "javawc/internal/ExpressionFactory",
+            Self::ElLiteral => "javawc/internal/LiteralValueExpression",
             Self::ElExpression => "jakarta/el/Expression",
             Self::ElMethodExpression => "jakarta/el/MethodExpression",
             Self::ElValueExpression => "jakarta/el/ValueExpression",
@@ -399,7 +476,39 @@ impl Class {
         Self::Http,
         Self::JspPage,
         Self::HttpJspPage,
+        Self::JspFactory,
+        Self::JspEngineInfo,
+        Self::JspApplicationContext,
+        Self::PageFactory,
+        Self::PageEngineInfo,
+        Self::PageApplication,
         Self::JspBase,
+        Self::JspWriter,
+        Self::BodyContent,
+        Self::PageBody,
+        Self::JspTag,
+        Self::SimpleTag,
+        Self::Tag,
+        Self::IterationTag,
+        Self::BodyTag,
+        Self::TryCatchFinally,
+        Self::DynamicAttributes,
+        Self::JspContext,
+        Self::PageContext,
+        Self::TagContext,
+        Self::PageEl,
+        Self::PageResolver,
+        Self::PageVariables,
+        Self::PageFunctions,
+        Self::JspFragment,
+        Self::TextFragment,
+        Self::CompiledFragment,
+        Self::SimpleTagSupport,
+        Self::TagAdapter,
+        Self::TagSupport,
+        Self::BodyTagSupport,
+        Self::PageWriter,
+        Self::PageIncludeResponse,
         Self::JspErrorData,
         Self::Config,
         Self::ConfigImpl,
@@ -511,6 +620,7 @@ impl Class {
         Self::Exception,
         Self::JspException,
         Self::JspTagException,
+        Self::SkipPageException,
         Self::ElContext,
         Self::ElContextEvent,
         Self::ElContextListener,
@@ -529,6 +639,9 @@ impl Class {
         Self::ElEvaluationListener,
         Self::ElFunctionMapper,
         Self::ElVariableMapper,
+        Self::ElFactory,
+        Self::ElFactoryImpl,
+        Self::ElLiteral,
         Self::ElExpression,
         Self::ElMethodExpression,
         Self::ElValueExpression,
@@ -553,7 +666,21 @@ impl Class {
                 Builtin::Servlet(Self::HttpConstraintElement)
             }
             Self::Http => Builtin::Servlet(Self::Generic),
+            Self::PageFactory => Builtin::Servlet(Self::JspFactory),
+            Self::PageEngineInfo => Builtin::Servlet(Self::JspEngineInfo),
             Self::JspBase => Builtin::Servlet(Self::Http),
+            Self::PageContext => Builtin::Servlet(Self::JspContext),
+            Self::TagContext => Builtin::Servlet(Self::PageContext),
+            Self::PageEl => Builtin::Servlet(Self::ElContext),
+            Self::PageResolver => Builtin::Servlet(Self::ElResolver),
+            Self::PageVariables => Builtin::Servlet(Self::ElVariableMapper),
+            Self::PageFunctions => Builtin::Servlet(Self::ElFunctionMapper),
+            Self::TextFragment | Self::CompiledFragment => Builtin::Servlet(Self::JspFragment),
+            Self::BodyTagSupport => Builtin::Servlet(Self::TagSupport),
+            Self::JspWriter => Builtin::Writer(super::writers::Class::Writer),
+            Self::PageBody => Builtin::Servlet(Self::BodyContent),
+            Self::PageWriter | Self::BodyContent => Builtin::Servlet(Self::JspWriter),
+            Self::PageIncludeResponse => Builtin::Servlet(Self::HttpResponseWrapper),
             Self::HttpFilter => Builtin::Servlet(Self::GenericFilter),
             Self::Input | Self::PartInput => Builtin::InputStream,
             Self::InputImpl => Builtin::Servlet(Self::Input),
@@ -561,6 +688,8 @@ impl Class {
             Self::OutputImpl => Builtin::Servlet(Self::Output),
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
+            Self::ElFactoryImpl => Builtin::Servlet(Self::ElFactory),
+            Self::ElLiteral => Builtin::Servlet(Self::ElValueExpression),
             Self::ElMethodExpression | Self::ElValueExpression => Builtin::Servlet(Self::ElExpression),
             Self::ElTypeConverter | Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBundleResolver | Self::ElBeanNameELResolver | Self::ElBeanResolver | Self::ElStaticFieldResolver | Self::ElRecordResolver | Self::ElOptionalResolver | Self::ElCompositeResolver => Builtin::Servlet(Self::ElResolver),
             Self::ElException => Builtin::RuntimeException,
@@ -568,7 +697,7 @@ impl Class {
             | Self::ElPropertyNotFoundException
             | Self::ElPropertyNotWritableException => Builtin::Servlet(Self::ElException),
             Self::Exception | Self::JspException => Builtin::Exception,
-            Self::JspTagException => Builtin::Servlet(Self::JspException),
+            Self::JspTagException | Self::SkipPageException => Builtin::Servlet(Self::JspException),
             Self::Unavailable => Builtin::Servlet(Self::Exception),
             Self::DispatcherType | Self::MappingMatch | Self::SessionTrackingMode => Builtin::Enum,
             Self::ElContextEvent | Self::ContextEvent | Self::RequestEvent | Self::SessionEvent => EVENT_OBJECT,
@@ -590,7 +719,14 @@ impl Class {
             ElExpression | ElValueReference => &[Builtin::Serializable],
             DefaultServlet | JspPage => &[Builtin::Servlet(Servlet)],
             HttpJspPage => &[Builtin::Servlet(JspPage)],
+            PageApplication => &[Builtin::Servlet(JspApplicationContext)],
             JspBase => &[Builtin::Servlet(HttpJspPage)],
+            SimpleTag | Tag => &[Builtin::Servlet(JspTag)],
+            SimpleTagSupport => &[Builtin::Servlet(SimpleTag)],
+            TagAdapter | IterationTag => &[Builtin::Servlet(Tag)],
+            BodyTag => &[Builtin::Servlet(IterationTag)],
+            TagSupport => &[Builtin::Servlet(IterationTag), Builtin::Serializable],
+            BodyTagSupport => &[Builtin::Servlet(BodyTag)],
             Generic => &[
                 Builtin::Servlet(Servlet),
                 Builtin::Servlet(Config),
@@ -686,8 +822,16 @@ impl Class {
             | Self::Mapping
             | Self::Request
             | Self::HttpRequest
+            | Self::JspApplicationContext
             | Self::JspPage
             | Self::HttpJspPage
+            | Self::JspTag
+            | Self::SimpleTag
+            | Self::Tag
+            | Self::IterationTag
+            | Self::BodyTag
+            | Self::TryCatchFinally
+            | Self::DynamicAttributes
             | Self::JspConfig
             | Self::JspGroup
             | Self::Taglib
@@ -715,6 +859,7 @@ impl Class {
             | Self::ElEvaluationListener
             | Self::ElFunctionMapper
             | Self::ElVariableMapper
+            | Self::ElFactory
             | Self::ElExpression
             | Self::ElMethodExpression
             | Self::ElTypeConverter
@@ -722,13 +867,35 @@ impl Class {
             | Self::ElValueExpression => PUBLIC | ABSTRACT,
             Self::Generic
             | Self::Http
+            | Self::JspFactory
+            | Self::JspEngineInfo
             | Self::JspBase
+            | Self::JspWriter
+            | Self::BodyContent
+            | Self::JspContext
+            | Self::PageContext
+            | Self::JspFragment
+            | Self::CompiledFragment
             | Self::GenericFilter
             | Self::HttpFilter
             | Self::Input
             | Self::Output => PUBLIC | ABSTRACT,
             Self::FormattingLocale
             | Self::JspErrorData
+            | Self::PageWriter
+            | Self::PageBody
+            | Self::PageFactory
+            | Self::PageEngineInfo
+            | Self::ElFactoryImpl
+            | Self::ElLiteral
+            | Self::PageApplication
+            | Self::TagContext
+            | Self::PageEl
+            | Self::PageResolver
+            | Self::PageVariables
+            | Self::PageFunctions
+            | Self::TextFragment
+            | Self::PageIncludeResponse
             | Self::SqlSource
             | Self::SqlResultImpl
             | Self::LoopStatusImpl
@@ -816,6 +983,24 @@ impl Class {
             Self::FilterChainImpl => &[ValType::I64, ValType::I32, PAYLOAD],
             Self::DispatcherImpl => &[PAYLOAD, ValType::I32],
             Self::MappingImpl => &[PAYLOAD; 4],
+            Self::JspWriter => &[ValType::I32, ValType::I32],
+            Self::BodyContent => &[PAYLOAD],
+            Self::PageBody => &[PAYLOAD, ValType::I32],
+            Self::SimpleTagSupport => &[PAYLOAD; 3],
+            Self::TagAdapter => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::TagSupport => &[PAYLOAD; 4],
+            Self::PageApplication => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
+            Self::ElLiteral => &[PAYLOAD; 3],
+            Self::TagContext => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
+            Self::PageEl => &[PAYLOAD; 4],
+            Self::PageResolver => &[PAYLOAD; 10],
+            Self::PageVariables => &[PAYLOAD],
+            Self::PageFunctions => &[],
+            Self::TextFragment => &[PAYLOAD; 2],
+            Self::CompiledFragment => &[PAYLOAD],
+            Self::BodyTagSupport => &[PAYLOAD],
+            Self::PageWriter => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::PageIncludeResponse => &[PAYLOAD],
             Self::JspErrorData => &[PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD],
             // begin, end, step, current, index, count, first and last
             Self::LoopStatusImpl => &[
@@ -914,7 +1099,19 @@ const DISPATCHER: &str = "(Ljava/lang/String;)Ljakarta/servlet/RequestDispatcher
 
 #[derive(Clone, Copy)]
 enum Op {
+    PageOutput,
+    BodyOutput,
+    TagAncestor,
+    PageFactoryCall,
+    TagContextCall,
+    PageElCall,
+    RenderTextFragment,
+    RenderFragment,
+    AdaptTag,
+    ClassicTag,
+    PageInclude,
     EscapeXml,
+    FormatMessage,
     FormatLocale(bool),
     SqlControl(sql_control::Method),
     DataSource(sql_source::Method),
@@ -1061,6 +1258,7 @@ impl Method {
             (SqlSource, "begin", "(Ljava/sql/Connection;I)I") => Op::SqlControl(sql_control::Method::Begin),
             (SqlSource, "openTransaction", "(Ljavax/sql/DataSource;)Ljava/sql/Connection;") => Op::SqlControl(sql_control::Method::Open(true)),
             (SqlSource, "open", "(Ljavax/sql/DataSource;)Ljava/sql/Connection;") => Op::SqlControl(sql_control::Method::Open(false)),
+            (FormattingLocale, "formatMessage", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;") => Op::FormatMessage,
             (FormattingLocale, "escapeXml", "(Ljava/lang/String;Z)Ljava/lang/String;") => Op::EscapeXml,
             (FormattingLocale, "numberLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(true),
             (FormattingLocale, "dateLocale", "(Ljava/util/Locale;Ljakarta/servlet/http/HttpServletRequest;)Ljava/util/Locale;") => Op::FormatLocale(false),
@@ -1109,6 +1307,42 @@ impl Method {
             (Unavailable, "isPermanent", "()Z") => Op::Permanent,
             (Unavailable, "getUnavailableSeconds", "()I") => Op::UnavailableSeconds,
             (Generic | Http | JspBase | GenericFilter | HttpFilter, "<init>", "()V") => Op::Noop,
+            (JspWriter, "<init>", "(IZ)V") => Op::PageOutput,
+            (BodyContent, "<init>", "(Ljakarta/servlet/jsp/JspWriter;)V") => Op::BodyOutput,
+            (BodyContent, "flush" | "clearBody", "()V") => Op::BodyOutput,
+            (BodyContent, "getEnclosingWriter", "()Ljakarta/servlet/jsp/JspWriter;") => Op::Field(page_writer::ENCLOSING),
+            (BodyContent, "getReader", "()Ljava/io/Reader;") => Op::Abstract,
+            (BodyContent, "getString", GET_STRING) => Op::Abstract,
+            (BodyContent, "writeOut", "(Ljava/io/Writer;)V") => Op::Abstract,
+            (JspWriter, "getBufferSize", "()I") => Op::Field(page_writer::SIZE),
+            (JspWriter, "isAutoFlush", "()Z") => Op::Field(page_writer::AUTO),
+            (PageWriter, "<init>", "(IZLjava/io/Writer;)V") => Op::PageOutput,
+            (PageWriter, "drain", "()V") => Op::PageOutput,
+            (PageWriter, "writeText", "([CII)V") => Op::PageOutput,
+            (PageIncludeResponse, "<init>", "(Ljakarta/servlet/http/HttpServletResponse;Ljava/io/PrintWriter;)V") => Op::PageInclude,
+            (PageIncludeResponse, "getOutputStream", "()Ljakarta/servlet/ServletOutputStream;") => Op::PageInclude,
+            (PageIncludeResponse, "flushBuffer", "()V") => Op::PageInclude,
+            (PageIncludeResponse, "getWriter", "()Ljava/io/PrintWriter;") => Op::Field(1),
+            (PageBody, "<init>", "(Ljakarta/servlet/jsp/JspWriter;Ljava/io/Writer;)V") => Op::PageOutput,
+            (PageBody, "getString", GET_STRING) => Op::PageOutput,
+            (PageBody, "getReader", "()Ljava/io/Reader;") => Op::PageOutput,
+            (PageBody, "writeOut", "(Ljava/io/Writer;)V") => Op::PageOutput,
+            (PageBody, "clear" | "clearBuffer" | "close" | "newLine" | "println", "()V") => Op::PageOutput,
+            (PageWriter | PageBody, "write", "([CII)V" | "(Ljava/lang/String;II)V" | SET_STRING) => Op::PageOutput,
+            (JspWriter | PageWriter | PageBody, "getRemaining", "()I") => if class == JspWriter { Op::Abstract } else { Op::PageOutput },
+            (JspWriter | PageWriter, "clear" | "clearBuffer" | "flush" | "close" | "newLine" | "println", "()V") => if class == JspWriter { Op::Abstract } else { Op::PageOutput },
+            (JspWriter | PageWriter | PageBody, "print" | "println", "(Z)V" | "(C)V" | "(I)V" | "(J)V" | "(F)V" | "(D)V" | "([C)V" | SET_STRING | "(Ljava/lang/Object;)V") => if class == JspWriter { Op::Abstract } else { Op::PageOutput },
+            (JspFactory | JspEngineInfo, "<init>", "()V") => Op::Noop,
+            (JspFactory, "setDefaultFactory", "(Ljakarta/servlet/jsp/JspFactory;)V") => Op::PageFactoryCall,
+            (JspFactory, "getDefaultFactory", "()Ljakarta/servlet/jsp/JspFactory;") => Op::PageFactoryCall,
+            (JspFactory | PageFactory, "getEngineInfo", "()Ljakarta/servlet/jsp/JspEngineInfo;") => if class == JspFactory { Op::Abstract } else { Op::PageFactoryCall },
+            (JspFactory | PageFactory, "getPageContext", "(Ljakarta/servlet/Servlet;Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;Ljava/lang/String;ZIZ)Ljakarta/servlet/jsp/PageContext;") => if class == JspFactory { Op::Abstract } else { Op::PageFactoryCall },
+            (JspFactory | PageFactory, "releasePageContext", "(Ljakarta/servlet/jsp/PageContext;)V") => if class == JspFactory { Op::Abstract } else { Op::PageFactoryCall },
+            (JspFactory | PageFactory, "getJspApplicationContext", "(Ljakarta/servlet/ServletContext;)Ljakarta/servlet/jsp/JspApplicationContext;") => if class == JspFactory { Op::Abstract } else { Op::PageFactoryCall },
+            (JspEngineInfo | PageEngineInfo, "getSpecificationVersion", GET_STRING) => if class == JspEngineInfo { Op::Abstract } else { Op::PageFactoryCall },
+            (JspApplicationContext | PageApplication, "getExpressionFactory", "()Ljakarta/el/ExpressionFactory;") => if class == JspApplicationContext { Op::Abstract } else { Op::PageFactoryCall },
+            (JspApplicationContext | PageApplication, "addELResolver", "(Ljakarta/el/ELResolver;)V") => if class == JspApplicationContext { Op::Abstract } else { Op::PageFactoryCall },
+            (JspApplicationContext | PageApplication, "addELContextListener", "(Ljakarta/el/ELContextListener;)V") => if class == JspApplicationContext { Op::Abstract } else { Op::PageFactoryCall },
             (JspPage, "jspInit" | "jspDestroy", "()V") => Op::Abstract,
             (HttpJspPage | JspBase, "_jspService", HTTP_SERVICE) => Op::Abstract,
             (JspBase, "jspInit" | "jspDestroy", "()V") => Op::Noop,
@@ -1678,6 +1912,7 @@ impl Method {
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(el::operation_signatures(class))
+            .chain(jsp_tags::signatures(class))
             .chain(output::Method::operation_signatures(class))
             .chain(
                 class
@@ -1691,6 +1926,8 @@ impl Method {
         let operation = if let Some(operation) = Self::operation(class, name, descriptor) {
             operation
         } else if let Some(operation) = el::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jsp_tags::find(class, name, descriptor) {
             operation
         } else if let Some(method) = output::Method::find(class, name, descriptor) {
             Op::OutputStream(method)
@@ -1777,8 +2014,12 @@ impl Method {
                         | parameters::Method::DefaultResponseCharset
                 )
         ) && !(class == Input && name == "<init>");
-        let flags = if matches!(class, ElIndex | DispatcherType | MappingMatch | SessionTrackingMode)
-            || matches!(operation, Op::EscapeXml | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
+        let flags = if matches!(operation, Op::TagAncestor) {
+            PUBLIC | STATIC | FINAL
+        } else if class == JspFactory && matches!(name, "getDefaultFactory" | "setDefaultFactory")
+            || class == ElFactory && name == "newInstance"
+            || matches!(class, ElIndex | DispatcherType | MappingMatch | SessionTrackingMode)
+            || matches!(operation, Op::EscapeXml | Op::FormatMessage | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
         {
             PUBLIC | STATIC
         } else if abstract_api
@@ -1795,7 +2036,8 @@ impl Method {
         {
             PROTECTED
         } else if matches!(operation, Op::PassFilter)
-            || matches!(class, Input | Output) && name == "<init>"
+            || class == SimpleTagSupport && matches!(name, "getJspContext" | "getJspBody")
+            || matches!(class, Input | Output | JspWriter | BodyContent) && name == "<init>"
         {
             PROTECTED
         } else {

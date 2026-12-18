@@ -26,6 +26,8 @@ use super::{
 mod lookup;
 mod predicates;
 mod resolver;
+mod scoped;
+use scoped::BY_INTERFACE;
 mod values;
 
 use lookup::ALL;
@@ -41,6 +43,7 @@ const STRING: &str = "()Ljava/lang/String;";
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum Method {
     Create { mode: i32, params: u32 },
+    Reachable(bool),
     LocalHost,
     LookupAll,
     Policy,
@@ -53,6 +56,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Bytes,
     Text(bool),
     Scope(bool),
+    ScopedAddress(bool),
     HostName(bool),
     Predicate(Predicate),
     Equals,
@@ -70,12 +74,19 @@ impl Method {
         (Class::ResolverConfig | Class::ResolverConfigImpl, "lookupLocalHostName", STRING) => Self::LocalName,
         (Class::Resolver | Class::BuiltinResolver, "lookupByName", RESOLVE_NAME) => Self::LookupName,
         (Class::Resolver | Class::BuiltinResolver, "lookupByAddress", RESOLVE_ADDRESS) => Self::LookupAddress,
+        (InetAddress, "isReachable", "(I)Z") => Self::Reachable(false),
+        (InetAddress, "isReachable", "(Ljava/net/NetworkInterface;II)Z") => Self::Reachable(true),
         (InetAddress, "getByAddress", ADDRESS_BYTES) => Self::Create { mode: abi::RAW, params: 1 },
         (InetAddress, "getByAddress", ADDRESS_NAMED) => Self::Create { mode: abi::RAW, params: 2 },
         (InetAddress, "getByName", ADDRESS_TEXT) => Self::Create { mode: abi::LOOKUP, params: 1 },
         (InetAddress, "getAllByName", ALL) => Self::LookupAll,
         (InetAddress, "getLoopbackAddress", ADDRESS) => Self::Create { mode: abi::LOOPBACK, params: 0 },
         (InetAddress, "getLocalHost", ADDRESS) => Self::LocalHost,
+        (Inet4Address, "ofLiteral", "(Ljava/lang/String;)Ljava/net/Inet4Address;") => Self::Create {mode:abi::LITERAL_V4,params:1},
+        (Inet4Address, "ofPosixLiteral", "(Ljava/lang/String;)Ljava/net/Inet4Address;") => Self::Create {mode:abi::POSIX_V4,params:1},
+        (Inet6Address, "ofLiteral", ADDRESS_TEXT) => Self::Create {mode:abi::LITERAL_V6,params:1},
+        (Inet6Address, "getByAddress", "(Ljava/lang/String;[BI)Ljava/net/Inet6Address;") => Self::ScopedAddress(false),
+        (Inet6Address, "getByAddress", BY_INTERFACE) => Self::ScopedAddress(true),
         (InetAddress, "ofLiteral", ADDRESS_TEXT) => Self::Create { mode: abi::LITERAL, params: 1 },
         (InetAddress | Inet4Address | Inet6Address, "getAddress", "()[B") => Self::Bytes,
         (InetAddress | Inet4Address | Inet6Address, "getHostAddress", STRING) => Self::Text(false),
@@ -101,15 +112,24 @@ impl Method {
     pub(super) fn is_static(self) -> bool {
         matches!(
             self,
-            Self::Create { .. } | Self::LocalHost | Self::LookupAll | Self::Policy
+            Self::Create { .. }
+                | Self::ScopedAddress(_)
+                | Self::LocalHost
+                | Self::LookupAll
+                | Self::Policy
         )
     }
 
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Create {
-                mode: abi::LITERAL, ..
+                mode: abi::LITERAL | abi::LITERAL_V4 | abi::LITERAL_V6,
+                ..
             } => 22,
+            Self::Create {
+                mode: abi::POSIX_V4,
+                ..
+            } => 23,
             _ => 8,
         }
     }
@@ -150,10 +170,12 @@ impl Method {
                 mode: abi::LOOKUP, ..
             } if resolver::enabled(linker) => resolver::by_name(class, linker, code),
             Self::Create { mode, params } => create(mode, params, bytes, linker, code),
+            Self::Reachable(full) => reachable(class, full, linker, code),
             Self::LocalHost => local_host(class, linker, code),
             Self::LookupAll if resolver::enabled(linker) => resolver::all(bytes, linker, code),
             Self::LookupAll => lookup::emit(bytes, false, linker, code),
             Self::HostName(canonical) => host_name(class, bytes, canonical, linker, code),
+            Self::ScopedAddress(interface) => scoped::construct(interface, bytes, linker, code),
             Self::Scope(interface) => {
                 let field = if interface {
                     layout::INET6_ADDRESS_INTERFACE
@@ -242,7 +264,16 @@ impl Method {
                         W::LocalGet(scoped_interface),
                         W::RefIsNull,
                         W::If(BlockType::Result(PAYLOAD)),
+                    ]);
+                    code.extend(get(class, layout::INET6_EXPLICIT_ZERO, 0));
+                    code.extend([
+                        W::If(BlockType::Result(PAYLOAD)),
                         W::LocalGet(output),
+                        W::Call(concat::word("%0", linker)),
+                        W::Call(linker.concatenate_strings(2)),
+                        W::Else,
+                        W::LocalGet(output),
+                        W::End,
                         W::Else,
                         W::LocalGet(output),
                         W::Call(concat::word("%", linker)),
@@ -258,6 +289,78 @@ impl Method {
             }
         }
     }
+}
+
+fn reachable<R: Read + Seek>(
+    class: u32,
+    full: bool,
+    linker: &mut Linker<R>,
+    code: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    if !full {
+        let probe = virtual_call(
+            Builtin::Http(InetAddress),
+            "isReachable",
+            "(Ljava/net/NetworkInterface;II)Z",
+            linker,
+        )?;
+        code.extend([
+            W::LocalGet(0),
+            W::RefNull(NULL_REF),
+            W::I32Const(0),
+            W::LocalGet(1),
+            W::Call(probe),
+        ]);
+        return Ok(vec![]);
+    }
+    for (slot, message) in [
+        (2, "ttl can't be negative"),
+        (3, "timeout can't be negative"),
+    ] {
+        code.extend([
+            W::LocalGet(slot),
+            W::I32Const(0),
+            W::I32LtS,
+            W::If(BlockType::Empty),
+        ]);
+        exceptions::throw_new_with_message(
+            linker.exception(Builtin::IllegalArgumentException),
+            W::Call(concat::word(message, linker)),
+            code,
+        );
+        code.push(W::End);
+    }
+    let interface = linker
+        .classes
+        .load_builtin(Builtin::Http(Class::NetworkInterface));
+    code.extend([
+        W::LocalGet(0),
+        cast(class),
+        W::LocalGet(1),
+        W::RefCastNullable(HeapType::Concrete(interface)),
+        W::LocalGet(2),
+        W::LocalGet(3),
+        W::Call(linker.import(Import::InetAddressReachable)),
+        W::LocalSet(2),
+    ]);
+    for (status, error) in [
+        (-1, crypto::Class::SocketException),
+        (-2, crypto::Class::ConnectException),
+        (-3, crypto::Class::InterruptedIo),
+    ] {
+        code.extend([
+            W::LocalGet(2),
+            W::I32Const(status),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::throw_new(
+            linker.exception(Builtin::Crypto(error)),
+        ));
+        code.push(W::End);
+    }
+    code.push(W::LocalGet(2));
+    Ok(vec![])
 }
 
 fn local_host<R: Read + Seek>(
@@ -386,7 +489,7 @@ fn create<R: Read + Seek>(
             W::RefCastNullable(HeapType::Concrete(bytes)),
         ]),
         abi::LOOKUP => nullable_chars(0, linker, code)?,
-        abi::LITERAL => {
+        abi::LITERAL | abi::LITERAL_V4 | abi::LITERAL_V6 | abi::POSIX_V4 => {
             nonnull(0, linker, code);
             string_chars(0, linker, code)?;
         }
@@ -397,16 +500,18 @@ fn create<R: Read + Seek>(
         W::Call(linker.import(Import::InetAddressCreate)),
         W::LocalSet(name_kind),
         W::LocalSet(scope),
-        W::LocalTee(address),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
+        W::LocalSet(address),
     ]);
+    if matches!(mode, abi::LITERAL | abi::LITERAL_V6) {
+        scoped::literal(linker, code)?;
+    }
+    code.extend([W::LocalGet(address), W::RefIsNull, W::If(BlockType::Empty)]);
     let (error, detail) = match mode {
         abi::RAW => (
             Builtin::Crypto(crypto::Class::UnknownHostException),
             W::Call(concat::word("addr is of illegal length", linker)),
         ),
-        abi::LITERAL => {
+        abi::LITERAL | abi::LITERAL_V4 | abi::LITERAL_V6 | abi::POSIX_V4 => {
             string_chars(0, linker, code)?;
             code.extend([
                 W::ArrayLen,
@@ -467,6 +572,25 @@ fn create<R: Read + Seek>(
         normalize_host_name(name, linker, code)?;
     }
     address_record(address, name, scope, bytes, linker, code);
+    if matches!(mode, abi::LITERAL | abi::LITERAL_V6) {
+        let v6 = instance(Inet6Address, linker);
+        code.extend([
+            W::LocalSet(address),
+            W::LocalGet(name_kind),
+            W::I32Const(abi::ZERO_SCOPE),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+            W::LocalGet(address),
+            cast(v6),
+            W::I32Const(1),
+            W::StructSet {
+                struct_type_index: v6,
+                field_index: layout::INET6_EXPLICIT_ZERO,
+            },
+            W::End,
+            W::LocalGet(address),
+        ]);
+    }
     Ok(vec![PAYLOAD, ValType::I32, ValType::I32, PAYLOAD])
 }
 
@@ -531,7 +655,7 @@ pub(in crate::wasm::bytecode) fn address_record<R: Read + Seek>(
             W::RefNull(NULL_REF),
         ]);
         if kind == Inet6Address {
-            code.push(W::RefNull(NULL_REF));
+            code.extend([W::RefNull(NULL_REF), W::I32Const(0)]);
         }
         code.push(W::StructNew(instance(kind, linker)));
         if kind == Inet4Address {

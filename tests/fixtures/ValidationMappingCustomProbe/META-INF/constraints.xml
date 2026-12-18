@@ -1,0 +1,17 @@
+<constraint-mappings xmlns="https://jakarta.ee/xml/ns/validation/mapping" version="3.1">
+  <default-package>example</default-package>
+  <bean class="ValidationMappingCustomProbe$Row">
+    <class>
+      <constraint annotation="ValidationMappingCustomProbe$Rule">
+        <message>expected {limit}</message>
+        <payload><value>ValidationMappingCustomProbe$Important</value></payload>
+        <element name="limit">4</element>
+        <element name="mode">STRICT</element>
+        <element name="details">
+          <annotation><element name="prefix">AB</element></annotation>
+          <annotation><element name="prefix">CD</element></annotation>
+        </element>
+      </constraint>
+    </class>
+  </bean>
+</constraint-mappings>

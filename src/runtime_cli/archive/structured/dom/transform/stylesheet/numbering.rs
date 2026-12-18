@@ -1,5 +1,6 @@
 //! Number siblings in source order even when xsl:sort changes processing order.
 use super::*;
+use javawc::java::identifier::{CharacterProperty, character_property, digit_value};
 use std::collections::HashSet;
 
 // Simple unions can be tested while counting. Only paths and predicates
@@ -13,6 +14,7 @@ enum PatternKey {
 struct Pattern {
     key: PatternKey,
     filters: Vec<pattern::Filter>,
+    attributes: bool,
 }
 type Results = HashMap<PatternKey, HashSet<usize>>;
 impl Pattern {
@@ -24,17 +26,22 @@ impl Pattern {
             .collect::<Option<Vec<_>>>()
         {
             return Some(Self {
+                attributes: names.iter().any(|name| name.starts_with('@')),
                 key: PatternKey::Names(names.into()),
                 filters: vec![],
             });
         }
         let mut filters = vec![];
+        let mut attributes = false;
         for (i, branch) in branches.into_iter().enumerate() {
-            filters.push(pattern::Filter::compile(tree, id, branch, i)?.1);
+            let (kind, filter) = pattern::Filter::compile(tree, id, branch, i)?;
+            attributes |= kind.starts_with('@');
+            filters.push(filter);
         }
         Some(Self {
             key: PatternKey::Path(id, from),
             filters,
+            attributes,
         })
     }
 
@@ -68,6 +75,8 @@ pub(super) struct Number {
     from: Option<Pattern>,
     level: Level,
     format: AttributeValue,
+    lang: Option<AttributeValue>,
+    letter_value: Option<AttributeValue>,
     grouping: Option<(AttributeValue, AttributeValue)>,
 }
 
@@ -84,7 +93,7 @@ enum Level {
 pub(super) struct Index {
     defaults: HashMap<usize, usize>,
     results: Results,
-    document: HashMap<(Option<PatternKey>, Option<PatternKey>), HashMap<usize, usize>>,
+    document: HashMap<(Option<PatternKey>, Option<PatternKey>, bool), HashMap<usize, usize>>,
     patterns: HashMap<PatternKey, HashMap<usize, usize>>,
 }
 
@@ -104,46 +113,73 @@ fn matches(node: &XmlNode, key: &str) -> bool {
 impl Index {
     // Walk once per distinct count/from combination. A default count
     // tracks each expanded name separately in the same traversal.
-    fn document_position(&mut self, node: &XmlNode, number: &Number) -> Option<usize> {
-        if matches!(node.get_type(), NodeType::Attribute | NodeType::Namespace) {
+    fn document_position(
+        &mut self,
+        node: &XmlNode,
+        number: &Number,
+        external: bool,
+        doc: &fastxml::XmlDocument,
+        eval: &XPathEvaluator,
+    ) -> Option<usize> {
+        if node.get_type() == NodeType::Namespace {
             return None;
         }
-        let positions = self
-            .document
-            .entry((
-                number.count.as_ref().map(|p| p.key.clone()),
-                number.from.as_ref().map(|p| p.key.clone()),
-            ))
-            .or_insert_with(|| {
-                let mut root = node.clone();
-                while let Some(parent) = root.get_parent() {
-                    root = parent;
+        // DTM places attributes immediately after their owner. Only
+        // materialize that axis when it can affect the requested counter.
+        let attributes = node.get_type() == NodeType::Attribute
+            || number
+                .count
+                .iter()
+                .chain(number.from.iter())
+                .any(|p| p.attributes);
+        let key = (
+            number.count.as_ref().map(|p| p.key.clone()),
+            number.from.as_ref().map(|p| p.key.clone()),
+            attributes,
+        );
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.document.entry(key.clone()) {
+            let attrs = if attributes {
+                Some(fastxml::xpath::parse_xpath("@*").ok()?)
+            } else {
+                None
+            };
+            let mut stack = vec![doc.document_node()];
+            let mut positions = HashMap::new();
+            let mut totals = HashMap::new();
+            let mut current = 0;
+            // XSLTC walks backwards to the primary document handle. In
+            // secondary documents a matching from pattern must stop it first.
+            let mut bounded = !external;
+            while let Some(next) = stack.pop() {
+                if number
+                    .from
+                    .as_ref()
+                    .is_some_and(|key| key.matches(&next, &self.results))
+                {
+                    bounded = true;
+                    totals.clear();
+                    current = 0;
+                } else if let Some(key) = &number.count {
+                    current += usize::from(key.matches(&next, &self.results));
+                } else if let Some(key) = default_key(&next) {
+                    let total = totals.entry(key).or_insert(0);
+                    *total += 1;
+                    current = *total;
                 }
-                let mut stack = vec![root];
-                let mut positions = HashMap::new();
-                let mut totals = HashMap::new();
-                let mut current = 0;
-                while let Some(next) = stack.pop() {
-                    if number
-                        .from
-                        .as_ref()
-                        .is_some_and(|key| key.matches(&next, &self.results))
-                    {
-                        totals.clear();
-                        current = 0;
-                    } else if let Some(key) = &number.count {
-                        current += usize::from(key.matches(&next, &self.results));
-                    } else if let Some(key) = default_key(&next) {
-                        let total = totals.entry(key).or_insert(0);
-                        *total += 1;
-                        current = *total;
-                    }
+                if bounded {
                     positions.insert(next.id(), current);
-                    stack.extend(next.get_child_nodes().into_iter().rev());
                 }
-                positions
-            });
-        positions.get(&node.id()).copied()
+                stack.extend(next.get_child_nodes().into_iter().rev());
+                if let Some(expr) = &attrs
+                    && next.get_type() == NodeType::Element
+                {
+                    let nodes = eval.evaluate_expr_from(expr, &next).ok()?.into_nodes();
+                    stack.extend(nodes.into_iter().rev());
+                }
+            }
+            slot.insert(positions);
+        }
+        self.document.get(&key)?.get(&node.id()).copied()
     }
 
     fn position(&mut self, node: &XmlNode, count: Option<&Pattern>) -> Option<usize> {
@@ -182,11 +218,7 @@ impl Index {
 
 impl Number {
     pub(super) fn compile(tree: &Tree, id: Id) -> Option<Self> {
-        if children(tree, id).next().is_some()
-            || ["lang", "letter-value"]
-                .iter()
-                .any(|key| attr(tree, id, key).is_some())
-        {
+        if children(tree, id).next().is_some() {
             return None;
         }
         let level = match attr(tree, id, "level").as_deref() {
@@ -200,7 +232,7 @@ impl Number {
             None => None,
         };
         let value = match attr(tree, id, "value") {
-            Some(expr) => Some(Select::parse(&expr)?),
+            Some(expr) => Some(Select::parse(tree, id, &expr)?),
             None => None,
         };
         let count = match attr(tree, id, "count") {
@@ -212,13 +244,20 @@ impl Number {
             attr(tree, id, "grouping-separator"),
         ) {
             (Some(size), Some(separator)) => Some((
-                AttributeValue::parse(&size)?,
-                AttributeValue::parse(&separator)?,
+                AttributeValue::parse(tree, id, &size)?,
+                AttributeValue::parse(tree, id, &separator)?,
             )),
             _ => None,
         };
-        let format = AttributeValue::parse(attr(tree, id, "format").as_deref().unwrap_or("1"))?;
+        let format =
+            AttributeValue::parse(tree, id, attr(tree, id, "format").as_deref().unwrap_or("1"))?;
+        let optional = |name| match attr(tree, id, name) {
+            Some(v) => Some(Some(AttributeValue::parse(tree, id, &v)?)),
+            None => Some(None),
+        };
         Some(Self {
+            lang: optional("lang")?,
+            letter_value: optional("letter-value")?,
             value,
             count,
             from,
@@ -230,26 +269,43 @@ impl Number {
 
     pub(super) fn render(&self, run: &mut Run, c: Context) -> Option<String> {
         let format = String::from_utf16(&self.format.render(run, c)?).ok()?;
+        // NodeCounter evaluates lang but chooses the alphabet from the format token.
+        if let Some(lang) = &self.lang {
+            lang.render(run, c)?;
+        }
+        let alphabetic = match &self.letter_value {
+            Some(v) => v
+                .render(run, c)?
+                .into_iter()
+                .eq("alphabetic".encode_utf16()),
+            None => false,
+        };
+        let release = run.locale.release;
         let grouping = if let Some((size, separator)) = &self.grouping {
             let size = String::from_utf16(&size.render(run, c)?)
                 .ok()?
-                .trim()
-                .parse::<usize>()
-                .ok()?;
-            let separator = String::from_utf16(&separator.render(run, c)?)
-                .ok()?
-                .parse::<char>()
-                .ok()?;
-            (size != 0).then_some((size, separator))
+                .parse::<i32>()
+                .unwrap_or(0);
+            let separator = String::from_utf16(&separator.render(run, c)?).ok()?;
+            (size > 0).then_some((size as usize, separator))
         } else {
             None
+        };
+        let format_values = |values: &[f64]| {
+            format_list(
+                values,
+                &format,
+                grouping.as_ref().map(|(size, s)| (*size, s.as_str())),
+                release,
+                alphabetic,
+            )
         };
         // XSLTC shares a NodeCounter per level for default patterns.
         // setStartNode does not clear a previous setValue.
         let shared = self.count.is_none() && self.from.is_none();
         let slot = self.level as usize;
         let explicit = if let Some(expr) = &self.value {
-            let value = expr.evaluate(run, c)?.to_number();
+            let value = (expr.evaluate(run, c)?.to_number() + 0.5).floor();
             if shared {
                 run.counters[slot] = Some(value);
             }
@@ -260,28 +316,38 @@ impl Number {
             None
         };
         if let Some(value) = explicit {
-            if !value.is_finite() || value < 0.5 {
+            if !value.is_finite() || value == 0.0 {
                 return Some(XPathResult::Number(value).to_string_value());
             }
-            return format_list(&[value.round()], &format, grouping);
+            return format_values(&[value]);
         }
+        let owner = run.documents.owner(c.node);
+        let (doc, eval, numbers) = if let Some(other) = owner {
+            let external = run.external.get_mut(&other.order)?;
+            (&other.doc, &external.eval, &mut external.numbers)
+        } else {
+            (run.doc, &run.eval, &mut run.numbers)
+        };
         for pattern in self.count.iter().chain(self.from.iter()) {
-            pattern.prepare(run.doc, &mut run.numbers.results)?;
+            pattern.prepare(doc, &mut numbers.results)?;
         }
         if self.level == Level::Any {
-            let n = run.numbers.document_position(c.node, self)?;
-            return if n == 0 {
-                Some(String::new())
-            } else {
-                format_list(&[n as f64], &format, grouping)
-            };
+            if owner.is_some()
+                && matches!(self.from.as_ref().map(|p| &p.key),
+                Some(PatternKey::Names(names)) if names.len() == 1 && names[0] == "/")
+            {
+                run.documents.error.set(tr::NUMBER_VERIFY);
+                return None;
+            }
+            let position = numbers.document_position(c.node, self, owner.is_some(), doc, eval);
+            if owner.is_some() && position.is_none() && c.node.get_type() != NodeType::Namespace {
+                run.documents.error.set(tr::NUMBER_BOUNDS);
+            }
+            let n = position?;
+            return format_values(&[n as f64]);
         }
         if self.level == Level::Single && self.count.is_none() && self.from.is_none() {
-            return format_list(
-                &[run.numbers.position(c.node, None)? as f64],
-                &format,
-                grouping,
-            );
+            return format_values(&[numbers.position(c.node, None)? as f64]);
         }
         let mut values = Vec::new();
         let default = self.count.is_none().then(|| default_key(c.node)).flatten();
@@ -290,57 +356,105 @@ impl Number {
             if self
                 .from
                 .as_ref()
-                .is_some_and(|from| from.matches(&node, &run.numbers.results))
+                .is_some_and(|from| from.matches(&node, &numbers.results))
             {
                 break;
             }
             let selected = match &self.count {
-                Some(pattern) => pattern.matches(&node, &run.numbers.results),
+                Some(pattern) => pattern.matches(&node, &numbers.results),
                 None => matches(&node, default.as_deref()?),
             };
             if selected {
-                values.push(run.numbers.position(&node, self.count.as_ref())? as f64);
+                values.push(numbers.position(&node, self.count.as_ref())? as f64);
                 if self.level == Level::Single {
                     break;
                 }
             }
         }
         values.reverse();
-        format_list(&values, &format, grouping)
+        format_values(&values)
     }
 }
 
 // Reuse the final formatting token and separator for deeper levels.
-fn format_list(values: &[f64], format: &str, grouping: Option<(usize, char)>) -> Option<String> {
+fn format_list(
+    values: &[f64],
+    format: &str,
+    grouping: Option<(usize, &str)>,
+    release: i32,
+    alphabetic: bool,
+) -> Option<String> {
     if values.is_empty() {
         return Some(String::new());
     }
-    let punctuation = |c: char| !c.is_alphanumeric();
+    let alnum = |c: char| {
+        c as u32 <= 0xffff
+            && character_property(
+                c as i32,
+                release,
+                CharacterProperty::IsLetterOrDigit as i32,
+                0,
+            ) != 0
+    };
+    let punctuation = |c: char| !alnum(c);
     let mut rest = format.trim_start_matches(punctuation);
     let mut result = format[..format.len() - rest.len()].to_owned();
     let mut token = "1";
     let mut separator = ".";
     for (i, &value) in values.iter().enumerate() {
-        if rest.starts_with(char::is_alphanumeric) {
+        if rest.starts_with(alnum) {
             let end = rest.find(punctuation).unwrap_or(rest.len());
             token = &rest[..end];
             rest = &rest[end..];
         }
-        let digits = format_number(value, token)?;
-        if let Some((size, separator)) = grouping
-            && token.ends_with('1')
-        {
+        let first = token.chars().next()?;
+        let n = value as i32;
+        if let Some(digit) = digit_value(first as i32, release, 10) {
+            let zero = first as u32 - digit;
+            let digits = format!("{:0width$}", n.max(0), width = token.chars().count());
             for (index, digit) in digits.bytes().enumerate() {
-                if index > 0 && (digits.len() - index) % size == 0 {
-                    result.push(separator);
+                if let Some((size, sep)) = grouping
+                    && index > 0
+                    && (digits.len() - index) % size == 0
+                {
+                    result.push_str(sep);
                 }
-                result.push(digit as char);
+                result.push(char::from_u32(zero + u32::from(digit - b'0'))?);
             }
+        } else if n <= 0 {
+            result.push_str(&n.to_string());
+        } else if matches!(first, 'I' | 'i') && !alphabetic {
+            result.push_str(&roman(n as u32, first == 'i'));
         } else {
-            result.push_str(&digits);
+            let start = first as u32;
+            let mut end = start;
+            if ('α'..='ω').contains(&first) {
+                end = 'ω' as u32;
+            } else {
+                while char::from_u32(end + 1).is_some_and(alnum) {
+                    end += 1;
+                }
+            }
+            let radix = end - start + 1;
+            let mut n = n as u32;
+            if radix == 1 {
+                // A singleton alphabet produces one symbol per unit.
+                if n > 1_000_000 {
+                    return None;
+                }
+                result.extend(std::iter::repeat_n(first, n as usize));
+            } else {
+                let mut symbols = Vec::new();
+                while n > 0 {
+                    n -= 1;
+                    symbols.push(char::from_u32(start + n % radix)?);
+                    n /= radix;
+                }
+                result.extend(symbols.into_iter().rev());
+            }
         }
         if i + 1 < values.len() {
-            if let Some(start) = rest.find(char::is_alphanumeric) {
+            if let Some(start) = rest.find(alnum) {
                 separator = &rest[..start];
                 rest = &rest[start..];
             }
@@ -351,53 +465,35 @@ fn format_list(values: &[f64], format: &str, grouping: Option<(usize, char)>) ->
     Some(result)
 }
 
-fn format_number(n: f64, token: &str) -> Option<String> {
-    let text = match token {
-        "A" | "a" if n < u64::MAX as f64 => {
-            let mut value = n as u64;
-            let mut digits = Vec::new();
-            while value > 0 {
-                value -= 1;
-                digits.push((token.as_bytes()[0] + (value % 26) as u8) as char);
-                value /= 26;
-            }
-            digits.into_iter().rev().collect()
+fn roman(mut value: u32, lower: bool) -> String {
+    if value > 4000 {
+        return value.to_string();
+    }
+    let mut result = String::new();
+    for (unit, letters) in [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ] {
+        while value >= unit {
+            value -= unit;
+            result.push_str(letters);
         }
-        "I" | "i" if n < 4000.0 => {
-            let mut value = n as u32;
-            let mut result = String::new();
-            for (unit, letters) in [
-                (1000, "M"),
-                (900, "CM"),
-                (500, "D"),
-                (400, "CD"),
-                (100, "C"),
-                (90, "XC"),
-                (50, "L"),
-                (40, "XL"),
-                (10, "X"),
-                (9, "IX"),
-                (5, "V"),
-                (4, "IV"),
-                (1, "I"),
-            ] {
-                while value >= unit {
-                    value -= unit;
-                    result.push_str(letters);
-                }
-            }
-            if token == "i" {
-                result.make_ascii_lowercase();
-            }
-            result
-        }
-        _ if token.strip_suffix('1')?.bytes().all(|b| b == b'0') => {
-            let digits = format!("{n:.0}");
-            "0".repeat(token.len().saturating_sub(digits.len())) + &digits
-        }
-        _ => return None,
-    };
-    Some(text)
+    }
+    if lower {
+        result.make_ascii_lowercase();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -407,17 +503,20 @@ mod tests {
     #[test]
     fn formats_levels_with_last_token_repeated() {
         assert_eq!(
-            format_list(&[1234567.], "1", Some((3, ','))).as_deref(),
+            format_list(&[1234567.], "1", Some((3, ",")), 25, false).as_deref(),
             Some("1,234,567")
         );
         assert_eq!(
-            format_list(&[2., 4., 27., 3.], "(I.01-a)", None).as_deref(),
+            format_list(&[2., 4., 27., 3.], "(I.01-a)", None, 25, false).as_deref(),
             Some("(II.04-aa-c)")
         );
         assert_eq!(
-            format_list(&[1., 2., 3.], "[1]", None).as_deref(),
+            format_list(&[1., 2., 3.], "[1]", None, 25, false).as_deref(),
             Some("[1.2.3]")
         );
-        assert_eq!(format_list(&[], "(1)", None).as_deref(), Some(""));
+        assert_eq!(
+            format_list(&[], "(1)", None, 25, false).as_deref(),
+            Some("")
+        );
     }
 }

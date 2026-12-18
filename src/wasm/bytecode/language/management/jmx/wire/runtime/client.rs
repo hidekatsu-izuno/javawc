@@ -7,7 +7,7 @@ const SESSION: u32 = 3;
 const VIEW: u32 = 4;
 const ID: u32 = 5;
 const BROADCASTER: u32 = 6;
-const CLOSED: u32 = 7;
+const CLOSE_ATTEMPTS: u32 = 7;
 const E: BlockType = BlockType::Empty;
 const CLIENT: Builtin = wire(RMIConnector);
 const CHANNEL: Builtin = wire(RMIConnection);
@@ -24,6 +24,51 @@ fn reject<R: Read + Seek>(message: &str, l: &mut Linker<R>, c: &mut Vec<W<'stati
     c.push(End);
 }
 
+// Connect-time overrides include an explicit null entry. Local 2 is scratch.
+fn setting<R: Read + Seek>(
+    class: u32,
+    key: &str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    field(class, ENV, 0, c);
+    c.extend([
+        LocalSet(2),
+        LocalGet(1),
+        RefIsNull,
+        I32Eqz,
+        If(E),
+        LocalGet(1),
+        Call(word(key, l)),
+        Call(virtual_call(
+            MAP,
+            "containsKey",
+            "(Ljava/lang/Object;)Z",
+            l,
+        )?),
+        If(E),
+        LocalGet(1),
+        LocalSet(2),
+        End,
+        End,
+        LocalGet(2),
+        RefIsNull,
+        If(BlockType::Result(PAYLOAD)),
+        RefNull(NULL_REF),
+        Else,
+        LocalGet(2),
+        Call(word(key, l)),
+        Call(virtual_call(
+            MAP,
+            "get",
+            "(Ljava/lang/Object;)Ljava/lang/Object;",
+            l,
+        )?),
+        End,
+    ]);
+    Ok(())
+}
+
 fn notify<R: Read + Seek>(
     class: u32,
     opened: bool,
@@ -37,10 +82,10 @@ fn notify<R: Read + Seek>(
         "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/String;JLjava/lang/String;Ljava/lang/Object;)V",
         l,
     )?;
-    let (name, message, seq) = if opened {
-        ("jmx.remote.connection.opened", "Successful connection", 0)
+    let (name, message) = if opened {
+        ("jmx.remote.connection.opened", "Successful connection")
     } else {
-        ("jmx.remote.connection.closed", "Client has been closed", 1)
+        ("jmx.remote.connection.closed", "Client has been closed")
     };
     field(class, BROADCASTER, 0, c);
     c.extend([
@@ -53,8 +98,9 @@ fn notify<R: Read + Seek>(
         LocalGet(0),
     ]);
     field(class, ID, 0, c);
+    field(class, CLOSE_ATTEMPTS, 0, c);
     c.extend([
-        I64Const(seq),
+        I64ExtendI32U,
         Call(word(message, l)),
         RefNull(NULL_REF),
         Call(init),
@@ -87,7 +133,7 @@ pub(super) fn emit<R: Read + Seek>(
             Call(virtual_call(CLIENT, "connect", "(Ljava/util/Map;)V", l)?),
         ]),
         Connect(true) => {
-            field(class, CLOSED, 0, c);
+            field(class, CLOSE_ATTEMPTS, 0, c);
             reject("Connector closed", l, c);
             field(class, SESSION, 0, c);
             c.extend([RefIsNull, I32Eqz, If(E), Return, End]);
@@ -97,44 +143,54 @@ pub(super) fn emit<R: Read + Seek>(
             field(class, ENDPOINT, 0, c);
             c.push(RefIsNull);
             reject("RMI service URL discovery unavailable", l, c);
-            // Connect-time overrides include an explicit null credentials entry.
-            field(class, ENV, 0, c);
+            // Archive-local endpoints cannot present an SSL UnicastRef2. Reject
+            // requests for checked stubs before handing credentials to newClient.
+            setting(class, "jmx.remote.x.check.stub", l, c)?;
+            c.extend([LocalTee(2), RefIsNull, I32Eqz, If(E), LocalGet(2)]);
+            let string = l.classes.load_builtin(Builtin::String);
+            l.type_test(string, c);
+            c.extend([I32Eqz, If(E)]);
+            throw(Builtin::ClassCastException, l, c);
+            let same = virtual_call(
+                Builtin::String,
+                "equalsIgnoreCase",
+                "(Ljava/lang/String;)Z",
+                l,
+            )?;
+            c.extend([End, LocalGet(2), Call(word("true", l)), Call(same), If(E)]);
+            exceptions::throw_new_with_message(
+                l.exception(Builtin::SecurityException),
+                Call(word(
+                    "Expecting a javax.management.remote.rmi.RMIServerImpl_Stub stub!",
+                    l,
+                )),
+                c,
+            );
             c.extend([
-                LocalSet(2),
-                LocalGet(1),
-                RefIsNull,
+                End,
+                LocalGet(2),
+                Call(word("false", l)),
+                Call(same),
                 I32Eqz,
                 If(E),
-                LocalGet(1),
-                Call(word("jmx.remote.credentials", l)),
-                Call(virtual_call(
-                    MAP,
-                    "containsKey",
-                    "(Ljava/lang/Object;)Z",
+                Call(word(
+                    "Property value must be \"true\" or \"false\" instead of \"",
                     l,
-                )?),
-                If(E),
-                LocalGet(1),
+                )),
+                LocalGet(2),
+                Call(word("\"", l)),
+                Call(l.concatenate_strings(3)),
                 LocalSet(2),
-                End,
-                End,
             ]);
+            exceptions::throw_new_with_message(
+                l.exception(Builtin::IllegalArgumentException),
+                LocalGet(2),
+                c,
+            );
+            c.extend([End, End]);
             field(class, ENDPOINT, 0, c);
+            setting(class, "jmx.remote.credentials", l, c)?;
             c.extend([
-                LocalGet(2),
-                RefIsNull,
-                If(BlockType::Result(PAYLOAD)),
-                RefNull(NULL_REF),
-                Else,
-                LocalGet(2),
-                Call(word("jmx.remote.credentials", l)),
-                Call(virtual_call(
-                    MAP,
-                    "get",
-                    "(Ljava/lang/Object;)Ljava/lang/Object;",
-                    l,
-                )?),
-                End,
                 Call(virtual_call(
                     wire(RMIServer),
                     "newClient",
@@ -164,10 +220,16 @@ pub(super) fn emit<R: Read + Seek>(
             return Ok(vec![PAYLOAD; 2]);
         }
         ClientId | ClientViewGet => {
-            if matches!(op, ClientViewGet) {
-                field(class, CLOSED, 0, c);
-                reject("Connection closed", l, c);
-            }
+            field(class, CLOSE_ATTEMPTS, 0, c);
+            reject(
+                if matches!(op, ClientViewGet) {
+                    "Connection closed"
+                } else {
+                    "Not connected"
+                },
+                l,
+                c,
+            );
             field(class, SESSION, 0, c);
             c.push(RefIsNull);
             reject("Not connected", l, c);
@@ -179,32 +241,71 @@ pub(super) fn emit<R: Read + Seek>(
             }
         }
         ClientClose => {
-            field(class, CLOSED, 0, c);
+            // A terminated connector may retain its session solely for a retry.
+            // Never reopen it to callers while a close is pending.
+            field(class, SESSION, 0, c);
             c.extend([
+                RefIsNull,
                 If(E),
-                Return,
-                End,
                 LocalGet(0),
                 cast(class),
                 I32Const(1),
-                set(class, CLOSED),
-            ]);
-            field(class, SESSION, 0, c);
-            c.extend([
-                LocalTee(1),
-                RefIsNull,
-                If(E),
+                set(class, CLOSE_ATTEMPTS),
                 Return,
                 End,
+            ]);
+            c.extend([LocalGet(0), cast(class)]);
+            field(class, CLOSE_ATTEMPTS, 0, c);
+            c.extend([I32Const(1), I32Add, set(class, CLOSE_ATTEMPTS)]);
+            field(class, SESSION, 0, c);
+            c.extend([
+                LocalSet(1),
                 LocalGet(0),
                 cast(class),
                 RefNull(NULL_REF),
                 set(class, SESSION),
+                Block(E),
+            ]);
+            // A server may have already unexported this connection. Treat
+            // that as a successful close. Other IO failures are reported
+            // after dispatching the CLOSED notification.
+            exceptions::open_catch(c);
+            c.extend([
                 LocalGet(1),
                 Call(virtual_call(CHANNEL, "close", "()V", l)?),
+                Br(2),
             ]);
+            exceptions::close_catch(c);
+            c.push(LocalTee(3));
+            let gone = l
+                .classes
+                .load_builtin(rmi::builtin(rmi::Class::NoSuchObjectException));
+            l.type_test(gone, c);
+            c.extend([BrIf(0), LocalGet(3)]);
+            let io = l.classes.load_builtin(Builtin::IOException);
+            l.type_test(io, c);
+            c.extend([
+                I32Eqz,
+                If(E),
+                LocalGet(3),
+                Throw(exceptions::TAG),
+                End,
+                LocalGet(3),
+                LocalSet(2),
+            ]);
+            put(class, SESSION, 1, c);
+            c.push(End);
             notify(class, false, 1, l, c)?;
-            return Ok(vec![PAYLOAD]);
+            c.extend([
+                LocalGet(2),
+                RefIsNull,
+                I32Eqz,
+                If(E),
+                LocalGet(2),
+                Throw(exceptions::TAG),
+                End,
+            ]);
+            return Ok(vec![PAYLOAD; 3]);
         }
         Listen(add, exact) => {
             c.extend([LocalGet(1), RefIsNull, If(E)]);
@@ -271,7 +372,7 @@ pub(super) fn forward<R: Read + Seek>(
     let owner = l.classes.load_builtin(CLIENT);
     field(class, 0, 0, c);
     c.push(LocalSet(tmp));
-    field(owner, CLOSED, tmp, c);
+    field(owner, CLOSE_ATTEMPTS, tmp, c);
     reject("Connection closed", l, c);
     field(owner, SESSION, tmp, c);
     let mut remote = String::from("(");

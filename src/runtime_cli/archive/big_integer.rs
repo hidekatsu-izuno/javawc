@@ -1,5 +1,7 @@
 //! Signed Java BigInteger values backed by OpenSSL BIGNUMs.
 
+mod prime;
+
 use std::borrow::Cow;
 
 use javawc::wasm::archive_runtime::{self as abi, Import, big_integer as op};
@@ -415,6 +417,7 @@ fn mod_pow(base: &BigNumRef, exponent: &BigNumRef, modulus: &BigNumRef) -> Optio
 }
 
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    prime::link(linker)?;
     linker.func_wrap(
         abi::MODULE,
         Import::BigIntegerParse.name(),

@@ -1,12 +1,16 @@
 //! Bind REST resource calls to the same servlet ABI as other WAR endpoints.
 use super::classfile::{Code, Pool, StackMap, VerificationType};
-use super::servlet::{REQ, RES, constructor, finish, interface, literal, method};
+use super::servlet::{
+    HTTP, REQ, RES, constructor, finish, finish_class, interface, literal, method,
+};
 use anyhow::Result;
 use std::collections::BTreeMap;
 
 mod entity;
 mod parameter;
+mod validation;
 pub(crate) use parameter::Converter;
+pub(crate) use validation::Validation;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Entity {
@@ -71,6 +75,7 @@ pub(crate) struct Endpoint {
     pub name: String,
     pub descriptor: String,
     pub inputs: Vec<Binding>,
+    pub validation: Validation,
     pub output: Option<Entity>,
     pub consumes: Vec<String>,
     pub media: String,
@@ -120,6 +125,7 @@ pub(crate) fn servlet(
 ) -> Result<Vec<u8>> {
     let mut pool = Pool::default();
     let mut methods = vec![constructor(&mut pool)?];
+    let mut checks = validation::Checks::default();
     for (&verb, candidates) in endpoints {
         let mut code = Code::default();
         let mut locals = [name, REQ, RES]
@@ -194,13 +200,34 @@ pub(crate) fn servlet(
         code.local(0x3a, accept, 1, 0)?;
         locals.push(string);
         let max_locals = if let [endpoint] = candidates.as_slice() {
-            invoke(&mut pool, &mut code, &locals, accept, endpoint)?
+            invoke(
+                &mut pool,
+                &mut code,
+                &locals,
+                accept,
+                endpoint,
+                name,
+                &mut checks,
+            )?
         } else {
-            dispatch(&mut pool, &mut code, &mut locals, accept, candidates)?
+            dispatch(
+                &mut pool,
+                &mut code,
+                &mut locals,
+                accept,
+                candidates,
+                name,
+                &mut checks,
+            )?
         };
         methods.push(method(verb, code, max_locals)?);
     }
-    finish(pool, name, release, &methods)
+    let fields = checks.finish(&mut methods)?;
+    if fields.is_empty() {
+        finish(pool, name, release, &methods)
+    } else {
+        finish_class(pool, name, HTTP, release, &fields, &methods)
+    }
 }
 
 // Each branch returns from the servlet. Its entity and argument locals may be
@@ -211,6 +238,8 @@ fn dispatch(
     locals: &mut Vec<VerificationType>,
     accept: u16,
     candidates: &[Endpoint],
+    servlet: &str,
+    checks: &mut validation::Checks,
 ) -> Result<u16> {
     use crate::wasm::archive_runtime::rest_media;
     let encoded = candidates
@@ -250,7 +279,7 @@ fn dispatch(
         code.local(0x15, index, 0, 1)?;
         code.indexed(0x13, pool.integer(i as i32)?, 0, 1)?;
         emit_if(code, locals, 0x9f, 2, |c| {
-            max = max.max(invoke(pool, c, locals, accept, endpoint)?);
+            max = max.max(invoke(pool, c, locals, accept, endpoint, servlet, checks)?);
             Ok(())
         })?;
     }
@@ -280,6 +309,8 @@ fn invoke(
     shared: &[VerificationType],
     accept: u16,
     endpoint: &Endpoint,
+    servlet: &str,
+    checks: &mut validation::Checks,
 ) -> Result<u16> {
     let mut locals = shared.to_vec();
     let string = VerificationType::Object(pool.class(STRING)?);
@@ -363,6 +394,10 @@ fn invoke(
     code.indexed(0xbb, pool.class(class)?, 0, 1)?;
     code.op(&[0x59], 1, 2)?;
     code.indexed(0xb7, pool.member(10, class, "<init>", "()V")?, 1, 0)?;
+    let validation = checks.bind(servlet, pool, code, &mut locals, &mut next, endpoint)?;
+    if let Some(checks) = &validation {
+        checks.before(pool, code, &locals, &endpoint.validation, &arguments)?;
+    }
     let mut argument_slots = 0;
     for argument in arguments {
         argument_slots += argument.load(code)?;
@@ -378,6 +413,11 @@ fn invoke(
         next += 1;
         code.local(0x3a, slot, 1, 0)?;
         locals.push(VerificationType::Object(pool.class(output.class())?));
+        if endpoint.validation.result
+            && let Some(checks) = &validation
+        {
+            checks.after(pool, code, &locals, slot)?;
+        }
         code.local(0x19, slot, 0, 1)?;
         emit_if(code, &locals, 0xc6, 1, |c| status(pool, c, 204))?;
         code.op(&[0x2c], 0, 1)?;

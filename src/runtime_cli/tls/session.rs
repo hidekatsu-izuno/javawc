@@ -342,9 +342,13 @@ impl Session {
         handshake: Option<&Self>,
     ) -> Result<Arc<Self>, ErrorStack> {
         let now = crate::runtime_cli::current_time_millis();
+        super::algorithms::verify_dhe(ssl)?;
         let (protocol, cipher) = super::session_names(ssl);
         let application = ssl.selected_alpn_protocol().unwrap_or_default();
         let resumed = resumption::resumed(ssl);
+        if resumed.is_none() && resumption::required(ssl) {
+            return Err(ErrorStack::get());
+        }
         if let Some(session) = &resumed {
             session
                 .origin()

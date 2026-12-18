@@ -16,6 +16,16 @@ elif [[ ${1:-} == --construction ]]; then
     probe=DefinedConstructionProbe
     bodies=(AbstractType Choice)
     release=8
+elif [[ ${1:-} == --archive-members ]]; then
+    shift
+    probe=DefinedArchiveMemberProbe
+    bodies=(Reader)
+    release=8
+elif [[ ${1:-} == --static-reference ]]; then
+    shift
+    probe=DefinedStaticReferenceProbe
+    bodies=(Reader)
+    release=8
 elif [[ ${1:-} == --field-order ]]; then
     shift
     probe=DefinedFieldOrderProbe

@@ -22,15 +22,15 @@ impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
         (ReverseSortedMapKeys | ReverseSortedMapValues | ReverseSortedMapEntries, "iterator", ITERATOR) => Self::Iterator(kind(class), false),
-        (ReverseSortedMapRangeKeys | ReverseSortedMapRangeValues | ReverseSortedMapRangeEntries, "iterator", ITERATOR) => Self::Iterator(kind(class), true),
+        (AbstractMapKeys | AbstractMapValues | ReverseSortedMapRangeEntries, "iterator", ITERATOR) => Self::Iterator(kind(class), true),
         (ReverseSortedMapKeys | ReverseSortedMapValues | ReverseSortedMapEntries, "size", "()I") => Self::Size(false),
-        (ReverseSortedMapRangeKeys | ReverseSortedMapRangeValues | ReverseSortedMapRangeEntries, "size", "()I") => Self::Size(true),
+        (AbstractMapKeys | AbstractMapValues | ReverseSortedMapRangeEntries, "size", "()I") => Self::Size(true),
         (ReverseSortedMapKeys | ReverseSortedMapValues | ReverseSortedMapEntries, "clear", "()V") => Self::Delegate(kind(class), "clear", "()V", 0),
         (ReverseSortedMapKeys | ReverseSortedMapValues | ReverseSortedMapEntries, "contains", HAS) => Self::Delegate(kind(class), "contains", HAS, 1),
         (ReverseSortedMapKeys | ReverseSortedMapValues | ReverseSortedMapEntries, "remove", HAS) => Self::Delegate(kind(class), "remove", HAS, 1),
-        (ReverseSortedMapRangeKeys | ReverseSortedMapRangeValues, "clear", "()V") => Self::OwnerCall("clear", "()V", 0),
-        (ReverseSortedMapRangeKeys, "contains", HAS) => Self::OwnerCall("containsKey", HAS, 1),
-        (ReverseSortedMapRangeValues, "contains", HAS) => Self::OwnerCall("containsValue", HAS, 1),
+        (AbstractMapKeys | AbstractMapValues, "clear", "()V") => Self::OwnerCall("clear", "()V", 0),
+        (AbstractMapKeys, "contains", HAS) => Self::OwnerCall("containsKey", HAS, 1),
+        (AbstractMapValues, "contains", HAS) => Self::OwnerCall("containsValue", HAS, 1),
         (ReverseSortedMapEntry, "setValue", GET) => Self::SetValue,
     }
 
@@ -44,9 +44,21 @@ impl Method {
             Self::Iterator(projection, bounded) => {
                 read(class, OWNER, 0, &mut code);
                 code.push(W::LocalSet(1));
-                if bounded {
+                if bounded && !matches!(projection, Projection::Entry) {
+                    let cursor = if matches!(projection, Projection::Key) {
+                        AbstractMapKeyIterator
+                    } else {
+                        AbstractMapValueIterator
+                    };
+                    code.extend([
+                        W::LocalGet(1),
+                        W::Call(virtual_method(class, Map, "entrySet", SET_VIEW, linker)?),
+                        W::Call(virtual_method(class, Set, "iterator", ITERATOR, linker)?),
+                        W::StructNew(instance(cursor, linker)),
+                    ]);
+                } else if bounded {
                     let owner = instance(ReverseSortedMapRange, linker);
-                    cursor::range(projection, owner, 1, linker, &mut code);
+                    cursor::range(owner, 1, linker, &mut code);
                 } else {
                     let owner = instance(ReverseSortedMap, linker);
                     cursor::project(projection, owner, 1, linker, &mut code);
@@ -112,8 +124,8 @@ pub(super) fn projection<R: Read + Seek>(
         (Projection::Key, false) => (ReverseSortedMapKeys, None),
         (Projection::Value, false) => (ReverseSortedMapValues, None),
         (Projection::Entry, false) => (ReverseSortedMapEntries, None),
-        (Projection::Key, true) => (ReverseSortedMapRangeKeys, Some(range::KEYS)),
-        (Projection::Value, true) => (ReverseSortedMapRangeValues, Some(range::VALUES)),
+        (Projection::Key, true) => (AbstractMapKeys, Some(range::KEYS)),
+        (Projection::Value, true) => (AbstractMapValues, Some(range::VALUES)),
         (Projection::Entry, true) => (ReverseSortedMapRangeEntries, None),
     };
     let view = instance(view, linker);
@@ -138,8 +150,8 @@ pub(super) fn projection<R: Read + Seek>(
 
 fn kind(class: Class) -> Projection {
     match class {
-        ReverseSortedMapKeys | ReverseSortedMapRangeKeys => Projection::Key,
-        ReverseSortedMapValues | ReverseSortedMapRangeValues => Projection::Value,
+        ReverseSortedMapKeys | AbstractMapKeys => Projection::Key,
+        ReverseSortedMapValues | AbstractMapValues => Projection::Value,
         _ => Projection::Entry,
     }
 }

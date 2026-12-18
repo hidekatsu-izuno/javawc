@@ -26,6 +26,10 @@ public class Timed {
                 sum += DispatchProbe.decode((i & 1) == 0 ? s : u, i + pass);
             System.out.println(System.nanoTime() - start);
             start = System.nanoTime();
+            for (int i = 0; i < 8192; i++)
+                sum += DispatchProbe.link(cells[i & 3], s, u, i + pass);
+            System.out.println(System.nanoTime() - start);
+            start = System.nanoTime();
             for (int i = 0; i < 128; i++) sum += DispatchProbe.run(i - 64);
             System.out.println(System.nanoTime() - start);
         }
@@ -46,18 +50,19 @@ import sys
 folder, runtime, *compilers = sys.argv[1:]
 jar = Path(folder) / 'plain.jar'
 ref = check_output([os.getenv('JAVAWC_REFERENCE_JAVA', 'java'), '-jar', jar], text=True).splitlines()
-samples = [[[], [], []] for cli in compilers]
+counts = (8192, 8192, 8192, 128)
+samples = [[[] for _ in counts] for cli in compilers]
 files = [jar.with_suffix(f'.{i}.wasm') for i in range(len(compilers))]
 for cli, wasm in zip(compilers, files):
     run([cli, 'compile', '--java-version', '25', jar, '-o', wasm], check=True)
 for order in (range(len(files)), reversed(range(len(files)))):
     for i in order:
         result = check_output([runtime, 'run', files[i]], text=True).splitlines()
-        if len(result) != 32 or result[-2:] != ref[-2:]:
+        if len(result) != 10 * len(counts) + 2 or result[-2:] != ref[-2:]:
             raise SystemExit(f'{compilers[i]} expected {ref[-2:]}, got {result}')
-        for j, count in enumerate((8192, 8192, 128)):
-            samples[i][j].extend(int(v) / count for v in result[6+j:30:3])
-print('compiler, bytes, update ns, decode ns, run ns')
+        for j, count in enumerate(counts):
+            samples[i][j].extend(int(v) / count for v in result[2 * len(counts) + j:-2:len(counts)])
+print('compiler, bytes, update ns, decode ns, link ns, run ns')
 for cli, wasm, groups in zip(compilers, files, samples):
     print(cli, wasm.stat().st_size, *(round(median(v), 2) for v in groups), sep=', ')
 PY

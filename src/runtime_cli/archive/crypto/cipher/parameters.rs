@@ -1,4 +1,4 @@
-//! ASN.1 parameter encodings used by AES and AES-GCM.
+//! ASN.1 parameter encodings used by AES, AES-GCM and RSA-PSS certificate signatures.
 
 use super::*;
 
@@ -44,6 +44,9 @@ fn read_element<'a>(input: &mut &'a [u8], expected_tag: u8) -> Option<&'a [u8]> 
 }
 
 fn encode(kind: i32, iv: &[u8], tag: i32) -> Vec<u8> {
+    if kind == jce::PARAM_CERT_PSS {
+        return iv.to_vec();
+    }
     let mut octets = Vec::new();
     element(0x04, iv, &mut octets);
     if kind == jce::PARAM_AES {
@@ -58,6 +61,10 @@ fn encode(kind: i32, iv: &[u8], tag: i32) -> Vec<u8> {
 }
 
 fn decode(kind: i32, mut input: &[u8]) -> Option<(i32, &[u8])> {
+    if kind == jce::PARAM_CERT_PSS {
+        pss(input)?;
+        return Some((0, input));
+    }
     let mut tag = 0;
     if kind == jce::PARAM_GCM {
         let sequence = read_element(&mut input, 0x30)?;
@@ -82,7 +89,82 @@ fn decode(kind: i32, mut input: &[u8]) -> Option<(i32, &[u8])> {
     input.is_empty().then_some((tag, iv))
 }
 
+fn only(input: &[u8], tag: u8) -> Option<&[u8]> {
+    let mut tail = input;
+    let value = read_element(&mut tail, tag)?;
+    tail.is_empty().then_some(value)
+}
+
+fn digest(input: &[u8]) -> Option<&'static str> {
+    let mut id = only(input, 0x30)?;
+    let oid = read_element(&mut id, 6)?;
+    if !id.is_empty() && id != [5, 0] {
+        return None;
+    }
+    match oid {
+        [0x2b, 0x0e, 3, 2, 26] => Some("SHA-1"),
+        [0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, n] => [
+            "SHA-256",
+            "SHA-384",
+            "SHA-512",
+            "SHA-224",
+            "SHA-512/224",
+            "SHA-512/256",
+            "SHA3-224",
+            "SHA3-256",
+            "SHA3-384",
+            "SHA3-512",
+        ]
+        .get(usize::from(n.checked_sub(1)?))
+        .copied(),
+        _ => None,
+    }
+}
+
+// RSASSA-PSS-params uses independent defaults for the message and MGF1 digests.
+fn pss(input: &[u8]) -> Option<(&'static str, &'static str, i32)> {
+    let mut fields = only(input, 0x30)?;
+    let (mut hash, mut mask, mut salt) = ("SHA-1", "SHA-1", 20);
+    if fields.first() == Some(&0xa0) {
+        hash = digest(read_element(&mut fields, 0xa0)?)?;
+    }
+    if fields.first() == Some(&0xa1) {
+        let mut mgf = only(read_element(&mut fields, 0xa1)?, 0x30)?;
+        if read_element(&mut mgf, 6)? != [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8] {
+            return None;
+        }
+        mask = digest(mgf)?;
+    }
+    if fields.first() == Some(&0xa2) {
+        let bytes = only(read_element(&mut fields, 0xa2)?, 2)?;
+        if bytes.len() > 4 || *bytes.first()? >= 128 || matches!(bytes, [0, 0..=127, ..]) {
+            return None;
+        }
+        salt = bytes.iter().fold(0, |v, b| v * 256 + i32::from(*b));
+    }
+    if fields.first() == Some(&0xa3) && only(read_element(&mut fields, 0xa3)?, 2)? != [1] {
+        return None;
+    }
+    fields.is_empty().then_some((hash, mask, salt))
+}
+
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
+    linker.func_wrap(
+        abi::MODULE,
+        Import::CertificatePssSpec.name(),
+        |mut caller: Caller<'_, T>, data: GuestArray, template: GuestArray| {
+            use crate::runtime_cli::archive::http::char_array;
+            let len = data.len(&caller)? as i32;
+            let value = read_bytes(&mut caller, &data, 0, len)?;
+            let (hash, mask, salt) =
+                pss(&value).ok_or_else(|| wasmtime::format_err!("invalid PSS parameters"))?;
+            Ok((
+                char_array(&mut caller, &template, hash.encode_utf16())?,
+                char_array(&mut caller, &template, mask.encode_utf16())?,
+                salt,
+            ))
+        },
+    )?;
     linker.func_wrap(
         abi::MODULE,
         Import::CipherParametersName.name(),

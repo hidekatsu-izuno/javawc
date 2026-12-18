@@ -314,6 +314,7 @@ pub mod channel {
     pub const AVAILABLE: i32 = 7;
     pub const SKIP: i32 = 8;
     pub const REGULAR: i32 = 9;
+    pub const VALID: i32 = 10;
 
     pub const EOF: i32 = -1;
     pub const CLOSED: i32 = -2;

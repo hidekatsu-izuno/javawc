@@ -8,8 +8,7 @@ use wasm_encoder::{BlockType, Instruction as W};
 
 use crate::java::{
     classfile::{ABSTRACT, INTERFACE, JakartaAliases, MethodRef, PUBLIC, STATIC},
-    identifier::identifier_flags,
-    services::{CONFIGURATIONS, configuration_lines},
+    services::{CONFIGURATIONS, configuration_lines, provider_name_error},
 };
 
 use super::super::{
@@ -21,7 +20,7 @@ use super::super::{
     platform,
     resource::{APPLICATION, PLATFORM, SYSTEM},
 };
-use super::BOOT_LAYER;
+use super::{BOOT_LAYER, BOOTSTRAP_MODULES, PLATFORM_MODULES};
 use crate::java::classfile::JakartaNamespace;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -29,6 +28,9 @@ pub(in crate::wasm::bytecode) enum Helper {
     Providers,
     Instantiate,
     Describe,
+    Discover,
+    Resolve,
+    Construct,
 }
 
 pub(in crate::wasm::bytecode) struct Catalogue {
@@ -41,6 +43,8 @@ pub(in crate::wasm::bytecode) struct Catalogue {
 #[derive(Default)]
 struct Route {
     named: Vec<u32>,
+    platform_modules: Vec<u32>,
+    bootstrap_modules: Vec<u32>,
     installed: Vec<u32>,
     system: Vec<u32>,
     application: Option<Vec<u32>>,
@@ -296,6 +300,10 @@ impl Catalogue {
         if scope == SYSTEM {
             route.system.push(id);
         } else {
+            route.platform_modules.push(id);
+            if scope == 0 {
+                route.bootstrap_modules.push(id);
+            }
             route.installed.push(id);
         }
     }
@@ -311,6 +319,9 @@ impl Catalogue {
             Helper::Providers => self.providers(),
             Helper::Instantiate => self.instantiate(),
             Helper::Describe => self.describe(),
+            // Images without runtime class definition only use the linked catalogue.
+            Helper::Discover => (super::mounted::signature(helper), Body::new([], vec![W::I32Const(0), W::End])),
+            Helper::Resolve | Helper::Construct => (super::mounted::signature(helper), Body::new([], vec![W::Unreachable, W::End])),
         }
     }
 
@@ -356,6 +367,8 @@ impl Catalogue {
         for (&service, route) in &self.routes {
             for (scope, entries) in [
                 (BOOT_LAYER, route.named.as_slice()),
+                (PLATFORM_MODULES, route.platform_modules.as_slice()),
+                (BOOTSTRAP_MODULES, route.bootstrap_modules.as_slice()),
                 (PLATFORM, route.installed.as_slice()),
                 (SYSTEM, route.system.as_slice()),
                 (
@@ -570,6 +583,22 @@ impl Provider {
             })
         };
         if !public_no_args {
+            if linker.classes.target_release() < 9 {
+                let declared = linker.classes.file(class).is_some_and(|file| {
+                    file.methods.iter().any(|method| method.name == CONSTRUCTOR && method.descriptor == "()V")
+                });
+                let cause = if declared {
+                    Builtin::IllegalAccessException
+                } else {
+                    Builtin::InstantiationException
+                };
+                return Some(Self::failure(
+                    service_name,
+                    format_args!("Provider {name} could not be instantiated"),
+                    Some((cause, None)),
+                    linker,
+                ));
+            }
             return Some(Self::failure(
                 service_name,
                 format_args!("{name} Unable to get public no-arg constructor"),
@@ -770,17 +799,7 @@ fn parse_configuration(
         if name.is_empty() {
             continue;
         }
-        let error = if name.contains([' ', '\t']) {
-            Some("Illegal configuration-file syntax".into())
-        } else {
-            let mut chars = name.chars();
-            (!(chars
-                .next()
-                .is_some_and(|ch| identifier_flags(ch as i32, release) & 1 != 0)
-                && chars.all(|ch| ch == '.' || identifier_flags(ch as i32, release) & 2 != 0)))
-            .then(|| format!("Illegal provider-class name: {name}"))
-        };
-        if let Some(message) = error {
+        if let Some(message) = provider_name_error(name, release) {
             return Err(SyntaxError {
                 line: line + 1,
                 message,

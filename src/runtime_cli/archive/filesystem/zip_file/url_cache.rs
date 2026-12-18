@@ -54,6 +54,25 @@ pub(super) fn link<T: 'static>(
     )?;
     linker.func_wrap(
         MODULE,
+        Import::BootJarCacheClear.name(),
+        move |mut caller: Caller<'_, T>| {
+            // Boot's handler cache is shared by nested URLs. Ordinary JAR
+            // connections and files still held by application code survive.
+            const PREFIX: &str = "nested:";
+            runtime(caller.data_mut())
+                .jar_url_cache
+                .files
+                .retain(|key, _| {
+                    !key.address
+                        .iter()
+                        .copied()
+                        .take(PREFIX.len())
+                        .eq(PREFIX.encode_utf16())
+                });
+        },
+    )?;
+    linker.func_wrap(
+        MODULE,
         Import::JarUrlCacheGet.name(),
         move |mut caller: Caller<'_, T>,
               url: GuestArray,

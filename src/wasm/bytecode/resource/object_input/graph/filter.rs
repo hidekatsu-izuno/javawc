@@ -125,13 +125,14 @@ pub(super) fn check<R: Read + Seek>(
             ));
         }
         code.extend([test, W::If(BlockType::Empty)]);
-        code.extend(exceptions::new_throwable(
+        exceptions::throw_with_field(
             linker.exception(INVALID_CLASS),
             W::LocalGet(cause),
             W::Call(concat::word(message, linker)),
-            true,
-        ));
-        code.extend([W::Throw(exceptions::TAG), W::End]);
+            |c| c.push(null()),
+            &mut code,
+        );
+        code.push(W::End);
     }
     code.push(W::End);
     Ok((

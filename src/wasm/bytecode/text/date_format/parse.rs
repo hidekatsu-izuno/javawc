@@ -147,7 +147,11 @@ pub(super) fn position<R: Read + Seek>(
     put(position, 2, ERROR, W::LocalGet(FAILURE), code);
     code.extend([W::RefNull(NULL_REF), W::Return, W::End]);
     put(position, 2, INDEX, W::LocalGet(END), code);
-    code.extend([W::LocalGet(VALUE), W::StructNew(date)]);
+    code.extend([
+        W::LocalGet(VALUE),
+        crate::wasm::bytecode::date::EMPTY_PENDING,
+        W::StructNew(date),
+    ]);
     Ok(vec![
         PAYLOAD,
         ValType::I64,
@@ -206,7 +210,11 @@ pub(super) fn century<R: Read + Seek>(
     ]);
     read(class, 0, CENTURY_START, code);
     let date = linker.builtin_instance(Builtin::Date);
-    code.extend([W::End, W::StructNew(date)]);
+    code.extend([
+        W::End,
+        crate::wasm::bytecode::date::EMPTY_PENDING,
+        W::StructNew(date),
+    ]);
     Ok(vec![])
 }
 

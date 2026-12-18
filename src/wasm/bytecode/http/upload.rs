@@ -29,6 +29,7 @@ pub(in crate::wasm::bytecode) enum Support {
     Wrap,
     Kind,
     TlsEngine,
+    TlsConstraints,
     TlsTask,
     Cookies,
     Push,
@@ -49,6 +50,7 @@ impl Support {
         (Self::Wrap, abi::HTTP_UPLOAD_WRAP),
         (Self::Kind, abi::HTTP_UPLOAD_KIND),
         (Self::TlsEngine, abi::HTTP_TLS_ENGINE),
+        (Self::TlsConstraints, abi::HTTP_TLS_CONSTRAINTS),
         (Self::TlsTask, abi::HTTP_TLS_TASK),
         (Self::Push, abi::HTTP_PUSH_CALLBACK),
         (Self::Cookies, abi::HTTP_COOKIE_CALLBACK),
@@ -120,6 +122,19 @@ impl Support {
         }
         if matches!(self, Self::Authentication | Self::ProxyAuthentication) {
             return super::authentication::callback(self == Self::ProxyAuthentication, linker);
+        }
+        if self == Self::TlsConstraints {
+            let mut code = Vec::new();
+            let client = linker.builtin_instance(Builtin::Http(Class::ClientImpl));
+            let locals = crypto::engine::http_constraints(client, linker, &mut code)?;
+            code.push(W::End);
+            return Ok((
+                Signature {
+                    params: vec![Value::Ref(OBJECT), Value::Ref(OBJECT)],
+                    result: None,
+                },
+                Body::new(locals, code),
+            ));
         }
         if matches!(self, Self::TlsEngine | Self::TlsTask) {
             let mut code = Vec::new();
@@ -292,6 +307,7 @@ impl Support {
             Self::Flow(_)
             | Self::Response(_)
             | Self::TlsEngine
+            | Self::TlsConstraints
             | Self::TlsTask
             | Self::Cookies
             | Self::Push

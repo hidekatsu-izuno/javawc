@@ -234,6 +234,28 @@ fn accessible_module(from: u32, can_read: u32, exported: u32, code: &mut Vec<W<'
     ]);
 }
 
+/// Array clone is public for this lookup. The actual Method mirror keeps
+/// Object.clone's protected modifiers for revealDirect and reflectAs.
+pub(in crate::wasm::bytecode::language) fn array_clone(
+    flags: u32,
+    receiver: u32,
+    release: u16,
+    code: &mut Vec<W<'static>>,
+) {
+    code.extend([W::I32Const(i32::from(PUBLIC)), W::LocalSet(flags)]);
+    if release <= 17 {
+        // Older lookups with protected access narrow the receiver to
+        // the lookup class. A public lookup keeps the array receiver.
+        mode(i32::from(PROTECTED), code);
+        code.extend([
+            W::If(BlockType::Empty),
+            W::LocalGet(CALLER),
+            W::LocalSet(receiver),
+            W::End,
+        ]);
+    }
+}
+
 pub(in crate::wasm::bytecode::language) fn member_access<R: Read + Seek>(
     [flags, owner, coordinate, temp]: [u32; 4],
     static_field: bool,
