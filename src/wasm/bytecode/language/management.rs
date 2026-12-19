@@ -1,5 +1,6 @@
 //! Platform management objects and their registered JMX names.
 
+pub(in crate::wasm::bytecode) mod buffer_pool;
 mod class_loading;
 mod compilation;
 mod composite;
@@ -88,6 +89,8 @@ pub(in crate::wasm::bytecode) enum Class {
     MemoryNotificationInfo,
     MemoryPoolContract,
     MemoryPoolBean,
+    BufferPoolContract,
+    BufferPoolBean,
     MemoryType,
     MemoryManager,
     Collector,
@@ -125,6 +128,8 @@ impl Class {
             MemoryBean => "javawc/internal/MemoryMXBean",
             MemoryUsage => "java/lang/management/MemoryUsage",
             MemoryNotificationInfo => "java/lang/management/MemoryNotificationInfo",
+            BufferPoolContract => "java/lang/management/BufferPoolMXBean",
+            BufferPoolBean => "javawc/internal/BufferPoolMXBean",
             MemoryPoolContract => "java/lang/management/MemoryPoolMXBean",
             MemoryPoolBean => "javawc/internal/MemoryPoolMXBean",
             MemoryType => "java/lang/management/MemoryType",
@@ -156,11 +161,12 @@ impl Class {
             | CompilationContract
             | PlatformLoggingContract
             | MemoryContract
+            | BufferPoolContract
             | MemoryPoolContract
             | MemoryManager
             | Collector => PUBLIC | ABSTRACT | INTERFACE,
             Bean | ThreadBean | RuntimeBean | ClassLoadingBean | CompilationBean
-            | PlatformLoggingBean | MemoryBean | MemoryPoolBean | CollectorBean => FINAL,
+            | PlatformLoggingBean | MemoryBean | MemoryPoolBean | BufferPoolBean | CollectorBean => FINAL,
             MemoryType => PUBLIC | FINAL | crate::java::classfile::ENUM,
             Factory | ObjectName | LockInfo | MonitorInfo | ThreadInfo | MemoryUsage
             | MemoryNotificationInfo => PUBLIC,
@@ -184,6 +190,7 @@ impl Class {
             | CompilationContract
             | PlatformLoggingContract
             | MemoryContract
+            | BufferPoolContract
             | MemoryPoolContract
             | MemoryManager => &[PLATFORM],
             Extended => &[STANDARD],
@@ -202,6 +209,7 @@ impl Class {
                 PlatformLoggingContract,
             ))],
             MemoryBean => MEMORY_INTERFACES,
+            BufferPoolBean => &[Builtin::Language(LanguageClass::Management(BufferPoolContract))],
             MemoryPoolBean => &[Builtin::Language(LanguageClass::Management(
                 MemoryPoolContract,
             ))],
@@ -237,7 +245,7 @@ impl Class {
             MemoryUsage => memory::FIELDS,
             MemoryBean | CollectorBean => &[PAYLOAD],
             MemoryNotificationInfo => &[PAYLOAD, PAYLOAD, ValType::I64],
-            MemoryPoolBean => memory_pool::FIELDS,
+            MemoryPoolBean | BufferPoolBean => memory_pool::FIELDS,
             _ => &[],
         }
     }
@@ -255,6 +263,7 @@ pub(in crate::wasm::bytecode) enum Method {
     CollectorPools,
     CollectorValid,
     CollectorMetric(i32),
+    BufferMetric(&'static str),
     Property(&'static str),
     Processors,
     Quantity(i32),
@@ -289,6 +298,13 @@ impl Method {
         (LockInfo, "from", "(Ljavax/management/openmbean/CompositeData;)Ljava/lang/management/LockInfo;") => Self::FromData(LockInfo),
         (Factory, "getOperatingSystemMXBean", BEAN_TYPE) => Self::OperatingSystem,
         (Factory, "getGarbageCollectorMXBeans" | "getMemoryManagerMXBeans", BEANS) => Self::GarbageCollectors,
+        (BufferPoolContract, "getName", STRING) => Self::Abstract,
+        (BufferPoolContract, "getCount" | "getTotalCapacity" | "getMemoryUsed", "()J") => Self::Abstract,
+        (BufferPoolBean, "getName", STRING) => Self::BufferMetric("getName"),
+        (BufferPoolBean, "getObjectName", OBJECT_NAME) => Self::BufferMetric("getObjectName"),
+        (BufferPoolBean, "getCount", "()J") => Self::BufferMetric("getCount"),
+        (BufferPoolBean, "getTotalCapacity", "()J") => Self::BufferMetric("getTotalCapacity"),
+        (BufferPoolBean, "getMemoryUsed", "()J") => Self::BufferMetric("getMemoryUsed"),
         (Collector, "getCollectionCount" | "getCollectionTime", "()J") => Self::Abstract,
         (MemoryManager, "getName", STRING) => Self::Abstract,
         (MemoryManager, "getMemoryPoolNames", POOL_NAMES) => Self::Abstract,
@@ -467,6 +483,7 @@ impl Method {
                     code,
                 )?;
             }
+            Self::BufferMetric(name) => buffer_pool::read(class, name, linker, code)?,
             Self::CollectorName => code.push(W::Call(word(COLLECTOR_NAME, linker))),
             Self::CollectorPools => {
                 code.extend([

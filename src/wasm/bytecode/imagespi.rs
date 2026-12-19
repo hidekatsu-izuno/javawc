@@ -1,5 +1,6 @@
 //! Image I/O providers and listener dispatch over guest-owned objects.
 mod api;
+mod codecs;
 mod events;
 mod providers;
 mod registry;
@@ -17,6 +18,7 @@ use super::{
 use Class::*;
 use anyhow::Result;
 pub(super) use api::Class;
+pub(super) use codecs::FORMATS;
 use std::io::{Read, Seek};
 use wasm_encoder::{BlockType, Instruction as W, ValType};
 const INT: ValType = ValType::I32;
@@ -40,7 +42,7 @@ fn io(k: Class) -> Builtin {
 }
 impl Class {
     pub(super) fn since(self) -> u16 {
-        8
+        if matches!(self, CodecSpi(0, _)) { 9 } else { 8 }
     }
     pub(super) fn fields(self) -> &'static [ValType] {
         match self {
@@ -87,7 +89,7 @@ pub(super) fn method_exceptions(owner: &str, n: &str, d: &str) -> &'static [&'st
 pub(super) struct Method(Class, &'static str, &'static str, u16);
 impl Method {
     pub(super) fn since(self) -> u16 {
-        8
+        self.0.since()
     }
     pub(super) fn signatures(k: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         k.entries().iter().map(|e| (e.0, e.1))
@@ -108,6 +110,7 @@ impl Method {
         mut code: Code,
     ) -> Result<Body> {
         let locals = match self.0 {
+            CodecSpi(id, read) => codecs::emit(id, read, self.1, l, &mut code)?,
             ServiceRegistry | IIORegistry => registry::emit(self, class, l, &mut code)?,
             ImageReader | ImageWriter | IIOImage => events::emit(self, class, l, &mut code)?,
             _ => providers::emit(self, class, l, &mut code)?,

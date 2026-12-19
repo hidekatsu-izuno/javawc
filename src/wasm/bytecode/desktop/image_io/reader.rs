@@ -1,7 +1,8 @@
 //! Reader-side state extends the public ImageReader fields with the codec
 //! name, compressed input handle, dimensions and cached image count.
 use super::*;
-mod bands;
+pub(super) mod bands;
+pub(super) mod lazy;
 use crate::wasm::bytecode::{
     collections,
     documents::{field, read_stream_from},
@@ -17,8 +18,11 @@ pub(in crate::wasm::bytecode) enum Op {
     Name,
     Params,
     Dimension(u32),
+    Tile(i32),
+    ReadTile,
     Count,
     Read,
+    Rendered,
 }
 
 pub(super) fn open<R: Read + Seek>(
@@ -81,6 +85,12 @@ pub(super) fn emit<R: Read + Seek>(
     l: &mut Linker<R>,
     b: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    if matches!(op, Op::ReadTile) {
+        return lazy::read_tile(l, b);
+    }
+    if matches!(op, Op::Rendered) {
+        return lazy::rendered(class, l, b);
+    }
     if matches!(op, Op::Name | Op::Params) {
         for (format, name, kind) in [
             ("jpeg", "JPEG", JPEGImageReadParam),
@@ -180,6 +190,7 @@ pub(super) fn emit<R: Read + Seek>(
             b.extend([W::Return, W::End]);
             slot as i32 - 14
         }
+        Op::Tile(axis) => axis,
         Op::Count => 0,
         Op::Read => return read(class, l, b),
         _ => unreachable!(),
@@ -319,7 +330,7 @@ fn read<R: Read + Seek>(
     });
     b.push(W::End);
     bands::arguments(class, param, array, l, b)?;
-    b.push(W::Call(l.import(Import::ImageReaderRead)));
+    b.extend([W::Call(l.import(Import::ImageReaderRead)), W::LocalSet(4)]);
     for i in (6..=11).rev() {
         b.push(W::LocalSet(i));
     }
@@ -338,15 +349,9 @@ fn read<R: Read + Seek>(
         W::LocalGet(3),
         W::RefIsNull,
         W::If(BlockType::Result(PAYLOAD)),
-        W::LocalGet(9),
-        W::LocalGet(10),
-        W::LocalGet(11),
-        W::LocalGet(6),
-        W::LocalGet(9),
-        W::I32Const(0),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::StructNew(l.builtin_instance(IMAGE)),
+    ]);
+    bands::new_image([9, 10, 11, 6, 4, 3], l, b)?;
+    b.extend([
         W::Else,
         W::LocalGet(11),
         W::I32Const(13),

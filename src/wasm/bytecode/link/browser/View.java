@@ -11,11 +11,11 @@ import javax.accessibility.*;
 public final class View {
     private static native int exchange(char[] message, byte[] pixels, char[] event);
     private static Component[] nodes = new Component[32];
-    private static int count;
+    private static int count, layoutSequence;
     private static Applet appletRoot;
     private static java.util.ArrayList<Frame> frames = new java.util.ArrayList<Frame>();
     private static Frame activeFrame;
-    private static Component requestedFocus;
+    private static Component requestedFocus, focusOwner;
     private static PopupMenu popup;
     private static java.util.ArrayList<Dialog> dialogs = new java.util.ArrayList<Dialog>();
     private static boolean disconnected;
@@ -63,10 +63,29 @@ public final class View {
         }
         activate(null);
     }
+    private static int readInt(char[] data, int pos) {
+        return data[pos] | (data[pos + 1] << 16);
+    }
+    private static void measureChildren(char[] data, int length) {
+        for (int pos = 2; pos + 10 <= length; pos += 10) {
+            int id = data[pos];
+            if (id == 0 || id > count) continue;
+            Component child = nodes[id];
+            if (child.parent == null || child.parent.id != data[pos + 1]) continue;
+            child.applyBounds(readInt(data, pos + 2), readInt(data, pos + 4),
+                readInt(data, pos + 6), readInt(data, pos + 8));
+        }
+    }
     private static void pump(Dialog until) throws Exception {
-        char[] event = new char[8194];
+        // Grid report header plus two axes of up to 4096 (int, double) pairs.
+        char[] event = new char[9 + 2 * 4096 * 6];
+        boolean refresh = false;
         while (!disconnected && (appletRoot != null || frames.size() > 0 || dialogs.size() > 0)
                 && (until == null || until.visible)) {
+            if (refresh) {
+                send("refresh\t0");
+                refresh = false;
+            }
             if (appletRoot != null) appletRoot.render();
             for (int i = 0; i < frames.size(); i++) frames.get(i).render();
             for (int i = 0; i < dialogs.size(); i++) dialogs.get(i).render();
@@ -75,11 +94,33 @@ public final class View {
                 else popup = null;
             }
             if (requestedFocus != null) {
-                if (requestedFocus.acceptsInput()) send("focus\t" + requestedFocus.id);
+                if (requestedFocus.isFocusable() && requestedFocus.acceptsInput()) send("focus\t" + requestedFocus.id);
                 requestedFocus = null;
             }
+            // Reserve the low bit for continuation batches and zero for legacy clients.
+            layoutSequence = layoutSequence >= 65534 ? 2 : layoutSequence + 2;
+            int sequence = layoutSequence;
+            send("bounds\t" + sequence);
             exchange("ready".toCharArray(), null, null);
             int length = exchange(null, null, event);
+            // Only listener callbacks need a new snapshot. Reports never acknowledge user input.
+            while (length >= 9 && (event[1] == 11 || event[1] == 12)) {
+                int id = event[0];
+                if (event[1] == 12) {
+                    // A later input may have changed the layout before this report arrived.
+                    if (id <= 1 || (id & 65534) == sequence) measureChildren(event, length);
+                    if ((id & 1) == 0 && EventQueue.hasTasks()) {
+                        EventQueue.drain();
+                        refresh = true;
+                        break;
+                    }
+                } else if (id > 0 && id <= count && nodes[id] instanceof Container) {
+                    LayoutManager layout = ((Container)nodes[id]).getLayout();
+                    if (layout instanceof GridBagLayout) ((GridBagLayout)layout).measure(event);
+                }
+                length = exchange(null, null, event);
+            }
+            if (refresh) continue;
             if (length < 2) {
                 disconnected = true;
                 while (dialogs.size() > 0) {
@@ -117,6 +158,7 @@ public final class View {
             tasks.add(task);
         }
         public static boolean isDispatchThread() { return dispatching; }
+        static boolean hasTasks() { return tasks.size() > 0; }
         static void drain() {
             dispatching = true;
             while (tasks.size() > 0) {
@@ -129,15 +171,6 @@ public final class View {
     static void checkDisplay() {
         if (java.awt.GraphicsEnvironment.isHeadless()) throw new java.awt.HeadlessException();
     }
-    public static class Context extends AccessibleContext {
-        public AccessibleRole getAccessibleRole() { return AccessibleRole.UNKNOWN; }
-        public AccessibleStateSet getAccessibleStateSet() { return new AccessibleStateSet(); }
-        public int getAccessibleIndexInParent() { return -1; }
-        public int getAccessibleChildrenCount() { return 0; }
-        public Accessible getAccessibleChild(int n) { return null; }
-        public java.util.Locale getLocale() { return java.util.Locale.ENGLISH; }
-    }
-
     public static abstract class Dimension2D implements Cloneable {
         public abstract double getWidth();
         public abstract double getHeight();
@@ -168,6 +201,24 @@ public final class View {
         public String toString() { return "java.awt.Dimension[width=" + width + ",height=" + height + "]"; }
     }
 
+    public interface ComponentListener extends java.util.EventListener {
+        void componentResized(ComponentEvent e);
+        void componentMoved(ComponentEvent e);
+        void componentShown(ComponentEvent e);
+        void componentHidden(ComponentEvent e);
+    }
+    public static abstract class ComponentAdapter implements ComponentListener {
+        public void componentResized(ComponentEvent e) {}
+        public void componentMoved(ComponentEvent e) {}
+        public void componentShown(ComponentEvent e) {}
+        public void componentHidden(ComponentEvent e) {}
+    }
+    private static class ComponentNotification implements Runnable {
+        private Component source;
+        private int id;
+        ComponentNotification(Component c, int eventId) { source = c; id = eventId; }
+        public void run() { source.dispatchEvent(new ComponentEvent(source, id)); }
+    }
     public static class ComponentEvent extends AWTEvent {
         public ComponentEvent(Component c, int id) { super(c, id); }
         public Component getComponent() { return (Component)getSource(); }
@@ -215,8 +266,120 @@ public final class View {
         public void setKeyChar(char v) { key = v; }
     }
     public static class FocusEvent extends ComponentEvent {
-        public FocusEvent(Component c, int id) { super(c, id); }
-        public boolean isTemporary() { return false; }
+        private boolean temporary;
+        private Component opposite;
+        public FocusEvent(Component c, int id) { this(c, id, false, null); }
+        public FocusEvent(Component c, int id, boolean temporary) { this(c, id, temporary, null); }
+        public FocusEvent(Component c, int id, boolean temporary, Component opposite) {
+            super(c, id);
+            this.temporary = temporary;
+            this.opposite = opposite;
+        }
+        public boolean isTemporary() { return temporary; }
+        public Component getOppositeComponent() { return opposite; }
+    }
+    public static abstract class FocusTraversalPolicy {
+        public abstract Component getComponentAfter(Container root, Component c);
+        public abstract Component getComponentBefore(Container root, Component c);
+        public abstract Component getFirstComponent(Container root);
+        public abstract Component getLastComponent(Container root);
+        public abstract Component getDefaultComponent(Container root);
+        public Component getInitialComponent(Window window) {
+            if (window == null) throw new IllegalArgumentException();
+            return getDefaultComponent(window);
+        }
+    }
+    public static class ContainerOrderFocusTraversalPolicy extends FocusTraversalPolicy {
+        private boolean implicit = true;
+        public void setImplicitDownCycleTraversal(boolean value) { implicit = value; }
+        public boolean getImplicitDownCycleTraversal() { return implicit; }
+        protected boolean accept(Component c) {
+            return c.isFocusable() && c.acceptsInput() && c.tabStop();
+        }
+        private void collect(Container parent, java.util.ArrayList<Component> order) {
+            for (int i = 0; i < parent.getComponentCount(); i++) {
+                Component child = parent.getComponent(i);
+                order.add(child);
+                if (child instanceof Container && !((Container)child).isFocusCycleRoot())
+                    collect((Container)child, order);
+            }
+        }
+        private Component search(Container root, Component from, boolean forward) {
+            if (root == null || (from != null && from != root && !root.isAncestorOf(from)))
+                throw new IllegalArgumentException();
+            java.util.ArrayList<Component> order = new java.util.ArrayList<Component>();
+            collect(root, order);
+            int n = order.size();
+            int index = order.indexOf(from);
+            if (index < 0) index = forward ? n - 1 : 0;
+            for (int i = 0; i < n; i++) {
+                index = (index + (forward ? 1 : n - 1)) % n;
+                Component c = order.get(index);
+                if (accept(c)) return c;
+                if (implicit && c instanceof Container && ((Container)c).isFocusCycleRoot() && c.acceptsInput()) {
+                    Container nested = (Container)c;
+                    FocusTraversalPolicy policy = nested.getFocusTraversalPolicy();
+                    Component entry = forward ? policy.getDefaultComponent(nested) : policy.getLastComponent(nested);
+                    if (entry != null) return entry;
+                }
+            }
+            return null;
+        }
+        public Component getComponentAfter(Container root, Component c) {
+            if (c == null) throw new IllegalArgumentException();
+            return search(root, c, true);
+        }
+        public Component getComponentBefore(Container root, Component c) {
+            if (c == null) throw new IllegalArgumentException();
+            return search(root, c, false);
+        }
+        public Component getFirstComponent(Container root) { return search(root, null, true); }
+        public Component getLastComponent(Container root) { return search(root, null, false); }
+        public Component getDefaultComponent(Container root) { return getFirstComponent(root); }
+    }
+    public static class DefaultFocusTraversalPolicy extends ContainerOrderFocusTraversalPolicy {}
+    public static class KeyboardFocusManager {
+        private FocusTraversalPolicy policy = new DefaultFocusTraversalPolicy();
+        private boolean custom;
+        public FocusTraversalPolicy getDefaultFocusTraversalPolicy() { return policy; }
+        public void setDefaultFocusTraversalPolicy(FocusTraversalPolicy value) {
+            if (value == null) throw new IllegalArgumentException();
+            policy = value;
+            custom = true;
+        }
+        public Container getCurrentFocusCycleRoot() {
+            return focusOwner == null ? null : focusOwner.getFocusCycleRootAncestor();
+        }
+        public void focusNextComponent(Component c) { if (c != null) c.transferFocus(); }
+        public void focusPreviousComponent(Component c) { if (c != null) c.transferFocusBackward(); }
+        public void focusNextComponent() { focusNextComponent(focusOwner); }
+        public void focusPreviousComponent() { focusPreviousComponent(focusOwner); }
+        public void downFocusCycle(Container c) { if (c != null) c.transferFocusDownCycle(); }
+        public void upFocusCycle(Component c) { if (c != null) c.transferFocusUpCycle(); }
+        public void upFocusCycle() { upFocusCycle(focusOwner); }
+        public void downFocusCycle() {
+            if (focusOwner instanceof Container) downFocusCycle((Container)focusOwner);
+        }
+        private static KeyboardFocusManager current = new KeyboardFocusManager();
+        public static KeyboardFocusManager getCurrentKeyboardFocusManager() { return current; }
+        public Component getFocusOwner() { return focusOwner; }
+        public Component getPermanentFocusOwner() { return focusOwner; }
+        public Window getFocusedWindow() {
+            Component c = focusOwner;
+            while (c != null && !(c instanceof Window)) c = c.parent;
+            return (Window)c;
+        }
+    }
+    private static void changeFocus(Component next, Component opposite) {
+        Component previous = focusOwner;
+        if (previous == next) return;
+        focusOwner = null;
+        if (previous != null)
+            previous.dispatchEvent(new FocusEvent(previous, 1005, false, next == null ? opposite : next));
+        if (next != null && next.isFocusable() && next.acceptsInput()) {
+            focusOwner = next;
+            next.dispatchEvent(new FocusEvent(next, 1004, false, previous == null ? opposite : previous));
+        }
     }
     public interface MouseListener extends java.util.EventListener {
         void mouseClicked(MouseEvent e);
@@ -260,6 +423,23 @@ public final class View {
         public void focusGained(FocusEvent e) {}
         public void focusLost(FocusEvent e) {}
     }
+    public static final class ComponentOrientation implements java.io.Serializable {
+        public static final ComponentOrientation LEFT_TO_RIGHT = new ComponentOrientation(true);
+        public static final ComponentOrientation RIGHT_TO_LEFT = new ComponentOrientation(false);
+        public static final ComponentOrientation UNKNOWN = new ComponentOrientation(true);
+        private boolean leftToRight;
+        private ComponentOrientation(boolean ltr) { leftToRight = ltr; }
+        public boolean isHorizontal() { return true; }
+        public boolean isLeftToRight() { return leftToRight; }
+        public static ComponentOrientation getOrientation(java.util.Locale locale) {
+            String language = locale.getLanguage();
+            if (language.equals("ar") || language.equals("fa") || language.equals("he")
+                    || language.equals("iw") || language.equals("ji") || language.equals("yi")
+                    || language.equals("ur")) return RIGHT_TO_LEFT;
+            return LEFT_TO_RIGHT;
+        }
+    }
+
     public static class Component implements Accessible, MenuContainer {
         private java.util.ArrayList<MouseListener> mouseListeners = new java.util.ArrayList<MouseListener>();
         public void addMouseListener(MouseListener l) { if (l != null) mouseListeners.add(l); }
@@ -274,31 +454,93 @@ public final class View {
         public void addFocusListener(FocusListener l) { if (l != null) focusListeners.add(l); }
         public void removeFocusListener(FocusListener l) { focusListeners.remove(l); }
 
-        private boolean focused, trackFocus;
+        public FocusListener[] getFocusListeners() {
+            FocusListener[] result = new FocusListener[focusListeners.size()];
+            for (int i = 0; i < result.length; i++) result[i] = focusListeners.get(i);
+            return result;
+        }
+        private boolean focusable = true, trackFocus, explicitFocus;
+        private boolean traversalKeys = true;
+        public void setFocusTraversalKeysEnabled(boolean value) { traversalKeys = value; }
+        public boolean getFocusTraversalKeysEnabled() { return traversalKeys; }
+        public Container getFocusCycleRootAncestor() {
+            Container root = parent;
+            while (root != null && !root.isFocusCycleRoot()) root = root.parent;
+            return root;
+        }
+        public boolean isFocusCycleRoot(Container root) { return getFocusCycleRootAncestor() == root; }
+        private void transfer(boolean forward) {
+            Container root = getFocusCycleRootAncestor();
+            if (root == null) return;
+            FocusTraversalPolicy policy = root.getFocusTraversalPolicy();
+            Component next = forward ? policy.getComponentAfter(root, this) : policy.getComponentBefore(root, this);
+            if (next != null && root.isAncestorOf(next)) next.requestFocusInWindow();
+        }
+        public void transferFocus() { transfer(true); }
+        public void transferFocusBackward() { transfer(false); }
+        public void nextFocus() { transferFocus(); }
+        public void transferFocusUpCycle() {
+            Container root = getFocusCycleRootAncestor();
+            if (root instanceof Window) root.transferFocusDownCycle();
+            else if (root != null) root.requestFocusInWindow();
+        }
+        private boolean nativeControl() {
+            return this instanceof Button || this instanceof TextComponent || this instanceof Checkbox
+                || this instanceof Choice || this instanceof List || this instanceof ScrollPane
+                || this instanceof Scrollbar;
+        }
+        boolean tabStop() {
+            return nativeControl() || explicitFocus || trackFocus || focusListeners.size() > 0 || keyListeners.size() > 0;
+        }
+        private int traversalMask() {
+            if (!isFocusable() || !tabStop()) return 0;
+            if (!traversalKeys) return 256;
+            Container root = getFocusCycleRootAncestor();
+            return root != null && root.customTraversal() ? 128 : 0;
+        }
+        public boolean isFocusable() { return focusable; }
+        public boolean isFocusTraversable() { return isFocusable(); }
+        public void setFocusable(boolean value) {
+            explicitFocus = true;
+            focusable = value;
+            if (!value && focusOwner == this) changeFocus(null, null);
+        }
+        void releaseFocus() {
+            Component c = focusOwner;
+            while (c != null && c != this) c = c.parent;
+            if (c != null) changeFocus(null, null);
+        }
         public void requestFocus() { requestFocusInWindow(); }
         public boolean requestFocusInWindow() {
-            if (!acceptsInput()) return false;
+            if (!isFocusable() || !acceptsInput()) return false;
             trackFocus = true;
             requestedFocus = this;
             return true;
         }
-        public boolean hasFocus() { return focused; }
-        public boolean isFocusOwner() { return focused; }
+        public boolean hasFocus() { return focusOwner == this; }
+        public boolean isFocusOwner() { return focusOwner == this; }
         private int popupCount;
         private int inputMask() {
             return (mouseListeners.size() > 0 ? 1 : 0)
                 + (mousemotionListeners.size() > 0 ? 2 : 0)
                 + (keyListeners.size() > 0 ? 4 : 0)
                 + (trackFocus || focusListeners.size() > 0 ? 8 : 0)
-                + (popupCount > 0 ? 16 : 0);
+                + (popupCount > 0 ? 16 : 0)
+                + (isFocusable() ? 0 : 32)
+                + (nativeControl() || explicitFocus ? 64 : 0) + traversalMask();
         }
         // Fixed-width UTF-16 fields carry event ID, modifiers and input data.
         void input(String data) {
             if (data.length() < 1) return;
             int id = data.charAt(0);
-            if ((id == 1004 || id == 1005) && data.length() == 1) {
-                focused = id == 1004;
-                dispatchEvent(new FocusEvent(this, id));
+            if (id == 9 && data.length() == 2 && focusOwner == this && traversalMask() == 128) {
+                if (data.charAt(1) == 0) transferFocus();
+                else transferFocusBackward();
+            } else if ((id == 1004 || id == 1005) && (data.length() == 1 || data.length() == 3)) {
+                int other = data.length() == 3 ? data.charAt(1) | (data.charAt(2) << 8) : 0;
+                Component opposite = other > 0 && other <= count ? nodes[other] : null;
+                if (id == 1004 && isFocusable()) changeFocus(this, opposite);
+                if (id == 1005 && focusOwner == this) changeFocus(null, opposite);
             } else if (id >= 400 && id <= 402 && data.length() == 4) {
                 dispatchEvent(new KeyEvent(this, id, System.currentTimeMillis(), data.charAt(1),
                     data.charAt(2), data.charAt(3)));
@@ -307,8 +549,42 @@ public final class View {
                     data.charAt(2) - 16384, data.charAt(3) - 16384, data.charAt(4), id == 502 && data.charAt(5) == 3, data.charAt(5)));
             }
         }
+        private java.util.ArrayList<ComponentListener> componentListeners;
+        public void addComponentListener(ComponentListener l) {
+            if (l == null) return;
+            if (componentListeners == null) componentListeners = new java.util.ArrayList<ComponentListener>();
+            componentListeners.add(l);
+        }
+        public void removeComponentListener(ComponentListener l) {
+            if (componentListeners != null && l != null) componentListeners.remove(l);
+        }
+        public ComponentListener[] getComponentListeners() {
+            int n = componentListeners == null ? 0 : componentListeners.size();
+            ComponentListener[] result = new ComponentListener[n];
+            for (int i = 0; i < n; i++) result[i] = componentListeners.get(i);
+            return result;
+        }
+        private void postComponentEvent(int id) {
+            if (componentListeners != null && componentListeners.size() > 0)
+                EventQueue.invokeLater(new ComponentNotification(this, id));
+        }
+        protected void processComponentEvent(ComponentEvent e) {
+            ComponentListener[] listeners = getComponentListeners();
+            for (int i = 0; i < listeners.length; i++) {
+                ComponentListener l = listeners[i];
+                int id = e.getID();
+                if (id == 100) l.componentMoved(e);
+                if (id == 101) l.componentResized(e);
+                if (id == 102) l.componentShown(e);
+                if (id == 103) l.componentHidden(e);
+            }
+        }
         public void dispatchEvent(AWTEvent e) {
             int id = e.getID();
+            if (id >= 100 && id <= 103 && e instanceof ComponentEvent) {
+                processComponentEvent((ComponentEvent)e);
+                return;
+            }
             if (e instanceof MouseEvent) {
                 for (int i = 0; i < mouseListeners.size(); i++) {
                     MouseListener l = mouseListeners.get(i);
@@ -335,19 +611,122 @@ public final class View {
                 }
             }
             if (e instanceof FocusEvent) {
-                for (int i = 0; i < focusListeners.size(); i++) {
-                    FocusListener l = focusListeners.get(i);
+                FocusListener[] listeners = getFocusListeners();
+                for (int i = 0; i < listeners.length; i++) {
+                    FocusListener l = listeners[i];
                     if (id == 1004) l.focusGained((FocusEvent)e);
                     if (id == 1005) l.focusLost((FocusEvent)e);
                 }
             }
         }
         int id, x, y, width, height, columns;
+        // Keep browser measurements out of the next layout's CSS inputs.
+        private int requestedX, requestedY, requestedWidth, requestedHeight;
         boolean positioned, checked, dirty = true;
         boolean enabled = true, visible = true;
         String kind = "component", text = "", region = "", layout = "flow";
         Container parent;
-        private Context context;
+        protected AccessibleContext accessibleContext;
+
+        // The explicit owner matches the enclosing-instance constructor in
+        // class files compiled against Component.AccessibleAWTComponent.
+        public static class AccessibleAWTComponent extends AccessibleContext
+                implements AccessibleComponent, java.io.Serializable {
+            protected Component owner;
+            public AccessibleAWTComponent(Component component) { owner = component; }
+            public AccessibleRole getAccessibleRole() {
+                if (owner instanceof Button) return AccessibleRole.PUSH_BUTTON;
+                if (owner instanceof Label) return AccessibleRole.LABEL;
+                if (owner instanceof Canvas) return AccessibleRole.CANVAS;
+                if (owner instanceof TextComponent) return AccessibleRole.TEXT;
+                if (owner instanceof Choice) return AccessibleRole.COMBO_BOX;
+                if (owner instanceof List) return AccessibleRole.LIST;
+                if (owner instanceof Scrollbar) return AccessibleRole.SCROLL_BAR;
+                if (owner instanceof Checkbox) return ((Checkbox)owner).getCheckboxGroup() == null
+                    ? AccessibleRole.CHECK_BOX : AccessibleRole.RADIO_BUTTON;
+                return AccessibleRole.AWT_COMPONENT;
+            }
+            public String getAccessibleName() {
+                String name = super.getAccessibleName();
+                if (name == null && (owner instanceof Button || owner instanceof Label || owner instanceof Checkbox))
+                    return owner.text;
+                return name;
+            }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = new AccessibleStateSet();
+                if (owner.isEnabled()) states.add(AccessibleState.ENABLED);
+                if (owner.isVisible()) states.add(AccessibleState.VISIBLE);
+                if (owner.isShowing()) states.add(AccessibleState.SHOWING);
+                if (owner.isFocusTraversable()) states.add(AccessibleState.FOCUSABLE);
+                if (owner.isFocusOwner()) states.add(AccessibleState.FOCUSED);
+                if (owner instanceof Checkbox && owner.checked) states.add(AccessibleState.CHECKED);
+                if (owner instanceof TextComponent && ((TextComponent)owner).isEditable())
+                    states.add(AccessibleState.EDITABLE);
+                return states;
+            }
+            public Accessible getAccessibleParent() {
+                Accessible explicit = super.getAccessibleParent();
+                return explicit == null ? owner.parent : explicit;
+            }
+            public int getAccessibleIndexInParent() {
+                Container parent = owner.parent;
+                if (parent != null) {
+                    for (int i = 0; i < parent.getComponentCount(); i++)
+                        if (parent.getComponent(i) == owner) return i;
+                }
+                return -1;
+            }
+            public int getAccessibleChildrenCount() { return 0; }
+            public Accessible getAccessibleChild(int n) { return null; }
+            public java.util.Locale getLocale() { return java.util.Locale.getDefault(); }
+            public AccessibleComponent getAccessibleComponent() { return this; }
+            public Accessible getAccessibleAt(java.awt.Point p) { return null; }
+            public boolean contains(java.awt.Point p) { return owner.contains(p); }
+            public boolean isVisible() { return owner.isVisible(); }
+            public boolean isShowing() { return owner.isShowing(); }
+            public boolean isEnabled() { return owner.isEnabled(); }
+            public boolean isFocusTraversable() { return owner.isFocusTraversable(); }
+            public void setEnabled(boolean value) { owner.setEnabled(value); }
+            public void setVisible(boolean value) { owner.setVisible(value); }
+            public void requestFocus() { owner.requestFocus(); }
+            public void addFocusListener(FocusListener l) { owner.addFocusListener(l); }
+            public void removeFocusListener(FocusListener l) { owner.removeFocusListener(l); }
+            public java.awt.Rectangle getBounds() { return owner.getBounds(); }
+            public void setBounds(java.awt.Rectangle r) { owner.setBounds(r); }
+            public Dimension getSize() { return owner.getSize(); }
+            public void setSize(Dimension size) { owner.setSize(size); }
+            public java.awt.Point getLocation() { return owner.getLocation(); }
+            public void setLocation(java.awt.Point p) { owner.setLocation(p); }
+            public java.awt.Point getLocationOnScreen() {
+                if (!owner.isShowing()) return null;
+                java.awt.Point p = owner.getLocation();
+                Container parent = owner.parent;
+                while (parent != null) {
+                    p.x += parent.getX();
+                    p.y += parent.getY();
+                    parent = parent.parent;
+                }
+                return p;
+            }
+            private java.awt.Color foreground, background;
+            private java.awt.Font font;
+            private java.awt.Cursor cursor;
+            public java.awt.Color getForeground() { return foreground; }
+            public java.awt.Color getBackground() { return background; }
+            public java.awt.Font getFont() { return font; }
+            public java.awt.Cursor getCursor() { return cursor; }
+            public void setForeground(java.awt.Color value) { foreground = value; }
+            public void setBackground(java.awt.Color value) { background = value; }
+            public void setFont(java.awt.Font value) { font = value; }
+            public void setCursor(java.awt.Cursor value) { cursor = value; }
+            public java.awt.FontMetrics getFontMetrics(java.awt.Font value) {
+                BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+                Graphics g = image.createGraphics();
+                java.awt.FontMetrics metrics = g.getFontMetrics(value);
+                g.dispose();
+                return metrics;
+            }
+        }
         public Component() {
             if (count == 65535) throw new IllegalStateException("too many browser components");
             if (count + 1 == nodes.length) {
@@ -385,11 +764,30 @@ public final class View {
         public Container getParent() { return parent; }
         public boolean isShowing() { return visible && (this == appletRoot || this instanceof Window || (parent != null && parent.isShowing())); }
         public AccessibleContext getAccessibleContext() {
-            if (context == null) context = new Context();
-            return context;
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTComponent(this);
+            return accessibleContext;
         }
-        public void setSize(int w, int h) { width = w; height = h; repaint(); }
-        private Dimension preferred;
+        public void setSize(int w, int h) {
+            requestedWidth = w;
+            requestedHeight = h;
+            applyBounds(x, y, w, h);
+            repaint();
+        }
+        private ComponentOrientation orientation = ComponentOrientation.UNKNOWN;
+        public ComponentOrientation getComponentOrientation() { return orientation; }
+        public void setComponentOrientation(ComponentOrientation value) {
+            if (value == null) throw new NullPointerException();
+            orientation = value;
+        }
+        public void applyComponentOrientation(ComponentOrientation value) { setComponentOrientation(value); }
+        public int getBaseline(int w, int h) {
+            if (w < 0 || h < 0) throw new IllegalArgumentException();
+            return -1;
+        }
+        private Dimension preferred, minimum;
+        public void setMinimumSize(Dimension size) { minimum = size; }
+        public boolean isMinimumSizeSet() { return minimum != null; }
+        public Dimension getMinimumSize() { return minimum == null ? getSize() : new Dimension(minimum); }
         public void setPreferredSize(Dimension size) { preferred = size; }
         public boolean isPreferredSizeSet() { return preferred != null; }
         public Dimension getPreferredSize() { return preferred == null ? getSize() : new Dimension(preferred); }
@@ -399,32 +797,87 @@ public final class View {
         public java.awt.Point getLocation() { return new java.awt.Point(x, y); }
         public void setLocation(java.awt.Point p) { setLocation((int)p.getX(), (int)p.getY()); }
         public java.awt.Rectangle getBounds() { return new java.awt.Rectangle(x, y, width, height); }
+        public java.awt.Rectangle getBounds(java.awt.Rectangle result) {
+            if (result == null) return getBounds();
+            result.setBounds(x, y, width, height);
+            return result;
+        }
+        public java.awt.Point getLocation(java.awt.Point result) {
+            if (result == null) return getLocation();
+            result.setLocation(x, y);
+            return result;
+        }
+        public Dimension getSize(Dimension result) {
+            if (result == null) return getSize();
+            result.setSize(width, height);
+            return result;
+        }
+        public boolean contains(int px, int py) {
+            return px >= 0 && py >= 0 && px < width && py < height;
+        }
+        public boolean contains(java.awt.Point p) { return contains(p.x, p.y); }
+        public Component getComponentAt(int px, int py) { return contains(px, py) ? this : null; }
+        public Component getComponentAt(java.awt.Point p) { return getComponentAt(p.x, p.y); }
         public void setBounds(java.awt.Rectangle r) { setBounds((int)r.getX(), (int)r.getY(), (int)r.getWidth(), (int)r.getHeight()); }
         public int getWidth() { return width; }
         public int getHeight() { return height; }
         public int getX() { return x; }
         public int getY() { return y; }
-        public void setLocation(int a, int b) { x = a; y = b; positioned = true; }
-        public void setBounds(int a, int b, int w, int h) { setLocation(a,b); setSize(w,h); }
-        public void setVisible(boolean v) { visible = v; }
+        public void setLocation(int a, int b) {
+            requestedX = a;
+            requestedY = b;
+            positioned = true;
+            applyBounds(a, b, width, height);
+        }
+        private void applyBounds(int a, int b, int w, int h) {
+            boolean moved = x != a || y != b;
+            boolean resized = width != w || height != h;
+            x = a;
+            y = b;
+            width = w;
+            height = h;
+            if (resized) postComponentEvent(101);
+            if (moved) postComponentEvent(100);
+        }
+        public void setBounds(int a, int b, int w, int h) {
+            requestedX = a;
+            requestedY = b;
+            requestedWidth = w;
+            requestedHeight = h;
+            positioned = true;
+            applyBounds(a, b, w, h);
+            repaint();
+        }
+        public void setVisible(boolean v) {
+            if (visible == v) return;
+            visible = v;
+            postComponentEvent(v ? 102 : 103);
+            if (!v) releaseFocus();
+        }
+        public void show() { setVisible(true); }
+        public void show(boolean v) { setVisible(v); }
+        public void hide() { setVisible(false); }
         public boolean isVisible() { return visible; }
-        public void setEnabled(boolean v) { enabled = v; }
+        public void setEnabled(boolean v) { enabled = v; if (!v) releaseFocus(); }
         public boolean isEnabled() { return enabled; }
         public void repaint() { dirty = true; }
         public void paint(Graphics g) {}
         void handle(int op, String value) {}
         void render() throws Exception {
-            String name = context == null ? null : context.getAccessibleName();
-            String description = context == null ? null : context.getAccessibleDescription();
+            String name = accessibleContext == null ? null : accessibleContext.getAccessibleName();
+            String description = accessibleContext == null ? null : accessibleContext.getAccessibleDescription();
             String msg = kind + "\t" + id + "\t" + (host() == null ? 0 : host().id)
-                + "\t" + x + "\t" + y + "\t" + width + "\t" + height
+                + "\t" + requestedX + "\t" + requestedY + "\t" + requestedWidth + "\t" + requestedHeight
                 + "\t" + positioned + "\t" + visible + "\t" + enabled + "\t" + checked
                 + "\t" + layout + "\t" + region.replace('\t', ' ') + "\t" + columns
                 + "\t" + (name == null ? "" : name.replace('\t', ' '))
                 + "\t" + (description == null ? "" : description.replace('\t', ' '))
                 + "\t" + text;
             exchange(msg.toCharArray(), null, null);
-            if (inputMask() != 0) send("input\t" + id + "\t" + inputMask());
+            if (orientation != ComponentOrientation.UNKNOWN)
+                send("direction\t" + id + "\t" + (orientation.isLeftToRight() ? "ltr" : "rtl"));
+            int mask = inputMask();
+            if (mask != 0) send("input\t" + id + "\t" + mask);
             if (dirty && visible && (this instanceof Canvas || this instanceof Applet || kind.equals("component"))) {
                 dirty = false;
                 int w = width > 0 ? width : 320;
@@ -445,6 +898,174 @@ public final class View {
     static void send(String message) { exchange(message.toCharArray(), null, null); }
 
     public interface LayoutManager {}
+    public interface LayoutManager2 extends LayoutManager {
+        void addLayoutComponent(Component component, Object constraints);
+    }
+
+    public static class Insets implements Cloneable, java.io.Serializable {
+        public int top, left, bottom, right;
+        public Insets(int t, int l, int b, int r) { set(t, l, b, r); }
+        public void set(int t, int l, int b, int r) { top = t; left = l; bottom = b; right = r; }
+        public Object clone() { return new Insets(top, left, bottom, right); }
+        public boolean equals(Object other) {
+            if (!(other instanceof Insets)) return false;
+            Insets i = (Insets)other;
+            return top == i.top && left == i.left && bottom == i.bottom && right == i.right;
+        }
+        public int hashCode() {
+            int x = left + bottom;
+            int y = right + top;
+            int a = x * (x + 1) / 2 + left;
+            int b = y * (y + 1) / 2 + top;
+            return (a + b) * (a + b + 1) / 2 + b;
+        }
+        public String toString() {
+            return "java.awt.Insets[top=" + top + ",left=" + left + ",bottom=" + bottom + ",right=" + right + "]";
+        }
+    }
+
+    public static class GridBagConstraints implements Cloneable, java.io.Serializable {
+        public int gridx, gridy, gridwidth, gridheight, anchor, fill, ipadx, ipady;
+        public double weightx, weighty;
+        public Insets insets;
+        public GridBagConstraints() {
+            this(-1, -1, 1, 1, 0.0, 0.0, 10, 0, new Insets(0, 0, 0, 0), 0, 0);
+        }
+        public GridBagConstraints(int x, int y, int w, int h, double wx, double wy,
+                int a, int f, Insets margin, int px, int py) {
+            gridx = x; gridy = y; gridwidth = w; gridheight = h;
+            weightx = wx; weighty = wy; anchor = a; fill = f;
+            insets = margin; ipadx = px; ipady = py;
+        }
+        public Object clone() {
+            return new GridBagConstraints(gridx, gridy, gridwidth, gridheight, weightx, weighty,
+                anchor, fill, (Insets)insets.clone(), ipadx, ipady);
+        }
+    }
+
+    public static class GridBagLayout implements LayoutManager2 {
+        public int[] columnWidths, rowHeights;
+        public double[] columnWeights, rowWeights;
+        protected GridBagConstraints defaultConstraints = new GridBagConstraints();
+        private java.util.HashMap<Component,GridBagConstraints> values =
+            new java.util.HashMap<Component,GridBagConstraints>();
+
+        private int originX, originY;
+        private boolean rtl, measured;
+        private int[][] sizes = new int[2][0];
+        private double[][] weights = new double[2][0];
+
+        void measure(char[] data) {
+            measured = true;
+            originX = readInt(data, 2);
+            originY = readInt(data, 4);
+            rtl = data[6] != 0;
+            int pos = 9;
+            for (int axis = 0; axis < 2; axis++) {
+                int n = data[7 + axis];
+                sizes[axis] = new int[n];
+                weights[axis] = new double[n];
+                for (int i = 0; i < n; i++) {
+                    sizes[axis][i] = readInt(data, pos);
+                    long bits = ((long)readInt(data, pos + 4) << 32) | (readInt(data, pos + 2) & 0xffffffffL);
+                    weights[axis][i] = Double.longBitsToDouble(bits);
+                    pos += 6;
+                }
+            }
+        }
+        public java.awt.Point getLayoutOrigin() { return new java.awt.Point(originX, originY); }
+        public int[][] getLayoutDimensions() {
+            int[][] copy = new int[2][];
+            for (int axis = 0; axis < 2; axis++) {
+                int n = sizes[axis].length;
+                copy[axis] = new int[n];
+                System.arraycopy(sizes[axis], 0, copy[axis], 0, n);
+            }
+            return copy;
+        }
+        public double[][] getLayoutWeights() {
+            double[][] copy = new double[2][];
+            for (int axis = 0; axis < 2; axis++) {
+                int n = weights[axis].length;
+                copy[axis] = new double[n];
+                System.arraycopy(weights[axis], 0, copy[axis], 0, n);
+            }
+            return copy;
+        }
+        public java.awt.Point location(int x, int y) {
+            int col = 0, row = 0;
+            int edge = originX;
+            if (rtl) {
+                col = sizes[0].length;
+                while (col > 0 && edge <= x) edge += sizes[0][--col];
+            } else {
+                while (col < sizes[0].length && edge + sizes[0][col] <= x) edge += sizes[0][col++];
+            }
+            edge = originY;
+            while (row < sizes[1].length && edge + sizes[1][row] <= y) edge += sizes[1][row++];
+            return new java.awt.Point(col, row);
+        }
+
+        // Applications commonly mutate a single constraints object between adds.
+        public void setConstraints(Component c, GridBagConstraints value) {
+            values.put(c, (GridBagConstraints)value.clone());
+        }
+        protected GridBagConstraints lookupConstraints(Component c) {
+            GridBagConstraints value = values.get(c);
+            if (value == null) {
+                setConstraints(c, defaultConstraints);
+                value = values.get(c);
+            }
+            return value;
+        }
+        public GridBagConstraints getConstraints(Component c) {
+            return (GridBagConstraints)lookupConstraints(c).clone();
+        }
+        public void addLayoutComponent(Component c, Object value) {
+            if (value != null) {
+                if (!(value instanceof GridBagConstraints)) throw new IllegalArgumentException();
+                setConstraints(c, (GridBagConstraints)value);
+            }
+        }
+        public void removeLayoutComponent(Component c) { values.remove(c); }
+        public float getLayoutAlignmentX(Container parent) { return 0.5f; }
+        public float getLayoutAlignmentY(Container parent) { return 0.5f; }
+        public void invalidateLayout(Container parent) {}
+        private void tracks(int id, int axis, int[] sizes, double[] weights) {
+            int n = sizes == null ? 0 : sizes.length;
+            int m = weights == null ? 0 : weights.length;
+            for (int i = 0; i < Math.max(n, m); i++) {
+                int size = i < n ? sizes[i] : -1;
+                double weight = i < m ? weights[i] : 0.0;
+                send("bagtrack\t" + id + "\t" + axis + "\t" + i + "\t" + size + "\t" + weight);
+            }
+        }
+        void render(Container parent) {
+            send("bag\t" + parent.id + "\t" + measured);
+            tracks(parent.id, 0, columnWidths, columnWeights);
+            tracks(parent.id, 1, rowHeights, rowWeights);
+            for (int i = 0; i < parent.getComponentCount(); i++) {
+                Component child = parent.getComponent(i);
+                if (child.visible) {
+                    GridBagConstraints g = lookupConstraints(child);
+                    Insets m = g.insets;
+                    Dimension min = child.isMinimumSizeSet() ? child.getMinimumSize() : null;
+                    int baseline = -1;
+                    if (g.anchor >= 256 && g.anchor <= 768) {
+                        Dimension size = child.getPreferredSize();
+                        baseline = child.getBaseline(Math.max(0, size.width + g.ipadx),
+                            Math.max(0, size.height + g.ipady));
+                    }
+                    send("bagcell\t" + parent.id + "\t" + child.id + "\t" + g.gridx + "\t" + g.gridy
+                        + "\t" + g.gridwidth + "\t" + g.gridheight + "\t" + g.weightx + "\t" + g.weighty
+                        + "\t" + g.anchor + "\t" + g.fill + "\t" + m.top + "\t" + m.left + "\t" + m.bottom
+                        + "\t" + m.right + "\t" + g.ipadx + "\t" + g.ipady
+                        + "\t" + (min == null ? -1 : min.width) + "\t" + (min == null ? -1 : min.height)
+                        + "\t" + baseline);
+                }
+            }
+        }
+    }
     public static class CardLayout implements LayoutManager {
         private int hgap, vgap;
         public CardLayout() {}
@@ -549,10 +1170,10 @@ public final class View {
             horizontal.setValue(x);
             vertical.setValue(y);
         }
-        public Component add(Component child, int index) {
+        Component insert(Component child, Object constraints, int index) {
             if (index > 0) throw new IllegalArgumentException();
             if (getComponentCount() > 0) remove(0);
-            Component result = super.add(child, index);
+            Component result = super.insert(child, constraints, index);
             setScrollPosition(0, 0);
             return result;
         }
@@ -614,16 +1235,129 @@ public final class View {
         public void setHgap(int h) { hgap = h; }
         public void setVgap(int v) { vgap = v; }
     }
+    public static class ContainerEvent extends ComponentEvent {
+        private Component child;
+        public ContainerEvent(Container parent, int id, Component child) {
+            super(parent, id);
+            this.child = child;
+        }
+        public Container getContainer() { return (Container)getComponent(); }
+        public Component getChild() { return child; }
+    }
+    public interface ContainerListener extends java.util.EventListener {
+        void componentAdded(ContainerEvent e);
+        void componentRemoved(ContainerEvent e);
+    }
+    public static abstract class ContainerAdapter implements ContainerListener {
+        public void componentAdded(ContainerEvent e) {}
+        public void componentRemoved(ContainerEvent e) {}
+    }
     public static class Container extends Component {
+        public static class AccessibleAWTContainer extends AccessibleAWTComponent {
+            public AccessibleAWTContainer(Container parent) { super(parent); }
+            public int getAccessibleChildrenCount() { return ((Container)owner).getComponentCount(); }
+            public Accessible getAccessibleChild(int n) {
+                if (n < 0 || n >= getAccessibleChildrenCount()) return null;
+                return ((Container)owner).getComponent(n);
+            }
+            public Accessible getAccessibleAt(java.awt.Point p) { return owner.getComponentAt(p); }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTContainer(this);
+            return accessibleContext;
+        }
+        private boolean cycleRoot;
+        private FocusTraversalPolicy traversalPolicy;
+        public boolean isFocusCycleRoot() {
+            return cycleRoot || this instanceof Window || this == appletRoot;
+        }
+        public boolean isFocusCycleRoot(Container root) {
+            return (isFocusCycleRoot() && root == this) || super.isFocusCycleRoot(root);
+        }
+        public void setFocusCycleRoot(boolean value) { cycleRoot = value; }
+        public boolean isFocusTraversalPolicySet() { return traversalPolicy != null; }
+        public void setFocusTraversalPolicy(FocusTraversalPolicy policy) { traversalPolicy = policy; }
+        public FocusTraversalPolicy getFocusTraversalPolicy() {
+            if (!isFocusCycleRoot()) return null;
+            if (traversalPolicy != null) return traversalPolicy;
+            Container ancestor = getFocusCycleRootAncestor();
+            if (ancestor != null) return ancestor.getFocusTraversalPolicy();
+            return KeyboardFocusManager.getCurrentKeyboardFocusManager().getDefaultFocusTraversalPolicy();
+        }
+        boolean customTraversal() {
+            if (traversalPolicy != null || cycleRoot) return true;
+            return KeyboardFocusManager.getCurrentKeyboardFocusManager().custom;
+        }
+        public void transferFocusDownCycle() {
+            if (!isFocusCycleRoot()) return;
+            Component target = getFocusTraversalPolicy().getDefaultComponent(this);
+            if (target != null && isAncestorOf(target)) target.requestFocusInWindow();
+        }
+        private java.util.ArrayList<ContainerListener> containerListeners;
+        public void addContainerListener(ContainerListener listener) {
+            if (listener == null) return;
+            if (containerListeners == null) containerListeners = new java.util.ArrayList<ContainerListener>();
+            containerListeners.add(listener);
+        }
+        public void removeContainerListener(ContainerListener listener) {
+            if (containerListeners != null && listener != null) containerListeners.remove(listener);
+        }
+        public ContainerListener[] getContainerListeners() {
+            int n = containerListeners == null ? 0 : containerListeners.size();
+            ContainerListener[] result = new ContainerListener[n];
+            for (int i = 0; i < n; i++) result[i] = containerListeners.get(i);
+            return result;
+        }
+        public void dispatchEvent(AWTEvent e) {
+            if (e instanceof ContainerEvent) processContainerEvent((ContainerEvent)e);
+            else super.dispatchEvent(e);
+        }
+        protected void processContainerEvent(ContainerEvent e) {
+            ContainerListener[] listeners = getContainerListeners();
+            for (int i = 0; i < listeners.length; i++) {
+                if (e.getID() == 300) listeners[i].componentAdded(e);
+                if (e.getID() == 301) listeners[i].componentRemoved(e);
+            }
+        }
+        private void notifyContainer(int id, Component child) {
+            if (containerListeners != null && containerListeners.size() > 0)
+                dispatchEvent(new ContainerEvent(this, id, child));
+        }
+        public boolean isAncestorOf(Component child) {
+            Component c = child == null ? null : child.parent;
+            while (c != null && c != this) c = c.parent;
+            return c != null;
+        }
         private java.util.ArrayList<Component> children = new java.util.ArrayList<Component>();
         private LayoutManager manager = new FlowLayout();
         public LayoutManager getLayout() { return manager; }
         public void setLayout(LayoutManager manager) {
             this.manager = manager;
+            if (manager instanceof GridBagLayout) { layout = "gridbag"; return; }
             if (manager instanceof CardLayout) { layout = "card"; return; }
             if (manager instanceof GridLayout) { layout = "grid"; return; }
             layout = manager == null ? "fixed" : (manager instanceof BorderLayout ? "border" : "flow");
         }
+        public void applyComponentOrientation(ComponentOrientation value) {
+            super.applyComponentOrientation(value);
+            for (int i = 0; i < children.size(); i++) children.get(i).applyComponentOrientation(value);
+        }
+        public Component getComponentAt(int px, int py) {
+            if (!contains(px, py)) return null;
+            for (int i = 0; i < children.size(); i++) {
+                Component child = children.get(i);
+                if (child.visible && child.contains(px - child.x, py - child.y)) return child;
+            }
+            return this;
+        }
+        public Component findComponentAt(int px, int py) {
+            if (!visible) return null;
+            Component child = getComponentAt(px, py);
+            if (child != this && child instanceof Container)
+                return ((Container)child).findComponentAt(px - child.x, py - child.y);
+            return child;
+        }
+        public Component findComponentAt(java.awt.Point p) { return findComponentAt(p.x, p.y); }
         public int getComponentCount() { return children.size(); }
         public Component getComponent(int i) { return children.get(i); }
         public Component[] getComponents() {
@@ -634,9 +1368,12 @@ public final class View {
         public void remove(int i) {
             Component child = children.remove(i);
             child.parent = null;
+            child.releaseFocus();
+            if (manager instanceof GridBagLayout) ((GridBagLayout)manager).removeLayoutComponent(child);
             if (manager instanceof CardLayout && child.visible && children.size() > 0) {
                 children.get(i % children.size()).setVisible(true);
             }
+            notifyContainer(301, child);
         }
         public void remove(Component child) {
             int index = children.indexOf(child);
@@ -644,7 +1381,8 @@ public final class View {
         }
         public void removeAll() { while (children.size() > 0) remove(children.size() - 1); }
         public Component add(Component child) { return add(child, -1); }
-        public Component add(Component child, int index) {
+        public Component add(Component child, int index) { return insert(child, null, index); }
+        Component insert(Component child, Object constraints, int index) {
             Component ancestor = this;
             while (ancestor != null) {
                 if (child == ancestor) throw new IllegalArgumentException();
@@ -652,23 +1390,30 @@ public final class View {
             }
             if (index < -1 || index > children.size()) throw new IllegalArgumentException();
             if (child.parent != null) child.parent.remove(child);
+            child.region = constraints instanceof String ? (String)constraints : "";
             if (manager instanceof CardLayout) child.setVisible(children.size() == 0);
             if (child.isPreferredSizeSet()) child.setSize(child.getPreferredSize());
             child.parent = this;
             child.repaint();
             if (index == -1) children.add(child); else children.add(index, child);
+            if (manager instanceof LayoutManager2) ((LayoutManager2)manager).addLayoutComponent(child, constraints);
+            notifyContainer(300, child);
             return child;
         }
-        public void add(Component child, Object constraints) {
+        public void add(Component child, Object constraints) { add(child, constraints, -1); }
+        public void add(Component child, Object constraints, int index) {
+            if (manager instanceof GridBagLayout && constraints != null && !(constraints instanceof GridBagConstraints))
+                throw new IllegalArgumentException();
             if (manager instanceof CardLayout && constraints != null && !(constraints instanceof String))
                 throw new IllegalArgumentException();
-            child.region = constraints instanceof String ? (String)constraints : "";
-            add(child);
+            insert(child, constraints, index);
         }
         public Component add(String constraints, Component child) { add(child, constraints); return child; }
         void render() throws Exception {
             super.render();
-            if (manager instanceof CardLayout) {
+            if (manager instanceof GridBagLayout) {
+                ((GridBagLayout)manager).render(this);
+            } else if (manager instanceof CardLayout) {
                 CardLayout cards = (CardLayout)manager;
                 send("cardgap\t" + id + "\t" + cards.getHgap() + "\t" + cards.getVgap());
             } else if (manager instanceof FlowLayout) {
@@ -687,6 +1432,14 @@ public final class View {
         }
     }
     public static class Panel extends Container {
+        public static class AccessibleAWTPanel extends AccessibleAWTContainer {
+            public AccessibleAWTPanel(Panel panel) { super(panel); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.PANEL; }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleAWTPanel(this);
+            return accessibleContext;
+        }
         public Panel() { kind = "panel"; }
         public Panel(LayoutManager layout) { this(); setLayout(layout); }
     }
@@ -728,6 +1481,8 @@ public final class View {
                 if (id == 206) l.windowDeactivated(e);
             }
         }
+        public Component getFocusOwner() { return isAncestorOf(focusOwner) || focusOwner == this ? focusOwner : null; }
+        public boolean isFocused() { return getFocusOwner() != null; }
         public boolean isActive() {
             Dialog modal = activeModal();
             return modal == null ? this == activeFrame : this == modal;
@@ -775,7 +1530,7 @@ public final class View {
         }
         public void setVisible(boolean v) {
             if (v && disconnected) return;
-            visible = v;
+            super.setVisible(v);
             if (!v && this == activeFrame) activateRemaining();
             if (v) {
                 if (this instanceof Frame && !opened) frames.add((Frame)this);
@@ -887,8 +1642,8 @@ public final class View {
             Component c = invoker;
             while (c != null && c != owner) c = c.host();
             if (c == null || !invoker.isShowing()) throw new IllegalArgumentException();
-            x = left;
-            y = top;
+            setLocation(left, top);
+            positioned = false;
             origin = invoker;
             popup = this;
         }
@@ -941,7 +1696,7 @@ public final class View {
             if (v == visible || (v && disconnected)) return;
             if (!v) {
                 dialogs.remove(this);
-                visible = false;
+                super.setVisible(false);
                 return;
             }
             dialogs.add(this);
@@ -996,6 +1751,19 @@ public final class View {
         public Canvas() { kind = "canvas"; }
     }
     public static class Applet extends Panel {
+        public static class AccessibleApplet extends AccessibleAWTPanel {
+            public AccessibleApplet(Applet applet) { super(applet); }
+            public AccessibleRole getAccessibleRole() { return AccessibleRole.FRAME; }
+            public AccessibleStateSet getAccessibleStateSet() {
+                AccessibleStateSet states = super.getAccessibleStateSet();
+                states.add(AccessibleState.ACTIVE);
+                return states;
+            }
+        }
+        public AccessibleContext getAccessibleContext() {
+            if (accessibleContext == null) accessibleContext = new AccessibleApplet(this);
+            return accessibleContext;
+        }
         boolean active;
         public Applet() { checkDisplay(); kind = "applet"; setSize(640, 480); }
         public boolean isActive() { return active; }

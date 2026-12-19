@@ -7,6 +7,7 @@ pub(super) mod font;
 mod graphics;
 mod image;
 mod image_io;
+pub(super) use image_io::lookup::{can_encode, sniff};
 mod image_params;
 pub(super) mod jpeg;
 pub(super) mod point;
@@ -47,6 +48,7 @@ const RASTER_FIELDS: &[ValType] = &[
     PAYLOAD,
     ValType::I32,
     ValType::I32,
+    PAYLOAD,
 ];
 const IMAGE_FIELDS: &[ValType] = &[
     ValType::I32,
@@ -106,6 +108,7 @@ pub(super) enum Class {
     TiffReadParam,
     TiffDirectory,
     TiffMetadata,
+    TiffRenderedImage,
     DeviceClip,
     PathIterator,
     PathCursor,
@@ -148,6 +151,11 @@ pub(super) enum Class {
     DirectColorModel,
     ComponentColorModel,
     IndexColorModel,
+    SampleModel,
+    ComponentSampleModel,
+    PixelInterleavedSampleModel,
+    SinglePixelPackedSampleModel,
+    MultiPixelPackedSampleModel,
     Raster,
     RasterFormatException,
     WritableRaster,
@@ -209,6 +217,7 @@ impl Class {
         Self::TiffReadParam,
         Self::TiffDirectory,
         Self::TiffMetadata,
+        Self::TiffRenderedImage,
         Self::DeviceClip,
         Self::PathIterator,
         Self::PathCursor,
@@ -251,6 +260,11 @@ impl Class {
         Self::DirectColorModel,
         Self::ComponentColorModel,
         Self::IndexColorModel,
+        Self::SampleModel,
+        Self::ComponentSampleModel,
+        Self::PixelInterleavedSampleModel,
+        Self::SinglePixelPackedSampleModel,
+        Self::MultiPixelPackedSampleModel,
         Self::Raster,
         Self::RasterFormatException,
         Self::WritableRaster,
@@ -314,6 +328,7 @@ impl Class {
             Self::FaxTiffTagSet => "javax/imageio/plugins/tiff/FaxTIFFTagSet",
             Self::GeoTiffTagSet => "javax/imageio/plugins/tiff/GeoTIFFTagSet",
             Self::TiffReadParam => "javax/imageio/plugins/tiff/TIFFImageReadParam",
+            Self::TiffRenderedImage => "com/sun/imageio/plugins/tiff/TIFFRenderedImage",
             Self::TiffMetadata => "com/sun/imageio/plugins/tiff/TIFFImageMetadata",
             Self::TiffDirectory => "javax/imageio/plugins/tiff/TIFFDirectory",
             Self::DeviceClip => "javawc/internal/DeviceClip",
@@ -358,6 +373,11 @@ impl Class {
             Self::DirectColorModel => "java/awt/image/DirectColorModel",
             Self::ComponentColorModel => "java/awt/image/ComponentColorModel",
             Self::IndexColorModel => "java/awt/image/IndexColorModel",
+            Self::SampleModel => "java/awt/image/SampleModel",
+            Self::ComponentSampleModel => "java/awt/image/ComponentSampleModel",
+            Self::PixelInterleavedSampleModel => "java/awt/image/PixelInterleavedSampleModel",
+            Self::SinglePixelPackedSampleModel => "java/awt/image/SinglePixelPackedSampleModel",
+            Self::MultiPixelPackedSampleModel => "java/awt/image/MultiPixelPackedSampleModel",
             Self::Raster => "java/awt/image/Raster",
             Self::RasterFormatException => "java/awt/image/RasterFormatException",
             Self::WritableRaster => "java/awt/image/WritableRaster",
@@ -418,6 +438,8 @@ impl Class {
             Self::DirectColorModel => Builtin::Desktop(Self::PackedColorModel),
             Self::IccColorSpace | Self::SimpleCmykColorSpace => Builtin::Desktop(Self::ColorSpace),
             Self::RasterFormatException => Builtin::RuntimeException,
+            Self::ComponentSampleModel | Self::SinglePixelPackedSampleModel | Self::MultiPixelPackedSampleModel => Builtin::Desktop(Self::SampleModel),
+            Self::PixelInterleavedSampleModel => Builtin::Desktop(Self::ComponentSampleModel),
             Self::WritableRaster => Builtin::Desktop(Self::Raster),
             Self::SunWritableRaster => Builtin::Desktop(Self::WritableRaster),
             Self::IntegerComponentRaster
@@ -459,6 +481,7 @@ impl Class {
             Self::GlyphRun => font::RUN,
             Self::JPEGQTable => &[PAYLOAD],
             Self::JPEGHuffmanTable => &[PAYLOAD, PAYLOAD],
+            Self::SampleModel => &[ValType::I32; 4],
             Self::Raster => RASTER_FIELDS,
             Self::BufferedImage => IMAGE_FIELDS,
             Self::Color => color::FIELDS,
@@ -500,11 +523,13 @@ impl Class {
             Self::TiffReadParam => &[PAYLOAD, ValType::I32],
             Self::TiffDirectory => &[PAYLOAD; 3],
             Self::TiffMetadata => &[PAYLOAD],
+            Self::TiffRenderedImage => &[PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32, ValType::I32, ValType::I32, PAYLOAD],
             Self::DeviceClip => &[ValType::Ref(wasm_encoder::RefType::EXTERNREF), ValType::I32],
             Self::Point => point::FIELDS,
             Self::Point2DFloat => &[ValType::F32; 2],
             Self::Point2DDouble => &[ValType::F64; 2],
             Self::ColorModel | Self::ColorSpace => &[ValType::I32],
+            Self::IndexColorModel => &[PAYLOAD],
             _ => &[],
         }
     }
@@ -524,6 +549,7 @@ impl Class {
                 | Self::Point2D
                 | Self::Rectangle2D
                 | Self::RectangularShape
+                | Self::SampleModel
                 | Self::ColorModel
                 | Self::ColorSpace
                 | Self::PackedColorModel
@@ -582,7 +608,7 @@ impl Class {
             | Self::Rectangle => &[Builtin::Serializable],
             Self::Point2D => &[Builtin::Cloneable],
             Self::RectangularShape => &[Builtin::Desktop(Self::Shape), Builtin::Cloneable],
-            Self::WritableRenderedImage => &[Builtin::Desktop(Self::RenderedImage)],
+            Self::TiffRenderedImage | Self::WritableRenderedImage => &[Builtin::Desktop(Self::RenderedImage)],
             Self::ColorModel => &[Builtin::Desktop(Self::Transparency)],
             Self::Color => &[Builtin::Desktop(Self::Paint), Builtin::Serializable],
             Self::Paint => &[Builtin::Desktop(Self::Transparency)],

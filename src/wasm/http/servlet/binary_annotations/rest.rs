@@ -1,12 +1,13 @@
 //! Discover the default resource set for an annotation-configured REST application.
 use super::*;
 use crate::java::{
-    classfile::{ABSTRACT, ClassFile, ENUM, INTERFACE, PUBLIC, STATIC, SYNTHETIC},
+    classfile::{ABSTRACT, ClassFile, ENUM, INTERFACE, Method, PUBLIC, STATIC, SYNTHETIC},
     compiler::emit::rest::{Binding, Converter, Endpoint, Entity, Input, Validation, servlet},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod constraints;
+mod parameters;
 
 pub(super) const APPLICATION: &str = "Ljakarta/ws/rs/ApplicationPath;";
 pub(super) const PROVIDER: &str = "Ljakarta/ws/rs/ext/Provider;";
@@ -101,6 +102,96 @@ fn validate(annotations: &[RuntimeAnnotation]) -> Result<()> {
             "unsupported REST constraint {}",
             a.descriptor
         );
+    }
+    Ok(())
+}
+
+// Walk declarations from the concrete resource outwards. A bridge shadows
+// the erased parent signature but must never register a second endpoint.
+// javac may also emit a synthetic forwarding method for an inaccessible
+// superclass. That one has no local bridge target, so visit its parent.
+fn resource_methods<'a>(
+    class: &'a ClassFile,
+    ancestors: &'a [ClassFile],
+) -> Vec<(&'a ClassFile, &'a Method)> {
+    let mut seen = BTreeSet::new();
+    let mut methods = Vec::new();
+    for owner in std::iter::once(class).chain(ancestors) {
+        for method in &owner.methods {
+            if method.access & (PUBLIC | STATIC) != PUBLIC || method.name == "<init>" {
+                continue;
+            }
+            if method.access & SYNTHETIC != 0 && owner.bridge_target(method).is_none() {
+                continue;
+            }
+            if seen.insert((&method.name, &method.descriptor))
+                && method.access & (SYNTHETIC | ABSTRACT) == 0
+            {
+                methods.push((owner, method));
+            }
+        }
+    }
+    methods
+}
+
+fn bridges<'a>(owner: &'a ClassFile, target: &'a Method) -> impl Iterator<Item = &'a Method> {
+    owner.methods.iter().filter(move |m| {
+        m.name == target.name
+            && owner
+                .bridge_target(m)
+                .is_some_and(|t| t.descriptor == target.descriptor)
+    })
+}
+
+// REST annotations form a single contract. Even one local parameter
+// annotation from the REST API suppresses inheritance of the whole contract.
+fn inherit_contract(
+    ancestors: &[ClassFile],
+    declaring: &ClassFile,
+    method: &Method,
+    attrs: &mut Vec<RuntimeAnnotation>,
+    parameters: &mut Option<Vec<Vec<RuntimeAnnotation>>>,
+) -> Result<()> {
+    let rest = |a: &RuntimeAnnotation| a.descriptor.starts_with("Ljakarta/ws/rs/");
+    if attrs.iter().any(rest) || parameters.iter().flatten().flatten().any(rest) {
+        return Ok(());
+    }
+    let name = &method.name;
+    let descriptors = std::iter::once(method)
+        .chain(bridges(declaring, method))
+        .map(|m| m.descriptor.as_str())
+        .collect::<Vec<_>>();
+    for owner in ancestors {
+        if owner.name == declaring.name {
+            continue;
+        }
+        let Some(desc) = descriptors.iter().copied().find(|desc| {
+            owner.methods.iter().any(|m| {
+                m.name == *name
+                    && m.descriptor == *desc
+                    && m.access & (PUBLIC | STATIC | SYNTHETIC) == PUBLIC
+            })
+        }) else {
+            continue;
+        };
+        let inherited = owner.runtime_member_annotations(name, desc, false)?;
+        let args = owner.runtime_parameter_annotations(name, desc)?;
+        if !inherited.iter().any(rest) && !args.iter().flatten().flatten().any(rest) {
+            continue;
+        }
+        validate(&inherited)?;
+        attrs.extend(inherited.into_iter().filter(rest));
+        if let Some(args) = args {
+            let local = parameters.get_or_insert_with(|| vec![vec![]; args.len()]);
+            ensure!(
+                local.len() == args.len(),
+                "invalid REST parameter count on {name}"
+            );
+            for (slot, annotations) in local.iter_mut().zip(args) {
+                slot.extend(annotations.into_iter().filter(rest));
+            }
+        }
+        break;
     }
     Ok(())
 }
@@ -283,18 +374,22 @@ impl Resources {
             })?;
             let mut bean = false;
             for owner in std::iter::once(&class).chain(&ancestors) {
-                if settings.beans.as_ref().is_some_and(|beans| beans.contains_key(&owner.name))
+                if settings
+                    .beans
+                    .as_ref()
+                    .is_some_and(|beans| beans.contains_key(&owner.name))
                     || constraints::bean(owner, |a| constraint(a, archive))?
                 {
                     bean = true;
                     break;
                 }
             }
-            for m in &class.methods {
-                if m.access & (PUBLIC | STATIC | SYNTHETIC) != PUBLIC {
-                    continue;
-                }
-                let attrs = class.runtime_member_annotations(&m.name, &m.descriptor, false)?;
+            for (declaring, m) in resource_methods(&class, &ancestors) {
+                let mut attrs =
+                    declaring.runtime_member_annotations(&m.name, &m.descriptor, false)?;
+                let mut parameters =
+                    declaring.runtime_parameter_annotations(&m.name, &m.descriptor)?;
+                inherit_contract(&ancestors, declaring, m, &mut attrs, &mut parameters)?;
                 let mut verbs = attrs.iter().filter_map(|a| match a.descriptor.as_str() {
                     "Ljakarta/ws/rs/GET;" => Some("doGet"),
                     "Ljakarta/ws/rs/POST;" => Some("doPost"),
@@ -315,18 +410,10 @@ impl Resources {
                     m.name
                 );
                 validate(&attrs)?;
-                ensure!(
-                    class.methods.iter().any(|c| c.name == "<init>"
-                        && c.descriptor == "()V"
-                        && c.access & PUBLIC != 0),
-                    "REST resource {} needs a public no-argument constructor",
-                    class.name
-                );
                 let suffix = value(&attrs, PATH)?.unwrap_or_default();
                 let (path, variable) = pattern([&base, &root, &suffix])?;
                 let (types, result) = crate::wasm::dynamic_class::method_signature(&m.descriptor)
                     .context("invalid REST method descriptor")?;
-                const TEXT: &str = "Ljava/lang/String;";
                 let output = Entity::from_descriptor(result);
                 ensure!(
                     output.is_some() || result == "V",
@@ -335,9 +422,8 @@ impl Resources {
                     m.name,
                     m.descriptor
                 );
-                let parameters = class
-                    .runtime_parameter_annotations(&m.name, &m.descriptor)?
-                    .unwrap_or_else(|| (0..types.len()).map(|_| Vec::new()).collect());
+                let parameters =
+                    parameters.unwrap_or_else(|| (0..types.len()).map(|_| Vec::new()).collect());
                 ensure!(
                     types.len() == parameters.len(),
                     "invalid REST parameter annotations on {path}"
@@ -348,6 +434,7 @@ impl Resources {
                 };
                 constraints::method(
                     &class,
+                    declaring,
                     m,
                     &ancestors,
                     output.is_some(),
@@ -355,9 +442,8 @@ impl Resources {
                     &mut validation,
                     |a| constraint(a, archive),
                 )?;
-                let mut inputs = vec![];
-                let mut has_entity = false;
-                for (param, &ty) in parameters.into_iter().zip(&types) {
+                let mut bindings = Vec::with_capacity(parameters.len());
+                for param in parameters {
                     validate(&param)?;
                     let mut binding = Vec::new();
                     for ann in param {
@@ -367,7 +453,31 @@ impl Resources {
                             binding.push(ann);
                         }
                     }
-                    let param = binding;
+                    bindings.push(binding);
+                }
+                let mut params = parameters::Parameters {
+                    release,
+                    opentelemetry: archive.opentelemetry,
+                    converters: &mut converters,
+                    variable: variable.as_ref(),
+                    path: &path,
+                    resolve: |owner: &str| {
+                        let index =
+                            index.get_or_init(|| archive.class_index_with_namespace(ns.enabled));
+                        let location = index.candidates(owner).first().with_context(|| {
+                            format!("missing REST parameter class {owner} on {path}")
+                        })?;
+                        load(archive, *location)
+                    },
+                };
+                let resource = params.construct(
+                    &class,
+                    &ancestors,
+                    &mut BTreeSet::from([class.name.clone()]),
+                )?;
+                let mut inputs = vec![];
+                let mut has_entity = false;
+                for (param, &ty) in bindings.into_iter().zip(&types) {
                     if param.is_empty() {
                         ensure!(!has_entity, "multiple REST entity parameters on {path}");
                         let entity = Entity::from_descriptor(ty).with_context(|| {
@@ -381,85 +491,10 @@ impl Resources {
                         has_entity = true;
                         continue;
                     }
-                    let conversion = if ty == TEXT {
-                        None
-                    } else if let Some(scalar) = Converter::scalar(ty) {
-                        Some(scalar)
-                    } else if let Some(found) = converters.get(ty) {
-                        Some(found.clone())
-                    } else {
-                        let owner = ty
-                            .strip_prefix('L')
-                            .and_then(|t| t.strip_suffix(';'))
-                            .with_context(|| {
-                                format!("unsupported REST parameter type {ty} on {path}")
-                            })?;
-                        let found = if crate::wasm::bytecode::declarations::runtime_class_exists(
-                            release,
-                            archive.opentelemetry,
-                            owner,
-                        ) {
-                            let platform =
-                                crate::wasm::bytecode::declarations::platform_class_by_name(
-                                    release, owner,
-                                )
-                                .with_context(|| {
-                                    format!("missing runtime declaration for {owner}")
-                                })?;
-                            converter(
-                                owner,
-                                platform.access,
-                                platform.methods.iter().map(|(flags, m)| {
-                                    (*flags, m.name.as_str(), m.descriptor.as_str())
-                                }),
-                            )
-                        } else {
-                            let index = index
-                                .get_or_init(|| archive.class_index_with_namespace(ns.enabled));
-                            let location = index.candidates(owner).first().with_context(|| {
-                                format!("missing REST parameter class {owner} on {path}")
-                            })?;
-                            let input_class = load(archive, *location)?;
-                            converter(
-                                owner,
-                                input_class.access,
-                                input_class
-                                    .methods
-                                    .iter()
-                                    .map(|m| (m.access, m.name.as_str(), m.descriptor.as_str())),
-                            )
-                        }
-                        .with_context(|| {
-                            format!("unsupported REST parameter type {ty} on {path}")
-                        })?;
-                        converters.insert(ty.to_owned(), found.clone());
-                        Some(found)
-                    };
-                    let input = if let Some(key) = value(&param, "Ljakarta/ws/rs/PathParam;")? {
-                        ensure!(
-                            Some(&key) == variable.as_ref(),
-                            "unbound path parameter {key} on {path}"
-                        );
-                        Input::Path
-                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/QueryParam;")? {
-                        Input::Query(key)
-                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/CookieParam;")? {
-                        Input::Cookie(key)
-                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/FormParam;")? {
-                        Input::Form(key)
-                    } else if let Some(key) = value(&param, "Ljakarta/ws/rs/HeaderParam;")? {
-                        Input::Header(key)
-                    } else {
-                        bail!("unsupported REST parameter on {path}")
-                    };
-                    inputs.push(Binding {
-                        input,
-                        default: value(&param, "Ljakarta/ws/rs/DefaultValue;")?,
-                        converter: conversion,
-                    });
+                    inputs.push(params.bind(ty, &param, &mut BTreeSet::new())?);
                 }
                 ensure!(
-                    !has_entity || !inputs.iter().any(|b| matches!(b.input, Input::Form(_))),
+                    !has_entity || !(resource.uses_form() || inputs.iter().any(Binding::uses_form)),
                     "REST form and entity parameters cannot share the body on {path}"
                 );
                 if !constraints::enabled(m, &attrs, &annotations, &settings) {
@@ -471,7 +506,7 @@ impl Resources {
                 }
                 let endpoint = Endpoint {
                     validation,
-                    class: class.name.clone(),
+                    resource,
                     name: m.name.clone(),
                     descriptor: m.descriptor.clone(),
                     inputs,

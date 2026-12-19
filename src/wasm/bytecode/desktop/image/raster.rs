@@ -3,6 +3,8 @@
 use super::*;
 
 mod elements;
+pub(in crate::wasm::bytecode::desktop) mod model;
+use model::GET;
 mod pixel;
 mod translate;
 
@@ -70,6 +72,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     View(bool),
     Snapshot,
+    Model(model::Op),
     Parent,
     Translate,
     Bounds,
@@ -78,6 +81,7 @@ pub(in crate::wasm::bytecode) enum Method {
     Bands,
     DataElements,
     TransferType,
+    DataType,
     Elements(bool),
     Pixel(pixel::Samples, bool),
     Read(ValType),
@@ -87,8 +91,30 @@ pub(in crate::wasm::bytecode) enum Method {
 impl Method {
     runtime_methods! {
         [pub(in crate::wasm::bytecode::desktop) fn] class, name, descriptor => Self;
+        (RenderedImage, "getSampleModel", GET) => Self::Abstract,
+        (BufferedImage | Raster, "getSampleModel", GET) => Self::Model(model::Op::Get(class == BufferedImage)),
+        (SampleModel,"getWidth","()I")=>Self::Dimension(WIDTH),
+        (SampleModel,"getHeight","()I")=>Self::Dimension(HEIGHT),
+        (SampleModel,"getNumBands","()I")=>Self::Bands,
+        (SampleModel,"getDataType","()I")=>Self::DataType,
+        (SampleModel|MultiPixelPackedSampleModel,"getTransferType","()I")=>Self::TransferType,
+        (SampleModel,"getNumDataElements","()I")=>Self::Abstract,
+        (SampleModel,"getSampleSize","()[I"|"(I)I")=>Self::Abstract,
+        (ComponentSampleModel|SinglePixelPackedSampleModel|MultiPixelPackedSampleModel,"getNumDataElements","()I")=>Self::DataElements,
+        (ComponentSampleModel|SinglePixelPackedSampleModel|MultiPixelPackedSampleModel,"getSampleSize","()[I")=>Self::Model(model::Op::SampleSizes),
+        (ComponentSampleModel|SinglePixelPackedSampleModel|MultiPixelPackedSampleModel,"getSampleSize","(I)I")=>Self::Model(model::Op::SampleSize(class==SinglePixelPackedSampleModel)),
+        (ComponentSampleModel|SinglePixelPackedSampleModel|MultiPixelPackedSampleModel,"getScanlineStride","()I")=>Self::Model(model::Op::Stride(false)),
+        (ComponentSampleModel|SinglePixelPackedSampleModel|MultiPixelPackedSampleModel,"getOffset","(II)I")=>Self::Model(model::Op::Offset(class,false)),
+        (ComponentSampleModel,"getOffset","(III)I")=>Self::Model(model::Op::Offset(class,true)),
+        (ComponentSampleModel,"getBandOffsets","()[I")=>Self::Model(model::Op::Offsets),
+        (ComponentSampleModel,"getBankIndices","()[I")=>Self::Model(model::Op::Banks),
+        (ComponentSampleModel,"getPixelStride","()I")=>Self::Model(model::Op::Stride(true)),
+        (SinglePixelPackedSampleModel,"getBitMasks"|"getBitOffsets","()[I")=>Self::Model(model::Op::Masks(name=="getBitMasks")),
+        (MultiPixelPackedSampleModel,"getPixelBitStride","()I")=>Self::Model(model::Op::BitStride),
+        (MultiPixelPackedSampleModel,"getBitOffset","(I)I")=>Self::Model(model::Op::BitOffset),
+        (MultiPixelPackedSampleModel,"getDataBitOffset","()I")=>Self::Number(0),
         (BufferedImage, "getRaster", RASTER_TYPE) => Self::View(false),
-        (RenderedImage, "getData", RASTER_PARENT) => Self::Abstract,
+        (RenderedImage, "getData", RASTER_PARENT | "(Ljava/awt/Rectangle;)Ljava/awt/image/Raster;") => Self::Abstract,
         (BufferedImage, "getData", RASTER_PARENT) => Self::Snapshot,
         (RenderedImage, "getTile", TILE) => Self::Abstract,
         (BufferedImage, "getTile", TILE) => Self::View(true),
@@ -131,7 +157,18 @@ impl Method {
         PUBLIC
             | match self {
                 Self::Abstract => ABSTRACT,
-                Self::Bands | Self::DataElements | Self::TransferType => FINAL,
+                Self::Bands | Self::DataType => FINAL,
+                Self::DataElements | Self::TransferType
+                    if matches!(class, Raster | ComponentSampleModel) =>
+                {
+                    FINAL
+                }
+                Self::Dimension(_) if class == SampleModel => FINAL,
+                Self::Model(op)
+                    if class == ComponentSampleModel && !matches!(op, model::Op::Offset(..)) =>
+                {
+                    FINAL
+                }
                 Self::Dimension(_) | Self::Number(_) if class == Raster => FINAL,
                 _ => 0,
             }
@@ -147,6 +184,7 @@ impl Method {
             Self::Abstract => code.push(W::Unreachable),
             Self::View(tile) => return Ok(view(class, tile, linker, code)),
             Self::Snapshot => return snapshot(class, linker, code),
+            Self::Model(op) => return op.emit(class, linker, code),
             Self::Parent => read(class, PARENT, code),
             Self::Translate => return Ok(translate::emit(class, linker, code)),
             Self::Bounds => {
@@ -158,7 +196,7 @@ impl Method {
             }
             Self::Number(value) => code.push(W::I32Const(value)),
             Self::Dimension(field) => read(class, field, code),
-            Self::Bands | Self::DataElements | Self::TransferType => {
+            Self::Bands | Self::DataElements | Self::TransferType | Self::DataType => {
                 let value: fn(Format) -> i32 = match self {
                     Self::Bands => band_count,
                     Self::DataElements => |format| format.elements,
@@ -238,6 +276,7 @@ pub(super) fn ensure_view<R: Read + Seek>(
             W::RefNull(crate::wasm::bytecode::link::NULL_REF),
             W::I32Const(0),
             W::I32Const(0),
+            W::RefNull(crate::wasm::bytecode::link::NULL_REF),
         ]);
     });
     write(class, VIEW, create, code);
@@ -507,6 +546,12 @@ fn snapshot<R: Read + Seek>(
         W::End,
         W::End,
     ]);
+    let sample_model = virtual_call(
+        Builtin::Desktop(BufferedImage),
+        "getSampleModel",
+        GET,
+        linker,
+    )?;
     allocate(1, linker, code, |c| {
         read(class, WIDTH, c);
         read(class, HEIGHT, c);
@@ -519,6 +564,8 @@ fn snapshot<R: Read + Seek>(
             W::RefNull(crate::wasm::bytecode::link::NULL_REF),
             W::I32Const(0),
             W::I32Const(0),
+            W::LocalGet(0),
+            W::Call(sample_model),
         ]);
     });
     Ok(vec![ValType::I32, PAYLOAD, ValType::I32])

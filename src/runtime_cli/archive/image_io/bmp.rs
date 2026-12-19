@@ -12,6 +12,7 @@ pub(super) struct Raster<'a> {
     pub width: i32,
     pub height: i32,
     pub kind: i32,
+    pub colors: Vec<i32>,
 }
 
 // BI_JPEG and BI_PNG contain a complete, independently oriented image.
@@ -88,33 +89,39 @@ impl<'a> Raster<'a> {
         if !valid_size(width, height) {
             return None;
         }
+        let mut table = Vec::new();
         let kind = match (depth, compression) {
             (1 | 4 | 8, 0) | (4, 2) | (8, 1) => {
-                let colors = 1usize << depth;
-                if !core && word(46) != 0 && word(46) as usize != colors {
+                let entry = if core { 3 } else { 4 };
+                let capacity = 1usize << depth;
+                let colors = if core || word(46) == 0 {
+                    (info.len() / entry).min(capacity)
+                } else {
+                    word(46) as usize
+                };
+                if colors == 0 || colors > capacity {
                     return None;
                 }
-                let entry = if core { 3 } else { 4 };
                 let palette = info.get(..entry * colors)?.chunks_exact(entry);
-                if palette
-                    .clone()
-                    .enumerate()
-                    .all(|(i, rgb)| rgb[..3] == [(255 * i / (colors - 1)) as u8; 3])
-                {
-                    match depth {
-                        1 => 12,
-                        4 => GRAY4,
-                        // OpenJDK recognizes a byte identity palette as linear gray.
-                        _ => 10,
-                    }
-                } else if depth == 8
+                let standard_gray = colors == capacity
                     && palette
+                        .clone()
+                        .enumerate()
+                        .all(|(i, rgb)| rgb[..3] == [(255 * i / (colors - 1)) as u8; 3]);
+                let standard_cube = colors == 256
+                    && palette
+                        .clone()
                         .zip(gray_png::DEFAULT_PALETTE.chunks_exact(3))
-                        .all(|(bgr, rgb)| bgr[..3] == [rgb[2], rgb[1], rgb[0]])
-                {
-                    13
-                } else {
-                    return None;
+                        .all(|(bgr, rgb)| bgr[..3] == [rgb[2], rgb[1], rgb[0]]);
+                if !standard_gray && !standard_cube {
+                    // RGBQUAD's reserved byte is not an alpha channel.
+                    table.extend(palette.map(|v| i32::from_be_bytes([255, v[2], v[1], v[0]])));
+                }
+                match depth {
+                    1 => 12,
+                    4 => GRAY4,
+                    8 if standard_gray => 10,
+                    _ => 13,
                 }
             }
             (16, 0) => 9,
@@ -148,6 +155,7 @@ impl<'a> Raster<'a> {
         };
         Some(Self {
             pixels,
+            colors: table,
             decoder,
             stride,
             bottom_up: rows > 0,
@@ -279,7 +287,12 @@ pub(super) struct Output {
 impl Output {
     // The caller has clipped and validated the input view. Transfer samples
     // directly into their final rows, including the padding between scanlines.
-    pub fn encode<T>(&self, c: &mut Caller<'_, T>, pixels: GuestArray) -> Result<Vec<u8>> {
+    pub fn encode<T>(
+        &self,
+        c: &mut Caller<'_, T>,
+        pixels: GuestArray,
+        palette: &[i32],
+    ) -> Result<Vec<u8>> {
         use javawc::wasm::archive_runtime::image_storage::{GRAY_INDEXED, GRAY2};
         let kind = self.kind;
         let (depth, entries): (usize, usize) = match kind {
@@ -290,6 +303,11 @@ impl Output {
             8 => (16, 3),
             9 => (16, 0),
             _ => (24, 0),
+        };
+        let entries = if palette.is_empty() {
+            entries
+        } else {
+            palette.len()
         };
         let offset = 54 + entries * 4;
         let width = self.width as usize;
@@ -324,7 +342,10 @@ impl Output {
             }
         } else {
             for (i, dst) in out[54..offset].chunks_exact_mut(4).enumerate() {
-                let [r, g, b] = if kind == 13 {
+                let [r, g, b] = if let Some(&color) = palette.get(i) {
+                    let [_, r, g, b] = color.to_be_bytes();
+                    [r, g, b]
+                } else if kind == 13 {
                     gray_png::DEFAULT_PALETTE[3 * i..3 * i + 3]
                         .try_into()
                         .unwrap()

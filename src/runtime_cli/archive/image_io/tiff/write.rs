@@ -8,6 +8,7 @@ pub(in crate::runtime_cli::archive::image_io) struct Source<'a> {
     pub height: i32,
     pub alpha: AlphaType,
     pub single_kind: i32,
+    pub palette: &'a [i32],
 }
 
 pub(in crate::runtime_cli::archive::image_io) fn encode(
@@ -21,8 +22,9 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
     let (w, h) = (image.width, image.height);
     let opaque = image.alpha == AlphaType::Opaque;
     let gray = matches!(image.single_kind, 10 | 11);
-    let binary = image.single_kind == 12;
-    let indexed = matches!(image.single_kind, 13 | GRAY2 | GRAY4 | GRAY_INDEXED);
+    let binary = image.single_kind == 12 && image.palette.is_empty();
+    let indexed =
+        !image.palette.is_empty() || matches!(image.single_kind, 13 | GRAY2 | GRAY4 | GRAY_INDEXED);
     let depth = match image.single_kind {
         12 => 1,
         GRAY2 => 2,
@@ -201,7 +203,13 @@ pub(in crate::runtime_cli::archive::image_io) fn encode(
         // TIFF ColorMap stores red, green and blue as separate 16-bit planes.
         for component in 0..3 {
             for i in 0..colors {
-                let value = if image.single_kind == 13 {
+                let value = if !image.palette.is_empty() {
+                    // A short source palette is padded with black to 2^depth.
+                    image
+                        .palette
+                        .get(i)
+                        .map_or(0, |color| color.to_be_bytes()[component + 1])
+                } else if image.single_kind == 13 {
                     gray_png::DEFAULT_PALETTE[3 * i + component]
                 } else {
                     (255 * i / (colors - 1)) as u8

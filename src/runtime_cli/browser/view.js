@@ -6,10 +6,23 @@ const socket = new WebSocket(new URL("/ws", location.href).href.replace(/^http/,
 const nodes = new Map();
 const seen = new Set();
 const previous = new Map();
-let current, requestedFocus, status = "", ready = false;
+const gridBags = new Map();
+let current, requestedFocus, boundsSequence = null, status = "", ready = false;
+
+// The guest sends an initial snapshot, then one snapshot per input in order.
+// During a snapshot, received identifies the event that produced it. Preserve
+// edits made since then, including radio selections affecting adjacent nodes.
+let sent = 0, received = 0, lastToggle = 0;
 
 function send(id, op, value = "") {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify([+id, op, value]));
+  if (socket.readyState !== WebSocket.OPEN) return;
+  socket.send(JSON.stringify([+id, op, value]));
+  sent++;
+  if (op <= 5) {
+    const node = nodes.get(id);
+    if (node) node.lastEdit = sent;
+    if (op === 3) lastToggle = sent;
+  }
 }
 
 // Native disclosure buttons keep menus usable with Tab, Enter and Space.
@@ -154,10 +167,12 @@ function bindInput(node, id, mask) {
   node.inputMask = mask;
   node.events?.abort();
   const control = node.tagName === "LABEL" ? node.firstChild : node;
-  if (control.tagName === "DIV") {
-    if (mask & 12) control.tabIndex = 0;
-    else control.removeAttribute("tabindex");
-  }
+  control.awtFocusId = +id;
+  if (mask & 32) {
+    control.tabIndex = -1;
+    if (document.activeElement === control) control.blur();
+  } else if ((control.tagName === "DIV" || control.tagName === "SPAN") && (mask & 76)) control.tabIndex = 0;
+  else control.removeAttribute("tabindex");
   if (!mask) return;
   node.events = new AbortController();
   function on(type, callback) {
@@ -206,9 +221,28 @@ function bindInput(node, id, mask) {
       last = e;
     });
   }
-  if (mask & 12) {
-    on("focus", () => emit(1004));
-    on("blur", () => emit(1005));
+  if (mask & 32) {
+    on("focus", () => control.blur());
+  } else if (mask & 76) {
+    // Encode the opposite component as two bytes to avoid unpaired UTF-16 surrogates.
+    function focus(e, code) {
+      const other = e.relatedTarget?.awtFocusId || 0;
+      emit(code, other & 255, other >> 8);
+    }
+    on("focus", e => focus(e, 1004));
+    on("blur", e => focus(e, 1005));
+  }
+  // Leave ordinary Tab navigation to the browser. Explicit AWT policies
+  // resolve the destination in Java and return a focus request.
+  if (mask & (128 | 256)) {
+    on("keydown", e => {
+      if (e.key !== "Tab" || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      if (mask & 128) {
+        e.stopImmediatePropagation();
+        emit(9, e.shiftKey ? 1 : 0);
+      }
+    });
   }
   if (mask & 4) {
     function key(e, code) {
@@ -236,6 +270,8 @@ function update(message) {
     node.anchorX = +x;
     node.anchorY = +y;
   }
+  node.awtParent = parent !== "0" && !kind.startsWith("menu") && kind !== "popup" ? +parent : 0;
+  node.removeAttribute("dir");
   node.nextMask = 0;
   seen.add(id);
   const last = previous.get(container);
@@ -246,6 +282,8 @@ function update(message) {
   node.hidden = visible !== "true";
   control.disabled = enabled !== "true" || owner.inert;
   node.inert = control.disabled;
+  // Give the applet a named landmark without changing native keyboard behavior.
+  if (kind === "applet") node.setAttribute("role", name ? "region" : "group");
   if (name || (kind === "popup" && value)) control.setAttribute("aria-label", name || value);
   else control.removeAttribute("aria-label");
   if (description) control.setAttribute("aria-description", description);
@@ -254,10 +292,19 @@ function update(message) {
   node.style.height = +h > 0 ? h + "px" : "";
   node.style.position = "";
   node.style.gridArea = "";
+  if (node.gridBagChild) {
+    node.style.margin = node.style.justifySelf = node.style.alignSelf = "";
+    node.gridBagChild = false;
+  }
   if ((positioned === "true" && container !== root) || container.className === "fixed") {
     node.style.position = "absolute";
     node.style.left = x + "px";
     node.style.top = y + "px";
+  }
+  if (container.className === "gridbag") {
+    node.gridBagChild = true;
+    node.style.position = "";
+    if (!node.style.width) node.style.width = "max-content";
   }
   if (container.className === "border") {
     node.style.gridArea = ["North","West","South","East"].includes(region) ? region.toLowerCase() : "center";
@@ -286,15 +333,19 @@ function update(message) {
     node.removeAttribute("role");
     if (node.textContent !== value) node.textContent = value;
   } else if (kind === "text" || kind === "area") {
-    if (node.value === node.defaultValue || document.activeElement !== node) node.value = value;
-    node.defaultValue = value;
+    if (!(node.lastEdit > received)) {
+      if (node.value === node.defaultValue || document.activeElement !== node) node.value = value;
+      node.defaultValue = value;
+    }
     if (kind === "text") node.size = +columns || 20;
     else node.cols = +columns || 20;
   } else if (kind === "checkbox" || kind === "menucheck") {
     const grouped = kind === "checkbox" && +columns;
-    control.type = grouped ? "radio" : "checkbox";
-    control.name = grouped ? "group-" + columns : "";
-    control.checked = checked === "true";
+    const type = grouped ? "radio" : "checkbox";
+    const group = grouped ? "group-" + columns : "";
+    if (control.type !== type) control.type = type;
+    if (control.name !== group) control.name = group;
+    if (lastToggle <= received) control.checked = checked === "true";
     node.lastChild.data = value;
   } else if (["frame", "applet", "panel", "dialog"].includes(kind)) {
     if (kind === "dialog") {
@@ -303,7 +354,7 @@ function update(message) {
     }
     const box = node.contentBox || node;
     if (box.className !== layout) {
-      box.style.gridTemplateColumns = box.style.gap = box.style.justifyContent = box.style.padding = "";
+      box.style.gridTemplateRows = box.style.gridTemplateColumns = box.style.gap = box.style.justifyContent = box.style.padding = "";
       box.className = layout;
     }
   }
@@ -315,6 +366,17 @@ function configure(data) {
   const [type, id, a, b, c, ...rest] = data.split("\t");
   const node = type === "input" ? nodes.get(id) : (nodes.get(id)?.contentBox || nodes.get(id));
   switch (type) {
+    case "refresh":
+      // Layout callbacks can update the display before the next input.
+      // The matching ready restores the current sequence number.
+      received--;
+      break;
+    case "bounds":
+      boundsSequence = +id;
+      break;
+    case "direction":
+      nodes.get(id).dir = a;
+      break;
     case "focus":
       requestedFocus = nodes.get(id);
       break;
@@ -331,11 +393,13 @@ function configure(data) {
       }
       break;
     case "options":
+      if (node.lastEdit > received) break;
       node.multiple = b === "true";
       node.size = +a || 1;
       while (node.options.length > +c) node.remove(node.options.length - 1);
       break;
     case "option": {
+      if (node.lastEdit > received) break;
       const option = node.options[+a] || node.appendChild(document.createElement("option"));
       const label = [c, ...rest].join("\t");
       if (option.textContent !== label) option.textContent = label;
@@ -346,7 +410,7 @@ function configure(data) {
     case "range":
       node.min = b;
       node.max = c;
-      node.value = rest[0];
+      if (!(node.lastEdit > received)) node.value = rest[0];
       node.style.writingMode = +a === 1 ? "vertical-lr" : "horizontal-tb";
       break;
     case "scroll":
@@ -357,6 +421,24 @@ function configure(data) {
         node.scrollTo(+rest[0], +rest[1]);
       }
       break;
+    case "bag":
+      if (a === "false") node.lastGeometry = null;
+      gridBags.set(node, {id, report: a !== undefined, cells: [], tracks: [[], []], weights: []});
+      node.style.gridTemplateRows = node.style.gridTemplateColumns = "";
+      break;
+    case "bagtrack":
+      if (+b >= 4096) throw new RangeError("GridBagLayout exceeds 4096 tracks");
+      gridBags.get(node).tracks[+a][+b] = {size: Math.max(0, +c), weight: Math.max(0, +rest[0])};
+      break;
+    case "bagcell": {
+      const [w, h, wx, wy, anchor, fill, t, l, bottom, r, px, py, minW = -1, minH = -1, baseline = -1] = rest.map(Number);
+      gridBags.get(node).cells.push({
+        id: a, grid: [+b, +c], span: [w, h], weight: [wx, wy], anchor, fill,
+        // AWT Insets use top, left, bottom, right. CSS uses clockwise order.
+        margin: [t, r, bottom, l], pad: [px, py], min: [minW, minH], baseline
+      });
+      break;
+    }
     case "cardgap":
       node.style.padding = b + "px " + a + "px";
       break;
@@ -377,6 +459,22 @@ function configure(data) {
   }
 }
 
+function reportBounds(sequence) {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  // Each content box is positioned, so offsets are local to the Java
+  // parent and stay stable when the document or a ScrollPane scrolls.
+  const rows = [];
+  for (const [id, node] of nodes) {
+    if (!node.awtParent || !node.getClientRects().length) continue;
+    if (rows.length === 4096) {
+      socket.send(JSON.stringify([sequence | 1, 12, rows]));
+      rows.length = 0;
+    }
+    rows.push([+id, node.awtParent, node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight]);
+  }
+  if (rows.length) socket.send(JSON.stringify([sequence, 12, rows]));
+}
+
 async function render(data) {
   if (data instanceof Blob) {
     const bitmap = await createImageBitmap(data);
@@ -391,6 +489,7 @@ async function render(data) {
     canvas.getContext("2d").drawImage(bitmap, 0, 0);
     bitmap.close();
   } else if (data === "ready") {
+    received++;
     for (const [id, node] of nodes) {
       if (!seen.has(id)) {
         if (node instanceof HTMLDialogElement) node.close();
@@ -416,6 +515,25 @@ async function render(data) {
           else node.show();
         }
       }
+    }
+    // Resolve inner panels first so their preferred sizes reach the parent.
+    for (const [box, bag] of Array.from(gridBags).reverse()) {
+      for (const cell of bag.cells) cell.node = nodes.get(cell.id);
+      layoutGridBag(box, bag);
+    }
+    // Reports have no reply and must not advance the input sequence.
+    for (const [box, bag] of gridBags) {
+      if (!bag.report || !box.getClientRects().length) continue;
+      const report = JSON.stringify([+bag.id, 11, gridGeometry(box, bag)]);
+      if (box.lastGeometry !== report && socket.readyState === WebSocket.OPEN) {
+        socket.send(report);
+        box.lastGeometry = report;
+      }
+    }
+    gridBags.clear();
+    if (boundsSequence !== null) {
+      reportBounds(boundsSequence);
+      boundsSequence = null;
     }
     if (requestedFocus) {
       const control = requestedFocus.tagName === "LABEL" ? requestedFocus.firstChild : requestedFocus;

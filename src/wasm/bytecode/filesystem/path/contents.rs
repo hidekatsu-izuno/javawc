@@ -506,7 +506,7 @@ fn text<R: Read + Seek>(
     Ok(vec![PAYLOAD])
 }
 
-pub(super) struct Cleanup {
+pub(in crate::wasm::bytecode) struct Cleanup {
     resource: u32,
     error: u32,
     suppressed: u32,
@@ -515,7 +515,7 @@ pub(super) struct Cleanup {
 }
 
 impl Cleanup {
-    pub(super) fn new<R: Read + Seek>(
+    pub(in crate::wasm::bytecode) fn new<R: Read + Seek>(
         resource: u32,
         error: u32,
         suppressed: u32,
@@ -536,12 +536,12 @@ impl Cleanup {
         })
     }
 
-    pub(super) fn begin(code: &mut Vec<W<'static>>) {
+    pub(in crate::wasm::bytecode) fn begin(code: &mut Vec<W<'static>>) {
         code.push(W::Block(BlockType::Empty));
         exceptions::open_catch(code);
     }
 
-    pub(super) fn end(&self, code: &mut Vec<W<'static>>) {
+    pub(in crate::wasm::bytecode) fn end(&self, code: &mut Vec<W<'static>>) {
         code.push(W::Br(2));
         exceptions::close_catch(code);
         code.extend([W::LocalSet(self.error), W::Block(BlockType::Empty)]);

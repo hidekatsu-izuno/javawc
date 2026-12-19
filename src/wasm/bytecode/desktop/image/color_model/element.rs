@@ -89,7 +89,28 @@ pub(super) fn emit<R: Read + Seek>(
             c.extend(sample)
         }
         IndexColorModel => {
-            c.extend([W::LocalGet(0), W::I32Const(-16777216)]);
+            c.extend([
+                W::LocalGet(0),
+                W::LocalGet(0),
+                W::Call(virtual_call(
+                    Builtin::Desktop(ColorModel),
+                    "hasAlpha",
+                    "()Z",
+                    l,
+                )?),
+                W::If(BlockType::Result(ValType::I32)),
+                W::LocalGet(2),
+                W::I32Const(3),
+                W::I32Add,
+            ]);
+            c.extend(sample.iter().cloned());
+            c.extend([
+                W::I32Const(24),
+                W::I32Shl,
+                W::Else,
+                W::I32Const(-16777216),
+                W::End,
+            ]);
             for i in 0..3 {
                 c.extend([W::LocalGet(2), W::I32Const(i), W::I32Add]);
                 c.extend(sample.iter().cloned());

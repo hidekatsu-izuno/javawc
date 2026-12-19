@@ -293,9 +293,8 @@ pub(super) fn resolve<R: Read + Seek>(
         ]);
     } else if matches!(op, Operation::Query) {
         c.extend([
-            W::LocalGet(3),
-            cast(l.classes.load(basic::LINK_OPTIONS)?),
-            W::ArrayLen,
+            W::LocalGet(12), // follow links
+            W::I32Eqz,
             W::If(BlockType::Empty),
             W::I32Const(2),
             W::LocalSet(DIR),

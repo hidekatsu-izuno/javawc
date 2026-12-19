@@ -3,9 +3,129 @@ package example;
 import jakarta.ws.rs.*;
 import jakarta.json.*;
 
+interface BookRoutes extends BookBase.Defaults {
+    @GET @Path("lookup/{id}")
+    String lookup(@PathParam("id") int id, @QueryParam("lang") @DefaultValue("en") String lang);
+
+    @GET @Path("hidden/location")
+    String hidden(@QueryParam("original") String key);
+
+    @GET @Path("old/location")
+    String moved(@QueryParam("old") String key);
+}
+
 @Path("/books")
 @Produces("text/plain")
-public class Books {
+public class Books extends BookBase implements BookRoutes, BookBase.Generic<String> {
+    @Override public String prefix() { return "books"; }
+
+    @Override public String find(String code) {
+        return prefix() + ":" + code;
+    }
+
+    @Override public String summary() { return "short"; }
+
+    @Override @GET @Path("current/edition")
+    public String edition() { return "current"; }
+
+    @Override public String lookup(int id, String lang) {
+        return id + ":" + lang;
+    }
+
+    @Override public String publish(String editor, String text) {
+        return editor + ":" + text;
+    }
+
+    @Override public String hidden(@QueryParam("replacement") String key) {
+        return key;
+    }
+
+    @Override @GET @Path("new/location")
+    public String moved(@QueryParam("key") String key) {
+        return key;
+    }
+
+    public static class Page {
+        @QueryParam("page") @DefaultValue("2") public int page;
+    }
+
+    public static class Client {
+        @CookieParam("user") @DefaultValue("guest") public String user;
+        private long version;
+
+        @HeaderParam("X-Version") @DefaultValue("1")
+        public void setVersion(long value) { version = value + 1; }
+        public long getVersion() { return version; }
+    }
+
+    public static class Search extends Page {
+        @PathParam("id") public long id;
+        @QueryParam("q") public String term;
+        @BeanParam public Client client;
+    }
+
+    @GET @Path("bean/{id}")
+    public String bean(@BeanParam Search search, @QueryParam("tag") String tag) {
+        return search.id + ":" + search.page + ":" + search.term + ":" + search.client.user
+            + ":" + search.client.getVersion() + ":" + tag;
+    }
+
+    public static class Submission {
+        @FormParam("name") public String name;
+        @FormParam("count") @DefaultValue("1") public int count;
+    }
+
+    public static class Envelope {
+        @BeanParam public Submission data;
+        @QueryParam("name") public String query;
+    }
+
+    @POST @Path("bean/form") @Consumes("application/x-www-form-urlencoded")
+    public String submit(@BeanParam Envelope envelope) {
+        return envelope.query + ":" + envelope.data.name + ":" + envelope.data.count;
+    }
+
+    public static class Options {
+        final String language;
+        public Options(@QueryParam("lang") @DefaultValue("en") String language) {
+            this.language = language;
+        }
+    }
+
+    public static class BaseRequest {
+        @CookieParam("user") @DefaultValue("guest") public String user;
+    }
+
+    @Path("injected/{id}") @Produces("text/plain")
+    public static class Injected extends BaseRequest {
+        private final long id;
+        private final int version;
+        @BeanParam public Options options;
+        @QueryParam("page") @DefaultValue("1") public int page;
+        private String tag;
+
+        public Injected() { id = -1; version = -1; }
+        public Injected(@PathParam("id") long id, @HeaderParam("X-Version") @DefaultValue("2") int version) {
+            this.id = id;
+            this.version = version;
+        }
+        @HeaderParam("X-Tag") @DefaultValue("empty")
+        public void setTag(String tag) { this.tag = id + "-" + tag; }
+        public String getTag() { return tag; }
+
+        @GET public String read(@QueryParam("extra") String extra) {
+            return id + ":" + version + ":" + user + ":" + options.language + ":" + page + ":" + tag + ":" + extra;
+        }
+    }
+
+    @Path("submit") @Produces("text/plain")
+    public static class Submit {
+        private final Submission data;
+        public Submit(@BeanParam Submission data) { this.data = data; }
+        @POST @Consumes("application/x-www-form-urlencoded")
+        public String read() { return data.name + ":" + data.count; }
+    }
+
     private int calls;
 
     @POST @Path("form") @Consumes("application/x-www-form-urlencoded")

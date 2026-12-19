@@ -63,8 +63,14 @@ for main in "${probes[@]}"; do
             awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
         opts=()
         if (( version == 8 )); then opts+=(-Dprobe.reference8=true); fi
+        reference=$java
+        if [[ $main == ZipUriRoundTripProbe && $version == 8 ]]; then
+            # Compare with the modular JDK used for javac --release.
+            # OpenJDK 8 double-escapes the outer archive name.
+            reference="$(dirname "$(command -v javac)")/java"
+        fi
         if [[ $main != ZipReadOnlyProbe ]]; then
-            (cd "$work/data" && "$java" "${opts[@]}" -jar ../app.jar) > "$work/expected"
+            (cd "$work/data" && "$reference" "${opts[@]}" -jar ../app.jar) > "$work/expected"
         else
             : > "$work/expected"
         fi

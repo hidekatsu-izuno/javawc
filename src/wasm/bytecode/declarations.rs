@@ -24,6 +24,45 @@ use super::{
     servlet, stack_trace, standard, threads,
 };
 
+pub(super) fn jstl_fields(class: servlet::Class) -> &'static [(u16, &'static str, &'static str)] {
+    use servlet::Class::*;
+    match class {
+        JstlLoopSupport => &[
+            (PROTECTED, "begin", "I"), (PROTECTED, "end", "I"), (PROTECTED, "step", "I"),
+            (PROTECTED, "beginSpecified", "Z"), (PROTECTED, "endSpecified", "Z"), (PROTECTED, "stepSpecified", "Z"),
+            (PROTECTED, "itemId", "Ljava/lang/String;"),
+            (PROTECTED, "statusId", "Ljava/lang/String;"),
+            (PROTECTED, "deferredExpression", "Ljakarta/el/ValueExpression;"),
+        ],
+        IndexedValueExpression => &[
+            (PROTECTED | FINAL, "orig", "Ljakarta/el/ValueExpression;"),
+            (PROTECTED | FINAL, "i", "Ljava/lang/Integer;"),
+        ],
+        IteratedValueExpression => &[
+            (PROTECTED | FINAL, "iteratedExpression", "Ljakarta/servlet/jsp/jstl/core/IteratedExpression;"),
+            (PROTECTED | FINAL, "i", "I"),
+        ],
+        IteratedExpression => &[
+            (PROTECTED | FINAL, "orig", "Ljakarta/el/ValueExpression;"),
+            (PROTECTED | FINAL, "delims", "Ljava/lang/String;"),
+        ],
+        _ => &[],
+    }
+}
+
+pub(super) const TAG_LIBRARY_FIELDS: &[(u16, &str, &str)] = &[
+    (PROTECTED, "prefix", "Ljava/lang/String;"),
+    (PROTECTED, "uri", "Ljava/lang/String;"),
+    (PROTECTED, "tags", "[Ljakarta/servlet/jsp/tagext/TagInfo;"),
+    (PROTECTED, "tagFiles", "[Ljakarta/servlet/jsp/tagext/TagFileInfo;"),
+    (PROTECTED, "functions", "[Ljakarta/servlet/jsp/tagext/FunctionInfo;"),
+    (PROTECTED, "tlibversion", "Ljava/lang/String;"),
+    (PROTECTED, "jspversion", "Ljava/lang/String;"),
+    (PROTECTED, "shortname", "Ljava/lang/String;"),
+    (PROTECTED, "urn", "Ljava/lang/String;"),
+    (PROTECTED, "info", "Ljava/lang/String;"),
+];
+
 pub(crate) struct PlatformClass {
     pub name: &'static str,
     pub module: &'static str,
@@ -46,6 +85,7 @@ pub(crate) struct PlatformField {
 pub(super) use literal::Field as LiteralField;
 
 pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'static str> {
+    if let Some(sig) = super::jaxb::signatures::class(owner) { return Some(sig); }
     if owner.starts_with("jakarta/enterprise/") && let Some(sig)=super::cdiliteral::class_signature(owner){return Some(sig);}
     if let Some(signature) = generic_signatures::lookup(owner, "-", "-", release) {
         return Some(signature);
@@ -60,7 +100,7 @@ pub(crate) fn platform_class_signature(owner: &str, release: u16) -> Option<&'st
         "jakarta/validation/metadata/Scope" => return Some("Ljava/lang/Enum<Ljakarta/validation/metadata/Scope;>;"),
         _ => {}
     }
-    if owner == "jakarta/validation/Configuration" {
+    if matches!(owner, "jakarta/validation/Configuration" | "jakarta/validation/spi/ValidationProvider" | "jakarta/validation/bootstrap/ProviderSpecificBootstrap") {
         return Some("<T::Ljakarta/validation/Configuration<TT;>;>Ljava/lang/Object;");
     }
     if owner == "jakarta/validation/ConstraintValidator" {
@@ -129,6 +169,7 @@ pub(crate) fn platform_field_signature(
     descriptor: &str,
     release: u16,
 ) -> Option<&'static str> {
+    if let Some(sig) = super::jaxb::signatures::field(owner, name) { return Some(sig); }
     generic_signatures::lookup(owner, name, descriptor, release)
 }
 
@@ -138,12 +179,21 @@ pub(crate) fn platform_method_signature(
     descriptor: &str,
     release: u16,
 ) -> Option<&'static str> {
+    if let Some(sig) = super::jaxb::signatures::method(owner, name, descriptor) { return Some(sig); }
     if let Some(owner) = owner.strip_prefix("jakarta/validation/")
         && let Some(signature) = validation::method(owner, name, descriptor)
     {
         return Some(signature);
     }
     match (owner, name) {
+        ("jakarta/servlet/jsp/tagext/TagLibraryValidator", "getInitParameters") =>
+            return Some("()Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;"),
+        ("jakarta/servlet/jsp/tagext/TagLibraryValidator" | "jakarta/servlet/jsp/jstl/tlv/ScriptFreeTLV", "setInitParameters") =>
+            return Some("(Ljava/util/Map<Ljava/lang/String;Ljava/lang/Object;>;)V"),
+        ("jakarta/servlet/jsp/tagext/TagData", "<init>") if descriptor == "(Ljava/util/Hashtable;)V" =>
+            return Some("(Ljava/util/Hashtable<Ljava/lang/String;Ljava/lang/Object;>;)V"),
+        ("jakarta/servlet/jsp/tagext/TagData", "getAttributes") =>
+            return Some("()Ljava/util/Enumeration<Ljava/lang/String;>;"),
         ("jakarta/validation/valueextraction/ValueExtractor", "extractValues") => return Some("(TT;Ljakarta/validation/valueextraction/ValueExtractor$ValueReceiver;)V"),
         ("jakarta/validation/valueextraction/ExtractedValue", "type") => return Some("()Ljava/lang/Class<*>;"),
         ("jakarta/validation/OverridesAttribute", "constraint") => return Some("()Ljava/lang/Class<+Ljava/lang/annotation/Annotation;>;"),
@@ -1253,6 +1303,38 @@ pub(crate) fn platform_method_exceptions(
     descriptor: &str,
     release: u16,
 ) -> &'static [&'static str] {
+    if owner == "java/lang/invoke/StringConcatFactory" && matches!(name, "makeConcat" | "makeConcatWithConstants") {
+        return &["java/lang/invoke/StringConcatException"];
+    }
+    if owner.starts_with("jakarta/xml/bind/annotation/adapters/")
+        && matches!(name, "marshal" | "unmarshal")
+        && descriptor == "(Ljava/lang/Object;)Ljava/lang/Object;" {
+        return &["java/lang/Exception"];
+    }
+    if owner == "jakarta/activation/DataHandler" && matches!(
+        (name, descriptor),
+        ("getContent", "()Ljava/lang/Object;") | ("getInputStream", "()Ljava/io/InputStream;")
+    ) {
+        return &["java/io/IOException"];
+    }
+    if matches!((owner, name),
+        ("jakarta/xml/bind/util/JAXBSource" | "jakarta/xml/bind/util/JAXBResult", "<init>") |
+        ("jakarta/xml/bind/util/JAXBResult" | "jakarta/xml/bind/UnmarshallerHandler", "getResult")) {
+        return &["jakarta/xml/bind/JAXBException"];
+    }
+    if matches!(owner, "jakarta/xml/bind/Marshaller" | "jakarta/xml/bind/Unmarshaller"
+        | "jakarta/xml/bind/helpers/AbstractMarshallerImpl" | "jakarta/xml/bind/helpers/AbstractUnmarshallerImpl") {
+        match name {
+            "getJavaEncoding" => return &["java/io/UnsupportedEncodingException"],
+            "getProperty" | "setProperty" => return &["jakarta/xml/bind/PropertyException"],
+            "marshal" | "unmarshal" | "getNode" | "getXMLReader" | "getEventHandler" | "setEventHandler" =>
+                return &["jakarta/xml/bind/JAXBException"],
+            _ => {}
+        }
+    }
+    if owner == "jakarta/xml/bind/SchemaOutputResolver" && name == "createOutput" {
+        return &["java/io/IOException"];
+    }
     match (owner, name) {
         ("java/lang/constant/DynamicCallSiteDesc", "resolveCallSiteDesc") => return &["java/lang/Throwable"],
         ("jakarta/servlet/jsp/PageContext", "initialize") => return &[
@@ -2762,6 +2844,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
     if let Builtin::CdiLiteral(class) = builtin { return class.access(); }
     if let Builtin::CdiSpi(class) = builtin { return class.access(); }
     if let Builtin::Cdi(class) = builtin { return class.access(); }
+    if let Builtin::Jaxb(class) = builtin { return class.access(); }
     if let Builtin::BeanValidation(class) = builtin { return class.access(); }
     if let Builtin::JndiName(class) = builtin { return class.access(); }
     if let Builtin::JndiDir(class) = builtin { return class.access(); }
@@ -2824,7 +2907,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
         Builtin::SecurityDomain(class) => return class.access(),
         Builtin::Logging(class) => return class.flags(),
         Builtin::Language(super::language::Class::LayerController | super::language::Class::UnicodeBlock) => return PUBLIC | STATIC | FINAL,
-        Builtin::Language(super::language::Class::EmptyModuleFinder) => return FINAL,
+        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::EmptyModuleFinder) => return FINAL,
         Builtin::Language(super::language::Class::CharacterSubset) => return PUBLIC | STATIC,
         Builtin::SystemLogging(class) => return class.access(),
         Builtin::NullInputStream | Builtin::NullOutputStream => return 0,
@@ -2908,6 +2991,8 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::MethodType
             | super::language::Class::Math
             | super::language::Class::StrictMath
+            | super::language::Class::StringConcatFactory
+            | super::language::Class::SwitchBootstraps
             | super::language::Class::ExactConversionsSupport
             | super::language::Class::Package
             | super::language::Class::Module
@@ -2915,6 +3000,7 @@ pub(super) fn access(builtin: Builtin, release: u16) -> u16 {
             | super::language::Class::Configuration
             | super::language::Class::ResolvedModule
             | super::language::Class::ModuleReferenceImpl
+            | super::language::Class::ModuleBuilder
             | super::language::Class::ModuleDescriptor
             | super::language::Class::RuntimeVersion,
         )
@@ -2989,7 +3075,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::Language(super::language::Class::ModuleReader) => {
             vec![Builtin::Closeable]
         }
-        Builtin::Language(super::language::Class::EmptyModuleFinder | super::language::Class::SystemModuleFinder) => {
+        Builtin::Language(super::language::Class::ComposedModuleFinder | super::language::Class::EmptyModuleFinder | super::language::Class::SystemModuleFinder) => {
             vec![Builtin::Language(super::language::Class::ModuleFinder)]
         }
         Builtin::Language(super::language::Class::FrameImpl) => {
@@ -3085,6 +3171,7 @@ pub(super) fn interfaces(builtin: Builtin, release: u16) -> Vec<Builtin> {
         Builtin::CdiLiteral(class) => class.interfaces(),
         Builtin::CdiSpi(class) => class.interfaces(),
         Builtin::Cdi(class) => class.interfaces(),
+        Builtin::Jaxb(class) => class.interfaces(),
         Builtin::BeanValidation(class) => class.interfaces(),
         Builtin::JndiName(class) => class.interfaces(),
         Builtin::JndiDir(class) => class.interfaces(),
@@ -3470,6 +3557,9 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             | Builtin::Document(super::documents::Class::ByteArrayOutput) => {
                 &[(PROTECTED, "buf", "[B"), (PROTECTED, "count", "I")]
             }
+            Builtin::Jaxb(super::jaxb::Class::JAXBElement) => super::jaxb::ELEMENT_FIELDS,
+            Builtin::Servlet(class) if !jstl_fields(class).is_empty() => jstl_fields(class),
+            Builtin::Servlet(super::servlet::Class::TagLibraryInfo) => TAG_LIBRARY_FIELDS,
             Builtin::Servlet(super::servlet::Class::TagSupport) => &[
                 (PROTECTED, "id", "Ljava/lang/String;"),
                 (PROTECTED | crate::java::classfile::TRANSIENT, "pageContext", "Ljakarta/servlet/jsp/PageContext;"),
@@ -3860,6 +3950,10 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
                 .filter(|&(name, _)| name == CONSTRUCTOR)
                 .map(|(_, descriptor)| descriptor.to_owned())
                 .collect(),
+            Builtin::Jaxb(class) => super::jaxb::Method::signatures(class)
+                .filter(|&(name, _)| name == CONSTRUCTOR)
+                .map(|(_, descriptor)| descriptor.to_owned())
+                .collect(),
             Builtin::BeanValidation(_) if !throwable.is_empty() => throwable,
             Builtin::BeanValidation(class) => super::bean_validation::Method::operation_signatures(class)
                 .filter(|&(name, _)| name == CONSTRUCTOR)
@@ -3974,7 +4068,7 @@ pub(super) fn members(builtin: Builtin, kind: MemberKind, release: u16) -> Vec<(
             Builtin::Language(super::language::Class::Management(
                 super::language::management::Class::Jmx(class),
             )) => class.constructors().map(str::to_owned).collect(),
-            Builtin::Object | Builtin::Record | Builtin::Number | Builtin::ContentHandler => {
+            Builtin::Object | Builtin::Record | Builtin::Number | Builtin::ContentHandler | Builtin::AccessibleObject => {
                 vec!["()V".into()]
             }
             Builtin::Enum => vec!["(Ljava/lang/String;I)V".into()],
@@ -4246,6 +4340,7 @@ pub(super) fn literal_fields(
 
 pub(super) fn object_constants(builtin: Builtin, release: u16) -> Option<&'static [&'static str]> {
     match builtin {
+        Builtin::Servlet(super::servlet::Class::TagData) => Some(&["REQUEST_TIME_VALUE"]),
         Builtin::Process(super::process::Class::Redirect) => Some(if release >= 9 { &["PIPE", "INHERIT", "DISCARD"] } else { &["PIPE", "INHERIT"] }),
         Builtin::Language(super::language::Class::UnicodeBlock) => Some(crate::java::identifier::block::names(release)),
         super::filesystem::path::descriptor::KIND => Some(&["in", "out", "err"]),
@@ -4405,7 +4500,8 @@ fn object_constant_type(builtin: Builtin, name: &str) -> Builtin {
         Builtin::Jgss(super::jgss::Class::Name) => Builtin::Jgss(super::jgss::Class::Oid),
         Builtin::Datatype(super::datatype::Class::Constants) if super::xml_constants::field_index(name).is_some() => Builtin::Datatype(super::datatype::Class::Field),
         Builtin::Datatype(super::datatype::Class::Constants) | Builtin::Xpath(super::xpath::Class::Constants) => Builtin::Document(super::documents::Class::XmlQualifiedName),
-        Builtin::BeanContext(super::beancontext::Class::Context) => Builtin::Object,
+        Builtin::BeanContext(super::beancontext::Class::Context)
+        | Builtin::Servlet(super::servlet::Class::TagData) => Builtin::Object,
         Builtin::Foreign(super::foreign::Class::Value) => super::foreign::layouts::constant_type(name),
         super::desktop::font::HINTS if name.starts_with("KEY_") => {
             Builtin::Desktop(super::desktop::Class::HintKey)

@@ -123,7 +123,12 @@ pub(super) fn emit<R: Read + Seek>(
     let mut locals = vec![];
     match n {
         "<init>" => store(class, 0, 1, c),
-        "getOriginatingProvider" => field(class, 0, 0, c),
+        "getOriginatingProvider" => {
+            // Revisit earlier ImageIO lookups so built-in codecs also have
+            // an originating SPI when the application observes it.
+            registry::registry_slot(l);
+            field(class, 0, 0, c);
+        }
         "getInput" | "getOutput" => field(class, 1, 0, c),
         "isSeekForwardOnly" => field(class, 2, 0, c),
         "isIgnoringMetadata" => field(class, 3, 0, c),
@@ -245,10 +250,10 @@ pub(super) fn emit<R: Read + Seek>(
                 call(io(ImageWriter),"write","(Ljavax/imageio/metadata/IIOMetadata;Ljavax/imageio/IIOImage;Ljavax/imageio/ImageWriteParam;)V",l)?,
             ]);
         }
-        "read" if count == 1 => c.extend([
+        "read" | "readAsRenderedImage" if count == 1 || n == "readAsRenderedImage" => c.extend([
             W::LocalGet(0),
             W::LocalGet(1),
-            NIL,
+            if count == 1 { NIL } else { W::LocalGet(2) },
             call(
                 io(owner),
                 "read",

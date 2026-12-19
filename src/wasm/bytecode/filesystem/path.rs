@@ -6,6 +6,7 @@ pub(in crate::wasm::bytecode) mod acl;
 mod basic;
 pub(in crate::wasm::bytecode) mod channel;
 mod contents;
+pub(in crate::wasm::bytecode) use contents::Cleanup;
 mod defaults;
 pub(in crate::wasm::bytecode) mod descriptor;
 mod directory;
@@ -75,6 +76,8 @@ pub(in crate::wasm::bytecode) enum Class {
     JrtChannel,
     ZipChannel,
     JrtAttributes,
+    JrtView,
+    JrtStore,
     ZipAttributes,
     ZipView,
     ZipPosixAttributes,
@@ -176,6 +179,8 @@ impl Class {
         Self::JrtChannel,
         Self::ZipChannel,
         Self::JrtAttributes,
+        Self::JrtView,
+        Self::JrtStore,
         Self::ZipAttributes,
         Self::ZipView,
         Self::ZipPosixAttributes,
@@ -410,6 +415,8 @@ impl Class {
             Self::JrtChannel => "javawc/internal/JrtChannel",
             Self::ZipChannel => "javawc/internal/ZipChannel",
             Self::JrtAttributes => "javawc/internal/JrtAttributes",
+            Self::JrtView => "javawc/internal/JrtFileAttributeView",
+            Self::JrtStore => "javawc/internal/JrtFileStore",
             Self::ZipAttributes => "javawc/internal/ZipFileAttributes",
             Self::ZipView => "javawc/internal/ZipFileAttributeView",
             Self::ZipPosixAttributes => "javawc/internal/ZipPosixAttributes",
@@ -520,6 +527,8 @@ impl Class {
             | Self::ZipView
             | Self::ZipDirectory
             | Self::ZipStore
+            | Self::JrtView
+            | Self::JrtStore
             | Self::WasiProvider
             | Self::WasiLookup
             | Self::WasiUser
@@ -590,7 +599,7 @@ impl Class {
             Self::WasiLookup => Builtin::NioPath(Self::PrincipalLookup),
             Self::PrincipalMissing => Builtin::IOException,
             Self::ZipPosixAttributes => Builtin::NioPath(Self::ZipAttributes),
-            Self::ZipStore => Builtin::NioPath(Self::FileStore(file_store::Kind::Store)),
+            Self::JrtStore | Self::ZipStore => Builtin::NioPath(Self::FileStore(file_store::Kind::Store)),
             Self::WasiFileSystem | Self::JrtSystem | Self::ZipSystem => Builtin::NioPath(Self::FileSystem),
             Self::WasiProvider | Self::JrtProvider | Self::ZipProvider => Builtin::NioPath(Self::Provider),
             _ => Builtin::Object,
@@ -613,7 +622,7 @@ impl Class {
             Self::UnixPath | Self::JrtPath | Self::ZipPath => &[Builtin::NioPath(Self::Path)],
             Self::JrtChannel | Self::ZipChannel => &[Builtin::NioPath(Self::Channel(channel::Kind::Seekable))],
             Self::JrtAttributes | Self::ZipAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::Attributes))],
-            Self::ZipView => &[basic::BASIC_VIEW],
+            Self::JrtView | Self::ZipView => &[basic::BASIC_VIEW],
             Self::ZipPosixAttributes => &[Builtin::NioPath(Self::BasicFile(basic::Kind::PosixAttributes))],
             Self::ZipPosixView => &[basic::posix::VIEW_TYPE],
             Self::ZipOwnerView => &[basic::owner::VIEW_TYPE],
@@ -671,13 +680,13 @@ impl Class {
             Self::UnixPath | Self::PrincipalMissing | Self::JrtProvider | Self::ZipProvider => &[PAYLOAD],
             Self::ZipAttributes | Self::ZipView | Self::ZipPosixView | Self::ZipOwnerView => &[PAYLOAD],
             Self::ZipPosixAttributes => &[PAYLOAD; 3],
-            Self::ZipStore => &[PAYLOAD; 2],
+            Self::JrtView | Self::ZipStore => &[PAYLOAD; 2],
             Self::JrtSystem => &[PAYLOAD, ValType::I32, PAYLOAD],
             Self::JrtAttributes => &[ValType::I32, ValType::I32, PAYLOAD],
             Self::JrtChannel => &[PAYLOAD, ValType::I64, PAYLOAD, PAYLOAD, ValType::I64],
             Self::ZipSystem => &[
                 PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
-                ValType::Ref(wasm_encoder::RefType::EXTERNREF),
+                ValType::Ref(wasm_encoder::RefType::EXTERNREF), PAYLOAD,
             ],
             Self::ZipDirectory => &[PAYLOAD; 3],
             Self::JrtPath | Self::ZipPath => &[PAYLOAD, PAYLOAD, ValType::I32],

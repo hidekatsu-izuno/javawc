@@ -35,6 +35,9 @@ mod instances;
 mod messages;
 pub(super) use messages::GetterIndex;
 mod providers;
+mod provider_list;
+mod config_state;
+mod bootstrap;
 mod rules;
 mod sequence;
 mod sequence_default;
@@ -79,6 +82,16 @@ macro_rules! types {
 
 types! {
     Validation => "jakarta/validation/Validation",
+    Provider => "jakarta/validation/spi/ValidationProvider",
+    ProviderResolver => "jakarta/validation/ValidationProviderResolver",
+    BootstrapState => "jakarta/validation/spi/BootstrapState",
+    ConfigurationState => "jakarta/validation/spi/ConfigurationState",
+    SpecificBootstrap => "jakarta/validation/bootstrap/ProviderSpecificBootstrap",
+    Traversable => "jakarta/validation/TraversableResolver",
+    BuiltinProvider => "javawc/internal/ValidationProvider",
+    DefaultResolver => "javawc/internal/ValidationProviderResolver",
+    SpecificBootstrapImpl => "javawc/internal/SpecificBootstrap",
+    DefaultTraversable => "javawc/internal/ValidationTraversable",
     GenericBootstrap => "jakarta/validation/bootstrap/GenericBootstrap",
     GenericBootstrapImpl => "javawc/internal/GenericBootstrap",
     BootstrapInfo => "jakarta/validation/BootstrapConfiguration",
@@ -175,7 +188,8 @@ types! {
 impl Class {
     pub(super) fn access(self) -> u16 {
         match self {
-            GenericBootstrap | BootstrapInfo | Configuration | FactoryContext
+            Provider | ProviderResolver | BootstrapState | ConfigurationState | SpecificBootstrap | Traversable
+            | GenericBootstrap | BootstrapInfo | Configuration | FactoryContext
             | ExecutableValidator | MethodNode | ConstructorNode | ParameterNode
             | ReturnValueNode | CrossParameterNode | ExecutableInfo | MethodInfo
             | ConstructorInfo | ParameterInfo | ReturnInfo | CrossInfo | Unwrapping | Skip
@@ -215,6 +229,7 @@ impl Class {
             | Engine
             | Failure
             | Frame
+            | BuiltinProvider | DefaultResolver | SpecificBootstrapImpl | DefaultTraversable
             | GenericBootstrapImpl
             | BootstrapInfoImpl
             | ConfigurationImpl
@@ -268,9 +283,13 @@ impl Class {
             DefaultClock => vec![Builtin::by_name("jakarta/validation/ClockProvider").unwrap()],
             BuiltinFactory => vec![B(Factory)],
             Engine => vec![B(Validator), B(ExecutableValidator)],
-            GenericBootstrapImpl => vec![B(GenericBootstrap)],
+            BuiltinProvider => vec![B(Provider)],
+            DefaultResolver => vec![B(ProviderResolver)],
+            DefaultTraversable => vec![B(Traversable)],
+            GenericBootstrapImpl => vec![B(GenericBootstrap), B(BootstrapState)],
+            SpecificBootstrapImpl => vec![B(SpecificBootstrap)],
             BootstrapInfoImpl => vec![B(BootstrapInfo)],
-            ConfigurationImpl => vec![B(Configuration)],
+            ConfigurationImpl => vec![B(Configuration), B(ConfigurationState)],
             FactoryContextImpl => vec![B(FactoryContext)],
             BeanReceiver | ExecutableReceiver => vec![extractor::interface()],
             Failure => vec![B(Violation)],
@@ -300,8 +319,8 @@ impl Class {
             ValidatorContext => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD, PAYLOAD],
             MessageBuilder => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             CustomMessage => &[PAYLOAD; 3],
-            // Factory: bundle, extractors, locale, clock, names, validator factory, cache, defaults, interpolator, XML mappings.
-            // Engine: bundle, extractors, clock, locale, names, validator factory, owner.
+            // Factory: bundle, extractors, locale, clock, names, validator factory, cache, defaults, interpolator, XML mappings, traversal.
+            // Engine: bundle, extractors, clock, locale, names, validator factory, owner, interpolator, traversal.
             BuiltinFactory => &[
                 ValType::I32,
                 PAYLOAD,
@@ -313,9 +332,11 @@ impl Class {
                 PAYLOAD,
                 PAYLOAD,
                 ValType::I32,
+                PAYLOAD,
             ],
             Engine => &[
                 ValType::I32,
+                PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
                 PAYLOAD,
@@ -335,8 +356,10 @@ impl Class {
             DefaultInterpolator => &[PAYLOAD],
             MessageContext => &[PAYLOAD, ValType::I32],
             BootstrapInfoImpl => &[ValType::I32],
-            ConfigurationImpl => &[PAYLOAD; 7],
-            FactoryContextImpl => &[PAYLOAD; 6],
+            ConfigurationImpl => &[PAYLOAD; 10],
+            GenericBootstrapImpl | SpecificBootstrapImpl => &[PAYLOAD; 2],
+            DefaultResolver => &[PAYLOAD],
+            FactoryContextImpl => &[PAYLOAD; 7],
             DefaultServices => &[PAYLOAD; 3],
             BeanReceiver | ExecutableReceiver => extractor::FIELDS,
             ExtractorState => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32],
@@ -452,6 +475,16 @@ pub(super) enum Method {
     IgnoreXml,
     Xml(xml::Query),
     ByDefault,
+    ByProvider,
+    Resolver,
+    CurrentResolver,
+    DefaultResolver,
+    Providers,
+    NewConfiguration,
+    ProviderFactory,
+    ConfigState(u8),
+    Traversable,
+    Reachable,
     Configure,
     BuildFactory,
     FactoryInterpolator,
@@ -460,6 +493,7 @@ pub(super) enum Method {
     CustomInterpolate,
     DefaultInterpolate(bool),
     FactoryClock,
+    FactoryTraversable,
     FactoryNames,
     FactoryValidators,
     CacheValidator,
@@ -597,10 +631,35 @@ impl Method {
         (MessageBuilder,"addConstraintViolation","()Ljakarta/validation/ConstraintValidatorContext;")=>Self::AddMessage,
         (FactoryContext|FactoryContextImpl,"clockProvider","(Ljakarta/validation/ClockProvider;)Ljakarta/validation/ValidatorContext;")=>Self::SetProvider(2),
         (ValidatorContext,"getClockProvider","()Ljakarta/validation/ClockProvider;")=>Self::ContextClock,
+        (Factory|BuiltinFactory,"getTraversableResolver","()Ljakarta/validation/TraversableResolver;")=>Self::FactoryTraversable,
+        (FactoryContext|FactoryContextImpl,"traversableResolver","(Ljakarta/validation/TraversableResolver;)Ljakarta/validation/ValidatorContext;")=>Self::SetProvider(6),
         (Factory|BuiltinFactory,"getClockProvider","()Ljakarta/validation/ClockProvider;")=>Self::FactoryClock,
         (DefaultClock,"getClock","()Ljava/time/Clock;")=>Self::Clock,
         (ValidatorContext,"unwrap",UNWRAP)=>Self::Unwrap,
         (Validation,"<init>","()V")=>Self::Noop,
+        (Validation,"byProvider","(Ljava/lang/Class;)Ljakarta/validation/bootstrap/ProviderSpecificBootstrap;")=>Self::ByProvider,
+        (GenericBootstrap|GenericBootstrapImpl,"providerResolver","(Ljakarta/validation/ValidationProviderResolver;)Ljakarta/validation/bootstrap/GenericBootstrap;")=>Self::Resolver,
+        (SpecificBootstrap|SpecificBootstrapImpl,"providerResolver","(Ljakarta/validation/ValidationProviderResolver;)Ljakarta/validation/bootstrap/ProviderSpecificBootstrap;")=>Self::Resolver,
+        (SpecificBootstrap|SpecificBootstrapImpl,"configure","()Ljakarta/validation/Configuration;")=>Self::Configure,
+        (BootstrapState|GenericBootstrapImpl,"getValidationProviderResolver","()Ljakarta/validation/ValidationProviderResolver;")=>Self::CurrentResolver,
+        (BootstrapState|GenericBootstrapImpl,"getDefaultValidationProviderResolver","()Ljakarta/validation/ValidationProviderResolver;")=>Self::DefaultResolver,
+        (ProviderResolver|DefaultResolver,"getValidationProviders","()Ljava/util/List;")=>Self::Providers,
+        (Provider|BuiltinProvider,"createSpecializedConfiguration"|"createGenericConfiguration","(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration;")=>Self::NewConfiguration,
+        (Provider|BuiltinProvider,"buildValidatorFactory","(Ljakarta/validation/spi/ConfigurationState;)Ljakarta/validation/ValidatorFactory;")=>Self::ProviderFactory,
+        (Configuration|ConfigurationImpl,"addProperty","(Ljava/lang/String;Ljava/lang/String;)Ljakarta/validation/Configuration;")=>Self::ConfigState(9),
+        (Configuration|ConfigurationImpl,"addMapping","(Ljava/io/InputStream;)Ljakarta/validation/Configuration;")=>Self::ConfigState(10),
+        (Configuration|ConfigurationImpl,"traversableResolver","(Ljakarta/validation/TraversableResolver;)Ljakarta/validation/Configuration;")=>Self::ConfigState(11),
+        (Configuration|ConfigurationImpl,"getDefaultTraversableResolver","()Ljakarta/validation/TraversableResolver;")=>Self::Traversable,
+        (Traversable|DefaultTraversable,"isReachable"|"isCascadable","(Ljava/lang/Object;Ljakarta/validation/Path$Node;Ljava/lang/Class;Ljakarta/validation/Path;Ljava/lang/annotation/ElementType;)Z")=>Self::Reachable,
+        (ConfigurationState|ConfigurationImpl,"isIgnoreXmlConfiguration","()Z")=>Self::ConfigState(0),
+        (ConfigurationState|ConfigurationImpl,"getMessageInterpolator","()Ljakarta/validation/MessageInterpolator;")=>Self::ConfigState(1),
+        (ConfigurationState|ConfigurationImpl,"getMappingStreams","()Ljava/util/Set;")=>Self::ConfigState(2),
+        (ConfigurationState|ConfigurationImpl,"getValueExtractors","()Ljava/util/Set;")=>Self::ConfigState(3),
+        (ConfigurationState|ConfigurationImpl,"getConstraintValidatorFactory","()Ljakarta/validation/ConstraintValidatorFactory;")=>Self::ConfigState(4),
+        (ConfigurationState|ConfigurationImpl,"getTraversableResolver","()Ljakarta/validation/TraversableResolver;")=>Self::ConfigState(5),
+        (ConfigurationState|ConfigurationImpl,"getParameterNameProvider","()Ljakarta/validation/ParameterNameProvider;")=>Self::ConfigState(6),
+        (ConfigurationState|ConfigurationImpl,"getClockProvider","()Ljakarta/validation/ClockProvider;")=>Self::ConfigState(7),
+        (ConfigurationState|ConfigurationImpl,"getProperties","()Ljava/util/Map;")=>Self::ConfigState(8),
         (Validation,"byDefaultProvider","()Ljakarta/validation/bootstrap/GenericBootstrap;")=>Self::ByDefault,
         (GenericBootstrap|GenericBootstrapImpl,"configure","()Ljakarta/validation/Configuration;")=>Self::Configure,
         (Configuration|ConfigurationImpl,"addValueExtractor","(Ljakarta/validation/valueextraction/ValueExtractor;)Ljakarta/validation/Configuration;")=>Self::AddExtractor,
@@ -699,6 +758,7 @@ impl Method {
             Self::Abstract(args) => PUBLIC | ABSTRACT | if args { VARARGS } else { 0 },
             Self::EmptyValue
             | Self::BundleIndex
+            | Self::ByProvider
             | Self::ByDefault
             | Self::Bootstrap
             | Self::BaseBootstrap
@@ -724,24 +784,16 @@ impl Method {
         let mut locals = Vec::new();
         match self {
             Self::Abstract(_) => c.push(W::Unreachable),
-            Self::Bootstrap | Self::Configure
-                if l.classes
-                    .declares_named_service("jakarta/validation/spi/ValidationProvider") =>
-            {
-                let message =
-                    concat::word("External ValidationProvider selection is not supported", l);
-                super::exceptions::throw_new_with_message(
-                    l.exception(ERROR),
-                    W::Call(message),
-                    &mut c,
-                );
-            }
-            Self::ByDefault => c.push(W::StructNewDefault(
-                l.builtin_instance(B(GenericBootstrapImpl)),
-            )),
-            Self::Configure => extractor::context::create(ConfigurationImpl, l, &mut c)?,
+            Self::ByDefault => c.push(W::StructNewDefault(l.builtin_instance(B(GenericBootstrapImpl)))),
+            Self::Providers => locals = provider_list::emit(class, l, &mut c)?,
+            Self::ConfigState(code) => locals = config_state::emit(class, code, l, &mut c)?,
+            Self::NewConfiguration => extractor::context::create(ConfigurationImpl, l, &mut c)?,
+            Self::Reachable => c.push(W::I32Const(1)),
+            Self::Traversable => providers::default_service(class, DefaultTraversable, true, l, &mut c)?,
+            Self::ByProvider | Self::Resolver | Self::CurrentResolver | Self::DefaultResolver
+            | Self::Configure | Self::ProviderFactory => locals = bootstrap::emit(self, class, l, &mut c)?,
             Self::BuildFactory => locals = extractor::context::snapshot(class, true, l, &mut c)?,
-            Self::Bootstrap if l.classes.has_validation_xml() => {
+            Self::Bootstrap if l.classes.has_validation_xml() || l.classes.declares_service(B(Provider)) => {
                 c.extend([
                     W::Call(static_call(
                         class,
@@ -799,6 +851,7 @@ impl Method {
                 field(l.builtin_instance(B(BuiltinFactory)), 5, 0, &mut c);
                 c.push(W::LocalGet(0));
                 field(l.builtin_instance(B(BuiltinFactory)), 8, 0, &mut c);
+                field(l.builtin_instance(B(BuiltinFactory)), 10, 0, &mut c);
                 c.push(W::StructNew(l.builtin_instance(B(Engine))));
             }
             Self::CacheValidator => locals = instances::access(l, &mut c)?,
@@ -845,12 +898,14 @@ impl Method {
             }
             Self::FactoryInterpolator
             | Self::ContextClock
+            | Self::FactoryTraversable
             | Self::FactoryClock
             | Self::FactoryNames
             | Self::FactoryValidators => {
                 let (slot, default) = match self {
                     Self::FactoryInterpolator => (8, DefaultInterpolator),
                     Self::FactoryClock => (3, DefaultClock),
+                    Self::FactoryTraversable => (10, DefaultTraversable),
                     Self::FactoryNames => (4, DefaultNames),
                     Self::FactoryValidators => (5, DefaultValidators),
                     _ => (4, DefaultClock),

@@ -46,6 +46,15 @@ pub(super) fn context<R: Read + Seek>(
         cast(scoped),
         W::LocalGet(0),
         set(scoped, 0),
+        W::LocalGet(1),
+        W::Call(l.class_mirror(scoped).1),
+        W::LocalGet(3),
+        W::Call(virtual_call(
+            EL,
+            "putContext",
+            "(Ljava/lang/Class;Ljava/lang/Object;)V",
+            l,
+        )?),
     ]);
     super::super::jsp_factory::connect(l, c)?;
     let add = virtual_call(COMPOSITE, "add", "(Ljakarta/el/ELResolver;)V", l)?;
@@ -57,6 +66,9 @@ pub(super) fn context<R: Read + Seek>(
         ElArrayResolver,
         ElRecordResolver,
         ElBeanResolver,
+        JspScopedResolver,
+        JspImportResolver,
+        JspNotFoundResolver,
     ] {
         c.extend([
             W::LocalGet(2),
@@ -171,6 +183,19 @@ pub(in super::super) fn emit<R: Read + Seek>(
         }
         return Ok(vec![]);
     }
+    // Keep Jasper's page-specific type and write semantics. Reads go
+    // through the JSP implicit, scoped, import and fallback resolvers.
+    if name == "getValue" {
+        let implicit = Builtin::Servlet(JspImplicitResolver);
+        c.extend([
+            W::StructNewDefault(l.builtin_instance(implicit)),
+            W::LocalGet(1),
+            W::LocalGet(2),
+            W::LocalGet(3),
+            W::Call(virtual_call(implicit, name, &method.descriptor, l)?),
+        ]);
+        return Ok(vec![]);
+    }
     nonnull(1, l, c);
     let object = l.classes.load_builtin(Builtin::Object);
     if name == "getCommonPropertyType" {
@@ -221,7 +246,7 @@ pub(in super::super) fn emit<R: Read + Seek>(
         W::LocalSet(3),
     ]);
     let local = if name == "setValue" { 5 } else { 4 };
-    implicit(class, name, local, l, c)?;
+    implicit_metadata(name, l, c)?;
     match name {
         "isReadOnly" => c.push(W::I32Const(0)),
         "setValue" => {
@@ -281,33 +306,27 @@ pub(in super::super) fn emit<R: Read + Seek>(
     Ok(vec![PAYLOAD; 2])
 }
 
-// Cache only the requested implicit views. The map implementations are
-// shared with the JSP translator and read the live request on each lookup.
-fn implicit<R: Read + Seek>(
-    class: u32,
+pub(in crate::wasm::bytecode::servlet) const IMPLICIT: [(&str, &str); 11] = [
+    ("pageContext", ""),
+    ("pageScope", ""),
+    ("requestScope", "RequestScope"),
+    ("applicationScope", "ApplicationScope"),
+    ("sessionScope", "SessionScope"),
+    ("param", "ParameterMap"),
+    ("paramValues", "ParameterValuesMap"),
+    ("header", "HeaderMap"),
+    ("headerValues", "HeaderValuesMap"),
+    ("initParam", "InitParameterMap"),
+    ("cookie", "CookieMap"),
+];
+
+fn implicit_metadata<R: Read + Seek>(
     name: &str,
-    local: u32,
     l: &mut Linker<R>,
     c: &mut Vec<W<'static>>,
 ) -> Result<()> {
-    let page = l.classes.load_builtin(Builtin::Servlet(TagContext));
     let equals = virtual_call(Builtin::String, "equals", "(Ljava/lang/Object;)Z", l)?;
-    for (field, (key, view)) in [
-        ("pageContext", ""),
-        ("pageScope", ""),
-        ("requestScope", "RequestScope"),
-        ("applicationScope", "ApplicationScope"),
-        ("sessionScope", "SessionScope"),
-        ("param", "ParameterMap"),
-        ("paramValues", "ParameterValuesMap"),
-        ("header", "HeaderMap"),
-        ("headerValues", "HeaderValuesMap"),
-        ("initParam", "InitParameterMap"),
-        ("cookie", "CookieMap"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (key, _) in IMPLICIT {
         c.extend([
             W::LocalGet(3),
             W::Call(word(key, l)),
@@ -320,108 +339,124 @@ fn implicit<R: Read + Seek>(
                 l.exception(Builtin::Servlet(ElPropertyNotWritableException)),
             )),
             "getType" => c.push(W::RefNull(NULL_REF)),
-            _ if key == "pageContext" => c.extend(get(class, 0, 0)),
-            _ if key == "pageScope" => {
-                c.extend(get(class, 0, 0));
-                c.extend([
-                    cast(page),
-                    W::StructGet {
-                        struct_type_index: page,
-                        field_index: 0,
-                    },
-                ]);
-            }
-            _ => {
-                let index = field as u32 - 1;
-                c.extend(get(class, index, 0));
-                c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
-                let path = format!("javawc/pages/{view}");
-                c.extend(get(class, 0, 0));
-                let (method, owner) = match key {
-                    "applicationScope" | "initParam" => {
-                        ("getServletContext", "jakarta/servlet/ServletContext")
-                    }
-                    "sessionScope" => ("getSession", "jakarta/servlet/http/HttpSession"),
-                    _ => ("getRequest", "jakarta/servlet/http/HttpServletRequest"),
-                };
-                let desc = if method == "getRequest" {
-                    "()Ljakarta/servlet/ServletRequest;".to_string()
-                } else {
-                    format!("()L{owner};")
-                };
-                c.extend([
-                    W::Call(virtual_call(PAGE, method, &desc, l)?),
-                    W::LocalSet(local),
-                ]);
-                if key == "cookie" {
-                    let target = MethodRef {
-                        class: path,
-                        name: "from".into(),
-                        descriptor: "([Ljakarta/servlet/http/Cookie;)Ljava/util/Map;".into(),
-                    };
-                    c.extend([
-                        W::LocalGet(local),
-                        W::Call(virtual_call(
-                            Builtin::Servlet(HttpRequest),
-                            "getCookies",
-                            "()[Ljakarta/servlet/http/Cookie;",
-                            l,
-                        )?),
-                        W::Call(l.call(class, &target, false)?),
-                        W::LocalSet(local),
-                    ]);
-                } else {
-                    if key == "sessionScope" {
-                        c.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
-                        c.extend(get(class, 0, 0));
-                        c.extend([
-                            W::Call(virtual_call(
-                                PAGE,
-                                "getRequest",
-                                "()Ljakarta/servlet/ServletRequest;",
-                                l,
-                            )?),
-                            W::LocalSet(local),
-                        ]);
-                        scope_view(
-                            class,
-                            "javawc/pages/SessionlessScope",
-                            "jakarta/servlet/http/HttpServletRequest",
-                            local,
-                            l,
-                            c,
-                        )?;
-                        c.push(W::Else);
-                    }
-                    scope_view(class, &path, owner, local, l, c)?;
-                    if !key.ends_with("Scope") {
-                        c.extend([
-                            W::LocalGet(local),
-                            W::Call(static_call(
-                                class,
-                                Builtin::Collections(collections::Class::Collections),
-                                "unmodifiableMap",
-                                "(Ljava/util/Map;)Ljava/util/Map;",
-                                l,
-                            )?),
-                            W::LocalSet(local),
-                        ]);
-                    }
-                    if key == "sessionScope" {
-                        c.push(W::End);
-                    }
-                }
-                c.extend([
-                    W::LocalGet(0),
-                    cast(class),
-                    W::LocalGet(local),
-                    set(class, index),
-                    W::End,
-                ]);
-                c.extend(get(class, index, 0));
-            }
+            _ => unreachable!(),
         }
         c.extend([W::Return, W::End]);
+    }
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode::servlet) fn implicit_value<R: Read + Seek>(
+    class: u32,
+    field: usize,
+    cache: u32,
+    local: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let (key, view) = IMPLICIT[field];
+    let page = l.classes.load_builtin(Builtin::Servlet(TagContext));
+    match key {
+        "pageContext" => c.extend(get(class, 0, cache)),
+        "pageScope" => {
+            c.extend(get(class, 0, cache));
+            c.extend([
+                cast(page),
+                W::StructGet {
+                    struct_type_index: page,
+                    field_index: 0,
+                },
+            ]);
+        }
+        _ => {
+            let index = field as u32 - 1;
+            c.extend(get(class, index, cache));
+            c.extend([W::RefIsNull, W::If(BlockType::Empty)]);
+            let path = format!("javawc/pages/{view}");
+            c.extend(get(class, 0, cache));
+            let (method, owner) = match key {
+                "applicationScope" | "initParam" => {
+                    ("getServletContext", "jakarta/servlet/ServletContext")
+                }
+                "sessionScope" => ("getSession", "jakarta/servlet/http/HttpSession"),
+                _ => ("getRequest", "jakarta/servlet/http/HttpServletRequest"),
+            };
+            let desc = if method == "getRequest" {
+                "()Ljakarta/servlet/ServletRequest;".to_string()
+            } else {
+                format!("()L{owner};")
+            };
+            c.extend([
+                W::Call(virtual_call(PAGE, method, &desc, l)?),
+                W::LocalSet(local),
+            ]);
+            if key == "cookie" {
+                let target = MethodRef {
+                    class: path,
+                    name: "from".into(),
+                    descriptor: "([Ljakarta/servlet/http/Cookie;)Ljava/util/Map;".into(),
+                };
+                c.extend([
+                    W::LocalGet(local),
+                    W::Call(virtual_call(
+                        Builtin::Servlet(HttpRequest),
+                        "getCookies",
+                        "()[Ljakarta/servlet/http/Cookie;",
+                        l,
+                    )?),
+                    W::Call(l.call(class, &target, false)?),
+                    W::LocalSet(local),
+                ]);
+            } else {
+                if key == "sessionScope" {
+                    c.extend([W::LocalGet(local), W::RefIsNull, W::If(BlockType::Empty)]);
+                    c.extend(get(class, 0, cache));
+                    c.extend([
+                        W::Call(virtual_call(
+                            PAGE,
+                            "getRequest",
+                            "()Ljakarta/servlet/ServletRequest;",
+                            l,
+                        )?),
+                        W::LocalSet(local),
+                    ]);
+                    scope_view(
+                        class,
+                        "javawc/pages/SessionlessScope",
+                        "jakarta/servlet/http/HttpServletRequest",
+                        local,
+                        l,
+                        c,
+                    )?;
+                    c.push(W::Else);
+                }
+                scope_view(class, &path, owner, local, l, c)?;
+                if !key.ends_with("Scope") {
+                    c.extend([
+                        W::LocalGet(local),
+                        W::Call(static_call(
+                            class,
+                            Builtin::Collections(collections::Class::Collections),
+                            "unmodifiableMap",
+                            "(Ljava/util/Map;)Ljava/util/Map;",
+                            l,
+                        )?),
+                        W::LocalSet(local),
+                    ]);
+                }
+                if key == "sessionScope" {
+                    c.push(W::End);
+                }
+            }
+            c.extend([
+                W::LocalGet(cache),
+                cast(class),
+                W::LocalGet(local),
+                set(class, index),
+                W::End,
+            ]);
+            c.extend(get(class, index, cache));
+        }
     }
     Ok(())
 }

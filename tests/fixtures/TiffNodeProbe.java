@@ -1,5 +1,6 @@
 import javax.imageio.plugins.tiff.*;
 import javax.imageio.metadata.IIOMetadata;
+import javax.imageio.metadata.IIOMetadataNode;
 import org.w3c.dom.NamedNodeMap;
 import org.w3c.dom.Node;
 
@@ -211,6 +212,59 @@ public class TiffNodeProbe {
         var copy = TIFFDirectory.createFromMetadata(new NativeTree(root, true));
         print(copy.getAsMetadata().getAsTree("javax_imageio_tiff_image_1.0"));
     }
+    static void standardRoundTrips() throws Exception {
+        var tags = BaselineTIFFTagSet.getInstance();
+        String format = "javax_imageio_1.0";
+        // Without BitsPerSample, an Exif IFD implies 8-bit samples. Explicit
+        // values take precedence, including when the IFD itself is empty.
+        var parent = ExifParentTIFFTagSet.getInstance();
+        var pointer = parent.getTag("ExifIFDPointer");
+        for (int photo : new int[]{0, 1, 2}) {
+            var exif = new TIFFDirectory(new TIFFTagSet[]{tags, parent}, null);
+            var child = new TIFFDirectory(new TIFFTagSet[]{ExifTIFFTagSet.getInstance()}, pointer);
+            exif.addTIFFField(new TIFFField(pointer, TIFFTag.TIFF_LONG, 123L, child));
+            exif.addTIFFField(new TIFFField(tags.getTag(262), photo));
+            print(exif.getAsMetadata().getAsTree(format));
+            exif.addTIFFField(new TIFFField(tags.getTag(258), 16));
+            print(exif.getAsMetadata().getAsTree(format));
+        }
+        int[] textTags = {269, 270, 271, 272, 285, 305, 315, 316, 333, 33432};
+        var text = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+        for (int tag : textTags) {
+            text.addTIFFField(new TIFFField(tags.getTag(tag), TIFFTag.TIFF_ASCII, 2,
+                    new String[]{"first " + tag, "second " + tag}));
+        }
+        Node tree = text.getAsMetadata().getAsTree(format);
+        print(tree);
+        var copy = TIFFDirectory.createFromMetadata(new NativeTree(tree, true));
+        for (int tag : textTags) {
+            var field = copy.getTIFFField(tag);
+            System.out.println("text " + tag + " " + field.getCount() + " " + field.getAsString(0));
+        }
+        int[] compressions = {1, 2, 3, 4, 5, 6, 7, 8, 32773, 32946, 65535};
+        for (int i = 0; i < compressions.length; i++) {
+            var d = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+            d.addTIFFField(new TIFFField(tags.getTag(259), compressions[i]));
+            d.addTIFFField(new TIFFField(tags.getTag(262), 2));
+            d.addTIFFField(new TIFFField(tags.getTag(266), 1 + i % 2));
+            d.addTIFFField(new TIFFField(tags.getTag(274), 1 + i % 8));
+            d.addTIFFField(new TIFFField(tags.getTag(277), 4));
+            d.addTIFFField(new TIFFField(tags.getTag(284), 1 + i % 2));
+            d.addTIFFField(new TIFFField(tags.getTag(258), 3, 4, new char[]{8, 12, 16, 1}));
+            d.addTIFFField(new TIFFField(tags.getTag(338), 3, 2,
+                    new char[]{(char) (i % 3), (char) ((i + 1) % 3)}));
+            d.addTIFFField(new TIFFField(tags.getTag(339), 1 + i % 4));
+            tree = d.getAsMetadata().getAsTree(format);
+            print(tree);
+            copy = TIFFDirectory.createFromMetadata(new NativeTree(tree, true));
+            for (TIFFField field : copy.getTIFFFields()) {
+                System.out.print("restored " + field.getTagNumber() + " " + field.getType());
+                for (int j = 0; j < field.getCount(); j++)
+                    System.out.print(" " + field.getValueAsString(j));
+                System.out.println();
+            }
+        }
+    }
     static void standardFields() throws Exception {
         var tags = BaselineTIFFTagSet.getInstance();
         String format = "javax_imageio_1.0";
@@ -357,8 +411,48 @@ public class TiffNodeProbe {
             System.out.println(field.getType() + "/" + field.getCount() + "/" + field.getAsLongs()[0]);
         }
     }
+
+    static void transparencyMask(boolean restore) throws Exception {
+        var tags = BaselineTIFFTagSet.getInstance();
+        String format = "javax_imageio_1.0";
+        for (int photo : new int[]{0, 1, 2, 4}) {
+            var source = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+            source.addTIFFField(new TIFFField(tags.getTag(262), photo));
+            long flag = photo == 1 ? 1 : 4;
+            source.addTIFFField(new TIFFField(tags.getTag(254), TIFFTag.TIFF_LONG, 1, new long[]{flag}));
+            var metadata = source.getAsMetadata();
+            for (boolean reverse : new boolean[]{false, true}) {
+                Node tree = metadata.getAsTree(format);
+                if (reverse) {
+                    Node document = ((IIOMetadataNode) tree).getElementsByTagName("Document").item(0);
+                    tree.removeChild(document);
+                    tree.insertBefore(document, tree.getFirstChild());
+                }
+                // As above, use the original typed fields on the reference JVM.
+                var actual = source;
+                if (restore) {
+                    var target = new TIFFDirectory(new TIFFTagSet[]{tags}, null).getAsMetadata();
+                    target.mergeTree(format, tree);
+                    actual = TIFFDirectory.createFromMetadata(target);
+                }
+                System.out.println("mask " + reverse + " " + actual.getTIFFField(262).getAsInt(0)
+                    + "/" + actual.getTIFFField(254).getAsLongs()[0]);
+            }
+        }
+        // Only a mask declaration in this merge can change grayscale into
+        // a mask. A previous directory entry must not affect the next tree.
+        var prior = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+        prior.addTIFFField(new TIFFField(tags.getTag(254), TIFFTag.TIFF_LONG, 1, new long[]{4}));
+        var target = prior.getAsMetadata();
+        var gray = new TIFFDirectory(new TIFFTagSet[]{tags}, null);
+        gray.addTIFFField(new TIFFField(tags.getTag(262), 1));
+        target.mergeTree(format, gray.getAsMetadata().getAsTree(format));
+        System.out.println("prior mask " + TIFFDirectory.createFromMetadata(target)
+            .getTIFFField(262).getAsInt(0));
+    }
     public static void main(String[] args) throws Exception {
         newSubfileType(args.length > 0 && args[0].equals("restore"));
+        transparencyMask(args.length > 0 && args[0].equals("restore"));
         TIFFTag any = new TIFFTag("Any", 60000, 0x3ffe);
         Object[] data = {new byte[] {-1}, new String[] {"a,b"}, new char[] {65535},
                 new long[] {4294967295L}, new long[][] {{123L, 3L}}, new byte[] {-128},
@@ -371,6 +465,7 @@ public class TiffNodeProbe {
         nested();
         dimensions();
         standardFields();
+        standardRoundTrips();
         palette();
         tagSetErrors();
         defaultsAndText();

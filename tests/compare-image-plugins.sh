@@ -5,7 +5,8 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/ImagePluginProbe.java
+javac --release 8 -Xlint:-options -d "$work/classes" tests/fixtures/{ImagePluginProbe,ImageCodecOrderProbe}.java
+jar cfe "$work/order.jar" ImageCodecOrderProbe -C "$work/classes" .
 for mode in manual service; do
     if [[ $mode == service ]]; then
         dir=$work/classes/META-INF/services
@@ -22,4 +23,13 @@ for mode in manual service; do
         diff -u "$work/expected" "$work/actual"
         echo "PASS ImagePluginProbe $mode (Java $version)"
     done
+done
+
+for java in "$@"; do
+    version=$("$java" -XshowSettings:properties -version 2>&1 |
+        awk '/java.specification.version =/ { sub(/^1\./, "", $3); print $3 }')
+    "$java" -Djava.awt.headless=true -cp "$work/manual.jar" ImageCodecOrderProbe >"$work/expected"
+    "$cli" run --java-version "$version" "$work/order.jar" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS ImageCodecOrderProbe (Java $version)"
 done

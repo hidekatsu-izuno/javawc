@@ -185,6 +185,8 @@ pub(super) struct Helpers<'a> {
     pub tag_fragments: std::collections::BTreeMap<String, u16>,
     pub fragment_parent: Option<(u16, bool)>,
     pub classic_tags: &'a std::collections::BTreeSet<String>,
+    pub id_consumers: &'a std::collections::BTreeSet<String>,
+    pub next_tag_id: usize,
     pub slots: std::collections::BTreeMap<String, u16>,
     pub captures: Option<Vec<super::logical::Input>>,
     pub session: bool,

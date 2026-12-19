@@ -99,6 +99,7 @@ impl Messages {
         c.push(W::RefNull(NULL_REF)); // lazily requested defaults
         c.push(W::RefNull(NULL_REF)); // default message interpolation
         c.push(W::I32Const(0)); // XML mappings enabled by xml::apply
+        c.push(W::RefNull(NULL_REF)); // default traversal
         c.push(W::StructNew(l.builtin_instance(B(BuiltinFactory))));
         Ok(())
     }

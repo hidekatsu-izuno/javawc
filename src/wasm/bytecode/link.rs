@@ -464,7 +464,7 @@ enum Task {
     ReflectInvoke(u32, Call),
     ReflectRoute(Call),
     ReflectRoutePage(Call, u32),
-    ReflectOverride(u32, bool),
+    ReflectOverride(u32, reflection::Override),
     OverrideReflectiveMember(MemberKind),
     ReflectHelper(reflection::InvokeHelper),
     ReflectAdapter(u32, Call),
@@ -665,6 +665,7 @@ pub(super) struct Linker<R> {
     known_levels: Option<u32>,
     logging_registry: Option<super::logging::jul::logger::Registry>,
     system_policy: Option<u32>,
+    pub(super) nio_pool_metrics: [[Option<u32>; 2]; 2],
     log_record_sequence: Option<u32>,
     jmx_connection_sequence: Option<u32>,
     verification_failures: HashMap<u32, VerificationFailure>,
@@ -683,6 +684,7 @@ pub(super) struct Linker<R> {
     common_fork_pool: Option<u32>,
     foreign_memory: Option<(u32, u32)>,
     pub(super) image_registry: Option<u32>,
+    pub(super) image_provider_removal: bool,
     ipp_service: Option<u32>,
     print_registry: Option<[u32; 2]>,
     image_io_cache: Option<(u32, u32)>,
@@ -771,6 +773,7 @@ pub(super) struct Linker<R> {
     lambdas: HashMap<u32, lambda::Lambda>,
     pub(super) servlet_lifecycle_flags: HashMap<u32, u32>,
     servlet: Option<deployment::Plan>,
+    jaxb_converter: Option<(u32, u32)>,
     pub(super) jsp_factory: Option<(u32, u32)>,
     servlet_default_locale: Option<(u32, u32)>,
 }
@@ -884,6 +887,7 @@ impl<R: Read + Seek> Linker<R> {
             known_levels: None,
             logging_registry: None,
             system_policy: None,
+            nio_pool_metrics: [[None; 2]; 2],
             log_record_sequence: None,
             jmx_connection_sequence: None,
             verification_failures: HashMap::new(),
@@ -901,6 +905,7 @@ impl<R: Read + Seek> Linker<R> {
             serial_factory: None,
             common_fork_pool: None,
             image_registry: None,
+            image_provider_removal: false,
             ipp_service: None,
             print_registry: None,
             image_io_cache: None,
@@ -990,6 +995,7 @@ impl<R: Read + Seek> Linker<R> {
             lambdas: HashMap::new(),
             servlet_lifecycle_flags: HashMap::new(),
             servlet: None,
+            jaxb_converter: None,
             jsp_factory: None,
             servlet_default_locale: None,
         }
@@ -1241,6 +1247,17 @@ impl<R: Read + Seek> Linker<R> {
 
     pub fn lock_queue(&mut self, operation: super::concurrent::locks::queue::Operation) -> u32 {
         self.request(Task::LockQueue(operation))
+    }
+
+    pub(super) fn jaxb_converter(&mut self) -> (u32, u32) {
+        if let Some(slots) = self.jaxb_converter {
+            return slots;
+        }
+        let ty = self.classes.load_builtin(Builtin::Object);
+        let provider = self.builtin_global("jakarta/xml/bind/DatatypeConverter/provider", Value::Ref(ty));
+        let initialized = self.builtin_global("jakarta/xml/bind/DatatypeConverter/initialized", Value::Int);
+        self.jaxb_converter = Some((provider, initialized));
+        (provider, initialized)
     }
 
     pub fn thread_globals(&mut self) -> scheduler::Globals {
@@ -3360,8 +3377,20 @@ impl<R: Read + Seek> Linker<R> {
         self.classes.archive_linkage_enabled() || self.runtime_class_definition
     }
 
+    pub(super) fn custom_rendered_image(&mut self) -> bool {
+        use super::desktop::Class::{BufferedImage, RenderedImage};
+        if self.uses_runtime_modules() {
+            return true;
+        }
+        let rendered = self.classes.load_builtin(Builtin::Desktop(RenderedImage));
+        let buffered = self.classes.load_builtin(Builtin::Desktop(BufferedImage));
+        self.allocated.iter().any(|&id| {
+            self.classes.is_assignable(id, rendered) && !self.classes.is_subclass(id, buffered)
+        })
+    }
+
     pub(super) fn image_codec_reachable(&mut self, read: bool) -> bool {
-        use super::imagespi::Class::{ImageReaderSpi, ImageWriterSpi};
+        use super::imagespi::Class::{CodecSpi, ImageReaderSpi, ImageWriterSpi};
         let category = Builtin::ImageSpi(if read { ImageReaderSpi } else { ImageWriterSpi });
         if self.classes.declares_service(category) {
             return true;
@@ -3369,10 +3398,16 @@ impl<R: Read + Seek> Linker<R> {
         if !self.image_registry_reachable() {
             return false;
         }
+        if self.image_provider_removal {
+            return true;
+        }
+        // Stream creation alone can initialize the registry. Keep the direct
+        // codec path when its built-ins have no competitors and cannot be removed.
         let ty = self.classes.load_builtin(category);
-        self.allocated
-            .iter()
-            .any(|&id| self.classes.is_subclass(id, ty))
+        self.allocated.iter().any(|&id| {
+            !matches!(self.classes.builtin(id), Some(Builtin::ImageSpi(CodecSpi(..))))
+                && self.classes.is_subclass(id, ty)
+        })
     }
 
     pub(super) fn image_registry_reachable(&self) -> bool {
@@ -3801,8 +3836,8 @@ impl<R: Read + Seek> Linker<R> {
             && resource::parallel::is_registration(&member.reference)
         {
             self.loader_register_parallel(caller)
-        } else if let Some(trying) = member.access_override() {
-            self.request(Task::ReflectOverride(caller, trying))
+        } else if let Some(mode) = member.access_override() {
+            self.request(Task::ReflectOverride(caller, mode))
         } else if let Some(call) = member.reflective_call() {
             self.reflect_call(caller, call)?
         } else if let Some(kind) = concurrent::field_updater::Kind::factory(&member.reference) {
@@ -6062,6 +6097,13 @@ impl<R: Read + Seek> Linker<R> {
             return Ok(self.caller_package_query(from, query));
         }
         let caller = self.classes.defining_class(from);
+        if self.classes.builtin(method.owner) == Some(Builtin::AccessibleObject)
+            && method.method.name == "setAccessible"
+            && method.method.descriptor == reflection::bulk::DESCRIPTOR
+        {
+            self.enable_reflection()?;
+            return Ok(self.request(Task::ReflectOverride(caller, reflection::Override::Bulk)));
+        }
         if proxy::defaults::is_call(&method.method) {
             return Ok(self.request(Task::InvokeProxyDefault(caller)));
         }
@@ -6522,9 +6564,9 @@ impl<R: Read + Seek> Linker<R> {
             if let Operation::Call(call) = operation {
                 return Ok((self.reflect_call(from, call)?, receiver));
             }
-            if let Some(trying) = operation.access_override() {
+            if let Some(mode) = operation.access_override() {
                 self.enable_reflection()?;
-                return Ok((self.request(Task::ReflectOverride(from, trying)), receiver));
+                return Ok((self.request(Task::ReflectOverride(from, mode)), receiver));
             }
             if builtin == Builtin::Class
                 && let Some(function) = self.scoped_reflection_lookup(
@@ -8128,6 +8170,36 @@ impl<R: Read + Seek> Linker<R> {
             (Builtin::BufferedOutputStream, "count", "I") => {
                 (resource::output::COUNT, Value::Int, PROTECTED)
             }
+            (Builtin::Jaxb(super::jaxb::Class::JAXBElement), name, descriptor) => {
+                let (index, &(access, _, _)) = super::jaxb::ELEMENT_FIELDS.iter().enumerate()
+                    .find(|(_, (_, field, ty))| name == *field && descriptor == *ty)?;
+                let ty = if descriptor == "Z" { Value::Int } else {
+                    Value::Ref(self.classes.load(descriptor.strip_prefix('L')?.strip_suffix(';')?).ok()?)
+                };
+                (index as u32, ty, access)
+            }
+            (Builtin::Servlet(class), name, descriptor) if !super::declarations::jstl_fields(class).is_empty() => {
+                let (index, &(access, _, _)) = super::declarations::jstl_fields(class)
+                    .iter().enumerate()
+                    .find(|(_, (_, field, ty))| name == *field && descriptor == *ty)?;
+                let ty = match descriptor {
+                    "I" | "Z" => Value::Int,
+                    _ => Value::Ref(self.classes.load(descriptor.strip_prefix('L')?.strip_suffix(';')?).ok()?),
+                };
+                let offset = if class == super::servlet::Class::JstlLoopSupport { 4 } else { 0 };
+                (index as u32 + offset, ty, access)
+            }
+            (Builtin::Servlet(super::servlet::Class::TagLibraryInfo), name, descriptor) => {
+                let index = super::declarations::TAG_LIBRARY_FIELDS
+                    .iter()
+                    .position(|(_, field, ty)| name == *field && descriptor == *ty)?;
+                let ty = if descriptor.starts_with('[') {
+                    descriptor
+                } else {
+                    descriptor.strip_prefix('L')?.strip_suffix(';')?
+                };
+                (index as u32, Value::Ref(self.classes.load(ty).ok()?), PROTECTED)
+            }
             (Builtin::Servlet(super::servlet::Class::TagSupport), "id", "Ljava/lang/String;") => (
                 0,
                 Value::Ref(self.classes.load_builtin(Builtin::String)),
@@ -9705,7 +9777,11 @@ impl<R: Read + Seek> Linker<R> {
                             array_size: 1,
                         },
                     ]);
-                } else if builtin == Builtin::BeanContext(super::beancontext::Class::Context) {
+                } else if matches!(
+                    builtin,
+                    Builtin::BeanContext(super::beancontext::Class::Context)
+                        | Builtin::Servlet(super::servlet::Class::TagData)
+                ) {
                     code.push(W::StructNewDefault(self.builtin_instance(Builtin::Object)));
                 } else if builtin == super::filesystem::path::watch::STANDARD {
                     super::filesystem::path::watch::constant(name, ordinal, self, &mut code);
@@ -10790,7 +10866,18 @@ impl<R: Read + Seek> Linker<R> {
                 Some(
                     Builtin::CdiSpi(_)
                         | Builtin::Cdi(_)
+                        | Builtin::Jaxb(_)
                         | Builtin::BeanValidation(_)
+                        // The default JSP factory is shared. Its overrides may
+                        // instantiate private engine info and page classes from
+                        // their defining archive, just like CDI providers.
+                        | Builtin::Servlet(
+                            super::servlet::Class::JspFactory
+                                | super::servlet::Class::JspEngineInfo
+                                | super::servlet::Class::JspApplicationContext
+                                | super::servlet::Class::JspContext
+                                | super::servlet::Class::PageContext
+                        )
                         // An application factory can return archive-defined registration
                         // objects and retain listeners implemented by local lambdas.
                         | Builtin::Sasl(super::sasl::Class::AuthConfigFactory
@@ -11033,7 +11120,7 @@ enum Definition {
     ReflectionClassIndex(Signature, u32, u32),
     FieldUpdaterAccess(Signature, u32),
     ReflectRoute(Signature, Call),
-    ReflectOverride(Signature, u32, bool, u32, u32, u32),
+    ReflectOverride(Signature, u32, reflection::Override, u32, u32, u32),
     ReflectAdapter(reflection::Adapter),
     Import(Import),
     VirtualImport(Signature, &'static str, String),
@@ -15544,7 +15631,13 @@ fn emit_with_archive<R: Read + Seek>(
                     signature.params[0] = Value::Int;
                     Definition::ReflectRoute(signature, call)
                 }
-                Task::ReflectOverride(caller, trying) => {
+                Task::ReflectOverride(caller, reflection::Override::Bulk) => {
+                    let check = linker.request(Task::ReflectOverride(caller, reflection::Override::CheckOnly));
+                    let (signature, body) = reflection::bulk::emit(&mut linker, check)?;
+                    Definition::Method(signature, body)
+                }
+                Task::ReflectOverride(caller, mode) => {
+                    let trying = mode == reflection::Override::Try;
                     if linker.classes.target_release() >= 9 && linker.classes.shared_builtin_state()
                     {
                         linker.class_mirror(linker.classes.defining_class(caller));
@@ -15572,7 +15665,7 @@ fn emit_with_archive<R: Read + Seek>(
                     Definition::ReflectOverride(
                         signature,
                         caller,
-                        trying,
+                        mode,
                         linker.exception(Builtin::NullPointerException),
                         linker.exception(inaccessible),
                         concat::word("Unable to make member accessible", &mut linker),
@@ -15693,16 +15786,19 @@ fn emit_with_archive<R: Read + Seek>(
                         Task::MonitorBody(requested) => (requested, false),
                         _ => unreachable!(),
                     };
-                    if requested.class == "javax/imageio/ImageIO"
-                        && (matches!(
-                            requested.name.as_str(),
-                            "read" | "write" | "getImageWriters"
-                        ) || ((requested.descriptor == "()[Ljava/lang/String;"
-                            || requested.descriptor == "(Ljava/lang/String;)Ljava/util/Iterator;"
-                            || requested.descriptor == "(Ljava/lang/Object;)Ljava/util/Iterator;")
-                            && !linker.image_registry_reachable()))
-                        && matches!(mode, MethodMode::Ordinary)
-                    {
+                    let revisit_image = match requested.class.as_str() {
+                        "javawc/internal/CodecWriter" => requested.name == "encode",
+                        "javax/imageio/ImageIO" => {
+                            matches!(requested.name.as_str(), "read" | "write" | "getImageWriters")
+                                || (!linker.image_registry_reachable()
+                                    && matches!(requested.descriptor.as_str(),
+                                        "()[Ljava/lang/String;"
+                                        | "(Ljava/lang/String;)Ljava/util/Iterator;"
+                                        | "(Ljava/lang/Object;)Ljava/util/Iterator;"))
+                        }
+                        _ => false,
+                    };
+                    if revisit_image && matches!(mode, MethodMode::Ordinary) {
                         pending_image_methods.push(definitions.len());
                     }
                     linker.pending_agent_member = false;
@@ -15790,9 +15886,11 @@ fn emit_with_archive<R: Read + Seek>(
                 definitions[index] = compile_method(&mut linker, &method, wrap, mode)?;
             }
         }
-        // Manual registration may be discovered after ImageIO methods.
+        // Registration and RenderedImage allocations can follow ImageIO methods.
         // Revisit just those methods once, before finalizing virtual calls.
-        if !pending_image_methods.is_empty() && linker.image_registry_reachable() {
+        if !pending_image_methods.is_empty()
+            && (linker.image_registry_reachable() || linker.custom_rendered_image())
+        {
             for index in pending_image_methods.drain(..) {
                 let Task::Method(method) = linker.queue[index].clone() else {
                     continue;
@@ -17581,7 +17679,7 @@ fn emit_with_archive<R: Read + Seek>(
                     .remove(&call)
                     .expect("linked reflection route"),
             ),
-            Definition::ReflectOverride(signature, caller, trying, null, inaccessible, message) => {
+            Definition::ReflectOverride(signature, caller, mode, null, inaccessible, message) => {
                 let defined_field = linker
                     .indices
                     .get(&Task::OverrideDefinedMemberAccess)
@@ -17604,7 +17702,7 @@ fn emit_with_archive<R: Read + Seek>(
                     linker.reflection.set_accessible(
                         &linker.classes,
                         caller,
-                        trying,
+                        mode,
                         null,
                         inaccessible,
                         message,
@@ -19269,6 +19367,9 @@ fn compile_method<R: Read + Seek>(
                     signature,
                     method.emit(class, linker, code)?,
                 ));
+            }
+            BuiltinMethod::Jaxb(method) => {
+                return Ok(Definition::Method(signature, method.emit(class, requested, linker, code)?));
             }
             BuiltinMethod::BeanValidation(method) => {
                 return Ok(Definition::Method(

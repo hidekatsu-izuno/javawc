@@ -149,6 +149,8 @@ fn lookup<R: Read + Seek>(
     compare(Collector, linker, code);
     code.push(W::I32Or);
     compare(MemoryPoolContract, linker, code);
+    code.push(W::I32Or);
+    compare(BufferPoolContract, linker, code);
     let multiple = if release == 8 {
         " can have zero or more than one instances"
     } else {
@@ -377,7 +379,7 @@ fn interfaces<R: Read + Seek>(
         .iter()
         .map(|entry| entry.0)
         .chain(GROUPS.iter().map(|entry| entry.0))
-        .chain([PlatformLoggingContract])
+        .chain([PlatformLoggingContract, BufferPoolContract])
     {
         let class = linker
             .classes
@@ -399,6 +401,11 @@ fn lookup_all<R: Read + Seek>(
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
+    compare(BufferPoolContract, linker, code);
+    code.push(W::If(BlockType::Empty));
+    buffer_pool::list(caller, 2, linker, code)?;
+    finish_collection(caller, "List", linker, code)?;
+    code.extend([W::Return, W::End]);
     for &(contract, name) in GROUPS {
         compare(contract, linker, code);
         code.extend([

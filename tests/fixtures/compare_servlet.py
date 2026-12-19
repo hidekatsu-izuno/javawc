@@ -417,7 +417,7 @@ default_mapping_probe = options in (["--default-mapping"], ["--legacy-default-ma
 event_source_probe = options in (["--event-source"], ["--legacy-event-source"])
 mounted = options in (["--context-path"], ["--context-utf8"])
 jsp_hooks = False
-pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"], ["--jsp-el"])
+pages_probe = options in (["--jsp-pages"], ["--jsp-only"], ["--jsp-tags"], ["--jsp-el"], ["--jsp-jstl-api"])
 jsp_file_probe = options in (["--dynamic-jsp-file"], ["--legacy-jsp-file"])
 dynamic_availability = options in (["--dynamic-unavailable"], ["--legacy-unavailable"])
 availability_probe = dynamic_availability or options == ["--unavailable"]
@@ -664,6 +664,8 @@ if pages_probe:
               ("GET", "/compositePath.jsp?target=arguments&x=one%2Btwo&y=abc"),
               ("GET", "/compositePath.jsp?target=arguments"),
               ("GET", "/compositePath.jspx?target=arguments&x=%26&y=two+words")]
+    if options == ["--jsp-jstl-api"]:
+        cases += [("GET", "/jstlApi.jsp")]
     if options == ["--jsp-el"]:
         cases += [("GET", "/pageEl.jsp?el=1"), ("GET", "/factory"), ("GET", "/factory?session=yes")]
     if options == ["--jsp-tags"]:

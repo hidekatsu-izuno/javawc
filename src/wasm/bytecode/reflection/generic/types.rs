@@ -208,6 +208,7 @@ pub(in crate::wasm::bytecode) enum Method {
     AnnotatedString,
     MissingName,
     AnnotatedOwner(bool),
+    AbstractOwner,
     Annotation(AnnotationMethod),
 }
 
@@ -227,6 +228,7 @@ impl Method {
         (Annotated, "getAnnotation", "(Ljava/lang/Class;)Ljava/lang/annotation/Annotation;") => Self::Abstract,
         (Annotated, "getAnnotations" | "getDeclaredAnnotations", "()[Ljava/lang/annotation/Annotation;") => Self::Abstract,
         (Annotated, "getAnnotatedOwnerType", "()Ljava/lang/reflect/AnnotatedType;") => Self::AnnotatedOwner(false),
+        (AnnotatedArray | AnnotatedParameterized | AnnotatedVariable | AnnotatedWildcard, "getAnnotatedOwnerType", "()Ljava/lang/reflect/AnnotatedType;") => Self::AbstractOwner,
         (AnnotatedImpl, "getType", "()Ljava/lang/reflect/Type;") => Self::Field(ANNOTATED_TYPE, false),
         (AnnotatedImpl, "getAnnotatedOwnerType", "()Ljava/lang/reflect/AnnotatedType;") => Self::AnnotatedOwner(true),
         (AnnotatedArray, "getAnnotatedGenericComponentType", "()Ljava/lang/reflect/AnnotatedType;") => Self::Abstract,
@@ -257,7 +259,7 @@ impl Method {
 
     pub fn access(self) -> u16 {
         PUBLIC
-            | if matches!(self, Self::Abstract) {
+            | if matches!(self, Self::Abstract | Self::AbstractOwner) {
                 ABSTRACT
             } else {
                 0
@@ -289,7 +291,7 @@ impl Method {
 
     pub fn since(self) -> u16 {
         match self {
-            Self::AnnotatedOwner(_) => 9,
+            Self::AnnotatedOwner(_) | Self::AbstractOwner => 9,
             Self::AnnotatedEquals | Self::AnnotatedHash | Self::AnnotatedString => 17,
             _ => 8,
         }
@@ -304,7 +306,7 @@ impl Method {
     ) -> Result<Body> {
         let mut locals = Vec::new();
         match self {
-            Self::Abstract => code.push(W::Unreachable),
+            Self::Abstract | Self::AbstractOwner => code.push(W::Unreachable),
             Self::DefaultName => code.extend([
                 W::LocalGet(0),
                 W::Call(virtual_call(

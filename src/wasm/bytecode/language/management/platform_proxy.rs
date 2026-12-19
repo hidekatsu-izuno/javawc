@@ -198,6 +198,7 @@ pub(super) fn lookup<R: Read + Seek>(
             false,
         ),
         (MemoryPoolContract, pool.as_str(), true),
+        (BufferPoolContract, "java.nio:type=BufferPool,name=*", true),
         (MemoryManager, manager.as_str(), true),
         (Collector, gc.as_str(), true),
     ] {

@@ -338,3 +338,124 @@ fn number<R: Read + Seek>(class: u32, l: &mut Linker<R>, b: &mut Vec<W<'static>>
     ]);
     Ok(())
 }
+
+const HEADER: i32 = 1;
+const CONTROL: i32 = 2;
+const DESCRIPTOR: i32 = 3;
+
+// Only the GIF header, extension and descriptor have section-specific
+// exceptions. Payload failures propagate the stream's original exception.
+pub(in crate::wasm::bytecode::desktop::image_io) fn write_stream<R: Read + Seek>(
+    output: Builtin,
+    bytes: u32,
+    offset: u32,
+    section: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let array = l.classes.load("[B")?;
+    let write = virtual_call(output, "write", "([BII)V", l)?;
+    b.extend([
+        W::I32Const(0),
+        W::LocalSet(section),
+        W::LocalGet(1),
+        literal("gif", l),
+        W::Call(virtual_call(
+            Builtin::String,
+            "equalsIgnoreCase",
+            "(Ljava/lang/String;)Z",
+            l,
+        )?),
+        W::If(BlockType::Empty),
+        // Single frame with a global palette of 2 << (packed & 7) entries.
+        W::I32Const(13),
+        W::I32Const(6),
+        W::LocalGet(bytes),
+        cast(array),
+        W::I32Const(10),
+        W::ArrayGetU(array),
+        W::I32Const(7),
+        W::I32And,
+        W::I32Shl,
+        W::I32Add,
+        W::LocalSet(offset),
+        W::I32Const(HEADER),
+        W::LocalSet(section),
+        W::LocalGet(2),
+        W::LocalGet(bytes),
+        W::I32Const(0),
+        W::LocalGet(offset),
+        W::Call(write),
+        W::LocalGet(bytes),
+        cast(array),
+        W::LocalGet(offset),
+        W::ArrayGetU(array),
+        W::I32Const(0x21),
+        W::I32Eq,
+        W::If(BlockType::Empty),
+    ]);
+    for (part, len) in [(CONTROL, 8), (DESCRIPTOR, 10)] {
+        b.extend([
+            W::I32Const(part),
+            W::LocalSet(section),
+            W::LocalGet(2),
+            W::LocalGet(bytes),
+            W::LocalGet(offset),
+            W::I32Const(len),
+            W::Call(write),
+            W::LocalGet(offset),
+            W::I32Const(len),
+            W::I32Add,
+            W::LocalSet(offset),
+        ]);
+        if part == CONTROL {
+            b.push(W::End);
+        }
+    }
+    b.extend([
+        W::I32Const(0),
+        W::LocalSet(section),
+        W::LocalGet(2),
+        W::LocalGet(bytes),
+        W::LocalGet(offset),
+        W::LocalGet(bytes),
+        cast(array),
+        W::ArrayLen,
+        W::LocalGet(offset),
+        W::I32Sub,
+        W::Call(write),
+        W::Else,
+        W::LocalGet(2),
+        W::LocalGet(bytes),
+        W::Call(virtual_call(output, "write", "([B)V", l)?),
+        W::End,
+    ]);
+    Ok(())
+}
+
+pub(in crate::wasm::bytecode::desktop::image_io) fn wrap_failure<R: Read + Seek>(
+    section: u32,
+    cause: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) {
+    for (part, message) in [
+        (HEADER, "I/O error writing header!"),
+        (CONTROL, "I/O error writing Graphic Control Extension!"),
+        (DESCRIPTOR, "I/O error writing Image Descriptor!"),
+    ] {
+        b.extend([
+            W::LocalGet(section),
+            W::I32Const(part),
+            W::I32Eq,
+            W::If(BlockType::Empty),
+        ]);
+        b.extend(exceptions::new_throwable(
+            l.exception(IO_ERROR),
+            W::LocalGet(cause),
+            literal(message, l),
+            true,
+        ));
+        b.extend([W::Throw(exceptions::TAG), W::End]);
+    }
+}

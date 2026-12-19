@@ -33,6 +33,7 @@ pub(super) fn emit<R: Read + Seek>(
             code.extend([W::LocalGet(delta), W::I32Sub]);
         }
         code.extend([W::LocalGet(PARENT), W::I32Const(0), W::I32Const(0)]);
+        read_at(raster_class, PARENT, raster::model::MODEL, code);
     });
     code.push(W::LocalSet(CHILD));
     color_model::ensure_model(class, FORMAT, linker, code);

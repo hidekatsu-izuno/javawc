@@ -89,6 +89,7 @@ pub(super) enum Builtin {
     CdiLiteral(super::cdiliteral::Class),
     CdiSpi(super::cdi::spi::Class),
     Cdi(super::cdi::Class),
+    Jaxb(super::jaxb::Class),
     BeanValidation(super::bean_validation::Class),
     JndiName(super::jndiname::Class),
     JndiDir(super::jndidir::Class),
@@ -312,6 +313,7 @@ pub(super) enum Builtin {
     IllegalCallerException,
     LayerInstantiationException,
     ModuleFindException,
+    ModuleResolutionException,
     InaccessibleObjectException,
     InvalidModuleDescriptorException,
     MalformedParametersException,
@@ -397,6 +399,7 @@ impl Builtin {
             Self::CdiLiteral(class) => class.name(),
             Self::CdiSpi(class) => class.name(),
             Self::Cdi(class) => class.name(),
+            Self::Jaxb(class) => class.name(),
             Self::BeanValidation(class) => class.name(),
             Self::JndiName(class) => class.name(),
             Self::JndiDir(class) => class.name(),
@@ -629,6 +632,7 @@ impl Builtin {
             Self::IllegalCallerException => "java/lang/IllegalCallerException",
             Self::LayerInstantiationException => "java/lang/LayerInstantiationException",
             Self::ModuleFindException => "java/lang/module/FindException",
+            Self::ModuleResolutionException => "java/lang/module/ResolutionException",
             Self::InaccessibleObjectException => "java/lang/reflect/InaccessibleObjectException",
             Self::InvalidModuleDescriptorException => {
                 "java/lang/module/InvalidModuleDescriptorException"
@@ -849,6 +853,7 @@ impl Builtin {
         Self::IllegalCallerException,
         Self::LayerInstantiationException,
         Self::ModuleFindException,
+        Self::ModuleResolutionException,
         Self::InaccessibleObjectException,
         Self::InvalidModuleDescriptorException,
         Self::MalformedParametersException,
@@ -1013,6 +1018,7 @@ impl Builtin {
             .chain(super::cdiliteral::Class::ALL.iter().copied().map(Self::CdiLiteral))
             .chain(super::cdi::spi::Class::ALL.iter().copied().map(Self::CdiSpi))
             .chain(super::cdi::Class::ALL.iter().copied().map(Self::Cdi))
+            .chain(super::jaxb::Class::ALL.iter().copied().map(Self::Jaxb))
             .chain(super::bean_validation::Class::ALL.iter().copied().map(Self::BeanValidation))
             .chain(super::jndiname::Class::ALL.iter().copied().map(Self::JndiName))
             .chain(super::jndidir::Class::ALL.iter().copied().map(Self::JndiDir))
@@ -1144,6 +1150,7 @@ impl Builtin {
             Self::CdiLiteral(class) => return class.since(),
             Self::CdiSpi(class) => return class.since(),
             Self::Cdi(class) => return class.since(),
+            Self::Jaxb(_) => return 8,
             Self::BeanValidation(_) => return 17,
             Self::JndiName(class) => return class.since(),
             Self::JndiDir(class) => return class.since(),
@@ -1283,6 +1290,12 @@ impl Builtin {
         if self == Self::Language(language::Class::ConstantBootstraps) {
             return 11;
         }
+        if self == Self::Language(language::Class::StringConcatFactory) {
+            return 9;
+        }
+        if self == Self::Language(language::Class::SwitchBootstraps) {
+            return 21;
+        }
         if self == Self::Language(language::Class::ExactConversionsSupport) {
             return 23;
         }
@@ -1321,6 +1334,7 @@ impl Builtin {
             Self::Language(
                 language::Class::Module
                     | language::Class::LayerController
+                    | language::Class::ComposedModuleFinder
                     | language::Class::EmptyModuleFinder
                     | language::Class::ModuleLayer
                     | language::Class::Configuration
@@ -1335,6 +1349,7 @@ impl Builtin {
                     | language::Class::StackFrame
                     | language::Class::FrameImpl
                     | language::Class::ArchiveModuleReader
+                    | language::Class::ModuleBuilder
                     | language::Class::ModuleDescriptor
                     | language::Class::ModuleDirective(_)
                     | language::Class::ModuleModifier(_)
@@ -1350,6 +1365,7 @@ impl Builtin {
                 | Self::IllegalCallerException
                 | Self::LayerInstantiationException
                 | Self::ModuleFindException
+                | Self::ModuleResolutionException
                 | Self::InaccessibleObjectException
                 | Self::InvalidModuleDescriptorException
         ) {
@@ -1489,6 +1505,7 @@ impl Builtin {
             Self::CdiLiteral(class) => Some(class.parent()),
             Self::CdiSpi(class) => Some(class.parent()),
             Self::Cdi(class) => Some(class.parent()),
+            Self::Jaxb(class) => Some(class.parent()),
             Self::BeanValidation(class) => Some(class.parent()),
             Self::JndiName(class) => Some(class.parent()),
             Self::JndiDir(class) => Some(class.parent()),
@@ -1699,6 +1716,7 @@ impl Builtin {
             | Self::IllegalCallerException
             | Self::LayerInstantiationException
             | Self::ModuleFindException
+            | Self::ModuleResolutionException
             | Self::InaccessibleObjectException
             | Self::InvalidModuleDescriptorException
             | Self::MalformedParametersException
@@ -1942,6 +1960,9 @@ impl Builtin {
             }
             return io::Method::find(class, name, descriptor).map(BuiltinMethod::IoException);
         }
+        if self == Self::AccessibleObject && name == "<init>" && descriptor == "()V" {
+            return Some(BuiltinMethod::ProtectedConstructor);
+        }
         if super::reflection::member::abstract_declaration(self, name, descriptor) {
             return Some(BuiltinMethod::Abstract);
         }
@@ -2118,6 +2139,9 @@ impl Builtin {
         }
         if let Self::Cdi(class) = self {
             return super::cdi::Method::find(class, name, descriptor).map(BuiltinMethod::Cdi);
+        }
+        if let Self::Jaxb(class) = self {
+            return super::jaxb::Method::find(class, name, descriptor).map(BuiltinMethod::Jaxb);
         }
         if let Self::BeanValidation(class) = self {
             return super::bean_validation::Method::find(class, name, descriptor)
@@ -2580,6 +2604,7 @@ impl Builtin {
             || matches!(self, Self::CdiLiteral(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::CdiSpi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::Cdi(class) if class.access() & crate::java::classfile::INTERFACE != 0)
+            || matches!(self, Self::Jaxb(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::BeanValidation(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::JndiName(class) if class.access() & crate::java::classfile::INTERFACE != 0)
             || matches!(self, Self::JndiDir(class) if class.access() & crate::java::classfile::INTERFACE != 0)
@@ -2877,6 +2902,7 @@ pub(super) enum BuiltinMethod {
     CdiLiteral(super::cdiliteral::Method),
     CdiSpi(super::cdi::spi::Method),
     Cdi(super::cdi::Method),
+    Jaxb(super::jaxb::Method),
     BeanValidation(super::bean_validation::Method),
     JndiName(super::jndiname::Method),
     JndiDir(super::jndidir::Method),
@@ -2980,6 +3006,7 @@ impl BuiltinMethod {
             Self::CdiLiteral(method) => method.since(),
             Self::CdiSpi(method) => method.since(),
             Self::Cdi(method) => method.since(),
+            Self::Jaxb(_) => 8,
             Self::BeanValidation(_) => 17,
             Self::JndiName(method) => method.since(),
             Self::JndiDir(method) => method.since(),
@@ -3058,7 +3085,7 @@ impl BuiltinMethod {
             Self::Reflection(Operation::RecordComponents | Operation::RecordComponent(_)) => 16,
             Self::Reflection(Operation::PermittedSubclasses) => 17,
             Self::Reflection(Operation::MemberAccessFlags(_)) => 20,
-            Self::Reflection(Operation::Call(Call::CanAccess)) => 9,
+            Self::Reflection(Operation::Call(Call::CanAccess) | Operation::TrySetAccessible) => 9,
             Self::Reflection(Operation::Parameter(method)) => method.since(),
             _ => 8,
         }
@@ -3306,6 +3333,9 @@ impl BuiltinMethod {
         if let Self::Boxing(method) = self {
             return method.access();
         }
+        if matches!(self, Self::Reflection(Operation::SetAccessibleArray)) {
+            return PUBLIC | STATIC;
+        }
         if matches!(self, Self::ReflectArray(_)) {
             return super::arrays::reflect::Method::ACCESS;
         }
@@ -3471,6 +3501,9 @@ impl BuiltinMethod {
             return method.access();
         }
         if let Self::Cdi(method) = self {
+            return method.access();
+        }
+        if let Self::Jaxb(method) = self {
             return method.access();
         }
         if let Self::BeanValidation(method) = self {

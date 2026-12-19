@@ -104,6 +104,142 @@ async function cards(page) {
   await page.getByText("Scroll 240").waitFor();
 }
 
+async function gridbag(page) {
+  const first = page.getByRole("textbox", { name: "First" });
+  const last = page.getByRole("textbox", { name: "Last" });
+  const resize = page.getByRole("button", { name: "Resize" });
+  const near = (actual, expected) => assert(Math.abs(actual - expected) < 1, actual + " vs " + expected);
+  // Child messages precede the end-of-update layout pass.
+  const aligned = side => page.waitForFunction(value =>
+    document.querySelector(".gridbag > button")?.style.justifySelf === value, side);
+  await aligned("end");
+  const a = await first.boundingBox(), b = await last.boundingBox();
+  const result = await page.getByText("Waiting").boundingBox();
+  const button = await resize.boundingBox();
+  near(a.y, b.y);
+  near(b.x - a.x - a.width, 20);
+  near(result.x, a.x);
+  near(result.x + result.width, b.x + b.width);
+  near(button.x + button.width, b.x + b.width);
+  assert(result.y > a.y && result.y + result.height < button.y);
+  await first.fill("Grace");
+  await last.fill("Hopper");
+  await resize.click();
+  await aligned("start");
+  const changed = await page.getByText("Grace Hopper").boundingBox();
+  near((await first.boundingBox()).width - a.width, 50);
+  near((await last.boundingBox()).width - b.width, 100);
+  near(changed.height - result.height, 40);
+  // The page centers the entire frame again after the resize.
+  near((await resize.boundingBox()).x, (await first.boundingBox()).x);
+}
+
+async function focus(page) {
+  const field = name => page.getByRole("textbox", { name });
+  const active = name => field(name).evaluate(el => document.activeElement === el);
+  await page.getByText("First +L", { exact: true }).waitFor();
+  assert(await active("First"));
+  assert.equal(await field("Skip").evaluate(el => el.tabIndex), -1);
+  await page.keyboard.press("Tab");
+  await page.getByText("First to Last", { exact: true }).waitFor();
+  assert(await active("Last"));
+  await page.getByRole("button", { name: "Move" }).click();
+  await page.getByText("First +L-L+R-R", { exact: true }).waitFor();
+  assert(await active("First"));
+  const press = async (key, target) => {
+    await page.keyboard.press(key);
+    await page.waitForFunction(name => {
+      const el = document.activeElement;
+      return (el.getAttribute("aria-label") || el.textContent) === name;
+    }, target);
+  };
+  await press("Tab", "Last");
+  await press("Shift+Tab", "First");
+  await press("Enter", "Move");
+  await press("Tab", "First");
+  await press("Shift+Tab", "Move");
+  await press("Shift+Tab", "Last");
+  await press("Enter", "Move");
+  // Activating Move again clears the policy and restores DOM order.
+  await press("Enter", "Last");
+  await press("Tab", "First");
+}
+
+async function events(page) {
+  const field = page.getByRole("textbox", { name: "Sample" });
+  const change = page.getByRole("button", { name: "Change" });
+  let expected = "size move";
+  // The initial layout callback updates the label without any user input.
+  await page.getByText(expected, { exact: true }).waitFor();
+  await field.fill("Kept");
+  for (const suffix of ["size move", "hide", "show", "stopped"]) {
+    await change.click();
+    expected += " " + suffix;
+    await page.getByText(expected, { exact: true }).waitFor();
+    if (suffix === "hide") {
+      await field.waitFor({ state: "hidden" });
+    } else {
+      assert.equal(await field.inputValue(), "Kept");
+      const bounds = await field.evaluate(el => [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight]);
+      assert.deepEqual(bounds, [24, 70, suffix === "stopped" ? 210 : 180, 36]);
+    }
+  }
+}
+
+async function direction(page) {
+  const field = name => page.getByRole("textbox", { name }).boundingBox();
+  const label = text => page.getByText(text, { exact: true }).boundingBox();
+  const near = (a, b) => assert(Math.abs(a - b) < 1, a + " vs " + b);
+  const toggle = page.getByRole("button", { name: "Switch" });
+  let expected;
+  for (const dir of ["", "rtl", "ltr"]) {
+    if (dir) await toggle.click();
+    await page.waitForFunction(value => {
+      const box = document.querySelector(".gridbag");
+      return box?.parentElement.dir === value && box.style.gridTemplateColumns;
+    }, dir);
+    const a = await field("Alpha"), b = await field("Beta");
+    if (expected) {
+      const title = await page.locator("section h2").textContent();
+      const match = /^Grid (\d+)x(\d+) @ (-?\d+),(-?\d+) \[(\d+)\] Alpha (-?\d+),(-?\d+) (\d+)x(\d+)$/.exec(title);
+      assert(match, title);
+      // CSS positions can be fractional. AWT returns whole pixels.
+      expected.forEach((n, i) => near(Number(match[i + 1]), n));
+    }
+    const box = await page.locator(".gridbag").boundingBox();
+    expected = [a.width + 10, a.height + 6, Math.min(a.x, b.x) - box.x - 5,
+      a.y - box.y - 3, dir === "rtl" ? 1 : 0, a.x - box.x, a.y - box.y, a.width, a.height];
+    const early = await label("Early"), late = await label("Late");
+    const start = await label("Start"), west = await label("West");
+    near(early.y + 12, late.y + 26);
+    // The label and button inherit the same font but have different borders.
+    const textTop = el => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getBoundingClientRect().top;
+    };
+    const nameTop = await page.getByText("Name", { exact: true }).evaluate(textTop);
+    assert(Math.abs(nameTop - await toggle.evaluate(textTop)) <= 1);
+    near(a.width, b.width);
+    // The equivalent OpenJDK Panel has 278 or 538 usable pixels after
+    // the frame border. Each field has five pixels of inset on each side.
+    near(a.width, dir === "rtl" ? 259 : 129);
+    if (dir === "rtl") {
+      assert(a.x > b.x && a.width > 210);
+      near(start.x + start.width, a.x + a.width);
+      near(west.x, b.x);
+      near(early.x + early.width, a.x + a.width);
+      near(late.x, b.x);
+    } else {
+      assert(a.x < b.x && a.width >= 70 && a.width < 210);
+      near(start.x, a.x);
+      near(west.x, a.x);
+      near(early.x, a.x);
+      near(late.x + late.width, b.x + b.width);
+    }
+  }
+}
+
 async function applet(page) {
   const button = page.getByRole("button", { name: "Count" });
   const pixel = () => page.locator("canvas").evaluate(canvas =>
@@ -127,6 +263,27 @@ async function main(page) {
   await page.getByRole("checkbox", { name: "Uppercase" }).check();
   await page.getByRole("button", { name: "Apply" }).click();
   await page.getByText("HELLO 世界").waitFor();
+  // Queue a text edit and a toggle in one turn. The text response must
+  // never roll back the checkbox, even transiently.
+  await page.evaluate(() => {
+    const box = document.querySelector("input[type=checkbox]");
+    const field = document.querySelector("input:not([type])");
+    const checked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked");
+    window.reverted = false;
+    Object.defineProperty(box, "checked", {
+      get() { return checked.get.call(this); },
+      set(value) {
+        if (value) window.reverted = true;
+        checked.set.call(this, value);
+      }
+    });
+    field.value = "second";
+    field.dispatchEvent(new Event("change"));
+    box.click();
+    document.querySelector("main section button:not([aria-label])").click();
+  });
+  await page.getByText("second", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.reverted), false);
   assert.equal(await page.locator("canvas").count(), 0);
 }
 
@@ -159,7 +316,7 @@ async function check(browser, kind, test) {
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.JAVAWC_CHROMIUM });
   try {
-    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, cards })) {
+    for (const [name, test] of Object.entries({ main, controls, applet, menus, frames, cards, gridbag, direction, events, focus })) {
       await check(browser, name, test);
     }
   } finally {

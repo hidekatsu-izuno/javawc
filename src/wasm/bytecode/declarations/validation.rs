@@ -1,6 +1,19 @@
 //! Generic signatures for Jakarta Validation 3.1 reflection and virtual class files.
 pub(super) fn method(owner: &str, name: &str, descriptor: &str) -> Option<&'static str> {
     Some(match (owner, name) {
+        ("Validation", "byProvider") => "<T::Ljakarta/validation/Configuration<TT;>;U::Ljakarta/validation/spi/ValidationProvider<TT;>;>(Ljava/lang/Class<TU;>;)Ljakarta/validation/bootstrap/ProviderSpecificBootstrap<TT;>;",
+        ("ValidationProviderResolver", "getValidationProviders") => "()Ljava/util/List<Ljakarta/validation/spi/ValidationProvider<*>;>;",
+        ("bootstrap/ProviderSpecificBootstrap", "providerResolver") => "(Ljakarta/validation/ValidationProviderResolver;)Ljakarta/validation/bootstrap/ProviderSpecificBootstrap<TT;>;",
+        ("bootstrap/ProviderSpecificBootstrap", "configure") => "()TT;",
+        ("spi/ValidationProvider", "createGenericConfiguration") => "(Ljakarta/validation/spi/BootstrapState;)Ljakarta/validation/Configuration<*>;",
+        ("spi/ValidationProvider", "createSpecializedConfiguration") => "(Ljakarta/validation/spi/BootstrapState;)TT;",
+        ("spi/ConfigurationState", "getMappingStreams") => "()Ljava/util/Set<Ljava/io/InputStream;>;",
+        ("spi/ConfigurationState", "getValueExtractors") => "()Ljava/util/Set<Ljakarta/validation/valueextraction/ValueExtractor<*>;>;",
+        ("spi/ConfigurationState", "getProperties") => "()Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;",
+        ("Configuration", "addMapping") => "(Ljava/io/InputStream;)TT;",
+        ("Configuration", "addProperty") => "(Ljava/lang/String;Ljava/lang/String;)TT;",
+        ("Configuration", "traversableResolver") => "(Ljakarta/validation/TraversableResolver;)TT;",
+        ("TraversableResolver","isReachable"|"isCascadable") => "(Ljava/lang/Object;Ljakarta/validation/Path$Node;Ljava/lang/Class<*>;Ljakarta/validation/Path;Ljava/lang/annotation/ElementType;)Z",
         ("bootstrap/GenericBootstrap", "configure") => "()Ljakarta/validation/Configuration<*>;",
         ("Configuration", "ignoreXmlConfiguration") => "()TT;",
         (

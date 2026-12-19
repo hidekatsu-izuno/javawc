@@ -3,9 +3,10 @@
 use super::*;
 
 mod element;
+pub(in crate::wasm::bytecode::desktop) mod indexed;
 mod pixel;
 
-const MODEL: u32 = 7;
+pub(super) const MODEL: u32 = 7;
 const FORMAT: u32 = 0;
 const MODEL_RESULT: &str = "()Ljava/awt/image/ColorModel;";
 
@@ -112,7 +113,8 @@ pub(in crate::wasm::bytecode) enum Method {
     MapSize,
     TransparentPixel,
     Valid(bool),
-    Palette,
+    Palette(Option<i32>),
+    Channel(i32, bool),
     Rgb(bool),
     Space,
     Element,
@@ -144,7 +146,19 @@ impl Method {
         (IndexColorModel, "getTransparentPixel", "()I") => Self::TransparentPixel,
         (IndexColorModel, "isValid", "()Z") => Self::Valid(false),
         (IndexColorModel, "isValid", "(I)Z") => Self::Valid(true),
-        (IndexColorModel, "getRGBs", "([I)V") => Self::Palette,
+        (IndexColorModel, "getRGBs", "([I)V") => Self::Palette(None),
+        (IndexColorModel, "getReds", "([B)V") => Self::Palette(Some(16)),
+        (IndexColorModel, "getGreens", "([B)V") => Self::Palette(Some(8)),
+        (IndexColorModel, "getBlues", "([B)V") => Self::Palette(Some(0)),
+        (IndexColorModel, "getAlphas", "([B)V") => Self::Palette(Some(24)),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getRed", "(I)I") => Self::Channel(16, false),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getGreen", "(I)I") => Self::Channel(8, false),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getBlue", "(I)I") => Self::Channel(0, false),
+        (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getAlpha", "(I)I") => Self::Channel(24, false),
+        (ColorModel | DirectColorModel | ComponentColorModel, "getRed", "(Ljava/lang/Object;)I") => Self::Channel(16, true),
+        (ColorModel | DirectColorModel | ComponentColorModel, "getGreen", "(Ljava/lang/Object;)I") => Self::Channel(8, true),
+        (ColorModel | DirectColorModel | ComponentColorModel, "getBlue", "(Ljava/lang/Object;)I") => Self::Channel(0, true),
+        (ColorModel | DirectColorModel | ComponentColorModel, "getAlpha", "(Ljava/lang/Object;)I") => Self::Channel(24, true),
         (ColorModel | DirectColorModel | ComponentColorModel | IndexColorModel, "getRGB", "(I)I") => Self::Rgb(false),
         (ColorModel | DirectColorModel | ComponentColorModel, "getRGB", "(Ljava/lang/Object;)I") => Self::Rgb(true),
         (ColorModel, "getColorSpace", "()Ljava/awt/color/ColorSpace;") => Self::Space,
@@ -164,8 +178,13 @@ impl Method {
                 | Self::Masks
                 | Self::MapSize
                 | Self::TransparentPixel
-                | Self::Palette => FINAL,
-                Self::Rgb(false) if matches!(class, DirectColorModel | IndexColorModel) => FINAL,
+                | Self::Palette(_) => FINAL,
+                Self::Channel(_, false) if class == ColorModel => ABSTRACT,
+                Self::Rgb(false) | Self::Channel(_, false)
+                    if matches!(class, DirectColorModel | IndexColorModel) =>
+                {
+                    FINAL
+                }
                 Self::Space => FINAL,
                 Self::Elements if class == IndexColorModel => crate::java::classfile::SYNCHRONIZED,
                 _ => 0,
@@ -179,6 +198,16 @@ impl Method {
         linker: &mut Linker<R>,
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if matches!(
+            self,
+            Self::Alpha
+                | Self::Transparency
+                | Self::Components(false)
+                | Self::ComponentSizes(_)
+                | Self::TransparentPixel
+        ) {
+            indexed::property(self, linker, code)?;
+        }
         match self {
             Self::Model if owner == RenderedImage => code.push(W::Unreachable),
             Self::Model => {
@@ -233,7 +262,35 @@ impl Method {
                 map_size(class, code);
                 code.push(W::I32LtU);
             }
-            Self::Palette => return palette_colors(class, linker, code),
+            Self::Palette(shift) => return palette_colors(class, shift, linker, code),
+            Self::Channel(shift, object) => {
+                let model = Builtin::Desktop(ColorModel);
+                if shift == 24 && owner == ComponentColorModel {
+                    code.extend([
+                        W::LocalGet(0),
+                        W::Call(virtual_call(model, "hasAlpha", "()Z", linker)?),
+                        W::I32Eqz,
+                        W::If(BlockType::Empty),
+                        W::I32Const(255),
+                        W::Return,
+                        W::End,
+                    ]);
+                }
+                let descriptor = if object {
+                    "(Ljava/lang/Object;)I"
+                } else {
+                    "(I)I"
+                };
+                code.extend([
+                    W::LocalGet(0),
+                    W::LocalGet(1),
+                    W::Call(virtual_call(model, "getRGB", descriptor, linker)?),
+                    W::I32Const(shift),
+                    W::I32ShrU,
+                    W::I32Const(255),
+                    W::I32And,
+                ]);
+            }
             Self::Rgb(object) => return pixel::rgb(class, object, linker, code),
             Self::Space => {
                 let get_instance = static_call(
@@ -338,10 +395,13 @@ pub(super) fn ensure_model<R: Read + Seek>(
         FORMATS.map(|format| format.class),
         &mut create,
         |class, code| {
-            code.extend([
-                W::LocalGet(kind),
-                W::StructNew(linker.builtin_instance(Builtin::Desktop(class))),
-            ]);
+            code.push(W::LocalGet(kind));
+            if class == IndexColorModel {
+                code.push(W::RefNull(crate::wasm::bytecode::link::NULL_REF));
+            }
+            code.push(W::StructNew(
+                linker.builtin_instance(Builtin::Desktop(class)),
+            ));
         },
     );
     create.push(W::End);
@@ -446,6 +506,7 @@ fn indexed_value<R: Read + Seek>(
 }
 
 fn map_size(class: u32, code: &mut Vec<W<'static>>) {
+    indexed::map_size(class, code);
     for (kind, size) in [(palette::GRAY2, 4), (palette::GRAY4, 16)] {
         read(class, FORMAT, code);
         code.extend([
@@ -465,10 +526,12 @@ fn map_size(class: u32, code: &mut Vec<W<'static>>) {
         W::End,
         W::End,
     ]);
+    indexed::end_size(class, code);
 }
 
 fn palette_colors<R: Read + Seek>(
     class: u32,
+    shift: Option<i32>,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -476,8 +539,16 @@ fn palette_colors<R: Read + Seek>(
     const INDEX: u32 = 2;
     const COUNT: u32 = 3;
     const LENGTH: u32 = 4;
-    let array = linker.classes.load("[I")?;
-    let decode = static_call(class, gray::CONVERSIONS, palette::READ, CONVERT, linker)?;
+    let array = linker
+        .classes
+        .load(if shift.is_some() { "[B" } else { "[I" })?;
+    let decode = static_call(
+        class,
+        gray::CONVERSIONS,
+        palette::READ,
+        PALETTE_CONVERT,
+        linker,
+    )?;
     code.extend([W::LocalGet(ARRAY), W::RefIsNull, W::If(BlockType::Empty)]);
     code.extend(exceptions::throw_new(
         linker.exception(Builtin::NullPointerException),
@@ -512,8 +583,12 @@ fn palette_colors<R: Read + Seek>(
         W::LocalGet(INDEX),
     ]);
     read(class, FORMAT, code);
+    code.extend([W::LocalGet(0), W::Call(decode)]);
+    if let Some(shift) = shift {
+        // The byte array store keeps only the low eight bits.
+        code.extend([W::I32Const(shift), W::I32ShrU]);
+    }
     code.extend([
-        W::Call(decode),
         W::ArraySet(array),
         W::LocalGet(INDEX),
         W::I32Const(1),

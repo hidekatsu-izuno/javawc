@@ -33,7 +33,10 @@ impl Overloads {
         };
         let range = descriptors.iter().position(|&item| item == descriptor)? == 1;
         Some(if matches!(name, "sort" | "parallelSort") {
-            Method::Sort(range)
+            Method::Sort {
+                range,
+                parallel: name == "parallelSort",
+            }
         } else {
             Method::Search {
                 range,
@@ -64,7 +67,7 @@ pub(super) fn reference_search(descriptor: &str) -> Option<Method> {
 
 #[derive(Clone, Copy)]
 pub(super) enum Method {
-    Sort(bool),
+    Sort { range: bool, parallel: bool },
     Search { range: bool, comparator: bool },
 }
 
@@ -76,7 +79,7 @@ impl Method {
         code: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
         match self {
-            Self::Sort(range) => sort(array, range, linker, code),
+            Self::Sort { range, parallel } => sort(array, range, parallel, linker, code),
             Self::Search { range, comparator } => search(array, range, comparator, linker, code),
         }
     }
@@ -85,6 +88,7 @@ impl Method {
 fn sort<R: Read + Seek>(
     array: Array,
     range: bool,
+    parallel: bool,
     linker: &mut Linker<R>,
     code: &mut Vec<W<'static>>,
 ) -> Result<Vec<ValType>> {
@@ -102,9 +106,15 @@ fn sort<R: Read + Seek>(
         code.push(W::I32Const(0));
         array_length(0, code);
     }
+    // Byte sorting already streams directly into a fixed histogram.
+    let import = if parallel && primitive != Primitive::Byte {
+        Import::ParallelSortPrimitiveArray
+    } else {
+        Import::SortPrimitiveArray
+    };
     code.extend([
         W::I32Const(i32::from(primitive.descriptor().as_bytes()[0])),
-        W::Call(linker.import(Import::SortPrimitiveArray)),
+        W::Call(linker.import(import)),
     ]);
     Ok(if range {
         vec![ValType::I32, PAYLOAD]

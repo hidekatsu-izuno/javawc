@@ -1,6 +1,6 @@
 # OpenJDK で再現した不具合と互換性上の注意点
 
-javawc の開発中に見つけた現象を、OpenJDK 単体で再現した結果とともに記録する。ここに記載した項目はプロジェクト内での観測であり、OpenJDK 側での不具合認定や修正状況は未確認。javawc 側の残課題と判断待ちの項目は [PLAN.md](PLAN.md#todo-images) で管理する。
+javawc の開発中に見つけた現象を、OpenJDK 単体で再現した結果とともに記録する。ここに記載した項目はプロジェクト内での観測であり、OpenJDK 側での不具合認定や修正状況は未確認。javawc 側の残課題と判断待ちの項目は [PLAN.md](PLAN.md) で管理する。
 
 ## 再現方法
 
@@ -17,6 +17,28 @@ tools/low-load bash tests/probe-openjdk-issues.sh
 | GIF・BMP・JPEG の 2 成分出力 | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
 | TIFF・JRT | 11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
 | ZipFS・XSD・XSLT | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
+| Arrays.parallelSort | 8u514、11.0.33.1、17.0.21.1、21.0.2、25.0.2 |
+
+<a id="parallel-sort"></a>
+
+## 参照配列の parallelSort で同じキーの順序が逆転し、比較例外で完了待ちになる
+
+上表の 5 版で `-Djava.util.concurrent.ForkJoinPool.common.parallelism=2` を指定し、次のコードを実行した。`fail` は通常の整列では `false`、例外の試験では `true` とする。例外の試験はタイムアウト付きの別プロセスで実行する。
+
+```java
+int n = 16385;
+Integer[] a = new Integer[n + 2];
+for (int i = 0; i < a.length; i++) a[i] = i;
+java.util.Arrays.parallelSort(a, 1, n + 1, (x, y) -> {
+    if (fail && (x == n / 3 || y == n / 3)) throw new IllegalStateException();
+    return Integer.compare(x % 37, y % 37);
+});
+```
+
+- 通常の整列では要素の集合とキーの昇順は正しいが、添字 8089 と 8090 に同じ剰余の 12450、18 がこの順に並んだ。安定ソートを期待した場合と 337 要素の位置が異なる。並列度 1 では一致した。
+- 例外の試験では並列度 1 で呼び出し元に例外が返り、並列度 2 で 5 秒以内に完了しなかった。計測用の同期を除いた上の最小例でも、3 秒後のスレッドダンプで呼び出し元が `ForkJoinTask` の完了を待っていた。
+
+[比較スクリプト](../tests/compare-array-parallel.sh) は参照側の順序の差を表示し、差があるときは `Arrays.sort` の安定な結果を期待値に使う。javawc は現在、逐次実行で同じキーの順序を保ち、比較例外を呼び出し元に返した。[並列実行の残課題](PLAN.md#todo-arrays)。
 
 <a id="bundle-script-parent"></a>
 
@@ -44,7 +66,7 @@ javawc はロケールに地域がなく文字体系がある場合、今回の�
 | `plain.zip` | `/one` と `/hello world` | 元のパスと一致 | 元のパスと一致 |
 | `sample files.zip` | `/one` と `/hello world` | `FileSystemNotFoundException` | 元のパスと一致 |
 
-ZIP 内の名前だけに空白があっても再現しない。正常時は元のファイルシステムと同一のオブジェクトが返る。Java 8 では既にエスケープされたファイル URI を再度エスケープするため、空白は `%2520` になる。javawc でも Java 8 設定ではこの動作を再現する。リテラルの `%20` と `#` を含む ZIP 名についても確認した。
+ZIP 内の名前だけに空白があっても再現しない。正常時は元のファイルシステムと同一のオブジェクトが返る。Java 8 では既にエスケープされたファイル URI を再度エスケープするため、空白は `%2520` になる。javawc は Java 8 設定でも 11 以降と同じく一度だけエスケープし、元のマウントとパスに戻す。空白は `%20`、名前に含まれる文字列 `%20` は `%2520` として区別する。リテラルの `%20` と `#` を含む ZIP 名についても確認した。
 
 <a id="jrt-uri-11"></a>
 
@@ -60,6 +82,12 @@ ZIP 内の名前だけに空白があっても再現しない。正常時は元�
 javawc では Java 11 の設定でも 17 以降と同じ変換を採用する。公開対象はアプリの仮想リソースにあるモジュールとクラスに限る。
 
 全版でクラスのリソース URI は `jrt:/java.base/java/lang/String.class` だった。11 ではその URI を変換したパスから属性を読むと `NoSuchFileException` が発生する。全版で `/modules/java.base/java/lang/String.class` を直接開くと先頭の 4 バイトは `CA FE BA BE` となった。
+
+<a id="jrt-attributes"></a>
+
+## JRT の名前指定の属性取得で NOFOLLOW_LINKS が効かない
+
+[再現コード](../tests/fixtures/JrtAttributesProbe.java)で OpenJDK 11・17・21・25 の `/packages/java.lang/java.base` を調べた。`NOFOLLOW_LINKS` を渡して `BasicFileAttributeView.readAttributes()` を呼ぶと `isSymbolicLink()` は真になる。同じリンクへの `Files.getAttribute(path, "isSymbolicLink", NOFOLLOW_LINKS)` はリンク先の値である偽を返す。型を指定した場合は `isRegularFile()` と `isSymbolicLink()` がともに真になる。javawc でもこの差を再現する。
 
 <a id="xsd-required-attribute"></a>
 
@@ -159,6 +187,17 @@ java.lang.IllegalArgumentException: Illegal data type Short for tag "NewSubfileT
 
 javawc は標準ツリーからの復元時にタグ 254 を LONG 型で格納する。対象は ReducedResolution（1）、SinglePage（2）、TransparencyMask（4）。[TiffNodeProbe](../tests/fixtures/TiffNodeProbe.java) で Java 11・17・21・25 設定の各値を標準ツリー経由で復元し、元の LONG 型、要素数 1、値が一致することを確認した。複数のフラグを同時に保持するには TIFF 固有のツリーを使う。
 
+<a id="rendered-origin"></a>
+
+## 部分画像の getData() と独自 RenderedImage の GIF 書き込み
+
+OpenJDK 8u514・11.0.33.1・17.0.21.1・21.0.2・25.0.2 で次の二つの現象を別々に確認した。
+
+1. `TYPE_INT_RGB` の 9×10 画像から `getSubimage(1, 2, 6, 5)` で切り出し、部分画像の左上を白にする。`getRaster()` は 6×5 で先頭の赤成分は 255、引数なしの `getData()` は 9×10 で先頭の赤成分は 0 だった。このラスターをそのまま渡すと書き込み前に寸法と画素が異なる。javawc の `getData()` は部分画像の範囲だけをコピーする。
+2. [独自画像の再現コード](../tests/fixtures/ImageRenderedProbe.java) では `getData()` が要求どおりの寸法と原点を持つ独立したラスターを返すようにした。この場合も GIF では、6×5 の白黒模様を原点 (3, -3) に置くと標準画像型 1・5・6・10・13 で `ArrayIndexOutOfBoundsException` が発生した。原点 (-2, 2) の 2 タイル構成では型 1・5・6 で発生した。型 12 はいずれも成功した。各版で `ImageIO.write` と `ImageWriter.write` の両方で再現した。BMP ではラスターを正しく切り出した後に画素の差は観測されなかった。
+
+2 の再現には上記クラスを `javac --release 8` でコンパイルし、引数 `diagnostic png bmp gif wbmp jpeg tiff` を指定する。Java 8 は末尾の `tiff` を省く。javawc では原点と格納位置を補正して画素を維持し、[比較テスト](../tests/compare-image-readers.sh) の `--rendered` では、表示領域を原点ゼロにコピーした画像を参照に使う。
+
 ## GIF のインターレース読み込み
 
 [再現コード](../tests/fixtures/OpenJdkImageIssues.java) はメモリ上で GIF を書き出して読み直す。
@@ -197,11 +236,42 @@ javawc は開始パスが1以上の場合に全行を読み込む。指定した
 
 javawc でも1・4ビットの部分転送でこの挙動を維持する。全行をそのまま読み込む場合は値を置き換える。[非ゼロの既存画像を使う比較](../tests/fixtures/ImageBmpRasterProbe.java)で両者を照合する。
 
-### 24ビット BMP のバンド指定に関する注意点
+### BMP のバンド指定に関する注意点
 
 [バンド指定の診断](../tests/fixtures/ImageBmpBandsProbe.java)では、`TYPE_INT_RGB`、`TYPE_INT_BGR`、`TYPE_3BYTE_BGR` の書き込み時に、全成分を元の順序で指定する `setSourceBands(new int[]{0,1,2})` でも `IllegalArgumentException` が発生する。
 
+1・4・8 ビットの独自パレット画像でも、唯一のバンドを `setSourceBands(new int[]{0})` で指定すると OpenJDK 8・11・17・21・25 はすべて `IllegalArgumentException` を返す。バンド指定を省くと同じ部分画像と間引き設定で保存できる。javawc はどちらでも色を保って保存できる。[比較スクリプト](../tests/compare-image-indexed.sh) の `--bmp-band` で各版の結果を並べて確認できる。
+
 また、既存の3成分画像に一部を読み込む際、範囲外のバンド番号 3 を指定すると隣接する画素に影響する場合がある。これは無効な引数を渡す診断用の例であり、利用可能なバンドとして扱わない。どちらも javawc での再現方針は確認待ち。
+
+<a id="bmp-repeat"></a>
+
+### OpenJDK 8 で BMP 全体の読込直後に部分読込すると画素がすべて色番号 0 になる
+
+[ImageIndexedProbe](../tests/fixtures/ImageIndexedProbe.java) で、13×7 の非圧縮 BMP を `ImageReader.read(0)` で読み、同じ入力を設定したまま再度 `read(0, param)` を呼ぶ。左上 (1, 1) から 11×5 を指定し、縦横ともに 2 画素おき、間引き開始位置 (1, 0)、転送先 (2, 1) とする。
+
+OpenJDK 8u514 では 1・4・8 ビットの 5 ファイルすべてで、出力画像 7×4 の色番号がすべて 0 になった。リーダーをリセットして新しい入力を設定すると正しく読み込める。OpenJDK 11・17・21・25 では入力を設定し直さなくても同じ画素になる。[比較スクリプト](../tests/compare-image-indexed.sh) に `--repeat` と Java 8 の実行ファイルを渡すと、OpenJDK 8 の同一入力での再読込と新しい入力での結果を比較できる。
+
+javawc は Java 8 設定でも同一入力から正しい色番号を再読込する。通常の比較では新しい入力を設定した OpenJDK 8 の結果を期待値にする。
+
+<a id="bmp-destination"></a>
+
+### 24 ビット BMP の転送先によって例外や色ずれが発生する
+
+**javawc は転送先の画像型に合わせて色を変換する。** 非圧縮の 24 ビット BMP を `ImageReadParam.setDestination` で指定した既存画像に読み込むときは、全体・部分読込ともにこの動作を維持する。部分読込では転送範囲外の画素を保持する。以下の OpenJDK の例外や色ずれは再現しない。
+
+[`tools/low-load bash tests/probe-openjdk-issues.sh`](../tests/probe-openjdk-issues.sh) は[再現コード](../tests/fixtures/ImageBmpDestinationProbe.java)を引数なしで実行し、9×7 の非圧縮 BMP を同じ寸法の既存画像へ読み込む。部分読込では左上 (1, 1) から 4×3 を指定する。次の表はこの条件での OpenJDK の結果で、8・11・17・21・25 で例外の型と画素のハッシュが一致した。
+
+| 転送先 | 全体 | 部分 |
+| --- | --- | --- |
+| `TYPE_3BYTE_BGR` | 正常 | 正常 |
+| `TYPE_INT_RGB` など整数型、565・555 | `NullPointerException` | `ClassCastException` |
+| `TYPE_USHORT_GRAY` | `NullPointerException` | `NullPointerException` |
+| `TYPE_4BYTE_ABGR`、同 PRE | 3 バイト単位で書き込む | 3 バイト単位で書き込む |
+| `TYPE_BYTE_GRAY`、`TYPE_BYTE_INDEXED` | `IndexOutOfBoundsException` | 書き込みが指定領域外に及ぶ |
+| `TYPE_BYTE_BINARY` | `IndexOutOfBoundsException` | `ClassCastException` |
+
+[`--bmp-destination` の回帰テスト](../tests/compare-image-readers.sh)では、OpenJDK で通常どおり復号した画素を `BufferedImage.setRGB` で転送した結果（再現コードの `converted`）を期待値とする。標準 13 型への全体・部分読込で、javawc が指定された画像を返すことと、転送範囲外を含む画素のハッシュを確認する。
 
 ### OpenJDK 8u514 で圧縮 BMP の復号中に配列の範囲外例外が発生する
 
@@ -241,7 +311,7 @@ OpenJDK 25 で上記コードの `encode(BufferedImage.TYPE_USHORT_565_RGB, new 
 
 ## 独自の暦で種類が未定義だと文字による日付解析に失敗する
 
-`Chronology.getCalendarType()` は対応する Unicode 暦種別がないときに `null` を返せる。[OpenJdkNullCalendarType](../tests/fixtures/OpenJdkNullCalendarType.java) と [ChronologyDefaultsProbe](../tests/fixtures/ChronologyDefaultsProbe.java) を組み合わせ、米国英語の `DateTimeFormatter.withChronology` で確認した。OpenJDK 8・11・17・21・25 のいずれも数値の月（`MM` の `02`）は解析できたが、`EEE` の `Mon`、`MMM` の `Feb`、`G` の `AD`、`a` の `AM` は `NullPointerException` を原因とする `DateTimeParseException` になった。原因例外には 8・11 ではメッセージが付かない。17 では `<parameter1>`、21・25 では `requestID` への参照を示す。`bash tests/compare-runtime.sh --provider-parse` で比較する。
+`Chronology.getCalendarType()` は対応する Unicode 暦種別がないときに `null` を返せる。[OpenJdkNullCalendarType](../tests/fixtures/OpenJdkNullCalendarType.java) と [ChronologyDefaultsProbe](../tests/fixtures/ChronologyDefaultsProbe.java) を組み合わせ、米国英語の `DateTimeFormatter.withChronology` で確認した。OpenJDK 8・11・17・21・25 のいずれも数値の月（`MM` の `02`）は解析できたが、`EEE` の `Mon`、`MMM` の `Feb`、`G` の `AD`、`a` の `AM` は `NullPointerException` を原因とする `DateTimeParseException` になった。原因例外には 8・11 ではメッセージが付かない。17 では `<parameter1>`、21・25 では `requestID` への参照を示す。javawc の文字による解析は全版で 21 以降と同じく `requestID` を示す原因例外を返す。数値だけの解析と書式化時の版別の動作は維持する。`bash tests/compare-runtime.sh --provider-parse` で比較する。
 
 <a id="keytab-hole"></a>
 ## KeyTab の大きな削除済み領域

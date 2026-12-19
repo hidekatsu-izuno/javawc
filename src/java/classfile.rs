@@ -1327,11 +1327,14 @@ impl ClassFile {
         (service, constraints)
     }
 
-    /// Class constants used to bound explicit management interface lookup.
+    /// Resolve class constants as bytecode does, including legacy Jakarta
+    /// aliases and linked names. String constants retain their original text.
     pub(crate) fn referenced_classes(&self) -> impl Iterator<Item = String> + '_ {
-        self.pool.entries.iter().filter_map(|entry| match entry {
-            Constant::Class(index) => self.pool.text_ref(*index).ok().map(Cow::into_owned),
-            _ => None,
+        self.pool.entries.iter().enumerate().filter_map(|(index, entry)| {
+            match entry {
+                Constant::Class(_) => self.pool.class(index as u16).ok(),
+                _ => None,
+            }
         })
     }
 

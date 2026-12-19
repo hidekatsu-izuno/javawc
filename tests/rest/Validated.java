@@ -15,6 +15,10 @@ import jakarta.ws.rs.*;
 @Path("/check")
 @Produces("text/plain")
 public class Validated extends ParentResource implements ChildContract, GenericContract<String> {
+    @QueryParam("limit") @DefaultValue("1") @Min(1) public int limit;
+    @GET @Path("limit")
+    public String injectedLimit() { return Integer.toString(limit); }
+
     private static int calls;
     @GET
     public String query(@NotBlank @QueryParam("name") String name,
@@ -52,6 +56,15 @@ public class Validated extends ParentResource implements ChildContract, GenericC
     public String range(@QueryParam("from") int from, @QueryParam("to") int to) {
         return ++calls+":"+from+"-"+to;
     }
+    public static class Filter {
+        @NotBlank @QueryParam("term") public String term;
+        @Min(1) @DefaultValue("1") @QueryParam("page") public int page;
+    }
+    @GET @Path("filter")
+    public String filter(@Valid @BeanParam Filter filter) {
+        return filter.term + ":" + filter.page;
+    }
+
     public static class Key {
         @Size(min=2) String value;
         public Key(String value) { this.value = value; }
@@ -70,6 +83,8 @@ public class Validated extends ParentResource implements ChildContract, GenericC
 
     @Override @GET @Path("interface")
     public String contract(@QueryParam("q") String value) {return ++calls+":"+value;}
+
+    @Override public String fromGeneric(String value) { return "inherited:"+value; }
 
     @Override @GET @Path("generic")
     public String generic(@QueryParam("q") String value) {return ++calls+":"+value;}
@@ -120,5 +135,10 @@ abstract class ParentResource {
 }
 interface Contract { String contract(@Size(min=2) String value); }
 interface ChildContract extends Contract {}
-interface GenericContract<T> { String generic(@NotNull T value); }
+interface GenericContract<T> {
+    String generic(@NotNull T value);
+
+    @GET @Path("generic-parent")
+    String fromGeneric(@NotNull @QueryParam("q") T value);
+}
 class MissingProperty { @NotNull private String value; }

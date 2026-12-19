@@ -1,5 +1,5 @@
 //! ImageIO stream adapters over WasmGC BufferedImage and the preopened filesystem.
-mod lookup;
+pub(super) mod lookup;
 mod provider;
 mod reader;
 use provider::{FROM_IMAGE, Spec, WRITERS};
@@ -35,6 +35,7 @@ pub(in crate::wasm::bytecode) enum Method {
     WriteImageStream,
     Lookup(&'static str, bool),
     Reader(reader::Op),
+    View(reader::lazy::Op),
     Open,
     Spec(Spec),
     WriterParams,
@@ -88,10 +89,26 @@ impl Method {
         (WriterIterator | ReaderIterator,"next","()Ljava/lang/Object;")=>Self::Iter(true,class==ReaderIterator),
         (CodecReader,"open","(Ljavax/imageio/ImageReader;)V")=>Self::Open,
         (CodecReader,"getFormatName","()Ljava/lang/String;")=>Self::Reader(reader::Op::Name),
+        (CodecReader,"readTile","(III)Ljava/awt/image/BufferedImage;")=>Self::Reader(reader::Op::ReadTile),
+        (CodecReader,"getTileWidth","(I)I")=>Self::Reader(reader::Op::Tile(2)),
+        (CodecReader,"getTileHeight","(I)I")=>Self::Reader(reader::Op::Tile(3)),
+        (CodecReader,"isImageTiled","(I)Z")=>Self::Reader(reader::Op::Tile(4)),
+        (TiffRenderedImage,"getWidth","()I")=>Self::View(reader::lazy::Op::Dimension(3)),
+        (TiffRenderedImage,"getHeight","()I")=>Self::View(reader::lazy::Op::Dimension(4)),
+        (TiffRenderedImage,"getTileWidth","()I")=>Self::View(reader::lazy::Op::Dimension(5)),
+        (TiffRenderedImage,"getTileHeight","()I")=>Self::View(reader::lazy::Op::Dimension(6)),
+        (TiffRenderedImage,"getNumXTiles"|"getNumYTiles","()I")=>Self::View(reader::lazy::Op::Count(name == "getNumYTiles")),
+        (TiffRenderedImage,"getMinX"|"getMinY"|"getMinTileX"|"getMinTileY"|"getTileGridXOffset"|"getTileGridYOffset","()I")=>Self::View(reader::lazy::Op::Zero),
+        (TiffRenderedImage,"getSampleModel","()Ljava/awt/image/SampleModel;")=>Self::View(reader::lazy::Op::Model(false)),
+        (TiffRenderedImage,"getColorModel","()Ljava/awt/image/ColorModel;")=>Self::View(reader::lazy::Op::Model(true)),
+        (TiffRenderedImage,"getTile","(II)Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::Tile),
+        (TiffRenderedImage,"getData","()Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::All),
+        (TiffRenderedImage,"getData","(Ljava/awt/Rectangle;)Ljava/awt/image/Raster;")=>Self::View(reader::lazy::Op::Region),
         (CodecReader,"getWidth","(I)I")=>Self::Reader(reader::Op::Dimension(14)),
         (CodecReader,"getHeight","(I)I")=>Self::Reader(reader::Op::Dimension(15)),
         (CodecReader,"getNumImages","(Z)I")=>Self::Reader(reader::Op::Count),
         (CodecReader,"getDefaultReadParam","()Ljavax/imageio/ImageReadParam;")=>Self::Reader(reader::Op::Params),
+        (CodecReader,"readAsRenderedImage","(ILjavax/imageio/ImageReadParam;)Ljava/awt/image/RenderedImage;")=>Self::Reader(reader::Op::Rendered),
         (CodecReader,"read","(ILjavax/imageio/ImageReadParam;)Ljava/awt/image/BufferedImage;")=>Self::Reader(reader::Op::Read),
         (CodecWriter,"getDefaultWriteParam","()Ljavax/imageio/ImageWriteParam;")=>Self::WriterParams,
         (CodecWriter,"write",WRITE)=>Self::WriterWrite,
@@ -120,6 +137,7 @@ impl Method {
                 | Self::Error(_)
                 | Self::Iter(..)
                 | Self::Reader(_)
+                | Self::View(_)
                 | Self::WriterWrite
                 | Self::WriterParams
         ) {
@@ -137,6 +155,17 @@ impl Method {
         match self {
             Self::Scan => super::super::imagespi::scan(class, linker, code),
             Self::Names(names, reader) => {
+                let getter = if names == NAMES {
+                    "getFormatNames"
+                } else if names == MIME {
+                    "getMIMETypes"
+                } else {
+                    "getFileSuffixes"
+                };
+                let locals = super::super::imagespi::names(class, reader, getter, linker, code)?;
+                if !locals.is_empty() {
+                    return Ok(locals);
+                }
                 let tiff: &[&str] = if linker.classes.target_release() < 9 {
                     &[]
                 } else if names == NAMES {
@@ -153,14 +182,7 @@ impl Method {
                     array_type_index: linker.classes.load("[Ljava/lang/String;")?,
                     array_size: (names.len() + tiff.len()) as u32,
                 });
-                let getter = if names == NAMES {
-                    "getFormatNames"
-                } else if names == MIME {
-                    "getMIMETypes"
-                } else {
-                    "getFileSuffixes"
-                };
-                super::super::imagespi::names(class, reader, getter, linker, code)
+                Ok(vec![])
             }
             Self::CreateStream(input) => {
                 super::super::imagespi::create_stream(class, input, linker, code)
@@ -203,6 +225,7 @@ impl Method {
             Self::ReadImageStream => read(class, false, true, linker, code),
             Self::Spec(op) => provider::spec(op, class, linker, code),
             Self::Lookup(by, read) => lookup::lookup(class, by, read, linker, code),
+            Self::View(op) => reader::lazy::emit(op, class, linker, code),
             Self::Reader(op) => reader::emit(op, class, linker, code),
             Self::Open => reader::open(class, linker, code),
             Self::Iter(next, read) => lookup::iter(class, next, read, linker, code),
@@ -543,6 +566,7 @@ fn read<R: Read + Seek>(
         W::I32Const(0),
         W::ArrayNewDefault(linker.classes.load("[I")?),
         W::Call(linker.import(Import::ImageDecode)),
+        W::LocalSet(SINK),
         W::LocalSet(KIND),
         W::LocalSet(HEIGHT),
         W::LocalSet(WIDTH),
@@ -570,17 +594,7 @@ fn read<R: Read + Seek>(
         W::Return,
         W::End,
     ]);
-    code.extend([
-        W::LocalGet(WIDTH),
-        W::LocalGet(HEIGHT),
-        W::LocalGet(KIND),
-        W::LocalGet(DATA),
-        W::LocalGet(WIDTH),
-        W::I32Const(0),
-        W::RefNull(NULL_REF),
-        W::RefNull(NULL_REF),
-        W::StructNew(linker.builtin_instance(IMAGE)),
-    ]);
+    reader::bands::new_image([WIDTH, HEIGHT, KIND, DATA, SINK, DATA], linker, code)?;
     Ok(vec![
         PAYLOAD,
         ValType::Ref(RefType::EXTERNREF),
@@ -664,15 +678,20 @@ fn write<R: Read + Seek>(
         return provider::write(class, stream, linker, code);
     }
     let image = linker.classes.load_builtin(IMAGE);
+    let custom = linker.custom_rendered_image();
+    let origin = (options && custom).then_some(cache + 1);
     code.extend([
         W::LocalGet(0),
         W::RefTestNonNull(HeapType::Concrete(image)),
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::I32Const(0),
-        W::Return,
-        W::End,
     ]);
+    if custom {
+        writer::rendered::view(out, origin, linker, code)?;
+    } else {
+        code.extend([W::I32Const(0), W::Return]);
+    }
+    code.push(W::End);
     for (slot, method) in [(width, "getWidth"), (height, "getHeight")] {
         code.extend([
             W::LocalGet(0),
@@ -686,6 +705,9 @@ fn write<R: Read + Seek>(
     if options {
         writer::options(out, status, cache, linker, code)?;
         code.push(W::LocalSet(out));
+        if let Some(origin) = origin {
+            writer::rendered::region(out, origin, linker, code)?;
+        }
     }
     let emit_options = |code: &mut Vec<W<'static>>| {
         code.extend([W::LocalGet(out), W::RefCastNullable(ints)]);
@@ -738,6 +760,9 @@ fn write<R: Read + Seek>(
     code.extend([
         W::I32Const(0),
         W::ArrayNewDefault(linker.classes.load("[B")?),
+    ]);
+    image::color_model::indexed::image_table(image, linker, code)?;
+    code.extend([
         W::Call(linker.import(Import::ImagePngSamples)),
         W::LocalSet(status),
         W::LocalSet(out),
@@ -984,6 +1009,7 @@ fn write<R: Read + Seek>(
     } else {
         code.extend([W::I32Const(0), W::ArrayNewDefault(bytes)]);
     }
+    image::color_model::indexed::image_table(image, linker, code)?;
     code.extend([
         W::Call(linker.import(Import::ImageEncode)),
         W::LocalSet(status),
@@ -1021,12 +1047,10 @@ fn write<R: Read + Seek>(
         let flush = virtual_call(output, "flush", "()V", linker)?;
         code.push(W::Block(BlockType::Empty));
         exceptions::open_catch(code);
-        code.extend([
-            W::LocalGet(2),
-            W::LocalGet(out),
-            W::Call(virtual_call(output, "write", "([B)V", linker)?),
-            W::Br(2),
-        ]);
+        // The encoder has finished using width and status. Track the GIF
+        // section across the catch without calling back into a failing stream.
+        writer::gif::write_stream(output, out, width, status, linker, code)?;
+        code.push(W::Br(2));
         exceptions::close_catch(code);
         code.push(W::LocalSet(cache));
         // ImageIO.write flushes caller-owned streams even on failure.
@@ -1041,29 +1065,25 @@ fn write<R: Read + Seek>(
             )),
             W::If(BlockType::Empty),
         ]);
-        for (format, message) in [
-            ("png", "I/O error writing PNG file!"),
-            ("gif", "I/O error writing header!"),
-        ] {
-            code.extend([
-                W::LocalGet(1),
-                literal(format, linker),
-                W::Call(virtual_call(
-                    Builtin::String,
-                    "equalsIgnoreCase",
-                    "(Ljava/lang/String;)Z",
-                    linker,
-                )?),
-                W::If(BlockType::Empty),
-            ]);
-            code.extend(exceptions::new_throwable(
-                linker.exception(IO_ERROR),
-                W::LocalGet(cache),
-                literal(message, linker),
-                true,
-            ));
-            code.extend([W::Throw(exceptions::TAG), W::End]);
-        }
+        writer::gif::wrap_failure(status, cache, linker, code);
+        code.extend([
+            W::LocalGet(1),
+            literal("png", linker),
+            W::Call(virtual_call(
+                Builtin::String,
+                "equalsIgnoreCase",
+                "(Ljava/lang/String;)Z",
+                linker,
+            )?),
+            W::If(BlockType::Empty),
+        ]);
+        code.extend(exceptions::new_throwable(
+            linker.exception(IO_ERROR),
+            W::LocalGet(cache),
+            literal("I/O error writing PNG file!", linker),
+            true,
+        ));
+        code.extend([W::Throw(exceptions::TAG), W::End]);
         code.extend([
             W::End,
             W::LocalGet(cache),
@@ -1124,13 +1144,11 @@ fn write<R: Read + Seek>(
         }
     }
     code.push(W::I32Const(1));
-    Ok(vec![
-        ValType::I32,
-        ValType::I32,
-        PAYLOAD,
-        ValType::I32,
-        PAYLOAD,
-    ])
+    let mut locals = vec![ValType::I32, ValType::I32, PAYLOAD, ValType::I32, PAYLOAD];
+    if origin.is_some() {
+        locals.extend([ValType::I32; 2]);
+    }
+    Ok(locals)
 }
 
 // An input stream supplied by the caller remains open. A URL stream belongs

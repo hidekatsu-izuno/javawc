@@ -30,6 +30,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Reads,
     Reference,
     ToString,
+    Equals,
+    Hash,
 }
 
 impl Method {
@@ -49,6 +51,36 @@ impl Method {
                 code.push(W::Call(
                     linker.module_metadata(super::module_metadata::Kind::Reference),
                 ));
+            }
+            Self::Equals => {
+                // Each module ID selects a single cached module reference.
+                code.extend([
+                    W::LocalGet(1),
+                    W::RefTestNonNull(wasm_encoder::HeapType::Concrete(class)),
+                    W::If(BlockType::Result(ValType::I32)),
+                ]);
+                for slot in [CONFIGURATION, ID] {
+                    field(class, slot, 0, code);
+                    field(class, slot, 1, code);
+                    code.push(if slot == ID { W::I32Eq } else { W::RefEq });
+                }
+                code.extend([W::I32And, W::Else, W::I32Const(0), W::End]);
+            }
+            Self::Hash => {
+                let hash = factory(
+                    Builtin::System,
+                    "identityHashCode",
+                    "(Ljava/lang/Object;)I",
+                    linker,
+                )?;
+                field(class, CONFIGURATION, 0, code);
+                code.push(W::Call(hash));
+                field(class, ID, 0, code);
+                code.extend([
+                    W::Call(linker.module_metadata(super::module_metadata::Kind::Reference)),
+                    W::Call(hash),
+                    W::I32Xor,
+                ]);
             }
             Self::ToString => {
                 let identity = factory(

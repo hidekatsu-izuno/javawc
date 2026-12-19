@@ -44,6 +44,7 @@ const KIND: u32 = 2;
 const PIXELS: u32 = 3;
 const SCANLINE: u32 = 4;
 const PIXEL_BASE: u32 = 5;
+const PALETTE_CONVERT: &str = "(IILjava/awt/image/ColorModel;)I";
 const COLOR: &str = "(II)I";
 const COLORS: &str = "(IIII[III)[I";
 const SET_COLOR: &str = "(III)V";
@@ -100,8 +101,8 @@ impl Method {
         (BufferedImage, "getSubimage", "(IIII)Ljava/awt/image/BufferedImage;") => Self::Subimage,
         (ImageColors, "toLinearGray", CONVERT) => Self::Gray(true),
         (ImageColors, "fromLinearGray", CONVERT) => Self::Gray(false),
-        (ImageColors, "toPalette", CONVERT) => Self::Palette(true),
-        (ImageColors, "fromPalette", CONVERT) => Self::Palette(false),
+        (ImageColors, "toPalette", PALETTE_CONVERT) => Self::Palette(true),
+        (ImageColors, "fromPalette", PALETTE_CONVERT) => Self::Palette(false),
         (ImageColors, "sourceOver", COMPOSITE) => Self::Composite,
         (ImageColors, "paintRectangle", RECTANGLE_ARGS) => Self::Fill,
         (ImageColors, "paintLine", LINE_ARGS) => Self::Line,
@@ -138,22 +139,26 @@ impl Method {
                 return Ok(vec![PAYLOAD]);
             }
             Self::Dimension(KIND) => {
-                code.extend([
-                    W::I32Const(palette::INDEXED),
-                    W::I32Const(0),
-                    W::I32Const(palette::BINARY),
-                ]);
-                read(class, KIND, code);
-                read(class, KIND, code);
-                code.extend([W::I32Const(palette::GRAY2), W::I32GeU, W::Select]);
-                read(class, KIND, code);
-                code.extend([W::I32Const(gray::GRAY_ALPHA8), W::I32GeU, W::Select]);
-                read(class, KIND, code);
-                code.extend([W::I32Const(palette::GRAY_INDEXED), W::I32Eq, W::Select]);
+                raster::model::custom(class, linker, code);
+                public_type(class, 0, code);
+                return Ok(vec![PAYLOAD]);
             }
             Self::Dimension(field) => read(class, field, code),
             Self::Premultiplied => premultiplied(FormatField::image(class), code),
             Self::Transparency => {
+                read(class, color_model::MODEL, code);
+                code.extend([W::RefIsNull, W::I32Eqz, W::If(BlockType::Empty)]);
+                read(class, color_model::MODEL, code);
+                code.extend([
+                    W::Call(virtual_call(
+                        Builtin::Desktop(ColorModel),
+                        "getTransparency",
+                        "()I",
+                        linker,
+                    )?),
+                    W::Return,
+                    W::End,
+                ]);
                 premultiplied(FormatField::image(class), code);
                 for kind in [
                     PACKED_ARGB,
@@ -171,8 +176,7 @@ impl Method {
             Self::Region(write) => return region(class, write, linker, code),
             Self::Subimage => return subimage::emit(class, linker, code),
             Self::Gray(write) => return gray::emit(write, linker, code),
-            Self::Palette(true) => return Ok(palette::encode(code)),
-            Self::Palette(false) => palette::decode(code),
+            Self::Palette(write) => return color_model::indexed::convert(write, linker, code),
             Self::Composite => return Ok(composition::source_over(code)),
             Self::Fill => return fill::emit(class, linker, code),
             Self::Line => return line::emit(class, linker, code),
@@ -180,6 +184,22 @@ impl Method {
         }
         Ok(Vec::new())
     }
+}
+
+// BufferedImage and SampleModel share the same internal storage code.
+fn public_type(class: u32, object: u32, code: &mut Vec<W<'static>>) {
+    code.extend([
+        W::I32Const(palette::INDEXED),
+        W::I32Const(0),
+        W::I32Const(palette::BINARY),
+    ]);
+    read_at(class, object, KIND, code);
+    read_at(class, object, KIND, code);
+    code.extend([W::I32Const(palette::GRAY2), W::I32GeU, W::Select]);
+    read_at(class, object, KIND, code);
+    code.extend([W::I32Const(gray::GRAY_ALPHA8), W::I32GeU, W::Select]);
+    read_at(class, object, KIND, code);
+    code.extend([W::I32Const(palette::GRAY_INDEXED), W::I32Eq, W::Select]);
 }
 
 fn read(class: u32, field_index: u32, code: &mut Vec<W<'static>>) {
@@ -384,6 +404,7 @@ fn pixel<R: Read + Seek>(
 
 #[derive(Clone, Copy)]
 struct Conversions {
+    indexed: u32,
     gray: u32,
     palette: u32,
 }
@@ -399,8 +420,9 @@ fn conversions<R: Read + Seek>(
         (gray::READ, palette::READ)
     };
     Ok(Conversions {
+        indexed: linker.builtin_instance(Builtin::Desktop(IndexColorModel)),
         gray: static_call(class, gray::CONVERSIONS, gray, CONVERT, linker)?,
-        palette: static_call(class, gray::CONVERSIONS, palette, CONVERT, linker)?,
+        palette: static_call(class, gray::CONVERSIONS, palette, PALETTE_CONVERT, linker)?,
     })
 }
 
@@ -501,6 +523,11 @@ fn components(
         W::LocalGet(color),
     ]);
     format.read(code);
+    if format.index == KIND {
+        read(format.class, color_model::MODEL, code);
+    } else {
+        code.push(W::LocalGet(0));
+    }
     code.extend([W::Call(conversions.palette), W::Else, W::LocalGet(color)]);
     format.read(code);
     code.extend([W::Call(conversions.gray), W::End, W::Else]);
@@ -544,9 +571,10 @@ fn components(
         code.push(W::I32And);
         format.read(code);
         code.extend([
-            W::I32Const(gray::GRAY_ALPHA8),
+            // Palette conversions already returned the full ARGB value.
+            W::I32Const(palette::BINARY),
             W::I32Sub,
-            W::I32Const(2),
+            W::I32Const(palette::GRAY_INDEXED - palette::BINARY + 1),
             W::I32GeU,
             W::I32And,
             W::I32Const(0xff000000u32 as i32),

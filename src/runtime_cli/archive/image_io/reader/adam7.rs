@@ -37,16 +37,28 @@ pub(super) fn read<T>(
     x: &Axis,
     y: &Axis,
     selection: Option<&[i32; 12]>,
+    palette: &mut indexed::Output,
 ) -> Result<ResultImage> {
     let failed = || (template, 0, 0, 0, 0, -1);
     let existing = options[10] > 0;
     let target = options[12];
-    let (mut reader, layout) = if let Some((reader, kind)) = Samples::reader(
+    let (mut reader, layout) = if let Some((reader, kind, colors)) = Samples::reader(
         &src.data,
         existing,
-        gray_png::Layout::use_key(src.legacy_png, target),
+        gray_png::Layout::use_key(src.java8, target),
+        palette.enabled(),
     ) {
-        (reader, Some(kind))
+        let mut layout = kind;
+        if !existing {
+            let Some(output) = src.sample_destination(layout.kind, &colors, target) else {
+                return Ok(failed());
+            };
+            layout.kind = output;
+            if target == 0 {
+                palette.set(c, template, &colors)?;
+            }
+        }
+        (reader, Some(layout))
     } else {
         let mut decoder = png::Decoder::new(std::io::Cursor::new(src.data.as_slice()));
         if selection.is_none() && src.data[25] != 0 {
@@ -80,9 +92,6 @@ pub(super) fn read<T>(
         if existing && !gray.accepts(target) {
             return Ok((template, 0, 0, 0, 0, -2));
         }
-        if !existing && target != 0 && target != kind {
-            return Ok(failed());
-        }
         kind
     } else if src.data[24] == 8 && matches!(src.data[25], 2 | 6) {
         match src.png_destination(info.trns.is_some(), existing, target) {
@@ -100,7 +109,7 @@ pub(super) fn read<T>(
         (x.dst + x.count, y.dst + y.count)
     };
     let mapping = if let Some(extra) = selection {
-        match bands::Mapping::new(info, kind, extra, src.legacy_png) {
+        match bands::Mapping::new(info, kind, extra, src.java8) {
             Ok(mapping) => Some(mapping),
             Err(status) => return Ok((template, 0, 0, 0, 0, status)),
         }

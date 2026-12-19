@@ -59,6 +59,16 @@ pub(in crate::wasm::bytecode::bean_validation) fn create<R: Read + Seek>(
         c.push(W::StructNewDefault(l.builtin_instance(B(DefaultServices))));
     }
     c.push(W::RefNull(NULL_REF));
+    if kind == ConfigurationImpl {
+        // Programmatic properties, mapping streams and traversable resolver.
+        c.extend([
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+            W::RefNull(NULL_REF),
+        ]);
+    } else {
+        c.push(W::RefNull(NULL_REF)); // validator context traversal override
+    }
     c.push(W::StructNew(l.builtin_instance(B(kind))));
     Ok(())
 }
@@ -203,6 +213,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn snapshot<R: Read + Seek>(
         field(class, 5, 0, c);
         field(class, 6, 0, c);
         c.push(W::I32Const(0)); // XML mappings enabled by xml::apply
+        field(class, 9, 0, c);
         c.push(W::StructNew(factory));
         if l.classes.has_validation_xml() {
             c.push(W::LocalSet(1));
@@ -226,6 +237,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn snapshot<R: Read + Seek>(
         inherit(4, 5, c);
         c.push(W::LocalGet(1));
         inherit(5, 8, c);
+        inherit(6, 10, c);
         c.push(W::StructNew(l.builtin_instance(B(Engine))));
     }
     Ok(vec![PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32])

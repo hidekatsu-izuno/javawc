@@ -255,7 +255,7 @@ and WASI HTTP component deployments support this setting.
 
 ### Serve an AWT application or Applet
 
-The experimental browser display takes a plain JAR. To build the six
+The experimental browser display takes a plain JAR. To build the ten
 examples from this checkout, use a JDK that supports `--release 8`.
 
 ```sh
@@ -290,6 +290,29 @@ and select **Show tools** in **Editor** to reopen it.
 For a CardLayout with a scrollable document, compile
 `--main-class=demo.BrowserCards`. Select **Next** and **Back** to change
 cards. **Jump** selects the document by name and sets its scroll position.
+
+Try the GridBagLayout form with `--main-class=demo.BrowserGridBag`.
+Enter a name and select **Resize**. The second column receives twice as
+much of the extra width as the first, and the button moves to the left.
+
+In `--main-class=demo.BrowserDirection`, select **Switch** to alternate
+between a narrow left-to-right form and a wider right-to-left form.
+The **Start** label follows the writing direction. **West** stays on the left.
+After each switch, the frame title shows the previous grid’s first cell
+size, origin and leftmost column index, followed by the position and size
+of **Alpha**. The Java listener reads these values before resizing the frame.
+
+In `--main-class=demo.BrowserComponentEvents`, the first layout produces
+**size move**. Select **Change** repeatedly to resize and move the text
+field, hide it, show it and finally remove its component listener.
+
+In `--main-class=demo.BrowserFocus`, press Tab to move from **First**
+to **Last**. The **Skip** field has `setFocusable(false)`. Select **Move**
+to move **First** into another panel and return focus to it. The log
+shows additions (+) and removals (-) for the left (L) and right (R) panels.
+After the move, a Java focus traversal policy keeps Tab moving from
+**First** to **Last** to **Move**. Shift+Tab reverses this order.
+Select **Move** again to restore browser navigation.
 
 For an Applet, use its class in place of a main method.
 
@@ -489,13 +512,13 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| **Java SE 25 total** | 2,802/3,120 | 23,530/27,569 | 4,501/5,429 | 158/158 packages have at least one matching type. |
-| **Jakarta total** | 653/905 | 2,891/4,797 | 304/543 | 52/63 packages have at least one matching type. |
+| **Java SE 25 total** | 2,811/3,120 | 23,633/27,569 | 4,505/5,429 | 158/158 packages have at least one matching type. |
+| **Jakarta total** | 778/905 | 3,580/4,797 | 395/543 | 61/63 packages have at least one matching type. |
 | `jakarta.annotation` | 9/9 | 14/14 | 2/2 | Lifecycle callbacks run in the embedded container. |
 | `jakarta.annotation.security` | 5/5 | 3/3 | — | Role checks use the deployment's configured realm. |
 | `jakarta.annotation.sql` | 2/2 | 19/19 | — |  |
 | `jakarta.decorator` | 2/2 | — | — | Concrete decorators on CDI interface injection sites. Injection and `BeanManager.resolveDecorators` share priority and `beans.xml` ordering. |
-| `jakarta.el` | 32/36 | 188/227 | — | Contexts, imports, bean names and properties, static fields, listeners, lambda expressions, type converters, method metadata, exceptions, and array, list, map, Optional, record, resource bundle and composite resolvers. JSP compilation folds constant expressions. Standalone ELProcessor evaluation remains pending. |
+| `jakarta.el` | 33/36 | 195/227 | — | Contexts, imports, bean names and properties, static fields, listeners, lambda expressions, type converters, method metadata, exceptions, and array, list, map, Optional, record, resource bundle and composite resolvers. JSP compilation folds constant expressions. The runtime factory supports type coercion and object literals. Dynamic parsing and standalone ELProcessor evaluation remain pending. |
 | `jakarta.enterprise.context` | 22/22 | 38/38 | 17/17 | WAR conversations are isolated by HTTP session and retained across async dispatch. |
 | `jakarta.enterprise.context.control` | 2/2 | 2/2 | — | Manual activation tracks the Java thread and owning controller. |
 | `jakarta.enterprise.context.spi` | 4/4 | 9/9 | — | WAR contexts share storage and destruction callbacks with injected proxies. Portable extensions register contexts with `AfterBeanDiscovery.addContext`. Managed beans and producers use the active custom pseudo-scope at injection or lookup. Custom normal-scope proxies select the active context on each method call. Explicit proxy destruction delegates to `AlterableContext`. Custom passivating scopes check managed beans, dependencies and producer results. Object streams reconnect normal-scope client proxies within a deployment. Automatic context persistence remains unsupported. Application-defined `Contextual` keys use Java equality or a passivation ID. Manager-created contexts release dependents obtained via `getInjectableReference`, including lazy provider lookups. |
@@ -519,30 +542,39 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `jakarta.security.auth.message.callback` | 14/14 | 42/42 | — | Key and certificate callbacks retain Java object identity. Caller and group principal callbacks share the JAAS subject. Password validation copies the input and clears the stored array in place. |
 | `jakarta.security.auth.message.config` | 9/9 | 28/28 | 1/1 | An explicit factory takes precedence over the Java security property. Application factories own registrations and listener notifications. |
 | `jakarta.security.auth.message.module` | 2/2 | 4/4 | — | Applications can invoke their own client and server modules. Servlet container dispatch is pending. |
-| `jakarta.servlet` | 45/45 | 378/378 | 36/36 | Embedded Servlet 6.1 container for core Wasm and WASI HTTP. Static files and context lookups share 1,021 default MIME mappings. JSP pages compile at build time with EL collection literals, assignments, immediate and stored lambdas, JSTL `c:out`, nested `c:if` and `c:choose`, and 16 JSTL functions, including array joins and collection lengths. Scriptlets and custom tags remain unsupported. |
+| `jakarta.servlet` | 45/45 | 378/378 | 36/36 | Embedded Servlet 6.1 container for core Wasm and WASI HTTP. Static files and context lookups share 1,021 default MIME mappings. JSP pages compile at build time with EL collection literals, assignments, immediate and stored lambdas, JSTL `c:out`, nested `c:if` and `c:choose`, and 16 JSTL functions, including array joins and collection lengths. Scriptlets and custom tags have partial support. |
 | `jakarta.servlet.annotation` | 11/11 | 43/43 | 4/4 | Deployment annotations are scanned at compile time. |
 | `jakarta.servlet.descriptor` | 3/3 | 17/17 | — |  |
 | `jakarta.servlet.http` | 22/22 | 224/224 | 55/55 | The host manages sessions and HTTP transport. TLS uses OpenSSL. WARs support [Tomcat context settings](docs/COMPATIBILITY.md#tomcat-context-settings) for redirects and session cookies. |
-| `jakarta.servlet.jsp` | 5/12 | 19/94 | 0/18 | Classic JSP pages are translated at build time. |
-| `jakarta.servlet.jsp.jstl.core` | 1/8 | 8/70 | 0/21 |  |
-| `jakarta.servlet.jsp.jstl.fmt` | 1/2 | 5/10 | — |  |
-| `jakarta.servlet.jsp.jstl.sql` | 2/3 | 8/9 | — |  |
+| `jakarta.servlet.jsp` | 12/12 | 94/94 | 18/18 | JSP pages compile at build time. The runtime provides a per-deployment factory, scoped page contexts and UTF-16 output buffers. [JSP runtime limits](docs/COMPATIBILITY.md#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.el` | 4/4 | 24/24 | — | Generated pages share live implicit maps with custom tags. [Resolver limits](docs/COMPATIBILITY.md#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.jstl.core` | 8/8 | 70/70 | 21/21 | Deferred loop values delegate indexed access to EL and retain cursors for iteration. |
+| `jakarta.servlet.jsp.jstl.fmt` | 2/2 | 10/10 | — | LocaleSupport uses resource bundles from the deployment. |
+| `jakarta.servlet.jsp.jstl.sql` | 3/3 | 9/9 | — |  |
+| `jakarta.servlet.jsp.jstl.tlv` | 2/2 | 6/6 | — | Both validators read PageData through StAX. [Translation limits](docs/COMPATIBILITY.md#jsp-runtime-factory) |
+| `jakarta.servlet.jsp.tagext` | 26/26 | 160/160 | 28/28 | Generated pages supply per-site JSP IDs. Tag metadata supports application validation callbacks. [Coverage and limits](docs/COMPATIBILITY.md#jsp-runtime-factory) |
 | `jakarta.transaction` | 19/19 | 56/56 | 17/17 | JNDI and CDI access, timeouts, synchronization and one-phase commit for one XA resource. No distributed recovery or CDI transaction interceptor. |
-| `jakarta.validation` | 50/52 | 175/185 | 11/11 | [Built-in bean validation](docs/COMPATIBILITY.md#jakarta-validation) for classes, fields, getters, groups, nested beans, container elements and composed or custom constraints. Supports CDI injection, automatic REST checks, XML bootstrap settings and configuration of clocks, message interpolators, value extractors, parameter names and factories for custom constraint validators. Partial coverage. |
-| `jakarta.validation.bootstrap` | 1/2 | 1/4 | — | `GenericBootstrap.configure()` selects the built-in provider. |
+| `jakarta.validation` | 52/52 | 185/185 | 11/11 | [Built-in bean validation](docs/COMPATIBILITY.md#jakarta-validation) for classes, fields, getters, groups, nested beans, container elements and composed or custom constraints. Supports CDI injection, automatic REST checks, XML bootstrap settings and configuration of clocks, message interpolators, value extractors, parameter names and factories for custom constraint validators. Partial coverage. |
+| `jakarta.validation.bootstrap` | 2/2 | 4/4 | — | Application resolvers and archive providers take precedence over the built-in provider. |
 | `jakarta.validation.constraints` | 45/45 | 105/105 | 7/7 | Standard annotations and repeatable containers. |
 | `jakarta.validation.constraintvalidation` | 2/2 | 3/3 | 2/2 |  |
 | `jakarta.validation.executable` | 3/3 | 7/7 | 6/6 | [Explicit method and constructor validation](docs/COMPATIBILITY.md#jakarta-validation). REST routes invoke validation automatically. Ordinary CDI method interception remains unsupported. |
 | `jakarta.validation.groups` | 3/3 | 3/3 | — | Group conversion metadata. |
 | `jakarta.validation.metadata` | 18/18 | 53/53 | 7/7 | [Constraint searches and executable metadata](docs/COMPATIBILITY.md#jakarta-validation). Partial behavior. |
+| `jakarta.validation.spi` | 3/3 | 14/14 | — | [Provider selection](docs/COMPATIBILITY.md#jakarta-validation) uses the deployment service loader. |
 | `jakarta.validation.valueextraction` | 9/9 | 14/14 | — | Built-in extractors, unwrapping and custom extractors registered via services, `Configuration` or `ValidatorContext`. Partial coverage. |
 | `jakarta.websocket` | 42/42 | 144/144 | 16/16 | Client configuration, close codes, send results and provider lookup. Connections require an application provider. |
 | `jakarta.websocket.server` | 8/8 | 37/37 | 4/4 | Endpoint configuration, negotiation and instantiation. HTTP upgrade and frame dispatch are pending. |
-| `jakarta.ws.rs` | 24/45 | 15/179 | 9/25 | Runtime annotations, HTTP method constants and RuntimeType. [WAR dispatch](docs/COMPATIBILITY.md#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports fixed paths and one trailing variable. Binds path, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Handles string, byte array and JSON-P bodies. Validates constrained resources, arguments and return values. |
+| `jakarta.ws.rs` | 24/45 | 15/179 | 9/25 | Runtime annotations, HTTP method constants and RuntimeType. [WAR dispatch](docs/COMPATIBILITY.md#rest-resource-dispatch) selects methods by `@Consumes` and `@Produces` for the same path and verb. Supports fixed paths and one trailing variable. Discovers inherited and default methods. Resolves REST annotations across overrides, including generic and covariant bridges. Binds path, query, header, cookie and URL-encoded form values to strings, primitives, boxed types, enums and classes with string factories or constructors. Injects resource and nested `@BeanParam` values through public constructors, fields and setters. Handles string, byte array and JSON-P bodies. Validates constrained resources, arguments and return values. |
 | `jakarta.ws.rs.container` | 2/13 | 0/83 | 0/1 | PreMatching and Suspended annotations only. |
 | `jakarta.ws.rs.core` | 1/42 | 0/452 | 0/127 | Context annotation only. |
 | `jakarta.ws.rs.ext` | 1/16 | 0/54 | 0/1 | Provider annotation only. |
-| `jakarta.xml.bind.annotation` | 10/40 | 10/67 | 0/10 | Selected runtime annotations and defaults. Object binding is pending. |
+| `jakarta.xml.bind` | 25/30 | 199/252 | 14/14 | Class-based contexts use StAX for fields, JavaBeans properties, [nested objects and repeated elements](docs/COMPATIBILITY.md#jakarta-xml-binding). Legacy `javax.xml.bind` references map to the same runtime. |
+| `jakarta.xml.bind.annotation` | 40/40 | 67/67 | 10/10 | The compiler reads package defaults from `package-info.class` for namespaces, access and ordering. Typed choices and `xsi:type` use context-specific mappings. |
+| `jakarta.xml.bind.annotation.adapters` | 7/7 | 17/17 | — | The compiler resolves field, package and type annotations and follows generic adapter superclasses. |
+| `jakarta.xml.bind.attachment` | 2/2 | 9/9 | — | Application callbacks provide attachments. The runtime includes a minimal object-backed DataHandler for JAXB. |
+| `jakarta.xml.bind.helpers` | 5/8 | 35/99 | — | Validation events and locators use runtime objects. |
+| `jakarta.xml.bind.util` | 1/3 | 5/10 | — | ValidationEventCollector. |
 | `java.applet` | 4/5 | 45/48 | — | Applet construction throws HeadlessException in headless mode. AudioClip playback is silent. AccessibleApplet is unavailable. |
 | `java.awt` | 19/54 | 180/586 | 99/385 | Counts cover the headless runtime. `skia-rs` rasterizes transformed paths and glyphs. Image sampling uses the inverse transform. Clipping supports multiple contours and Bézier curves. |
 | `java.awt.color` | 2/7 | 9/45 | 0/152 |  |
@@ -563,12 +595,12 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `java.lang.constant` | 10/12 | 78/91 | 77/77 | All 64 Java 25 ConstantDescs fields, both bootstrap factories, DynamicCallSiteDesc resolution and MethodHandleDesc.asType are available. |
 | `java.lang.foreign` | 25/25 | 244/244 | 17/17 | WasmGC shares seven primitive array types with heap segments and backs direct buffers and arenas. File-backed segments share NIO mappings up to `Integer.MAX_VALUE` bytes. Address loads use the storing scope. `reinterpret` can resolve live explicit and global arena allocations by guest address. Layout VarHandles use the same guest bounds and scope checks. The linker models a 64-bit guest ABI and composes guest symbol lookups. Native calls and GC-triggered cleanup remain unsupported. |
 | `java.lang.instrument` | 6/6 | 28/28 | — | Packaged agent startup, guest class enumeration and transformer registration. No bytecode rewriting. |
-| `java.lang.invoke` | 21/25 | 255/279 | 49/52 | Method handles and dynamic linkage are partial. `findSpecial` supports named and hidden runtime-defined callers with separate Wasm entry points for non-virtual calls. |
-| `java.lang.management` | 16/20 | 135/159 | 9/13 | Compilation counters include Wasmtime compilation. |
-| `java.lang.module` | 17/19 | 91/136 | 12/12 |  |
+| `java.lang.invoke` | 22/25 | 259/279 | 49/52 | Method handles and dynamic linkage are partial. `findSpecial` supports named and hidden runtime-defined callers with separate Wasm entry points for non-virtual calls. |
+| `java.lang.management` | 20/20 | 159/159 | 13/13 | Compilation counters include Wasmtime compilation. BufferPoolMXBean estimates accumulate direct and mapped allocations because WasmGC does not report reclamation. |
+| `java.lang.module` | 19/19 | 125/136 | 12/12 | Module descriptor construction uses runtime metadata. Service binding during resolution remains partial. |
 | `java.lang.ref` | 7/7 | 22/22 | — |  |
-| `java.lang.reflect` | 33/34 | 234/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
-| `java.lang.runtime` | 1/3 | 21/24 | — |  |
+| `java.lang.reflect` | 34/34 | 273/273 | 73/73 | Reflection uses linked metadata and virtual classfiles. Dynamic lookup is partial. |
+| `java.lang.runtime` | 2/3 | 23/24 | — | Record ObjectMethods bootstrap sites are lowered during compilation. Direct ObjectMethods calls remain unsupported. |
 | `java.math` | 4/4 | 147/147 | 28/28 | Rust uses OpenSSL BIGNUM for integer and decimal arithmetic and primality checks. Random generation calls the supplied Java `Random`. `parallelMultiply` uses the same multiplication path as `multiply`. |
 | `java.net` | 66/66 | 667/667 | 98/98 | Address literals are parsed without DNS. Reachability uses host ICMP with a TCP echo fallback. IPv6 scopes retain interface names and explicit numeric zero. DatagramSocket uses the WASI UDP provider and native Linux sockets for multicast. Custom SocketImpl and DatagramSocketImpl callbacks run in Wasm. TLS layering requires a native TCP socket. Socket.bind reserves a host TCP socket before connect. Socket(Proxy) supports direct, SOCKS and HTTP CONNECT routes. A null bind address uses the IPv4 wildcard. IDN uses ICU4X and Punycode. JAR connections expose entry certificates after verification. HTTP connections capture the redirect default when opened. URL connections support explicit HTTP and SOCKS5 proxies with SOCKS4 fallback for IPv4. The guest account defaults to `javawc` and can be set with `-Duser.name`. Basic proxy authentication is disabled by default for CONNECT. ResponseCache registration is available, automatic URLConnection caching is pending. UnixDomainSocketAddress retains a guest Path. Unix socket channels are pending. |
 | `java.net.http` | 22/22 | 162/162 | 7/7 | WASI HTTP 0.2 with a native HTTP/2 transport and OpenSSL for TLS. Header lookups use binary search over cached, case-insensitively sorted names. New HTTPS connections apply Java algorithm constraints, including EC, finite-field DH and RSA-PSS parameters, before session lookup. |
@@ -703,21 +735,12 @@ an archive. Java SE packages such as `javax.crypto` retain their original names.
 | `org.xml.sax.helpers` | 10/10 | 160/160 | 2/2 | Rust namespace contexts, mutable attributes and locators, reader discovery and filter chains. |
 
 <details>
-<summary>Packages with no matching declarations (11)</summary>
+<summary>Packages with no matching declarations (2)</summary>
 
 | Package | Types | Methods + constructors | Fields | Runtime notes |
 |---|---:|---:|---:|---|
-| `jakarta.servlet.jsp.el` | 0/4 | 0/24 | — |  |
-| `jakarta.servlet.jsp.jstl.tlv` | 0/2 | 0/6 | — |  |
-| `jakarta.servlet.jsp.tagext` | 0/26 | 0/160 | 0/28 |  |
-| `jakarta.validation.spi` | 0/3 | 0/14 | — |  |
 | `jakarta.ws.rs.client` | 0/17 | 0/261 | 0/1 |  |
 | `jakarta.ws.rs.sse` | 0/9 | 0/49 | 0/2 |  |
-| `jakarta.xml.bind` | 0/30 | 0/252 | 0/14 |  |
-| `jakarta.xml.bind.annotation.adapters` | 0/7 | 0/17 | — |  |
-| `jakarta.xml.bind.attachment` | 0/2 | 0/9 | — |  |
-| `jakarta.xml.bind.helpers` | 0/8 | 0/99 | — |  |
-| `jakarta.xml.bind.util` | 0/3 | 0/10 | — |  |
 
 </details>
 

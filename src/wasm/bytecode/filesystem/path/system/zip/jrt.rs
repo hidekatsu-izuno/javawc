@@ -1,12 +1,14 @@
 //! Read-only JRT paths backed by the application's virtual platform resources.
 //! Never resolve a JRT name against the host filesystem or an external JDK.
 mod packages;
+mod view;
 use super::*;
 use crate::wasm::bytecode::filesystem::path::{access, basic};
 use access::CHECK;
-use basic::{QUERY, TIME};
+use basic::{QUERY, TIME, VIEW};
 use directory::OPEN_DIR;
 use packages::QUERY_PACKAGES;
+pub(super) use view::real_path;
 
 const SYSTEM: Builtin = Builtin::NioPath(JrtSystem);
 const PROVIDER_TYPE: Builtin = Builtin::NioPath(JrtProvider);
@@ -37,6 +39,14 @@ pub(in crate::wasm::bytecode) enum Operation {
     Link,
     Same,
     Packages,
+    View,
+    ViewRead,
+    SetTimes,
+    Named(bool),
+    Stores,
+    Store,
+    Supports(bool),
+    StoreView,
     Time,
     Key,
 }
@@ -53,6 +63,15 @@ impl Operation {
         (JrtProvider,"newByteChannel",OPEN)=>Self::Channel,
         (JrtProvider,"checkAccess",CHECK)=>Self::Check,
         (JrtProvider,"readAttributes",QUERY)=>Self::Query,
+        (JrtProvider,"readAttributes","(Ljava/nio/file/Path;Ljava/lang/String;[Ljava/nio/file/LinkOption;)Ljava/util/Map;")=>Self::Named(false),
+        (JrtProvider,"setAttribute","(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V")=>Self::Named(true),
+        (JrtProvider,"getFileAttributeView",VIEW)=>Self::View,
+        (JrtView,"readAttributes","()Ljava/nio/file/attribute/BasicFileAttributes;")=>Self::ViewRead,
+        (JrtView,"setTimes","(Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;Ljava/nio/file/attribute/FileTime;)V")=>Self::SetTimes,
+        (JrtSystem,"getFileStores",ITERABLE)=>Self::Stores,
+        (JrtProvider,"getFileStore","(Ljava/nio/file/Path;)Ljava/nio/file/FileStore;")=>Self::Store,
+        (JrtStore,"supportsFileAttributeView","(Ljava/lang/Class;)Z"|"(Ljava/lang/String;)Z")=>Self::Supports(descriptor=="(Ljava/lang/Class;)Z"),
+        (JrtStore,"getFileStoreAttributeView","(Ljava/lang/Class;)Ljava/nio/file/attribute/FileStoreAttributeView;")=>Self::StoreView,
         (JrtSystem,"close","()V")=>Self::Close,
         (JrtSystem,"provider",PROVIDER)=>Self::Provider,
         (JrtSystem,"isOpen",BOOL)=>Self::IsOpen,
@@ -72,6 +91,14 @@ impl Operation {
     ) -> Result<Vec<ValType>> {
         let fs = l.builtin_instance(SYSTEM);
         match self {
+            Self::View
+            | Self::ViewRead
+            | Self::Named(_)
+            | Self::Store
+            | Self::Stores
+            | Self::Supports(_)
+            | Self::StoreView => return view::emit(self, l, c),
+            Self::SetTimes => throw(Builtin::ReadOnlyFileSystemException, l, c),
             Self::Same => return path::same(PATH_TYPE, l, c),
             Self::Packages => return packages::index(l, c),
             Self::Lookup(path, create) => return lookup(path, create, l, c),
@@ -107,9 +134,39 @@ impl Operation {
             }
             Self::Directory(dir) => {
                 field(l.builtin_instance(ATTR), 1, 0, c);
-                c.extend([W::I32Const(dir), W::I32Eq]);
+                // JRT counts a non-followed module link as both regular and symbolic.
+                if dir == 0 {
+                    c.extend([W::I32Const(1), W::I32Ne]);
+                } else {
+                    c.extend([W::I32Const(dir), W::I32Eq]);
+                }
             }
-            Self::Key => field(l.builtin_instance(ATTR), 2, 0, c),
+            Self::Key => {
+                let attr = l.builtin_instance(ATTR);
+                field(attr, 1, 0, c);
+                c.extend([
+                    W::I32Const(2),
+                    W::I32Eq,
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::Call(concat::word("/modules", l)),
+                ]);
+                field(attr, 2, 0, c);
+                field(attr, 2, 0, c);
+                c.extend([
+                    W::I32Const(47),
+                    W::Call(virtual_call(Builtin::String, "lastIndexOf", "(I)I", l)?),
+                    W::Call(virtual_call(
+                        Builtin::String,
+                        "substring",
+                        "(I)Ljava/lang/String;",
+                        l,
+                    )?),
+                    W::Call(l.concatenate_strings(2)),
+                    W::Else,
+                ]);
+                field(attr, 2, 0, c);
+                c.push(W::End);
+            }
             Self::Time => c.extend([
                 W::I64Const(0),
                 W::Call(static_call(
@@ -355,6 +412,7 @@ fn access<R: Read + Seek>(
         channel::require_read_only(l, c)?;
     }
     if matches!(op, Operation::Query) {
+        crate::wasm::bytecode::filesystem::path::attributes::follows(3, 12, 13, l, c)?;
         let attr = l
             .classes
             .load_builtin(Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes)));

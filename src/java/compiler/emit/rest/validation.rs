@@ -92,7 +92,7 @@ impl Checks {
             self.fields
                 .push(field(&name, METHOD, PRIVATE | STATIC | FINAL));
             let init = &mut self.init;
-            init.indexed(0x13, pool.class(&endpoint.class)?, 0, 1)?;
+            init.indexed(0x13, pool.class(&endpoint.resource.class)?, 0, 1)?;
             literal(pool, init, &endpoint.name)?;
             init.indexed(0x13, pool.integer(v.types.len() as i32)?, 0, 1)?;
             init.indexed(0xbd, pool.class(CLASS)?, 1, 1)?;
@@ -134,7 +134,9 @@ impl Checks {
         let receiver = *next;
         *next += 1;
         code.local(0x3a, receiver, 1, 0)?;
-        locals.push(VerificationType::Object(pool.class(&endpoint.class)?));
+        locals.push(VerificationType::Object(
+            pool.class(&endpoint.resource.class)?,
+        ));
         Ok(Some(Bound {
             validator,
             method,

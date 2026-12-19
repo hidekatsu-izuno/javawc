@@ -18,6 +18,7 @@ use crate::wasm::bytecode::{
 
 use super::Class;
 mod controller;
+mod finder;
 
 pub(in crate::wasm::bytecode) const BOOT: u32 = 0;
 const MODULES: u32 = 1;
@@ -50,6 +51,9 @@ pub(in crate::wasm::bytecode) enum Method {
     Abstract,
     Define { associated: bool, mapping: bool },
     Resolve(bool),
+    Compose,
+    FindComposed,
+    AllComposed,
     Finder,
     FindEmpty,
     AllEmpty,
@@ -110,6 +114,9 @@ impl Method {
             Self::Resolve(associated) => return controller::resolve(associated, linker, code),
             Self::Controlled => field(class, 0, 0, code),
             Self::Change(_) | Self::EnableNative => controller::change(self, class, linker, code)?,
+            Self::Compose => return finder::compose(class, linker, code),
+            Self::FindComposed => return finder::find(class, linker, code),
+            Self::AllComposed => return finder::all(class, linker, code),
             Self::Finder | Self::FindEmpty | Self::AllEmpty => {
                 controller::finder(self, linker, code)?
             }

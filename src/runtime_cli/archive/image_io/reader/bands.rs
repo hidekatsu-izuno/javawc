@@ -132,6 +132,18 @@ impl Mapping {
         }))
     }
 
+    // A 24-bit BMP sample is already in the same 0x00RRGGBB representation
+    // as the destination. Mapping::bmp has validated the three byte indices.
+    pub fn transfer_bmp(&self, sample: i32, old: i32) -> i32 {
+        let mut result = old as u32;
+        for i in 0..self.count {
+            let (shift, mask) = self.output[i];
+            let byte = (sample as u32 >> (16 - 8 * self.source[i])) & mask;
+            result = (result & !(mask << shift)) | (byte << shift);
+        }
+        result as i32
+    }
+
     pub fn gray_input(&mut self, kind: i32) {
         self.input = 1;
         self.depth = if kind == 11 {

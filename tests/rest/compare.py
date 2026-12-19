@@ -42,6 +42,39 @@ contract = [
     (("GET", "/api/books/choice", {"Accept": "text/html;q=0"}, 406), None),
 ]
 requests = [
+    ("GET", "/api/injected/9", {}, 200),
+    ("GET", "/api/injected/9000000000?page=4&lang=ja&extra=abc", {"X-Version": "7", "X-Tag": "book", "Cookie": "user=Sam"}, 200),
+    ("GET", "/api/injected/10", {}, 200),
+    ("GET", "/api/injected/bad", {}, 404),
+    ("GET", "/api/injected/2?page=bad", {}, 404),
+    ("GET", "/api/injected/3", {"X-Version": "bad"}, 400),
+    ("POST", "/api/submit", form, 200, b"name=book&count=3"),
+    ("POST", "/api/submit", form, 400, b"count=bad"),
+    ("GET", "/api/books/bean/42", {}, 200),
+    ("GET", "/api/books/bean/9876543210?page=3&q=red%20fox&tag=blue", {"Cookie": "user=Bob", "X-Version": "9000000000"}, 200),
+    ("GET", "/api/books/bean/1?page=bad", {}, 404),
+    ("GET", "/api/books/bean/bad", {}, 404),
+    ("GET", "/api/books/bean/8", {"X-Version": "bad"}, 400),
+    ("POST", "/api/books/bean/form?name=query", form, 200, b"name=first&count=7"),
+    ("POST", "/api/books/bean/form", form, 200, b"name=second"),
+    ("POST", "/api/books/bean/form", form, 400, b"count=bad"),
+    ("GET", "/api/books/parent/123", {}, 200),
+    ("GET", "/api/books/parent/bad", {}, 404),
+    ("GET", "/api/books/current/edition", {}, 200),
+    ("GET", "/api/books/previous/edition", {}, 404),
+    ("GET", "/api/books/inherited/default", {}, 200),
+    ("GET", "/api/books/inherited/default", {"X-Label": "blue"}, 200),
+    ("GET", "/api/books/inherited/summary", {}, 200),
+    ("GET", "/api/books/inherited/find", {}, 200),
+    ("GET", "/api/books/inherited/find?code=abc", {}, 200),
+    ("GET", "/api/books/lookup/42", {}, 200),
+    ("GET", "/api/books/lookup/7?lang=ja", {}, 200),
+    ("GET", "/api/books/lookup/bad", {}, 404),
+    ("POST", "/api/books/inherited/publish", {"Content-Type": "text/plain", "X-Editor": "Ana"}, 200, b"title"),
+    ("POST", "/api/books/inherited/publish", {"Content-Type": "application/json"}, 415, b"{}"),
+    ("GET", "/api/books/new/location?key=now&old=then", {}, 200),
+    ("GET", "/api/books/old/location", {}, 404),
+    ("GET", "/api/books/hidden/location?replacement=test", {}, 404),
     ("GET", "/api/books/label/test", {}, 200),
     ("GET", "/api/books/label/invalid", {}, 404),
     ("GET", "/api/books/uuid/ABCDEF00-1234-4321-98AB-CDEF12345678", {}, 200),
@@ -168,6 +201,7 @@ def probe(command, cases):
                 proc.wait()
 
 
+resource = "example.Validated" if modules[0].startswith("--validation") else "example.Books"
 validation = modules[:1] == ["--validation"]
 if validation:
     modules = modules[1:]
@@ -187,6 +221,11 @@ if validation:
         ("GET", "/api/check/short", {}, 500),
         ("GET", "/api/check/range?from=5&to=2", {}, 400),
         ("GET", "/api/check/range?from=2&to=5", {}, 200),
+        ("GET", "/api/check/limit?limit=0", {}, 400),
+        ("GET", "/api/check/limit?limit=3", {}, 200),
+        ("GET", "/api/check/filter", {}, 400),
+        ("GET", "/api/check/filter?term=book&page=0", {}, 400),
+        ("GET", "/api/check/filter?term=book", {}, 200),
         ("GET", "/api/check/key/x", {}, 400),
         ("GET", "/api/check/key/xy", {}, 200),
         ("GET", "/api/broken", {}, 400),
@@ -194,6 +233,8 @@ if validation:
         ("GET", "/api/check/parent?q=ok", {}, 200),
         ("GET", "/api/check/interface?q=x", {}, 400),
         ("GET", "/api/check/interface?q=ok", {}, 200),
+        ("GET", "/api/check/generic-parent", {}, 400),
+        ("GET", "/api/check/generic-parent?q=value", {}, 200),
         ("GET", "/api/check/generic", {}, 400),
         ("GET", "/api/check/generic?q=value", {}, 200),
         ("GET", "/api/check/parent-return", {}, 500),
@@ -236,7 +277,7 @@ if modules[:1] in (["--validation-disabled"], ["--validation-none"]):
         ("GET", "/api/enabled/none", {}, 200),
     ]
 
-expected = probe(["java", "-cp", classpath, "Reference"], requests)
+expected = probe(["java", "-cp", classpath, "Reference", resource], requests)
 if validation:
     # Rejected input never reaches the resource. Invalid return values
     # count as calls but must not escape into the response body.

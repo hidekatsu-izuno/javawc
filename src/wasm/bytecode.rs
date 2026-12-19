@@ -98,6 +98,7 @@ pub(super) mod websocket;
 pub(super) mod websocket_server;
 pub(super) mod transaction;
 pub(super) mod cdiliteral;
+mod jaxb;
 mod bean_validation;
 pub(super) mod cdi;
 pub(super) mod jndiname;

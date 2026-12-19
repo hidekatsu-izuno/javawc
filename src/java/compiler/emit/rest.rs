@@ -55,7 +55,29 @@ impl Entity {
     }
 }
 
+pub(crate) struct Injection {
+    pub owner: String,
+    pub name: String,
+    pub descriptor: String,
+    pub binding: Binding,
+}
+
+pub(crate) struct Construction {
+    pub class: String,
+    pub descriptor: String,
+    pub arguments: Vec<Binding>,
+    pub members: Vec<Injection>,
+}
+
+impl Construction {
+    pub(crate) fn uses_form(&self) -> bool {
+        self.arguments.iter().any(Binding::uses_form)
+            || self.members.iter().any(|member| member.binding.uses_form())
+    }
+}
+
 pub(crate) enum Input {
+    Bean(Box<Construction>),
     Body(Entity),
     Path,
     Query(String),
@@ -70,8 +92,18 @@ pub(crate) struct Binding {
     pub converter: Option<Converter>,
 }
 
+impl Binding {
+    pub(crate) fn uses_form(&self) -> bool {
+        match &self.input {
+            Input::Bean(bean) => bean.uses_form(),
+            Input::Form(_) => true,
+            _ => false,
+        }
+    }
+}
+
 pub(crate) struct Endpoint {
-    pub class: String,
+    pub resource: Construction,
     pub name: String,
     pub descriptor: String,
     pub inputs: Vec<Binding>,
@@ -303,6 +335,112 @@ fn request_value(pool: &mut Pool, code: &mut Code, getter: &str, key: Option<&st
     code.indexed(0xb8, method, 2, 1)
 }
 
+// Resolve arguments before NEW so conversion handlers never see uninitialized
+// objects. Leave the fully populated receiver on the stack for validation.
+fn construct(
+    pool: &mut Pool,
+    code: &mut Code,
+    locals: &mut Vec<VerificationType>,
+    next: &mut u16,
+    plan: &Construction,
+) -> Result<()> {
+    let class = &plan.class;
+    let mut args = Vec::with_capacity(plan.arguments.len());
+    for binding in &plan.arguments {
+        args.push(argument(pool, code, locals, next, None, binding)?);
+    }
+    code.indexed(0xbb, pool.class(class)?, 0, 1)?;
+    code.op(&[0x59], 1, 2)?;
+    let mut width = 1;
+    for arg in args {
+        width += arg.load(code)?;
+    }
+    code.indexed(
+        0xb7,
+        pool.member(10, class, "<init>", &plan.descriptor)?,
+        width,
+        0,
+    )?;
+    if plan.members.is_empty() {
+        return Ok(());
+    }
+    let slot = *next;
+    *next += 1;
+    code.local(0x3a, slot, 1, 0)?;
+    locals.push(VerificationType::Object(pool.class(class)?));
+    for member in &plan.members {
+        // Conversion may branch or return an HTTP error. Keep the
+        // operand stack empty until the value is ready to inject.
+        let value = argument(pool, code, locals, next, None, &member.binding)?;
+        code.local(0x19, slot, 0, 1)?;
+        let width = value.load(code)?;
+        let (opcode, tag) = if member.descriptor.starts_with('(') {
+            (0xb6, 10)
+        } else {
+            (0xb5, 9)
+        };
+        let target = pool.member(tag, &member.owner, &member.name, &member.descriptor)?;
+        code.indexed(opcode, target, 1 + width, 0)?;
+    }
+    code.local(0x19, slot, 0, 1)
+}
+
+fn argument(
+    pool: &mut Pool,
+    code: &mut Code,
+    locals: &mut Vec<VerificationType>,
+    next: &mut u16,
+    body: Option<u16>,
+    binding: &Binding,
+) -> Result<parameter::Argument> {
+    let input = &binding.input;
+    match input {
+        Input::Bean(bean) => {
+            construct(pool, code, locals, next, bean)?;
+            let slot = *next;
+            *next += 1;
+            code.local(0x3a, slot, 1, 0)?;
+            locals.push(VerificationType::Object(pool.class(&bean.class)?));
+            return Ok(parameter::Argument::reference(slot));
+        }
+        Input::Body(_) => {
+            code.local(0x19, body.expect("entity read before binding"), 0, 1)?;
+        }
+        Input::Path => {
+            code.local(0x19, 3, 0, 1)?;
+            code.op(&[0x04], 0, 1)?;
+            code.indexed(
+                0xb6,
+                pool.member(10, STRING, "substring", "(I)Ljava/lang/String;")?,
+                2,
+                1,
+            )?;
+        }
+        Input::Query(key) => request_value(pool, code, "restQuery", Some(key))?,
+        Input::Cookie(key) => request_value(pool, code, "restCookie", Some(key))?,
+        Input::Form(key) => request_value(pool, code, "restForm", Some(key))?,
+        Input::Header(key) => {
+            let getter = "getHeader";
+            code.op(&[0x2b], 0, 1)?;
+            literal(pool, code, key)?;
+            interface(
+                code,
+                pool.member(11, REQ, getter, "(Ljava/lang/String;)Ljava/lang/String;")?,
+                2,
+                1,
+            )?;
+        }
+    }
+    let slot = *next;
+    *next += 1;
+    code.local(0x3a, slot, 1, 0)?;
+    locals.push(match input {
+        Input::Body(kind) => VerificationType::Object(pool.class(kind.class())?),
+        _ => VerificationType::Object(pool.class(STRING)?),
+    });
+    parameter::bind(pool, code, locals, next, slot, binding)
+}
+
 fn invoke(
     pool: &mut Pool,
     code: &mut Code,
@@ -332,11 +470,7 @@ fn invoke(
     locals.push(string);
     code.local(0x19, selected, 0, 1)?;
     emit_if(code, &locals, 0xc6, 1, |c| status(pool, c, 406))?;
-    if endpoint
-        .inputs
-        .iter()
-        .any(|b| matches!(b.input, Input::Form(_)))
-    {
+    if endpoint.resource.uses_form() || endpoint.inputs.iter().any(Binding::uses_form) {
         request_value(pool, code, "restForm", None)?;
         emit_if(code, &locals, 0xc6, 1, |c| status(pool, c, 400))?;
     }
@@ -344,56 +478,10 @@ fn invoke(
     let mut next = locals.len() as u16;
     let mut arguments = Vec::with_capacity(endpoint.inputs.len());
     for binding in &endpoint.inputs {
-        let input = &binding.input;
-        match input {
-            Input::Body(_) => {
-                code.local(0x19, body.expect("entity read before binding"), 0, 1)?;
-            }
-            Input::Path => {
-                code.local(0x19, 3, 0, 1)?;
-                code.op(&[0x04], 0, 1)?;
-                code.indexed(
-                    0xb6,
-                    pool.member(10, STRING, "substring", "(I)Ljava/lang/String;")?,
-                    2,
-                    1,
-                )?;
-            }
-            Input::Query(key) => request_value(pool, code, "restQuery", Some(key))?,
-            Input::Cookie(key) => request_value(pool, code, "restCookie", Some(key))?,
-            Input::Form(key) => request_value(pool, code, "restForm", Some(key))?,
-            Input::Header(key) => {
-                let getter = "getHeader";
-                code.op(&[0x2b], 0, 1)?;
-                literal(pool, code, key)?;
-                interface(
-                    code,
-                    pool.member(11, REQ, getter, "(Ljava/lang/String;)Ljava/lang/String;")?,
-                    2,
-                    1,
-                )?;
-            }
-        }
-        let slot = next;
-        next += 1;
-        code.local(0x3a, slot, 1, 0)?;
-        locals.push(match input {
-            Input::Body(kind) => VerificationType::Object(pool.class(kind.class())?),
-            _ => string,
-        });
-        arguments.push(parameter::bind(
-            pool,
-            code,
-            &mut locals,
-            &mut next,
-            slot,
-            binding,
-        )?);
+        arguments.push(argument(pool, code, &mut locals, &mut next, body, binding)?);
     }
-    let class = &endpoint.class;
-    code.indexed(0xbb, pool.class(class)?, 0, 1)?;
-    code.op(&[0x59], 1, 2)?;
-    code.indexed(0xb7, pool.member(10, class, "<init>", "()V")?, 1, 0)?;
+    let class = &endpoint.resource.class;
+    construct(pool, code, &mut locals, &mut next, &endpoint.resource)?;
     let validation = checks.bind(servlet, pool, code, &mut locals, &mut next, endpoint)?;
     if let Some(checks) = &validation {
         checks.before(pool, code, &locals, &endpoint.validation, &arguments)?;

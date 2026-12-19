@@ -289,13 +289,35 @@ For a WAR with annotation discovery enabled, JavaWC recognizes a single
 `@ApplicationPath` subclass of `Application` using the default resource set.
 The compiler maps public `@Path` classes to generated servlet methods before
 Wasm linkage. The application needs no Jersey dependency. Each request
-constructs a resource using its public no-argument constructor.
+creates a fresh resource. For both resources and `@BeanParam` beans the
+compiler chooses the public constructor with the most parameters for which
+every argument has an injection source. Ties follow classfile order. A
+public no-argument constructor is eligible when no longer constructor
+qualifies.
+
+Resource discovery includes inherited public instance methods and interface
+default methods. A REST annotation on an override or any of its parameters
+disables annotation inheritance for the entire method. Otherwise the compiler
+looks for method and parameter annotations on superclasses first, then
+interfaces. For generic overrides and covariant return types, it follows
+recognized compiler-generated bridges to match the parent declaration and
+binds arguments against the concrete method. The bridge itself does not
+register another route. Class-level annotations come from the resource itself.
 
 Supported paths are literal segments with an optional final `{name}`.
 Resource methods can bind `@PathParam`, `@QueryParam`, `@HeaderParam`,
 `@CookieParam` and `@FormParam` to strings, all eight primitives and their
 boxed types. Missing arguments use `@DefaultValue` when present, otherwise
 the Java zero value or null. Present empty strings go through conversion.
+
+Generated servlet code binds constructor arguments, then populates public
+mutable instance fields and annotated public setters on resources and
+`@BeanParam` beans, including members declared on public superclasses.
+Resource validation runs after injection. Nested
+beans use the same conversions and defaults as scalar arguments. Add
+`@Valid` to cascade validation to the populated bean. Cycles and combinations
+of nested form inputs with a raw body fail during WAR compilation.
+Non-public injection points are unsupported.
 
 Query lookup reads the URI independently of form fields. For
 `application/x-www-form-urlencoded` bodies the runtime uses the Servlet
@@ -963,8 +985,55 @@ classes. Recompile the JAR to use new controls and events.
 | Scrollbar | Horizontal or vertical range input. The upper bound is the maximum minus the visible amount. |
 | ScrollPane | A single child in a browser scroll area. Java can change the position and listen for adjustment events. Use explicit sizes for the viewport and content. Scrollbar thickness and browser layout metrics can affect the actual range. |
 | CardLayout | Show a card by name or navigate by index with first, last, next and previous. Inactive cards are hidden and ignore input. |
+| GridBagLayout | CSS grid with explicit and relative coordinates, spans, REMAINDER, weights, minimum track sizes, insets, internal padding, fill and directional anchors. Each axis supports up to 4096 tracks. |
 | FlowLayout, BorderLayout, GridLayout, null layout | CSS flex, grid or explicit positioning. Browser metrics can differ from AWT. |
 | Canvas, Applet, custom Component | The guest paints into a BufferedImage. The server sends a PNG to an HTML canvas. Each dimension is limited to 4096 pixels. The initial Applet size is 640 by 480. |
+
+GridBagLayout copies each set of constraints, including its Insets. The
+browser measures native controls when the guest updates the display.
+Use `applyComponentOrientation` to change the writing direction of a
+container and its descendants. Logical GridBag anchors follow the direction,
+while WEST and EAST stay on their physical sides. When preferred sizes
+exceed the available area, the layout uses minimum sizes and distributes
+extra space according to the weights. A grid can overflow a container
+smaller than its minimum size.
+
+For baseline anchors, the browser measures the text baseline of native
+controls. A custom `getBaseline` receives the preferred size plus internal
+padding. The prototype aligns components in the first row of their span.
+Java's baseline resize policies are not implemented.
+
+After each display update, the browser reports the resolved grid to Java.
+Input listeners can query the most recently reported column widths and
+row heights with `getLayoutDimensions()`, the distributed weights with
+`getLayoutWeights()` and the grid origin with `getLayoutOrigin()`.
+`location(x, y)` maps a point in the grid container to a column and row,
+including right-to-left column order. Before the first report, both axes
+are empty and both point queries return (0, 0). Changes made in a listener
+become measurable after the browser renders the next update.
+
+Visible child components report their bounds in whole CSS pixels relative
+to their parent’s content area after each display update. Java can read
+these values through `getBounds()`, `getLocation()`, `getSize()` and the
+individual coordinate and size getters. Explicit sizes and positions remain
+separate layout inputs. Hidden children keep their last bounds. Top-level
+windows retain their Java coordinates and sizes. For hit testing,
+`getComponentAt` selects a direct child and `findComponentAt` descends
+through visible containers. These queries use local component coordinates.
+
+`ComponentListener` and `ComponentAdapter` receive move, resize, show
+and hide events through the guest event queue. A bounds change posts
+resize before move when both change. Repeating the same bounds or
+visibility produces no additional events. The browser reports child
+bounds after layout. The guest dispatches these events after the last
+batch and sends listener updates without waiting for user input. Changing
+a component’s own visibility triggers show or hide. Hiding an ancestor
+does not change the child’s own visibility flag.
+
+`ContainerListener` and `ContainerAdapter` receive synchronous events
+after the child list and parent reference change. Moving a child between
+containers reports removal before addition. `removeAll()` reports each
+child separately. `isAncestorOf` checks the parent chain.
 
 Controls expose explicit accessible names and descriptions. Custom drawing
 does not expose the semantics of individual shapes. Key and focus listeners
@@ -977,6 +1046,21 @@ section. `toFront()` and `toBack()` change activation within the page.
 Independent OS windows, stacking and dragging are unavailable.
 `requestFocusInWindow()` schedules browser focus on the next display update.
 The browser ultimately decides whether to grant focus.
+`setFocusable(false)` excludes a component from Tab navigation and rejects
+focus requests. Browser focus changes update `Component.hasFocus()`,
+`Window.getFocusOwner()` and the current `KeyboardFocusManager`. A
+`FocusEvent` identifies the opposite component when the browser provides
+a mapped control. Temporary focus changes are treated as permanent.
+Ordinary Tab navigation follows the HTML controls. For an explicit
+`FocusTraversalPolicy` on a focus cycle root, Tab and Shift+Tab ask Java
+for the next or previous component. The browser applies the request
+after the callback. Clearing the policy on a frame restores the default
+order. `transferFocus()`, `transferFocusBackward()` and the corresponding
+`KeyboardFocusManager` methods also work from Java. The built-in policy
+walks the component tree in container order and skips hidden, disabled
+and non-focusable controls. An application that disables traversal keys
+or installs a cyclic policy should provide a keyboard route out of it.
+
 The close button and Escape in a modal dialog send `windowClosing`.
 Register a listener that calls `dispose()` or `setVisible(false)` to close it.
 A modal `setVisible(true)` runs a nested event loop until the dialog is
@@ -986,7 +1070,7 @@ the browser ends the session even if a listener ignores the close event.
 `EventQueue.invokeLater` runs queued work after startup and between input
 callbacks. All callbacks run sequentially in the guest. A long-running
 callback blocks display updates. Separate dispatch threads, animation
-timers, full focus traversal, file dialogs, screen devices, Applet
+timers, custom traversal key sets, focus traversal policy providers, file dialogs, screen devices, Applet
 networking and parameters, audio playback, Swing and native GUI windows
 remain unsupported.
 
@@ -996,7 +1080,11 @@ Run `tools/low-load bash tests/compare-browser.sh` with a JDK supporting
 [BrowserControls](../tests/fixtures/BrowserControls.java),
 [BrowserMenus](../tests/fixtures/BrowserMenus.java),
 [BrowserFrames](../tests/fixtures/BrowserFrames.java),
-[BrowserCards](../tests/fixtures/BrowserCards.java) and
+[BrowserCards](../tests/fixtures/BrowserCards.java),
+[BrowserGridBag](../tests/fixtures/BrowserGridBag.java),
+[BrowserDirection](../tests/fixtures/BrowserDirection.java),
+[BrowserComponentEvents](../tests/fixtures/BrowserComponentEvents.java),
+[BrowserFocus](../tests/fixtures/BrowserFocus.java) and
 [BrowserApplet](../tests/fixtures/BrowserApplet.java). Set
 `JAVAWC_CHROMIUM` to a Chromium executable and make `playwright-core`
 available to Node.js to include [DOM checks](../tests/fixtures/browser_dom.cjs).
@@ -1053,12 +1141,13 @@ than one from the standard `Compression/NumProgressiveScans` node.
 Explicit modes take precedence. With no image metadata or explicit mode,
 heights 2 through 4 use sequential rows to avoid losing pixels in OpenJDK
 readers. Other heights use interlacing. The GIF writer passes supported palette
-indices and byte-gray samples directly to LZW. On read, opaque
-black-and-white GIFs and evenly spaced 4- and 16-level gray ramps retain
-their 1-, 2- or 4-bit samples in a `TYPE_BYTE_BINARY` image. The
-default 256-color palette and the 256-step gray ramp retain their indices
-and expose `TYPE_BYTE_INDEXED`. Other GIF palettes and metadata may change
-on a round trip.
+indices and byte-gray samples directly to LZW. On read, the local color
+table takes precedence over the global one. The result retains the
+transparent index. Tables of 2, 4, 8 and 16 colors use a
+`TYPE_BYTE_BINARY` image with 1, 2, 4 and 4 bits per sample respectively.
+Larger tables use `TYPE_BYTE_INDEXED`. Unused slots are padded with black.
+`tests/compare-image-indexed.sh --gif` checks both kinds of table and
+the indices after writing a subimage. Other GIF metadata may change.
 
 For GIF reads starting at pass zero, the decoder stops after the requested
 passes. Unread rows retain their previous samples in an existing image
@@ -1072,13 +1161,13 @@ also support classic TIFF through a Rust adapter. It reads individual
 pages from strips or tiles with unsigned 8- or 16-bit grayscale samples,
 8-bit RGB or RGBA components, or 1-, 2-, 4- or 8-bit palette indices. Input supports raw,
 PackBits, Deflate, TIFF LZW and JPEG blocks with local or shared tables. Edge tiles are cropped to the image
-bounds for new images. Binary images retain one bit per sample. The
-standard 256-color palette and the evenly spaced 4-, 16- and 256-level
-gray ramps retain their TIFF ColorMap and sample depth. The
+bounds for new images. Binary images retain one bit per sample. Indexed
+images keep their sample depth and indices. ColorMap components are
+converted from 16 to 8 bits on input and scaled back by 257 on output.
+`tests/compare-image-indexed.sh --tiff` checks custom color maps. The
 [palette comparison](../tests/fixtures/ImageTiffPaletteProbe.java) covers
 strip and tile input, translated subimages and subsampled tile output.
-Other palettes expand to RGB. Default output
-uses a single uncompressed strip. The [single-band probe](../tests/fixtures/ImageTiffGrayProbe.java)
+Default output uses a single uncompressed strip. The [single-band probe](../tests/fixtures/ImageTiffGrayProbe.java)
 checks grayscale, binary and indexed samples, including subimages,
 source band selection and subsampling. Among single-band types, JPEG
 compression accepts 8-bit gray and rejects 16-bit gray, binary and
@@ -1115,6 +1204,14 @@ also covers short reads and writing PNG to an application-defined stream.
 An IOException during format detection counts as a failed probe. On a PNG
 write error, ImageIO still flushes the stream. A flush failure takes precedence
 over the write exception.
+For [partial writes](../tests/fixtures/ImagePartialWriteProbe.java), GIF wraps
+stream errors in `IIOException` for the header, graphic control extension and
+image descriptor, and propagates the original exception for image data.
+TIFF transfers the encoded byte array in one pass. OpenJDK seeks between
+directory entries and tag values. On failure, the stream position and the
+bytes already written can therefore differ. For example, a stream rejecting
+writes at positions 54 and above stops at 54 in javawc and 160 in OpenJDK
+25 for the test's 32×32 RGB image.
 `ImageIO.write` flushes an explicit `ImageOutputStream` and leaves it open. Cache use defaults to
 enabled. With an explicit `ImageIO.setCacheDirectory`, stream operations
 stage encoded bytes in temporary files under a preopened directory. Disabling
@@ -1148,8 +1245,18 @@ For the default 256-color `TYPE_BYTE_INDEXED` palette, PNG input and output
 retain the raster indices. PNG input also recognizes an opaque 256-step
 gray ramp as an indexed image. The same `--gray` comparison covers all palette
 entries, subimages and subsampling. A supplied single-band destination can
-also receive indices from other palettes. A newly allocated image still
-uses expanded colors for arbitrary palettes.
+also receive indices from other palettes.
+
+New images retain custom PNG palettes at 1, 2, 4 and 8 bits and custom
+BMP palettes at 1, 4 and 8 bits. The raster holds indices, including
+distinct indices for identical colors. Subimages share the original
+`IndexColorModel`. PNG preserves palette transparency. BMP palette entries
+are opaque. [The indexed image comparison](../tests/compare-image-indexed.sh)
+checks both readers, cropped and subsampled reads, edits and file exchange
+with OpenJDK. It includes partial Adam7 reads and interlaced writes with
+source band zero selected. Recompile older Wasm applications to use
+custom palettes.
+
 Explicit PNG writers use Adam7 for `MODE_DEFAULT` and sequential output
 for `MODE_DISABLED` or `MODE_COPY_FROM_METADATA` without metadata. Java 11
 and later profiles expose Deflate compression controls. Run
@@ -1169,8 +1276,25 @@ the image type with each matching writer provider.
 multiple constraints, reversal and removal. Ordered iteration skips cycles
 and their dependents before filtering. Deregistration clears the provider’s
 constraints. This includes ordering custom input stream providers against
-the built-in input stream provider. Built-in codecs precede
-registered providers. Custom `RenderedImage` implementations remain unsupported.
+the built-in input stream provider. [Codec ordering](../tests/fixtures/ImageCodecOrderProbe.java)
+also applies to built-in readers and writers. Explicit preferences affect
+lookup and convenience reads and writes. Removing a provider removes its
+aliases unless another registered provider still advertises them. The order
+of unconstrained providers can differ from OpenJDK.
+
+[Custom RenderedImage implementations](../tests/fixtures/ImageRenderedProbe.java)
+can supply standard sample and color models. The built-in writers reuse an
+exactly matching single tile or request the assembled raster with `getData()`.
+Source regions are translated into raster coordinates before subsampling.
+The comparison uses a zero-origin copy of the visible pixels to avoid
+[OpenJDK's translated GIF failure](ISSUES_OpenJDK.md#rendered-origin).
+For TIFF, `ImageReader.readAsRenderedImage` retains the compressed input and
+[decodes tiles or strips on demand](../tests/fixtures/ImageTiffLazyProbe.java).
+The reader still buffers the compressed file in memory. Image and tile dimensions
+use complete subsampling periods. Destination offsets affect the returned raster
+without changing the displayed dimensions. `getTile` and `getData(Rectangle)`
+return rasters at the requested origin. Other built-in codecs decode eagerly.
+These tests do not cover arbitrary custom color and sample models.
 [Stream and file comparison](../tests/compare-image-io.sh)
 · [Archive resource comparison](../tests/fixtures/ImageIoResourceProbe.java)
 · [BMP and WBMP comparison](../tests/fixtures/ImageIoBitmapProbe.java)
@@ -1216,10 +1340,23 @@ simple CMYK conversion for unprofiled images. The Java 8 target accepts
 these images like OpenJDK 11 and later. The comparison excludes ICC
 color correction and four-component output.
 
+The [destination type probe](../tests/fixtures/ImageDestinationProbe.java)
+compares direct reads and all 13 standard destination types for JPEG, GIF,
+PNG, BMP, WBMP and, from Java 11, TIFF. For YCbCr JPEG, a request for
+`TYPE_BYTE_GRAY` reads the Y component before RGB conversion. The same request
+for a directly encoded RGB JPEG throws `IllegalArgumentException`. The
+reader honors the Adobe APP14 transform when component IDs suggest a
+different color space. For indexed
+GIF and PNG with a different opaque palette of the same depth, the Java 8
+profile uses the requested standard palette. Later profiles reject the
+request. With no explicit type, the source palette is retained.
+
 The [band probe](../tests/fixtures/ImageJpegBandsProbe.java) checks
 one- and three-component JPEG input, source ordering, destination band
 validation, subsampling, translated destinations and exception classes.
 Grayscale input defaults to `TYPE_BYTE_GRAY` with the original samples.
+Reading a grayscale JPEG into an existing `TYPE_BYTE_GRAY` image also
+copies the gray samples directly, including for a JPEG embedded in a BMP.
 Explicit band reads into 565, 555 and binary destinations keep the low
 bits of decoded samples. For 565 and 555 output, single-channel extraction
 uses the source bit width. Full permutations use each output slot’s width.
@@ -1261,8 +1398,8 @@ one pass starting at 0, 1 or 7. Other destination type requests,
 two-component JPEG output, TIFF writes with fewer bands and progressive reads for JPEG and
 GIF remain incomplete.
 
-The BMP reader handles 40-, 108- and 124-byte Windows headers with 1-bit black and white,
-4-bit gray ramps, 8-bit gray or the default indexed palette, 16-bit RGB555
+The BMP reader handles 40-, 108- and 124-byte Windows headers with 1-, 4-
+and 8-bit palettes, 8-bit gray, 16-bit RGB555
 or RGB565, 24-bit BGR and 32-bit RGB or BGR. It also handles 12-byte
 core headers for 1-, 4-, 8- and 24-bit images. The 52- and 56-byte
 extensions are accepted on all profiles, including Java 8. Supported alpha
@@ -1281,16 +1418,42 @@ payloads use the corresponding reader when the format and dimensions
 match the BMP header.
 
 For uncompressed 24-bit BMP input the reader uses both band lists together.
-A new image follows the source band order. A supplied `TYPE_3BYTE_BGR`
+A new image follows the source band order. Nonstandard permutations
+report `TYPE_CUSTOM` and retain their byte offsets in the pixel-interleaved
+sample model. The reader samples ordinary uncompressed BGR rows directly,
+including partial band reads. A supplied `TYPE_3BYTE_BGR`
 image receives the original bytes for a full read and uses BGR offsets
 for a partial read. Run `tests/compare-image-readers.sh --bmp-bands`
 for the [BMP probe](../tests/fixtures/ImageBmpBandsProbe.java).
+
+When reading a 24-bit uncompressed BMP into an existing image of a different
+standard type, javawc converts colors to the destination format. A partial
+read leaves pixels outside the destination region unchanged. In the same
+cases, [OpenJDK 8, 11, 17, 21 and 25 can throw or misplace color components](ISSUES_OpenJDK.md#bmp-destination).
+For example, a full read into `TYPE_INT_RGB` throws `NullPointerException`
+on the JDKs tested, and `TYPE_4BYTE_ABGR` can receive incorrect colors.
+`tests/compare-image-readers.sh --bmp-destination` checks full and partial
+reads against a normal JDK decode followed by `BufferedImage.setRGB`.
+
+The [sample model probe](../tests/fixtures/ImageSampleModelProbe.java)
+(`--sample-model`) checks layout metadata for the 13 standard
+`BufferedImage` types, translated children, subimages and raster copies.
+This covers getters on models returned by the runtime. Direct construction
+of sample models and their `DataBuffer` operations remain incomplete.
 For 1-, 4-, 8-, 16- and 32-bit BMPs, a new image validates the source
 subset against the original color model when both band lists are set.
 Existing images of the same type retain the original sample order.
 The raster comparison checks the pixels and exception classes for these cases.
-Custom palettes, embedded color profiles, custom band layouts, transfers
-between different destination types, out-of-range offsets in partial reads
+Repeated reads of indexed BMPs on Java 8 targets follow the later JDKs.
+A partial read after a full read returns the selected samples even when
+the reader still uses the same input. [OpenJDK 8 can return only zero
+indices in this case](ISSUES_OpenJDK.md#bmp-repeat).
+For indexed BMP output, javawc can also write a subsampled view with
+source band `[0]` explicitly selected. OpenJDK 8, 11, 17, 21 and 25 throw
+`IllegalArgumentException` for this selection. Run
+`tests/compare-image-indexed.sh --bmp-band` to compare the two results.
+Embedded color profiles, other cross-type transfers,
+out-of-range offsets in partial reads
 and BMP write bands remain incomplete.
 
 The GIF writer accepts an omitted source band list or `[0]` and rejects
@@ -1300,8 +1463,11 @@ writes ignore the band lists. TIFF reads support selecting and reordering
 preserves its alpha. The TIFF writer supports full band permutations
 for RGB and RGBA images of standard types 1–7. It reads raster samples
 directly from subimages and records associated alpha in ExtraSamples.
-Default reads preserve associated samples using TYPE_4BYTE_ABGR_PRE.
-OpenJDK reports TYPE_CUSTOM for the corresponding TIFF layout.
+Default reads of 8-bit RGB and RGBA TIFFs report `TYPE_CUSTOM` with
+band offsets [0, 1, 2] or [0, 1, 2, 3]. Associated alpha stays premultiplied.
+Earlier Wasm modules using the palette-only imports retain their original
+default types. Unsupported explicit destination types now raise
+`IIOException` for those modules too.
 The [TIFF band probe](../tests/fixtures/ImageTiffBandsProbe.java) covers
 uncompressed strips and Deflate tiles with subsampling. The [destination probe](../tests/fixtures/ImageTiffDestinationProbe.java)
 checks transfers into existing subimages. The reader copies associated
@@ -1337,7 +1503,12 @@ cause, respectively. The TIFF reader for metadata trees uses the SDK class
 catalogue. An application-defined tag set is invisible to the bootstrap
 loader used by OpenJDK 11, 17, 21 and 25.
 Standard tree conversion covers common color, compression, sample,
-orientation, text, alpha, dimension, palette and date tags. Compression
+orientation, text, alpha, dimension, palette and date tags. The
+[tree comparison](../tests/fixtures/TiffNodeProbe.java) includes all ten
+text keywords. Only the first string from each field is exported. If
+BitsPerSample is absent, an Exif IFD pointer implies 8-bit samples,
+one for grayscale or three for RGB. An explicit sample depth wins.
+Compression
 code 6 maps to `Old JPEG` in both metadata directions. The codec does
 not decode old-style JPEG blocks. Orientation 0 produces an attribute
 with a null value. Unrecognized resolution units suppress both position
@@ -1352,6 +1523,11 @@ The standard tree exposes subimage flags. OpenJDK rejects their reverse
 conversion because NewSubfileType requires LONG and the importer uses SHORT.
 javawc imports `SubimageInterpretation` as a single LONG in tag 254 for
 `ReducedResolution` (1), `SinglePage` (2) and `TransparencyMask` (4).
+In a standard `IIOMetadataNode` tree, a single `TransparencyMask`
+declaration with `GRAY` restores photometric interpretation 4 unless
+`BlackIsZero` is false. The order of Chroma and Document is immaterial.
+An earlier mask flag in the destination directory does not affect a new
+grayscale merge.
 Use the native TIFF tree to retain combinations of flags. The standard
 tree exposes only one interpretation, with mask taking priority over
 reduced resolution and then single page.
@@ -1367,7 +1543,7 @@ The image's writable raster exposes the stored band samples and is also
 available as its single writable tile. Subimages and translated raster views
 share the pixel array and retain their own bounds and raster parent.
 The images expose their color-model metadata, component sizes, packed masks,
-and default palettes. Scalar raster transfers use Java's byte, short, or int
+and palettes. Scalar raster transfers use Java's byte, short, or int
 arrays with the format's packed layout or component order.
 The predefined models convert between those transfer arrays and ARGB values
 and expose the appropriate built-in color-space metadata.
@@ -4431,7 +4607,15 @@ The `IntStream` pipeline remains in progress.
 
 `Arrays.sort` and `Arrays.parallelSort` support full arrays and ranges for
 the seven sortable primitive types, natural reference ordering and explicit
-comparators. Both run sequentially on the current backend. Byte ranges over
+comparators. `Arrays.sort` is sequential. Recompiled applications can use
+[two-way sorting](../src/runtime_cli/archive/array_order/parallel.rs) for
+`parallelSort` on short, char, int, long, float and double arrays.
+When at least two CPUs are available and the range contains at least
+262,144 elements, the runtime partitions the existing work buffer at its
+median. The caller and one helper sort disjoint slices. Double NaNs are
+set aside before the size check. Only the caller accesses the guest
+array. Already ordered inputs and unavailable helper threads are handled
+on the caller. Reference arrays still sort sequentially. Byte ranges over
 128 elements use signed counting sort with a 4 KiB transfer buffer and 256
 counters. Short and char ranges use packed 16-bit transfers.
 Run `bash tests/compare-runtime.sh --array-sort` to compare with OpenJDK.
@@ -4439,10 +4623,20 @@ Run `bash tests/compare-runtime.sh --array-sort` to compare with OpenJDK.
 `Arrays.setAll` and `Arrays.parallelSetAll` generate values by index for
 `int[]`, `long[]`, `double[]` and reference arrays. `Arrays.parallelPrefix`
 computes inclusive prefix reductions over a whole array or a half-open
-range. Both parallel APIs currently use one sequential partition. Callback
+range. Both parallel APIs keep a single sequential partition until guest
+callbacks can execute simultaneously on multiple CPUs. Callback
 scheduling, floating-point rounding and partial writes on failure can
 differ from a multi-worker JDK run. Run
 `bash tests/compare-runtime.sh --array-generate` to compare all 16 overloads.
+
+Run `tools/low-load bash tests/compare-array-parallel.sh` with one or more
+Java executables to compare stable range sorting, generation and prefix
+results. The probe varies the JDK common pool parallelism between 1 and 2.
+It reports callback order, rounding and partial writes separately. The
+reference comparator failure runs in a separate process because it can
+[time out](ISSUES_OpenJDK.md#parallel-sort). If the JDK parallel merge
+reorders equal keys, the test reports that difference and uses the stable
+sequential sort as the reference. A guest stability failure fails the test.
 
 `Arrays.spliterator` supports whole arrays and ranges for reference,
 `int`, `long` and `double` elements. Split cursors share the backing array
@@ -5535,6 +5729,12 @@ resolution and additional descriptor methods are in progress.
 [Java ModuleLayer](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/ModuleLayer.html)
 · [Java Configuration](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/Configuration.html)
 
+[`ModuleFinder.compose`](../tests/fixtures/ModuleCompositionProbe.java) snapshots
+the supplied finders in order. It caches successful name lookups, retries
+misses, and retains the first reference for each module name. The immutable
+result of `findAll()` is cached after all finders succeed. Application
+finders can participate without installing modules into a new layer.
+
 `ModuleFinder.ofSystem()` exposes the system module descriptors for the
 target release, including modules outside the boot layer. Its `find` and
 `findAll` methods share module references with the resolved graph.
@@ -5564,7 +5764,10 @@ runtime supports directive modifiers, qualified targets, provider order,
 and parsed `ModuleDescriptor.Version` values. On Java 21 and later,
 `accessFlags()` exposes the JVM flags of descriptors, requirements, exports,
 and opens. `AccessFlag` and `ClassFileFormatVersion` apply the selected
-release's classfile flag definitions. Descriptor builders are in progress.
+release's classfile flag definitions. [Descriptor builders](../tests/fixtures/ModuleBuilderProbe.java)
+create independent snapshots of the builder's collections. The
+[descriptor text comparison](../tests/fixtures/ModuleTextProbe.java) checks
+names, versions, modifiers and individual directives.
 [Java ModuleDescriptor](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/ModuleDescriptor.html)
 · [Java AccessFlag](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/AccessFlag.html)
 
@@ -5787,6 +5990,14 @@ Run `bash tests/compare-runtime.sh --lookup-class` to compare the available
 methods, their declarations, access checks and initialization order.
 [Class lookup](../tests/fixtures/LookupClassProbe.java) ·
 [Explicit initialization](../tests/fixtures/LookupInitializationProbe.java)
+
+[Explicit bootstrap calls](../tests/compare-lang-runtime.sh) create method
+handles at run time. StringConcatFactory accepts both plain argument
+concatenation and recipes with embedded constants. SwitchBootstraps supports
+class, string and integer labels for type switches and enum names and the
+selector class for enum switches. Qualified enum descriptors in direct
+typeSwitch calls and direct ObjectMethods.bootstrap calls remain unsupported.
+Compiler-generated record and switch sites use separate lowering paths.
 
 Method handles support constant and identity factories, plus zero and empty
 handles on Java 11 and later profiles. `Lookup.findStatic` and
@@ -7298,6 +7509,20 @@ writes through the parent page buffer. In a [captured JSTL body](../tests/fixtur
 its output goes to the captured value, even with `flush="true"`.
 A forward in a captured body exits the entire page. A forward inside
 a discarded tag body remains unsupported.
+<a id="jsp-runtime-factory"></a>
+
+The servlet runtime supplies a JSP 4.0 factory. Standalone archives start
+with no default factory and can [install their own](../tests/compare-jsp-factory.sh).
+Factory-created page contexts bind the servlet, request, response, optional
+session and application to the page. Releasing the context drains buffered
+output. The [WAR comparison](../tests/fixtures/JspFactoryServlet.java)
+checks both session modes, scoped attributes, EL context notifications,
+exception propagation and output ordering. The expression factory supports
+type coercion and value expressions created from objects. Parsing arbitrary
+EL strings at runtime, creating method expressions and selecting an EL
+provider through properties remain unsupported. Declaration counts do not
+measure these behaviors.
+
 [Application subclasses](../tests/fixtures/JspWriterProbe.java) can extend
 `JspWriter` and `BodyContent`. The latter exposes the enclosing writer,
 rejects explicit flush and converts an IOException from `clear()` into
@@ -7309,6 +7534,26 @@ Ancestor lookup follows the parent chain and the simple tag API unwraps
 adapted parents. `TagSupport.getValues()` returns null before the first
 assignment and after release. Removing the final entry leaves an empty
 enumeration.
+
+[JSTL API comparisons](../tests/compare-jstl-api.sh) cover conditional
+and loop tags, indexed and iterated expressions, and direct calls to
+`PermittedTaglibsTLV` and `ScriptFreeTLV`. Both validators consume
+the XML view from `PageData` with the runtime StAX reader. Malformed XML
+diagnostics can differ from the reference SAX implementation.
+The `--jsp-jstl-api` WAR checks [configuration lookup](../tests/fixtures/JstlConfigProbe.java)
+across four scopes and context parameters, plus [localized messages](../tests/fixtures/JstlLocaleProbe.java).
+Invalid locale names can produce different diagnostics.
+
+The [tag metadata probes](../tests/compare-jsp-tagext.sh) exercise the
+runtime classes without packaging the JSP API into the application.
+`TagData` shares a supplied attribute table and exposes the same
+`REQUEST_TIME_VALUE` object through direct access and reflection.
+`TagInfo` delegates variable discovery and validation to application
+`TagExtraInfo` overrides. Applications can use `TagLibraryValidator`
+directly. The page translator does not automatically run TLD validators.
+For handlers implementing `JspIdConsumer`, generated pages call
+`setJspId` with a stable identifier for each tag occurrence.
+The identifier format is specific to javawc.
 
 Classic JSP and JSPX resolve local [TLD functions](../tests/fixtures/pageFunctions.tld)
 at build time. Explicit `web.xml` mappings take precedence over discovery
@@ -7348,6 +7593,13 @@ checks writer restoration and the exception chain on failed forwarding.
 lazily creates a context for the page with a variable mapper and a composite
 resolver. [A custom tag](../tests/fixtures/PageElTag.java) exercises scoped
 attributes, implicit maps, read-only parameters and JavaBean properties.
+The public JSP resolvers support implicit objects, scoped attributes,
+imported classes and static fields, and unknown identifiers. The
+[standalone probe](../tests/fixtures/JspElResolverProbe.java) checks
+resolution flags and strict lookup with the JSP 4.0 and EL 6.0 APIs.
+A generated page supplies the live maps used by `ImplicitObjectELResolver`.
+A standalone application supplying its own `PageContext` does not yet
+get these maps. Strict lookup uses the English exception message.
 The initial function mapper resolves an unknown name to null. After a
 regular inline expression such as `${param.el}`, the mapper itself is null.
 The `--jsp-el` suite checks both states in one request. Dynamic property
@@ -8431,6 +8683,134 @@ It does not switch the identity used for downstream calls. Run
 using a temporary BASIC realm. The `--legacy-roles` comparison also needs
 `javax.annotation:javax.annotation-api:1.2` in the local Maven repository.
 
+### Jakarta XML Binding
+
+The archive compiler maps legacy `javax.xml.bind` references, including
+annotation descriptors, to `jakarta.xml.bind` by default. JAXP types such as
+`javax.xml.namespace.QName` and `javax.xml.stream.XMLStreamReader` keep their
+Java SE names. The compiler uses class file metadata to generate field access and
+method calls. The runtime uses StAX for XML input and output.
+
+Class-based contexts support `@XmlRootElement`, attributes, elements, text,
+transient members and property order. The compiler pairs JavaBeans getters
+and setters by descriptor within each declaring class. It reads annotations
+on either accessor and preserves virtual dispatch for inherited properties.
+The [property comparison](../tests/fixtures/JaxbPropertyProbe.java) covers
+`PROPERTY`, `NONE`, default public member access, boolean getters, overloaded
+setters and a getter returning a mutable list without a setter.
+
+The compiler follows element types from annotated roots, including
+recursive declarations. A child can omit its own root annotation. The
+field or property supplies the child element name and namespace. Reading a bean requires a
+no-argument constructor. Writing a shared instance produces a separate
+element for each occurrence. A reference to an ancestor raises
+`MarshalException`.
+
+For `List<T>`, `ArrayList<T>` or `Collection<T>`, the compiler reads the item
+type from the generic signature of the field or getter. Repeated
+elements preserve order and duplicates. An optional `@XmlElementWrapper`
+can have its own namespace. Reading the first item or an empty wrapper
+clears an existing mutable collection or initializes an absent one with
+an `ArrayList`. Missing XML leaves constructor defaults intact.
+
+The compiler selects `@XmlJavaTypeAdapter` on a field first, then a matching
+rule in the declaring package's `package-info.class`, then the annotation on
+the bound type. Package rules can be grouped in `@XmlJavaTypeAdapters`.
+The compiler resolves `XmlAdapter<Value, Bound>` through generic superclass
+signatures. The bound type determines whether conversion applies to a list
+as a whole or to its items. The [selection comparison](../tests/fixtures/jaxbrules/JaxbRulesProbe.java)
+covers overlapping rules and reordered type parameters.
+
+Each marshaller and unmarshaller has its own adapter registry. A supplied instance takes precedence over
+lazy construction with a no-argument constructor. The
+[adapter comparison](../tests/fixtures/JaxbAdaptedProbe.java) exercises
+application code, built-in whitespace and hexadecimal adapters, and a
+structured XML representation.
+
+For explicit element choices, the compiler reads `@XmlElements` and
+`@XmlElement(type = ...)` from the class file. The writer chooses the most
+specific matching class for each item. The reader matches the local name
+and namespace before constructing the selected class. The
+[choice comparison](../tests/fixtures/JaxbChoiceProbe.java) mixes parent
+and child instances with strings and integers in a wrapped list.
+
+The [static JAXB methods](../tests/fixtures/JaxbFacadeProbe.java) accept
+character streams, byte streams and stream-backed JAXP sources and results.
+They use the same class-based contexts as the instance API. The writer
+requests formatted output and infers a root name for unannotated beans.
+An explicit `JAXBElement` retains its own name. Binding and I/O exceptions
+become the cause of a `DataBindingException`.
+
+The [location overloads](../tests/fixtures/JaxbLocationProbe.java) open
+files through the runtime's mounted filesystem and use Java URL handlers
+for URLs and URIs. A string is parsed as a URI first. Only URI syntax
+errors trigger a literal file path fallback. JAXB closes streams it opens,
+including on binding failure. The comparison checks file round trips, a
+custom output connection and rejection of output through a `file:` URL.
+The instance API accepts files for reading and writing and URLs for reading.
+
+An explicit [JAXBElement root](../tests/fixtures/JaxbWrappedProbe.java)
+supplies the element name and namespace for a bean without
+`@XmlRootElement`. The compiler also discovers unannotated beans from class
+literals in binding clients. The reader accepts a `StreamSource` backed by a
+`Reader` or `InputStream`, including the overload with a declared class.
+The comparison covers plain beans, substituted values, null roots and
+strings. Arbitrary scalar wrappers and nil elements that retain attributes
+on a non-null bean remain open.
+
+For [SAX and stream inputs](../tests/fixtures/JaxbSourceProbe.java), a
+character stream takes precedence over a byte stream. With neither stream,
+the runtime opens the system ID through a URL handler or the mounted
+filesystem. SAX sources with a custom XML reader remain unsupported.
+Pass an `XMLStreamReader` directly. The reference implementation rejects
+a `StAXSource` wrapper with `IllegalArgumentException`.
+
+The [loopback HTTP comparison](../tests/fixtures/JaxbHttpProbe.java) checks
+requests recorded by the peer. In this test the buffered connection used by
+`JAXB.marshal(value, httpUrl)` sends no POST on either runtime. For explicit
+delivery, marshal to a byte stream and send the bytes with `HttpClient`.
+The comparison checks the POST method, XML content type, parsed request
+body and the unmarshalled response. Run it separately with
+`tools/low-load bash tests/compare-jaxb.sh JaxbHttpProbe` on a host that
+permits loopback sockets.
+
+For bound beans, the compiler follows superclass and `@XmlSeeAlso` links.
+The writer emits `xsi:type` when a nested value has a different registered
+class from the declared element type. The reader resolves the QName against
+the namespace bindings at the start tag. It selects an assignable class
+known to the current context using its `@XmlType` name and namespace.
+The [subtype comparison](../tests/fixtures/JaxbSubtypeProbe.java) covers
+abstract roots, sibling types sharing a local name, inherited namespace
+declarations, typed `JAXBElement` results and context isolation.
+
+The compiler reads `@XmlSchema`, `@XmlAccessorType` and `@XmlAccessorOrder`
+from `package-info.class`. The package namespace supplies the default for
+roots and XML types. Element and attribute qualification use independent
+defaults on the declaring package. Explicit namespace annotations take
+precedence, including the empty namespace. The
+[package comparison](../tests/fixtures/jaxbschema/JaxbSchemaProbe.java)
+checks namespace URIs and local names with StAX, including a wrapper and
+a nested type with a distinct namespace. Prefix preferences in
+`@XmlSchema.xmlns` remain unsupported.
+
+Each marshaller and unmarshaller stores its own [attachment callback](../tests/fixtures/JaxbAttachmentProbe.java).
+For [MTOM byte arrays](../tests/fixtures/JaxbMtomProbe.java), an XOP-enabled
+marshaller passes the MIME type and element name to the application.
+A returned content ID becomes an XOP Include. A null result or
+`@XmlInlineBinaryData` keeps the Base64 text inline. An XOP-enabled
+unmarshaller reads the referenced content through the application's
+`DataHandler` stream. The application owns MIME transport and content ID
+resolution. The runtime provides object-backed DataHandler access and
+byte-array streams for JAXB. It does not provide a full Activation service.
+
+Raw and wildcard collections, sets, accessor pairs split across classes,
+schema validation and automatic SwA reference binding remain open.
+
+The [JAXB comparisons](../tests/compare-jaxb.sh) compile the same fixtures
+against Jakarta XML Binding 4.0.5 and JAXB 2.3.1. API tests use the corresponding
+reference JAR. Both binding runs compare observable values with GlassFish JAXB
+4.0.9 on OpenJDK. Only application classes enter the compiled archive.
+
 ### Jakarta Validation
 
 The runtime exposes all 22 Jakarta Validation 3.1 standard constraint
@@ -8438,6 +8818,17 @@ annotations, their repeatable containers and the seven `Pattern.Flag`
 constants. Applications can inspect constraint attributes, groups, payload
 classes and group conversions. Custom validators can implement
 `ConstraintValidator` and call its default `initialize` method.
+
+[Provider bootstrap](../tests/compare-validation-spi.sh) supports an
+application resolver, an explicit provider class, and service declarations
+in the application archive. A custom resolver returning an empty list
+causes generic bootstrap to throw `NoProviderFoundException`.
+The built-in configuration exposes its programmatic settings through
+`ConfigurationState`. The built-in validator consumes archive XML mappings.
+It does not yet compile mapping streams passed to `addMapping` or interpret
+arbitrary provider-specific properties. [Traversal checks](../tests/fixtures/ValidationTraversalProbe.java)
+run before property access and cascading. Validator context overrides
+take precedence over factory settings.
 
 When the application has no registered validation provider,
 `Validation.buildDefaultValidatorFactory()` supplies a built-in validator.
@@ -8700,8 +9091,8 @@ raises `ConstraintDefinitionException` at factory construction.
 [Validator selection](../tests/fixtures/ValidationValidatorTypeProbe.java)
 follows type variables across generic superclasses and interfaces, ignoring
 unrelated overloads of `isValid`. Extending a built-in constraint while
-retaining the provider's validators, explicit default providers and
-traversable resolvers remain unsupported.
+retaining the provider's validators and selecting the default provider via
+validation.xml remain unsupported.
 
 Requests mixing group sequences with other
 groups, general EL evaluation and some provider-specific configuration remain unsupported.
@@ -12507,8 +12898,13 @@ uses preopened directories and supports both symbolic-link resolution and
 the application’s virtual resource table. For example, `jrt:/java.base/java/lang/String.class`
 maps to `/modules/java.base/java/lang/String.class` even on the Java 11 profile.
 It does not search the host JDK or load another runtime image from `java.home`.
-The provider supports basic attributes, directory iteration and sequential
-reads. Provider-specific attribute views are still incomplete.
+The provider supports directory iteration, sequential reads, `toRealPath`,
+`FileStore`, `BasicFileAttributeView` and named `basic:` and `jrt:` attributes.
+The [attribute comparison](../tests/fixtures/JrtAttributesProbe.java) covers
+package links, including the difference between typed and named attribute
+reads with `NOFOLLOW_LINKS`. Virtual resources have no host image timestamps
+or compressed image entries. Times use the Unix epoch, `compressedSize` is
+zero and file keys use canonical virtual names.
 
 The guest property `java.home` grants no filesystem access. If set, it can
 supply a guest path for [Kerberos configuration](../src/runtime_cli/archive/kerberos/keytab.rs)
@@ -12637,7 +13033,14 @@ On 17, 21 and 25, even a read-only mount checks an explicit
 against `STORED` and `DEFLATED`, ignoring case.
 Entry channels decompress on demand and reopen the entry for backward seeks.
 Directory filters, basic attributes and ZIP metadata including CRC, compressed
-size and method are supported. On Java 17, 21 and 25, [zip:permissions](../tests/fixtures/ZipPermissionsProbe.java)
+size and method are supported. [Named ZIP attributes](../tests/fixtures/ZipAttributesProbe.java)
+follow the requested order, ignore unknown names and keep the first position
+of each repeated name. A standalone `*` uses the provider's attribute order.
+The root and implicit directories have zero size, compressed size and CRC,
+and use the `STORED` method. On Java 8, their last modification time is
+−1 millisecond relative to the epoch and the other two times are null.
+Later profiles use the same mount time for all three timestamps.
+On Java 17, 21 and 25, [zip:permissions](../tests/fixtures/ZipPermissionsProbe.java)
 reads stored Unix permission bits. Missing permission data returns null.
 Set `enablePosixFileAttributes` to `true` on those releases to expose
 [POSIX and owner views](../tests/fixtures/ZipPosixProbe.java).
@@ -13176,6 +13579,10 @@ local date and instant calculations. Run
 `bash tests/compare-runtime.sh --provider-parse` to check a 13-month
 calendar, incomplete dates, conflicting weekdays, time overflow and
 provider exceptions. The test also checks [null calendar types](ISSUES_OpenJDK.md#null-calendar-type).
+For these providers all profiles use the JDK 21 cause message when parsing
+text fields. Numeric month parsing still succeeds. To compare an older
+profile with a pre-21 build JDK, set `JAVAWC_REFERENCE_JAVA21` to a JDK 21
+or later Java executable.
 The same comparison checks formatting parsed values, provider dates,
 local date-times and zoned date-times. Date fields come from the provider.
 A different calendar override converts the date through the target

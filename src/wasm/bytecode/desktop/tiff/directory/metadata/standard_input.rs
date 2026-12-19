@@ -29,6 +29,8 @@ const CHANNELS: u32 = 27;
 const BIT_VALUES: u32 = 28;
 const INDEXED: u32 = 29;
 const PLANE_SIZE: u32 = 30;
+const INTERPRETATIONS: u32 = 34;
+const MASK: u32 = 35;
 
 pub(in super::super) fn emit<R: Read + Seek>(
     class: u32,
@@ -184,6 +186,20 @@ pub(in super::super) fn emit<R: Read + Seek>(
         W::LocalSet(NAME),
     ]);
     attribute("value", l, c)?;
+    // Count nodes while visiting the tree. The Document section may precede
+    // or follow Chroma. Only an unambiguous mask changes the gray model.
+    when(NAME, "SubimageInterpretation", l, c);
+    c.extend([
+        W::LocalGet(INTERPRETATIONS),
+        W::I32Const(1),
+        W::I32Add,
+        W::LocalSet(INTERPRETATIONS),
+        literal("TransparencyMask", l),
+        W::LocalGet(KEY),
+        W::Call(equals),
+        W::LocalSet(MASK),
+        W::End,
+    ]);
     when(GROUP, "Chroma", l, c);
     when(NAME, "ColorSpaceType", l, c);
     attribute("name", l, c)?;
@@ -817,6 +833,26 @@ pub(in super::super) fn emit<R: Read + Seek>(
         W::LocalSet(PHOTO),
         W::End,
         W::LocalGet(PHOTO),
+        W::I32Const(1),
+        W::I32Eq,
+        W::LocalGet(INTERPRETATIONS),
+        W::I32Const(1),
+        W::I32Eq,
+        W::I32And,
+        W::LocalGet(MASK),
+        W::I32And,
+        W::LocalGet(1),
+    ]);
+    let node = Builtin::by_name("javax/imageio/metadata/IIOMetadataNode").unwrap();
+    let node = l.builtin_instance(node);
+    l.type_test(node, c);
+    c.extend([
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::I32Const(4),
+        W::LocalSet(PHOTO),
+        W::End,
+        W::LocalGet(PHOTO),
         W::I32Const(0),
         W::I32GeS,
         W::If(BlockType::Empty),
@@ -867,5 +903,6 @@ pub(in super::super) fn emit<R: Read + Seek>(
     locals.extend([PAYLOAD; 3]);
     locals.extend([ValType::I32; 2]);
     locals.extend([PAYLOAD; 3]);
+    locals.extend([ValType::I32; 2]);
     Ok(locals)
 }

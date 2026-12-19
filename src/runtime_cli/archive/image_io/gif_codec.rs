@@ -27,7 +27,8 @@ pub(super) struct Indexed {
     interlaced: bool,
     row_step: usize,
     kind: i32,
-    colors: [i32; 256],
+    // Only custom palettes and legacy expanded output need a lookup table.
+    colors: Vec<i32>,
     indices: Vec<u8>,
 }
 
@@ -115,7 +116,19 @@ impl Indexed {
     }
 
     pub(super) fn color(&self, index: u8) -> i32 {
-        self.colors[usize::from(index)]
+        if matches!(self.kind, 5 | 6) {
+            self.colors.get(usize::from(index)).copied().unwrap_or(0)
+        } else {
+            i32::from(index)
+        }
+    }
+
+    pub(super) fn palette(&self) -> &[i32] {
+        if matches!(self.kind, 5 | 6) {
+            &[]
+        } else {
+            &self.colors
+        }
     }
 
     pub(super) fn kind(&self) -> i32 {
@@ -123,7 +136,7 @@ impl Indexed {
     }
 }
 
-pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexed> {
+pub(super) fn first_frame(data: impl std::io::Read, count: i32, custom: bool) -> Option<Indexed> {
     let mut reader = gif::DecodeOptions::new().read_info(data).ok()?;
     let frame = reader.next_frame_info().ok()??;
     let (width, height) = (usize::from(frame.width), usize::from(frame.height));
@@ -143,9 +156,8 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
     if !reader.fill_buffer(&mut indices).ok()? {
         return None;
     }
-    let mut colors = [0; 256];
     let table = reader.palette().ok()?;
-    let kind = if transparent.is_some() {
+    let mut kind = if transparent.is_some() {
         6
     } else if table == [0, 0, 0, 255, 255, 255] {
         12
@@ -160,17 +172,35 @@ pub(super) fn first_frame(data: impl std::io::Read, count: i32) -> Option<Indexe
     } else {
         5
     };
-    for (index, &[r, g, b]) in table.as_chunks::<3>().0.iter().enumerate() {
-        if matches!(kind, 12 | 13 | GRAY2 | GRAY4 | GRAY_INDEXED) {
-            colors[index] = index as i32;
-            continue;
-        }
-        let a = if transparent.is_some() && transparent != Some(index as u8) {
-            255
-        } else {
-            0
+    let mut colors = Vec::new();
+    if matches!(kind, 5 | 6) {
+        let entries = table.len() / 3;
+        // GIFImageReader promotes 3, 5, 6 and 7 bits to a supported
+        // packed or byte raster. Unused RGB entries remain black.
+        let (storage, size) = match entries {
+            2 => (12, 2),
+            4 => (GRAY2, 4),
+            8 | 16 => (GRAY4, 16),
+            32 | 64 | 128 | 256 => (13, 256),
+            _ => return None,
         };
-        colors[index] = i32::from_be_bytes([a, r, g, b]);
+        if custom {
+            kind = storage;
+        }
+        let alpha = if kind == 5 { 0 } else { 255 };
+        colors.resize(
+            if custom { size } else { entries },
+            i32::from_be_bytes([alpha, 0, 0, 0]),
+        );
+        for (color, &[r, g, b]) in colors.iter_mut().zip(table.as_chunks::<3>().0) {
+            *color = i32::from_be_bytes([alpha, r, g, b]);
+        }
+        if let Some(t) = transparent {
+            let index = usize::from(t).min(size - 1);
+            if let Some(color) = colors.get_mut(index) {
+                *color &= 0xffffff;
+            }
+        }
     }
     Some(Indexed {
         width,
@@ -187,10 +217,12 @@ pub(super) fn decode<T: 'static>(
     caller: &mut Caller<'_, T>,
     data: &[u8],
     template: GuestArray,
+    palette: &mut indexed::Output,
 ) -> Result<(GuestArray, i32, i32, i32)> {
-    let Some(frame) = first_frame(data, 4) else {
+    let Some(frame) = first_frame(data, 4, palette.enabled()) else {
         return Ok((template, 0, 0, -1));
     };
+    palette.set(caller, template, frame.palette())?;
     let ty = template.ty(&*caller)?;
     let pre = ArrayRefPre::new(&mut *caller, ty);
     let result = ArrayRef::new(&mut *caller, &pre, &Val::I32(0), frame.indices.len() as u32)?;
@@ -203,7 +235,7 @@ pub(super) fn decode<T: 'static>(
             for chunk in rows.next().unwrap().chunks(packed.len()) {
                 let dst = &mut packed[..chunk.len()];
                 for (out, &index) in dst.iter_mut().zip(chunk) {
-                    *out = frame.colors[usize::from(index)];
+                    *out = frame.color(index);
                 }
                 result.copy_i32_range_from_slice(&mut *caller, offset as u32, dst)?;
                 offset += chunk.len();
@@ -395,11 +427,11 @@ pub(super) fn encode(
         pixels,
         interlaced,
         &table,
-        palette.transparent,
+        palette.transparent.then_some(0),
     )
 }
 
-// Already in GIF pass order. Reuse the standard palette and bypass the
+// Already in GIF pass order. Reuse the source palette and bypass the
 // truecolor octree, including for images with only a few distinct indices.
 pub(super) fn encode_samples(
     width: i32,
@@ -407,7 +439,24 @@ pub(super) fn encode_samples(
     indices: &[u8],
     interlaced: bool,
     kind: i32,
+    colors: &[i32],
 ) -> Option<Vec<u8>> {
+    if !colors.is_empty() {
+        let mut table = Vec::with_capacity(3 * colors.len());
+        for color in colors {
+            let [_, r, g, b] = color.to_be_bytes();
+            table.extend([r, g, b]);
+        }
+        let transparent = colors.iter().position(|c| (*c as u32) >> 24 == 0);
+        return encode_frame(
+            width.try_into().ok()?,
+            height.try_into().ok()?,
+            indices,
+            interlaced,
+            &table,
+            transparent.map(|i| i as u8),
+        );
+    }
     let table: &[u8] = match kind {
         10 | GRAY_INDEXED => gray_png::GRAYS.as_slice(),
         12 => &[0, 0, 0, 255, 255, 255],
@@ -422,7 +471,7 @@ pub(super) fn encode_samples(
         indices,
         interlaced,
         table,
-        false,
+        None,
     )
 }
 
@@ -432,19 +481,26 @@ fn encode_frame(
     pixels: &[u8],
     interlaced: bool,
     table: &[u8],
-    transparent: bool,
+    transparent: Option<u8>,
 ) -> Option<Vec<u8>> {
     let frame = Frame {
         width,
         height,
         interlaced,
-        transparent: transparent.then_some(0),
+        transparent,
         buffer: std::borrow::Cow::Borrowed(pixels),
         ..Frame::default()
     };
     let mut writer = Encoder::new(Vec::new(), width, height, table).ok()?;
+    let header = writer.get_ref().len();
     writer.write_frame(&frame).ok()?;
-    writer.into_inner().ok()
+    let mut bytes = writer.into_inner().ok()?;
+    // The encoder always emits a Graphic Control Extension. Like ImageIO,
+    // omit it for opaque single-frame images without timing metadata.
+    if transparent.is_none() && bytes.get(header..header + 3) == Some(&[0x21, 0xf9, 4]) {
+        bytes.drain(header..header + 8);
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]

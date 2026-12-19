@@ -150,6 +150,7 @@ pub(super) fn translate<R: Read + Seek>(
                 page_map: page.page_map.get() || page.custom_tags,
                 custom_tags: page.custom_tags,
                 classic_tags: &page.catalog.classic,
+                id_consumers: &page.catalog.id_consumers,
                 invocation: page.invocation.get(),
             },
             &page.parts,

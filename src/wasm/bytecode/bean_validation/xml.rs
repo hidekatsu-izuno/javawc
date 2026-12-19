@@ -99,6 +99,7 @@ fn instantiate<R: Read + Seek>(
     // Even a programmatic override does not suppress construction of
     // the XML service. Preserve the exception chain of reflective creation.
     let (number, role, detail) = match tag {
+        2 => (98, "traversable resolver", "traversable resolver"),
         1 => (97, "message interpolator", "message interpolator"),
         3 => (
             95,
@@ -229,12 +230,11 @@ pub(super) fn apply<R: Read + Seek>(
         return Ok(());
     }
     if spec.services[0].is_some()
-        || spec.services[2].is_some()
         || index::mappings::resolve(&spec, l).is_none()
     {
         // Never silently validate with a different provider or omit mapped constraints.
         let detail = concat::word(
-            "Unsupported validation.xml provider, traversable resolver or constraint mapping",
+            "Unsupported validation.xml provider or constraint mapping",
             l,
         );
         super::super::exceptions::throw_new_with_message(l.exception(ERROR), W::Call(detail), c);
@@ -254,6 +254,7 @@ pub(super) fn apply<R: Read + Seek>(
     }
     for (tag, slot, interface) in [
         (1, 8, B(Interpolator)),
+        (2, 10, B(Traversable)),
         (3, 5, instances::provider()),
         (4, 4, B(NameProvider)),
         (

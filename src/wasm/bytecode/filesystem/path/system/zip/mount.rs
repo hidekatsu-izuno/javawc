@@ -394,6 +394,7 @@ pub(super) fn access<R: Read + Seek>(
         } else {
             c.push(W::RefNull(wasm_encoder::RefType::EXTERNREF.heap_type));
         }
+        attributes::implicit(l, c)?;
         c.extend([
             W::StructNew(filesystem),
             W::LocalSet(RESULT),

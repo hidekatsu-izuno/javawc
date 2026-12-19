@@ -5,12 +5,24 @@ cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 probe=ImageReaderRegionProbe
-if [[ ${1:-} == --bmp-raster ]]; then
+if [[ ${1:-} == --rendered ]]; then
+    shift
+    probe=ImageRenderedProbe
+elif [[ ${1:-} == --destination-types ]]; then
+    shift
+    probe=ImageDestinationProbe
+elif [[ ${1:-} == --sample-model ]]; then
+    shift
+    probe=ImageSampleModelProbe
+elif [[ ${1:-} == --bmp-raster ]]; then
     shift
     probe=ImageBmpRasterProbe
 elif [[ ${1:-} == --bmp-bands ]]; then
     shift
     probe=ImageBmpBandsProbe
+elif [[ ${1:-} == --bmp-destination ]]; then
+    shift
+    probe=ImageBmpDestinationProbe
 elif [[ ${1:-} == --codec-bands ]]; then
     shift
     probe=ImageCodecBandsProbe
@@ -32,6 +44,33 @@ for java in "$@"; do
     if [[ $probe == ImageCodecBandsProbe ]]; then
         formats=(gif wbmp)
         if (( version >= 9 )); then formats+=(tiff); fi
+    fi
+    if [[ $probe == ImageRenderedProbe ]]; then
+        ref="$work/ref-$version"
+        mkdir -p "$ref"
+        formats=(png bmp gif wbmp jpeg)
+        if (( version >= 9 )); then formats+=(tiff); fi
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" generate "${formats[@]}") >"$work/expected"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- read "${formats[@]}" >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        # Some JDK writers use backing storage coordinates on wrapped images.
+        # Compare javawc with a dense copy of the same visible pixels instead.
+        "$java" -Djava.awt.headless=true -jar "$work/app.jar" normalized "${formats[@]}" >"$work/expected"
+        "$cli" run "$work/app.wasm" -- wrapped "${formats[@]}" >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version)"
+        continue
+    fi
+    if [[ $probe == ImageDestinationProbe ]]; then
+        ref="$work/ref-$version"
+        mkdir -p "$ref"
+        (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "$version") >"$work/expected"
+        "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+        "$cli" run --dir "$ref::." "$work/app.wasm" -- "$version" check >"$work/actual"
+        diff -u "$work/expected" "$work/actual"
+        echo "PASS $probe (Java $version)"
+        continue
     fi
     if [[ $probe == ImageBmpRasterProbe ]]; then
         ref="$work/ref-$version"
@@ -68,7 +107,13 @@ for java in "$@"; do
         echo "PASS $probe (Java $version, RLE4, RLE8, embedded PNG and JPEG)"
         continue
     fi
-    "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${formats[@]}" >"$work/expected"
+    reference_args=("${formats[@]}")
+    if [[ $probe == ImageBmpDestinationProbe ]]; then
+        # The JDK BMP reader can corrupt unlike rasters. Compare javawc
+        # against an ordinary JDK decode followed by BufferedImage.setRGB.
+        reference_args=(converted)
+    fi
+    "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${reference_args[@]}" >"$work/expected"
     "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
     "$cli" run "$work/app.wasm" -- "${formats[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"

@@ -15,11 +15,22 @@ const GRAY_FIRST: i32 = 3;
 const GRAY_LAST: i32 = 42;
 const OPAQUE: i32 = 0xff00_0000u32 as i32;
 
-pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
-    const RGB: [u32; 3] = [2, 3, 4];
-    const CUBE: [u32; 3] = [5, 6, 7];
-    const GRAY: u32 = 8;
-    const DISTANCE: u32 = 9;
+pub(super) fn luminance(code: &mut Vec<W<'static>>) {
+    for (index, (shift, weight)) in [(16, 77), (8, 150), (0, 29)].into_iter().enumerate() {
+        channel(0, shift, code);
+        code.extend([W::I32Const(weight), W::I32Mul]);
+        if index != 0 {
+            code.push(W::I32Add);
+        }
+    }
+    code.extend([W::I32Const(128), W::I32Add, W::I32Const(8), W::I32ShrU]);
+}
+
+pub(super) fn encode(code: &mut Vec<W<'static>>) {
+    const RGB: [u32; 3] = [4, 5, 6];
+    const CUBE: [u32; 3] = [7, 8, 9];
+    const GRAY: u32 = 10;
+    const DISTANCE: u32 = 11;
 
     // Gray palettes use integer luminance to select the nearest level.
     code.extend([
@@ -28,20 +39,8 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
         W::I32Ne,
         W::If(BlockType::Empty),
     ]);
-    for (index, (shift, weight)) in [(16, 77), (8, 150), (0, 29)].into_iter().enumerate() {
-        channel(0, shift, code);
-        code.extend([W::I32Const(weight), W::I32Mul]);
-        if index != 0 {
-            code.push(W::I32Add);
-        }
-    }
-    code.extend([
-        W::I32Const(128),
-        W::I32Add,
-        W::I32Const(8),
-        W::I32ShrU,
-        W::LocalSet(GRAY),
-    ]);
+    luminance(code);
+    code.push(W::LocalSet(GRAY));
     for (kind, step) in [(BINARY, 255), (GRAY2, 85), (GRAY4, 17), (GRAY_INDEXED, 1)] {
         code.extend([
             W::LocalGet(1),
@@ -132,7 +131,6 @@ pub(super) fn encode(code: &mut Vec<W<'static>>) -> Vec<ValType> {
         W::I32Add,
         W::End,
     ]);
-    vec![ValType::I32; 8]
 }
 
 pub(super) fn decode(code: &mut Vec<W<'static>>) {

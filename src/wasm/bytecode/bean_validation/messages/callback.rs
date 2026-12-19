@@ -124,6 +124,7 @@ pub(in crate::wasm::bytecode::bean_validation) fn delegate<R: Read + Seek>(
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
         W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
         W::StructNew(engine),
         W::LocalSet(0),
     ]);

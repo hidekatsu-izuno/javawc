@@ -4,8 +4,14 @@ cd "$(dirname "$0")/.."
 cli=${JAVAWC_CLI:-target/debug/javawc-cli}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+probes=(ImageJpegModeProbe JpegExternalTablesProbe ImageJpegBandsProbe ImageJpegCmykProbe)
+if [[ ${1:-} == --icc ]]; then
+    shift
+    probes=(ImageJpegIccProbe)
+    javac --release 8 -Xlint:-options -d "$work/generator" tests/fixtures/ImageJpegIccWriter.java
+fi
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
-for probe in ImageJpegModeProbe JpegExternalTablesProbe ImageJpegBandsProbe ImageJpegCmykProbe; do
+for probe in "${probes[@]}"; do
     javac --release 8 -Xlint:-options -d "$work/$probe" "tests/fixtures/$probe.java"
     jar cfe "$work/app.jar" "$probe" -C "$work/$probe" .
     for java in "$@"; do
@@ -14,6 +20,16 @@ for probe in ImageJpegModeProbe JpegExternalTablesProbe ImageJpegBandsProbe Imag
         ref="$work/$probe-ref-$version"
         runtime="$work/$probe-wasm-$version"
         mkdir -p "$ref" "$runtime"
+        if [[ $probe == ImageJpegIccProbe ]]; then
+            files=(1000.jpg 1003.jpg 1004.jpg)
+            (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/generator" ImageJpegIccWriter)
+            (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/app.jar" "${files[@]}") >"$work/expected"
+            "$cli" compile --java-version "$version" "$work/app.jar" -o "$work/app.wasm"
+            "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
+            diff -u "$work/expected" "$work/actual"
+            echo "PASS $probe (Java $version)"
+            continue
+        fi
         reference=$java
         # Java 8 rejected four-component input. Use the build JDK's
         # decoder as the reference for the backported reader.

@@ -26,6 +26,7 @@ pub(super) struct Output {
 impl Output {
     pub fn encode(
         &self,
+        colors: &[i32],
         mut fill: impl FnMut(usize, usize, usize, usize, &mut [u8]) -> Result<()>,
     ) -> Result<Vec<u8>> {
         use flate2::{Compression, write::ZlibEncoder};
@@ -34,7 +35,22 @@ impl Output {
         info.bit_depth = self.depth;
         info.color_type = self.color;
         info.interlaced = self.interlaced;
-        if self.color == png::ColorType::Indexed {
+        if !colors.is_empty() {
+            let mut rgb = Vec::with_capacity(colors.len() * 3);
+            let mut alpha = Vec::with_capacity(colors.len());
+            for argb in colors {
+                let [a, r, g, b] = argb.to_be_bytes();
+                rgb.extend_from_slice(&[r, g, b]);
+                alpha.push(a);
+            }
+            while alpha.last() == Some(&255) {
+                alpha.pop();
+            }
+            info.palette = Some(rgb.into());
+            if !alpha.is_empty() {
+                info.trns = Some(alpha.into());
+            }
+        } else if self.color == png::ColorType::Indexed {
             info.palette = Some(std::borrow::Cow::Borrowed(&gray_png::DEFAULT_PALETTE[..]));
         }
         let mut writer = png::Encoder::with_info(&mut bytes, info)?.write_header()?;
@@ -111,7 +127,7 @@ mod tests {
             };
             let rgb = |x: usize, y: usize| [x as u8, y as u8, (x ^ y) as u8];
             let data = output
-                .encode(|x, y, step, n, row| {
+                .encode(&[], |x, y, step, n, row| {
                     assert_eq!(n * 3, row.len());
                     for (i, pixel) in row.chunks_exact_mut(3).enumerate() {
                         pixel.copy_from_slice(&rgb(x + i * step, y));

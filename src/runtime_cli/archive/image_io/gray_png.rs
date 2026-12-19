@@ -83,6 +83,7 @@ pub(super) struct Samples {
     pub layout: Layout,
     pub(super) data: Vec<u8>,
     stride: usize,
+    pub colors: Vec<i32>,
 }
 
 impl Samples {
@@ -92,6 +93,7 @@ impl Samples {
             width,
             height,
             layout: Layout { kind, key: None },
+            colors: Vec::new(),
             data,
             stride: match kind {
                 11 => width as usize * 2,
@@ -104,12 +106,13 @@ impl Samples {
     }
 
     // A caller-provided raster already owns its color model. When creating
-    // a new image, preserve indices only if the entire palette matches.
+    // a new image, only send a separate palette for nonstandard colors.
     pub fn reader(
         bytes: &[u8],
         existing: bool,
         use_key: bool,
-    ) -> Option<(png::Reader<std::io::Cursor<&[u8]>>, Layout)> {
+        custom: bool,
+    ) -> Option<(png::Reader<std::io::Cursor<&[u8]>>, Layout, Vec<i32>)> {
         if !matches!(
             bytes.get(24..26),
             Some([1 | 2 | 4 | 8 | 16, 0] | [1 | 2 | 4 | 8, 3] | [8 | 16, 4])
@@ -125,30 +128,51 @@ impl Samples {
         }
         let mut kind = Self::kind(info.bit_depth);
         let mut key = None;
+        let mut colors = Vec::new();
         if info.color_type == png::ColorType::Indexed {
             let palette = info.palette.as_deref()?;
             if info.bit_depth == png::BitDepth::Eight {
                 kind = 13;
             }
             if !existing {
-                if info.trns.is_some() {
-                    return None;
-                }
-                if kind == 13 {
-                    if palette == GRAYS.as_slice() {
+                let count = 1usize << (info.bit_depth as usize);
+                let gray = palette.len() == 3 * count
+                    && palette
+                        .chunks_exact(3)
+                        .enumerate()
+                        .all(|(i, rgb)| rgb == [(255 * i / (count - 1)) as u8; 3]);
+                if info.trns.is_none() && gray {
+                    if kind == 13 {
                         kind = GRAY_INDEXED;
-                    } else if palette != &DEFAULT_PALETTE[..] {
+                    }
+                } else if info.trns.is_some() || kind != 13 || palette != &DEFAULT_PALETTE[..] {
+                    if !custom || palette.len() < 3 {
                         return None;
                     }
-                } else {
-                    let count = 1usize << (info.bit_depth as usize);
-                    if palette.len() != 3 * count
-                        || !palette
-                            .chunks_exact(3)
-                            .enumerate()
-                            .all(|(i, rgb)| rgb == [(255 * i / (count - 1)) as u8; 3])
-                    {
-                        return None;
+                    // PNGImageReader rounds the PLTE to a supported table size
+                    // with zeroes, then repeats its final RGB up to bit depth.
+                    let n = (palette.len() / 3).min(count);
+                    let round = match n {
+                        1..=2 => 2,
+                        3..=4 => 4,
+                        5..=16 => 16,
+                        _ => 256,
+                    };
+                    let alpha = info.trns.as_deref().unwrap_or(&[]);
+                    colors.reserve_exact(count);
+                    for i in 0..count {
+                        let p = i.min(round - 1);
+                        let rgb = if p < n {
+                            &palette[p * 3..p * 3 + 3]
+                        } else {
+                            &[0; 3]
+                        };
+                        colors.push(i32::from_be_bytes([
+                            alpha.get(i).copied().unwrap_or(255),
+                            rgb[0],
+                            rgb[1],
+                            rgb[2],
+                        ]));
                     }
                 }
             }
@@ -169,10 +193,10 @@ impl Samples {
                 GRAY_ALPHA8
             };
         }
-        Some((reader, Layout { kind, key }))
+        Some((reader, Layout { kind, key }, colors))
     }
-    pub fn decode(bytes: &[u8], existing: bool, use_key: bool) -> Option<Self> {
-        let (mut reader, layout) = Self::reader(bytes, existing, use_key)?;
+    pub fn decode(bytes: &[u8], existing: bool, use_key: bool, custom: bool) -> Option<Self> {
+        let (mut reader, layout, colors) = Self::reader(bytes, existing, use_key, custom)?;
         let (width, height) = (reader.info().width as i32, reader.info().height as i32);
         let mut data = vec![0; reader.output_buffer_size()?];
         let frame = reader.next_frame(&mut data).ok()?;
@@ -182,6 +206,7 @@ impl Samples {
             layout,
             data,
             stride: frame.line_size,
+            colors,
         })
     }
     pub fn kind(depth: png::BitDepth) -> i32 {
@@ -247,8 +272,8 @@ impl Samples {
 pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
     linker.func_wrap(
         MODULE,
-        Import::ImagePngSamples.name(),
-        |mut c: Caller<'_, T>,
+        "image-png-samples",
+        |c: Caller<'_, T>,
          pixels: GuestArray,
          width: i32,
          height: i32,
@@ -256,133 +281,152 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
          stride: i32,
          base: i32,
          options: Option<GuestArray>,
-         template: GuestArray|
-         -> Result<(GuestArray, i32)> {
-            let mut selection = None;
-            if let Some(opts) = options
-                && opts.len(&c)? >= 18
-            {
-                let mut bands = [0; 5];
-                let len = (opts.len(&c)? as usize - 17).min(bands.len());
-                opts.copy_i32_range_to_slice(&mut c, 17, &mut bands[..len])?;
-                if bands[0] != (len - 1) as i32 {
-                    return Ok((template, -2));
-                }
-                selection = match png_bands::Selection::new(kind, &bands[1..len]) {
-                    Ok(value) => value,
-                    Err(status) => return Ok((template, status)),
-                };
-            }
-            let depth = match kind {
-                1..=9 if selection.is_some() => png::BitDepth::Eight,
-                12 => png::BitDepth::One,
-                GRAY2 => png::BitDepth::Two,
-                GRAY4 => png::BitDepth::Four,
-                10 | 13 | GRAY_INDEXED | GRAY_ALPHA8 => png::BitDepth::Eight,
-                11 | GRAY_ALPHA16 => png::BitDepth::Sixteen,
-                _ => return Ok((template, -1)),
-            };
-            if !valid_size(width, height)
-                || stride < width
-                || base < 0
-                || i64::from(base) + i64::from(height - 1) * i64::from(stride) + i64::from(width)
-                    > i64::from(pixels.len(&c)?)
-            {
-                return Ok((template, -1));
-            }
-            let mut params = [0, 0, width, height, 1, 1, 0, 0];
-            if let Some(opts) = options {
-                opts.copy_i32_range_to_slice(&mut c, 3, &mut params)?;
-            }
-            let [x, y, w, h, dx, dy, ox, oy] = params;
-            let (Some((x, w)), Some((y, h))) =
-                (samples(x, w, width, ox, dx), samples(y, h, height, oy, dy))
-            else {
-                return Ok((template, -1));
-            };
-            let bits = depth as usize;
-            let mut settings = [75, 0, 0, 0, 0, 3];
-            if let Some(opts) = options {
-                opts.copy_i32_range_to_slice(&mut c, 11, &mut settings)?;
-            }
-            let output = png_output::Output {
-                width: w as usize,
-                height: h as usize,
-                depth,
-                color: if let Some(ref bands) = selection {
-                    bands.color()
-                } else if kind == 13 {
-                    png::ColorType::Indexed
-                } else if matches!(kind, GRAY_ALPHA8 | GRAY_ALPHA16) {
-                    png::ColorType::GrayscaleAlpha
-                } else {
-                    png::ColorType::Grayscale
-                },
-                interlaced: settings[2] != 0,
-                compression: settings[5],
-                quality: settings[0],
-            };
-            let mut chunk = [0i32; 4096];
-            let mut invalid = false;
-            let bytes = output.encode(|x0, j, pass_step, ncols, row| {
-                let step = if ncols == 1 {
-                    1
-                } else {
-                    dx as usize * pass_step
-                };
-                let capacity = 1 + (chunk.len() - 1) / step;
-                let start = base as usize
-                    + (y as usize + j * dy as usize) * stride as usize
-                    + x as usize
-                    + x0 * dx as usize;
-                for first in (0..ncols).step_by(capacity) {
-                    let n = capacity.min(ncols - first);
-                    let span = (n - 1) * step + 1;
-                    pixels.copy_i32_range_to_slice(
-                        &mut c,
-                        (start + first * step) as u32,
-                        &mut chunk[..span],
-                    )?;
-                    for (i, &value) in chunk[..span].iter().step_by(step).enumerate() {
-                        let col = first + i;
-                        if let Some(ref bands) = selection {
-                            if !bands.write(value, col, row) {
-                                invalid = true;
-                                return Ok(());
-                            }
-                            continue;
-                        }
-                        if kind == GRAY_ALPHA8 {
-                            row[2 * col] = value as u8;
-                            row[2 * col + 1] = (value >> 16) as u8;
-                            continue;
-                        }
-                        if kind == GRAY_ALPHA16 {
-                            row[4 * col..4 * col + 4]
-                                .copy_from_slice(&value.rotate_left(16).to_be_bytes());
-                            continue;
-                        }
-                        match bits {
-                            16 => row[2 * col..2 * col + 2]
-                                .copy_from_slice(&(value as u16).to_be_bytes()),
-                            8 => row[col] = value as u8,
-                            _ => {
-                                let bit = col * bits;
-                                row[bit / 8] |=
-                                    (value as u8 & ((1 << bits) - 1)) << (8 - bits - bit % 8);
-                            }
-                        }
-                    }
-                }
-                Ok(())
-            })?;
-            if invalid {
-                return Ok((template, -2));
-            }
-            Ok((bytes_array(&mut c, &template, &bytes)?, 1))
+         template: GuestArray| {
+            encode(
+                c, pixels, width, height, kind, stride, base, options, template, None,
+            )
         },
     )?;
+    linker.func_wrap(MODULE, Import::ImagePngSamples.name(), encode::<T>)?;
     Ok(())
+}
+fn encode<T>(
+    mut c: Caller<'_, T>,
+    pixels: GuestArray,
+    width: i32,
+    height: i32,
+    kind: i32,
+    stride: i32,
+    base: i32,
+    options: Option<GuestArray>,
+    template: GuestArray,
+    palette: Option<GuestArray>,
+) -> Result<(GuestArray, i32)> {
+    let mut selection = None;
+    if let Some(opts) = options
+        && opts.len(&c)? >= 18
+    {
+        let mut bands = [0; 5];
+        let len = (opts.len(&c)? as usize - 17).min(bands.len());
+        opts.copy_i32_range_to_slice(&mut c, 17, &mut bands[..len])?;
+        if bands[0] != (len - 1) as i32 {
+            return Ok((template, -2));
+        }
+        selection = match png_bands::Selection::new(kind, &bands[1..len]) {
+            Ok(value) => value,
+            Err(status) => return Ok((template, status)),
+        };
+    }
+    let depth = match kind {
+        1..=9 if selection.is_some() => png::BitDepth::Eight,
+        12 => png::BitDepth::One,
+        GRAY2 => png::BitDepth::Two,
+        GRAY4 => png::BitDepth::Four,
+        10 | 13 | GRAY_INDEXED | GRAY_ALPHA8 => png::BitDepth::Eight,
+        11 | GRAY_ALPHA16 => png::BitDepth::Sixteen,
+        _ => return Ok((template, -1)),
+    };
+    if !valid_size(width, height)
+        || stride < width
+        || base < 0
+        || i64::from(base) + i64::from(height - 1) * i64::from(stride) + i64::from(width)
+            > i64::from(pixels.len(&c)?)
+    {
+        return Ok((template, -1));
+    }
+    let mut params = [0, 0, width, height, 1, 1, 0, 0];
+    if let Some(opts) = options {
+        opts.copy_i32_range_to_slice(&mut c, 3, &mut params)?;
+    }
+    let [x, y, w, h, dx, dy, ox, oy] = params;
+    let (Some((x, w)), Some((y, h))) =
+        (samples(x, w, width, ox, dx), samples(y, h, height, oy, dy))
+    else {
+        return Ok((template, -1));
+    };
+    let bits = depth as usize;
+    let mut settings = [75, 0, 0, 0, 0, 3];
+    if let Some(opts) = options {
+        opts.copy_i32_range_to_slice(&mut c, 11, &mut settings)?;
+    }
+    let colors = indexed::colors(&mut c, palette)?;
+    if !colors.is_empty()
+        && (!matches!(kind, 12 | 13 | GRAY2 | GRAY4) || colors.len() > (1 << bits))
+    {
+        return Ok((template, -1));
+    }
+    let output = png_output::Output {
+        width: w as usize,
+        height: h as usize,
+        depth,
+        color: if let Some(ref bands) = selection {
+            bands.color()
+        } else if kind == 13 || !colors.is_empty() {
+            png::ColorType::Indexed
+        } else if matches!(kind, GRAY_ALPHA8 | GRAY_ALPHA16) {
+            png::ColorType::GrayscaleAlpha
+        } else {
+            png::ColorType::Grayscale
+        },
+        interlaced: settings[2] != 0,
+        compression: settings[5],
+        quality: settings[0],
+    };
+    let mut chunk = [0i32; 4096];
+    let mut invalid = false;
+    let bytes = output.encode(&colors, |x0, j, pass_step, ncols, row| {
+        let step = if ncols == 1 {
+            1
+        } else {
+            dx as usize * pass_step
+        };
+        let capacity = 1 + (chunk.len() - 1) / step;
+        let start = base as usize
+            + (y as usize + j * dy as usize) * stride as usize
+            + x as usize
+            + x0 * dx as usize;
+        for first in (0..ncols).step_by(capacity) {
+            let n = capacity.min(ncols - first);
+            let span = (n - 1) * step + 1;
+            pixels.copy_i32_range_to_slice(
+                &mut c,
+                (start + first * step) as u32,
+                &mut chunk[..span],
+            )?;
+            for (i, &value) in chunk[..span].iter().step_by(step).enumerate() {
+                let col = first + i;
+                if let Some(ref bands) = selection {
+                    if !bands.write(value, col, row) {
+                        invalid = true;
+                        return Ok(());
+                    }
+                    continue;
+                }
+                if kind == GRAY_ALPHA8 {
+                    row[2 * col] = value as u8;
+                    row[2 * col + 1] = (value >> 16) as u8;
+                    continue;
+                }
+                if kind == GRAY_ALPHA16 {
+                    row[4 * col..4 * col + 4].copy_from_slice(&value.rotate_left(16).to_be_bytes());
+                    continue;
+                }
+                match bits {
+                    16 => row[2 * col..2 * col + 2].copy_from_slice(&(value as u16).to_be_bytes()),
+                    8 => row[col] = value as u8,
+                    _ => {
+                        let bit = col * bits;
+                        row[bit / 8] |= (value as u8 & ((1 << bits) - 1)) << (8 - bits - bit % 8);
+                    }
+                }
+            }
+        }
+        Ok(())
+    })?;
+    if invalid {
+        return Ok((template, -2));
+    }
+    Ok((bytes_array(&mut c, &template, &bytes)?, 1))
 }
 
 #[cfg(test)]
@@ -399,12 +443,12 @@ mod tests {
             let mut writer = encoder.write_header().unwrap();
             writer.write_image_data(&[0, 0xff, 0x80, 0]).unwrap();
         }
-        let gray = Samples::decode(&file, false, true).unwrap();
+        let gray = Samples::decode(&file, false, true, true).unwrap();
         assert_eq!(gray.sample(8, 0), 1);
         assert_eq!(gray.sample(8, 1), 0);
         assert_eq!(gray.scaled_sample(0, 1, 10), 255);
         assert_eq!(gray.scaled_sample(0, 1, 11), 65535);
-        assert!(Samples::decode(&file[..file.len() / 2], false, true).is_none());
+        assert!(Samples::decode(&file[..file.len() / 2], false, true, true).is_none());
     }
 
     #[test]
@@ -417,6 +461,7 @@ mod tests {
                 key: None,
             },
             stride: 8,
+            colors: Vec::new(),
             data: vec![0, 128, 0, 129, 127, 255, 128, 0],
         };
         assert_eq!(gray.scaled_sample(0, 0, 10), 0);

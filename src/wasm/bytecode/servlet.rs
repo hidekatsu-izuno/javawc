@@ -20,6 +20,17 @@ mod escape_xml;
 mod format_locale;
 mod page_writer;
 mod jsp_factory;
+mod tag_info;
+mod tag_attribute;
+mod tag_library;
+mod jstl_config;
+mod jstl_conditional;
+mod jstl_locale;
+mod jstl_expression;
+mod jstl_permitted;
+mod jstl_script_free;
+mod jstl_loop;
+mod tag_data;
 mod jsp_tags;
 mod classic_tags;
 mod tag_context;
@@ -117,6 +128,19 @@ pub(super) enum Class {
     TextFragment,
     CompiledFragment,
     SimpleTagSupport,
+    FunctionInfo,
+    JspIdConsumer,
+    PageData,
+    TagAttributeInfo,
+    TagData,
+    TagExtraInfo,
+    TagFileInfo,
+    TagInfo,
+    TagLibraryInfo,
+    TagLibraryValidator,
+    TagVariableInfo,
+    ValidationMessage,
+    VariableInfo,
     TagAdapter,
     TagSupport,
     BodyTagSupport,
@@ -177,6 +201,18 @@ pub(super) enum Class {
     SqlSource,
     SqlResultImpl,
     SqlResultSupport,
+    JstlConfig,
+    JstlLocaleSupport,
+    JstlConditional,
+    LoopTag,
+    SqlExecutionTag,
+    IndexedValueExpression,
+    IteratedExpression,
+    IteratedValueExpression,
+    JstlPermitted,
+    JstlScriptFree,
+    JstlLoopSupport,
+    JstlLoopStatus,
     LoopTagStatus,
     LoopStatusImpl,
     LocalizationContext,
@@ -237,6 +273,10 @@ pub(super) enum Class {
     ElContext,
     ElContextEvent,
     ElContextListener,
+    JspImplicitResolver,
+    JspImportResolver,
+    JspScopedResolver,
+    JspNotFoundResolver,
     ElResolver,
     ElIndex,
     ElListResolver,
@@ -311,6 +351,19 @@ impl Class {
             Self::TextFragment => "javawc/internal/TextFragment",
             Self::CompiledFragment => "javawc/internal/CompiledFragment",
             Self::SimpleTagSupport => "jakarta/servlet/jsp/tagext/SimpleTagSupport",
+            Self::FunctionInfo => "jakarta/servlet/jsp/tagext/FunctionInfo",
+            Self::JspIdConsumer => "jakarta/servlet/jsp/tagext/JspIdConsumer",
+            Self::PageData => "jakarta/servlet/jsp/tagext/PageData",
+            Self::TagAttributeInfo => "jakarta/servlet/jsp/tagext/TagAttributeInfo",
+            Self::TagData => "jakarta/servlet/jsp/tagext/TagData",
+            Self::TagExtraInfo => "jakarta/servlet/jsp/tagext/TagExtraInfo",
+            Self::TagFileInfo => "jakarta/servlet/jsp/tagext/TagFileInfo",
+            Self::TagInfo => "jakarta/servlet/jsp/tagext/TagInfo",
+            Self::TagLibraryInfo => "jakarta/servlet/jsp/tagext/TagLibraryInfo",
+            Self::TagLibraryValidator => "jakarta/servlet/jsp/tagext/TagLibraryValidator",
+            Self::TagVariableInfo => "jakarta/servlet/jsp/tagext/TagVariableInfo",
+            Self::ValidationMessage => "jakarta/servlet/jsp/tagext/ValidationMessage",
+            Self::VariableInfo => "jakarta/servlet/jsp/tagext/VariableInfo",
             Self::TagAdapter => "jakarta/servlet/jsp/tagext/TagAdapter",
             Self::TagSupport => "jakarta/servlet/jsp/tagext/TagSupport",
             Self::BodyTagSupport => "jakarta/servlet/jsp/tagext/BodyTagSupport",
@@ -371,6 +424,18 @@ impl Class {
             Self::SqlSource => "javawc/internal/JstlDataSource",
             Self::SqlResultImpl => "javawc/internal/SqlResult",
             Self::SqlResultSupport => "jakarta/servlet/jsp/jstl/sql/ResultSupport",
+            Self::JstlConfig => "jakarta/servlet/jsp/jstl/core/Config",
+            Self::JstlLocaleSupport => "jakarta/servlet/jsp/jstl/fmt/LocaleSupport",
+            Self::JstlConditional => "jakarta/servlet/jsp/jstl/core/ConditionalTagSupport",
+            Self::LoopTag => "jakarta/servlet/jsp/jstl/core/LoopTag",
+            Self::SqlExecutionTag => "jakarta/servlet/jsp/jstl/sql/SQLExecutionTag",
+            Self::IndexedValueExpression => "jakarta/servlet/jsp/jstl/core/IndexedValueExpression",
+            Self::IteratedExpression => "jakarta/servlet/jsp/jstl/core/IteratedExpression",
+            Self::IteratedValueExpression => "jakarta/servlet/jsp/jstl/core/IteratedValueExpression",
+            Self::JstlPermitted => "jakarta/servlet/jsp/jstl/tlv/PermittedTaglibsTLV",
+            Self::JstlScriptFree => "jakarta/servlet/jsp/jstl/tlv/ScriptFreeTLV",
+            Self::JstlLoopSupport => "jakarta/servlet/jsp/jstl/core/LoopTagSupport",
+            Self::JstlLoopStatus => "jakarta/servlet/jsp/jstl/core/LoopTagSupport$1Status",
             Self::LoopTagStatus => "jakarta/servlet/jsp/jstl/core/LoopTagStatus",
             Self::LoopStatusImpl => "javawc/internal/LoopStatus",
             Self::LocalizationContext => "jakarta/servlet/jsp/jstl/fmt/LocalizationContext",
@@ -431,6 +496,10 @@ impl Class {
             Self::ElContext => "jakarta/el/ELContext",
             Self::ElContextEvent => "jakarta/el/ELContextEvent",
             Self::ElContextListener => "jakarta/el/ELContextListener",
+            Self::JspImplicitResolver => "jakarta/servlet/jsp/el/ImplicitObjectELResolver",
+            Self::JspImportResolver => "jakarta/servlet/jsp/el/ImportELResolver",
+            Self::JspScopedResolver => "jakarta/servlet/jsp/el/ScopedAttributeELResolver",
+            Self::JspNotFoundResolver => "jakarta/servlet/jsp/el/NotFoundELResolver",
             Self::ElResolver => "jakarta/el/ELResolver",
             Self::ElIndex => "javawc/internal/ElIndex",
             Self::ElListResolver => "jakarta/el/ListELResolver",
@@ -504,6 +573,19 @@ impl Class {
         Self::TextFragment,
         Self::CompiledFragment,
         Self::SimpleTagSupport,
+        Self::FunctionInfo,
+        Self::JspIdConsumer,
+        Self::PageData,
+        Self::TagAttributeInfo,
+        Self::TagData,
+        Self::TagExtraInfo,
+        Self::TagFileInfo,
+        Self::TagInfo,
+        Self::TagLibraryInfo,
+        Self::TagLibraryValidator,
+        Self::TagVariableInfo,
+        Self::ValidationMessage,
+        Self::VariableInfo,
         Self::TagAdapter,
         Self::TagSupport,
         Self::BodyTagSupport,
@@ -564,6 +646,18 @@ impl Class {
         Self::SqlSource,
         Self::SqlResultImpl,
         Self::SqlResultSupport,
+        Self::JstlConfig,
+        Self::JstlLocaleSupport,
+        Self::JstlConditional,
+        Self::LoopTag,
+        Self::SqlExecutionTag,
+        Self::IndexedValueExpression,
+        Self::IteratedExpression,
+        Self::IteratedValueExpression,
+        Self::JstlPermitted,
+        Self::JstlScriptFree,
+        Self::JstlLoopSupport,
+        Self::JstlLoopStatus,
         Self::LoopTagStatus,
         Self::LoopStatusImpl,
         Self::LocalizationContext,
@@ -624,6 +718,10 @@ impl Class {
         Self::ElContext,
         Self::ElContextEvent,
         Self::ElContextListener,
+        Self::JspImplicitResolver,
+        Self::JspImportResolver,
+        Self::JspScopedResolver,
+        Self::JspNotFoundResolver,
         Self::ElResolver,
         Self::ElIndex,
         Self::ElListResolver,
@@ -672,11 +770,12 @@ impl Class {
             Self::PageContext => Builtin::Servlet(Self::JspContext),
             Self::TagContext => Builtin::Servlet(Self::PageContext),
             Self::PageEl => Builtin::Servlet(Self::ElContext),
-            Self::PageResolver => Builtin::Servlet(Self::ElResolver),
+            Self::PageResolver | Self::JspImplicitResolver | Self::JspImportResolver | Self::JspScopedResolver | Self::JspNotFoundResolver => Builtin::Servlet(Self::ElResolver),
             Self::PageVariables => Builtin::Servlet(Self::ElVariableMapper),
             Self::PageFunctions => Builtin::Servlet(Self::ElFunctionMapper),
             Self::TextFragment | Self::CompiledFragment => Builtin::Servlet(Self::JspFragment),
-            Self::BodyTagSupport => Builtin::Servlet(Self::TagSupport),
+            Self::JstlPermitted | Self::JstlScriptFree => Builtin::Servlet(Self::TagLibraryValidator),
+            Self::JstlLoopSupport | Self::JstlConditional | Self::BodyTagSupport => Builtin::Servlet(Self::TagSupport),
             Self::JspWriter => Builtin::Writer(super::writers::Class::Writer),
             Self::PageBody => Builtin::Servlet(Self::BodyContent),
             Self::PageWriter | Self::BodyContent => Builtin::Servlet(Self::JspWriter),
@@ -689,7 +788,7 @@ impl Class {
             Self::HttpRequestWrapper => Builtin::Servlet(Self::RequestWrapper),
             Self::HttpResponseWrapper => Builtin::Servlet(Self::ResponseWrapper),
             Self::ElFactoryImpl => Builtin::Servlet(Self::ElFactory),
-            Self::ElLiteral => Builtin::Servlet(Self::ElValueExpression),
+            Self::IndexedValueExpression | Self::IteratedValueExpression | Self::ElLiteral => Builtin::Servlet(Self::ElValueExpression),
             Self::ElMethodExpression | Self::ElValueExpression => Builtin::Servlet(Self::ElExpression),
             Self::ElTypeConverter | Self::ElArrayResolver | Self::ElListResolver | Self::ElMapResolver | Self::ElBundleResolver | Self::ElBeanNameELResolver | Self::ElBeanResolver | Self::ElStaticFieldResolver | Self::ElRecordResolver | Self::ElOptionalResolver | Self::ElCompositeResolver => Builtin::Servlet(Self::ElResolver),
             Self::ElException => Builtin::RuntimeException,
@@ -721,10 +820,12 @@ impl Class {
             HttpJspPage => &[Builtin::Servlet(JspPage)],
             PageApplication => &[Builtin::Servlet(JspApplicationContext)],
             JspBase => &[Builtin::Servlet(HttpJspPage)],
+            TagData => &[Builtin::Cloneable],
             SimpleTag | Tag => &[Builtin::Servlet(JspTag)],
             SimpleTagSupport => &[Builtin::Servlet(SimpleTag)],
             TagAdapter | IterationTag => &[Builtin::Servlet(Tag)],
             BodyTag => &[Builtin::Servlet(IterationTag)],
+            LoopTag => &[Builtin::Servlet(Tag)],
             TagSupport => &[Builtin::Servlet(IterationTag), Builtin::Serializable],
             BodyTagSupport => &[Builtin::Servlet(BodyTag)],
             Generic => &[
@@ -774,7 +875,8 @@ impl Class {
             MappingImpl => &[Builtin::Servlet(Mapping)],
             SqlSource => &*sql_source::INTERFACES,
             SqlResultImpl => &[Builtin::Servlet(SqlResult)],
-            LoopStatusImpl => &[Builtin::Servlet(LoopTagStatus)],
+            JstlLoopSupport => &[Builtin::Servlet(LoopTag), Builtin::Servlet(IterationTag), Builtin::Servlet(TryCatchFinally)],
+            JstlLoopStatus | LoopStatusImpl => &[Builtin::Servlet(LoopTagStatus)],
             Cookie => &[Builtin::Serializable, Builtin::Cloneable],
             CookieViewIterator => &[Builtin::Collections(super::collections::Class::Iterator)],
             CookieViewEntry => &[Builtin::Collections(super::collections::Class::MapEntry)],
@@ -825,6 +927,7 @@ impl Class {
             | Self::JspApplicationContext
             | Self::JspPage
             | Self::HttpJspPage
+            | Self::JspIdConsumer
             | Self::JspTag
             | Self::SimpleTag
             | Self::Tag
@@ -853,8 +956,10 @@ impl Class {
             | Self::SessionIdListener
             | Self::Response
             | Self::HttpResponse => PUBLIC | ABSTRACT | INTERFACE,
-            Self::SqlResult | Self::LoopTagStatus | Self::WriteListener | Self::ReadListener => PUBLIC | ABSTRACT | INTERFACE,
-            Self::ElContext
+            Self::LoopTag | Self::SqlExecutionTag | Self::SqlResult | Self::LoopTagStatus | Self::WriteListener | Self::ReadListener => PUBLIC | ABSTRACT | INTERFACE,
+            Self::IteratedExpression | Self::IndexedValueExpression | Self::IteratedValueExpression => PUBLIC | FINAL,
+            Self::JstlLoopSupport | Self::JstlConditional
+            | Self::ElContext
             | Self::ElResolver
             | Self::ElEvaluationListener
             | Self::ElFunctionMapper
@@ -867,6 +972,10 @@ impl Class {
             | Self::ElValueExpression => PUBLIC | ABSTRACT,
             Self::Generic
             | Self::Http
+            | Self::PageData
+            | Self::TagLibraryInfo
+            | Self::TagExtraInfo
+            | Self::TagLibraryValidator
             | Self::JspFactory
             | Self::JspEngineInfo
             | Self::JspBase
@@ -898,6 +1007,7 @@ impl Class {
             | Self::PageIncludeResponse
             | Self::SqlSource
             | Self::SqlResultImpl
+            | Self::JstlLoopStatus
             | Self::LoopStatusImpl
             | Self::DefaultServlet
             | Self::RequestImpl
@@ -987,7 +1097,33 @@ impl Class {
             Self::BodyContent => &[PAYLOAD],
             Self::PageBody => &[PAYLOAD, ValType::I32],
             Self::SimpleTagSupport => &[PAYLOAD; 3],
+            Self::FunctionInfo | Self::TagFileInfo => &[PAYLOAD; 3],
+            Self::TagData | Self::TagExtraInfo | Self::TagLibraryValidator => &[PAYLOAD],
+            Self::TagLibraryInfo => &[PAYLOAD; 10],
+            Self::TagAttributeInfo => &[
+                PAYLOAD, ValType::I32, PAYLOAD, ValType::I32, ValType::I32,
+                PAYLOAD, ValType::I32, ValType::I32, PAYLOAD, PAYLOAD,
+            ],
+            Self::TagInfo => &[
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32,
+            ],
+            Self::ValidationMessage => &[PAYLOAD; 2],
+            Self::VariableInfo => &[PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
+            Self::TagVariableInfo => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, ValType::I32],
             Self::TagAdapter => &[PAYLOAD, PAYLOAD, ValType::I32],
+            Self::JstlLoopSupport => &[
+                ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32,
+                PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD, PAYLOAD,
+                ValType::I32, ValType::I32, ValType::I32, PAYLOAD,
+            ],
+            Self::JstlLoopStatus => &[PAYLOAD],
+            Self::JstlPermitted => &[ValType::I32],
+            Self::JstlScriptFree => &[ValType::I32; 4],
+            Self::JstlConditional => &[ValType::I32, PAYLOAD, ValType::I32],
+            Self::IndexedValueExpression => &[PAYLOAD; 2],
+            Self::IteratedValueExpression => &[PAYLOAD, ValType::I32],
+            Self::IteratedExpression => &[PAYLOAD, PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             Self::TagSupport => &[PAYLOAD; 4],
             Self::PageApplication => &[PAYLOAD, PAYLOAD, ValType::I32, PAYLOAD],
             Self::ElLiteral => &[PAYLOAD; 3],
@@ -1103,6 +1239,17 @@ enum Op {
     BodyOutput,
     TagAncestor,
     PageFactoryCall,
+    TagInfoCall,
+    TagAttributeCall,
+    TagLibraryCall,
+    JstlConfig,
+    JstlConditional,
+    JstlLocale,
+    JstlExpression,
+    JstlPermitted,
+    JstlScriptFree,
+    JstlLoop,
+    TagDataCall,
     TagContextCall,
     PageElCall,
     RenderTextFragment,
@@ -1912,6 +2059,17 @@ impl Method {
     pub fn signatures(class: Class) -> impl Iterator<Item = (&'static str, &'static str)> {
         Self::operation_signatures(class)
             .chain(el::operation_signatures(class))
+            .chain(tag_info::operation_signatures(class))
+            .chain(tag_attribute::operation_signatures(class))
+            .chain(tag_library::operation_signatures(class))
+            .chain(jstl_config::operation_signatures(class))
+            .chain(jstl_conditional::operation_signatures(class))
+            .chain(jstl_locale::operation_signatures(class))
+            .chain(jstl_expression::operation_signatures(class))
+            .chain(jstl_permitted::operation_signatures(class))
+            .chain(jstl_script_free::operation_signatures(class))
+            .chain(jstl_loop::operation_signatures(class))
+            .chain(tag_data::operation_signatures(class))
             .chain(jsp_tags::signatures(class))
             .chain(output::Method::operation_signatures(class))
             .chain(
@@ -1926,6 +2084,28 @@ impl Method {
         let operation = if let Some(operation) = Self::operation(class, name, descriptor) {
             operation
         } else if let Some(operation) = el::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = tag_info::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = tag_attribute::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = tag_library::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_config::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_conditional::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_locale::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_expression::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_permitted::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_script_free::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = jstl_loop::operation(class, name, descriptor) {
+            operation
+        } else if let Some(operation) = tag_data::operation(class, name, descriptor) {
             operation
         } else if let Some(operation) = jsp_tags::find(class, name, descriptor) {
             operation
@@ -2016,7 +2196,18 @@ impl Method {
         ) && !(class == Input && name == "<init>");
         let flags = if matches!(operation, Op::TagAncestor) {
             PUBLIC | STATIC | FINAL
-        } else if class == JspFactory && matches!(name, "getDefaultFactory" | "setDefaultFactory")
+        } else if class == TagExtraInfo && matches!(name, "setTagInfo" | "getTagInfo") {
+            PUBLIC | FINAL
+        } else if class == JstlPermitted && name == "validate" {
+            PUBLIC | crate::java::classfile::SYNCHRONIZED
+        } else if class == JstlLoopSupport && matches!(name, "getDelims" | "validateBegin" | "validateEnd" | "validateStep") {
+            PROTECTED
+        } else if class == JstlLoopSupport && matches!(name, "next" | "hasNext" | "prepare")
+            || class == JstlConditional && name == "condition" {
+            PROTECTED | ABSTRACT
+        } else if matches!(class, JstlLocaleSupport | JstlConfig) && name != "<init>"
+            || class == TagAttributeInfo && name == "getIdAttribute"
+            || class == JspFactory && matches!(name, "getDefaultFactory" | "setDefaultFactory")
             || class == ElFactory && name == "newInstance"
             || matches!(class, ElIndex | DispatcherType | MappingMatch | SessionTrackingMode)
             || matches!(operation, Op::EscapeXml | Op::FormatMessage | Op::FormatLocale(_) | Op::SqlControl(_) | Op::DataSource(sql_source::Method::Resolve | sql_source::Method::Create | sql_source::Method::Isolation) | Op::ReadRows | Op::ResultSupport(_) | Op::RestResponseMedia | Op::RestResourceIndex | Op::Text(abi::SERVLET_PARAMETER | abi::REST_COOKIE | abi::REST_FORM, true))
@@ -2037,7 +2228,7 @@ impl Method {
             PROTECTED
         } else if matches!(operation, Op::PassFilter)
             || class == SimpleTagSupport && matches!(name, "getJspContext" | "getJspBody")
-            || matches!(class, Input | Output | JspWriter | BodyContent) && name == "<init>"
+            || matches!(class, Input | Output | JspWriter | BodyContent | TagLibraryInfo) && name == "<init>"
         {
             PROTECTED
         } else {

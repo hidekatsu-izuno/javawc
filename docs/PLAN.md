@@ -286,7 +286,7 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 | <a id="todo-pool"></a>[ForkJoinPool と同期処理](#scope-pool) | 実装・検証 | 高負荷時の待機、自動スケジューリングにおける JDK との差、ワーカー競合時のタスク選択、Phaser の待機補償、CyclicBarrier の物理スレッド間の競合とタイミング。 |
 | <a id="todo-exchange"></a>[Exchanger](#scope-exchange) | 実装 | 競合時に交換先を複数スロットに分散する。 |
 | <a id="todo-streams"></a>[並列ストリーム](#scope-streams) | 実装・検証 | 分割・実行・結合を通して検証する。対象はリソース検索、乱数、正規表現の変更検出、順序付きの絞り込みと分割、プリミティブ走査器、reduce・集約、toConcurrentMap・teeing。並列モードの保持だけでは完了としない。 |
-| <a id="todo-arrays"></a>[配列の並列処理](#scope-arrays) | 実装・検証 | `parallelSort`、`parallelSetAll`、`parallelPrefix` の複数ワーカーでの実行と、実行順、浮動小数点の丸め、異常終了時の部分更新の比較。 |
+| <a id="todo-arrays"></a>[配列の並列処理](#scope-arrays) | 実装・検証 | 数値配列の並列ソートを複数 CPU で測定し、切替サイズを検証する。[ゲスト Java の複数 CPU 同時実行](#todo-workers)が可能になった段階で、参照配列の `parallelSort`、`parallelSetAll`、`parallelPrefix` の分割効果と安定性・実行順・丸め・例外後の部分更新を再検証する。 |
 | <a id="todo-map"></a>[ConcurrentHashMap](#scope-map) | 実装 | 可視性と並行更新を扱う。一括操作をしきい値に応じて分割し、並列に処理した結果を結合する。直列化の保存形式を決定し、OpenJDK と双方向に読み書きできるようにする。 |
 
 ### Web アプリとデータ処理
@@ -317,9 +317,51 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 | 課題 | 残作業 | 対象と確認内容 |
 | --- | --- | --- |
-| <a id="todo-zipfs"></a>[ファイルシステムのプロバイダー](#scope-zipfs) | 実装 | ZipFS の更新と書き込み用オプション、各プロバイダー固有の属性ビュー。 |
+| <a id="todo-java-home"></a>[利用者ごとの `java.home` とランタイム標準設定](#scope-java-home) | 設計・実装・検証 | JDK 付属設定をランタイムで共有し、利用者別の上書き、ゲストへの公開範囲、既存の保存先との互換性を検証する。 |
+| <a id="todo-zipfs"></a>[ファイルシステムのプロバイダー](#scope-zipfs) | 実装 | ZipFS の更新と書き込み用オプション、ZIP 固有の属性ビューの残り。 |
 | <a id="todo-watch"></a>[ファイル監視](#scope-watch) | 実装・検証 | Linux 以外のホストでの監視と、各プラットフォームの修飾子・通知動作の検証。 |
-| <a id="todo-images"></a>[画像コーデック](#scope-images) | 実装 | PNG の残りの出力型（任意のパレットを持つ新規画像、16 ビット RGB・RGBA の高精度保持時のメモリ上限は方針確認待ち）と他形式の読込時の出力型、JPEG の読込パス指定と GIF の開始パスが 1 以上の場合の扱い（方針確認待ち）、PNG の一部バンド読込時の版別例外（方針確認待ち）、BMP の書込・部分読込時の範囲外指定（方針確認待ち）と独自パレット・色プロファイル付き BMP の読込、BMP の新規画像での独自バンド配置と異なる型への転送、JPEG の 2 成分出力と 565 の緑を 5 ビットの位置に移す際の範囲外値（方針確認待ち）、TIFF の成分数を減らす書込（方針確認待ち）、独自パレット・高ビット深度のカラー画像の書込バンド選択、TIFF のアプリ独自タグセットを復元するかの判断、標準メタデータの残りのタグ、コーデックごとのメタデータとパレットの保持、BigTIFF の扱い、高さ2〜4のインターレース GIF の互換性、組み込み形式と競合するプロバイダーの順序、独自 RenderedImage の入出力と独自ストリームでの形式別の部分書込エラー。 |
+| <a id="todo-images"></a>[画像コーデック](#scope-images) | 実装 | PNG の残りの出力型（16 ビット RGB・RGBA の高精度保持時のメモリ上限は方針確認待ち）とICC プロファイル付き JPEG の色変換と成分数不一致時の例外、JPEG の読込パス指定と GIF の開始パスが 1 以上の場合の扱い（方針確認待ち）、PNG の一部バンド読込時の版別例外（方針確認待ち）、BMP の書込時の全バンド指定・部分読込時の範囲外指定（方針確認待ち）と色プロファイル付き BMP の読込、JPEG の 2 成分出力と 565 の緑を 5 ビットの位置に移す際の範囲外値（方針確認待ち）、TIFF の成分数を減らす書込（方針確認待ち）、高ビット深度のカラー画像の書込バンド選択、TIFF のアプリ独自タグセットを復元するかの判断、画像ファイルの読込・保存時のメタデータとパレットの保持（TIFF の標準ツリー変換は比較済み）、BigTIFF の扱い、高さ2〜4のインターレース GIF の互換性、独自 SampleModel・ColorModel の組み合わせ。 |
+
+<a id="scope-java-home"></a>
+## 利用者ごとの `java.home` とランタイム標準設定（設計案）
+
+[残課題](#todo-java-home)　ホストに JDK がない環境でも、アプリと javawc のバージョンが同じなら同じ JDK 標準設定で動くようにする。変更したいファイルだけを利用者の `java.home` 配下に置く。初回起動でファイルを展開しない。更新時に未変更の設定が古いまま残ることも防げる。
+
+### 配置と見え方
+
+- CLI の既定の保存先は Linux・WSL では `$XDG_CONFIG_HOME/javawc`、未設定または相対パスなら `$HOME/.config/javawc`。macOS は `~/Library/Application Support/javawc`、Windows は `%APPDATA%\javawc` を候補とする。起動ユーザーの絶対パスを確定できない場合や、ホストの設定ディレクトリを渡されない組み込み実行では同梱値だけを使う。カレントディレクトリやシステム共通の場所を探さない。
+- Java に見せる既定の `java.home` は固定のゲスト絶対パス（案 `/home/javawc/.config/javawc`）。`~` を含む文字列やホストのユーザー名を返さない。ホスト側の保存先とは設定ファイルの相対名で対応付ける。`user.home`、作業ディレクトリ、一時ディレクトリは独立に扱う。
+- 例として Java 17 のログ設定だけを変更する場合、Linux の既定では `~/.config/javawc/conf/logging.properties` を置く。他の設定は同梱値を使う。利用者間で設定を共有しない。同じ利用者の複数アプリで既定値を変えたい場合は、起動ごとに別の設定ルートを指定できるようにする。
+- `-Djava.home=/app/jdk` を指定した場合は、既定の利用者ディレクトリを探索せず、明示的に公開したゲスト側の `/app/jdk` を上書き元にする。空のディレクトリを指定すれば同梱設定だけで起動できる。既存の `--dir HOST::GUEST` は読み書き可能なので、設定だけを渡す目的でホストのホーム全体を公開しない。`jwc.config.json` は従来どおり `--config` で渡す CLI 引数の既定値に限定し、`java.home` から自動実行しない。
+
+### 設定の解決
+
+| 用途 | Java 8 の相対パス | Java 11・17・21・25 の相対パス |
+| --- | --- | --- |
+| ログ、ネットワーク | `lib/logging.properties`、`lib/net.properties` | `conf/logging.properties`、`conf/net.properties` |
+| XML 処理 | `lib/jaxp.properties` | `conf/jaxp.properties` |
+| セキュリティプロパティ | `lib/security/java.security` | `conf/security/java.security` |
+| Kerberos の任意設定 | `lib/security/krb5.conf` | `conf/security/krb5.conf` |
+| TLS の信頼ストア | `lib/security/jssecacerts`、`lib/security/cacerts` | 同左 |
+
+1. 各 API が規定するプログラムからの指定、システムプロパティ、専用ファイル指定の優先順位を維持する。例として `java.security.krb5.conf` の明示指定を先に調べる。明示パスが読めない場合に別の信頼ストアや設定へ黙って切り替えない。失敗時の例外・既定動作は API ごとに比較する。
+2. API が標準ファイルを参照するときだけ、対象版の相対パスにある利用者ファイル、同梱ファイルの順に選ぶ。ファイル単位で差し替え、一律のキー単位マージは行わない。`java.security.properties` の追加と置換など API 固有の規則は選択後に適用する。不在、空ファイル、不正な内容、権限拒否を区別する。任意ファイルが配布版に存在しない場合は不在を表現し、架空の KDC や認証情報を補わない。
+3. Java バージョンと相対パスをキーにした読み取り専用の索引をランタイムで共有する。共通内容は一度だけ保持し、必要なファイルだけを展開・解析する。生成元、配布条件、対象版、更新手順を記録する。アプリの Wasm、JAR、WAR に既定値や利用者の設定を埋め込まない。通常のビルドと実行で `JAVA_HOME` やインストール済み JDK に依存しない。
+4. [プロパティ取得](../src/runtime_cli/archive/language.rs)と初期プロパティ一覧で同じ値を返す。設定ルートは起動時に確定し、`System.setProperty` や `clearProperty` でホスト側の参照権限が変わらないようにする。解析結果は実行環境ごとに保持し、各 API の初期化・再読込時期に従う。再起動を伴わない複数配備でも上書き値を混在させない。
+
+### 公開範囲と移行
+
+- 既定のホスト側ディレクトリを丸ごと WASI にマウントしない。ランタイムが認識する相対名だけを起点ディレクトリの権限内で開く。絶対パス、親参照、シンボリックリンク等による範囲外の参照を防ぐ。利用者の秘密鍵、キータブ、パスワードファイルや任意のファイルを自動取得しない。機密情報を含む設定の利用は明示指定に限定する。
+- 標準 API 内部の設定取得と、アプリからの `File`・`Files` による直接参照を区別する。公開可能な同梱ファイルは読み取り専用の仮想ファイルとして列挙・読取・属性取得をそろえる。ホストの上書きファイルの中身をゲストに直接見せるには明示的な公開を必要とする。内部の有効値と公開ファイルが異なる場合は診断で出所だけを示す。JRT の `/modules` と `/packages` はアプリの仮想リソースに限定したままにする。
+- [Preferences](../src/runtime_cli/archive/filesystem/preferences.rs) の `.systemPrefs` は書き込みを伴う。既定の `java.home` を追加するだけで従来の保存先が変わらないようにする。既存の `java.util.prefs.userRoot`・`systemRoot` と公開済みの保存先を尊重し、同梱領域へ書き込まない。
+- [Kerberos](../src/runtime_cli/archive/kerberos/keytab.rs) は専用プロパティが未指定で `java.home` にも設定がない場合、ゲストに公開済みの `/etc/krb5.conf` を優先し、未公開なら OS のシステムファイル `/etc/krb5.conf` をホストから直接読めるようにする。現状はゲスト経由のみ。ホストの `/etc` 全体や、設定で参照された別ファイルへのアクセス権は付与しない。キータブは引き続きゲストの権限内で解決する。
+- [MIME 判定](../src/runtime_cli/archive/filesystem/path/mime.rs) では、OS のシステムファイル `/etc/mime.types` を引き続きホストから読み取る。WASI で公開された `user.home/.mime.types` を優先し、システム定義にない拡張子は同梱表で補う。`/etc` をゲストに公開する必要はない。[地域の時刻設定](../src/runtime_cli/timezone.rs) と同様、JDK 付属設定の移行対象から外す。
+
+### 実装順と受入条件
+
+1. 設定名ごとに現在の取得経路、対象版、配布元、公開可否を棚卸しする。最初にプロパティと読み取り専用の設定取得を実装し、ログ・ネットワーク・XML から接続する。セキュリティ、TLS、Kerberos は信頼元の変更、更新方法、読取失敗を個別に検証してから接続する。
+2. Java 8・11・17・21・25 で設定なし、単独の差し替え、削除後の復帰、専用プロパティとの競合、空・破損・権限拒否を比較する。CLI・設定ファイル・組み込み実行での優先順位、複数アプリの分離、直接読取、外部リンク拒否、Preferences の保存先も検証する。
+3. JDK 未導入、ホームなし、読み取り専用ホームでも起動でき、通常起動では設定ディレクトリを作らないことを確認する。ホストのファイルアクセスを記録し、未使用の設定を読まないことを確かめる。同梱前後のランタイム容量、アプリ Wasm 容量、初回起動時間、初回参照と再参照のコストを測る。
 
 ## Java 25 の比較テスト
 
@@ -328,7 +370,8 @@ Java 25 向けの操作呼び出しの比較用 Wasm は 39,436,894 バイトだ
 
 - ✅ `AccessibilityProbe` でロール、状態、関連とプロパティ通知を照合した。表示名の翻訳は英語と日本語に限定する。
 - ✅ `ImageStreamProbe`、`ImageFileProbe`、`ImageSpiProbe`、`ImageEventProbe` でメモリとファイルの入出力、プロバイダーの登録・解除・順序、読み書きのイベントを照合した。
-- ✅ [ImageSpiProbe](../tests/fixtures/ImageSpiProbe.java) を OpenJDK 8・11・17・21・25 と比較した。登録された SPI の複数の優先条件、逆順への変更と解除、循環、順序解決後のフィルター、再登録時の条件削除を確認した。組み込みの InputStream 用 SPI とアプリの SPI の優先順位を入れ替え、ImageIO が実際に選んだストリームから読み取る値も照合した。組み込み画像コーデックとの競合は引き続き [画像コーデックの残課題](#todo-images) で扱う。
+- ✅ [ImageSpiProbe](../tests/fixtures/ImageSpiProbe.java) を OpenJDK 8・11・17・21・25 と比較した。登録された SPI の複数の優先条件、逆順への変更と解除、循環、順序解決後のフィルター、再登録時の条件削除を確認した。組み込みの InputStream 用 SPI とアプリの SPI の優先順位を入れ替え、ImageIO が実際に選んだストリームから読み取る値も照合した。
+- ✅ [組み込み画像コーデックとの競合](../tests/fixtures/ImageCodecOrderProbe.java) を `bash tests/compare-image-plugins.sh` で OpenJDK 8・11・17・21・25 と比較した。組み込み Reader・Writer を形式ごとに独立した SPI として登録し、PNG に対してアプリ優先、組み込み優先、登録解除、再登録を検証した。名前・拡張子・MIME・入力の識別・出力型による検索順と実際に読み書きした値が一致した。順序を指定していない SPI 同士の列挙順は保証しない。
 - <a id="scope-images"></a>✅ `ImageMetadataNodeProbe` と `ImageMetadataFormatProbe` で DOM ノードと標準・独自フォーマットの宣言を照合した。[残課題「画像コーデック」](#todo-images)。
 
 - ✅ `BeanContextProbe` と `BeanContextTransferProbe` で子の追加・移動・削除、サービス取得と解放、通知を照合した。`BeanContextResourceProbe` で JAR 内のバイナリ取得、`BeanContextPersistenceProbe` でリスナー用コレクションと空の子リストの読み書きを照合した。
@@ -516,6 +559,7 @@ Java 25 を基準とし、Java 8・11・17・21 も対象にする。クラス�
 Core Profile に加えて次の 8 仕様を対象とする。既存の `javax.*` 読み替え設定を適用し、旧パッケージでコンパイルされた WAR も比較する。
 
 - <a id="scope-validation"></a>[Jakarta Validation 3.1](https://jakarta.ee/specifications/bean-validation/3.1/) は `ValidatorFactory` と `Validator` をランタイムから提供する。配備時に制約と検証対象を索引化する。標準制約、コンテナ要素、`@Valid`、グループ、違反パスの照合から始め、アプリ独自の `ConstraintValidator`、EL によるメッセージ補間、実行可能要素の検証に広げる。参照 JVM では Hibernate Validator を使う。
+  - ✅ [Validation SPI](../tests/compare-validation-spi.sh) は 3/3 型・14/14 メソッドの宣言が一致した。カスタムリゾルバー、直接指定、サービス定義による選択を OpenJDK と比較した。[プロパティの読み取りとカスケードの制御](../tests/fixtures/ValidationTraversalProbe.java) は Hibernate Validator と比較した。プログラムから渡すマッピングストリームの組み込み検証器への適用は未対応。
   - ✅ [標準制約の宣言](../src/wasm/bytecode/annotation/jakarta/validation.rs) は 22 種類と繰り返し指定のコンテナ、`Pattern.Flag` をランタイムに登録した。[制約の比較](../tests/fixtures/ValidationConstraintProbe.java) は Jakarta Validation API 3.1.1 を参照し、Java 17・21・25 で要素の型と既定値、適用対象、保持期間、繰り返し指定、`@Valid`、`@GroupSequence`、`@ConvertGroup` を照合した。ゲストの JAR に API クラスを同梱しない。
   - ✅ [独自制約の比較](../tests/fixtures/ValidationCustomProbe.java) は Java 17・21・25 でアプリ実装の `ConstraintValidator` の直接呼び出し、既定の `initialize`、`@SupportedValidationTarget`、`@OverridesAttribute`、`@ValidateOnExecution` を照合した。[独自制約の自動実行](../tests/fixtures/ValidationLinkedProbe.java) では宣言型からの検証器選択、属性の既定値、`initialize`、検証コンテキスト、時計の取得、既定違反の抑止と複数のメッセージの追加を同じ 3 版で照合した。
   - ✅ [組み込み検証器](../src/wasm/bytecode/bean_validation.rs) は外部プロバイダー登録がないときに `Validation.buildDefaultValidatorFactory()` から取得する。ビルド時にフィールドと getter の制約を収集し、`validate`、`validateProperty`、`validateValue` でグループと継承関係を照合する。[Hibernate Validator 9.1.6.Final との比較](../tests/compare-validation-beans.sh) で標準制約 22 種類の代表例、違反値、プロパティパス、英語メッセージ、引数エラーを Java 17・21・25 で照合した。[関連 Bean の比較](../tests/fixtures/ValidationCascadeProbe.java) は単一 Bean への `@Valid`、経路ごとの循環検出、`@ConvertGroup`、単独指定の `@GroupSequence` を対象とする。
@@ -576,6 +620,22 @@ Core Profile に加えて次の 8 仕様を対象とする。既存の `javax.*`
 - Jakarta Transactions 2.0 はトランザクション境界、伝播、ロールバックと CDI の連携を対象とする。Java SE の `javax.transaction.xa` を維持する。
 - Jakarta WebSocket 2.2 はクライアント・サーバー双方のエンドポイントとメッセージ配送を対象とする。
 - Jakarta XML Binding 4.0 は注釈と XML の相互変換を対象とする。
+  - ✅ `jakarta.xml.bind` と旧 `javax.xml.bind` で、注釈、要素、変換アダプターの直接呼び出し、DOM ハンドラー、例外、検証イベント、データ型変換を[比較](../tests/compare-jaxb.sh)。
+  - ✅ クラス指定の `JAXBContext` から StAX を利用し、スカラー型のフィールドを属性、子要素、テキストとして読み書きする。名前空間、順序、部分木の読み取り、未登録のルートの拒否を GlassFish JAXB 4.0.9 と比較。
+  - ✅ 子要素の型を再帰的にたどり、ルート注釈のない子も読み書きする。共有参照、循環時の `MarshalException`、名前空間を含む多階層の XML を両接頭辞で比較。
+  - ✅ `List<T>`、`ArrayList<T>`、`Collection<T>` の要素型をフィールドの署名から取得する。繰り返し要素、名前空間付きの `@XmlElementWrapper`、空と欠落の違い、既存リストの再利用を両接頭辞で比較。
+  - ✅ フィールドの `@XmlJavaTypeAdapter` を読み書きに適用する。アプリ独自の変換、標準アダプター、リストの各項目、`setAdapter` と `getAdapter` を両接頭辞で比較。
+  - ✅ フィールド、パッケージ、型の優先順でアダプターを選択する。親クラスを介した型引数の解決とリスト全体の変換を[両接頭辞で比較](../tests/fixtures/jaxbrules/JaxbRulesProbe.java)。
+  - ✅ JavaBeans の getter と setter を型で対応付ける。継承、オーバーライド、オーバーロード、注釈、getter のみの可変リストを[両接頭辞で比較](../tests/fixtures/JaxbPropertyProbe.java)。
+  - ✅ `@XmlElements` と `@XmlElement(type = ...)` で具象型を選択する。親子クラス、文字列、整数が混在するリストと、名前空間で区別する同名の要素を[両接頭辞で比較](../tests/fixtures/JaxbChoiceProbe.java)。
+  - ✅ `@XmlSeeAlso` で参照する型を登録し、`@XmlType` の名前と名前空間で `xsi:type` を解決する。抽象型、型指定の読み込み、コンテキスト単位の登録範囲を[両接頭辞で比較](../tests/fixtures/JaxbSubtypeProbe.java)。
+  - ✅ `package-info.class` の `@XmlSchema`、`@XmlAccessorType`、`@XmlAccessorOrder` を反映する。要素と属性の名前空間、明示的な上書き、出力順を[両接頭辞で比較](../tests/fixtures/jaxbschema/JaxbSchemaProbe.java)。
+  - ✅ `JAXBElement` でルート名を指定し、注釈のない Bean、派生型、文字列、null 値を出力する。文字・バイトストリームに基づく `StreamSource` の読み込みを[両接頭辞で比較](../tests/fixtures/JaxbWrappedProbe.java)。
+  - ✅ `JAXB.marshal` と `JAXB.unmarshal` のストリームおよび JAXP 入出力に対応。注釈のないクラスの名前推定、明示したルート名、例外の原因を[両接頭辞で比較](../tests/fixtures/JaxbFacadeProbe.java)。
+  - ✅ `JAXB` の File・URL・URI・文字列による入出力、`Marshaller` の File 出力、`Unmarshaller` の File・URL 入力を実装。マウントしたファイルと独自 URL ハンドラーで[両接頭辞を比較](../tests/fixtures/JaxbLocationProbe.java)。
+  - ✅ SAX の `InputSource`、`SAXSource`、`StreamSource` の文字・バイト入力、符号化指定と system ID からの読み込みを[両接頭辞で比較](../tests/fixtures/JaxbSourceProbe.java)。[ローカル HTTP 比較](../tests/fixtures/JaxbHttpProbe.java)でも、URL と各ソースからの GET、XML をバイト列に変換して HttpClient で送る POST が一致した。
+  - ✅ `jakarta.xml.bind.attachment` の 2 型・9 宣言、Marshaller と Unmarshaller の添付ハンドラー設定を実装。[コールバック](../tests/fixtures/JaxbAttachmentProbe.java)と [MTOM](../tests/fixtures/JaxbMtomProbe.java)を両接頭辞で比較した。`byte[]` の XOP 参照、MIME 型、インライン指定、コールバックが null を返す場合の Base64 出力を確認。MIME の配送と CID 解決はアプリ側で担う。
+  - 残作業に型引数のないコレクション、ワイルドカード、集合、`@XmlSchema.xmlns` による接頭辞の指定、別々のクラスで宣言された getter と setter の対応付け、スキーマ検証、SwA 参照の自動変換がある。
 - [Jakarta Authentication 3.1](https://jakarta.ee/specifications/authentication/3.1/) は `jakarta.security.auth.message` と配下のパッケージを対象とし、コールバック、認証モジュールの登録と Servlet のリクエスト・レスポンス処理を接続する。旧名は `javax.security.auth.message`。Java SE の JAAS と併用する。
 
 **✅ Jakarta Transactions のローカル処理を確認済み。** [TransactionProbe](../tests/fixtures/TransactionProbe.java) で JNDI からの取得、中断と再開、同期コールバック、単一 XA リソースの一相コミットとロールバックを確認した。処理中のステータス、終了処理の失敗、XA のロールバックコード、ヒューリスティックな決定と `forget`、同期コールバックへの最終状態の通知も検証した。再実行は `tools/low-load bash tests/check-transaction.sh`。複数リソースの二相コミット、障害復旧、`@Transactional` の自動適用は未対応。
@@ -625,6 +685,14 @@ REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications
 **✅ REST の引数変換を比較済み。** パス、クエリ、ヘッダーからプリミティブ 8 型とラッパー型、列挙型、`UUID`、独自型に変換する。`@DefaultValue`、文字列コンストラクター、`valueOf` と `fromString` の選択、変換失敗時の 400 と 404 を確認した。[比較テスト](../tests/compare-rest.sh) で OpenJDK 25 上の Jersey 4.0.0 と Jakarta 版 Wasm、旧 `javax` 版 Wasm、WASI HTTP コンポーネントの各 90 ケースが一致した。変換方法のない引数型を含む 4 種類の WAR のコンパイル拒否も確認した。
 
 **✅ REST のフォームと Cookie、空文字列と欠落値の区別、品質値 0 の除外を検証済み。** `@QueryParam` と `@FormParam` は同名でも別の値を取得する。URL エンコードされたフォーム、`@CookieParam`、既定値と型変換失敗の扱いを含め、[比較テスト](../tests/compare-rest.sh) の各 112 ケースが 3 形式で成功した。各形式のうち 84 件は OpenJDK 上の比較サーバーと照合し、28 件は期待値を直接指定した。未対応の WAR を変換時に拒否する 5 件も確認した。
+
+**✅ REST のメソッドと引数の注釈継承を比較済み。** 同じ JVM 記述子の公開オーバーライドで、親クラス、インターフェイスの順に注釈を探索する。実装側のメソッドまたは引数に REST 注釈がある場合は継承しない。[比較テスト](../tests/compare-rest.sh) で Jakarta、旧 javax、WASI HTTP の各 120 件が成功した。各形式で OpenJDK と 92 件を照合し、28 件は期待値を直接確認した。変換を拒否する 5 件も確認した。
+
+**✅ REST の継承メソッドとブリッジを比較済み。** 親の公開メソッドとインターフェイスのデフォルトメソッドを探索する。ジェネリクスと共変戻り値のブリッジをたどり、具象メソッドに経路を一度だけ登録する。[通常の比較](../tests/compare-rest.sh)は Jakarta、旧 javax、WASI HTTP の各 129 件（OpenJDK 照合 101 件、期待値指定 28 件）と変換拒否 5 件が成功。[Validation 比較](../tests/compare-rest-validation.sh) は通常の Wasm と WASI HTTP の各 59 件が一致し、ジェネリックな親の `@QueryParam` と `@NotNull` も確認した。
+
+**✅ REST の `@BeanParam` 引数を比較済み。** 公開フィールドと setter に注入し、親クラス、入れ子、既定値、型変換に対応した。[通常の比較](../tests/compare-rest.sh) は Jakarta、旧 javax、WASI HTTP の各 137 件（OpenJDK 照合 109 件、期待値指定 28 件）が成功。循環参照とフォーム・本文の併用を含む変換拒否 7 件も確認した。[Validation 比較](../tests/compare-rest-validation.sh) は `@Valid` による Bean の検証を含め、通常の Wasm と WASI HTTP の各 62 件が一致した。
+
+**✅ REST リソースと Bean のコンストラクター注入を比較済み。** パス、ヘッダー、入れ子の Bean、公開フィールドと setter、注入後の検証に対応した。[REST 比較](../tests/compare-rest.sh) は 3 形式の各 145 件と変換拒否 8 件、[Validation 比較](../tests/compare-rest-validation.sh) は 2 形式の各 64 件が成功した。
 
 <a id="scope-cdi"></a>
 
@@ -1023,6 +1091,9 @@ REST の互換性は [Jakarta REST 4.0 仕様](https://jakarta.ee/specifications
 Servlet は引き続き別途提供する。各仕様の動作確認とプロファイル全体の TCK 検証は別に記録する。
 
 ### Java SE の実装と比較
+
+- ✅ [Java 25 の直接呼び出し比較](../tests/compare-lang-runtime.sh)で `SwitchBootstraps` の型・列挙スイッチ、`StringConcatFactory` の定数・引数の連結、`ReflectPermission` と `AccessibleObject.setAccessible` の一括設定、`BufferPoolMXBean` の直接バッファと JMX 参照が一致。バッファ解放分の減算は未対応。
+- ✅ [ModuleDescriptor.Builder](../tests/compare-module-builder.sh) の生成、指令、バージョン、再利用時の独立性と例外を比較した。サービス解決を伴う `resolveAndBind`、`ModuleFinder.compose` などは残る。
 
 **✅ Open MBean の配列の共変性**　`tools/low-load bash tests/compare-runtime.sh --jmx-open` で [JmxOpenProbe](../tests/fixtures/JmxOpenProbe.java) を OpenJDK 25 と比較した。`ArrayType.isValue` の多次元配列と null の扱い、`CompositeDataSupport` への `Integer[]` の引き渡し、`CompositeDataSupport[]` の一括登録、`Integer[]` による検索・削除を確認した。
 
@@ -1828,7 +1899,7 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 
 [ファイルの読み取り](../tests/fixtures/ZipFileSystemProbe.java) は既存の `ZipFile` の索引と展開処理を再利用する。後方シークではエントリーを開き直す。[ディレクトリー一覧](../tests/fixtures/ZipDirectoryProbe.java) や暗黙の親ディレクトリーの確認が必要になったときだけ子の名前を索引化する。[基本属性と ZIP 固有属性](../tests/fixtures/ZipAttributesProbe.java) は中央ディレクトリーから取得し、サイズ、圧縮後のサイズ、CRC、圧縮方式の取得に本文の展開は不要。Java 8 でもシークは 11 以降と同じく利用できる。比較には [ZipFS の比較スクリプト](../tests/compare-zip-filesystem.sh) を使用する。
 
-**✅ ZipFS の比較**　OpenJDK 8・11・17・21・25 を対象に、上記 3 件と [ファイルストア](../tests/fixtures/ZipStoreProbe.java)、[例外とパスの正規化](../tests/fixtures/ZipPathErrorsProbe.java)、[URI の往復](../tests/fixtures/ZipUriRoundTripProbe.java) を検証した。8u514 のシークは逐次読込で得たバイトを期待値とし、[空白を含む ZIP 名の URI](ISSUES_OpenJDK.md#zip-uri-8) は Java 8 の二重エスケープと例外を含め、各版の OpenJDK と直接比較した。メンバー名の `?`、角括弧、空白、非 ASCII 文字、`#`、`%` も照合した。Java 8 のディレクトリー列挙ではフィルターに絶対パスを渡し、ディレクトリー名末尾のスラッシュを保持する。全版で [読み取り専用の制限](../tests/fixtures/ZipReadOnlyProbe.java) とリモート JAR の拒否を別途確認し、各試験の前後で ZIP 全体のバイト列を照合した。既存の独自プロバイダーの探索テストも全版で通過した。
+**✅ ZipFS の比較**　OpenJDK 8・11・17・21・25 を対象に、上記 3 件と [ファイルストア](../tests/fixtures/ZipStoreProbe.java)、[例外とパスの正規化](../tests/fixtures/ZipPathErrorsProbe.java)、[URI の往復](../tests/fixtures/ZipUriRoundTripProbe.java) を検証した。8u514 のシークは逐次読込で得たバイトを期待値とし、[空白を含む ZIP 名の URI](ISSUES_OpenJDK.md#zip-uri-8) は Java 8 設定でも 11 以降の動作に合わせる。ZIP 名を二重にエスケープせず、元のマウントとパスに戻す。メンバー名の `?`、角括弧、空白、非 ASCII 文字、`#`、`%` も照合した。Java 8 のディレクトリー列挙ではフィルターに絶対パスを渡し、ディレクトリー名末尾のスラッシュを保持する。全版で [読み取り専用の制限](../tests/fixtures/ZipReadOnlyProbe.java) とリモート JAR の拒否を別途確認し、各試験の前後で ZIP 全体のバイト列を照合した。既存の独自プロバイダーの探索テストも全版で通過した。
 
 **✅ ZipFS の文字コード指定（OpenJDK 8・11・17・21・25 と比較済み）**　マウント時に環境マップの `encoding` を `Charset.forName` で解決し、同じ文字コードを `ZipFile` の検索と列挙で使う。省略時は UTF-8。版ごとの変換表は Charset API と共有する。[比較コード](../tests/fixtures/ZipEncodingProbe.java) は Windows-31J の日本語名、別名 MS932、無効な指定、失敗後の再マウントを扱う。
 
@@ -1846,9 +1917,13 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 
 [ZipFS の比較スクリプト](../tests/compare-zip-filesystem.sh) で 12 件を 5 版ずつ実行し、60 件が通過した。例外は呼び出し側で捕捉した型を比較する。OpenJDK 8u514 が不正な文字コード名のときに標準エラーへ出す内部例外のスタックトレースは再現していない。読み取り専用の検査は javawc の制限を対象にし、実行前後のアーカイブがバイト単位で一致することも確認する。
 
+**✅ ZipFS の属性の返却順と暗黙のディレクトリー**　[`ZipAttributesProbe`](../tests/fixtures/ZipAttributesProbe.java) で属性名の指定順、単独の `*` の列挙順、未知の名前の無視、重複した名前の位置を OpenJDK 8・11・17・21・25 と比較した。ルートと暗黙のディレクトリーでは圧縮方式は `STORED`、サイズ・圧縮サイズ・CRC は 0 で、データの展開は不要。マウントごとに 1 つの属性を共有する。OpenJDK 8 では更新時刻はエポックから −1 ミリ秒、作成・アクセス時刻は `null`。11・17・21・25 ではマウント時刻が 3 項目に使われる。
+
 **ZipFS の更新方針を確認中**　現在は読み取り専用。既存 ZIP の変更を確定する場合、同じディレクトリーへの一時ファイル作成と置換の権限、追加のディスク容量が必要になる。新規作成、変更と削除、属性や圧縮方式の書き込みは残課題。
 
-**読み取り専用 JRT の公開範囲**　[OpenJDK の再現試験](../tests/probe-jrt-filesystem.sh)では、起動レイヤーにないモジュールも JRT で参照できた。javawc は既存の[仮想リソース](../src/wasm/bytecode/resource.rs)に含まれる範囲だけを公開し、ホストの JDK や外部イメージを検索しない。[Java 11 の URI 変換の差異](ISSUES_OpenJDK.md#jrt-uri-11)は再現せず、Java 11 以降で `jrt:/java.base/java/lang/String.class` と `/modules/java.base/java/lang/String.class` を相互変換する。
+**読み取り専用 JRT の公開範囲**　[OpenJDK の再現試験](../tests/probe-jrt-filesystem.sh)では、起動レイヤーにないモジュールも JRT で参照できた。javawc は既存の[仮想リソース](../src/wasm/bytecode/resource.rs)に含まれる範囲だけを公開し、ホストの JDK や外部イメージを検索しない。[Java 11 の URI 変換の差異](ISSUES_OpenJDK.md#jrt-uri-11)は再現せず、Java 11 以降で `jrt:/java.base/java/lang/String.class` と `/modules/java.base/java/lang/String.class` を相互変換する。[比較テスト](../tests/compare-jrt.sh)で Java 11・17・21・25 設定を OpenJDK 25 と照合した。基本属性、逐次読み取り、ディレクトリ列挙、`/packages` からモジュールへのリンク、存在しない項目、共有・個別マウントの動作を確認した。
+
+**✅ JRT の属性ビューと実体パス**　[属性の比較](../tests/fixtures/JrtAttributesProbe.java)で OpenJDK 11・17・21・25 の結果が一致し、[比較スクリプト](../tests/compare-jrt.sh)で javawc の 4 設定とも OpenJDK 25 と一致した。`BasicFileAttributeView`、名前指定の `basic:`・`jrt:`、指定順、重複、`FileStore`、存在しないパスの例外、`toRealPath` と `isSameFile` を確認した。パッケージリンクに対する [NOFOLLOW_LINKS の差](ISSUES_OpenJDK.md#jrt-attributes)も反映した。仮想リソースの時刻は Unix エポック、圧縮イメージがないため `compressedSize` は 0、ファイル識別子には正規化した仮想パスを用いる。
 
 **✅ Path からファイルシステムを開く 4 種のオーバーロードを実装・比較済み** [比較テスト](../tests/compare-file-system-path.sh) で OpenJDK 8・11・17・21・25 の公開範囲、登録済みプロバイダーと指定クラスローダーの探索順、環境マップの受け渡し、例外を照合した。[残課題「ファイルシステムのプロバイダー」](#todo-zipfs)。
 
@@ -2068,7 +2143,7 @@ Java 25 の双方向の保持量は IBM 942 の組が85,120バイト、943 が87
 
 **✅ 独自暦への問い合わせ順を比較済み** [ProviderCallbackProbe](../tests/fixtures/ProviderCallbackProbe.java)（`bash tests/compare-runtime.sh --provider-parse`）で、呼ぶたびに暦種別を変える実装と、2 回目に例外を送出する実装を OpenJDK 8・11・17・21・25 と照合した。元号、月名、曜日、午前・午後の各文字フィールドに到達したときに `getCalendarType()` を呼ぶ。任意部分の取り消しでは入力位置と解析済みフィールドを戻し、すでに実行した呼び出しは繰り返さない。数値やリテラルでの失敗、例外の原因と位置、問い合わせ中に同じフォーマッターで別の入力を解析する場合も確認した。
 
-**✅ 独自暦の元号・月名の表示と解析を比較済み** [ProviderTextProbe](../tests/fixtures/ProviderTextProbe.java)（`bash tests/compare-runtime.sh --provider-parse`）を OpenJDK 8・11・17・21・25 と照合した。日付計算は独自暦に委ねたまま、`Chronology.getCalendarType()` に応じて名前の表を選ぶ。米国英語で西暦、民国暦、タイ仏暦、和暦、イスラム暦、未登録の種類、`null` について、元号番号 0・1・2・5・6 の表示と再解析、短縮形・完全形・狭い形式、同じ文字で始まる月の解析エラー位置を確認した。独自暦が `japanese` を返すときは元号番号をそのまま使い、組み込みの和暦だけ番号を補正する。数値だけの書式では暦種別を問い合わせない。`--provider-eras` では和暦・イスラム暦の元号番号 0 の 3 形式を延べ 4,148 ロケールで照合し、24,888 件が一致した。[生成手順](../tests/generators/README.md#calendar-era-labels)では文字列と索引を共有し、`calendar-labels.bin` の増分は 2,423 バイト。
+**✅ 独自暦の元号・月名の表示と解析を比較済み** [ProviderTextProbe](../tests/fixtures/ProviderTextProbe.java)（`bash tests/compare-runtime.sh --provider-parse`）を OpenJDK 8・11・17・21・25 と照合した。日付計算は独自暦に委ねたまま、`Chronology.getCalendarType()` に応じて名前の表を選ぶ。米国英語で西暦、民国暦、タイ仏暦、和暦、イスラム暦、未登録の種類、`null` について、元号番号 0・1・2・5・6 の表示と再解析、短縮形・完全形・狭い形式、同じ文字で始まる月の解析エラー位置を確認した。独自暦が `japanese` を返すときは元号番号をそのまま使い、組み込みの和暦だけ番号を補正する。数値だけの書式では暦種別を問い合わせない。[暦種別が未定義の文字解析](../tests/fixtures/OpenJdkNullCalendarType.java)の原因例外は全版で OpenJDK 21 以降に合わせる。`--provider-eras` では和暦・イスラム暦の元号番号 0 の 3 形式を延べ 4,148 ロケールで照合し、24,888 件が一致した。[生成手順](../tests/generators/README.md#calendar-era-labels)では文字列と索引を共有し、`calendar-labels.bin` の増分は 2,423 バイト。
 
 **✅ 独自暦の日付と日時の書式化を比較済み** [ProviderFormatProbe](../tests/fixtures/ProviderFormatProbe.java)（`bash tests/compare-runtime.sh --provider-parse`）を OpenJDK 8・11・17・21・25 と照合した。13 か月の暦で、解析結果の再書式化、直接生成した日付、時刻や地域を付けた日時、暦の上書きと解除、定義済み ISO 書式、ビルダーによる数値の出力を確認した。日付の各値はアプリ側の暦から取得し、地域の変更では同じ瞬間を保つ。2 桁年の `uu` と `yy` は ISO の 2000 年 1 月 1 日を独自暦に変換し、それぞれ通算年と元号内の年を基準に解釈する。基準日が独自暦の 2543 年・0 年・−43 年に当たる場合について、境界前後の解析と再書式化を確認した。和暦・民国暦・タイ仏暦・ヒジュラ暦では時刻付きでも元号と月名を保持する。
 
@@ -2649,7 +2724,7 @@ Java 11 以降では、`javawc-cli compile` と `run` の `--module-path` で通
 
 アーカイブの名前付きモジュールと解決済みのシステムモジュールは、`ModuleReference.open()` で検索、列挙、ストリーム、`ByteBuffer` 用の `ModuleReader` を作る。クラスローダーと同じ埋め込みリソース表を使い、モジュール ID と対象リリースでエントリを選ぶ。標準型の仮想 `.class` は Rust ランタイムが登録した型とメンバーの宣言から生成し、Java 11 以降は `jrt:` URL を返す。`find()` が返した URI を URL に変換すると、そのエントリを開ける。システムモジュールの `module-info.class` はバージョン、修飾子、依存、公開・開放パッケージ、サービス宣言を保持する。クラス以外の標準リソースと汎用 URL ハンドラーは実装途上。[Java ModuleReader](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/ModuleReader.html) · [JVMS の Module 属性](https://docs.oracle.com/javase/specs/jvms/se25/html/jvms-4.html#jvms-4.7.25)
 
-`ModuleDescriptor.read` は `InputStream` と `ByteBuffer` からモジュール記述子を Rust で読み取る。`ModulePackages` がない場合は、指定されたパッケージ供給元を呼び出す。読み取った記述子と解決済みの記述子から、依存・公開・開放・サービス提供を型付きのオブジェクトとして取得できる。修飾子、公開・開放の相手先、サービス提供クラスの順序を保持し、バージョン解析と比較を Rust で行う。Java 21・25 では記述子と依存・公開・開放の `accessFlags()` を実装し、対象リリースとクラスファイル版ごとのフラグ定義を OpenJDK と照合した。記述子のビルダーは実装途上。[Java ModuleDescriptor](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/ModuleDescriptor.html) · [Java AccessFlag](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/AccessFlag.html)
+`ModuleDescriptor.read` は `InputStream` と `ByteBuffer` からモジュール記述子を Rust で読み取る。`ModulePackages` がない場合は、指定されたパッケージ供給元を呼び出す。読み取った記述子と解決済みの記述子から、依存・公開・開放・サービス提供を型付きのオブジェクトとして取得できる。修飾子、公開・開放の相手先、サービス提供クラスの順序を保持し、バージョン解析と比較を Rust で行う。Java 21・25 では記述子と依存・公開・開放の `accessFlags()` を実装し、対象リリースとクラスファイル版ごとのフラグ定義を OpenJDK と照合した。記述子のビルダーは[比較済み](../tests/compare-module-builder.sh)。[Java ModuleDescriptor](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/module/ModuleDescriptor.html) · [Java AccessFlag](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/reflect/AccessFlag.html)
 
 例外のメッセージ、原因、抑制例外は同じ WasmGC オブジェクトに格納する。`getLocalizedMessage()` と `toString()` はアプリのオーバーライドを呼び出す。`initCause` は明示的な null も設定済みとして扱い、抑制を無効にした例外でも自己抑制と null を検査する。整数のゼロ除算、欠落したアーカイブクラス、初期化に失敗したクラスの再利用はメッセージを保持する。[例外の実装](../src/wasm/bytecode/exceptions/throwable.rs) · [Throwable](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/lang/Throwable.html)
 
@@ -4988,9 +5063,9 @@ x86-64 Linux、Wasmtime 51。2個の core を個別にネイティブ AOT コン
 | `compile --applet-class=example.Clock app.jar -o xxx.wasm` | ヘッドレスのため生成時に `HeadlessException` | 接続時に生成し、初期化と開始、切断時に停止と破棄 |
 | `compile --main-class=example.Editor app.jar -o xxx.wasm` | ヘッドレスで `main` に引数を渡す | `main` が表示したフレームをブラウザーに送る |
 
-JavaWC のコンパイラで[表示用のクラス](../src/wasm/bytecode/link/browser/View.java)を組み込む。標準部品は HTML、独自描画は PNG を Canvas に表示する。ブラウザーとの間では WebSocket で部品の状態と操作を交換する。[ブラウザー用のテスト](../tests/compare-browser.sh)では、ボタン、テキスト入力、チェックボックス、ラジオボタン、選択リスト、スクロールバー、アクセシブルな名前、再描画とライフサイクルを検査する。配置には FlowLayout、BorderLayout、GridLayout、CardLayout と座標指定を使える。[画面切り替えの例](../tests/fixtures/BrowserCards.java)では ScrollPane の位置を Java から設定し、ブラウザーでのスクロールを AdjustmentListener で受け取る。
+JavaWC のコンパイラで[表示用のクラス](../src/wasm/bytecode/link/browser/View.java)を組み込む。標準部品は HTML、独自描画は PNG を Canvas に表示する。ブラウザーとの間では WebSocket で部品の状態と操作を交換する。[ブラウザー用のテスト](../tests/compare-browser.sh)では、ボタン、テキスト入力、チェックボックス、ラジオボタン、選択リスト、スクロールバー、アクセシブルな名前、再描画とライフサイクルを検査する。配置には FlowLayout、BorderLayout、GridLayout、CardLayout、GridBagLayout と座標指定を使える。[フォームの例](../tests/fixtures/BrowserGridBag.java)では制約と余白のコピー、セルの結合、重みによる余剰幅の分配、配置の変更を扱う。[表示方向の例](../tests/fixtures/BrowserDirection.java)では、右から左への切り替え、最小サイズを使った縮小、ベースライン揃えを扱う。ブラウザーが配置を終えると、次の操作時に Java から列幅・行高、重み、原点、指定座標のセルを取得できる。表示中の子部品についても親を基準とした座標と寸法を取得でき、`findComponentAt` で入れ子の部品を検索できる。[画面切り替えの例](../tests/fixtures/BrowserCards.java)では ScrollPane の位置を Java から設定し、ブラウザーでのスクロールを AdjustmentListener で受け取る。
 
-`EventQueue.invokeLater` は起動処理やコールバックが戻った時点で保留中の処理を順に実行する。マウス、キー、フォーカスの基本イベントとウィンドウの開始・終了通知を扱う。[メニューとダイアログの例](../tests/fixtures/BrowserMenus.java)では、サブメニュー、チェック付き項目、ショートカット、モーダルとモードレスの両方を扱う。モーダル時はダイアログを閉じるまで呼び出し元を待たせる。[複数フレームの例](../tests/fixtures/BrowserFrames.java)では同じページ内のフレームごとに入力先を切り替え、右クリックでポップアップメニューを開く。独立したイベント配送スレッド、OS ウィンドウ、ファイルダイアログ、完全なフォーカス制御は未実装。詳細は[対応表](COMPATIBILITY.md#browser-display)を参照。
+`EventQueue.invokeLater` は起動処理やコールバックが戻った時点で保留中の処理を順に実行する。マウス、キー、フォーカスの基本イベントとウィンドウの開始・終了通知を扱う。[部品のイベントの例](../tests/fixtures/BrowserComponentEvents.java)では、Java の指定とブラウザーの配置結果から移動・サイズ変更を通知し、表示・非表示の切り替えとリスナーの解除も検査する。[フォーカスの例](../tests/fixtures/BrowserFocus.java)では、Tab キーによる移動と、親の変更に伴う削除・追加の通知順を検査する。移動後は独自の `FocusTraversalPolicy` を設定し、Tab と Shift+Tab での移動、Java からの前後移動、ポリシーの解除を検査する。[メニューとダイアログの例](../tests/fixtures/BrowserMenus.java)では、サブメニュー、チェック付き項目、ショートカット、モーダルとモードレスの両方を扱う。モーダル時はダイアログを閉じるまで呼び出し元を待たせる。[複数フレームの例](../tests/fixtures/BrowserFrames.java)では同じページ内のフレームごとに入力先を切り替え、右クリックでポップアップメニューを開く。独立したイベント配送スレッド、OS ウィンドウ、ファイルダイアログ、完全なフォーカス制御は未実装。詳細は[対応表](COMPATIBILITY.md#browser-display)を参照。
 
 **✅ ヘッドレス向けの API 集計** ブラウザー用の試作は集計に含めない。 `java.awt.datatransfer`、`java.awt.desktop`、`java.awt.dnd`、`java.awt.event`、`java.awt.im` とその配下（`java.awt.im.spi` を含む）を除外する。ウィンドウ、GUI 部品とレイアウト、キーボード・ポインター操作、画面操作の自動化、画面表示用のバッファ戦略も対象外とする。対象に残すヘッドレス判定、色、画像処理は `bash tests/compare-runtime.sh --headless-awt` で OpenJDK 8・11・17・21・25 と比較し、全 15 件が一致した。
 
@@ -5000,7 +5075,9 @@ JavaWC のコンパイラで[表示用のクラス](../src/wasm/bytecode/link/br
 
 **✅ RGB PNG の透過色を比較済み**　8 ビット RGB の `tRNS` は Java 8 では無視し、Java 11 以降は一致する画素がない場合も既定の出力を `TYPE_4BYTE_ABGR` にする。RGBA は全画素が不透明でもアルファを保持する。明示した出力型と既存画像のバンド数を別々に検査する。Java 8 の明示的な ImageReader 用に入力を開く際の import を追加した。旧 Wasm の import は従来のまま利用でき、Java 8 の透過色の動作を反映するには再変換する。[領域と型の比較](../tests/fixtures/ImageReaderRegionProbe.java) と [Adam7 の比較](../tests/fixtures/ImagePngPassProbe.java) を OpenJDK 8・11・17・21・25 で確認した。
 
-**✅ 標準パレット PNG の色番号を保持**　`TYPE_BYTE_INDEXED` の既定の 256 色は、ランタイムで 216 色の RGB と 40 階調のグレーから生成する。PNG の書込では `getRGB` による全画素分の中間配列を省き、元のラスターから最大 4,096 サンプルずつ取得する。読込ではパレット全体と透過情報を検査し、標準パレットまたは不透明な黒から白までの等間隔の 256 階調と一致すれば色番号をそのまま保持する。既存の単一バンド出力先には独自パレットの画像からも色番号を転送できる。新規画像で独自パレットを公開する処理は残る。
+**✅ PNG・BMP の独自パレット**　新規画像でも、PNG の 1・2・4・8 ビット、BMP の 1・4・8 ビットの色番号を保持する。標準パレットは従来どおり計算で求め、独自の色表は画像ごとに一度だけ転送して部分画像と共有する。PNG は透過・半透明、BMP は不透明な色表として扱う。[比較テスト](../tests/compare-image-indexed.sh) で、短い色表や同色の複数登録を含む 25 ファイルの全体・部分読込、間引き、色の変更、部分画像の書込と相互読込、PNG の Adam7 の最初の 5 パスとバンド 0 を指定したインターレース出力を OpenJDK 8・11・17・21・25 と照合した。[OpenJDK 8 の BMP 再読込時の差異](ISSUES_OpenJDK.md#bmp-repeat)も記録した。
+
+**✅ 標準パレット PNG の色番号を保持**　`TYPE_BYTE_INDEXED` の既定の 256 色は、ランタイムで 216 色の RGB と 40 階調のグレーから生成する。PNG の書込では `getRGB` による全画素分の中間配列を省き、元のラスターから最大 4,096 サンプルずつ取得する。読込ではパレット全体と透過情報を検査し、標準パレットまたは不透明な黒から白までの等間隔の 256 階調と一致すれば色番号をそのまま保持する。既存の単一バンド出力先には独自パレットの画像からも色番号を転送できる。
 
 [PNG の相互読込](../tests/fixtures/GrayPngWriterProbe.java) で全 256 色と全画素の色番号、部分画像、間引き、Adam7 の部分パスを照合した。等間隔のグレー256階調の通常画像と Adam7 画像でも全パレット項目と復号後の画素を OpenJDK 8・11・17・21・25 と照合した。[出力先の比較](../tests/fixtures/ImageReaderRegionProbe.java) は透過・半透明の独自パレットを持つ 2・8 ビット画像から型 10・11・12・13 への転送も対象とする。`tools/low-load bash tests/compare-image-io.sh --gray`、同じスクリプトの `--passes`、`tools/low-load bash tests/compare-image-readers.sh` の計 15 件が Java 8・11・17・21・25 で一致した。
 
@@ -5012,11 +5089,25 @@ JavaWC のコンパイラで[表示用のクラス](../src/wasm/bytecode/link/br
 
 **グレースケール PNG の計測**　Linux の開発ビルドで Java 25 向けに同じ JAR を変換した。2,048×2,048 の `TYPE_BYTE_GRAY` に `(x + y) & 255` を設定し、キャッシュを無効にした ImageIO から `ByteArrayOutputStream` へ出力した。各版 1 回の予熱後、別プロセスで旧・新・新・旧・旧・新の順に実行した。書込時間は `System.nanoTime()` で `ImageIO.write` のみを、最大常駐メモリは `/usr/bin/time -f %M` でプロセス全体を測った。各 3 回の中央値で、書込時間は 1,567 ms から 338 ms、最大常駐メモリは 194,592 KiB から 135,840 KiB になった。出力は 125,503 B から 8,605 B、アプリ Wasm は 181,968 B から 182,413 B になった。規則的な入力を使い、PNG の色種別とエンコーダーも変わっているため、圧縮率や速度差は画像一般には適用できない。
 
+**✅ 独自 RenderedImage の型判定と入出力**　[比較テスト](../tests/compare-image-readers.sh) の `--rendered` で、[独自画像](../tests/fixtures/ImageRenderedProbe.java) に組み込みのサンプルモデルとカラーモデルを使った。OpenJDK 8・11・17・21・25 の型判定と読込は計 432 行、書込側は計 1,089 行の出力が一致した。後者には型情報と領域指定の結果も含む。
+
+- `ImageTypeSpecifier` のコンストラクターと `createFromRenderedImage` は画素を要求せず、標準 13 型の型番号、バンド数と成分数を返す。`readAsRenderedImage` は読込条件を渡し、TIFF では全体から完全な間引き周期の範囲を選ぶ。TIFF は圧縮入力をメモリ上に保持し、`getTile`・`getData(Rectangle)`・`readTile` で要求範囲にかかるタイルやストリップだけを復号する。間引き率とバンド指定はビュー作成時に保存する。出力オフセットはラスタに反映し、表示寸法には加えない。[比較テスト](../tests/fixtures/ImageTiffLazyProbe.java)では先頭タイルだけを破損させ、色モデル取得と末尾タイルの復号に影響しないことも確認した。OpenJDK 11・17・21・25 と各 53 行を照合し、端のタイルの原点・画素、間引き時の表示寸法とラスタ寸法、破損タイル取得時の例外と原因が一致した。
+- `ImageIO.write` と `ImageWriter.write` は画像に一致する単一タイルなら画素配列・先頭位置・行間隔をそのまま参照する。複数タイルなどは `getData()` のラスターを使う。領域の原点を補正してから間引き、呼び出し元の `ImageWriteParam` は変更しない。
+- JPEG・GIF・PNG・BMP・WBMP と Java 11 以降の TIFF で原点 (0, 0)、(3, -3)、(-2, 2) を比較した。[OpenJDK の差異](ISSUES_OpenJDK.md#rendered-origin) を踏まえて参照画像は可視領域を原点ゼロにコピーし、可逆形式では元画像の全画素も照合した。
+
+**✅ 標準 13 型を指定した画像読込**　[比較テスト](../tests/compare-image-readers.sh) の `--destination-types` で、同じ入力に対する `ImageIO.read`、`ImageReader.read` の既定値と `setDestinationType` の全標準型を比較した。JPEG・GIF・BMP・WBMP・PNG と Java 11 以降の TIFF が対象。OpenJDK 8 で 360 件、11・17・21・25 で各 465 件（計 2,220 件）の型、全画素の RGB ハッシュ、成分ごとのオフセット、例外クラスが一致した。[入力と照合項目](../tests/fixtures/ImageDestinationProbe.java)。
+
+- YCbCr JPEG のグレー指定は Y を直接取り出す。RGB 直接符号化の JPEG では同じ指定に対して `IllegalArgumentException` を返す。Adobe APP14 の色変換指定が成分名と異なる場合、APP14 を優先する。グレー JPEG の BGR 指定も受け付け、未対応の標準型には `IIOException` を返す。
+- GIF・PNG の不透明な独自パレットで同じ深度の標準型を指定した場合、Java 8 は標準パレットを使い、11 以降は異なるパレットを拒否する。透明色を含む 2 色パレットも全版で比較した。指定なしでは元の色を保つ。
+- 8 ビット RGB・RGBA・乗算済み RGBA の TIFF は内部の画素格納を維持し、公開型を `TYPE_CUSTOM`、バンドのオフセットを RGB 順または RGBA 順にする。旧 Wasm は従来の読込口と既定型を使う。未対応型の拒否は旧 Wasm にも適用する。
+
 **✅ ImageReader の先頭画像と領域指定**　[比較テスト](../tests/compare-image-readers.sh)で PNG・BMP・GIF と Java 11 以降の TIFF を OpenJDK 8・11・17・21・25 と照合した。領域、間引きと開始位置、正負の転送先座標、既存画像への書き込み、再読込、入力の差し替えを検証した。OpenJDK が生成した 8 ビット RGB・RGBA の PNG では、出力型 1〜6 を指定し、復号画像の型・画素と非対応の組み合わせの例外を照合した。Java 8 の BMP は再読込前にストリームを巻き戻し、入力を設定し直す。圧縮データは入力の変更・リセット・破棄まで保持する。PNG のバンド指定、Adam7 と GIF の部分パス読込を除き、領域を指定しても復号時の中間画像は全体分を確保する。[残課題「画像コーデック」](#todo-images)。
 
 **✅ ImageReader の複数画像の探索と読み出し**　[比較テスト](../tests/compare-image-sequences.sh)で OpenJDK 8・11・17・21・25 の GIF・連結 JPEG と、11 以降の複数ページ TIFF を照合した。先頭だけなら索引を作らず、画像数の探索または 2 枚目以降の指定時に各画像の位置を記録する。別の画像を復号せず、指定した画像の幅・高さと画素を取得する。3 枚の画像の順不同の読み出し、前方向の制限、範囲外の例外、入力の再設定を比較した。コメント内に画像マーカーを含む JPEG は OpenJDK 8 が読み出しに失敗するため、追加比較は 11 以降で行った。GIF は各フレームの画像を返し、アニメーションの合成は行わない。
 
 **✅ GIF のインターレース指定の継承**　`ImageWriter.write` の書込パラメーターが `null` または `MODE_COPY_FROM_METADATA` のとき、`IIOImage` の画像メタデータからインターレース指定を取得する。ネイティブ形式と追加形式にある `javax_imageio_gif_image_1.0` の `ImageDescriptor.interlaceFlag` を優先し、標準形式では `Compression/NumProgressiveScans` が 1 を超える場合に有効にする。明示した `MODE_DISABLED` と `MODE_DEFAULT` はメタデータに優先する。[GIF の比較](../tests/fixtures/ImageIoGifProbe.java)では OpenJDK 8・11・17・21・25 ごとに、不正な走査回数・範囲外の幅・メタデータなしを含む 36 通りで出力ファイルのフラグと書込パラメーターが変更されないことを確認した。ほかのメタデータとパレットの保持は[残課題](#todo-images)。
+
+**✅ GIF・TIFF の独自パレット**　GIF はフレームの局所色表を全体色表より優先し、透明色の番号も保持する。8 色の表は 16 色、32・64・128 色の表は 256 色に拡張し、余った項目を黒で埋める。保存時は色番号を直接 LZW に渡す。TIFF は 1・2・4・8 ビットの色番号を保持し、色表の各成分を 16 ビットから 8 ビットへ変換する。書込では各値を 257 倍して RGB 別に並べる。[比較テスト](../tests/compare-image-indexed.sh) の `--gif` は OpenJDK 8・11・17・21・25 で 16 ファイル、`--tiff` は 11・17・21・25 で 4 ファイルを使い、部分画像を相互に読み書きして色表と色番号の一致を確認した。両形式でバンド 0 を指定した間引き出力も比較した。Java 25 では [TIFF の比較](../tests/compare-image-tiff.sh) で 1・2・4・8 ビットの独自パレットを持つストリップとタイルも照合した。
 
 **✅ GIF の単一画像の読み書き** [相互比較](../tests/compare-image-gif.sh)で OpenJDK 8・11・17・21・25 と全透明画像、半透明を含む部分画像、256色、多色画像、単色画像を交換し、復号結果を照合した。白黒2色、等間隔のグレー4・16・256階調、標準256色の画像と8ビットグレーの画像では、元の色番号または階調を行の出力順に取得し、全画素分の RGBA 配列と再量子化を省く。読み込み時は不透明な白黒2色と等間隔のグレー4・16階調を `TYPE_BYTE_BINARY`、標準256色と等間隔のグレー256階調を `TYPE_BYTE_INDEXED` として保持する。[パレットの比較](../tests/fixtures/ImageGifPaletteProbe.java)では部分画像の間引き、パス指定、既存画像への転送、再保存の結果が OpenJDK 8・11・17・21・25 と一致した。その他の画像の書き込みはアルファ値が255未満の画素を透明色にまとめ、逆順走査と八分木でパレットを作る。GIF の書き込みパラメーターは LZW（Java 8 では lzw も可）に対応し、MODE_DISABLED で順次、MODE_DEFAULT でインターレース出力する。メタデータなしの既定出力は高さ 2〜4 のみ順次とする。再量子化する場合の行の並べ替えには量子化後の RGBA バッファーの空き領域を使う。読み込みは1画素1バイトのインデックスから WasmGC の画素配列へ変換し、ホストの全面 RGBA バッファーを省く。先頭から 1〜4 パスの読み込みでは必要な行まで LZW を復号する。新規画像の未読行にはパレットの先頭色を使い、既存画像では間引きと領域指定を反映して未読行を保持する。開始パスが 1 以上の場合、OpenJDK は全行を未読とする。javawc は現状全行を読み込む。[高さ別の比較](../tests/fixtures/ImageInterlacedGifProbe.java)では、OpenJDK で生成した同一のインターレース GIF を両側で復号した。各行に 1 から順に色を付けると、OpenJDK 8・11・17・21・25 では高さ 2・3・4 の出力がそれぞれ 11・112・1421 となり、javawc は元の 12・123・1234 を保持する。高さ 1・5・6 は一致した。行の欠落を再現するかは確認中。[残課題「画像コーデック」](#todo-images)。
 
@@ -5042,15 +5133,21 @@ OpenJDK 25 で生成した 2,048 × 2,048 の RGB 画像（各成分は x、y、
 
 **✅ JPEG の CMYK と YCCK のバンド指定**　[4成分画像の比較](../tests/fixtures/ImageJpegCmykProbe.java)では ICC プロファイルを含まない Adobe CMYK、YCCK、APP14 なしの入力を使う。復号した C・M・Y・K を保持し、既定の画像はアルファなしの `TYPE_CUSTOM` として扱う。領域の間引き、部分画像への転送、成分の並べ替え、要素数や添字のエラーを各70件、計210件確認した。通常読込と色モデルの確認を含む231行が OpenJDK 11・17・21・25 と一致した。OpenJDK 8u514 は4成分入力を拒否するため、Java 8 設定でも受け入れる方針に従い、OpenJDK 25 を比較先にした。ICC プロファイルによる色補正と4成分の書き込みはこの確認に含まない。
 
-**✅ JPEG のグレーと RGB のバンド指定**　[相互比較](../tests/compare-image-jpeg.sh)の `ImageJpegBandsProbe` で OpenJDK 8・11・17・21・25 と各 671 ケースを照合した。書込元と読込先には標準 13 型の部分画像を使った。グレー画像の既定の読込型は `TYPE_BYTE_GRAY`。同型の書込時には切り出した画像でも行幅と開始位置を使って濃度を直接読み取る。RGB・ARGB からの 1 成分抽出、RGB の並べ替え、ARGB から選んだ 3 成分の YCbCr としての出力、読込時の成分順序と転送先の検査、間引き、部分画像への転送、例外の種類を確認した。標準型 1〜10 の JPEG 書込では画像全体の getRGB 用配列を省略した。565・555 は元の画素から直接取り出し、1 成分なら元の幅、3 成分なら出力位置の幅で 8 ビットに変換する。緑が 0・1・15・23・31 のときに全 6 順列と既定順、緑の単独抽出を確認した。緑が 5 ビットの移動先に収まらない画素では従来の元の幅による変換を維持する。乗算済みアルファの部分抽出は INT_ARGB_PRE と 4BYTE_ABGR_PRE で異なる例外・値に対応した。バンド指定で 565・555・2 値画像に転送する場合は下位ビットを格納する。565 の緑が 32 のとき、バンド順 [1,2,0] の出力は OpenJDK 25 で同一入力を繰り返しても復号後の赤が 46 と 116 に変動したため、この組み合わせは比較から除いた。[OpenJDK 8・11・17・21・25 の 2 成分出力](ISSUES_OpenJDK.md#jpeg-のバンド指定)は同じ JDK で読込時に `IIOException` になる。現行のエンコーダーでは書込時点で失敗するため、このケースは比較の対象外とした。
+**JPEG の埋め込み ICC プロファイル**　[`--icc` 比較](../tests/compare-image-jpeg.sh)では同一の 3 成分 JPEG に JDK 標準プロファイルを埋め込む。OpenJDK 8・11・17・21・25 では sRGB の 16・64・128・192 はそのまま、リニア RGB では 71・137・188・225 に変換される。グレーのプロファイルを付けると 8・11 は `IllegalArgumentException`、17 以降は `IIOException` になる。javawc は現状いずれも元の値を返す。
+
+**✅ JPEG のグレーと RGB のバンド指定**　[相互比較](../tests/compare-image-jpeg.sh)の `ImageJpegBandsProbe` で OpenJDK 8・11・17・21・25 と各 672 ケースを照合した。書込元と読込先には標準 13 型の部分画像を使った。グレー画像の既定の読込型は `TYPE_BYTE_GRAY`。既存の同型画像への読込では、バンド指定がなくても間引きと転送先のオフセットを反映して濃度を直接格納する。同型の書込時には切り出した画像でも行幅と開始位置を使って濃度を直接読み取る。RGB・ARGB からの 1 成分抽出、RGB の並べ替え、ARGB から選んだ 3 成分の YCbCr としての出力、読込時の成分順序と転送先の検査、間引き、部分画像への転送、例外の種類を確認した。標準型 1〜10 の JPEG 書込では画像全体の getRGB 用配列を省略した。565・555 は元の画素から直接取り出し、1 成分なら元の幅、3 成分なら出力位置の幅で 8 ビットに変換する。緑が 0・1・15・23・31 のときに全 6 順列と既定順、緑の単独抽出を確認した。緑が 5 ビットの移動先に収まらない画素では従来の元の幅による変換を維持する。乗算済みアルファの部分抽出は INT_ARGB_PRE と 4BYTE_ABGR_PRE で異なる例外・値に対応した。バンド指定で 565・555・2 値画像に転送する場合は下位ビットを格納する。565 の緑が 32 のとき、バンド順 [1,2,0] の出力は OpenJDK 25 で同一入力を繰り返しても復号後の赤が 46 と 116 に変動したため、この組み合わせは比較から除いた。[OpenJDK 8・11・17・21・25 の 2 成分出力](ISSUES_OpenJDK.md#jpeg-のバンド指定)は同じ JDK で読込時に `IIOException` になる。現行のエンコーダーでは書込時点で失敗するため、このケースは比較の対象外とした。
 
 **✅ JPEG のプログレッシブ出力とハフマン表の最適化**　[相互比較](../tests/compare-image-jpeg.sh)で OpenJDK 8・11・17・21・25 と通常出力、プログレッシブ出力、ハフマン表の最適化の有無を組み合わせ、双方のファイルを復号した。フレーム種別、スキャン数、寸法、各色成分の平均絶対誤差が 5 以下であることを確認した。既に依存していた `jpeg-encoder` に RGBA を直接渡し、RGB 配列への全画面コピーを省く。[外部テーブルの比較](../tests/fixtures/JpegExternalTablesProbe.java)では同じ 5 版と `setEncodeTables`・`setDecodeTables` で量子化表を省いた RGB JPEG を交換した。既定では指定の量子化表 0・1 を使い、品質を明示した場合は品質を優先する。JPEG 単体では 8・16 ビットの表を受け取り、255 を超える量子化値を使う逐次出力は SOF1 にする。外部表の読込・書込とも 1〜32767 に対応する。8 ビット画像でエンコーダーの上限 2048 とそれより大きな量子化値との差が出るのは、成分値がすべて 0 のブロックの直流係数だけである。該当時は既存の画素バッファー内でその成分を中立値に置く。OpenJDK 5 版と 63×41 の画像を交換し、2048・2049・32767 で復号画素を全件照合した。通常の逐次出力では独自の DC・AC 表に従って符号化し、ハフマン表も省く。最適化・プログレッシブ出力では生成したハフマン表を画像内に残す。[残課題「画像コーデック」](#todo-images)。
 
-**24 ビット BMP の読込バンド選択**　非圧縮の 24 ビット BMP では入力と出力のバンドを両方指定したときに選択が有効になる。新規画像では入力バンドの順に色成分を並べ、既存の `TYPE_3BYTE_BGR` では画像全体を埋める場合は元の並びを保ち、部分読込では BGR のバイト順で指定成分を更新する。[比較テスト](../tests/fixtures/ImageBmpBandsProbe.java)（`tests/compare-image-readers.sh --bmp-bands`）で OpenJDK 8・11・17・21・25 と各 46 ケースの寸法、RGB 値のハッシュ、例外の型を照合した。新規画像での任意のバンド配置を表すカスタム画像型は未対応。
+**✅ 24 ビット BMP の読込バンド選択**　非圧縮の 24 ビット BMP では入力と出力のバンドを両方指定したときに選択が有効になる。新規画像では入力バンドの順に色成分を並べ、既存の `TYPE_3BYTE_BGR` では画像全体を埋める場合は元の並びを保ち、部分読込では BGR のバイト順で指定成分を更新する。[比較テスト](../tests/fixtures/ImageBmpBandsProbe.java)（`tests/compare-image-readers.sh --bmp-bands`）で OpenJDK 8・11・17・21・25 と各 55 ケースの画像型、バンド位置、行幅、部分画像、画素値、例外の型を照合した。入力バンド 3 本の全 6 通りを含む。標準の BGR 配置以外は `TYPE_CUSTOM` とし、元のレイアウトは `PixelInterleavedSampleModel` に保持する。通常の非圧縮 BGR はバンド指定時も対象座標を直接読み、全画面の RGBA 中間バッファを作らない。
+
+**✅ 24 ビット BMP の異なる画像型への転送**　非圧縮の 24 ビット BMP では、既存画像の型に合わせて色を変換し、部分読込の転送範囲外は変更しない。[OpenJDK で発生する例外・色ずれ](ISSUES_OpenJDK.md#bmp-destination)は再現しない。[比較テスト](../tests/fixtures/ImageBmpDestinationProbe.java)（`tests/compare-image-readers.sh --bmp-destination`）で、OpenJDK 8・11・17・21・25 の通常の復号後に `setRGB` で転送した結果と、各版の javawc の読込結果が標準 13 型の全体・部分読込で一致した。
+
+**✅ 標準画像のサンプルモデル**　[比較テスト](../tests/fixtures/ImageSampleModelProbe.java)（`tests/compare-image-readers.sh --sample-model`）は `BufferedImage` の標準 13 型を対象に、バンドごとのビット数、マスク、バイト位置、部分画像・座標移動・コピーとのモデル共有を検査する。OpenJDK 8・11・17・21・25 と全型で一致し、バンド番号の境界値も照合した。通常の新規画像ではモデルを遅延生成し、ラスターに参照を 1 つ保持する。独自のサンプルモデルを直接構築する処理や任意の `DataBuffer` へのアクセスはこの比較に含めない。
 
 **✅ BMP のパレットとパック形式の読込バンド指定**　[ラスター比較](../tests/fixtures/ImageBmpRasterProbe.java)で 1・4・8・16・32 ビットの新規画像、同じ型への全体転送・部分転送を OpenJDK 8・11・17・21・25 と各 612 ケース照合した。RLE4・RLE8 とアルファ付き 32 ビットも含む。両方のバンド配列を指定して新規画像を作る場合は、元の色モデルと選択したサンプルモデルの整合性を検査する。1・4 ビットでは選択数のみ、8 ビットでは番号、16・32 ビットではマスクの順序も検査し、例外の型を区別する。既存の同型画像には元の画素を転送する。
 
-**BMP の互換性確認**　上記の比較用クラスに `diagnostic` を渡して OpenJDK 5 版で追加調査した。書込では `TYPE_INT_RGB`、`TYPE_INT_BGR`、`TYPE_3BYTE_BGR` に `[0,1,2]` を指定した場合も `IllegalArgumentException` が発生した。既存画像への部分読込では範囲外の番号 3 が隣の画素に影響する場合がある。この 2 点は[方針確認待ち](#todo-images)。
+**BMP の互換性確認**　上記の比較用クラスに `diagnostic` を渡して OpenJDK 5 版で追加調査した。書込では `TYPE_INT_RGB`、`TYPE_INT_BGR`、`TYPE_3BYTE_BGR` に `[0,1,2]` を指定した場合も `IllegalArgumentException` が発生した。[独自パレット画像](../tests/compare-image-indexed.sh) の `--bmp-band` でも、1・4・8 ビットの画像に `[0]` を指定すると OpenJDK は同じ例外を返し、javawc は色を保って保存できた。既存画像への部分読込では範囲外の番号 3 が隣の画素に影響する場合がある。この 2 点は[方針確認待ち](#todo-images)。
 
 **✅ GIF・WBMP のバンド指定と TIFF の RGB・RGBA 読込**　[形式別の比較](../tests/fixtures/ImageCodecBandsProbe.java)（`tests/compare-image-readers.sh --codec-bands`）で、OpenJDK 8・11・17・21・25 と GIF・WBMP の読込および書込を照合した。GIF の書込では未指定と `[0]` を受け付け、それ以外は `IllegalArgumentException` を返す。GIF の読込と WBMP の読み書きではバンド指定による画素の変化はなかった。TIFF は OpenJDK 11・17・21・25 と 8 ビット RGB・RGBA の一部成分の抽出、並べ替え、範囲外の指定、部分画像への転送を比較した。RGB を既存の RGBA に読み込むときはバンド指定がなくてもアルファを保持する。既存画像は復号済みのデータから直接更新し、転送用の画像配列を省く。
 
@@ -5066,11 +5163,15 @@ OpenJDK 25 で生成した 2,048 × 2,048 の RGB 画像（各成分は x、y、
 
 **✅ PNG の書込バンド選択**　`ImageWriteParam.setSourceBands` の順序で元のラスターから成分を取り出し、指定された領域と間引きに従って順次または Adam7 で出力する。画像全体の `getRGB` と RGBA 中間配列を省く。RGB・RGBA などから 1 成分を選ぶとグレー、2 成分を選ぶとグレーとアルファになる。グレーとアルファが各 16 ビットの画像でも精度を保つ。[バンド指定の比較](../tests/fixtures/ImagePngBandsProbe.java)（`tests/compare-image-io.sh --bands`）は標準 13 型とグレー・アルファ 2 型を使い、部分画像の出力深度、色種別、インターレース、復号した全成分、無効な指定での例外を OpenJDK 8・11・17・21・25 と各 195 ケース照合した。
 
-**書き込み設定の反映**　[領域指定の比較](../tests/fixtures/ImageWriterRegionProbe.java) では、画像外まで広がる指定領域と元画像の交差を求め、開始位置をずらして間引く。PNG・BMP および Java 11 以降の TIFF の復号結果を元画像の該当画素と比較し、JPEG は品質 0.1 と 0.95 で出力サイズの大小を確認する。BMP は `setTopDown(true)` の場合に転送する行を逆順にして高さを負にする。ヘッダーの高さの符号と間引き後の画素を比較した。PNG のグレー・グレーとアルファ・標準パレット・バンド指定時の直接書込を除き、ゲストの `getRGB` は元画像全体を取得し、ホストの RGBA バッファーには選択された画素のみを転送する。[残課題「画像コーデック」](#todo-images)。
+**書き込み設定の反映**　[領域指定の比較](../tests/fixtures/ImageWriterRegionProbe.java) では、画像外まで広がる指定領域と元画像の交差を求め、開始位置をずらして間引く。PNG・BMP および Java 11 以降の TIFF の復号結果を元画像の該当画素と比較し、JPEG は品質 0.1 と 0.95 で出力サイズの大小を確認する。BMP は `setTopDown(true)` の場合に転送する行を逆順にして高さを負にする。ヘッダーの高さの符号と間引き後の画素を比較した。PNG・BMP・GIF・TIFF のパレット画像はラスターの色番号を直接取得する。色変換のためにゲストの `getRGB` を使う場合は元画像全体を取得し、ホストの RGBA バッファーには選択された画素のみを転送する。[残課題「画像コーデック」](#todo-images)。
 
 **✅ TIFF タグとフィールドを Java 11・17・21・25 で比較済み** [比較テスト](../tests/compare-tiff.sh)で標準の 7 タグセット、全 176 タグ、値の名前、独自タグの登録、`TIFFField` 全 13 型の数値変換と文字列表現を照合した。OpenJDK 25 の [タグ定義](../src/runtime_data/tiff-tags.tsv) から、アプリが参照するタグセットを WasmGC に展開する。Java 8 ではこのパッケージを公開しない。
 
 **✅ TIFFField と DOM の相互変換**　[`--node` の比較](../tests/fixtures/TiffNodeProbe.java)で `getAsNativeNode` と `createFromMetadataNode` を OpenJDK 11・17・21・25 と照合した。13 型の値、未知タグ、符号なし整数、分数、未定義バイト列、列挙値の説明、複数値と子ディレクトリの出力を検証した。変換した DOM は取得時に構築する。
+
+**✅ TIFF 標準ツリーのタグの照合**　OpenJDK 21・25 の `TIFFImageMetadata` で標準ツリーの出力と取込が参照する 29 タグを照合した。内訳はテキスト 10、画像の色・サンプル構成・圧縮 9、向き・寸法・位置 6、日時・サブファイル種別 2、ビット深度の推定に使う Exif と JPEG のポインター 2。[TiffNodeProbe](../tests/fixtures/TiffNodeProbe.java) を OpenJDK 11・17・21・25 と比較し、複数文字列の先頭値、圧縮コード 11 通りと格納順・アルファの組合せ、Exif ポインターがある場合の既定値と明示したビット深度の優先を確認した。標準ツリーで表せない TIFF 固有情報の保持や、画像ファイルとの入出力はこの比較に含まない。
+
+**✅ TIFF の透明マスクの復元**　標準の `IIOMetadataNode` ツリーで `GRAY` と単独の `TransparencyMask` を指定した場合に、タグ 254 の LONG 値 4 とともにタグ 262 の値 4 を復元する。`BlackIsZero=FALSE` を優先し、RGB と通常のグレーは区別する。[TiffNodeProbe](../tests/fixtures/TiffNodeProbe.java) で Java 11・17・21・25 の各設定について、Chroma と Document の順序を入れ替えた 8 通りと、以前のマスク指定が残るディレクトリーへのグレーの統合を確認した。OpenJDK のタグ 254 の復元時に例外になるケースは元の型付きフィールドを期待値にした。
 
 **TIFFDirectory と IIOMetadata の相互変換**　[`--node` の比較](../tests/compare-tiff.sh)で OpenJDK 11・17・21・25 と、変換時のフィールド参照、元のディレクトリからの削除、リセット、TIFF 固有のツリーからの再構築、独自 `IIOMetadata` の入力を照合した。ネイティブツリーはディレクトリごとに 7 種の標準タグセットを解決し、入れ子の Exif ディレクトリを復元する。親タグの指定は名前を優先し、名前がない場合は番号を使う。末尾の不正ノードで失敗した場合に既存のフィールド・タグセットが変化しないことも確認した。誤ったルートや子要素では `getOffendingNode()` から元の DOM ノードを取得できる。未登録クラス、タグセット以外の型、取得メソッドを持たない基底クラスを区別する。標準ツリーでは色・圧縮・画素配置・向き・テキスト・透明度・寸法に加え、パレットと作成日時を変換する。TIFF の 16 ビットの色成分を標準の 8 ビットに変換するため、往復時に下位の精度は失われる。欠番・重複のあるパレット、日時のゼロ埋め、JPEG のビット深度の既定値、複数の追加サンプル中のアルファ値、テキストの別名と明示タグの優先順位を照合した。標準ツリーの比較に 71 ケースを追加した。圧縮番号 6 は `Old JPEG` として双方向に変換し、向き 0 は値が null の属性を出力する。位置の出力は単位がインチまたはセンチメートルの場合に限り、単位省略時はインチを使う。未知の色空間名が明示されている場合、`BlackIsZero=FALSE` だけでは白を 0 とするグレーに変換しない。標準ツリーの `HorizontalPosition` と `VerticalPosition` では、OpenJDK 11・17・21・25 に合わせてインチ単位の位置に 254 を掛ける。0.5 インチは実寸が 12.7 mm であっても 127 mm と出力する。この互換処理は画素寸法には適用しない。`NewSubfileType` のフラグは標準ツリーに出力する。逆変換では [OpenJDK の SHORT 型による例外](ISSUES_OpenJDK.md#newsubfiletype-を標準ツリー経由で復元できない)を避け、タグ 254 のみ LONG 型の配列で復元する。Java 11・17・21・25 設定で値 1・2・4 のそれぞれについて型、要素数、値が元のフィールドと一致した。アプリ独自のタグセットを指定すると、OpenJDK 4 版はすべて標準クラスのローダーから参照できず、`ClassNotFoundException` を原因とする `RuntimeException` を返した。アプリのタグセットまで復元対象を広げるかは確認中。コーデックへの接続は未完了。[残課題「画像コーデック」](#todo-images)。
 
@@ -5082,9 +5183,11 @@ OpenJDK 25 で生成した 2,048 × 2,048 の RGB 画像（各成分は x、y、
 
 **✅ BMP の画像型とパレット**　[ラスター比較](../tests/fixtures/ImageBmpRasterProbe.java)（`tests/compare-image-readers.sh --bmp-raster`）では 40 バイトの Windows ヘッダーで、1 ビット白黒、4 ビットのグレー16階調、8 ビットグレーと標準256色、16 ビット RGB555・565、24 ビット BGR、32 ビット RGB・BGR を扱う。上下の行順と行末の余白を考慮し、指定範囲の画素を入力バイト列から直接読む。1・4 ビットの既存画像に部分転送する場合は OpenJDK と同じく既存値とビット OR を取る。書込は部分画像の基点と行幅を使って最大 4096 サンプルずつ取得し、BMP の行へ直接格納する。RGB565 はビットマスク付き、32 ビットの不透明な RGB・BGR は 24 ビットで出力する。OpenJDK 8・11・17・21・25 とファイルを交換し、画素、パレット、ビットマスク、行順を照合した。12・108・124 バイトのヘッダーの読込も5版で照合し、52・56 バイトのヘッダーは OpenJDK 8u514 が拒否するため、Java 8 設定でも 11 以降と同じく受理する。
 
-**✅ 圧縮 BMP の読み込み**　RLE4・RLE8 はファイル順にコマンドを読み、出力対象の行に限って1行分の色番号を展開する。反復列、非圧縮列、ワード境界の余白、水平・垂直移動、行末と画像終端を扱う。OpenJDK 8u514 が一部の入力で例外を送出するため、Java 8 設定では正常に読めるケースを 8u514 と比較し、全12ケースを OpenJDK 25 と照合した。Java 11・17・21・25 設定ではそれぞれ同じ版の OpenJDK と照合した。[再現条件](ISSUES_OpenJDK.md)を参照。BI_PNG・BI_JPEG は埋め込み領域、形式と寸法を確認して既存のデコーダーで読み込む。PNG 4種・JPEG 2種の全体読込、部分読込、既存画像への転送を5版で照合した。[RLE の単体テスト](../src/runtime_cli/archive/image_io/bmp/rle.rs)では途中で切れたデータ、行幅を超える反復列、移動で飛ばした行、奇数長の非圧縮列も確認した。
+**✅ 圧縮 BMP の読み込み**　RLE4・RLE8 はファイル順にコマンドを読み、出力対象の行に限って1行分の色番号を展開する。反復列、非圧縮列、ワード境界の余白、水平・垂直移動、行末と画像終端を扱う。OpenJDK 8u514 が一部の入力で例外を送出するため、Java 8 設定では正常に読めるケースを 8u514 と比較し、全12ケースを OpenJDK 25 と照合した。Java 11・17・21・25 設定ではそれぞれ同じ版の OpenJDK と照合した。[再現条件](ISSUES_OpenJDK.md)を参照。BI_PNG・BI_JPEG は埋め込み領域、形式と寸法を確認して既存のデコーダーで読み込む。埋め込みグレー JPEG を既存の `TYPE_BYTE_GRAY` に転送する場合は濃度の二重変換を防ぐため、復号したサンプルを直接格納する。PNG 4種・JPEG 2種の全体読込、部分読込、既存画像への転送を5版で照合した。[RLE の単体テスト](../src/runtime_cli/archive/image_io/bmp/rle.rs)では途中で切れたデータ、行幅を超える反復列、移動で飛ばした行、奇数長の非圧縮列も確認した。
 
 **✅ 独自の画像ストリームと入力の所有権**　[ImageCustomStreamProbe](../tests/fixtures/ImageCustomStreamProbe.java) の `ImageOutputStreamImpl` 派生クラスを使って OpenJDK 8・11・17・21・25 と比較した。1 回に最大 7 バイトを返す入力から PNG を読み、出力はフラッシュ後も呼び出し元が使用できる。組み込み形式の判定では `getImageReaders` と同じ処理で最大 12 バイトを調べる。未対応形式では入力を開いたままバイト位置、ビット位置、以前のマークを維持する。対応形式では正常終了、PNG の破損、読込途中の IOException のいずれでも入力を閉じる。 形式判定中の IOException は未対応として扱い、非検査例外は呼び出し元に返す。PNG の書込失敗時も出力をフラッシュし、ストリームを開いたままにする。書込だけ失敗した場合は IIOException、フラッシュも失敗した場合はフラッシュの例外を確認した。
+
+**✅ 独自ストリームの部分書込**　[比較テスト](../tests/fixtures/ImagePartialWriteProbe.java) を `tools/low-load bash tests/compare-image-apis.sh --partial-write` で実行した。OpenJDK 8・11・17・21・25 で `ImageIO.write` と `ImageWriter.write` の例外、原因、位置、フラッシュを計 1,156 件確認した。PNG・BMP・JPEG・WBMP と透過あり・なしの GIF を各版で、TIFF を 11 以降で比較した。GIF はヘッダー、透過制御拡張、画像記述子の失敗をそれぞれ別のメッセージで包み、画像データの例外はそのまま返す。TIFF は一括転送を維持する。OpenJDK はタグ値の書込時にシークするため、失敗時の位置と途中のバイト列は一致しない。32×32 の RGB で位置 54 以降を拒否すると、OpenJDK 25 は位置 160、javawc は位置 54 で失敗する。テストでは両方の位置を個別に検証する。
 
 **✅ 画像ファイルへの配列書込**　`FileImageOutputStream.write(byte[], off, len)` は書きかけのビットを確定してから指定範囲を `RandomAccessFile` に一括で渡す。直接ファイルに書くため、`flushBefore` はフラッシュ済み位置を更新するだけでよい。[ImageFileProbe](../tests/fixtures/ImageFileProbe.java) で上書き、長さゼロ、範囲外、null、ビット境界、`flush` 後の位置を OpenJDK 8・11・17・21・25 と照合した。
 
@@ -5794,7 +5897,15 @@ Java 8・11・17・21・25 の埋め込みデータ全627,000件で、登録キ�
 
 <a id="scope-arrays"></a>
 
-`bash tests/compare-runtime.sh --array-sort` で疑似乱数、整列済み、逆順、同一値、切り替え位置、4 KiB 境界、範囲外の保持、例外の優先順位を検査した。`Arrays.parallelSort` はプリミティブ型と参照型の全 18 シグネチャーを登録し、現時点では逐次実行する。[残課題「配列の並列処理」](#todo-arrays)。[追加の比較試験](../tests/fixtures/ArraySortProbe.java) · [Arrays の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Arrays.html) · [範囲ソートの試験](../tests/fixtures/ArraysOrderProbe.java)
+**数値配列の並列ソート**　`short`・`char`・`int`・`long`・`float`・`double` の `Arrays.parallelSort` は、再コンパイルしたアプリで [Rust の分割処理](../src/runtime_cli/archive/array_order/parallel.rs) を使える。利用可能な CPU が 2 個以上で、対象が 262,144 要素以上の場合に中央値で分け、呼出し元と補助スレッドが既存の作業領域の左右を整列する。`double` は NaN を末尾に移してから判定する。補助スレッドを作成できない場合は呼出し元が両方を処理する。`byte` の固定サイズの計数ソートと参照配列の整列は逐次のまま。
+
+[ArraySortProbe](../tests/fixtures/ArraySortProbe.java) で切替位置と前後の 3 サイズについて全 6 型の範囲ソートを OpenJDK 8・11・17・21・25 と比較した。単一 CPU のためゲストからは逐次経路を通る。分割処理は Rust の単体テストで直接実行し、符号の扱い、重複、逆順、浮動小数点の正負のゼロと NaN を検証した。切替位置は暫定値で、複数 CPU 上の速度は未測定。
+
+**配列の並列処理の比較**　[ArrayParallelProbe](../tests/fixtures/ArrayParallelProbe.java) を [比較スクリプト](../tests/compare-array-parallel.sh) で OpenJDK 8・11・17・21・25 と照合した。共通プールの並列度は各版 1 と 2。整数の生成、範囲ソート、累積和と範囲外の保持は一致した。参照配列は [OpenJDK の安定性と例外時の差異](ISSUES_OpenJDK.md#parallel-sort) を分けて記録し、同じキーの元の順序を検査する。
+
+`double` の 2⁵⁴、1、−2⁵⁴、1 を繰り返した 16,385 要素の累積和では、逐次加算との差が OpenJDK の並列度 1 で 10,241 か所、2 で 13,313 か所になった。javawc は逐次加算と一致した。コールバックの実行順、回数、例外時の更新済み要素数は実測値を出力する。この比較で Java のコールバックは呼出し元で逐次実行する。比較は単一 CPU に制限した環境で行っており、複数 CPU の同時実行と性能は未検証。
+
+`bash tests/compare-runtime.sh --array-sort` で疑似乱数、整列済み、逆順、同一値、切り替え位置、4 KiB 境界、範囲外の保持、例外の優先順位を検査した。`Arrays.parallelSort` はプリミティブ型と参照型の全 18 シグネチャーを登録した。[残課題「配列の並列処理」](#todo-arrays)。[追加の比較試験](../tests/fixtures/ArraySortProbe.java) · [Arrays の仕様](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/Arrays.html) · [範囲ソートの試験](../tests/fixtures/ArraysOrderProbe.java)
 
 **✅ [実行時に渡したクラス名の検索](../tests/compare-open-class-lookup.sh) を OpenJDK 8・11・17・21・25 と比較済み。** 同じ Wasm に異なる名前を渡し、`Class.forName` で取得した型の同一性、インターフェース、配列、クラスローダーと親クラスを確認した。Gatherer とその入れ子の型、Gatherers は対応する 5 バージョンのうち Java 25 でのみ見つかる。
 
@@ -5882,7 +5993,16 @@ Java 8・11・17・21・25 の埋め込みデータ全627,000件で、登録キ�
 
 **✅ Arrays の配列走査と公開メソッド一覧を比較済み** `Arrays.spliterator` の全 8 形式、`Arrays.stream` の int・double 配列の範囲指定、`Spliterators.spliterator` のプリミティブ配列用 6 形式を追加した。`bash tests/compare-runtime.sh --array-split` で [分割後の配列変更、残数、ボックス化、例外の型](../tests/fixtures/ArraySplitProbe.java) と [Arrays の公開宣言](../tests/fixtures/ArraysPublicMethodsProbe.java) を照合した。Java 8 は 155 件、11・17・21・25 は各 214 件の `Method.toString()` が OpenJDK と一致した。全メソッドの動作・ジェネリック型情報の完全一致を保証する検査ではない。
 
-**✅ Arrays の要素生成と累積演算を実装・比較済み** `setAll`、`parallelSetAll`、`parallelPrefix` の全 16 形式を登録した。`int[]`、`long[]`、`double[]`、参照配列でコールバックを呼び、WasmGC 配列を直接更新する。[比較アプリ](../tests/fixtures/ArrayGenerateProbe.java) を `bash tests/compare-runtime.sh --array-generate` で OpenJDK 8・11・17・21・25 と照合した。リフレクションでの登録件数、範囲指定、空配列、型違いの格納、例外の優先順位、16,385 要素の累積結果を確認した。並列系は現在逐次実行する。[残課題「配列の並列処理」](#todo-arrays)。
+**✅ Arrays の要素生成と累積演算を実装・比較済み** `setAll`、`parallelSetAll`、`parallelPrefix` の全 16 形式を登録した。`int[]`、`long[]`、`double[]`、参照配列でコールバックを呼び、WasmGC 配列を直接更新する。[比較アプリ](../tests/fixtures/ArrayGenerateProbe.java) を `bash tests/compare-runtime.sh --array-generate` で OpenJDK 8・11・17・21・25 と照合した。リフレクションでの登録件数、範囲指定、空配列、型違いの格納、例外の優先順位、16,385 要素の累積結果を確認した。ゲスト Java のコールバックが複数 CPU で同時実行できるまでは、`parallelSetAll` と `parallelPrefix` は逐次処理を維持する。協調実行だけを目的に処理を分割しない。[残課題「配列の並列処理」](#todo-arrays)。
+
+**`parallelSetAll` の分割試験**　[測定スクリプト](../tests/measure-array-set-all.sh) を `tools/low-load bash tests/measure-array-set-all.sh` で実行した。Java 25 設定で `int[65536]` に `i * 31 + seed` を書き込み、毎回全要素を照合した。各起動で予熱 3 回後に 9 回測定し、3 起動分の中央値を比較した。
+
+| 方式 | 呼び出し元以外が処理した要素数（別計測） | 1 回の所要時間の中央値（3 起動分） | アプリの Wasm サイズ |
+| --- | ---: | ---: | ---: |
+| 現行の `Arrays.parallelSetAll` | 0 | 121、110、110 ms | 353,800 B |
+| 前半を呼び出し元、後半を `commonPool().submit` で実行し `join` | 32,768 | 208、196、208 ms | 452,931 B |
+
+協調実行では別の Java スレッドに処理を渡せたが、この試験では全 3 回で遅くなった。分割版はアプリ側にループとタスクを追加しているため、時間差にはループの実装差も含まれる。サイズ差もこのアプリでの値であり、ランタイム内に実装した場合の増分や複数 CPU での効果は未測定。
 
 ### 4. 短い文字列の置換と区切り文字の判定を簡略化する
 
@@ -5963,6 +6083,14 @@ MIME 復号は区切りをまとめて読み飛ばし、4文字のまとまり�
 **✅ JSP のパラメーターとヘッダーの Map 参照を比較済み。** `param`、`paramValues`、`initParam`、`header`、`headerValues` を変数に保存しても、読み取り専用 Map が参照のたびに Servlet の getter を呼ぶ。名前を指定する式では Map を生成せず、Map の件数を求める場合も値を取得しない。[比較ページ](../tests/fixtures/dynamicScope.jsp) で空判定、件数、パラメーターの反復、空値と未指定の区別、`web.xml` の `site.name`、ヘッダー名の大文字・小文字、複数値の順序と配列の同一性を確認した。[転送先](../tests/fixtures/objects.jsp) では保存した `paramValues` から取得した配列を Bean の setter で書き換え、再取得した値と直接参照の結果を比較した。`bash tests/compare-servlet.sh --jsp-tags` で Tomcat 11、コア Wasm、WASI HTTP を照合した。
 
 **✅ JSP の Cookie 参照と属性の更新を比較済み。** [Cookie の比較ページ](../tests/fixtures/cookies.jsp) で `${cookie.id.value}` や `${cookie[param.key].name}` を事前変換し、リクエストの Cookie 配列を直接検索する。同名なら先頭を返し、`fn:length(cookie)` は同名を含めた総数を返す。直接参照した Cookie の getter・setter は WAR の同名メソッドを探索せずに解決する。空値、名前の大文字と小文字、複数の Cookie ヘッダー、`c:set` による更新を Tomcat 11 とコア Wasm・WASI HTTP で照合した。`cookie` 全体を変数に保存する場合も、読み取り専用 Map の `size()` は重複名を含めて数え、`c:forEach` は名前ごとに先頭の Cookie を一度だけ返す。例えば `id=first; id=second; flag=` では保存後の件数は 3、反復は 2 回になる。Map が必要な WAR にだけ補助クラスを一つ生成する。
+
+**✅ JSTL 3.0 の公開宣言と主要動作の比較。** API 3.0.2 と照合し、core・fmt・sql・tlv の合計で 15/15 型、95/95 メソッド・コンストラクター、21/21 フィールドが一致した。[JAR 比較](../tests/compare-jstl-api.sh) は条件分岐、反復、遅延式、許可するタグライブラリの検証、スクリプトの検証の 5 件。設定のスコープとメッセージの取得は `--jsp-jstl-api` で Tomcat 11 と通常 Wasm・WASI HTTP を比較した。TLD 記載のバリデーターの翻訳時自動実行は残る。
+
+**✅ JSP の EL リゾルバー 4 型の公開宣言と主要動作を比較済み。** `jakarta.servlet.jsp.el` の仮想クラスは JSP 4.0 と 4/4 型、24/24 メソッド・コンストラクターで一致した。[単体比較](../tests/fixtures/JspElResolverProbe.java) は `JAVAWC_JSP4_API` に JSP 4.0.0、`JAVAWC_EL_API` に EL 6.0.1 の API JAR を指定し、`tools/low-load bash tests/compare-el.sh JspElResolverProbe` で実行する。インポートしたクラス・静的フィールド、未定義名の例外、解決フラグを確認した。[カスタムタグ](../tests/fixtures/PageElTag.java) からの暗黙オブジェクト取得とリクエスト属性更新は同じ WAR で Tomcat 11、コア Wasm、WASI HTTP を比較した。生成ページを使わない独自の `PageContext` での暗黙 Map と、例外メッセージの多言語化は未対応。
+
+**✅ JSP タグ拡張の公開宣言と主要動作の比較。** JSP 4.0 の `jakarta.servlet.jsp.tagext` の仮想クラス宣言は 26/26 型、160/160 メソッド・コンストラクター、28/28 フィールドで一致した。[比較テスト](../tests/compare-jsp-tagext.sh) でタグ属性、ライブラリ検索、変数情報、独自の検証処理を Jakarta と旧 javax で各 4 件確認した。[同一ページの独自タグ 2 箇所](../tests/fixtures/PageElTag.java) に異なる ID が渡ることを Tomcat 11 とコア Wasm・WASI HTTP で比較した。TLD に指定したバリデーターの翻訳時の自動実行は未対応。
+
+**✅ JSP ファクトリとページコンテキストの比較。** [Servlet](../tests/fixtures/JspFactoryServlet.java) を含む同じ WAR で、Tomcat 11 と通常 Wasm・WASI HTTP コンポーネントを比較した。`JAVAWC_JSP_CASES='factory|pageEl' tools/low-load bash tests/compare-servlet.sh --jsp-el` で、セッションの有無、属性の優先順位と削除、EL リスナー、型変換、例外の伝播、解放時の出力を検証した。[独自ファクトリ](../tests/compare-jsp-factory.sh) と [例外の原因](../tests/compare-jsp-exception.sh) は Jakarta と旧 javax の両方で比較した。[JspWriter](../tests/compare-jsp-buffer.sh) のバッファ消去・書き込みと [EL の値式](../tests/fixtures/ElFactoryProbe.java) の評価も比較済み。JSP 4.0 の `jakarta.servlet.jsp` 直下の仮想クラス宣言は 12/12 型、94/94 メソッド・コンストラクター、18/18 フィールド。実行時の任意の EL 文字列の解析やメソッド式生成は残る。
 
 **✅ JSP の出力バッファを比較済み。** [ページごとの JspWriter](../src/wasm/bytecode/servlet/page_writer.rs) は既定で UTF-16 の 8,192 単位を上限にし、必要になった分だけ配列を確保・拡張する。ページの `buffer` が `jsp-property-group` の既定値に優先する。[通常の JSP と JSPX](../tests/fixtures/jsp-dispatch) で補助文字、`none`、1,024 単位の境界、複数回の自動排出、`autoFlush="false"` 時のエラーページを Tomcat 11.0.27、コア Wasm、WASI HTTP で比較した。満杯時の自動排出だけでは Servlet の writer に flush を要求しない。不正な容量や競合する指定は事前変換で拒否する。[取り込み](../tests/fixtures/jsp-dispatch/writerInclude.jsp) は親のバッファを通し、`flush="true"` のときだけ先に親を flush する。タグ本文の取り込みは一時 writer に渡し、`c:set` の変数に含める。[Java の比較](../tests/compare-jsp-writer.sh) ではアプリ側が継承した `JspWriter` の保護フィールドと公開定数、`BodyContent` の親参照・消去・例外を確認した。
 
@@ -6879,3 +7007,11 @@ LZ4 HC 9 を維持する。Bootstrap 5.3.9 と Font Awesome 4.7.0 の WebJars �
 **✅ DH 鍵生成と SunJCE の SecretKeyFactory を Java 8・11・17・21・25 で比較済み**　[鍵ファクトリーの比較](../tests/compare-crypto-key-factory.sh)では既定値と 512～8192 ビットの 9 種の DH 群、明示した `DHParameterSpec`、指定した `SecureRandom` の再試行、公開値と秘密値の関係、鍵仕様からの再構築、PKCS #8 と X.509 の復元後の指数長を検証した。
 
 `SecretKeyFactory` は Java 25 の SunJCE にある 30 方式（DES・DESede、PBE 21 方式、PBKDF2 7 方式）を実装した。DES の弱鍵判定とパリティ補正、PBE のパスワードの符号化、PBKDF2 の導出値、別名と OID、独自の `PBEKey` からの変換、配列の防御的コピーを比較した。検証した JDK では SHA-512/224・256 を使う 6 方式は 21・25 で利用でき、PBE の非 ASCII パスワードは 25 で受理される。
+
+## 57. 全 API 実装後にホスト関数を依存関係ごとにサブグループ化する
+
+**未着手・最終工程**　対象となる全 API の実装が完了してから着手する。実装済みの共通ランタイム初期化の分離を維持し、`javawc-cli native` が生成する実行ファイルから、使用中のグループ内に残る未使用処理を除去する。
+
+- `link_base()`、`link_system()`、各サービスのホスト関数を、共有する処理や状態への依存関係に基づいてサブグループに分ける。
+- Wasm の import を起点に、間接依存を含めて必要なサブグループと初期化処理をビルド時に決定する。
+- [単体実行の検証](../tests/check-native.sh)で Hello World、標準入力、リフレクション、Servlet WAR の動作を確認し、同じ AOT コードとビルド設定で分割前後の実行ファイルサイズを比較する。

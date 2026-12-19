@@ -2,6 +2,42 @@ import java.util.Arrays;
 import java.util.Comparator;
 
 public class ArraySortProbe {
+    static void largeRange(int n) {
+        int size = n + 2;
+        short[] s = new short[size];
+        char[] c = new char[size];
+        int[] a = new int[size];
+        long[] l = new long[size];
+        float[] f = new float[size];
+        double[] d = new double[size];
+        int seed = 19;
+        for (int i = 0; i < size; ++i) {
+            seed = seed * 1664525 + 1013904223;
+            s[i] = (short) seed;
+            c[i] = (char) seed;
+            a[i] = seed;
+            l[i] = ((long)seed << 32) | i;
+            f[i] = i % 3 == 0 ? -0.0f : i % 5 == 0 ? 0.0f : seed;
+            d[i] = i % 7 == 0 ? -0.0d : i % 11 == 0 ? 0.0d : seed;
+        }
+        f[1] = Float.NaN;
+        d[2] = Double.NaN;
+        Arrays.parallelSort(s, 1, n + 1);
+        Arrays.parallelSort(c, 1, n + 1);
+        Arrays.parallelSort(a, 1, n + 1);
+        Arrays.parallelSort(l, 1, n + 1);
+        Arrays.parallelSort(f, 1, n + 1);
+        Arrays.parallelSort(d, 1, n + 1);
+        for (int i = 2; i <= n; i++) {
+            if (s[i-1] > s[i] || c[i-1] > c[i] || a[i-1] > a[i] || l[i-1] > l[i]
+                    || Float.compare(f[i-1], f[i]) > 0 || Double.compare(d[i-1], d[i]) > 0)
+                throw new AssertionError(i);
+        }
+        System.out.println(n + " " + Arrays.hashCode(s) + " " + Arrays.hashCode(c)
+            + " " + Arrays.hashCode(a) + " " + Arrays.hashCode(l)
+            + " " + Arrays.hashCode(f) + " " + Arrays.hashCode(d));
+    }
+
     static void range(int n, int mode) {
         byte[] data = new byte[n + 7];
         data[0] = 127;
@@ -34,6 +70,7 @@ public class ArraySortProbe {
     }
 
     public static void main(String[] args) {
+        for (int n : new int[]{262143, 262144, 262145}) largeRange(n);
         for (int n : new int[]{0, 1, 2, 16, 127, 128, 129, 256, 4095, 4096, 4097, 65536, 65537})
             for (int mode = 0; mode < 4; mode++) range(n, mode);
 

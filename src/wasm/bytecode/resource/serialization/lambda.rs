@@ -25,12 +25,14 @@ pub(in crate::wasm::bytecode) enum Method {
     Count,
     Argument,
     Resolve,
+    Text,
 }
 
 impl Method {
     runtime_methods! {
         [pub(super) fn] class, name, _descriptor => Self;
         (Class::Lambda, "<init>", "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[Ljava/lang/Object;)V") => Self::Init,
+        (Class::Lambda, "toString", STRING) => Self::Text,
         (Class::Lambda, "getImplMethodKind", "()I") => Self::Get(0),
         (Class::Lambda, "getCapturingClass", STRING) => Self::Get(2),
         (Class::Lambda, "getFunctionalInterfaceClass", STRING) => Self::Get(3),
@@ -110,6 +112,56 @@ impl Method {
                     code.extend([W::LocalGet(local), documents::cast(array), W::ArrayLen]);
                 }
                 return Ok(vec![PAYLOAD]);
+            }
+            Self::Text => {
+                use crate::wasm::bytecode::{instant::static_call, language};
+                let value = static_call(
+                    class,
+                    Builtin::String,
+                    "valueOf",
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                    linker,
+                )?;
+                for (label, slot) in [
+                    ("SerializedLambda[capturingClass=", 2),
+                    (", functionalInterfaceMethod=", 3),
+                    (".", 4),
+                    (":", 5),
+                    (", implementation=", 0),
+                    (" ", 6),
+                    (".", 7),
+                    (":", 8),
+                    (", instantiatedMethodType=", 9),
+                    (", numCaptured=", 1),
+                ] {
+                    code.push(W::Call(concat::word(label, linker)));
+                    field(class, slot, 0, code);
+                    match slot {
+                        0 => code.push(W::Call(static_call(
+                            class,
+                            Builtin::Language(language::Class::MethodHandleInfo),
+                            "referenceKindToString",
+                            "(I)Ljava/lang/String;",
+                            linker,
+                        )?)),
+                        1 => code.extend([
+                            documents::cast(linker.classes.load(OBJECTS)?),
+                            W::ArrayLen,
+                            W::Call(static_call(
+                                class,
+                                Builtin::String,
+                                "valueOf",
+                                "(I)Ljava/lang/String;",
+                                linker,
+                            )?),
+                        ]),
+                        _ => code.push(W::Call(value)),
+                    }
+                }
+                code.extend([
+                    W::Call(concat::word("]", linker)),
+                    W::Call(linker.concatenate_strings(21)),
+                ]);
             }
             Self::Resolve => {
                 const NAME: &str = "$deserializeLambda$";

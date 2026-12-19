@@ -15,7 +15,7 @@ struct Source {
     format: ImageFormat,
     tiff: bool,
     embedded: bool,
-    legacy_png: bool,
+    java8: bool,
 }
 // An RGB color key adds ABGR to the destination choices from Java 11,
 // even if no pixel matches it. Explicit RGBA always retains its alpha.
@@ -28,6 +28,23 @@ pub(super) fn png_default(color: u8, alpha: bool, legacy: bool) -> i32 {
 }
 
 impl Source {
+    // Java 8 compares the layout and transparency of indexed color models.
+    // Newer JDKs also compare palette entries. An explicit standard type
+    // always supplies its own palette, even when Java 8 accepts a mismatch.
+    fn sample_destination(&self, kind: i32, colors: &[i32], target: i32) -> Option<i32> {
+        use javawc::wasm::archive_runtime::image_storage::GRAY_INDEXED;
+        if target == 0 {
+            return Some(kind);
+        }
+        if self.java8
+            && matches!((kind, target), (12, 12) | (13 | GRAY_INDEXED, 13))
+            && colors.iter().all(|&argb| argb >> 24 == -1)
+        {
+            return Some(target);
+        }
+        (kind == target && (self.tiff || colors.is_empty())).then_some(kind)
+    }
+
     fn png_destination(
         &self,
         alpha: bool,
@@ -35,7 +52,7 @@ impl Source {
         target: i32,
     ) -> std::result::Result<i32, i32> {
         let color = self.data[25];
-        let default = png_default(color, alpha, self.legacy_png);
+        let default = png_default(color, alpha, self.java8);
         if existing {
             // A supplied raster is checked by band count, whereas
             // setDestinationType must select one of the advertised types.
@@ -54,7 +71,7 @@ impl Source {
         }
     }
 
-    fn open(mut data: Vec<u8>, name: &str, legacy_png: bool) -> Option<Self> {
+    fn open(mut data: Vec<u8>, name: &str, java8: bool) -> Option<Self> {
         let format = ImageFormat::from_magic(&data);
         let tiff = name == "tiff";
         let mut embedded = false;
@@ -96,7 +113,7 @@ impl Source {
             format,
             tiff,
             embedded,
-            legacy_png,
+            java8,
         })
     }
 }
@@ -180,6 +197,13 @@ struct Axis {
     dst: usize,
 }
 impl Axis {
+    fn block_window(&mut self, block: usize, size: i32) -> std::ops::Range<usize> {
+        let low = self.start / block * block;
+        let last = self.start + self.count.saturating_sub(1) * self.step;
+        self.start -= low;
+        low..((last / block + 1) * block).min(size as usize)
+    }
+
     // The TIFF reader projects each selected tile or strip onto the
     // destination, clipping against the raster bounds. A larger supplied
     // destination may therefore receive extra samples from the same block.
@@ -248,7 +272,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             })
         },
     )?;
-    for (name, legacy_png) in [
+    for (name, java8) in [
         (Import::ImageReaderOpen.name(), false),
         (Import::ImageReaderOpen.java8_decode_name().unwrap(), true),
     ] {
@@ -257,7 +281,7 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
             name,
             move |mut c: Caller<'_, T>, input: Rooted<ExternRef>, name: GuestArray| -> Result<_> {
                 let bytes = super::super::structured::take_bytes(&c, &input)?;
-                let Some(src) = Source::open(bytes, &string(&mut c, &name)?, legacy_png) else {
+                let Some(src) = Source::open(bytes, &string(&mut c, &name)?, java8) else {
                     return Ok((None, 0, 0));
                 };
                 let (w, h) = (src.width, src.height);
@@ -279,482 +303,617 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
                     .filter(|&n| n > 0)
                     .unwrap_or(-1)
             } else {
-                src.locate(index)
-                    .map_or_else(|err| err, |(_, w, h)| if axis == 0 { w } else { h })
+                src.locate(index).map_or_else(
+                    |err| err,
+                    |(offset, w, h)| match axis {
+                        4 => {
+                            if src.tiff {
+                                tiff::layout(&src.data, offset)
+                                    .map_or(-1, |layout| i32::from(layout.tiled))
+                            } else {
+                                0
+                            }
+                        }
+                        2 | 3 if src.tiff => tiff::layout(&src.data, offset).map_or(-1, |layout| {
+                            if axis == 2 {
+                                layout.block_width as i32
+                            } else {
+                                layout.block_height as i32
+                            }
+                        }),
+                        0 | 2 => w,
+                        _ => h,
+                    },
+                )
             })
         },
     )?;
+
     linker.func_wrap(
         MODULE,
-        Import::ImageReaderRead.name(),
-        |mut c: Caller<'_, T>,
-         handle: Rooted<ExternRef>,
-         opts: GuestArray,
-         template: GuestArray|
-         -> Result<ResultImage> {
-            let src = handle
-                .data(&c)?
-                .and_then(|v| v.downcast_ref::<Arc<Source>>())
-                .context("image reader input")?
-                .clone();
-            let mut options = [0; 14];
-            let len = (opts.len(&c)? as usize).clamp(12, 14);
-            opts.copy_i32_range_to_slice(&mut c, 0, &mut options[..len])?;
-            let existing = options[10] > 0;
-            let invalid = || (template, 0, 0, 0, 0, -2);
-            let failed = || (template, 0, 0, 0, 0, -1);
-            let (offset, mut width, mut height) = match src.locate(options[13]) {
-                Ok(info) => info,
+        "image-reader-read",
+        |c: Caller<'_, T>, handle: Rooted<ExternRef>, opts: GuestArray, template: GuestArray| {
+            read(c, handle, opts, template, &mut indexed::Output::legacy())
+        },
+    )?;
+    for (name, layouts) in [
+        ("image-reader-read-palette", false),
+        (Import::ImageReaderRead.name(), true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            name,
+            move |c: Caller<'_, T>,
+                  handle: Rooted<ExternRef>,
+                  opts: GuestArray,
+                  template: GuestArray|
+                  -> Result<_> {
+                let mut palette = indexed::Output::default();
+                palette.layouts = layouts;
+                let (pixels, x, y, width, height, kind) =
+                    read(c, handle, opts, template, &mut palette)?;
+                Ok((pixels, x, y, width, height, kind, palette.table))
+            },
+        )?;
+    }
+    Ok(())
+}
+fn read<T>(
+    mut c: Caller<'_, T>,
+    handle: Rooted<ExternRef>,
+    opts: GuestArray,
+    template: GuestArray,
+    palette: &mut indexed::Output,
+) -> Result<ResultImage> {
+    let src = handle
+        .data(&c)?
+        .and_then(|v| v.downcast_ref::<Arc<Source>>())
+        .context("image reader input")?
+        .clone();
+    let mut options = [0; 14];
+    let len = (opts.len(&c)? as usize).clamp(12, 14);
+    opts.copy_i32_range_to_slice(&mut c, 0, &mut options[..len])?;
+    let existing = options[10] > 0;
+    let invalid = || (template, 0, 0, 0, 0, -2);
+    let failed = || (template, 0, 0, 0, 0, -1);
+    let (offset, mut width, mut height) = match src.locate(options[13]) {
+        Ok(info) => info,
+        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+    };
+    let (Some(mut x), Some(mut y)) = (
+        Axis::new(width, &options, 0, existing),
+        Axis::new(height, &options, 1, existing),
+    ) else {
+        return Ok(invalid());
+    };
+    let (mut w, mut h) = if existing {
+        (x.count, y.count)
+    } else {
+        (x.dst + x.count, y.dst + y.count)
+    };
+    if !valid_size(w as i32, h as i32) {
+        return Ok(invalid());
+    }
+    let mut tiff_window = None;
+    let mut raster_mapping = None;
+    let mut destination = None;
+    let mut raster_kind = None;
+    let mut jpeg_prefix = 14;
+    let mut four_components = false;
+    let mut jpeg_luma = false;
+    let mut jpeg_frame = None;
+    if src.format == ImageFormat::Jpeg {
+        jpeg_frame = jpeg::frame(&src.data[offset..]);
+        let channels = jpeg_frame.map_or(3, |frame| frame.channels);
+        four_components = channels == 4;
+        if !existing && !src.embedded && options[12] != 0 {
+            if !matches!((channels, options[12]), (1 | 3, 5 | 10) | (4, CMYK8)) {
+                return Ok(failed());
+            }
+            jpeg_luma = channels == 3 && options[12] == 10;
+            if jpeg_luma && jpeg_frame.is_some_and(|frame| frame.rgb) {
+                return Ok(invalid());
+            }
+        }
+        let default = match channels {
+            1 => 10,
+            4 => CMYK8,
+            _ => 5,
+        };
+        let mut marker = [0];
+        if opts.len(&c)? as usize >= BAND_OPTIONS {
+            opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
+        }
+        let extended = marker[0] == -1 || (src.embedded && opts.len(&c)? as usize == BAND_OPTIONS);
+        let mut extra = [0; BAND_OPTIONS - 16];
+        if extended {
+            jpeg_prefix = BAND_OPTIONS as u32;
+            opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+        } else {
+            extra[0] = -1;
+            extra[5] = -1;
+        }
+        // A one-channel JPEG stores gray samples, including inside
+        // BI_JPEG. setRGB would reinterpret them as sRGB and apply
+        // the transfer curve again when writing TYPE_BYTE_GRAY.
+        let gray_copy = existing && channels == 1 && options[12] == 10;
+        if four_components || (extended && (gray_copy || extra[0] >= 0 || extra[5] >= 0)) {
+            let target = if options[12] == 0 {
+                default
+            } else {
+                options[12]
+            };
+            let mapping = match bands::Mapping::jpeg(channels, target, &extra) {
+                Ok(value) => value,
                 Err(status) => return Ok((template, 0, 0, 0, 0, status)),
             };
-            let (Some(mut x), Some(mut y)) = (
-                Axis::new(width, &options, 0, existing),
-                Axis::new(height, &options, 1, existing),
-            ) else {
-                return Ok(invalid());
-            };
-            let (mut w, mut h) = if existing {
-                (x.count, y.count)
-            } else {
-                (x.dst + x.count, y.dst + y.count)
-            };
-            if !valid_size(w as i32, h as i32) {
-                return Ok(invalid());
-            }
-            let mut raster_mapping = None;
-            let mut destination = None;
-            let mut raster_kind = None;
-            let mut jpeg_prefix = 14;
-            let mut four_components = false;
-            if src.format == ImageFormat::Jpeg {
-                let channels = jpeg::components(&src.data[offset..]).unwrap_or(3);
-                four_components = channels == 4;
-                let default = match channels {
-                    1 => 10,
-                    4 => CMYK8,
-                    _ => 5,
-                };
-                let mut marker = [0];
-                if opts.len(&c)? as usize >= BAND_OPTIONS {
-                    opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
-                }
-                let extended =
-                    marker[0] == -1 || (src.embedded && opts.len(&c)? as usize == BAND_OPTIONS);
-                let mut extra = [0; BAND_OPTIONS - 16];
-                if extended {
-                    jpeg_prefix = BAND_OPTIONS as u32;
-                    opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                } else {
-                    extra[0] = -1;
-                    extra[5] = -1;
-                }
-                if four_components || (extended && (extra[0] >= 0 || extra[5] >= 0)) {
-                    let target = if options[12] == 0 {
-                        default
-                    } else {
-                        options[12]
-                    };
-                    let mapping = match bands::Mapping::jpeg(channels, target, &extra) {
-                        Ok(value) => value,
-                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
-                    };
-                    if existing {
-                        destination = bands::destination(&options, &extra, template.len(&c)?);
-                        if destination.is_none() {
-                            return Ok(failed());
-                        }
-                    }
-                    raster_mapping = Some(mapping);
-                    raster_kind = Some(target);
-                } else if channels == 1 && !existing && matches!(options[12], 0 | 10) {
-                    raster_kind = Some(10);
-                }
-            }
-            if src.tiff {
-                let Some(layout) = tiff::layout(&src.data, offset) else {
+            if existing {
+                destination = bands::destination(&options, &extra, template.len(&c)?);
+                if destination.is_none() {
                     return Ok(failed());
-                };
-                let channels = layout.channels;
-                if opts.len(&c)? as usize == BAND_OPTIONS {
-                    let mut extra = [0; BAND_OPTIONS - 16];
-                    opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                    let target = if existing {
-                        options[12]
-                    } else {
-                        match channels {
-                            1 if layout.gray16 => 11,
-                            1 => 10,
-                            4 => 6,
-                            _ => 5,
-                        }
-                    };
-                    // The TIFF bilevel transfer only accepts a one-bit source palette.
-                    if target == 12 && layout.palette_bits > 1 {
-                        return Ok(invalid());
-                    }
-                    let mapping = match bands::Mapping::tiff(&layout, target, &extra) {
-                        Ok(value) => value,
-                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
-                    };
-                    // New images use the expanded palette. An existing raster
-                    // receives the index in its selected band.
-                    if !layout.indexed || existing {
-                        if existing {
-                            destination = bands::destination(&options, &extra, template.len(&c)?);
-                            if destination.is_none() {
-                                return Ok(failed());
-                            }
-                        }
-                        raster_mapping = Some(mapping);
-                        raster_kind = Some(target);
-                    }
                 }
-                let padded = layout.tiled && destination.is_some();
-                x.cover_blocks(
-                    layout.block_width,
-                    if padded { usize::MAX } else { width as usize },
-                    if existing { options[10] as usize } else { w },
-                    options[8],
-                );
-                y.cover_blocks(
-                    layout.block_height,
-                    if padded { usize::MAX } else { height as usize },
-                    if existing { options[11] as usize } else { h },
-                    options[9],
-                );
-                if padded {
-                    width = width.max((x.start + x.count.saturating_sub(1) * x.step + 1) as i32);
-                    height = height.max((y.start + y.count.saturating_sub(1) * y.step + 1) as i32);
+            }
+            raster_mapping = Some(mapping);
+            raster_kind = Some(target);
+        } else if channels == 1 && !existing && matches!(options[12], 0 | 10) {
+            raster_kind = Some(10);
+        }
+    }
+    if src.tiff {
+        let Some(layout) = tiff::layout(&src.data, offset) else {
+            return Ok(failed());
+        };
+        // TIFF color rasters store RGB(A) in increasing byte order.
+        // No standard BufferedImage type has this component layout.
+        if !existing && options[12] != 0 && (layout.channels > 1 || options[12] > 13) {
+            return Ok(failed());
+        }
+        let channels = layout.channels;
+        if opts.len(&c)? as usize == BAND_OPTIONS {
+            let mut extra = [0; BAND_OPTIONS - 16];
+            opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+            let target = if existing {
+                options[12]
+            } else {
+                match channels {
+                    1 if layout.gray16 => 11,
+                    1 => 10,
+                    4 => 6,
+                    _ => 5,
                 }
+            };
+            // The TIFF bilevel transfer only accepts a one-bit source palette.
+            if target == 12 && layout.palette_bits > 1 {
+                return Ok(invalid());
+            }
+            let mapping = match bands::Mapping::tiff(&layout, target, &extra) {
+                Ok(value) => value,
+                Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+            };
+            // A new indexed image keeps its own palette and sample depth.
+            if !layout.indexed || existing {
                 if existing {
-                    (w, h) = (x.count, y.count);
-                }
-            }
-            if src.format == ImageFormat::Bmp
-                && opts.len(&c)? as usize == BAND_OPTIONS
-                && (!existing || options[12] == 5)
-                && src.data.get(28..30) == Some(&[24, 0])
-                && src.data.get(30..34) == Some(&[0; 4])
-            {
-                let mut extra = [0; BAND_OPTIONS - 16];
-                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                let full = x.dst == 0
-                    && y.dst == 0
-                    && w == options[10] as usize
-                    && h == options[11] as usize;
-                match bands::Mapping::bmp(&extra, existing, full) {
-                    Err(status) => return Ok((template, 0, 0, 0, 0, status)),
-                    Ok(None) => {}
-                    Ok(Some(mapping)) => {
-                        if existing {
-                            destination = bands::destination(&options, &extra, template.len(&c)?);
-                            if destination.is_none() {
-                                return Ok(failed());
-                            }
-                        }
-                        raster_mapping = Some(mapping);
-                        raster_kind = Some(5);
-                    }
-                }
-            }
-            if src.format == ImageFormat::Png {
-                let interlaced = src.data.get(28) == Some(&1);
-                let mut passes = [0, 7];
-                let len = opts.len(&c)? as usize;
-                if !src.embedded && interlaced && (len == 16 || len == BAND_OPTIONS) {
-                    opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
-                }
-                if len == BAND_OPTIONS || passes[0] != 0 || passes[1] < 7 {
-                    let mut extra = [0; BAND_OPTIONS - 16];
-                    let selection = if len == BAND_OPTIONS {
-                        opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                        Some(&extra)
-                    } else {
-                        None
-                    };
-                    return adam7::read(
-                        &mut c, template, &src, &options, passes, &x, &y, selection,
-                    );
-                }
-            }
-            let mut tiff_image = None;
-            let samples = if src.tiff {
-                match tiff::decode_for(&src.data, offset, destination.map(|_| (width, height))) {
-                    Some(tiff::Decoded::Samples(s)) => {
-                        if let Some(mapping) = &mut raster_mapping {
-                            mapping.gray_input(s.layout.kind);
-                            if !existing {
-                                raster_kind = Some(s.layout.kind);
-                            }
-                        }
-                        Some(s)
-                    }
-                    Some(tiff::Decoded::Color(image)) => {
-                        tiff_image = Some(image);
-                        None
-                    }
-                    None => return Ok(failed()),
-                }
-            } else if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
-                gray_png::Samples::decode(
-                    &src.data,
-                    existing,
-                    gray_png::Layout::use_key(src.legacy_png, options[12]),
-                )
-            } else {
-                None
-            };
-            let mut bmp = if src.format == ImageFormat::Bmp
-                && raster_mapping.is_none()
-                && (!existing || opts.len(&c)? as usize == BAND_OPTIONS)
-            {
-                bmp::Raster::open(&src.data).filter(|r| {
-                    (r.width, r.height) == (width, height) && (!existing || options[12] == r.kind)
-                })
-            } else {
-                None
-            };
-            let mut merge_packed = false;
-            if let Some(raster) = &bmp
-                && opts.len(&c)? as usize == BAND_OPTIONS
-            {
-                let mut extra = [0; BAND_OPTIONS - 16];
-                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
-                if !existing {
-                    if let Err(status) = raster.check_bands(&extra) {
-                        return Ok((template, 0, 0, 0, 0, status));
-                    }
-                } else {
                     destination = bands::destination(&options, &extra, template.len(&c)?);
                     if destination.is_none() {
                         return Ok(failed());
                     }
-                    // BMPImageReader ORs individual bits and nibbles into the
-                    // destination for transformed reads. Full rows replace bytes.
-                    let full = x.dst == 0
-                        && y.dst == 0
-                        && w == options[10] as usize
-                        && h == options[11] as usize
-                        && ((w == width as usize && h == height as usize)
-                            || (extra[0] >= 0 && extra[5] >= 0));
-                    merge_packed = !full && raster.packed();
                 }
+                raster_mapping = Some(mapping);
+                raster_kind = Some(target);
             }
-            let mut mask = [255; 8];
-            let gif;
-            let image;
-            let planes;
-            let kind;
-            let rgba: &[u8];
-            if four_components {
-                let bytes = &src.data[offset..];
-                let restored;
-                let input = if opts.len(&c)? > jpeg_prefix.max(16) {
-                    let tables = jpeg::tables(&mut c, opts, jpeg_prefix)?;
-                    let Some(data) = jpeg::restore(bytes, &tables) else {
+        }
+        let padded = layout.tiled && destination.is_some();
+        x.cover_blocks(
+            layout.block_width,
+            if padded { usize::MAX } else { width as usize },
+            if existing { options[10] as usize } else { w },
+            options[8],
+        );
+        y.cover_blocks(
+            layout.block_height,
+            if padded { usize::MAX } else { height as usize },
+            if existing { options[11] as usize } else { h },
+            options[9],
+        );
+        if padded {
+            width = width.max((x.start + x.count.saturating_sub(1) * x.step + 1) as i32);
+            height = height.max((y.start + y.count.saturating_sub(1) * y.step + 1) as i32);
+        }
+        // A private 1x1 read with minimum pass -1 asks for the native
+        // color/sample models without opening any compressed blocks.
+        let mut pass = [0];
+        if !existing && w == 1 && h == 1 && opts.len(&c)? == 16 {
+            opts.copy_i32_range_to_slice(&mut c, 14, &mut pass)?;
+        }
+        tiff_window = Some(if pass[0] == -1 && x.start == 0 && y.start == 0 {
+            tiff::Window::Prototype
+        } else {
+            tiff::Window::Blocks([
+                x.block_window(layout.block_width, width),
+                y.block_window(layout.block_height, height),
+            ])
+        });
+        if existing {
+            (w, h) = (x.count, y.count);
+        }
+    }
+    if src.format == ImageFormat::Bmp
+        && opts.len(&c)? as usize == BAND_OPTIONS
+        && (!existing || options[12] == 5)
+        && src.data.get(28..30) == Some(&[24, 0])
+        && src.data.get(30..34) == Some(&[0; 4])
+    {
+        let mut extra = [0; BAND_OPTIONS - 16];
+        opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+        let full =
+            x.dst == 0 && y.dst == 0 && w == options[10] as usize && h == options[11] as usize;
+        match bands::Mapping::bmp(&extra, existing, full) {
+            Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+            Ok(None) => {}
+            Ok(Some(mapping)) => {
+                if existing {
+                    destination = bands::destination(&options, &extra, template.len(&c)?);
+                    if destination.is_none() {
                         return Ok(failed());
-                    };
-                    restored = data;
-                    restored.as_slice()
-                } else {
-                    bytes
-                };
-                let Some(data) = cmyk::decode(input, width, height) else {
-                    return Ok(failed());
-                };
-                planes = data;
-                kind = CMYK8;
-                gif = None;
-                rgba = &planes;
-            } else if let Some(ref raster) = bmp {
-                kind = raster.kind;
-                gif = None;
-                rgba = &[];
-            } else if let Some(ref source) = samples {
-                if (source.width, source.height) != (width, height)
-                    || (!existing && options[12] != 0 && options[12] != source.layout.kind)
-                {
-                    return Ok(failed());
-                }
-                if existing && !src.tiff && !source.layout.accepts(options[12]) {
-                    return Ok(invalid());
-                }
-                kind = if existing { 13 } else { source.layout.kind };
-                gif = None;
-                rgba = source.data.as_slice();
-            } else if src.format == ImageFormat::Gif {
-                let mut passes = [0, 4];
-                if opts.len(&c)? == 16 {
-                    opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
-                }
-                let count = if passes[0] == 0 { passes[1] } else { 4 };
-                let Some(indexed) = gif_codec::frame(&src.data, offset)
-                    .and_then(|data| gif_codec::first_frame(data, count))
-                else {
-                    return Ok(failed());
-                };
-                kind = if existing { 13 } else { indexed.kind() };
-                mask = indexed.row_mask(y.start, y.step);
-                gif = Some(indexed);
-                rgba = &[][..];
-            } else {
-                let decoded = if src.tiff {
-                    tiff_image
-                } else if src.format == ImageFormat::Jpeg && opts.len(&c)? > jpeg_prefix.max(16) {
-                    let tables = jpeg::tables(&mut c, opts, jpeg_prefix)?;
-                    jpeg::restore(&src.data[offset..], &tables)
-                        .and_then(|bytes| decode_image(&bytes).ok())
-                } else {
-                    decode_image(&src.data[offset..]).ok()
-                };
-                let Some(decoded) = decoded else {
-                    return Ok(failed());
-                };
-                image = decoded;
-                if image.dimensions() != (width, height)
-                    || image.color_type() != ColorType::Rgba8888
-                {
-                    return Ok(failed());
-                }
-                let Some(data) = image.peek_pixels() else {
-                    return Ok(failed());
-                };
-                if data.len() != width as usize * height as usize * 4 {
-                    return Ok(failed());
-                }
-                rgba = data;
-                if src.tiff && !existing && image.alpha_type() == AlphaType::Premul {
-                    raster_kind = Some(7);
-                }
-                // PNG IHDR bytes 24 and 25 identify the sample depth and
-                // color type. Keep alpha even when every sample is opaque.
-                kind = if src.format == ImageFormat::Png
-                    && matches!(src.data.get(24..26), Some([8, 2 | 6]))
-                {
-                    match src.png_destination(!image.is_opaque(), existing, options[12]) {
-                        Ok(kind) => kind,
-                        Err(status) => return Ok((template, 0, 0, 0, 0, status)),
                     }
-                } else if src.format == ImageFormat::Wbmp {
-                    12
-                } else if image.is_opaque() {
-                    5
-                } else {
-                    6
+                }
+                use javawc::wasm::archive_runtime::image_storage::{
+                    BMP_LAYOUT, BMP_LAYOUT_REQUEST,
                 };
-                gif = None;
+                let mut marker = [0];
+                opts.copy_i32_range_to_slice(&mut c, 14, &mut marker)?;
+                raster_kind = Some(
+                    if !existing && marker[0] == BMP_LAYOUT_REQUEST && extra[1..4] != [0, 1, 2] {
+                        // Mapping::bmp validated all three source bands. Pixel
+                        // storage remains packed RGB, but the public sample
+                        // model preserves the selected BGR byte offsets.
+                        BMP_LAYOUT | (2 - extra[1]) | ((2 - extra[2]) << 8) | ((2 - extra[3]) << 16)
+                    } else {
+                        5
+                    },
+                );
+                raster_mapping = Some(mapping);
             }
-            let ty = template.ty(&c)?;
-            let pre = ArrayRefPre::new(&mut c, ty);
-            let sparse = existing && mask.contains(&0);
-            let fill = if !existing && (mask.contains(&0) || x.dst != 0 || y.dst != 0) {
-                gif.as_ref().map_or(0, |frame| frame.color(0))
+        }
+    }
+    if src.format == ImageFormat::Png {
+        let interlaced = src.data.get(28) == Some(&1);
+        let mut passes = [0, 7];
+        let len = opts.len(&c)? as usize;
+        if !src.embedded && interlaced && (len == 16 || len == BAND_OPTIONS) {
+            opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
+        }
+        if len == BAND_OPTIONS || passes[0] != 0 || passes[1] < 7 {
+            let mut extra = [0; BAND_OPTIONS - 16];
+            let selection = if len == BAND_OPTIONS {
+                opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+                Some(&extra)
             } else {
-                0
+                None
             };
-            let size = w * h + if sparse { mask.len() } else { 0 };
-            let result = if destination.is_some() {
-                template
-            } else {
-                ArrayRef::new(&mut c, &pre, &Val::I32(fill), size as u32)?
+            return adam7::read(
+                &mut c, template, &src, &options, passes, &x, &y, selection, palette,
+            );
+        }
+    }
+    // Abbreviated JPEGs share table restoration across all output types.
+    let bytes = &src.data[offset..];
+    let restored;
+    let input = if src.format == ImageFormat::Jpeg && opts.len(&c)? > jpeg_prefix.max(16) {
+        let tables = jpeg::tables(&mut c, opts, jpeg_prefix)?;
+        let Some(data) = jpeg::restore(bytes, &tables) else {
+            return Ok(failed());
+        };
+        restored = data;
+        restored.as_slice()
+    } else {
+        bytes
+    };
+    let mut tiff_image = None;
+    let samples = if jpeg_luma {
+        let Some(samples) = jpeg::luma(input, width, height) else {
+            return Ok(failed());
+        };
+        Some(samples)
+    } else if src.tiff {
+        let dimensions = destination.map(|_| (width, height));
+        (width, height) = match &tiff_window {
+            Some(tiff::Window::Blocks([xs, ys])) => (xs.len() as i32, ys.len() as i32),
+            Some(tiff::Window::Prototype) => (1, 1),
+            None => (width, height),
+        };
+        match tiff::decode_for(
+            &src.data,
+            offset,
+            dimensions,
+            palette.enabled(),
+            tiff_window,
+        ) {
+            Some(tiff::Decoded::Samples(s)) => {
+                if let Some(mapping) = &mut raster_mapping {
+                    mapping.gray_input(s.layout.kind);
+                    if !existing {
+                        raster_kind = Some(s.layout.kind);
+                    }
+                }
+                Some(s)
+            }
+            Some(tiff::Decoded::Color(image)) => {
+                tiff_image = Some(image);
+                None
+            }
+            None => return Ok(failed()),
+        }
+    } else if src.format == ImageFormat::Png && (!existing || options[12] != 0) {
+        gray_png::Samples::decode(
+            &src.data,
+            existing,
+            gray_png::Layout::use_key(src.java8, options[12]),
+            palette.enabled(),
+        )
+    } else {
+        None
+    };
+    let mut bmp = if src.format == ImageFormat::Bmp
+        && (!existing || opts.len(&c)? as usize == BAND_OPTIONS)
+    {
+        bmp::Raster::open(&src.data).filter(|r| {
+            (r.width, r.height) == (width, height)
+                && (existing || palette.enabled() || r.colors.is_empty())
+                && (!existing || options[12] == r.kind)
+                && (raster_mapping.is_none() || r.kind == 5)
+        })
+    } else {
+        None
+    };
+    let mut merge_packed = false;
+    if let Some(raster) = &bmp
+        && raster_mapping.is_none()
+        && opts.len(&c)? as usize == BAND_OPTIONS
+    {
+        let mut extra = [0; BAND_OPTIONS - 16];
+        opts.copy_i32_range_to_slice(&mut c, 16, &mut extra)?;
+        if !existing {
+            if let Err(status) = raster.check_bands(&extra) {
+                return Ok((template, 0, 0, 0, 0, status));
+            }
+        } else {
+            destination = bands::destination(&options, &extra, template.len(&c)?);
+            if destination.is_none() {
+                return Ok(failed());
+            }
+            // BMPImageReader ORs individual bits and nibbles into the
+            // destination for transformed reads. Full rows replace bytes.
+            let full = x.dst == 0
+                && y.dst == 0
+                && w == options[10] as usize
+                && h == options[11] as usize
+                && ((w == width as usize && h == height as usize)
+                    || (extra[0] >= 0 && extra[5] >= 0));
+            merge_packed = !full && raster.packed();
+        }
+    }
+    let mut mask = [255; 8];
+    let gif;
+    let image;
+    let planes;
+    let kind;
+    let rgba: &[u8];
+    if four_components {
+        let Some(data) = cmyk::decode(input, width, height) else {
+            return Ok(failed());
+        };
+        planes = data;
+        kind = CMYK8;
+        gif = None;
+        rgba = &planes;
+    } else if let Some(ref raster) = bmp {
+        if !existing {
+            palette.set(&mut c, template, &raster.colors)?;
+        }
+        kind = raster.kind;
+        gif = None;
+        rgba = &[];
+    } else if let Some(ref source) = samples {
+        if (source.width, source.height) != (width, height) {
+            return Ok(failed());
+        }
+        if existing && !src.tiff && !source.layout.accepts(options[12]) {
+            return Ok(invalid());
+        }
+        kind = if existing {
+            13
+        } else {
+            let Some(output) =
+                src.sample_destination(source.layout.kind, &source.colors, options[12])
+            else {
+                return Ok(failed());
             };
-            let kind = if sparse {
-                result.copy_i32_range_from_slice(&mut c, (w * h) as u32, &mask)?;
-                javawc::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
-            } else {
-                kind
+            if options[12] == 0 || src.tiff {
+                palette.set(&mut c, template, &source.colors)?;
+            }
+            output
+        };
+        gif = None;
+        rgba = source.data.as_slice();
+    } else if src.format == ImageFormat::Gif {
+        let mut passes = [0, 4];
+        if opts.len(&c)? == 16 {
+            opts.copy_i32_range_to_slice(&mut c, 14, &mut passes)?;
+        }
+        let count = if passes[0] == 0 { passes[1] } else { 4 };
+        let Some(indexed) = gif_codec::frame(&src.data, offset)
+            .and_then(|data| gif_codec::first_frame(data, count, palette.enabled()))
+        else {
+            return Ok(failed());
+        };
+        kind = if existing {
+            13
+        } else {
+            let Some(output) =
+                src.sample_destination(indexed.kind(), indexed.palette(), options[12])
+            else {
+                return Ok(failed());
             };
-            let mut chunk = [0i32; 4096];
-            let reverse = bmp.as_ref().is_some_and(bmp::Raster::reverse);
-            for index in 0..y.count {
-                let row = if reverse { y.count - 1 - index } else { index };
-                if mask[row % 8] == 0 {
+            if options[12] == 0 {
+                palette.set(&mut c, template, indexed.palette())?;
+            }
+            output
+        };
+        mask = indexed.row_mask(y.start, y.step);
+        gif = Some(indexed);
+        rgba = &[][..];
+    } else {
+        let decoded = if src.tiff {
+            tiff_image
+        } else if let Some(frame) = jpeg_frame {
+            frame.decode(input, width, height)
+        } else {
+            decode_image(input).ok()
+        };
+        let Some(decoded) = decoded else {
+            return Ok(failed());
+        };
+        image = decoded;
+        if image.dimensions() != (width, height) || image.color_type() != ColorType::Rgba8888 {
+            return Ok(failed());
+        }
+        let Some(data) = image.peek_pixels() else {
+            return Ok(failed());
+        };
+        if data.len() != width as usize * height as usize * 4 {
+            return Ok(failed());
+        }
+        rgba = data;
+        if src.tiff && !existing && image.alpha_type() == AlphaType::Premul {
+            raster_kind = Some(7);
+        }
+        // PNG IHDR bytes 24 and 25 identify the sample depth and
+        // color type. Keep alpha even when every sample is opaque.
+        kind = if src.format == ImageFormat::Png && matches!(src.data.get(24..26), Some([8, 2 | 6]))
+        {
+            match src.png_destination(!image.is_opaque(), existing, options[12]) {
+                Ok(kind) => kind,
+                Err(status) => return Ok((template, 0, 0, 0, 0, status)),
+            }
+        } else if src.format == ImageFormat::Wbmp {
+            12
+        } else if image.is_opaque() {
+            5
+        } else {
+            6
+        };
+        gif = None;
+    }
+    let ty = template.ty(&c)?;
+    let pre = ArrayRefPre::new(&mut c, ty);
+    let sparse = existing && mask.contains(&0);
+    let fill = if !existing && (mask.contains(&0) || x.dst != 0 || y.dst != 0) {
+        gif.as_ref().map_or(0, |frame| frame.color(0))
+    } else {
+        0
+    };
+    let size = w * h + if sparse { mask.len() } else { 0 };
+    let result = if destination.is_some() {
+        template
+    } else {
+        ArrayRef::new(&mut c, &pre, &Val::I32(fill), size as u32)?
+    };
+    let kind = if sparse {
+        result.copy_i32_range_from_slice(&mut c, (w * h) as u32, &mask)?;
+        javawc::wasm::archive_runtime::image_storage::SPARSE_SAMPLE
+    } else {
+        kind
+    };
+    let mut chunk = [0i32; 4096];
+    let reverse = bmp.as_ref().is_some_and(bmp::Raster::reverse);
+    for index in 0..y.count {
+        let row = if reverse { y.count - 1 - index } else { index };
+        if mask[row % 8] == 0 {
+            continue;
+        }
+        let sy = y.start + row * y.step;
+        if let Some(raster) = &mut bmp {
+            match raster.prepare(sy) {
+                None => return Ok(failed()),
+                Some(false) => continue,
+                Some(true) => {}
+            }
+        }
+        let gif_row = gif.as_ref().map(|frame| (frame, frame.row(sy)));
+        let dst = if let Some((base, stride)) = destination {
+            base + (row + y.dst) * stride + x.dst
+        } else if existing {
+            row * w
+        } else {
+            (row + y.dst) * w + x.dst
+        };
+        for first in (0..x.count).step_by(chunk.len()) {
+            let len = chunk.len().min(x.count - first);
+            if destination.is_some() && (bmp.is_none() || merge_packed || raster_mapping.is_some())
+            {
+                result.copy_i32_range_to_slice(&mut c, (dst + first) as u32, &mut chunk[..len])?;
+            }
+            for (i, px) in chunk[..len].iter_mut().enumerate() {
+                let sx = x.start + (first + i) * x.step;
+                if let Some(raster) = &bmp {
+                    let sample = raster.sample(sx, sy);
+                    *px = if let Some(mapping) = &raster_mapping {
+                        // Use the selected BGR bytes directly, without decoding
+                        // the entire input into an intermediate RGBA image.
+                        mapping.transfer_bmp(sample, if existing { *px } else { 0 })
+                    } else if merge_packed {
+                        sample | *px
+                    } else {
+                        sample
+                    };
                     continue;
                 }
-                let sy = y.start + row * y.step;
-                if let Some(raster) = &mut bmp {
-                    match raster.prepare(sy) {
-                        None => return Ok(failed()),
-                        Some(false) => continue,
-                        Some(true) => {}
-                    }
+                if let Some(mapping) = &raster_mapping {
+                    *px = mapping.transfer(
+                        rgba,
+                        sy * width as usize + sx,
+                        if existing { *px } else { 0 },
+                    );
+                    continue;
                 }
-                let gif_row = gif.as_ref().map(|frame| (frame, frame.row(sy)));
-                let dst = if let Some((base, stride)) = destination {
-                    base + (row + y.dst) * stride + x.dst
-                } else if existing {
-                    row * w
+                if let Some(source) = &samples {
+                    *px = source.scaled_sample(sx, sy, if existing { options[12] } else { kind });
+                    continue;
+                }
+                let color = if let Some((frame, indices)) = gif_row {
+                    if existing {
+                        i32::from(indices[sx])
+                    } else {
+                        frame.color(indices[sx])
+                    }
                 } else {
-                    (row + y.dst) * w + x.dst
+                    let pos = (sy * width as usize + sx) * 4;
+                    let [r, g, b, a] = rgba[pos..pos + 4] else {
+                        unreachable!()
+                    };
+                    i32::from_be_bytes([a, r, g, b])
                 };
-                for first in (0..x.count).step_by(chunk.len()) {
-                    let len = chunk.len().min(x.count - first);
-                    if destination.is_some() && (bmp.is_none() || merge_packed) {
-                        result.copy_i32_range_to_slice(
-                            &mut c,
-                            (dst + first) as u32,
-                            &mut chunk[..len],
-                        )?;
-                    }
-                    for (i, px) in chunk[..len].iter_mut().enumerate() {
-                        let sx = x.start + (first + i) * x.step;
-                        if let Some(raster) = &bmp {
-                            *px = raster.sample(sx, sy) | if merge_packed { *px } else { 0 };
-                            continue;
-                        }
-                        if let Some(mapping) = &raster_mapping {
-                            *px = mapping.transfer(
-                                rgba,
-                                sy * width as usize + sx,
-                                if existing { *px } else { 0 },
-                            );
-                            continue;
-                        }
-                        if let Some(source) = &samples {
-                            *px = source.scaled_sample(
-                                sx,
-                                sy,
-                                if existing { options[12] } else { kind },
-                            );
-                            continue;
-                        }
-                        let color = if let Some((frame, indices)) = gif_row {
-                            if existing {
-                                i32::from(indices[sx])
-                            } else {
-                                frame.color(indices[sx])
-                            }
-                        } else {
-                            let pos = (sy * width as usize + sx) * 4;
-                            let [r, g, b, a] = rgba[pos..pos + 4] else {
-                                unreachable!()
-                            };
-                            i32::from_be_bytes([a, r, g, b])
-                        };
-                        *px = match (existing, kind) {
-                            (false, _) if raster_kind == Some(10) => color & 255,
-                            (false, 1 | 5) => color & 0xffffff,
-                            (false, 4) => {
-                                (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff)
-                            }
-                            (false, 12) => i32::from(color & 0xffffff != 0),
-                            _ => color,
-                        };
-                    }
-                    result.copy_i32_range_from_slice(
-                        &mut c,
-                        (dst + first) as u32,
-                        &chunk[..len],
-                    )?;
-                }
+                *px = match (existing, kind) {
+                    (false, _) if raster_kind == Some(10) => color & 255,
+                    (false, 1 | 5) => color & 0xffffff,
+                    (false, 4) => (color & 0xff) << 16 | (color & 0xff00) | ((color >> 16) & 0xff),
+                    (false, 12) => i32::from(color & 0xffffff != 0),
+                    _ => color,
+                };
             }
-            let kind = if destination.is_some() {
-                javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
-            } else {
-                raster_kind.unwrap_or(kind)
-            };
-            Ok((result, x.dst as i32, y.dst as i32, w as i32, h as i32, kind))
-        },
-    )?;
-    Ok(())
+            result.copy_i32_range_from_slice(&mut c, (dst + first) as u32, &chunk[..len])?;
+        }
+    }
+    let kind = if destination.is_some() {
+        javawc::wasm::archive_runtime::image_storage::BANDS_WRITTEN
+    } else {
+        raster_kind.unwrap_or(kind)
+    };
+    let kind = if src.tiff && !existing && palette.layouts && matches!(kind, 5..=7) {
+        kind | javawc::wasm::archive_runtime::image_storage::TIFF_LAYOUT
+    } else {
+        kind
+    };
+    Ok((result, x.dst as i32, y.dst as i32, w as i32, h as i32, kind))
 }

@@ -5,13 +5,20 @@ import jakarta.servlet.jsp.PageContext;
 import jakarta.servlet.jsp.tagext.SimpleTagSupport;
 import java.io.IOException;
 
-public final class PageElTag extends SimpleTagSupport {
+public final class PageElTag extends SimpleTagSupport implements jakarta.servlet.jsp.tagext.JspIdConsumer {
+    private String jspId;
+
+    @Override public void setJspId(String id) { jspId = id; }
+
     @Override
     public void doTag() throws IOException {
         PageContext page = (PageContext) getJspContext();
         jakarta.el.ELContext el = page.getELContext();
         jakarta.el.ELResolver resolver = el.getELResolver();
         JspWriter out = page.getOut();
+        Object previous = page.getAttribute("previousId");
+        out.print("id:" + (jspId != null && !jspId.isEmpty() && !jspId.equals(previous)) + "|");
+        page.setAttribute("previousId", jspId);
         out.print("context:" + (el == page.getELContext()) + ":" +
                 (el.getContext(jakarta.servlet.jsp.JspContext.class) == page) + ":" +
                 (el.getContext(PageContext.class) == page) + ":" + (el.getLocale() == null));
@@ -30,6 +37,14 @@ public final class PageElTag extends SimpleTagSupport {
         Object map = resolver.getValue(el, null, "requestScope");
         out.print(":" + resolver.getValue(el, map, "score"));
         out.print(":" + (map == resolver.getValue(el, null, "requestScope")));
+        var implicit = new jakarta.servlet.jsp.el.ImplicitObjectELResolver();
+        var scoped = new jakarta.servlet.jsp.el.ScopedAttributeELResolver();
+        out.print("|explicit:" + (implicit.getValue(el, null, "pageContext") == page));
+        out.print(":" + ((java.util.Map<?,?>) implicit.getValue(el, null, "requestScope")).get("score"));
+        scoped.setValue(el, null, "score", 29);
+        out.print(":" + scoped.getValue(el, null, "score") + ":" + page.getAttribute("score", PageContext.REQUEST_SCOPE));
+        el.setPropertyResolved(false);
+        out.print(":" + scoped.getValue(el, null, "noSuchAttribute") + ":" + el.isPropertyResolved());
         Object parameters = resolver.getValue(el, null, "param");
         out.print("|param:" + resolver.getValue(el, parameters, "el"));
         out.print(":" + resolver.isReadOnly(el, null, "param"));

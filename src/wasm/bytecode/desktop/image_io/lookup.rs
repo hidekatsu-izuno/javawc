@@ -51,86 +51,54 @@ pub(super) fn lookup<R: Read + Seek>(
     if sniff {
         detect(l, b)?;
     }
-    for (id, (format, aliases, mime)) in [
-        ("tiff", &["tiff", "tif"][..], &["image/tiff"][..]),
-        ("png", &["png"], &["image/png", "image/x-png"]),
-        ("gif", &["gif"], &["image/gif"]),
-        ("bmp", &["bmp"], &["image/bmp"]),
-        ("jpeg", &["jpeg", "jpg"], &["image/jpeg"]),
-        ("wbmp", &["wbmp"], &["image/vnd.wap.wbmp"]),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if format == "tiff" && l.classes.target_release() < 9 {
-            continue;
-        }
-        if sniff {
-            b.extend([W::LocalGet(6), W::I32Const(id as i32 + 1), W::I32Eq]);
-        } else {
-            b.push(W::I32Const(0));
-            for alias in if by == "getMIMETypes" { mime } else { aliases } {
-                if typed {
-                    // getImageWriters(type, name) tests exact advertised names.
-                    for name in [alias.to_string(), alias.to_ascii_uppercase()] {
-                        b.extend([
-                            W::LocalGet(0),
-                            literal(&name, l),
-                            W::Call(l.string_equals()),
-                            W::I32Or,
-                        ]);
-                    }
-                } else {
-                    b.extend([W::LocalGet(0), literal(alias, l), W::Call(same), W::I32Or]);
-                }
+    let custom = crate::wasm::bytecode::imagespi::codecs(class, by, read, l, b)?;
+    if !custom {
+        for (id, info) in crate::wasm::bytecode::imagespi::FORMATS.iter().enumerate() {
+            let format = info.key;
+            if format == "tiff" && l.classes.target_release() < 9 {
+                continue;
             }
-        }
-        if typed {
-            let ty = l.classes.load_builtin(Builtin::Desktop(ImageTypeSpecifier));
-            if matches!(format, "jpeg" | "bmp") {
-                // Neither codec accepts 16-bit grayscale.
-                field(ty, 0, 8, b);
-                b.extend([W::I32Const(11), W::I32Ne, W::I32And]);
-            }
-            match format {
-                "wbmp" => {
-                    field(ty, 0, 8, b);
-                    b.extend([W::I32Const(12), W::I32Eq, W::I32And]);
-                }
-                "bmp" | "jpeg" if format == "bmp" || l.classes.target_release() > 8 => {
-                    field(ty, 1, 8, b);
+            if sniff {
+                b.extend([W::LocalGet(6), W::I32Const(id as i32 + 1), W::I32Eq]);
+            } else {
+                b.push(W::I32Const(0));
+                let aliases = match by {
+                    "getMIMETypes" => info.mime,
+                    "canEncodeImage" => info.names,
+                    // All built-in format names are case variants of the suffixes.
+                    _ => info.suffixes,
+                };
+                for alias in aliases {
+                    let compare = if typed { l.string_equals() } else { same };
                     b.extend([
-                        W::Call(virtual_call(
-                            Builtin::Desktop(ColorModel),
-                            "hasAlpha",
-                            "()Z",
-                            l,
-                        )?),
-                        W::I32Eqz,
-                        W::I32And,
+                        W::LocalGet(0),
+                        literal(alias, l),
+                        W::Call(compare),
+                        W::I32Or,
                     ]);
                 }
-                _ => {}
             }
+            if typed {
+                can_encode(format, 8, l, b)?;
+            }
+            b.extend([
+                W::If(BlockType::Empty),
+                W::StructNewDefault(codec),
+                W::LocalTee(2),
+                cast(codec),
+                literal(format, l),
+                W::StructSet {
+                    struct_type_index: codec,
+                    field_index: if read { 12 } else { 8 },
+                },
+                W::LocalGet(1),
+                W::LocalGet(2),
+                W::Call(add),
+                W::Drop,
+                W::End,
+            ]);
         }
-        b.extend([
-            W::If(BlockType::Empty),
-            W::StructNewDefault(codec),
-            W::LocalTee(2),
-            cast(codec),
-            literal(format, l),
-            W::StructSet {
-                struct_type_index: codec,
-                field_index: if read { 12 } else { 8 },
-            },
-            W::LocalGet(1),
-            W::LocalGet(2),
-            W::Call(add),
-            W::Drop,
-            W::End,
-        ]);
     }
-    let custom = crate::wasm::bytecode::imagespi::codecs(class, by, read, l, b)?;
     b.extend([
         W::LocalGet(1),
         W::Call(virtual_call(LIST, "iterator", "()Ljava/util/Iterator;", l)?),
@@ -151,7 +119,7 @@ pub(super) fn lookup<R: Read + Seek>(
             PAYLOAD,
         ])
     } else if sniff || custom {
-        Ok(vec![
+        let mut locals = vec![
             PAYLOAD,
             PAYLOAD,
             PAYLOAD,
@@ -159,7 +127,11 @@ pub(super) fn lookup<R: Read + Seek>(
             PAYLOAD,
             ValType::I32,
             ValType::I32,
-        ])
+        ];
+        if sniff && custom {
+            locals.push(ValType::I32);
+        }
+        Ok(locals)
     } else {
         Ok(vec![PAYLOAD, PAYLOAD])
     }
@@ -186,7 +158,7 @@ fn detect<R: Read + Seek>(l: &mut Linker<R>, b: &mut Vec<W<'static>>) -> Result<
     Ok(())
 }
 
-pub(super) fn sniff<R: Read + Seek>(
+pub(in crate::wasm::bytecode) fn sniff<R: Read + Seek>(
     input: Builtin,
     [buffer, format, count]: [u32; 3],
     l: &mut Linker<R>,
@@ -310,4 +282,40 @@ pub(super) fn iter<R: Read + Seek>(
         W::End,
     ]);
     Ok(vec![PAYLOAD])
+}
+
+// Combine the format match already on the stack with the writer's type check.
+pub(in crate::wasm::bytecode) fn can_encode<R: Read + Seek>(
+    format: &str,
+    candidate: u32,
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let ty = l.classes.load_builtin(Builtin::Desktop(ImageTypeSpecifier));
+    if matches!(format, "jpeg" | "bmp") {
+        // Neither codec accepts 16-bit grayscale.
+        field(ty, 0, candidate, b);
+        b.extend([W::I32Const(11), W::I32Ne, W::I32And]);
+    }
+    match format {
+        "wbmp" => {
+            field(ty, 0, candidate, b);
+            b.extend([W::I32Const(12), W::I32Eq, W::I32And]);
+        }
+        "bmp" | "jpeg" if format == "bmp" || l.classes.target_release() > 8 => {
+            field(ty, 1, candidate, b);
+            b.extend([
+                W::Call(virtual_call(
+                    Builtin::Desktop(ColorModel),
+                    "hasAlpha",
+                    "()Z",
+                    l,
+                )?),
+                W::I32Eqz,
+                W::I32And,
+            ]);
+        }
+        _ => {}
+    }
+    Ok(())
 }

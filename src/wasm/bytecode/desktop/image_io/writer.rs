@@ -1,4 +1,5 @@
-mod gif;
+pub(super) mod gif;
+pub(super) mod rendered;
 use super::super::image_params::GIF_CODEC;
 use super::*;
 use crate::wasm::bytecode::{collections, documents::field, imagespi::Class as Spi};

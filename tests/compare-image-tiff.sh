@@ -6,7 +6,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
 probe=ImageIoTiffProbe
-javac --release 11 -d "$work/bands" tests/fixtures/ImageTiff{Bands,Destination,Gray,Palette}Probe.java
+javac --release 11 -d "$work/bands" tests/fixtures/ImageTiff{Bands,Destination,Gray,Lazy,Palette}Probe.java
+jar cfe "$work/lazy.jar" ImageTiffLazyProbe -C "$work/bands" ImageTiffLazyProbe.class
 jar cfe "$work/dest.jar" ImageTiffDestinationProbe -C "$work/bands" ImageTiffDestinationProbe.class
 jar cfe "$work/palette.jar" ImageTiffPaletteProbe -C "$work/bands" ImageTiffPaletteProbe.class
 jar cfe "$work/gray.jar" ImageTiffGrayProbe -C "$work/bands" ImageTiffGrayProbe.class
@@ -35,6 +36,12 @@ for java in "$@"; do
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/$probe.jar" "${files[@]}") >"$work/expected"
     "$cli" run --dir "$ref::." "$work/app.wasm" -- "${files[@]}" >"$work/actual"
     diff -u "$work/expected" "$work/actual"
+    lazy=(Deflate.tif TileDeflate.tif TilePalette4.tif TileTables.tif Damaged.tif)
+    (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/lazy.jar" "${lazy[@]}") >"$work/expected"
+    "$cli" compile --java-version "$version" "$work/lazy.jar" -o "$work/lazy.wasm"
+    "$cli" run --dir "$ref::." "$work/lazy.wasm" -- "${lazy[@]}" >"$work/actual"
+    diff -u "$work/expected" "$work/actual"
+    echo "PASS ImageTiffLazyProbe (Java $version)"
     modes=(Raw LZW ZLib Deflate PackBits TileRaw TileLZW TileZLib TileDeflate TilePackBits JPEG TileJPEG Shared TileShared RLE T4 T6 TileRLE TileT4 TileT6)
     mkdir "$ref/write" "$runtime/write"
     (cd "$ref/write"; "$java" -Djava.awt.headless=true -jar "$work/writer.jar" "${modes[@]}") >"$work/expected"
@@ -61,9 +68,9 @@ for java in "$@"; do
         diff -u "$work/expected" "$work/actual"
         echo "PASS ImageTiff${suite^}Probe (Java $version)"
     done
-    ramps=({,Tile}Ramp{2,4,8})
-    files=("${ramps[@]/%/.tif}")
-    (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffStripWriter "${ramps[@]}")
+    palettes=({,Tile}Ramp{2,4,8} {,Tile}Palette{1,2,4,8})
+    files=("${palettes[@]/%/.tif}")
+    (cd "$ref"; "$java" -Djava.awt.headless=true -cp "$work/reference" TiffStripWriter "${palettes[@]}")
     for file in "${files[@]}"; do cp "$ref/$file" "$runtime/$file"; done
     "$cli" compile --java-version "$version" "$work/palette.jar" -o "$work/palette.wasm"
     (cd "$ref"; "$java" -Djava.awt.headless=true -jar "$work/palette.jar" "${files[@]}") >"$work/expected"

@@ -3,6 +3,10 @@ mod bean;
 mod bean_name;
 mod index;
 mod invoke;
+mod jsp_implicit;
+mod jsp_import;
+mod jsp_scoped;
+mod jsp_not_found;
 mod optional;
 mod record;
 mod static_field;
@@ -33,6 +37,18 @@ impl Resolver {
         l: &mut Linker<R>,
         c: &mut Vec<W<'static>>,
     ) -> Result<Vec<ValType>> {
+        if self.0 == JspImplicitResolver {
+            return jsp_implicit::emit(class, &decl.name, l, c);
+        }
+        if self.0 == JspImportResolver {
+            return jsp_import::emit(class, &decl.name, l, c);
+        }
+        if self.0 == JspScopedResolver {
+            return jsp_scoped::emit(class, &decl.name, l, c);
+        }
+        if self.0 == JspNotFoundResolver {
+            return jsp_not_found::emit(class, &decl.name, l, c);
+        }
         if self.0 == ElBeanResolver {
             return bean::emit(class, &decl.name, l, c);
         }

@@ -60,6 +60,17 @@ pub mod image_storage {
     // The host updated the supplied destination array directly.
     pub const BANDS_WRITTEN: i32 = 258;
     pub const BAND_OPTIONS: usize = 28;
+    // BMP readers advertising this marker in slot 14 can receive custom
+    // byte offsets in the low three bytes of the result's format word.
+    pub const BMP_LAYOUT_REQUEST: i32 = -2;
+    pub const BMP_LAYOUT: i32 = 1 << 24;
+    // Low byte contains the internal RGB, RGBA or associated RGBA kind.
+    pub const TIFF_LAYOUT: i32 = 1 << 25;
+    // Header words before the ARGB entries of a custom IndexColorModel.
+    pub const PALETTE_TRANSPARENCY: i32 = 0;
+    pub const PALETTE_TRANSPARENT: i32 = 1;
+    pub const PALETTE_GRAY: i32 = 2;
+    pub const PALETTE_START: i32 = 3;
 }
 pub mod input_stream_reader;
 pub mod instant;
@@ -2428,6 +2439,7 @@ pub enum Import {
     MaxIntFrequency,
     SortLongArray,
     SortPrimitiveArray,
+    ParallelSortPrimitiveArray,
     EncodeObjectArrayBlock,
     DecodeObjectArrayBlock,
     HttpHeaderFirstValue,
@@ -4061,6 +4073,7 @@ impl Import {
             Self::MaxIntFrequency => "max-int-frequency",
             Self::SortLongArray => "sort-long-array",
             Self::SortPrimitiveArray => "sort-primitive-array",
+            Self::ParallelSortPrimitiveArray => "parallel-sort-primitive-array",
             Self::EncodeObjectArrayBlock => "encode-object-array-block",
             Self::DecodeObjectArrayBlock => "decode-object-array-block",
             Self::HttpHeaderFirstValue => "http-header-first-value",
@@ -4352,12 +4365,12 @@ impl Import {
             Self::ImageSniff => "image-sniff",
             Self::ImageReaderOpen => "image-reader-open",
             Self::ImageReaderFrame => "image-reader-frame",
-            Self::ImageReaderRead => "image-reader-read",
+            Self::ImageReaderRead => "image-reader-read-layout",
             Self::ImageJpegOptions => "image-jpeg-options",
-            Self::ImageDecode => "image-decode",
+            Self::ImageDecode => "image-decode-layout",
             Self::ImageCmyk => "image-cmyk",
-            Self::ImageEncode => "image-encode",
-            Self::ImagePngSamples => "image-png-samples",
+            Self::ImageEncode => "image-encode-palette",
+            Self::ImagePngSamples => "image-png-samples-palette",
             Self::CatalogOpen => "catalog-open",
             Self::CatalogQuery => "catalog-query",
             Self::XmlDatatype => "xml-datatype",
@@ -6451,7 +6464,7 @@ impl Import {
             Self::IntSetScan => (&[ARRAY_REF, I32], &[I32]),
             Self::MaxIntFrequency => (&[ARRAY_REF], &[I32]),
             Self::SortLongArray => (&[ARRAY_REF], &[]),
-            Self::SortPrimitiveArray => (&[ARRAY_REF, I32, I32, I32], &[]),
+            Self::SortPrimitiveArray | Self::ParallelSortPrimitiveArray => (&[ARRAY_REF, I32, I32, I32], &[]),
             Self::EncodeObjectArrayBlock | Self::DecodeObjectArrayBlock => {
                 (&[ARRAY_REF, I32, I32, ARRAY_REF], &[])
             }
@@ -6986,16 +6999,16 @@ impl Import {
             ),
             Self::ImageReaderRead => (
                 &[EXTERN_REF, ARRAY_REF, ARRAY_REF],
-                &[ARRAY_REF, I32, I32, I32, I32, I32],
+                &[ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY],
             ),
             Self::ImageCmyk => (&[I32, I32], &[I32]),
-            Self::ImageDecode => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32, I32, I32]),
+            Self::ImageDecode => (&[EXTERN_REF, I32, ARRAY_REF], &[ARRAY_REF, I32, I32, I32, NULLABLE_ARRAY]),
             Self::ImagePngSamples => (
-                &[ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[ARRAY_REF, I32, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY],
                 &[ARRAY_REF, I32],
             ),
             Self::ImageEncode => (
-                &[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF],
+                &[ARRAY_REF, ARRAY_REF, I32, I32, I32, I32, NULLABLE_ARRAY, ARRAY_REF, NULLABLE_ARRAY],
                 &[ARRAY_REF, I32],
             ),
             Self::CatalogOpen => (&[ARRAY_REF, ARRAY_REF, I32], &[EXTERN]),

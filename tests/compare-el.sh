@@ -9,12 +9,19 @@ probes=(ElFactoryProbe ElMetadataProbe ElContextProbe ElResolverProbe ElIndexPro
 if (( $# )); then probes=("$@"); fi
 for probe in "${probes[@]}"; do
     sources=("tests/fixtures/$probe.java")
+    classpath=$api
+    if [[ $probe == JspElResolverProbe ]]; then
+        repo=${MAVEN_REPO_LOCAL:-$HOME/.m2/repository}
+        jsp=${JAVAWC_JSP4_API:-$repo/jakarta/servlet/jsp/jakarta.servlet.jsp-api/4.0.0/jakarta.servlet.jsp-api-4.0.0.jar}
+        servlet=$repo/jakarta/servlet/jakarta.servlet-api/6.1.0/jakarta.servlet-api-6.1.0.jar
+        classpath="$jsp:$servlet:$api"
+    fi
     if [[ $probe == ElImportProbe ]]; then
         sources+=(tests/fixtures/elimports/Deferred.java)
     fi
-    javac --release 17 -cp "$api" -d "$work/$probe" "${sources[@]}"
+    javac --release 17 -cp "$classpath" -d "$work/$probe" "${sources[@]}"
     jar cfe "$work/probe.jar" "$probe" -C "$work/$probe" .
-    "${JAVAWC_REFERENCE_JAVA:-java}" -cp "$api:$work/$probe" "$probe" >"$work/expected"
+    "${JAVAWC_REFERENCE_JAVA:-java}" -cp "$classpath:$work/$probe" "$probe" >"$work/expected"
     "$cli" compile --java-version 17 "$work/probe.jar" -o "$work/probe.wasm"
     if [[ ${JAVAWC_REPORT_SIZE:-0} == 1 ]]; then echo "$probe Wasm $(wc -c <"$work/probe.wasm") bytes"; fi
     "$cli" run "$work/probe.wasm" >"$work/actual"

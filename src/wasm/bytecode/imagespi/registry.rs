@@ -199,6 +199,9 @@ pub(super) fn emit<R: Read + Seek>(
     c: &mut Code,
 ) -> Result<Vec<ValType>> {
     let Method(_, n, d, _) = m;
+    if matches!(n, "deregisterServiceProvider" | "deregisterAll") {
+        l.image_provider_removal = true;
+    }
     let mut a = vec![];
     match n {
         "getDefaultInstance" => {
@@ -214,6 +217,7 @@ pub(super) fn emit<R: Read + Seek>(
             for k in CATEGORIES {
                 create(class, LIST, 2, l, c)?;
                 streams::install(k, 2, l, c)?;
+                codecs::install(k, 2, l, c)?;
                 c.extend([
                     W::LocalGet(1),
                     mirror(k, l),
@@ -546,7 +550,7 @@ pub(super) fn emit<R: Read + Seek>(
     Ok(a)
 }
 
-fn registry_slot<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
+pub(super) fn registry_slot<R: Read + Seek>(l: &mut Linker<R>) -> u32 {
     if let Some(g) = l.image_registry {
         return g;
     }
@@ -608,19 +612,9 @@ pub(in crate::wasm::bytecode) fn names<R: Read + Seek>(
     }
     let array = l.classes.load("[Ljava/lang/String;")?;
     let set = Builtin::Collections(Coll::LinkedHashSet);
-    c.push(W::LocalSet(VALUES));
-    if declared {
-        c.push(default_registry(class, l)?);
-    } else {
-        c.push(W::GlobalGet(registry_slot(l)));
-    }
     c.extend([
-        W::LocalTee(REGISTRY),
-        W::RefIsNull,
-        W::If(BlockType::Empty),
-        W::LocalGet(VALUES),
-        W::Return,
-        W::End,
+        default_registry(class, l)?,
+        W::LocalSet(REGISTRY),
         W::LocalGet(REGISTRY),
         mirror(category, l),
         W::I32Const(1),
@@ -630,17 +624,11 @@ pub(in crate::wasm::bytecode) fn names<R: Read + Seek>(
             "(Ljava/lang/Class;Z)Ljava/util/Iterator;",
             l,
         )?,
-        W::LocalTee(PROVIDERS),
-        call(ITER, "hasNext", "()Z", l)?,
-        W::I32Eqz,
-        W::If(BlockType::Empty),
-        W::LocalGet(VALUES),
-        W::Return,
-        W::End,
+        W::LocalSet(PROVIDERS),
     ]);
     create(class, set, SET, l, c)?;
-    // First collect built-ins, then each provider's aliases. Suffix and MIME
-    // lists can be null and overlapping names must be reported only once.
+    // Enumerate only registered providers, including the built-ins. A removed
+    // provider must not leave its aliases behind.
     c.extend([
         W::Block(BlockType::Empty),
         W::Loop(BlockType::Empty),
@@ -719,18 +707,14 @@ pub(in crate::wasm::bytecode) fn codecs<R: Read + Seek>(
     const PROVIDER: u32 = 4;
     const NAMES: u32 = 5;
     const INDEX: u32 = 6;
+    const SIGNATURE: u32 = 8;
+    if getter == "canDecodeInput" {
+        c.extend([W::LocalGet(INDEX), W::LocalSet(SIGNATURE)]);
+    }
     let strings = l.classes.load("[Ljava/lang/String;")?;
     c.push(W::Block(BlockType::Empty));
-    c.push(if declared {
-        default_registry(class, l)?
-    } else {
-        W::GlobalGet(registry_slot(l))
-    });
     c.extend([
-        W::LocalTee(PROVIDERS),
-        W::RefIsNull,
-        W::BrIf(0),
-        W::LocalGet(PROVIDERS),
+        default_registry(class, l)?,
         mirror(category, l),
         W::I32Const(1),
         call(
@@ -742,6 +726,31 @@ pub(in crate::wasm::bytecode) fn codecs<R: Read + Seek>(
     ]);
     begin(PROVIDERS, PROVIDER, l, c)?;
     if getter == "canDecodeInput" {
+        // One saved signature suffices for all built-ins. Insert a match at
+        // its registry position without consuming input or invoking six probes.
+        for id in 0..codecs::FORMATS.len() {
+            let k = CodecSpi(id as u8, true);
+            if k.since() > l.classes.target_release() {
+                continue;
+            }
+            let provider = l.classes.load_builtin(io(k));
+            c.push(W::LocalGet(PROVIDER));
+            l.type_test(provider, c);
+            c.extend([
+                W::If(BlockType::Empty),
+                W::LocalGet(SIGNATURE),
+                W::I32Const(id as i32 + 1),
+                W::I32Eq,
+                W::If(BlockType::Empty),
+                W::LocalGet(1),
+                W::LocalGet(PROVIDER),
+                call(LIST, "add", HAS, l)?,
+                W::Drop,
+                W::End,
+                W::Br(1),
+                W::End,
+            ]);
+        }
         let stream = api("javax/imageio/stream/ImageInputStream");
         let ty = l.classes.load_builtin(stream);
         let reset = call(stream, "reset", "()V", l)?;

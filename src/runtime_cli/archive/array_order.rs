@@ -1,5 +1,7 @@
 //! Java primitive ordering over a range of a guest WasmGC array.
 
+mod parallel;
+
 use std::{cmp::Ordering, ops::Range};
 
 use javawc::wasm::archive_runtime::{Import, MODULE};
@@ -17,22 +19,31 @@ pub(super) fn link<T: 'static>(linker: &mut Linker<T>) -> Result<()> {
         Import::SortLongArray.name(),
         |mut caller: Caller<'_, T>, array: Rooted<ArrayRef>| {
             let length = array.len(&caller)?;
-            sort_range(&mut caller, array, 0..length, i32::from(b'J'))
+            sort_range(&mut caller, array, 0..length, i32::from(b'J'), false)
         },
     )?;
-    linker.func_wrap(
-        MODULE,
-        Import::SortPrimitiveArray.name(),
-        |mut caller: Caller<'_, T>, array: Rooted<ArrayRef>, start: i32, end: i32, kind: i32| {
-            let start = u32::try_from(start)?;
-            let end = u32::try_from(end)?;
-            ensure!(
-                start <= end && end <= array.len(&caller)?,
-                "invalid primitive sort range"
-            );
-            sort_range(&mut caller, array, start..end, kind)
-        },
-    )?;
+    for (import, parallel) in [
+        (Import::SortPrimitiveArray, false),
+        (Import::ParallelSortPrimitiveArray, true),
+    ] {
+        linker.func_wrap(
+            MODULE,
+            import.name(),
+            move |mut caller: Caller<'_, T>,
+                  array: Rooted<ArrayRef>,
+                  start: i32,
+                  end: i32,
+                  kind: i32| {
+                let start = u32::try_from(start)?;
+                let end = u32::try_from(end)?;
+                ensure!(
+                    start <= end && end <= array.len(&caller)?,
+                    "invalid primitive sort range"
+                );
+                sort_range(&mut caller, array, start..end, kind, parallel)
+            },
+        )?;
+    }
     Ok(())
 }
 
@@ -90,6 +101,7 @@ fn sort_range<T>(
     array: Rooted<ArrayRef>,
     range: Range<u32>,
     descriptor: i32,
+    parallel: bool,
 ) -> Result<()> {
     use StorageType::{I8, I16, ValType as Storage};
 
@@ -111,27 +123,28 @@ fn sort_range<T>(
         (b'S', I16) => sorted!(
             copy_i16_range_to_slice,
             copy_i16_range_from_slice,
-            |items: &mut [u16]| items.sort_unstable_by_key(|&n| n as i16)
+            |items: &mut [u16]| parallel::sort(items, parallel, |&a, &b| (a as i16)
+                .cmp(&(b as i16)))
         ),
         (b'C', I16) => sorted!(
             copy_i16_range_to_slice,
             copy_i16_range_from_slice,
-            <[u16]>::sort_unstable
+            |items: &mut [u16]| parallel::sort(items, parallel, u16::cmp)
         ),
         (b'I', Storage(ValType::I32)) => sorted!(
             copy_i32_range_to_slice,
             copy_i32_range_from_slice,
-            <[i32]>::sort_unstable
+            |items: &mut [i32]| parallel::sort(items, parallel, i32::cmp)
         ),
         (b'J', Storage(ValType::I64)) => sorted!(
             copy_i64_range_to_slice,
             copy_i64_range_from_slice,
-            <[i64]>::sort_unstable
+            |items: &mut [i64]| parallel::sort(items, parallel, i64::cmp)
         ),
         (b'F', Storage(ValType::F32)) => sorted!(
             copy_f32_range_to_slice,
             copy_f32_range_from_slice,
-            |items: &mut [f32]| items.sort_unstable_by(|a, b| float_order(
+            |items: &mut [f32]| parallel::sort(items, parallel, |a, b| float_order(
                 a.is_nan(),
                 b.is_nan(),
                 || a.total_cmp(b)
@@ -140,7 +153,7 @@ fn sort_range<T>(
         (b'D', Storage(ValType::F64)) => sorted!(
             copy_f64_range_to_slice,
             copy_f64_range_from_slice,
-            sort_doubles
+            |items: &mut [f64]| sort_doubles(items, parallel)
         ),
         _ => bail!("invalid primitive sort array type"),
     }
@@ -198,7 +211,7 @@ fn sort_bytes<T>(
     Ok(())
 }
 
-fn sort_doubles(items: &mut [f64]) {
+fn sort_doubles(items: &mut [f64], parallel: bool) {
     // Keep raw NaN payloads in encounter order while moving them after numbers.
     let mut end = items
         .iter()
@@ -210,7 +223,7 @@ fn sort_doubles(items: &mut [f64]) {
             items.swap(index, end);
         }
     }
-    items[..end].sort_unstable_by(f64::total_cmp);
+    parallel::sort(&mut items[..end], parallel, f64::total_cmp);
 }
 
 fn float_order(a_nan: bool, b_nan: bool, finite_order: impl FnOnce() -> Ordering) -> Ordering {

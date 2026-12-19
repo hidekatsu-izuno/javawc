@@ -18,8 +18,7 @@ deps="$deps:$repo/com/fasterxml/classmate/1.8.0/classmate-1.8.0.jar:$repo/org/jb
 deps="$deps:$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar:$(cat "$work/classpath")"
 classes="$work/app/WEB-INF/classes"
 javac --release 17 -cp "$deps" -d "$classes" tests/rest/{Api,Validated}.java
-sed 's/Books/Validated/g;s/register(Validated.class)/register(Validated.class).register(Validated.Broken.class).register(Validated.ParentBroken.class).register(Validated.Execution.class).register(Validated.Enabled.class)/' tests/rest/Reference.java > "$work/Reference.java"
-javac --release 17 -cp "$classes:$deps" -d "$work" "$work/Reference.java"
+javac --release 17 -cp "$classes:$deps" -d "$work" tests/rest/Reference.java
 cli=target/debug/javawc-cli
 compare_validation() {
     local mode=$1

@@ -129,7 +129,7 @@ pub(super) fn default_service<R: Read + Seek>(
     l: &mut Linker<R>,
     c: &mut Code,
 ) -> Result<()> {
-    if kind == DefaultClock {
+    if matches!(kind, DefaultClock | DefaultTraversable) {
         let global = l.object_constant(B(kind), "INSTANCE").index;
         c.extend([
             W::GlobalGet(global),

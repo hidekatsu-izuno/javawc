@@ -118,6 +118,12 @@ public class ImageJpegBandsProbe {
             File file=new File("source"+source+".jpg");
             if(!check) Files.write(file.toPath(),encode(source,null));
             byte[] data=Files.readAllBytes(file.toPath());
+            if(source==BufferedImage.TYPE_BYTE_GRAY) {
+                // No band selection. Preserve raw gray values in a translated
+                // destination even with subsampling and a non-zero origin.
+                System.out.print("gray to gray ");
+                read(data, BufferedImage.TYPE_BYTE_GRAY, new int[][]{null, null});
+            }
             for(int type=0;type<=13;type++){
                 for(int[][] pair:PAIRS) {
                     System.out.print("read "+source+" "+type+" "+Arrays.toString(pair[0])+"/"+Arrays.toString(pair[1])+" ");

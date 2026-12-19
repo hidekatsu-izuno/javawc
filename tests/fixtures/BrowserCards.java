@@ -20,7 +20,14 @@ public class BrowserCards {
         pane.add(content);
         pane.getVAdjustable().addAdjustmentListener(e -> state.setText("Scroll " + e.getValue()));
         next.addActionListener(e -> {
+            Point p = next.getLocation();
+            p.x += cards.getX() + next.getWidth() / 2;
+            p.y += cards.getY() + next.getHeight() / 2;
+            if (next.getWidth() <= 0 || frame.getComponentAt(p) != cards ||
+                    frame.findComponentAt(p) != next || frame.findComponentAt(-1, 0) != null)
+                throw new AssertionError();
             layout.next(cards);
+            if (cards.findComponentAt(next.getX(), next.getY()) == next) throw new AssertionError();
             state.setText("Second");
         });
         back.addActionListener(e -> {

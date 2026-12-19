@@ -1,5 +1,6 @@
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
+import java.awt.image.ComponentSampleModel;
 import java.io.*;
 import java.util.Arrays;
 import javax.imageio.*;
@@ -11,6 +12,7 @@ public class ImageBmpBandsProbe {
     static final int[][][] MAPS = {
         {null,null}, {R,null}, {null,B}, {R,B}, {B,R}, {BGR,RGB}, {RGB,BGR},
         {BGR,BGR}, {{1,2,0},RGB}, {RGB,{1,2,0}}, {{0,2},{2,0}},
+        {{0,2,1},RGB}, {{1,0,2},RGB}, {{2,0,1},RGB},
         {{0,2},R}, {R,{0,2}}, {{},{}}, {{3},R}, {R,{3}}
     };
     static BufferedImage image(int kind) {
@@ -55,7 +57,14 @@ public class ImageBmpBandsProbe {
                 p.setSourceRegion(new Rectangle(1,1,7,5));
                 p.setSourceSubsampling(2,2,0,0);
             }
-            show(reader.read(0,p));
+            BufferedImage result = reader.read(0,p);
+            ComponentSampleModel m = (ComponentSampleModel)result.getSampleModel();
+            System.out.print(result.getType() + " " + Arrays.toString(m.getBandOffsets()) + " "
+                    + m.getScanlineStride() + " " + m.getOffset(1,1,1) + " ");
+            BufferedImage child = result.getSubimage(1,1,3,2);
+            System.out.print(child.getType() + " " + (child.getSampleModel() == m) + " "
+                    + Arrays.toString(result.getRaster().getPixel(2,2,(int[])null)) + " ");
+            show(result);
         } finally { reader.dispose(); }
     }
     public static void main(String[] args) throws Exception {

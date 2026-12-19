@@ -45,32 +45,64 @@ pub(super) fn spec<R: Read + Seek>(
         From | Init => {
             let i = u32::from(matches!(op, Init));
             require(i, "image == null!", l, b);
+            let rendered = Builtin::Desktop(RenderedImage);
+            let model = l.classes.load_builtin(Builtin::Desktop(SampleModel));
+            let tmp = i + 1;
+            if i == 1 {
+                b.extend([W::LocalGet(0), cast(class)]);
+            }
+            // An arbitrary RenderedImage can describe its storage without
+            // decoding pixels. Preserve BufferedImage overrides of getType().
             b.extend([
                 W::LocalGet(i),
                 W::RefTestNonNull(HeapType::Concrete(l.classes.load_builtin(IMAGE))),
-                W::I32Eqz,
-                W::If(BlockType::Empty),
+                W::If(BlockType::Result(ValType::I32)),
+                W::LocalGet(i),
+                W::Call(virtual_call(IMAGE, "getType", "()I", l)?),
+                W::Else,
+                W::LocalGet(i),
+                W::Call(virtual_call(
+                    rendered,
+                    "getSampleModel",
+                    "()Ljava/awt/image/SampleModel;",
+                    l,
+                )?),
+                W::LocalSet(tmp),
             ]);
-            throw(Builtin::UnsupportedOperationException, l, b);
+            require(tmp, "sampleModel == null!", l, b);
+            image::raster::model::buffered_type(model, tmp, b);
             b.push(W::End);
-            for (slot, name, desc) in [
-                (0, "getType", "()I"),
-                (1, "getColorModel", "()Ljava/awt/image/ColorModel;"),
-            ] {
-                if i == 1 {
-                    b.extend([W::LocalGet(0), cast(class)]);
-                }
-                b.extend([W::LocalGet(i), W::Call(virtual_call(IMAGE, name, desc, l)?)]);
-                if i == 1 {
-                    b.push(W::StructSet {
+            if i == 1 {
+                b.extend([
+                    W::StructSet {
                         struct_type_index: class,
-                        field_index: slot,
-                    });
-                }
+                        field_index: 0,
+                    },
+                    W::LocalGet(0),
+                    cast(class),
+                ]);
             }
+            b.extend([
+                W::LocalGet(i),
+                W::Call(virtual_call(
+                    rendered,
+                    "getColorModel",
+                    "()Ljava/awt/image/ColorModel;",
+                    l,
+                )?),
+                W::LocalSet(tmp),
+            ]);
+            require(tmp, "colorModel == null!", l, b);
+            b.push(W::LocalGet(tmp));
             if i == 0 {
                 b.push(W::StructNew(l.builtin_instance(TYPE)));
+            } else {
+                b.push(W::StructSet {
+                    struct_type_index: class,
+                    field_index: 1,
+                });
             }
+            return Ok(vec![PAYLOAD]);
         }
         Kind => field(class, 0, 0, b),
         Model => field(class, 1, 0, b),

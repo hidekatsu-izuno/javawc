@@ -40,6 +40,7 @@ pub(super) fn emit<R: Read + Seek>(
             code.extend([W::I32Sub, W::I32Add]);
         }
         code.extend([W::LocalGet(0), W::LocalGet(1), W::LocalGet(2)]);
+        read(class, model::MODEL, code);
     });
     vec![ValType::I32]
 }

@@ -21,6 +21,7 @@ pub(in crate::wasm::bytecode) enum Class {
     ImageWriterSpi,
     RegisterableService,
     ServiceRegistry,
+    CodecSpi(u8, bool),
     StreamInputProvider,
     FileInputProvider,
     RandomAccessFileInputProvider,
@@ -50,6 +51,18 @@ impl Class {
         ImageWriterSpi,
         RegisterableService,
         ServiceRegistry,
+        CodecSpi(0, true),
+        CodecSpi(0, false),
+        CodecSpi(1, true),
+        CodecSpi(1, false),
+        CodecSpi(2, true),
+        CodecSpi(2, false),
+        CodecSpi(3, true),
+        CodecSpi(3, false),
+        CodecSpi(4, true),
+        CodecSpi(4, false),
+        CodecSpi(5, true),
+        CodecSpi(5, false),
         StreamInputProvider,
         FileInputProvider,
         RandomAccessFileInputProvider,
@@ -60,6 +73,7 @@ impl Class {
     ];
     pub(in crate::wasm::bytecode) fn name(self) -> &'static str {
         match self {
+            CodecSpi(id, read) => codecs::FORMATS[id as usize].provider(read),
             RandomAccessFileOutputProvider => {
                 "com/sun/imageio/spi/RandomAccessFileImageOutputStreamSpi"
             }
@@ -94,6 +108,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn access(self) -> u16 {
         match self {
+            CodecSpi(..) => 17,
             RandomAccessFileOutputProvider => 17,
             FileOutputProvider => 17,
             StreamOutputProvider => 17,
@@ -124,6 +139,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn parent(self) -> Builtin {
         match self {
+            CodecSpi(_, read) => io(if read { ImageReaderSpi } else { ImageWriterSpi }),
             RandomAccessFileOutputProvider => io(ImageOutputStreamSpi),
             FileOutputProvider => io(ImageOutputStreamSpi),
             StreamOutputProvider => io(ImageOutputStreamSpi),
@@ -154,6 +170,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn interfaces(self) -> Vec<Builtin> {
         match self {
+            CodecSpi(..) => vec![],
             RandomAccessFileOutputProvider => vec![],
             FileOutputProvider => vec![],
             StreamOutputProvider => vec![],
@@ -186,6 +203,7 @@ impl Class {
         self,
     ) -> &'static [(u16, &'static str, &'static str)] {
         match self {
+            CodecSpi(..) => &[],
             RandomAccessFileOutputProvider => &[],
             FileOutputProvider => &[],
             StreamOutputProvider => &[],
@@ -289,6 +307,7 @@ impl Class {
     }
     pub(in crate::wasm::bytecode) fn entries(self) -> &'static [Entry] {
         match self {
+            CodecSpi(_, read) => codecs::entries(read),
             RandomAccessFileOutputProvider => &[
                 (
                     "getDescription",

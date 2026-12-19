@@ -166,7 +166,10 @@ async fn respond(
     match request.uri().path() {
         "/" => return Ok(reply(StatusCode::OK, include_str!("browser/index.html"))),
         "/view.js" => {
-            let mut result = reply(StatusCode::OK, include_str!("browser/view.js"));
+            let mut result = reply(
+                StatusCode::OK,
+                concat!(include_str!("browser/view.js"), "\n", include_str!("browser/gridbag.js")),
+            );
             result.headers_mut().insert(
                 header::CONTENT_TYPE,
                 header::HeaderValue::from_static("text/javascript; charset=utf-8"),
@@ -307,6 +310,58 @@ impl Display {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum BrowserValue {
+    Text(String),
+    Bounds(Vec<(u16, u16, i32, i32, i32, i32)>),
+    Grid {
+        origin: [i32; 2],
+        rtl: bool,
+        axes: [Vec<(i32, f64)>; 2],
+    },
+}
+
+fn browser_event(text: &str) -> Result<Vec<u16>> {
+    let (id, op, value): (u16, u16, BrowserValue) = serde_json::from_str(text)?;
+    let mut event = vec![id, op];
+    match (op, value) {
+        (1..=10, BrowserValue::Text(value)) => {
+            ensure!(text.len() <= 32768, "browser event exceeds limit");
+            event.extend(value.encode_utf16());
+            ensure!(event.len() <= 8194, "text exceeds limit");
+        }
+        (11, BrowserValue::Grid { origin, rtl, axes }) => {
+            // View.GridBagLayout.measure reads low words first from the char buffer.
+            ensure!(axes.iter().all(|a| a.len() <= 4096), "too many grid tracks");
+            for n in origin {
+                event.extend([n as u16, (n >> 16) as u16]);
+            }
+            event.extend([rtl as u16, axes[0].len() as u16, axes[1].len() as u16]);
+            for (size, weight) in axes.into_iter().flatten() {
+                ensure!(size >= 0 && weight >= 0.0, "invalid grid track");
+                event.extend([size as u16, (size >> 16) as u16]);
+                let bits = weight.to_bits();
+                for shift in [0, 16, 32, 48] {
+                    event.push((bits >> shift) as u16);
+                }
+            }
+        }
+        (12, BrowserValue::Bounds(rows)) => {
+            ensure!(!rows.is_empty() && rows.len() <= 4096, "invalid bounds count");
+            for (child, parent, x, y, width, height) in rows {
+                ensure!(width >= 0 && height >= 0, "invalid component size");
+                event.extend([child, parent]);
+                for n in [x, y, width, height] {
+                    event.extend([n as u16, (n >> 16) as u16]);
+                }
+            }
+        }
+        _ => bail!("invalid event"),
+    }
+    Ok(event)
+}
+
 async fn session(
     socket: TokioIo<hyper::upgrade::Upgraded>,
     input: mpsc::Sender<Vec<u16>>,
@@ -352,16 +407,13 @@ async fn session(
             Some(Binary(..)) => bail!("expected text input"),
             Some(Text(chunk, last)) => {
                 text.push_str(&chunk);
-                ensure!(text.len() <= 32768, "browser event exceeds limit");
+                // Allow one atomic report of both axes, including fractional weights.
+                ensure!(text.len() <= 384 * 1024, "browser message exceeds limit");
                 if !last {
                     continue;
                 }
-                let (id, op, value): (u16, u16, String) = serde_json::from_str(&text)?;
+                let event = browser_event(&text)?;
                 text.clear();
-                ensure!((1..=10).contains(&op), "invalid event");
-                let mut event = vec![id, op];
-                event.extend(value.encode_utf16());
-                ensure!(event.len() <= 8194, "text exceeds limit");
                 input
                     .try_send(event)
                     .context("browser event queue full or closed")?;

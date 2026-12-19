@@ -219,9 +219,10 @@ pub(super) fn snapshot<R: Read + Seek>(
     c.push(W::LocalTee(ITEM));
     field(attr, 1, DEFAULT, c);
     field(attr, 2, DEFAULT, c);
+    c.push(W::LocalGet(ITEM));
+    attributes::has_entry(l, c);
     c.extend([
-        W::LocalGet(ITEM),
-        W::RefIsNull,
+        W::I32Eqz,
         W::If(BlockType::Result(PAYLOAD)),
         W::RefNull(NULL_REF),
         W::Else,

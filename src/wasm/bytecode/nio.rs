@@ -1285,6 +1285,9 @@ impl Layout {
             code.extend([W::RefNull(super::link::NULL_REF), W::I64Const(0)]);
         }
         code.push(W::StructNew(linker.builtin_instance(Builtin::Nio(class))));
+        if direct {
+            super::language::management::buffer_pool::allocated(false, 0, linker, code);
+        }
         Vec::new()
     }
 

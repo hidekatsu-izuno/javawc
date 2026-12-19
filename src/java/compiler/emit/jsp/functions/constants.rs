@@ -173,6 +173,7 @@ mod tests {
                     page_map: false,
                     custom_tags: false,
                     classic_tags: &Default::default(),
+                    id_consumers: &Default::default(),
                     invocation: false,
                 },
                 &parts,

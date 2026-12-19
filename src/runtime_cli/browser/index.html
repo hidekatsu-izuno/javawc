@@ -15,6 +15,11 @@
   .flow { display: flex; flex-wrap: wrap; gap: 5px; justify-content: center; align-items: center; align-content: flex-start; padding: 5px }
   .border { display: grid; grid-template: "north north north" auto "west center east" 1fr "south south south" auto / auto 1fr auto }
   .card { display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr) }
+  .gridbag { display: grid; place-content: center; place-items: start; min-height: 0 }
+  .gridbag > * { min-height: 0 }
+  .baseline-probe { position: absolute; visibility: hidden; white-space: nowrap; pointer-events: none; width: max-content }
+  section:has(> .gridbag) { display: grid; grid-template-rows: auto auto minmax(0,1fr) }
+  dialog[open]:has(> .gridbag) { display: grid; grid-template-rows: auto minmax(0,1fr) }
   .grid { display: grid; grid-auto-rows: 1fr }
   button, input, select, textarea { font: inherit; accent-color: #105ea4; padding: .2em .6em }
   button:enabled { cursor: pointer }

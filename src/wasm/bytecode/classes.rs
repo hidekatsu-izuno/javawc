@@ -2850,6 +2850,7 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::ResolvedModule) => {
                 super::language::configuration::RESOLVED_FIELDS
             }
+            Builtin::Language(super::language::Class::ModuleBuilder) => super::language::module_metadata::DESCRIPTOR_FIELDS,
             Builtin::Language(super::language::Class::ModuleDescriptor) => {
                 super::language::module_metadata::DESCRIPTOR_FIELDS
             }
@@ -2859,6 +2860,7 @@ impl<R> Classes<R> {
             Builtin::Language(super::language::Class::ModuleVersion) => &[PAYLOAD],
             Builtin::Language(super::language::Class::ModuleReference) => &[PAYLOAD, PAYLOAD],
             Builtin::Language(super::language::Class::ModuleReferenceImpl) => &[ValType::I32],
+            Builtin::Language(super::language::Class::ComposedModuleFinder) => &[PAYLOAD; 3],
             Builtin::Language(super::language::Class::SystemModuleFinder) => &[PAYLOAD],
             Builtin::Language(super::language::Class::ArchiveModuleReader) => &[ValType::I32; 2],
             Builtin::Language(RuntimeVersion) => &[PAYLOAD, PAYLOAD],
@@ -2965,6 +2967,7 @@ impl<R> Classes<R> {
             Builtin::CdiLiteral(class) => class.fields(),
             Builtin::CdiSpi(class) => class.fields(),
             Builtin::Cdi(class) => class.fields(),
+            Builtin::Jaxb(class) => class.fields(),
             Builtin::BeanValidation(class) => class.fields(),
             Builtin::JndiName(class) => class.fields(),
             Builtin::JndiDir(class) => class.fields(),

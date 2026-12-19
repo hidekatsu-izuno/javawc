@@ -4,6 +4,7 @@ use super::*;
 use crate::wasm::bytecode::filesystem::path::{access, basic};
 use access::CHECK;
 use basic::{QUERY, TIME, VIEW};
+use named::{DATA, EXTENDED as ZIP_VIEW};
 use posix::{GROUP_GET, OWNER_GET, POSIX_GET};
 const ATTRS: Builtin = Builtin::NioPath(ZipAttributes);
 const BASIC: Builtin = Builtin::NioPath(Class::BasicFile(basic::Kind::Attributes));
@@ -125,19 +126,18 @@ impl Operation {
             Self::FileKey => c.push(W::RefNull(NULL_REF)),
             Self::Size | Self::Directory(_) | Self::Timestamp(_) => {
                 field(attr, 0, 0, c);
-                c.extend([W::LocalTee(1), W::RefIsNull, W::If(BlockType::Empty)]);
+                c.push(W::LocalTee(1));
+                has_entry(l, c);
+                c.extend([W::I32Eqz, W::If(BlockType::Empty)]);
                 match self {
                     Self::Size => c.push(W::I64Const(0)),
                     Self::Directory(dir) => c.push(W::I32Const(i32::from(dir))),
-                    _ => c.extend([
-                        W::I64Const(0),
-                        W::Call(static_call(
-                            Builtin::NioPath(FileTime),
-                            "fromMillis",
-                            "(J)Ljava/nio/file/attribute/FileTime;",
-                            l,
-                        )?),
-                    ]),
+                    Self::Timestamp("getCreationTime" | "getLastAccessTime")
+                        if l.classes.target_release() == 8 =>
+                    {
+                        c.push(W::RefNull(NULL_REF))
+                    }
+                    _ => c.push(W::LocalGet(1)),
                 }
                 c.extend([W::Return, W::End, W::LocalGet(1)]);
                 match self {
@@ -172,6 +172,36 @@ impl Operation {
     }
 }
 
+// A real entry carries its ZipEntry. Root and implicit directories share
+// one immutable snapshot backed by the mount time instead.
+pub(super) fn has_entry<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) {
+    let entry = l.builtin_instance(ENTRY);
+    l.type_test(entry, c);
+}
+
+pub(super) fn implicit<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<()> {
+    if l.classes.target_release() == 8 {
+        c.push(W::I64Const(-1));
+    } else {
+        c.push(W::Call(static_call(
+            Builtin::System,
+            "currentTimeMillis",
+            "()J",
+            l,
+        )?));
+    }
+    c.extend([
+        W::Call(static_call(
+            Builtin::NioPath(FileTime),
+            "fromMillis",
+            "(J)Ljava/nio/file/attribute/FileTime;",
+            l,
+        )?),
+        W::StructNew(l.builtin_instance(ATTRS)),
+    ]);
+    Ok(())
+}
+
 fn snapshot<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {
     const FS_LOCAL: u32 = 1;
     const NAME: u32 = 2;
@@ -198,7 +228,9 @@ fn snapshot<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Resul
         W::LocalTee(NAME),
         W::Call(virtual_call(Builtin::String, "isEmpty", BOOL, l)?),
         W::If(BlockType::Empty),
-        W::StructNewDefault(attrs),
+    ]);
+    field(l.builtin_instance(FILE), IMPLICIT, FS_LOCAL, c);
+    c.extend([
         W::Return,
         W::End,
         W::LocalGet(ARCH),
@@ -223,10 +255,9 @@ fn snapshot<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Resul
         W::RefIsNull,
         W::I32Eqz,
         W::If(BlockType::Empty),
-        W::StructNewDefault(attrs),
-        W::Return,
-        W::End,
     ]);
+    field(l.builtin_instance(FILE), IMPLICIT, FS_LOCAL, c);
+    c.extend([W::Return, W::End]);
     let (missing, init) = constructor(
         Builtin::IoException(io::Class::NoSuchFile),
         "(Ljava/lang/String;)V",
@@ -249,26 +280,31 @@ pub(super) fn snapshot_call<R: Read + Seek>(l: &mut Linker<R>) -> Result<u32> {
     crate::wasm::bytecode::documents::virtual_call_from(owner, MEMBER, SNAPSHOT, GET, l)
 }
 
+const ZIP_ITEM: u32 = 10;
+const MODE: u32 = 11;
+const TEMP: u32 = 12;
+const POSIX_VIEW: u32 = 13;
+const NAMES: [&str; 15] = [
+    "size",
+    "creationTime",
+    "lastAccessTime",
+    "lastModifiedTime",
+    "isDirectory",
+    "isRegularFile",
+    "isSymbolicLink",
+    "isOther",
+    "fileKey",
+    "compressedSize",
+    "crc",
+    "method",
+    "owner",
+    "group",
+    "permissions",
+];
+
 fn named<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<Vec<ValType>> {
-    use crate::wasm::bytecode::boxing::Primitive;
-    const DATA: u32 = 4;
-    const ZIP_ITEM: u32 = 5;
-    const RESULT: u32 = 6;
-    const MASK: u32 = 7;
-    const ZIP_VIEW: u32 = 8;
-    const ALL: u32 = 9;
-    const MODE: u32 = 10;
-    const TEMP: u32 = 11;
-    const POSIX_VIEW: u32 = 12;
     nonnull(1, l, c);
     nonnull(2, l, c);
-    let (map, new) = constructor(MAP, "()V", l)?;
-    let put = virtual_call(
-        MAP,
-        "put",
-        "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
-        l,
-    )?;
     let starts = virtual_call(Builtin::String, "startsWith", "(Ljava/lang/String;)Z", l)?;
     let contains = virtual_call(Builtin::String, "indexOf", "(Ljava/lang/String;)I", l)?;
     let substring = virtual_call(Builtin::String, "substring", "(I)Ljava/lang/String;", l)?;
@@ -307,22 +343,7 @@ fn named<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<V
         W::If(BlockType::Empty),
     ]);
     throw(Builtin::UnsupportedOperationException, l, c);
-    c.extend([
-        W::End,
-        W::End,
-        W::LocalGet(2),
-        W::Call(concat::word("*", l)),
-        W::Call(l.string_equals()),
-        W::LocalSet(ALL),
-        W::Call(concat::word(",", l)),
-        W::LocalGet(2),
-        W::Call(concat::word(",", l)),
-        W::Call(l.concatenate_strings(3)),
-        W::LocalSet(MASK),
-        W::StructNewDefault(map),
-        W::LocalTee(RESULT),
-        W::Call(new),
-    ]);
+    c.extend([W::End, W::End]);
     let member = l.builtin_instance(MEMBER);
     c.push(W::LocalGet(1));
     l.type_test(member, c);
@@ -342,111 +363,12 @@ fn named<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<V
     ]);
     field(l.builtin_instance(ATTRS), 0, DATA, c);
     c.push(W::LocalSet(ZIP_ITEM));
-    for name in [
-        "size",
-        "creationTime",
-        "lastAccessTime",
-        "lastModifiedTime",
-        "fileKey",
-        "isRegularFile",
-        "isDirectory",
-        "isSymbolicLink",
-        "isOther",
-        "compressedSize",
-        "crc",
-        "method",
-        "owner",
-        "group",
-        "permissions",
-    ] {
-        if matches!(name, "owner" | "group" | "permissions") && l.classes.target_release() < 13 {
-            continue;
-        }
-        c.extend([
-            W::LocalGet(ALL),
-            W::LocalGet(MASK),
-            W::Call(concat::word(&format!(",{name},"), l)),
-            W::Call(contains),
-            W::I32Const(0),
-            W::I32GeS,
-            W::I32Or,
-            W::If(BlockType::Empty),
-            W::LocalGet(RESULT),
-            W::Call(concat::word(name, l)),
-        ]);
-        match name {
-            "fileKey" => c.push(W::RefNull(NULL_REF)),
-            "owner" | "group" => {
-                c.extend([W::LocalGet(POSIX_VIEW), W::If(BlockType::Result(PAYLOAD))]);
-                field(
-                    l.builtin_instance(posix::ATTRS),
-                    if name == "owner" { 1 } else { 2 },
-                    DATA,
-                    c,
-                );
-                c.extend([W::Else, W::RefNull(NULL_REF), W::End]);
-            }
-            "permissions" => {
-                c.extend([
-                    W::LocalGet(POSIX_VIEW),
-                    W::I32Const(1),
-                    W::I32Eq,
-                    W::If(BlockType::Result(PAYLOAD)),
-                ]);
-                field(l.builtin_instance(posix::ATTRS), 3, DATA, c);
-                c.extend([
-                    W::Else,
-                    W::LocalGet(ZIP_VIEW),
-                    W::LocalGet(ZIP_ITEM),
-                    W::RefIsNull,
-                    W::I32Eqz,
-                    W::I32And,
-                    W::If(BlockType::Result(PAYLOAD)),
-                ]);
-                posix::stored(1, ZIP_ITEM, TEMP, MODE, l, c)?;
-                c.extend([W::Else, W::RefNull(NULL_REF), W::End, W::End]);
-            }
-            "creationTime" | "lastAccessTime" | "lastModifiedTime" => c.extend([
-                W::LocalGet(DATA),
-                W::Call(virtual_call(BASIC, name, TIME, l)?),
-            ]),
-            _ => {
-                let ext = matches!(name, "compressedSize" | "crc" | "method");
-                let (owner, method, desc, prim) = match name {
-                    "compressedSize" => (ENTRY, "getCompressedSize", "()J", Primitive::Long),
-                    "crc" => (ENTRY, "getCrc", "()J", Primitive::Long),
-                    "method" => (ENTRY, "getMethod", "()I", Primitive::Int),
-                    "size" => (BASIC, name, "()J", Primitive::Long),
-                    _ => (BASIC, name, BOOL, Primitive::Boolean),
-                };
-                if ext {
-                    c.extend([
-                        W::LocalGet(ZIP_VIEW),
-                        W::LocalGet(ZIP_ITEM),
-                        W::RefIsNull,
-                        W::I32Eqz,
-                        W::I32And,
-                        W::If(BlockType::Result(PAYLOAD)),
-                    ]);
-                }
-                c.extend([
-                    W::LocalGet(if ext { ZIP_ITEM } else { DATA }),
-                    W::Call(virtual_call(owner, method, desc, l)?),
-                    W::Call(static_call(
-                        Builtin::Wrapper(prim),
-                        "valueOf",
-                        &prim.factory_descriptor(),
-                        l,
-                    )?),
-                ]);
-                if ext {
-                    c.extend([W::Else, W::RefNull(NULL_REF), W::End]);
-                }
-            }
-        }
-        c.extend([W::Call(put), W::Drop, W::End]);
-    }
-    c.push(W::LocalGet(RESULT));
+    let names = if l.classes.target_release() < 13 {
+        &NAMES[..12]
+    } else {
+        &NAMES
+    };
+    named::collect(names, false, value, l, c)?;
     Ok(vec![
         PAYLOAD,
         PAYLOAD,
@@ -454,10 +376,97 @@ fn named<R: Read + Seek>(l: &mut Linker<R>, c: &mut Vec<W<'static>>) -> Result<V
         PAYLOAD,
         ValType::I32,
         ValType::I32,
+        PAYLOAD,
         ValType::I32,
         PAYLOAD,
         ValType::I32,
     ])
+}
+
+fn value<R: Read + Seek>(
+    name: &'static str,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::bytecode::boxing::Primitive;
+    match name {
+        "fileKey" => c.push(W::RefNull(NULL_REF)),
+        "owner" | "group" => {
+            c.extend([W::LocalGet(POSIX_VIEW), W::If(BlockType::Result(PAYLOAD))]);
+            field(
+                l.builtin_instance(posix::ATTRS),
+                if name == "owner" { 1 } else { 2 },
+                DATA,
+                c,
+            );
+            c.extend([W::Else, W::RefNull(NULL_REF), W::End]);
+        }
+        "permissions" => {
+            c.extend([
+                W::LocalGet(POSIX_VIEW),
+                W::I32Const(1),
+                W::I32Eq,
+                W::If(BlockType::Result(PAYLOAD)),
+            ]);
+            field(l.builtin_instance(posix::ATTRS), 3, DATA, c);
+            c.extend([W::Else, W::LocalGet(ZIP_VIEW), W::LocalGet(ZIP_ITEM)]);
+            has_entry(l, c);
+            c.extend([W::I32And, W::If(BlockType::Result(PAYLOAD))]);
+            posix::stored(1, ZIP_ITEM, TEMP, MODE, l, c)?;
+            c.extend([W::Else, W::RefNull(NULL_REF), W::End, W::End]);
+        }
+        "creationTime" | "lastAccessTime" | "lastModifiedTime" => c.extend([
+            W::LocalGet(DATA),
+            W::Call(virtual_call(BASIC, name, TIME, l)?),
+        ]),
+        _ => {
+            let ext = matches!(name, "compressedSize" | "crc" | "method");
+            let (owner, method, desc, prim) = match name {
+                "compressedSize" => (ENTRY, "getCompressedSize", "()J", Primitive::Long),
+                "crc" => (ENTRY, "getCrc", "()J", Primitive::Long),
+                "method" => (ENTRY, "getMethod", "()I", Primitive::Int),
+                "size" => (BASIC, name, "()J", Primitive::Long),
+                _ => (BASIC, name, BOOL, Primitive::Boolean),
+            };
+            if ext {
+                c.extend([
+                    W::LocalGet(ZIP_VIEW),
+                    W::If(BlockType::Result(PAYLOAD)),
+                    W::LocalGet(ZIP_ITEM),
+                ]);
+                has_entry(l, c);
+                let ty = if desc == "()I" {
+                    ValType::I32
+                } else {
+                    ValType::I64
+                };
+                c.push(W::If(BlockType::Result(ty)));
+            }
+            c.extend([
+                W::LocalGet(if ext { ZIP_ITEM } else { DATA }),
+                W::Call(virtual_call(owner, method, desc, l)?),
+            ]);
+            if ext {
+                // A synthetic directory is stored, with zero CRC and length.
+                let zero = if desc == "()I" {
+                    W::I32Const(0)
+                } else {
+                    W::I64Const(0)
+                };
+                c.extend([W::Else, zero, W::End]);
+            }
+            c.push(W::Call(static_call(
+                Builtin::Wrapper(prim),
+                "valueOf",
+                &prim.factory_descriptor(),
+                l,
+            )?));
+            if ext {
+                c.extend([W::Else, W::RefNull(NULL_REF), W::End]);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check_modes<R: Read + Seek>(

@@ -19,6 +19,7 @@ pub(super) const CONVERT_LIST: &str = "Ljakarta/validation/groups/ConvertGroup$L
 pub(super) const DEFAULT_GROUP: &str = "jakarta/validation/groups/Default";
 pub(super) const PREFIX: &str = "Ljakarta/validation/constraints/";
 
+mod traversal;
 pub(super) mod info;
 pub(super) mod mappings;
 
@@ -684,6 +685,10 @@ fn validate_member<R: Read + Seek>(
                 active(a, l, c)?;
             }
             c.push(W::If(EMPTY));
+            c.push(W::Block(EMPTY));
+            if !matches!(member.source, Source::Supplied) {
+                traversal::guard(member, cascading, l, c)?;
+            }
             read(owner, member, l, c)?;
             let (mut layers, mut resumes) = if let Some(target) = extractor {
                 container::enter(target, custom, depth, l, c)?
@@ -707,7 +712,7 @@ fn validate_member<R: Read + Seek>(
                 custom.emit(a, ty, Some(key), &layers, l, c)?;
             }
             container::leave(layers, resumes, custom, c);
-            c.push(W::End);
+            c.extend([W::End, W::End]);
         }
     }
 

@@ -52,6 +52,7 @@ pub(in crate::wasm::bytecode) const DESCRIPTOR_FIELDS: &[ValType] = &[
     PAYLOAD,
 ];
 
+mod builder;
 mod directives;
 mod parsed;
 mod version;
@@ -66,12 +67,13 @@ pub(super) fn directive_method(
     descriptor: &str,
 ) -> Option<DirectiveMethod> {
     DirectiveMethod::operation(class, name, descriptor)
+        .or_else(|| builder::Op::operation(class, name, descriptor).map(DirectiveMethod::Builder))
 }
 
 pub(super) fn directive_signatures(
     class: Class,
 ) -> impl Iterator<Item = (&'static str, &'static str)> {
-    DirectiveMethod::operation_signatures(class)
+    DirectiveMethod::operation_signatures(class).chain(builder::Op::operation_signatures(class))
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]

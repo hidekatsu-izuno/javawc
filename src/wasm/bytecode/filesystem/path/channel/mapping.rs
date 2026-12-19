@@ -213,6 +213,7 @@ fn map<R: Read + Seek>(linker: &mut Linker<R>, code: &mut Vec<W<'static>>) -> Re
     status(ERROR, linker, code);
     code.push(W::End);
     nio::mapping::construct(MODE, 3, OFFSET, REGION, linker, code);
+    crate::wasm::bytecode::language::management::buffer_pool::allocated(true, 3, linker, code);
     Ok(vec![
         ValType::I32,
         nio::mapping::EXTERN,

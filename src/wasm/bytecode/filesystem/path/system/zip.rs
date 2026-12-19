@@ -12,6 +12,7 @@ mod channel;
 mod directory;
 mod jrt;
 mod mount;
+mod named;
 mod path;
 mod posix;
 mod release;
@@ -38,6 +39,7 @@ const ARCHIVE: u32 = 1;
 const KEY: u32 = 2;
 const SOURCE: u32 = 3;
 const ALIASES: u32 = 6;
+const IMPLICIT: u32 = 7;
 // ZipPath owns a lexical Path and a reference to the mount. Only SOURCE
 // may be passed to host I/O. Entry names never become host paths.
 const LEXICAL: u32 = 0;
@@ -99,7 +101,7 @@ impl Op {
         (ZipProvider|JrtProvider,"copy"|"move","(Ljava/nio/file/Path;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)V")=>Self::ReadOnly,
         (ZipProvider|JrtProvider,"createDirectory","(Ljava/nio/file/Path;[Ljava/nio/file/attribute/FileAttribute;)V")=>Self::ReadOnly,
         (ZipProvider|JrtProvider,"delete","(Ljava/nio/file/Path;)V")=>Self::ReadOnly,
-        (ZipProvider|JrtProvider,"setAttribute","(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V")=>Self::ReadOnly,
+        (ZipProvider,"setAttribute","(Ljava/nio/file/Path;Ljava/lang/String;Ljava/lang/Object;[Ljava/nio/file/LinkOption;)V")=>Self::ReadOnly,
         (ZipSystem,"provider",PROVIDER)=>Self::Provider,
         (ZipSystem,"isOpen",BOOL)=>Self::IsOpen,
         (ZipSystem,"close","()V")=>Self::Close,

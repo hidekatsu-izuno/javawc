@@ -1,5 +1,6 @@
 //! Metadata and invocation adapters for methods in the linked class universe.
 
+pub(super) mod bulk;
 pub(super) mod class_lookup;
 pub(super) mod defined;
 mod dispatch;
@@ -199,6 +200,14 @@ impl Call {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub(super) enum Override {
+    Set,
+    Try,
+    CheckOnly,
+    Bulk,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
     Lookup {
@@ -231,6 +240,7 @@ pub(super) enum Operation {
     MemberAccessFlags(Option<member::Location>),
     Equals,
     SetAccessible,
+    SetAccessibleArray,
     TrySetAccessible,
     IsAccessible,
     RecordComponents,
@@ -239,10 +249,11 @@ pub(super) enum Operation {
 }
 
 impl Operation {
-    pub fn access_override(self) -> Option<bool> {
+    pub fn access_override(self) -> Option<Override> {
         match self {
-            Self::SetAccessible => Some(false),
-            Self::TrySetAccessible => Some(true),
+            Self::SetAccessible => Some(Override::Set),
+            Self::SetAccessibleArray => Some(Override::Bulk),
+            Self::TrySetAccessible => Some(Override::Try),
             _ => None,
         }
     }
@@ -426,6 +437,7 @@ impl Operation {
                 "setAccessible",
                 "(Z)V",
             ) => Self::SetAccessible,
+            (Builtin::AccessibleObject, "setAccessible", bulk::DESCRIPTOR) => Self::SetAccessibleArray,
             (Builtin::AccessibleObject, "trySetAccessible", "()Z") => Self::TrySetAccessible,
             (Builtin::AccessibleObject, "isAccessible", "()Z") => Self::IsAccessible,
             (Builtin::AccessibleObject, "canAccess", "(Ljava/lang/Object;)Z") => {
@@ -544,7 +556,7 @@ impl Member {
         method_uses_caller(&self.reference) || self.scoped_resource.is_some()
     }
 
-    pub fn access_override(&self) -> Option<bool> {
+    pub fn access_override(&self) -> Option<Override> {
         builtin_operation(&self.reference)?.access_override()
     }
 
@@ -1195,13 +1207,14 @@ impl Registry {
         &self,
         classes: &Classes<R>,
         caller: u32,
-        trying: bool,
+        mode: Override,
         null: u32,
         inaccessible: u32,
         message: u32,
         defined_field: Option<(u32, u32)>,
         linked_members: Option<(u32, [u32; 3])>,
     ) -> Body {
+        let trying = mode == Override::Try;
         let layout = self.layout.expect("reflection layout");
         let mut code = vec![W::LocalGet(0), W::RefIsNull, W::If(BlockType::Empty)];
         code.extend(exceptions::throw_new(null));
@@ -1350,12 +1363,14 @@ impl Registry {
         if linked_members.is_some() {
             code.push(W::End);
         }
-        code.extend([
-            W::LocalGet(0),
-            W::RefCastNonNull(HeapType::Concrete(layout.accessible_object)),
-            W::I32Const(1),
-            field,
-        ]);
+        if mode != Override::CheckOnly {
+            code.extend([
+                W::LocalGet(0),
+                W::RefCastNonNull(HeapType::Concrete(layout.accessible_object)),
+                W::I32Const(1),
+                field,
+            ]);
+        }
         if trying {
             code.push(W::I32Const(1));
         }
@@ -1998,6 +2013,44 @@ fn preferred<R>(ids: &[u32], members: &[Member], classes: &Classes<R>) -> Vec<u3
 
 pub(super) fn builtin_signatures(builtin: Builtin) -> Vec<(String, String)> {
     let mut signatures = declared_signatures(builtin);
+    // These overrides use shared reflection operations, but callers of
+    // getDeclaredMethod and virtual classfile readers need the actual owner.
+    if matches!(
+        builtin,
+        Builtin::Method | Builtin::ReflectConstructor | Builtin::Field | Builtin::Executable
+    ) {
+        for &(name, descriptor, _) in super::annotation::declarations::ACCESSORS {
+            if matches!(name, "getAnnotation" | "getDeclaredAnnotations")
+                || (name == "getAnnotationsByType"
+                    && matches!(builtin, Builtin::Field | Builtin::Executable))
+            {
+                signatures.push((name.into(), descriptor.into()));
+            }
+        }
+        if builtin != Builtin::Executable {
+            signatures.push(("equals".into(), "(Ljava/lang/Object;)Z".into()));
+            signatures.push(("setAccessible".into(), "(Z)V".into()));
+        }
+        if matches!(builtin, Builtin::Method | Builtin::ReflectConstructor) {
+            signatures.extend(
+                generic::signatures(Builtin::Executable)
+                    .filter(|(name, _)| {
+                        matches!(
+                            *name,
+                            "getGenericParameterTypes"
+                                | "getGenericExceptionTypes"
+                                | "getExceptionTypes"
+                                | "getTypeParameters"
+                        )
+                    })
+                    .map(|(name, descriptor)| (name.into(), descriptor.into())),
+            );
+            signatures.push((
+                "getParameterAnnotations".into(),
+                "()[[Ljava/lang/annotation/Annotation;".into(),
+            ));
+        }
+    }
     signatures.extend(
         super::class_file::bridges::signatures(builtin)
             .map(|(name, desc)| (name.to_owned(), desc.to_owned())),
@@ -2085,6 +2138,7 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
         Builtin::CdiLiteral(class) => return methods(super::cdiliteral::Method::signatures(class)),
         Builtin::CdiSpi(class) => return methods(super::cdi::spi::Method::signatures(class)),
         Builtin::Cdi(class) => return methods(super::cdi::Method::signatures(class)),
+        Builtin::Jaxb(class) => return methods(super::jaxb::Method::signatures(class)),
         Builtin::BeanValidation(class) => return methods(super::bean_validation::Method::operation_signatures(class)),
         Builtin::JndiName(class) => return methods(super::jndiname::Method::signatures(class)),
         Builtin::JndiDir(class) => return methods(super::jndidir::Method::signatures(class)),
@@ -2384,6 +2438,8 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
                         member::ACCESS_FLAGS,
                         ("toGenericString", "()Ljava/lang/String;"),
                         ("isVarArgs", "()Z"),
+                        ("getParameterCount", "()I"),
+                        ("getParameterTypes", "()[Ljava/lang/Class;"),
                         ("getParameters", "()[Ljava/lang/reflect/Parameter;"),
                         (
                             "getParameterAnnotations",
@@ -2442,6 +2498,10 @@ fn declared_signatures(builtin: Builtin) -> Vec<(String, String)> {
                     .chain([
                         ("isAnnotationPresent", "(Ljava/lang/Class;)Z"),
                         ("canAccess", "(Ljava/lang/Object;)Z"),
+                        ("setAccessible", "(Z)V"),
+                        ("isAccessible", "()Z"),
+                        ("trySetAccessible", "()Z"),
+                        ("setAccessible", bulk::DESCRIPTOR),
                     ]),
             );
         }

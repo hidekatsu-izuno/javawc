@@ -475,6 +475,24 @@ impl CustomTag {
                 0,
             )?;
         }
+        // IDs identify translation sites. A loop reuses the same literal
+        // on each invocation, while a second occurrence gets its own ID.
+        if h.id_consumers.contains(&self.owner) {
+            code.op(&[0x59], 1, 2)?;
+            super::literal(pool, code, &format!("{}:{}", h.name, h.next_tag_id))?;
+            h.next_tag_id += 1;
+            super::interface(
+                code,
+                pool.member(
+                    11,
+                    "jakarta/servlet/jsp/tagext/JspIdConsumer",
+                    "setJspId",
+                    "(Ljava/lang/String;)V",
+                )?,
+                2,
+                0,
+            )?;
+        }
         if !self.body.is_empty() {
             if !classic {
                 code.op(&[0x59], 1, 2)?;

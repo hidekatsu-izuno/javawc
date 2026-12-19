@@ -125,6 +125,10 @@ def cards(ws, frames):
     assert node(frames, "scrollpane")[8] == "false"
     frames = send(ws, "scrollpane", 10, "0,50", frames=frames)
     assert state() == "Waiting"
+    cards_id = int(node(frames, "panel")[1])
+    frame_id = int(node(frames, "frame")[1])
+    ws.send(json.dumps([0, 12, [[cards_id, frame_id, 16, 8, 200, 80],
+                               [buttons["Next"], cards_id, 4, 4, 192, 72]]]))
     for button, expected in [("Next", "Second"), ("Back", "First"), ("Jump", "Scroll 180")]:
         ws.send(json.dumps([buttons[button], 1, ""]))
         frames = render(ws)
@@ -133,6 +137,105 @@ def cards(ws, frames):
     assert node(frames, "scroll")[-2:] == ["12", "180"]
     frames = send(ws, "scrollpane", 10, "12,240", frames=frames)
     assert state() == "Scroll 240"
+
+
+def gridbag(ws, frames):
+    def cells():
+        return [row.split("\t") for row in frames if row.startswith("bagcell\t")]
+
+    first, last, result, resize = cells()
+    assert first[3:7] == ["-1", "-1", "1", "1"]
+    assert (float(first[7]), float(last[7])) == (1, 2)
+    assert first[12] == "8" and last[12] == "12"
+    assert result[5] == "0" and result[10] == "1"
+    assert resize[9] == "22" and resize[15] == "12"
+    frames = send(ws, "button", 1, frames=frames)
+    assert cells()[-1][9] == "21"
+    assert node(frames, "label")[-1] == "First Last"
+
+
+def focus(ws, frames):
+    first, skip, last = [int(s.split("\t")[1]) for s in frames if s.startswith("text\t")]
+    button = int(node(frames, "button")[1])
+    assert int(node(frames, "focus")[1]) == first
+
+    def change(target, code, other):
+        ws.send(json.dumps([target, 6, "".join(map(chr, [code, other & 255, other >> 8]))]))
+        return render(ws)
+
+    assert node(change(first, 1004, 0), "label")[-1] == "First +L"
+    assert node(change(skip, 1004, first), "label")[-1] == "First +L"
+    change(first, 1005, last)
+    assert node(change(last, 1004, first), "label")[-1] == "First to Last"
+    change(last, 1005, button)
+    change(button, 1004, last)
+    frames = send(ws, "button", 1, frames=frames)
+    assert node(frames, "label")[-1] == "+L-L+R-R"
+    assert int(node(frames, "focus")[1]) == first
+    assert node(change(first, 1004, button), "label")[-1] == "First +L-L+R-R"
+
+    def traverse(target, backward, expected):
+        ws.send(json.dumps([target, 6, chr(9) + chr(backward)]))
+        assert int(node(render(ws), "focus")[1]) == expected
+        change(target, 1005, expected)
+        change(expected, 1004, target)
+
+    traverse(first, 0, last)
+    traverse(last, 1, first)
+    traverse(first, 1, button)
+    traverse(button, 0, first)
+
+
+def component_events(ws, frames):
+    field = node(frames, "text")
+    row = [int(field[1]), int(field[2]), 8, 8, 120, 32]
+    # Dispatch after the last batch. Reading the same geometry twice must
+    # not post a second pair of events, or acknowledge a user action.
+    sequence = int(node(frames, "bounds")[1])
+    assert sequence > 0 and sequence % 2 == 0
+    ws.send(json.dumps([sequence | 1, 12, [row]]))
+    ws.send(json.dumps([sequence, 12, [row]]))
+    frames = render(ws)
+    assert frames[0] == "refresh\t0"
+    expected = "size move"
+    assert node(frames, "label")[-1] == expected
+    for suffix in ("size move", "hide", "show", "stopped"):
+        sequence = int(node(frames, "bounds")[1])
+        ws.send(json.dumps([sequence, 12, [row]]))
+        frames = send(ws, "button", 1, frames=frames)
+        if suffix == "size move":
+            # The previous layout can arrive after the button has moved the field.
+            assert int(node(frames, "bounds")[1]) != sequence
+            ws.send(json.dumps([sequence, 12, [row]]))
+        expected += " " + suffix
+        assert node(frames, "label")[-1] == expected, frames
+        assert (node(frames, "text")[8] == "false") == (suffix == "hide")
+        row[2:] = [24, 70, 180, 36]
+
+
+def direction(ws, frames):
+    cells = [row.split("\t") for row in frames if row.startswith("bagcell\t")]
+    assert cells[0][-3:] == ["70", "30", "-1"]
+    assert [row[-1] for row in cells[2:4]] == ["12", "26"]
+    # A full-size layout fits in one report. The next report replaces it
+    # before the action and neither report should produce a display update.
+    grid = int(node(frames, "bag")[1])
+    axis = [[1, 0.25]] * 4096
+    ws.send(json.dumps([grid, 11, {"origin": [0, 0], "rtl": False, "axes": [axis, axis]}]))
+    for col, orientation in enumerate(("rtl", "ltr")):
+        report = {"origin": [-7, 15], "rtl": bool(col),
+                  "axes": [[[120, 0.75], [100, 0.75]], [[42, 0]] * 5]}
+        ws.send(json.dumps([grid, 11, report]))
+        child = int(cells[0][2])
+        x = -2 + 100 * col
+        # A report for a different parent must not overwrite current bounds.
+        ws.send(json.dumps([0, 12, [[child, grid, x, 18, 110, 36], [child, child, 0, 0, 0, 0]]]))
+        frames = send(ws, "button", 1, frames=frames)
+        assert node(frames, "frame")[-1] == f"Grid 120x42 @ -7,15 [{col}] Alpha {x},18 110x36"
+        field = node(frames, "text")
+        assert field[5:7] == ["210", "36"], field
+        directions = [row.split("\t")[-1] for row in frames if row.startswith("direction\t")]
+        assert directions == [orientation] * (1 + len(cells))
 
 
 def probe(cli, work, name):
@@ -156,9 +259,17 @@ def probe(cli, work, name):
             try:
                 frames = render(ws)
                 expect_rejection(addr, 409)
-                if name != "cards":
+                if name not in ("cards", "direction"):
                     assert node(frames, "label")[-1] == "Waiting"
-                if name == "cards":
+                if name == "focus":
+                    focus(ws, frames)
+                elif name == "events":
+                    component_events(ws, frames)
+                elif name == "direction":
+                    direction(ws, frames)
+                elif name == "gridbag":
+                    gridbag(ws, frames)
+                elif name == "cards":
                     cards(ws, frames)
                 elif name == "frames":
                     windows(ws, frames)
@@ -205,5 +316,5 @@ def probe(cli, work, name):
             process.wait(timeout=5)
 
 
-for mode in ("main", "applet", "controls", "menus", "frames", "cards"):
+for mode in ("main", "applet", "controls", "menus", "frames", "cards", "gridbag", "direction", "events", "focus"):
     probe(sys.argv[1], Path(sys.argv[2]), mode)

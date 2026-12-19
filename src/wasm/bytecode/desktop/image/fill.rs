@@ -469,6 +469,28 @@ fn blended(
     components(format, DESTINATION, ALPHA, false, decode, code);
     code.extend([W::I32Const(0), W::Call(blend), W::LocalSet(TEMPORARY)]);
     indexed_surface(code);
+    // The dither lookup is for the default indexed cube only.
+    code.push(W::If(BlockType::Result(ValType::I32)));
+    read(image, color_model::MODEL, code);
+    code.extend([
+        W::RefIsNull,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(1),
+        W::Else,
+    ]);
+    read(image, color_model::MODEL, code);
+    code.extend([
+        W::RefCastNonNull(HeapType::Concrete(encode.indexed)),
+        W::StructGet {
+            struct_type_index: encode.indexed,
+            field_index: 1,
+        },
+        W::RefIsNull,
+        W::End,
+        W::Else,
+        W::I32Const(0),
+        W::End,
+    ]);
     code.extend([
         W::If(BlockType::Result(ValType::I32)),
         W::LocalGet(TEMPORARY),

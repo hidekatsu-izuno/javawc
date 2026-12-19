@@ -441,13 +441,44 @@ pub(in crate::wasm::bytecode) fn platform_annotations(
                 }
                 ClientEndpoint | ServerEndpoint => return Some(vec![runtime, target(&["TYPE"])]),
                 PathParam => return Some(vec![runtime, target(&["PARAMETER"])]),
-                XmlRootElement | XmlRegistry => return Some(vec![runtime, target(&["TYPE"])]),
-                XmlAttribute | XmlValue | XmlID | XmlIDREF | XmlElementWrapper => {
+                XmlAccessorOrder | XmlAccessorType => {
+                    return Some(vec![
+                        RuntimeAnnotation {
+                            descriptor: "Ljava/lang/annotation/Inherited;".into(),
+                            elements: Default::default(),
+                        },
+                        runtime,
+                        target(&["PACKAGE", "TYPE"]),
+                    ]);
+                }
+                XmlRootElement | XmlRegistry | XmlEnum | XmlType => {
+                    return Some(vec![runtime, target(&["TYPE"])]);
+                }
+                XmlSeeAlso => return Some(vec![target(&["TYPE"]), runtime]),
+                XmlAttribute | XmlValue | XmlID | XmlIDREF | XmlElementWrapper | XmlAnyAttribute
+                | XmlAnyElement | XmlElementRef | XmlElementRefs | XmlElements | XmlMixed => {
                     return Some(vec![runtime, target(&["FIELD", "METHOD"])]);
                 }
-                XmlTransient => return Some(vec![runtime, target(&["FIELD", "METHOD", "TYPE"])]),
-                XmlList | XmlMimeType => {
+                XmlTransient | XmlInlineBinaryData => {
+                    return Some(vec![runtime, target(&["FIELD", "METHOD", "TYPE"])]);
+                }
+                XmlList | XmlMimeType | XmlElement | XmlAttachmentRef => {
                     return Some(vec![runtime, target(&["FIELD", "METHOD", "PARAMETER"])]);
+                }
+                XmlElementDecl => return Some(vec![runtime, target(&["METHOD"])]),
+                XmlEnumValue => return Some(vec![runtime, target(&["FIELD"])]),
+                XmlNs => return Some(vec![runtime, target(&[])]),
+                XmlSchema | XmlSchemaTypes | XmlJavaTypeAdapters => {
+                    return Some(vec![runtime, target(&["PACKAGE"])]);
+                }
+                XmlSchemaType => {
+                    return Some(vec![runtime, target(&["FIELD", "METHOD", "PACKAGE"])]);
+                }
+                XmlJavaTypeAdapter => {
+                    return Some(vec![
+                        runtime,
+                        target(&["PACKAGE", "FIELD", "METHOD", "TYPE", "PARAMETER"]),
+                    ]);
                 }
                 TransactionScoped => {
                     return Some(vec![

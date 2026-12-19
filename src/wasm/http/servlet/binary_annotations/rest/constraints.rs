@@ -15,10 +15,10 @@ pub(super) fn ancestors(
             .cloned()
             .collect::<Vec<_>>()
     };
-    let mut pending = parents(class);
+    let mut pending = std::collections::VecDeque::from(parents(class));
     let mut seen = BTreeSet::from([class.name.clone()]);
     let mut result = Vec::new();
-    while let Some(name) = pending.pop() {
+    while let Some(name) = pending.pop_front() {
         if name == "java/lang/Object" || !seen.insert(name.clone()) {
             continue;
         }
@@ -27,6 +27,9 @@ pub(super) fn ancestors(
             result.push(parent);
         }
     }
+    // REST method lookup prefers superclass declarations over interfaces.
+    // Keep breadth-first order within each group.
+    result.sort_by_key(|owner| owner.access & INTERFACE != 0);
     Ok(result)
 }
 
@@ -84,6 +87,7 @@ fn arguments(method: &Method) -> &str {
 
 pub(super) fn method(
     class: &ClassFile,
+    declaring: &ClassFile,
     endpoint: &Method,
     ancestors: &[ClassFile],
     result: bool,
@@ -94,15 +98,7 @@ pub(super) fn method(
     // An erased generic interface and a covariant return can have a
     // different descriptor from the method called by the generated servlet.
     let mut signatures = BTreeSet::from([arguments(endpoint)]);
-    for bridge in &class.methods {
-        if bridge.name == endpoint.name
-            && class
-                .bridge_target(bridge)
-                .is_some_and(|m| m.descriptor == endpoint.descriptor)
-        {
-            signatures.insert(arguments(bridge));
-        }
-    }
+    signatures.extend(bridges(declaring, endpoint).map(arguments));
     for owner in std::iter::once(class).chain(ancestors) {
         for m in &owner.methods {
             if m.name != endpoint.name

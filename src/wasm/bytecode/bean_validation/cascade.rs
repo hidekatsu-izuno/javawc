@@ -375,3 +375,26 @@ fn groups<R: Read + Seek>(
     c.extend([W::I32LtU, W::BrIf(0), W::End, W::LocalGet(TEMP), W::End]);
     Ok(())
 }
+
+// TraversableResolver receives the path to the owning bean, excluding the
+// property under consideration. At the root that path has an unnamed node.
+pub(super) fn parent_path<R: Read + Seek>(l: &mut Linker<R>, c: &mut Code) {
+    c.extend([
+        W::LocalGet(FRAME),
+        W::RefIsNull,
+        W::If(BlockType::Result(PAYLOAD)),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::Call(concat::word("", l)),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::RefNull(NULL_REF),
+        W::I32Const(2),
+        W::I32Const(0),
+        W::StructNew(l.builtin_instance(B(BeanPath))),
+        W::Else,
+    ]);
+    field(l.builtin_instance(B(Frame)), PREFIX, FRAME, c);
+    c.push(W::End);
+}

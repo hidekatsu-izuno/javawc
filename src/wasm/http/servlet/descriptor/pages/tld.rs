@@ -18,6 +18,7 @@ pub(super) struct Catalog {
     used: BTreeMap<String, (bool, bool)>,
     resolved: BTreeMap<String, (bool, bool)>,
     pub(super) classic: BTreeSet<String>,
+    pub(super) id_consumers: BTreeSet<String>,
     functions: Vec<BTreeMap<String, Definition>>,
 }
 
@@ -378,7 +379,26 @@ impl Catalog {
                     if !seen.insert(name.clone()) {
                         continue;
                     }
-                    match name.strip_prefix("jakarta/servlet/jsp/tagext/") {
+                    if matches!(
+                        name.as_str(),
+                        "jakarta/servlet/jsp/jstl/core/LoopTagSupport"
+                            | "javax/servlet/jsp/jstl/core/LoopTagSupport"
+                            | "jakarta/servlet/jsp/jstl/core/ConditionalTagSupport"
+                            | "javax/servlet/jsp/jstl/core/ConditionalTagSupport"
+                            | "jakarta/servlet/jsp/jstl/core/LoopTag"
+                            | "javax/servlet/jsp/jstl/core/LoopTag"
+                    ) {
+                        classic = true;
+                        continue;
+                    }
+                    match name
+                        .strip_prefix("jakarta/servlet/jsp/tagext/")
+                        .or_else(|| name.strip_prefix("javax/servlet/jsp/tagext/"))
+                    {
+                        Some("JspIdConsumer") => {
+                            self.id_consumers.insert(handler.clone());
+                            continue;
+                        }
                         Some("SimpleTag" | "SimpleTagSupport") => {
                             simple = true;
                             continue;

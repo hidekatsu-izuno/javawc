@@ -348,7 +348,7 @@ elif [[ ${1:-} == --dynamic-security || ${1:-} == --legacy-security ]]; then
 elif [[ ${1:-} == --declare-roles || ${1:-} == --legacy-roles ]]; then
     javac --release 17 -cp "$tomcat:$annotations" -d "$work/app/WEB-INF/classes" tests/fixtures/ServletDeclareRolesProbe.java
     cp tests/fixtures/ServletDeclareRolesProbe.web.xml "$work/app/WEB-INF/web.xml"
-elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el ]]; then
+elif [[ ${1:-} == --jsp-pages || ${1:-} == --jsp-tags || ${1:-} == --jsp-only || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
     jasper=${JAVAWC_JASPER:-$repo/org/apache/tomcat/embed/tomcat-embed-jasper/11.0.27/tomcat-embed-jasper-11.0.27.jar}
     ecj=${JAVAWC_ECJ:-$repo/org/eclipse/jdt/ecj/3.46.100/ecj-3.46.100.jar}
     el="$repo/org/apache/tomcat/embed/tomcat-embed-el/11.0.27/tomcat-embed-el-11.0.27.jar"
@@ -453,6 +453,26 @@ XML
   <servlet><servlet-name>objects</servlet-name><servlet-class>ServletPageObjects</servlet-class></servlet>
   <servlet-mapping><servlet-name>objects</servlet-name><url-pattern>/objects</url-pattern></servlet-mapping>
 XML
+    fi
+    if [[ $1 == --jsp-jstl-api ]]; then
+        api=${JAVAWC_TAGS_API:-$repo/jakarta/servlet/jsp/jstl/jakarta.servlet.jsp.jstl-api/3.0.2/jakarta.servlet.jsp.jstl-api-3.0.2.jar}
+        # Only Tomcat and javac receive the API. The WAR contains user tags.
+        annotations="$annotations:$api"
+        javac --release 17 -encoding UTF-8 -cp "$tomcat:$api:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/JstlConfigProbe.java tests/fixtures/JstlLocaleProbe.java
+        cp tests/fixtures/jstlLocale.properties "$work/app/WEB-INF/classes/"
+        cat >>"$work/app/WEB-INF/web.xml" <<'XML'
+  <context-param><param-name>fixture.jstl.config</param-name><param-value>default-value</param-value></context-param>
+XML
+        cat >"$work/app/WEB-INF/jstl-api.tld" <<'XML'
+<taglib xmlns="https://jakarta.ee/xml/ns/jakartaee" version="3.0">
+  <tlib-version>1.0</tlib-version><short-name>app</short-name><uri>urn:javawc:jstl-api</uri>
+  <tag><name>config</name><tag-class>fixture.JstlConfigProbe</tag-class><body-content>empty</body-content></tag>
+  <tag><name>locale</name><tag-class>fixture.JstlLocaleProbe</tag-class><body-content>empty</body-content></tag>
+</taglib>
+XML
+        cat >"$work/app/jstlApi.jsp" <<'JSP'
+<%@ page contentType="text/plain;charset=UTF-8" %><%@ taglib prefix="app" uri="urn:javawc:jstl-api" %><app:config/>|<app:locale/>
+JSP
     fi
     if [[ $1 == --jsp-el ]]; then
         javac --release 17 -encoding UTF-8 -cp "$tomcat:$jasper:$el" -d "$work/app/WEB-INF/classes" tests/fixtures/PageElTag.java tests/fixtures/PageBean.java tests/fixtures/JspFactoryServlet.java
@@ -563,7 +583,7 @@ compare_war() {
     if [[ ${1:-} == --legacy-roles ]]; then flags+=(--no-javax-to-jakarta); fi
     local started=$SECONDS
     "$cli" compile "${flags[@]}" "$war" -o "$work/app.wasm"
-    if [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el ]]; then
+    if [[ ${1:-} == --jsp-tags || ${1:-} == --jsp-el || ${1:-} == --jsp-jstl-api ]]; then
         printf 'JSP core Wasm %s bytes, compilation %ss\n' "$(wc -c <"$work/app.wasm")" "$((SECONDS - started))"
     fi
     if [[ ${1:-} == --dynamic-servlets || ${1:-} == --legacy-servlets ]]; then

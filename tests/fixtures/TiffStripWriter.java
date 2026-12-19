@@ -83,6 +83,20 @@ public class TiffStripWriter {
             } finally {
                 writer.dispose();
             }
+            if (name.equals("TileDeflate")) {
+                // Break only the first tile. Header and last tile must remain readable.
+                var reader = ImageIO.getImageReadersByFormatName("TIFF").next();
+                File original = new File(name + ".tif");
+                try (var in = ImageIO.createImageInputStream(original)) {
+                    reader.setInput(in);
+                    var dir = TIFFDirectory.createFromMetadata(reader.getImageMetadata(0));
+                    byte[] bytes = java.nio.file.Files.readAllBytes(original.toPath());
+                    bytes[dir.getTIFFField(324).getAsInt(0)] = 0;
+                    java.nio.file.Files.write(new File("Damaged.tif").toPath(), bytes);
+                } finally {
+                    reader.dispose();
+                }
+            }
             if (tables) {
                 var reader = ImageIO.getImageReadersByFormatName("TIFF").next();
                 try (var in = ImageIO.createImageInputStream(new File(name + ".tif"))) {

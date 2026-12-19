@@ -63,7 +63,10 @@ pub(super) fn lexical<R: Read + Seek>(
 ) -> Result<Vec<ValType>> {
     let ty = l.builtin_instance(member);
     let mut locals = vec![];
-    if name == "toRealPath" && member == MEMBER {
+    if name == "toRealPath" {
+        if member == jrt::PATH_TYPE {
+            return jrt::real_path(l, c);
+        }
         nonnull(1, l, c);
         c.extend([
             W::LocalGet(0),
@@ -190,21 +193,13 @@ pub(super) fn uri<R: Read + Seek>(
         W::LocalTee(2),
         W::Call(concat::word("jar", l)),
     ]);
-    // Build the whole opaque scheme-specific part in one step. In Java 8
-    // the file URI is already escaped and the outer URI quotes it again.
-    let legacy = l.classes.target_release() == 8;
-    if !legacy {
-        c.push(W::Call(concat::word("file:", l)));
-    }
+    // Quote the decoded archive and entry together, even on Java 8.
+    // Quoting an already escaped archive would turn a space into "%2520".
+    c.push(W::Call(concat::word("file:", l)));
     field(l.builtin_instance(FILE), SOURCE, 1, c);
-    let source = if legacy {
-        "toString"
-    } else {
-        "getSchemeSpecificPart"
-    };
     c.extend([
         W::Call(virtual_call(PATH, "toUri", "()Ljava/net/URI;", l)?),
-        W::Call(virtual_call(URI, source, STRING, l)?),
+        W::Call(virtual_call(URI, "getSchemeSpecificPart", STRING, l)?),
         W::Call(concat::word("!", l)),
         W::LocalGet(0),
         W::Call(virtual_call(PATH, "toAbsolutePath", TO_PATH, l)?),
@@ -241,7 +236,7 @@ pub(super) fn uri<R: Read + Seek>(
         ]);
     }
     c.extend([
-        W::Call(l.concatenate_strings(if legacy { 3 } else { 4 })),
+        W::Call(l.concatenate_strings(4)),
         W::RefNull(NULL_REF),
         W::Call(new),
         W::LocalGet(2),
@@ -297,17 +292,23 @@ pub(super) fn same<R: Read + Seek>(
         W::End,
     ]);
     for arg in [1, 2] {
-        c.extend([
-            W::LocalGet(arg),
-            W::I32Const(0),
-            W::ArrayNewDefault(l.classes.load("[Ljava/nio/file/LinkOption;")?),
-            W::Call(virtual_call(
-                PATH,
-                "toRealPath",
-                "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;",
-                l,
-            )?),
-        ]);
+        c.push(W::LocalGet(arg));
+        if member == jrt::PATH_TYPE {
+            // The package link is a distinct node, but its children resolve
+            // to the corresponding module entries.
+            super::super::super::access::nofollow(l, c)?;
+        } else {
+            c.extend([
+                W::I32Const(0),
+                W::ArrayNewDefault(l.classes.load("[Ljava/nio/file/LinkOption;")?),
+            ]);
+        }
+        c.extend([W::Call(virtual_call(
+            PATH,
+            "toRealPath",
+            "([Ljava/nio/file/LinkOption;)Ljava/nio/file/Path;",
+            l,
+        )?)]);
     }
     c.push(W::Call(equals));
     Ok(vec![])

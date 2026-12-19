@@ -419,11 +419,13 @@ pub(super) fn provider_labels<R: Read + Seek>(
         W::If(BlockType::Empty),
     ]);
     let npe = linker.exception(Builtin::NullPointerException);
+    // For parsing, use the JDK 21 cause message on every profile.
+    // Formatting still follows the selected JDK's diagnostics.
     let release = linker.classes.target_release();
-    if release <= 11 {
+    if !parsing && release <= 11 {
         code.extend(exceptions::throw_new(npe));
     } else {
-        let request = if release == 17 {
+        let request = if !parsing && release == 17 {
             "<parameter1>"
         } else {
             "requestID"

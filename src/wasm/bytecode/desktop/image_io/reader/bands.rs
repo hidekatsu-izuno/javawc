@@ -1,7 +1,7 @@
 //! Extend reader options for band selection and existing TIFF and BMP destinations.
 //! The final two slots describe a translated destination raster.
 use super::*;
-use crate::wasm::archive_runtime::image_storage::BAND_OPTIONS;
+use crate::wasm::archive_runtime::image_storage::{BAND_OPTIONS, BMP_LAYOUT, BMP_LAYOUT_REQUEST};
 
 pub(super) fn arguments<R: Read + Seek>(
     class: u32,
@@ -84,18 +84,20 @@ pub(super) fn arguments<R: Read + Seek>(
     ]);
     // Distinguish the extended prefix from older abbreviated JPEG streams
     // whose table byte count occupies slot 14.
-    field(class, 12, 0, b);
-    b.extend([
-        literal("jpeg", l),
-        W::Call(l.string_equals()),
-        W::If(BlockType::Empty),
-        W::LocalGet(4),
-        cast(array),
-        W::I32Const(14),
-        W::I32Const(-1),
-        W::ArraySet(array),
-        W::End,
-    ]);
+    for (format, marker) in [("jpeg", -1), ("bmp", BMP_LAYOUT_REQUEST)] {
+        field(class, 12, 0, b);
+        b.extend([
+            literal(format, l),
+            W::Call(l.string_equals()),
+            W::If(BlockType::Empty),
+            W::LocalGet(4),
+            cast(array),
+            W::I32Const(14),
+            W::I32Const(marker),
+            W::ArraySet(array),
+            W::End,
+        ]);
+    }
     for (field_index, slot) in [(5, 16), (10, 21)] {
         field(param, field_index, 2, b);
         b.extend([
@@ -162,6 +164,80 @@ pub(super) fn arguments<R: Read + Seek>(
         W::LocalGet(5),
         W::End,
         cast(array),
+    ]);
+    Ok(())
+}
+
+// Both ImageIO.read and ImageReader.read expose TIFF RGB(A) byte order
+// through the sample model while retaining the usual packed pixel cells.
+pub(in crate::wasm::bytecode::desktop::image_io) fn new_image<R: Read + Seek>(
+    [width, height, kind, pixels, table, result]: [u32; 6],
+    l: &mut Linker<R>,
+    b: &mut Vec<W<'static>>,
+) -> Result<()> {
+    use crate::wasm::archive_runtime::image_storage::TIFF_LAYOUT;
+    let raster = l.classes.load_builtin(Builtin::Desktop(Raster));
+    let storage = [
+        W::I32Const(5),
+        W::LocalGet(kind),
+        W::I32Const(!TIFF_LAYOUT),
+        W::I32And,
+        W::LocalGet(kind),
+        W::I32Const(BMP_LAYOUT),
+        W::I32And,
+        W::Select,
+    ];
+    b.extend([W::LocalGet(width), W::LocalGet(height)]);
+    b.extend(storage.clone());
+    b.extend([
+        W::LocalGet(pixels),
+        W::LocalGet(width),
+        W::I32Const(0),
+        W::RefNull(NULL_REF),
+    ]);
+    image::color_model::indexed::from_table(kind, table, l, b);
+    b.extend([
+        W::StructNew(l.builtin_instance(IMAGE)),
+        W::LocalSet(result),
+        W::LocalGet(kind),
+        W::I32Const(BMP_LAYOUT | TIFF_LAYOUT),
+        W::I32And,
+        W::If(BlockType::Empty),
+        W::LocalGet(result),
+        W::Call(virtual_call(
+            IMAGE,
+            "getRaster",
+            "()Ljava/awt/image/WritableRaster;",
+            l,
+        )?),
+        cast(raster),
+        W::LocalGet(width),
+        W::LocalGet(height),
+    ]);
+    b.extend(storage);
+    b.extend([
+        W::LocalGet(kind),
+        W::I32Const(TIFF_LAYOUT),
+        W::I32And,
+        W::If(BlockType::Result(INT)),
+        W::I32Const(0x00020100),
+        W::I32Const(0x03020100),
+        W::LocalGet(kind),
+        W::I32Const(TIFF_LAYOUT | 5),
+        W::I32Eq,
+        W::Select,
+        W::Else,
+        W::LocalGet(kind),
+        W::I32Const(BMP_LAYOUT - 1),
+        W::I32And,
+        W::End,
+        W::StructNew(l.builtin_instance(Builtin::Desktop(PixelInterleavedSampleModel))),
+        W::StructSet {
+            struct_type_index: raster,
+            field_index: image::raster::model::MODEL,
+        },
+        W::End,
+        W::LocalGet(result),
     ]);
     Ok(())
 }

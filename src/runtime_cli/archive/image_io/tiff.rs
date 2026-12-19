@@ -241,16 +241,24 @@ pub(super) enum Decoded {
     Samples(gray_png::Samples),
 }
 
-pub(super) fn decode(data: &[u8], offset: usize) -> Option<Decoded> {
-    decode_for(data, offset, None)
+#[cfg(test)]
+fn decode(data: &[u8], offset: usize) -> Option<Decoded> {
+    decode_for(data, offset, None, true, None)
+}
+
+pub(super) enum Window {
+    Blocks([std::ops::Range<usize>; 2]),
+    Prototype,
 }
 
 // TIFF copies the source raster into a supplied image, including associated
-// alpha and palette indices. Only new images require palette expansion.
+// alpha and palette indices. New images also take the source color map.
 pub(super) fn decode_for(
     data: &[u8],
     offset: usize,
     destination: Option<(i32, i32)>,
+    custom: bool,
+    window: Option<Window>,
 ) -> Option<Decoded> {
     let d = directory(data, offset)?;
     let w = d.scalar(256, 0)? as i32;
@@ -368,7 +376,26 @@ pub(super) fn decode_for(
     {
         return None;
     }
-    let (width, height) = (w as usize, h as usize);
+    // Keep directory indexing in the original grid, but allocate only
+    // the block-aligned rectangle containing the requested samples.
+    let prototype = matches!(window, Some(Window::Prototype));
+    let [xs, ys] = match window {
+        Some(Window::Blocks(bounds)) => bounds,
+        Some(Window::Prototype) => [0..1, 0..1],
+        None => [0..w as usize, 0..h as usize],
+    };
+    if xs.is_empty()
+        || ys.is_empty()
+        || xs.end > w as usize
+        || ys.end > h as usize
+        || xs.start % block_width != 0
+        || ys.start % rows != 0
+        || (!prototype && ys.end != h as usize && ys.end % rows != 0)
+    {
+        return None;
+    }
+    let (width, height) = (xs.len(), ys.len());
+    let (w, h) = (width as i32, height as i32);
     let offsets = d.values(offset_tag, blocks, 0)?;
     let sizes = d.values(size_tag, blocks, 0)?;
     if offsets.len() != blocks || sizes.len() != blocks {
@@ -382,8 +409,8 @@ pub(super) fn decode_for(
     };
     let mut jpeg = Vec::new();
     let gray = channels == 1 && palette.is_empty();
-    // New images can retain a standard palette. Existing images own their
-    // palette, so the transfer path handles sample scaling for them.
+    // Existing images own their palette. The transfer path scales the samples.
+    let mut colors = Vec::new();
     let binary = destination.is_none() && bits == 1 && matches!(photo, 0 | 1);
     let palette_kind = if destination.is_some() || photo != 3 {
         None
@@ -394,20 +421,26 @@ pub(super) fn decode_for(
             .all(|(entry, rgb)| &entry[..3] == rgb)
     {
         Some(13)
-    } else if palette
-        .iter()
-        .enumerate()
-        .all(|(i, entry)| entry[..3] == [(255 * i / (palette.len() - 1)) as u8; 3])
-    {
-        Some(match bits {
+    } else {
+        let gray_ramp = palette
+            .iter()
+            .enumerate()
+            .all(|(i, entry)| entry[..3] == [(255 * i / (palette.len() - 1)) as u8; 3]);
+        if !gray_ramp && custom {
+            colors.extend(
+                palette
+                    .iter()
+                    .map(|&[r, g, b, a]| i32::from_be_bytes([a, r, g, b])),
+            );
+        }
+        (gray_ramp || custom).then_some(match bits {
             1 => 12,
             2 => GRAY2,
             4 => GRAY4,
+            8 if !gray_ramp => 13,
             8 => GRAY_INDEXED,
             _ => return None,
         })
-    } else {
-        None
     };
     let indexed = palette_kind.is_some();
     let packed = binary || (indexed && bits < 8);
@@ -425,10 +458,20 @@ pub(super) fn decode_for(
     };
     let mut rgba = vec![0; row_bytes * height];
     let stride = (block_width * channels * bits).div_ceil(8);
-    for (i, (offset, size)) in offsets.zip(sizes).enumerate() {
-        let input = data.get(offset as usize..)?.get(..size as usize)?;
+    let first = ys.start / rows * columns + xs.start / block_width;
+    let end = if prototype {
+        0
+    } else {
+        (ys.end - 1) / rows * columns + xs.end.div_ceil(block_width)
+    };
+    for (i, (offset, size)) in offsets.zip(sizes).enumerate().take(end).skip(first) {
         let x = (i % columns) * block_width;
         let y = (i / columns) * rows;
+        if !xs.contains(&x) {
+            continue;
+        }
+        let input = data.get(offset as usize..)?.get(..size as usize)?;
+        let (x, y) = (x - xs.start, y - ys.start);
         let visible_rows = rows.min(height - y);
         let visible_width = block_width.min(width - x);
         // Edge tiles include padding, while the last strip ends at image height.
@@ -581,9 +624,9 @@ pub(super) fn decode_for(
         } else {
             10
         };
-        return Some(Decoded::Samples(gray_png::Samples::single(
-            w, h, kind, rgba,
-        )));
+        let mut samples = gray_png::Samples::single(w, h, kind, rgba);
+        samples.colors = colors;
+        return Some(Decoded::Samples(samples));
     }
     let info = ImageInfo::new(
         w,

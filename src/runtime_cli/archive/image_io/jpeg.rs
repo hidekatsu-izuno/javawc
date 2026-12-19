@@ -153,9 +153,75 @@ pub(super) fn restore(input: &[u8], tables: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+use jpeg_decoder::{ColorTransform, Decoder, PixelFormat};
+
+fn triples(bytes: &[u8], width: i32, height: i32, transform: ColorTransform) -> Option<Vec<u8>> {
+    if !valid_size(width, height) {
+        return None;
+    }
+    let n = width as usize * height as usize;
+    let mut decoder = Decoder::new(bytes);
+    decoder.set_max_decoding_buffer_size(n * 3);
+    decoder.set_color_transform(transform);
+    decoder.read_info().ok()?;
+    let info = decoder.info()?;
+    if info.pixel_format != PixelFormat::RGB24
+        || (i32::from(info.width), i32::from(info.height)) != (width, height)
+    {
+        return None;
+    }
+    let pixels = decoder.decode().ok()?;
+    if pixels.len() != n * 3 {
+        return None;
+    }
+    Some(pixels)
+}
+
+// Keep Y before clipping in RGB conversion. Compact in place without
+// allocating another full-size raster.
+pub(super) fn luma(bytes: &[u8], width: i32, height: i32) -> Option<gray_png::Samples> {
+    let mut pixels = triples(bytes, width, height, ColorTransform::RGB)?;
+    let n = pixels.len() / 3;
+    for i in 0..n {
+        pixels[i] = pixels[3 * i];
+    }
+    pixels.truncate(n);
+    Some(gray_png::Samples::single(width, height, 10, pixels))
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Frame {
+    pub channels: usize,
+    pub rgb: bool,
+    override_transform: Option<ColorTransform>,
+}
+
+impl Frame {
+    pub fn decode(self, bytes: &[u8], width: i32, height: i32) -> Option<Image> {
+        let Some(transform) = self.override_transform else {
+            return decode_image(bytes).ok();
+        };
+        let mut data = triples(bytes, width, height, transform)?;
+        let count = data.len() / 3;
+        data.resize(count * 4, 255);
+        for i in (0..count).rev() {
+            data.copy_within(i * 3..i * 3 + 3, i * 4);
+            data[i * 4 + 3] = 255;
+        }
+        let info = ImageInfo::new(width, height, ColorType::Rgba8888, AlphaType::Opaque);
+        Image::from_raster_data_owned(info, data, width as usize * 4)
+    }
+}
+
+pub(super) fn components(bytes: &[u8]) -> Option<usize> {
+    frame(bytes).map(|frame| frame.channels)
+}
+
 // Inspect the first frame header only. Skip APP segments by length so
 // embedded thumbnails do not override the main image's component count.
-pub(super) fn components(bytes: &[u8]) -> Option<usize> {
+pub(super) fn frame(bytes: &[u8]) -> Option<Frame> {
+    let mut jfif = false;
+    let mut adobe = None;
     let mut data = bytes.strip_prefix(&[0xff, 0xd8])?;
     loop {
         data = data.strip_prefix(&[0xff])?;
@@ -171,9 +237,34 @@ pub(super) fn components(bytes: &[u8]) -> Option<usize> {
             return None;
         }
         let segment = rest.get(..len)?;
+        if marker == 0xe0 && segment[2..].starts_with(b"JFIF\0") {
+            jfif = true;
+        }
+        if marker == 0xee && len >= 14 && segment[2..].starts_with(b"Adobe") {
+            adobe = Some(segment[13]);
+        }
         if matches!(marker,0xc0..=0xc3|0xc5..=0xc7|0xc9..=0xcb|0xcd..=0xcf) {
             let count = usize::from(*segment.get(7)?);
-            return (len >= 8 + count * 3).then_some(count);
+            if len < 8 + count * 3 {
+                return None;
+            }
+            // OpenJDK gives JFIF and Adobe APP14 precedence over component
+            // identifiers. jpeg-decoder prefers the identifiers R,G,B or 1,2,3.
+            let mut frame = Frame {
+                channels: count,
+                rgb: false,
+                override_transform: None,
+            };
+            if count == 3 {
+                let ids = [segment[8], segment[11], segment[14]];
+                frame.rgb = !jfif && adobe.map_or(ids == *b"RGB", |value| value == 0);
+                frame.override_transform = match (ids, frame.rgb) {
+                    ([1, 2, 3], true) => Some(ColorTransform::RGB),
+                    ([b'R', b'G', b'B'], false) => Some(ColorTransform::YCbCr),
+                    _ => None,
+                };
+            }
+            return Some(frame);
         }
         data = &rest[len..];
     }

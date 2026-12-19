@@ -26,6 +26,8 @@ use crate::{
 
 use super::{Class, ID, PARSED, cached, factory, set_of};
 
+mod text;
+
 const NAME: u32 = 0;
 const FLAGS: u32 = 1;
 const VERSION: u32 = 2;
@@ -69,7 +71,7 @@ impl ModifierClass {
         }
     }
 
-    fn masks(self) -> &'static [u16] {
+    pub(super) fn masks(self) -> &'static [u16] {
         match self {
             Self::Module => &[
                 super::OPEN as u16,
@@ -85,6 +87,7 @@ impl ModifierClass {
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::bytecode) enum DirectiveMethod {
+    Builder(super::builder::Op),
     Name,
     RawVersion,
     Version,
@@ -97,6 +100,8 @@ pub(in crate::wasm::bytecode) enum DirectiveMethod {
     CompareBridge,
     Equals,
     Hash,
+    DescriptorValue(bool),
+    Text(bool),
 }
 
 use DirectiveKind::{Exports, Opens, Provides, Requires};
@@ -104,6 +109,10 @@ use DirectiveKind::{Exports, Opens, Provides, Requires};
 impl DirectiveMethod {
     runtime_methods! {
         [pub(super) fn] class, name, descriptor => Self;
+        (Class::ModuleDescriptor, "toNameAndVersion", "()Ljava/lang/String;") => Self::Text(true),
+        (Class::ModuleDescriptor | Class::ModuleDirective(_), "toString", "()Ljava/lang/String;") => Self::Text(false),
+        (Class::ModuleDescriptor, "equals", "(Ljava/lang/Object;)Z") => Self::DescriptorValue(true),
+        (Class::ModuleDescriptor, "hashCode", "()I") => Self::DescriptorValue(false),
         (Class::ModuleDirective(Requires), "name", "()Ljava/lang/String;") => Self::Name,
         (Class::ModuleDirective(Requires), "rawCompiledVersion", "()Ljava/util/Optional;") => Self::RawVersion,
         (Class::ModuleDirective(Requires), "compiledVersion", "()Ljava/util/Optional;") => Self::Version,
@@ -137,6 +146,7 @@ impl DirectiveMethod {
 
     pub fn flags(self) -> u16 {
         match self {
+            Self::Builder(op) => op.flags(),
             Self::ModifierValues(..) => STATIC,
             Self::CompareBridge => BRIDGE | SYNTHETIC,
             _ => 0,
@@ -213,26 +223,10 @@ impl DirectiveMethod {
                 }
                 return Ok(locals);
             }
-            Self::Hash => {
-                field(class, NAME, 0, code);
-                code.extend([
-                    W::Call(virtual_call(Builtin::String, "hashCode", "()I", linker)?),
-                    W::I32Const(31),
-                    W::I32Mul,
-                ]);
-                field(class, FLAGS, 0, code);
-                code.extend([W::I32Add, W::I32Const(31), W::I32Mul]);
-                members_array(class, linker, code)?;
-                code.extend([
-                    W::Call(factory(
-                        Builtin::Streams(streams::Class::Arrays),
-                        "hashCode",
-                        "([Ljava/lang/Object;)I",
-                        linker,
-                    )?),
-                    W::I32Add,
-                ]);
-            }
+            Self::Hash => hash_directive(class, linker, code)?,
+            Self::Text(short) => return text::emit(class, short, linker, code),
+            Self::DescriptorValue(equals) => return descriptor_value(class, equals, linker, code),
+            Self::Builder(op) => return op.emit(class, linker, code),
             Self::ModifierValues(..) => unreachable!(),
         }
         Ok(Vec::new())
@@ -494,4 +488,189 @@ fn emit_directive<R: Read + Seek>(
         W::StructNew(class),
     ]);
     Ok(())
+}
+
+// Hash modifier names, not enum identities, so a descriptor has a stable
+// hash even when the declaring class is loaded by another runtime.
+fn mods_hash(kind: ModifierClass, class: u32, slot: u32, c: &mut Vec<W<'static>>) {
+    c.push(W::I32Const(0));
+    for (name, mask) in kind.names().iter().zip(kind.masks()) {
+        let hash = name
+            .encode_utf16()
+            .fold(0i32, |h, ch| h.wrapping_mul(31).wrapping_add(i32::from(ch)));
+        field(class, slot, 0, c);
+        c.extend([
+            W::I32Const(i32::from(*mask)),
+            W::I32And,
+            W::I32Eqz,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+            W::I32Const(hash),
+            W::End,
+            W::I32Add,
+        ]);
+    }
+}
+fn mix(c: &mut Vec<W<'static>>) {
+    c.extend([W::I32Const(43), W::I32Mul]);
+}
+fn hash_directive<R: Read + Seek>(
+    class: u32,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<()> {
+    let Some(Builtin::Language(Class::ModuleDirective(kind))) = l.classes.builtin(class) else {
+        unreachable!()
+    };
+    let str_hash = virtual_call(Builtin::String, "hashCode", "()I", l)?;
+    if matches!(kind, Exports | Opens) {
+        mods_hash(
+            if kind == Exports {
+                ModifierClass::Exports
+            } else {
+                ModifierClass::Opens
+            },
+            class,
+            FLAGS,
+            c,
+        );
+        mix(c);
+    }
+    field(class, NAME, 0, c);
+    c.push(W::Call(str_hash));
+    if matches!(kind, Exports | Opens) {
+        c.push(W::I32Add);
+    }
+    mix(c);
+    if kind == Requires {
+        mods_hash(ModifierClass::Requires, class, FLAGS, c);
+        c.push(W::I32Add);
+        field(class, VERSION, 0, c);
+        c.extend([
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(1),
+            W::Else,
+            W::I32Const(43),
+            W::End,
+            W::I32Mul,
+        ]);
+        field(class, VERSION, 0, c);
+        c.extend([
+            W::RefIsNull,
+            W::If(BlockType::Result(ValType::I32)),
+            W::I32Const(0),
+            W::Else,
+        ]);
+        field(class, VERSION, 0, c);
+        c.extend([W::Call(str_hash), W::End, W::I32Add]);
+    } else {
+        let (name, desc) = if kind == Provides {
+            ("providers", "()Ljava/util/List;")
+        } else {
+            ("targets", "()Ljava/util/Set;")
+        };
+        c.extend([
+            W::LocalGet(0),
+            W::Call(virtual_call(
+                Builtin::Language(Class::ModuleDirective(kind)),
+                name,
+                desc,
+                l,
+            )?),
+            W::Call(virtual_call(
+                Builtin::Collections(collections::Class::Collection),
+                "hashCode",
+                "()I",
+                l,
+            )?),
+            W::I32Add,
+        ]);
+    }
+    Ok(())
+}
+
+fn descriptor_value<R: Read + Seek>(
+    class: u32,
+    equals: bool,
+    l: &mut Linker<R>,
+    c: &mut Vec<W<'static>>,
+) -> Result<Vec<ValType>> {
+    let descriptor = Builtin::Language(Class::ModuleDescriptor);
+    let set = Builtin::Collections(collections::Class::Set);
+    let optional = Builtin::Http(http::Class::Optional);
+    if equals {
+        super::version::check_other(class, true, l, c);
+        for local in 0..2 {
+            field(class, super::FLAGS, local, c);
+        }
+        c.push(W::I32Eq);
+    }
+    for (name, owner, signature) in [
+        ("name", Builtin::String, "()Ljava/lang/String;"),
+        ("requires", set, "()Ljava/util/Set;"),
+        ("packages", set, "()Ljava/util/Set;"),
+        ("exports", set, "()Ljava/util/Set;"),
+        ("opens", set, "()Ljava/util/Set;"),
+        ("uses", set, "()Ljava/util/Set;"),
+        ("provides", set, "()Ljava/util/Set;"),
+        ("version", optional, "()Ljava/util/Optional;"),
+        ("rawVersion", optional, "()Ljava/util/Optional;"),
+        ("mainClass", optional, "()Ljava/util/Optional;"),
+    ] {
+        let get = virtual_call(descriptor, name, signature, l)?;
+        if equals {
+            c.extend([
+                W::LocalGet(0),
+                W::Call(get),
+                W::LocalGet(1),
+                W::Call(get),
+                W::Call(virtual_call(owner, "equals", "(Ljava/lang/Object;)Z", l)?),
+                W::I32And,
+            ]);
+        } else {
+            if name != "name" {
+                mix(c);
+            }
+            if name == "rawVersion" {
+                // A parsed version occupies the version slot and has no separate raw hash.
+                let ver = virtual_call(descriptor, "version", "()Ljava/util/Optional;", l)?;
+                c.extend([
+                    W::LocalGet(0),
+                    W::Call(ver),
+                    W::Call(virtual_call(optional, "isPresent", "()Z", l)?),
+                    W::If(BlockType::Result(ValType::I32)),
+                    W::I32Const(0),
+                    W::Else,
+                ]);
+            }
+            c.extend([
+                W::LocalGet(0),
+                W::Call(get),
+                W::Call(virtual_call(owner, "hashCode", "()I", l)?),
+            ]);
+            if name == "rawVersion" {
+                c.push(W::End);
+            }
+            if name == "name" {
+                mix(c);
+                mods_hash(ModifierClass::Module, class, super::FLAGS, c);
+            }
+            c.push(W::I32Add);
+        }
+    }
+    if equals {
+        return Ok(vec![]);
+    }
+    c.extend([
+        W::LocalTee(1),
+        W::I32Eqz,
+        W::If(BlockType::Result(ValType::I32)),
+        W::I32Const(-1),
+        W::Else,
+        W::LocalGet(1),
+        W::End,
+    ]);
+    Ok(vec![ValType::I32])
 }

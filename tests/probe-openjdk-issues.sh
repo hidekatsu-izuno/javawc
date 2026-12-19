@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-javac --release 8 -Xlint:-options -d "$work" tests/fixtures/{ValidationBundleCache,OpenJdkXsltIssues,XmlValidationIdProbe,XmlValidationStaxProbe,XmlTransformStaxProbe,XmlLiteralStylesheetProbe,OpenJdkImageIssues,ImageBmpBandsProbe,ImageBmpRasterProbe,ImageJpegBandsProbe}.java
+javac --release 8 -Xlint:-options -d "$work" tests/fixtures/{ValidationBundleCache,OpenJdkXsltIssues,XmlValidationIdProbe,XmlValidationStaxProbe,XmlTransformStaxProbe,XmlLiteralStylesheetProbe,OpenJdkImageIssues,ImageBmpBandsProbe,ImageBmpDestinationProbe,ImageBmpRasterProbe,ImageJpegBandsProbe}.java
 javac --release 11 -d "$work" tests/fixtures/OpenJdkTiffIssues.java
 cp tests/fixtures/ValidationScriptProbe/ValidationMessages*.properties "$work/"
 if (( $# == 0 )); then set -- "${JAVAWC_REFERENCE_JAVA:-java}"; fi
@@ -19,6 +19,7 @@ for java in "$@"; do
     "$java" -Djava.awt.headless=true -cp "$work" OpenJdkImageIssues
     "$java" -Djava.awt.headless=true -cp "$work" ImageBmpBandsProbe diagnostic |
         grep -E '^write [145] false \[0, 1, 2\] |^read 2 (\[3\]/\[0\]|\[0\]/\[3\]|\[0\]/null) '
+    "$java" -Djava.awt.headless=true -cp "$work" ImageBmpDestinationProbe
     "$java" -Djava.awt.headless=true -cp "$work" ImageBmpRasterProbe rle-diagnostic
     "$java" -Djava.awt.headless=true -cp "$work" ImageJpegBandsProbe two-band-diagnostic
     if (( version >= 11 )); then

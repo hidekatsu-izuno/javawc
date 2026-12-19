@@ -6,7 +6,35 @@ import java.nio.file.attribute.*;
 import java.util.*;
 
 public class ZipAttributesProbe {
+    static void attributes(Path path) throws Exception {
+        for (String query : new String[]{"zip:*", "basic:*", "zip:method,size,,crc,method,unknown",
+                "zip:compressedSize,method,crc", "basic:method,size", "isDirectory,size", "zip:*,size"}) {
+            Map<String, Object> values = Files.readAttributes(path, query);
+            System.out.println(path + " " + query + " " + values.getClass().getSimpleName()
+                + " " + values.keySet() + " " + values.get("size") + " " + values.get("method")
+                + " " + values.get("crc") + " " + values.get("compressedSize"));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        URI modes = URI.create("jar:" + Paths.get("modes.zip").toUri());
+        try (FileSystem fs = FileSystems.newFileSystem(modes, Collections.emptyMap())) {
+            attributes(fs.getPath("/"));
+            attributes(fs.getPath("/dir")); // No directory entry in the central directory.
+            attributes(fs.getPath("/dir/file"));
+            for (String dir : new String[]{"/", "/dir"}) {
+                Path path = fs.getPath(dir);
+                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                FileTime modified = attrs.lastModifiedTime();
+                System.out.println("implicit " + dir + " " + (modified.toMillis() > 0 ? "present" : Long.toString(modified.toMillis()))
+                    + " " + (attrs.creationTime() == null) + " " + (attrs.lastAccessTime() == null)
+                    + " " + modified.equals(Files.getLastModifiedTime(fs.getPath("/")))
+                    + " " + modified.equals(attrs.creationTime())
+                    + " " + modified.equals(attrs.lastAccessTime())
+                    + " " + Files.getAttribute(path, "zip:method").getClass().getName()
+                    + " " + Files.getAttribute(path, "zip:crc").getClass().getName());
+            }
+        }
         URI mount = URI.create("jar:" + Paths.get("sample files.zip").toUri());
         try (FileSystem fs = FileSystems.newFileSystem(mount, Collections.emptyMap())) {
             Path p = fs.getPath("/dir/hello world");
@@ -21,6 +49,7 @@ public class ZipAttributesProbe {
                     + " " + (attr.creationTime() != null) + " " + (attr.lastAccessTime() != null));
             BasicFileAttributeView view = Files.getFileAttributeView(p, BasicFileAttributeView.class);
             System.out.println("view " + view.name() + " " + view.readAttributes().size());
+            attributes(p.getParent());
             for (String query : new String[]{"basic:*", "zip:*", "zip:size,method,crc", "isRegularFile,size", "zip:unknown"}) {
                 Map<String, Object> attrs = Files.readAttributes(p, query);
                 System.out.println(query + " " + new TreeSet<>(attrs.keySet()) + " " + attrs.get("method"));

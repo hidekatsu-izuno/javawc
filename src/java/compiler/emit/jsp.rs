@@ -219,6 +219,7 @@ pub(crate) struct PageSettings<'a> {
     pub page_map: bool,
     pub custom_tags: bool,
     pub classic_tags: &'a std::collections::BTreeSet<String>,
+    pub id_consumers: &'a std::collections::BTreeSet<String>,
     pub invocation: bool,
 }
 
@@ -245,6 +246,7 @@ pub(crate) fn servlet(
         page_map,
         custom_tags,
         classic_tags,
+        id_consumers,
         invocation,
     } = settings;
     let mut helpers = Helpers {
@@ -266,6 +268,8 @@ pub(crate) fn servlet(
         tag_fragments: Default::default(),
         tag_variables: None,
         classic_tags,
+        id_consumers,
+        next_tag_id: 0,
         captures: None,
         loops: vec![],
         zone: None,

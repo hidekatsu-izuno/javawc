@@ -56,6 +56,7 @@ pub(super) enum Class {
     Permission,
     BasicPermission,
     RuntimePermission,
+    ReflectPermission,
     SerializablePermission,
     NetPermission,
     SslPermission,
@@ -93,7 +94,7 @@ pub(super) enum Class {
 }
 
 impl Class {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::ProtectionDomain,
         Self::CodeSource,
         Self::CodeSigner,
@@ -109,6 +110,7 @@ impl Class {
         Self::Permission,
         Self::BasicPermission,
         Self::RuntimePermission,
+        Self::ReflectPermission,
         Self::SerializablePermission,
         Self::NetPermission,
         Self::SslPermission,
@@ -171,6 +173,7 @@ impl Class {
             Self::MBeanServerPermissionCollection => "javax/management/MBeanServerPermissionCollection",
             Self::SerializablePermission => "java/io/SerializablePermission",
             Self::RuntimePermission => "java/lang/RuntimePermission",
+            Self::ReflectPermission => "java/lang/reflect/ReflectPermission",
             Self::PermissionCollection => "java/security/PermissionCollection",
             Self::BasicPermissionCollection => "java/security/BasicPermissionCollection",
             Self::AccessContext => "java/security/AccessControlContext",
@@ -241,7 +244,7 @@ impl Class {
             | Self::LegacySunJsse
             | Self::DomainCombiner
             | Self::RuntimePermission
-            | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission
+            | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission
             | Self::SecurityManager
             | Self::Policy
             | Self::DefaultPolicy
@@ -262,7 +265,7 @@ impl Class {
             | Self::SocketPermission
             | Self::UrlPermission
             | Self::AllPermission => Self::Permission.builtin(),
-            Self::MBeanTrustPermission | Self::MBeanServerPermission | Self::RuntimePermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
+            Self::MBeanTrustPermission | Self::MBeanServerPermission | Self::RuntimePermission | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission | Self::PropertyPermission => Self::BasicPermission.builtin(),
             Self::MBeanServerPermissionCollection
             | Self::BasicPermissionCollection
             | Self::PropertyPermissionCollection
@@ -299,7 +302,7 @@ impl Class {
                 crate::java::classfile::PRIVATE
             }
             Self::RuntimePermission
-            | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission
+            | Self::ReflectPermission | Self::NetPermission | Self::SslPermission | Self::LinkPermission | Self::ManagementPermission | Self::SerializablePermission
             | Self::CodeSigner
             | Self::Timestamp
             | Self::Security

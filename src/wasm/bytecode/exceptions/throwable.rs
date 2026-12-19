@@ -263,6 +263,8 @@ impl Constructor {
                 | BootstrapMethodError
                 | LambdaConversionException
                 | LayerInstantiationException
+                | ModuleFindException
+                | ModuleResolutionException
                 | ReflectiveOperationException
                 | IOException
                 | IllegalArgumentException
@@ -366,7 +368,7 @@ impl Constructor {
                 if cause_message || ssl_detail_exception(class)
                     || matches!(
                         class,
-                        LinkageError | ClassNotFoundException | AssertionError | ServiceConfigurationError
+                        LinkageError | ClassNotFoundException | AssertionError | ServiceConfigurationError | StringConcatException
                     ) =>
             {
                 (Message::Explicit(1), Some(2))

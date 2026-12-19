@@ -13,6 +13,8 @@ pub(in crate::wasm::bytecode) mod info;
 pub(in crate::wasm::bytecode) mod initialization;
 mod invoker;
 mod loops;
+mod pattern;
+mod string_concat;
 pub(in crate::wasm::bytecode) mod member;
 pub(super) mod routing;
 pub(in crate::wasm::bytecode) mod special;
@@ -51,6 +53,7 @@ pub(in crate::wasm::bytecode) const LAYOUT_BASE: i32 = variable::END;
 pub(super) const SITE_INVOKER: i32 = clauses::KIND_ID + 1;
 pub(super) const UNINITIALIZED: i32 = SITE_INVOKER + 1;
 pub(super) const FORMAT_TEMPLATE: i32 = UNINITIALIZED + 1;
+pub(super) const CONCAT_SITE: i32 = FORMAT_TEMPLATE + 3;
 const ERASED: &str = "([Ljava/lang/Object;)Ljava/lang/Object;";
 const FROM_CLASS: &str = "(Ljava/lang/Class;)Ljava/lang/invoke/MethodHandle;";
 const WRONG: Builtin = Builtin::WrongMethodTypeException;
@@ -67,6 +70,8 @@ pub(in crate::wasm::bytecode) struct Features {
     guard: bool,
     switch_point: bool,
     table_switch: bool,
+    pattern: bool,
+    string_concat: bool,
     invoker: bool,
     var_invoker: bool,
     variable: bool,
@@ -103,6 +108,8 @@ pub(in crate::wasm::bytecode) enum Method {
     Permute,
     Guard,
     TableSwitch,
+    Pattern(bool),
+    StringConcat(bool),
     Invoker(invoker::Mode),
     Throw,
     Catch,
@@ -137,6 +144,10 @@ pub(in crate::wasm::bytecode) enum Method {
 
 impl Method {
     const METHODS: &[(Builtin, &str, &str, Self)] = &[
+        (string_concat::OWNER, "makeConcat", string_concat::SIMPLE, Self::StringConcat(false)),
+        (string_concat::OWNER, "makeConcatWithConstants", string_concat::RECIPE, Self::StringConcat(true)),
+        (pattern::OWNER, "typeSwitch", pattern::DESC, Self::Pattern(false)),
+        (pattern::OWNER, "enumSwitch", pattern::DESC, Self::Pattern(true)),
         (
             FACTORY,
             "reflectAs",
@@ -495,6 +506,8 @@ impl Method {
     pub(super) fn since(self) -> u16 {
         match self {
             Self::Invoker(invoker::Mode::VarGeneric | invoker::Mode::VarExact) => 9,
+            Self::StringConcat(_) => 9,
+            Self::Pattern(_) => 21,
             Self::TableSwitch => 17,
             Self::DropReturn => 16,
             Self::Clauses | Self::Loop(_) | Self::CountFromZero | Self::DropToMatch => 9,
@@ -525,7 +538,10 @@ impl Method {
             | Self::Zero
             | Self::Empty => STATIC,
             Self::Invoke => VARARGS,
-            Self::TableSwitch
+            Self::StringConcat(false) => STATIC,
+            Self::StringConcat(true)
+            | Self::Pattern(_)
+            | Self::TableSwitch
             | Self::FilterArguments
             | Self::Insert
             | Self::Permute
@@ -562,6 +578,8 @@ impl Method {
             Self::Loop(loops::Kind::Iterated) => features.iterated = true,
             Self::Loop(_) => features.loops = true,
             Self::Guard => features.guard = true,
+            Self::StringConcat(_) => features.string_concat = true,
+            Self::Pattern(_) => features.pattern = true,
             Self::TableSwitch => features.table_switch = true,
             Self::Invoker(mode) => {
                 features.invoker = true;
@@ -613,6 +631,8 @@ impl Method {
             Self::Catch => return unwind::create(false, linker, code),
             Self::Finally => return unwind::create(true, linker, code),
             Self::Guard => return routing::guard(linker, code),
+            Self::StringConcat(constants) => return string_concat::create(constants, class, linker, code),
+            Self::Pattern(enums) => return pattern::create(enums, linker, code),
             Self::TableSwitch => return routing::table_switch(linker, code),
             Self::Invoker(mode) => return mode.create(linker, code),
             Self::Insert => return binding::insert(linker, code),
@@ -846,6 +866,12 @@ pub(in crate::wasm::bytecode) fn dispatch<R: Read + Seek>(
     }
     if reroute {
         code.push(W::End);
+    }
+    if features.string_concat {
+        string_concat::dispatch(class, array, &mut locals, linker, code)?;
+    }
+    if features.pattern {
+        pattern::dispatch(class, array, &mut locals, linker, code)?;
     }
     if features.format_template {
         field(class, KIND, 0, code);

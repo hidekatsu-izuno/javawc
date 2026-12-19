@@ -9,7 +9,7 @@ struct Bean {
     reported: &'static str,
 }
 
-fn beans(release: u16) -> [Bean; 8] {
+fn beans(release: u16) -> [Bean; 9] {
     [
         Bean {
             name: "PlatformLogging",
@@ -59,6 +59,11 @@ fn beans(release: u16) -> [Bean; 8] {
             },
         },
         Bean {
+            name: "BufferPool",
+            implementation: Management::BufferPoolBean,
+            reported: "javawc.internal.BufferPoolMXBean",
+        },
+        Bean {
             name: "MemoryPool",
             implementation: Management::MemoryPoolBean,
             reported: "sun.management.MemoryPoolImpl",
@@ -76,20 +81,18 @@ pub(super) fn register<R: Read + Seek>(
         let kind = bean.name;
         let group = matches!(
             bean.implementation,
-            Management::CollectorBean | Management::MemoryPoolBean
+            Management::CollectorBean | Management::MemoryPoolBean | Management::BufferPoolBean
         );
         if bean.implementation == Management::PlatformLoggingBean {
             crate::wasm::bytecode::language::management::platform_logging::singleton(l, c);
         } else if group {
             let list = Builtin::Collections(collections::Class::List);
+            if bean.implementation == Management::BufferPoolBean {
+                crate::wasm::bytecode::language::management::buffer_pool::list(caller, ITER, l, c)?;
+            } else {
+                c.push(W::Call(static_method(caller, FACTORY, &format!("get{kind}MXBeans"), "()Ljava/util/List;", l)?));
+            }
             c.extend([
-                W::Call(static_method(
-                    caller,
-                    FACTORY,
-                    &format!("get{kind}MXBeans"),
-                    "()Ljava/util/List;",
-                    l,
-                )?),
                 W::Call(virtual_call(list, "iterator", "()Ljava/util/Iterator;", l)?),
                 W::LocalSet(ITER),
                 W::Block(BlockType::Empty),

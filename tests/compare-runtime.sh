@@ -3464,6 +3464,10 @@ if [[ ${1:-} == --provider-parse ]]; then
     compare_probe ProviderFormatProbe
     compare_probe ProviderTextProbe
     compare_probe ProviderCallbackProbe
+    # Keep the guest profile, but compare this parse failure to JDK 21+.
+    if (( version < 21 )); then
+        reference_java=${JAVAWC_REFERENCE_JAVA21:-$(dirname "$(command -v javac)")/java}
+    fi
     compare_probe OpenJdkNullCalendarType
     exit 0
 fi
